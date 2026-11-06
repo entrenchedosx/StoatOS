@@ -1,0 +1,8 @@
+/target/
+/build/
+*.img
+*.log
+*.ppm
+Cargo.lock.bak
+.vscode/
+.idea/
