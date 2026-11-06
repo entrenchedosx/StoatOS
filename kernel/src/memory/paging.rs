@@ -18,8 +18,7 @@ use x86_64::registers::control::{Cr3, Cr3Flags};
 use x86_64::registers::model_specific::{Efer, EferFlags};
 use x86_64::structures::paging::mapper::{MapToError, UnmapError};
 use x86_64::structures::paging::{
-    Mapper, OffsetPageTable, Page, PageTable, PageTableFlags as Flags, PhysFrame, Size2MiB,
-    Size4KiB, Translate,
+    Mapper, OffsetPageTable, Page, PageTable, PageTableFlags as Flags, PhysFrame, Size2MiB, Size4KiB, Translate,
 };
 use x86_64::{PhysAddr, VirtAddr};
 
@@ -60,11 +59,7 @@ fn symbol(p: *const u8) -> u64 {
 
 /// Execute-disable bit, if the CPU enabled it (otherwise setting it faults).
 fn no_execute() -> Flags {
-    if Efer::read().contains(EferFlags::NO_EXECUTE_ENABLE) {
-        Flags::NO_EXECUTE
-    } else {
-        Flags::empty()
-    }
+    if Efer::read().contains(EferFlags::NO_EXECUTE_ENABLE) { Flags::NO_EXECUTE } else { Flags::empty() }
 }
 
 /// Flags for ordinary kernel data: present, writable, non-executable.
@@ -81,8 +76,7 @@ pub fn init(boot: &BootInfo) {
     let pml4_frame = frames::alloc_zeroed().expect("out of memory building the kernel page tables");
     // SAFETY: the frame is freshly allocated, zeroed, and reachable through the
     // direct map; nothing else aliases it.
-    let table: &'static mut PageTable =
-        unsafe { &mut *phys_to_virt(pml4_frame.start_address()).as_mut_ptr::<PageTable>() };
+    let table: &'static mut PageTable = unsafe { &mut *phys_to_virt(pml4_frame.start_address()).as_mut_ptr::<PageTable>() };
     // SAFETY: `hhdm_offset` is the offset at which all physical memory
     // (including every page-table frame) is mapped in the active tables.
     let mut mapper = unsafe { OffsetPageTable::new(table, VirtAddr::new(boot.hhdm_offset)) };
@@ -136,7 +130,7 @@ fn map_direct_map(mapper: &mut OffsetPageTable<'static>, boot: &BootInfo) -> u64
     }
 
     let flags = kernel_data_flags();
-    let large_ok = boot.hhdm_offset % LARGE_PAGE_SIZE == 0;
+    let large_ok = boot.hhdm_offset.is_multiple_of(LARGE_PAGE_SIZE);
     let mut total = 0;
     for &(start, end) in &ranges[..count] {
         let mut addr = start;
@@ -169,11 +163,7 @@ fn map_direct_map(mapper: &mut OffsetPageTable<'static>, boot: &BootInfo) -> u64
 
 /// Maps the kernel's own sections with W^X permissions. Returns bytes mapped.
 fn map_kernel_image(mapper: &mut OffsetPageTable<'static>, boot: &BootInfo) -> u64 {
-    assert_eq!(
-        symbol(&raw const __kernel_start),
-        boot.kernel_virtual_base,
-        "kernel linked at a different address than Limine loaded it"
-    );
+    assert_eq!(symbol(&raw const __kernel_start), boot.kernel_virtual_base, "kernel linked at a different address than Limine loaded it");
     let nx = no_execute();
     let sections = [
         ("text", symbol(&raw const __text_start), symbol(&raw const __text_end), Flags::PRESENT),

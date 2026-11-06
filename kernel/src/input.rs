@@ -14,8 +14,7 @@ use crate::sync::SpinLock;
 /// Maximum events buffered between two passes of the main loop.
 const CAPACITY: usize = 256;
 
-const BLANK: InputEvent =
-    InputEvent::Pointer(PointerEvent { kind: PointerKind::Move, x: 0, y: 0, buttons: Buttons::none() });
+const BLANK: InputEvent = InputEvent::Pointer(PointerEvent { kind: PointerKind::Move, x: 0, y: 0, buttons: Buttons::none() });
 
 struct Queue {
     events: [InputEvent; CAPACITY],
@@ -31,15 +30,17 @@ impl Queue {
     fn push(&mut self, event: InputEvent) -> bool {
         // Consecutive pointer moves collapse into one: only the final position
         // matters, and a flood of motion must never crowd out clicks and keys.
-        if let InputEvent::Pointer(new) = event {
-            if new.kind == PointerKind::Move && self.len > 0 {
-                let last = (self.head + self.len - 1) % CAPACITY;
-                if let InputEvent::Pointer(old) = self.events[last] {
-                    if old.kind == PointerKind::Move && old.buttons == new.buttons {
-                        self.events[last] = event;
-                        return true;
-                    }
-                }
+        if let InputEvent::Pointer(new) = event
+            && new.kind == PointerKind::Move
+            && self.len > 0
+        {
+            let last = (self.head + self.len - 1) % CAPACITY;
+            if let InputEvent::Pointer(old) = self.events[last]
+                && old.kind == PointerKind::Move
+                && old.buttons == new.buttons
+            {
+                self.events[last] = event;
+                return true;
             }
         }
         if self.len == CAPACITY {

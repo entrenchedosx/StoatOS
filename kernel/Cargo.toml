@@ -16,9 +16,6 @@ bench = false
 
 [features]
 default = []
-# Exit QEMU through the isa-debug-exit device on panic/shutdown so automated
-# smoke tests can observe the result. Only enabled by `cargo xtask smoke`.
-qemu-exit = []
 # Deliberately trigger a kernel page fault after boot (fault-handler smoke test).
 fault-test-pagefault = []
 # Deliberately overflow the kernel stack (guard page + double-fault smoke test).

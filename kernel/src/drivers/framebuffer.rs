@@ -27,15 +27,7 @@ unsafe impl Send for Framebuffer {}
 /// Converts the bootloader's channel description.
 pub fn pixel_format(info: &FramebufferInfo) -> Result<PixelFormat, FormatError> {
     let channel = |c: ChannelLayout| Channel { size: c.size, shift: c.shift };
-    PixelFormat::new(
-        info.width,
-        info.height,
-        info.pitch,
-        info.bits_per_pixel,
-        channel(info.red),
-        channel(info.green),
-        channel(info.blue),
-    )
+    PixelFormat::new(info.width, info.height, info.pitch, info.bits_per_pixel, channel(info.red), channel(info.green), channel(info.blue))
 }
 
 impl Framebuffer {
@@ -49,18 +41,6 @@ impl Framebuffer {
     pub unsafe fn new(info: &FramebufferInfo) -> Result<Self, FormatError> {
         let format = pixel_format(info)?;
         Ok(Self { base: info.address as *mut u8, width: info.width, height: info.height, pitch: info.pitch, format })
-    }
-
-    pub fn width(&self) -> usize {
-        self.width
-    }
-
-    pub fn height(&self) -> usize {
-        self.height
-    }
-
-    pub fn format(&self) -> PixelFormat {
-        self.format
     }
 
     /// Copies the `rect` region of a canonical-format pixel buffer to the

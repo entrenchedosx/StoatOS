@@ -9,9 +9,9 @@
 //! drains the controller's output buffer, demultiplexes bytes by the "aux"
 //! status bit, and pushes decoded events into [`crate::input`].
 
+use tiger_input::InputEvent;
 use tiger_input::keyboard::Keyboard;
 use tiger_input::mouse::{MouseDecoder, Pointer};
-use tiger_input::InputEvent;
 use x86_64::instructions::port::Port;
 
 use crate::arch::interrupts::register_irq;
@@ -277,11 +277,8 @@ pub fn init(screen_width: i32, screen_height: i32) -> Ps2Status {
     }
     let _ = write_command(CMD_WRITE_CONFIG) && write_data(final_config);
 
-    *STATE.lock() = Some(State {
-        keyboard: Keyboard::new(),
-        mouse: MouseDecoder::new(wheel),
-        pointer: Pointer::new(screen_width, screen_height),
-    });
+    *STATE.lock() =
+        Some(State { keyboard: Keyboard::new(), mouse: MouseDecoder::new(wheel), pointer: Pointer::new(screen_width, screen_height) });
     if keyboard {
         register_irq(IRQ_KEYBOARD, service);
     }
@@ -330,14 +327,4 @@ pub fn set_pointer_speed(speed: i32) {
     if let Some(state) = STATE.lock().as_mut() {
         state.pointer.set_speed(speed);
     }
-}
-
-/// Current pointer position.
-pub fn pointer_position() -> (i32, i32) {
-    STATE.lock().as_ref().map_or((0, 0), |s| s.pointer.position())
-}
-
-/// Keyboard modifier/lock state.
-pub fn keyboard_modifiers() -> tiger_input::Modifiers {
-    STATE.lock().as_ref().map_or(tiger_input::Modifiers::empty(), |s| s.keyboard.modifiers())
 }

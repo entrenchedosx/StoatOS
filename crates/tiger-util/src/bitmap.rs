@@ -36,10 +36,7 @@ impl<'a> FrameBitmap<'a> {
     /// # Panics
     /// Panics if `words` is too small for `frames`.
     pub fn new(words: &'a mut [u64], frames: usize) -> Self {
-        assert!(
-            words.len() >= Self::words_needed(frames),
-            "frame bitmap storage too small"
-        );
+        assert!(words.len() >= Self::words_needed(frames), "frame bitmap storage too small");
         words.fill(u64::MAX);
         Self { words, frames, free: 0, hint: 0 }
     }

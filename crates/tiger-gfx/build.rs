@@ -47,8 +47,7 @@ fn main() {
         let path = font_dir.join(file);
         println!("cargo:rerun-if-changed={}", path.display());
         let bytes = fs::read(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        let font = Font::from_bytes(bytes, FontSettings::default())
-            .unwrap_or_else(|e| panic!("cannot parse {file}: {e}"));
+        let font = Font::from_bytes(bytes, FontSettings::default()).unwrap_or_else(|e| panic!("cannot parse {file}: {e}"));
 
         for &px in sizes {
             let size = px as f32;

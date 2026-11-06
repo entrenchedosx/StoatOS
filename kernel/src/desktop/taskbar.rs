@@ -159,7 +159,13 @@ impl Taskbar {
                 c.fill_rounded_rect(Rect::new(rect.x + 10, rect.bottom() - 3, rect.w - 20, 3), 1, theme.accent);
             }
             icons::draw_app_icon(&mut c, w.kind.icon(), Rect::new(rect.x + 8, rect.y + (rect.h - 20) / 2, 20, 20), theme);
-            let text_color = if w.is_minimized() { palette::TEXT_FAINT } else if active { palette::TEXT } else { palette::TEXT_DIM };
+            let text_color = if w.is_minimized() {
+                palette::TEXT_FAINT
+            } else if active {
+                palette::TEXT
+            } else {
+                palette::TEXT_DIM
+            };
             if rect.w > 70 {
                 c.draw_text_in(Fonts::BODY, Rect::new(rect.x + 34, rect.y, rect.w - 40, rect.h), Align::Left, &w.title, text_color);
             }
@@ -170,7 +176,13 @@ impl Taskbar {
         c.vline(tray.x, self.bar.y + 11, HEIGHT - 22, palette::BORDER);
         let up = self.uptime_rect();
         c.draw_text_in(Fonts::CAPTION, Rect::new(up.x, up.y + 6, up.w, 14), Align::Left, "UPTIME", palette::TEXT_FAINT);
-        c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(up.x, up.y + 20, up.w, 18), Align::Left, &format_uptime(state.uptime_secs), palette::TEXT_DIM);
+        c.draw_text_in(
+            Fonts::BODY_MEDIUM,
+            Rect::new(up.x, up.y + 20, up.w, 18),
+            Align::Left,
+            &format_uptime(state.uptime_secs),
+            palette::TEXT_DIM,
+        );
 
         let clock = self.clock_rect();
         match state.wall_clock {
@@ -181,7 +193,13 @@ impl Taskbar {
             }
             None => {
                 c.draw_text_in(Fonts::CAPTION, Rect::new(clock.x, clock.y + 6, clock.w, 14), Align::Right, "CLOCK", palette::TEXT_FAINT);
-                c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(clock.x, clock.y + 20, clock.w, 18), Align::Right, "not set", palette::TEXT_DIM);
+                c.draw_text_in(
+                    Fonts::BODY_MEDIUM,
+                    Rect::new(clock.x, clock.y + 20, clock.w, 18),
+                    Align::Right,
+                    "not set",
+                    palette::TEXT_DIM,
+                );
             }
         }
     }

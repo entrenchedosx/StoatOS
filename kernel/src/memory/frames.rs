@@ -36,12 +36,7 @@ pub struct FrameStats {
 /// hold the bitmap itself.
 pub fn init(boot: &BootInfo) {
     let regions = boot.memory_map.regions();
-    let top = regions
-        .iter()
-        .filter(|r| r.kind == RegionKind::Usable)
-        .map(|r| r.end())
-        .max()
-        .expect("firmware reported no usable memory");
+    let top = regions.iter().filter(|r| r.kind == RegionKind::Usable).map(|r| r.end()).max().expect("firmware reported no usable memory");
     let frames = (top / PAGE_SIZE) as usize;
     let words = FrameBitmap::words_needed(frames);
     let bitmap_bytes = align_up(words as u64 * 8, PAGE_SIZE);
@@ -60,12 +55,8 @@ pub fn init(boot: &BootInfo) {
 
     // SAFETY: the bitmap region is usable RAM mapped by the HHDM, not used by
     // anything else, and is reserved below for the allocator's whole lifetime.
-    let storage: &'static mut [u64] = unsafe {
-        core::slice::from_raw_parts_mut(
-            phys_to_virt(PhysAddr::new(bitmap_phys)).as_mut_ptr::<u64>(),
-            words,
-        )
-    };
+    let storage: &'static mut [u64] =
+        unsafe { core::slice::from_raw_parts_mut(phys_to_virt(PhysAddr::new(bitmap_phys)).as_mut_ptr::<u64>(), words) };
     let mut bitmap = FrameBitmap::new(storage, frames);
 
     let mut usable_bytes = 0;
@@ -114,11 +105,7 @@ pub fn alloc_zeroed() -> Option<PhysFrame<Size4KiB>> {
     // SAFETY: the frame was just allocated, so nothing else references it; it
     // lies in usable RAM covered by the direct map.
     unsafe {
-        core::ptr::write_bytes(
-            phys_to_virt(frame.start_address()).as_mut_ptr::<u8>(),
-            0,
-            PAGE_SIZE as usize,
-        );
+        core::ptr::write_bytes(phys_to_virt(frame.start_address()).as_mut_ptr::<u8>(), 0, PAGE_SIZE as usize);
     }
     Some(frame)
 }

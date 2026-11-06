@@ -66,9 +66,7 @@ impl Vfs {
     fn find_mount(&self, path: &str) -> Result<(usize, String)> {
         let mut best: Option<(usize, usize)> = None; // (index, mount point length)
         for (i, m) in self.mounts.iter().enumerate() {
-            let owns = m.point == "/"
-                || path == m.point
-                || (path.starts_with(m.point.as_str()) && path.as_bytes()[m.point.len()] == b'/');
+            let owns = m.point == "/" || path == m.point || (path.starts_with(m.point.as_str()) && path.as_bytes()[m.point.len()] == b'/');
             if owns && best.is_none_or(|(_, len)| m.point.len() >= len) {
                 best = Some((i, m.point.len()));
             }
@@ -108,10 +106,11 @@ impl Vfs {
         let (i, inner) = self.find_mount(path)?;
         let mut entries = self.mounts[i].fs.read_dir(&inner)?;
         for m in &self.mounts {
-            if let Some((parent, name)) = path::split_parent(&m.point) {
-                if parent == path && !entries.iter().any(|e| e.name == name) {
-                    entries.push(DirEntry { name: name.to_string(), kind: NodeKind::Directory, size: 0 });
-                }
+            if let Some((parent, name)) = path::split_parent(&m.point)
+                && parent == path
+                && !entries.iter().any(|e| e.name == name)
+            {
+                entries.push(DirEntry { name: name.to_string(), kind: NodeKind::Directory, size: 0 });
             }
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));

@@ -57,17 +57,12 @@ pub fn set_screen_hook(hook: ScreenHook) {
     SCREEN_HOOK.store(hook as *mut (), Ordering::Release);
 }
 
-/// Whether the system has already entered the fatal path.
-pub fn in_progress() -> bool {
-    FATAL_IN_PROGRESS.load(Ordering::Acquire)
-}
-
 /// Reports an unrecoverable CPU exception and halts.
 pub fn cpu_exception(frame: &TrapFrame) -> ! {
     if FATAL_IN_PROGRESS.swap(true, Ordering::AcqRel) {
         // A fault inside the fatal path itself: nothing safe is left but to stop.
         crate::log::emergency(format_args!("\n*** nested fatal exception (vector {}) ***\n", frame.vector()));
-        terminate(false);
+        halt();
     }
     arch::disable_interrupts();
 
@@ -112,7 +107,7 @@ pub fn kernel_panic(message: &str, location: Option<(&str, u32)>) -> ! {
     arch::disable_interrupts();
     if FATAL_IN_PROGRESS.swap(true, Ordering::AcqRel) {
         crate::log::emergency(format_args!("\n*** nested panic: {message} ***\n"));
-        terminate(false);
+        halt();
     }
 
     let mut r = Report::new("KERNEL PANIC");
@@ -145,19 +140,11 @@ fn finish(report: &Report) -> ! {
         let hook = unsafe { core::mem::transmute::<*mut (), ScreenHook>(hook) };
         hook(report);
     }
-    terminate(false)
+    halt()
 }
 
-/// Stops the machine. Under `qemu-exit` the emulator is asked to quit so test
-/// harnesses see the outcome instead of waiting for a timeout.
-pub fn terminate(success: bool) -> ! {
-    #[cfg(feature = "qemu-exit")]
-    // SAFETY: port 0xF4 is the isa-debug-exit device the test harness attaches;
-    // writing it only terminates the emulator.
-    unsafe {
-        x86_64::instructions::port::Port::<u32>::new(0xF4).write(if success { 0x10 } else { 0x03 });
-    }
-    let _ = success;
+/// Stops the machine for good. The report stays on screen and on the serial console.
+fn halt() -> ! {
     arch::halt_forever()
 }
 
@@ -191,7 +178,7 @@ fn walk_backtrace(mut rbp: u64, first_index: usize, r: &mut Report) {
         return; // page-table walking needs the direct map
     }
     for depth in 0..24 {
-        if rbp % 8 != 0 || rbp < 0xffff_8000_0000_0000 {
+        if !rbp.is_multiple_of(8) || rbp < 0xffff_8000_0000_0000 {
             break;
         }
         if !paging::is_mapped_in_active_space(rbp) || !paging::is_mapped_in_active_space(rbp + 8) {

@@ -192,9 +192,21 @@ impl App for SettingsApp {
             canvas.fill_rounded_rect(preview, 8, Paint::Vertical(top, bottom));
             canvas.fill_circle(preview.x + preview.w * 3 / 4, preview.y + preview.h / 2, preview.h / 3, glow.with_alpha(70));
             let selected = settings.wallpaper == style;
-            let border = if selected { theme.accent } else if self.hover == Some(Target::Wallpaper(i)) { palette::BORDER_STRONG } else { palette::BORDER };
+            let border = if selected {
+                theme.accent
+            } else if self.hover == Some(Target::Wallpaper(i)) {
+                palette::BORDER_STRONG
+            } else {
+                palette::BORDER
+            };
             canvas.stroke_rounded_rect(preview, 8, if selected { 2 } else { 1 }, border);
-            canvas.draw_text_in(Fonts::BODY, Rect::new(card.x, card.bottom() - 22, card.w, 22), Align::Center, style.name(), if selected { palette::TEXT } else { palette::TEXT_DIM });
+            canvas.draw_text_in(
+                Fonts::BODY,
+                Rect::new(card.x, card.bottom() - 22, card.w, 22),
+                Align::Center,
+                style.name(),
+                if selected { palette::TEXT } else { palette::TEXT_DIM },
+            );
         }
 
         // Desktop options.
@@ -222,7 +234,13 @@ impl App for SettingsApp {
         canvas.fill_circle(slider.x + t as i32, slider.y + slider.h / 2, 5, theme.accent);
         let speed = settings.pointer_speed;
         let label: String = format!("{}.{}×", speed / 16, speed % 16 * 10 / 16);
-        canvas.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(slider.right() + 12, slider.y, 56, slider.h), Align::Right, &label, palette::TEXT);
+        canvas.draw_text_in(
+            Fonts::BODY_MEDIUM,
+            Rect::new(slider.right() + 12, slider.y, 56, slider.h),
+            Align::Right,
+            &label,
+            palette::TEXT,
+        );
 
         canvas.draw_text(
             Fonts::SMALL,

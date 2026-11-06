@@ -16,11 +16,7 @@ pub fn bytes(n: u64) -> String {
         unit += 1;
     }
     let tenths = u128::from(n) * 10 / (1u128 << (10 * unit));
-    if tenths >= 100 {
-        format!("{} {}", tenths / 10, UNITS[unit])
-    } else {
-        format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
-    }
+    if tenths >= 100 { format!("{} {}", tenths / 10, UNITS[unit]) } else { format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit]) }
 }
 
 /// Formats a duration in seconds as `1d 02:03:04`, `2:03:04` or `0:04`.

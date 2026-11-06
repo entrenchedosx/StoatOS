@@ -15,8 +15,7 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Wall-clock time read from the RTC at boot, together with the uptime (in
 /// microseconds) at which it was read. Later wall-clock queries add the
 /// uptime delta, so the CMOS is only touched once.
-static BOOT_WALL_CLOCK: crate::sync::SpinLock<Option<(DateTime, u64)>> =
-    crate::sync::SpinLock::new("wallclock", None);
+static BOOT_WALL_CLOCK: crate::sync::SpinLock<Option<(DateTime, u64)>> = crate::sync::SpinLock::new("wallclock", None);
 
 fn on_timer_irq() {
     TICKS.fetch_add(1, Ordering::Relaxed);
@@ -44,11 +43,6 @@ pub fn init() {
         ),
         None => crate::log::warn!("time", "RTC contents are invalid; wall clock unavailable"),
     }
-}
-
-/// Whether the tick source has been started.
-pub fn is_running() -> bool {
-    RUNNING.load(Ordering::Acquire)
 }
 
 /// Timer interrupts since boot.

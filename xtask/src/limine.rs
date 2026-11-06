@@ -36,12 +36,16 @@ pub fn fetch() -> Result<()> {
     fs::create_dir_all(&dir)?;
     let tarball = dir.join("limine-binary.tar.gz");
 
-    let have_good_tarball =
-        tarball.is_file() && util::sha256_hex(&fs::read(&tarball)?) == TARBALL_SHA256;
+    let have_good_tarball = tarball.is_file() && util::sha256_hex(&fs::read(&tarball)?) == TARBALL_SHA256;
     if !have_good_tarball {
         println!("downloading Limine {VERSION} ...");
         let curl = util::which("curl").ok_or("`curl` not found in PATH; install curl or download the release manually")?;
-        util::run(Command::new(curl).args(["--fail", "--location", "--silent", "--show-error", "--retry", "3", "--output"]).arg(&tarball).arg(URL))?;
+        util::run(
+            Command::new(curl)
+                .args(["--fail", "--location", "--silent", "--show-error", "--retry", "3", "--output"])
+                .arg(&tarball)
+                .arg(URL),
+        )?;
         let actual = util::sha256_hex(&fs::read(&tarball)?);
         if actual != TARBALL_SHA256 {
             let _ = fs::remove_file(&tarball);

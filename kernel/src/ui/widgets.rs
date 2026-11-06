@@ -32,8 +32,6 @@ pub enum ButtonKind {
     Normal,
     /// Accent-filled primary action.
     Primary,
-    /// Destructive action.
-    Danger,
     /// No resting background (toolbar buttons).
     Ghost,
 }
@@ -42,12 +40,14 @@ pub enum ButtonKind {
 pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Interaction, theme: &Theme) {
     let (fill, border, text) = match kind {
         ButtonKind::Primary => {
-            let base = if st.pressed { theme.accent_lo } else if st.hover { theme.accent_hi } else { theme.accent };
+            let base = if st.pressed {
+                theme.accent_lo
+            } else if st.hover {
+                theme.accent_hi
+            } else {
+                theme.accent
+            };
             (Paint::Vertical(base.lighten(14), base), base.darken(40), theme.on_accent)
-        }
-        ButtonKind::Danger => {
-            let base = if st.pressed { palette::DANGER.darken(50) } else if st.hover { palette::DANGER.lighten(30) } else { palette::DANGER };
-            (Paint::Solid(base), base.darken(50), Color::WHITE)
         }
         ButtonKind::Normal | ButtonKind::Ghost => {
             let base = if st.pressed {
@@ -100,12 +100,10 @@ pub fn text_input(c: &mut Canvas, rect: Rect, text: &str, placeholder: &str, car
         let baseline = rect.y + (rect.h + face.cap_height()) / 2;
         view.draw_text_baseline(face, inner.x - scroll, baseline, text, palette::TEXT);
     }
-    if focused {
-        if let Some(i) = caret {
-            let scroll = (face.text_width(&text[..i.min(text.len())]) - (inner.w - 4)).max(0);
-            let x = inner.x + face.text_width(&text[..i.min(text.len())]) - scroll;
-            c.fill_rect(Rect::new(x, rect.y + 6, 1, rect.h - 12), theme.accent_hi);
-        }
+    if focused && let Some(i) = caret {
+        let scroll = (face.text_width(&text[..i.min(text.len())]) - (inner.w - 4)).max(0);
+        let x = inner.x + face.text_width(&text[..i.min(text.len())]) - scroll;
+        c.fill_rect(Rect::new(x, rect.y + 6, 1, rect.h - 12), theme.accent_hi);
     }
 }
 
@@ -116,12 +114,6 @@ pub fn scrollbar(c: &mut Canvas, track: Rect, thumb: Rect, hover: bool, theme: &
         let color = if hover { theme.accent } else { palette::BORDER_STRONG };
         c.fill_rounded_rect(thumb.inset_xy(1, 0), thumb.w / 2, color);
     }
-}
-
-/// Draws a raised, bordered panel.
-pub fn panel(c: &mut Canvas, rect: Rect, radius: i32) {
-    c.fill_rounded_rect(rect, radius, palette::SURFACE_RAISED);
-    c.stroke_rounded_rect(rect, radius, 1, palette::BORDER);
 }
 
 /// Draws a sunken (inset) panel, e.g. a list or editor background.
@@ -147,7 +139,13 @@ pub fn swatch(c: &mut Canvas, rect: Rect, color: Color, selected: bool, hover: b
 
 /// Draws a toggle switch.
 pub fn toggle(c: &mut Canvas, rect: Rect, on: bool, hover: bool, theme: &Theme) {
-    let track = if on { theme.accent } else if hover { palette::SURFACE_PRESSED } else { palette::SURFACE_HOVER };
+    let track = if on {
+        theme.accent
+    } else if hover {
+        palette::SURFACE_PRESSED
+    } else {
+        palette::SURFACE_HOVER
+    };
     c.fill_rounded_rect(rect, rect.h / 2, track);
     let knob_r = rect.h / 2 - 3;
     let cx = if on { rect.right() - rect.h / 2 } else { rect.x + rect.h / 2 };

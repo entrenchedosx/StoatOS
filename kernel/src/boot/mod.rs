@@ -5,9 +5,8 @@
 pub mod limine;
 
 use limine::{
-    BaseRevision, BootloaderInfoRequest, DateAtBootRequest, ExecutableAddressRequest,
-    FirmwareTypeRequest, FramebufferRequest, HhdmRequest, MemmapRequest, ModuleRequest,
-    RequestsEndMarker, RequestsStartMarker, RsdpRequest, TscFrequencyRequest, memmap_type,
+    BaseRevision, BootloaderInfoRequest, DateAtBootRequest, ExecutableAddressRequest, FirmwareTypeRequest, FramebufferRequest, HhdmRequest,
+    MemmapRequest, ModuleRequest, RequestsEndMarker, RequestsStartMarker, RsdpRequest, TscFrequencyRequest, memmap_type,
 };
 
 use crate::sync::Once;
@@ -149,11 +148,6 @@ impl MemoryMap {
     pub fn was_truncated(&self) -> bool {
         self.truncated
     }
-
-    /// Total bytes of usable RAM.
-    pub fn usable_bytes(&self) -> u64 {
-        self.regions().iter().filter(|r| r.kind == RegionKind::Usable).map(|r| r.length).sum()
-    }
 }
 
 /// Channel position within a framebuffer pixel.
@@ -246,9 +240,7 @@ pub fn init() -> &'static BootInfo {
 
     let hhdm = HHDM.response().expect("Limine did not provide the HHDM offset");
     let memmap = MEMMAP.response().expect("Limine did not provide a memory map");
-    let exe = EXECUTABLE_ADDRESS
-        .response()
-        .expect("Limine did not provide the kernel's load address");
+    let exe = EXECUTABLE_ADDRESS.response().expect("Limine did not provide the kernel's load address");
 
     let mut map = MemoryMap {
         regions: [MemoryRegion { base: 0, length: 0, kind: RegionKind::Reserved }; MAX_MEMORY_REGIONS],
@@ -260,21 +252,14 @@ pub fn init() -> &'static BootInfo {
             map.truncated = true;
             break;
         }
-        map.regions[map.len] = MemoryRegion {
-            base: entry.base,
-            length: entry.length,
-            kind: RegionKind::from_raw(entry.kind),
-        };
+        map.regions[map.len] = MemoryRegion { base: entry.base, length: entry.length, kind: RegionKind::from_raw(entry.kind) };
         map.len += 1;
     }
 
     // Prefer a 32-bit-per-pixel RGB framebuffer; fall back to the first RGB one.
     let framebuffer = FRAMEBUFFER.response().and_then(|resp| {
         let usable = |f: &&limine::RawFramebuffer| f.memory_model == limine::FRAMEBUFFER_RGB;
-        resp.framebuffers()
-            .filter(|f| usable(&f) && f.bpp == 32)
-            .next()
-            .or_else(|| resp.framebuffers().find(|f| usable(&f)))
+        resp.framebuffers().find(|f| usable(f) && f.bpp == 32).or_else(|| resp.framebuffers().find(|f| usable(f)))
     });
     let framebuffer = framebuffer.map(|f| FramebufferInfo {
         address: f.address as u64,
@@ -287,9 +272,7 @@ pub fn init() -> &'static BootInfo {
         blue: ChannelLayout { size: f.blue_mask_size, shift: f.blue_mask_shift },
     });
 
-    let initramfs = MODULES.response().and_then(|resp| {
-        resp.modules().find(|m| m.path().ends_with("initramfs.tar")).map(|m| m.data())
-    });
+    let initramfs = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("initramfs.tar")).map(|m| m.data()));
 
     let firmware = match FIRMWARE_TYPE.response().map(|r| r.firmware_type) {
         Some(0) => FirmwareType::X86Bios,
@@ -298,6 +281,10 @@ pub fn init() -> &'static BootInfo {
         Some(other) => FirmwareType::Other(other),
         None => FirmwareType::Unknown,
     };
+
+    if map.was_truncated() {
+        crate::log::warn!("boot", "the memory map has more than {MAX_MEMORY_REGIONS} entries; the excess is ignored");
+    }
 
     let info = BootInfo {
         hhdm_offset: hhdm.offset,

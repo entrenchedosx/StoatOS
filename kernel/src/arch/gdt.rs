@@ -5,12 +5,12 @@
 //! Table (IST): dedicated stacks for double faults, NMIs and machine checks so
 //! those handlers can run (and report) even when the current stack is unusable.
 
+use x86_64::PrivilegeLevel;
 use x86_64::VirtAddr;
 use x86_64::instructions::tables::load_tss;
 use x86_64::registers::segmentation::{CS, DS, ES, FS, GS, SS, Segment};
 use x86_64::structures::gdt::{Descriptor, GlobalDescriptorTable, SegmentSelector};
 use x86_64::structures::tss::TaskStateSegment;
-use x86_64::PrivilegeLevel;
 
 use super::stack::KernelStack;
 use crate::sync::Once;
@@ -47,7 +47,11 @@ pub fn machine_check_stack() -> &'static KernelStack<IST_STACK_SIZE> {
 }
 
 /// Segment selectors handed out by the GDT.
+///
+/// The user-mode descriptors are installed so the layout is final, but nothing
+/// enters ring 3 yet; they are kept for the future user-space entry code.
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub struct Selectors {
     pub kernel_code: SegmentSelector,
     pub kernel_data: SegmentSelector,
@@ -66,11 +70,9 @@ static GDT: Once<(GlobalDescriptorTable, Selectors)> = Once::new();
 pub fn init() {
     let tss = TSS.call_once(|| {
         let mut tss = TaskStateSegment::new();
-        tss.interrupt_stack_table[usize::from(IST_DOUBLE_FAULT - 1)] =
-            VirtAddr::new(DOUBLE_FAULT_STACK.top());
+        tss.interrupt_stack_table[usize::from(IST_DOUBLE_FAULT - 1)] = VirtAddr::new(DOUBLE_FAULT_STACK.top());
         tss.interrupt_stack_table[usize::from(IST_NMI - 1)] = VirtAddr::new(NMI_STACK.top());
-        tss.interrupt_stack_table[usize::from(IST_MACHINE_CHECK - 1)] =
-            VirtAddr::new(MACHINE_CHECK_STACK.top());
+        tss.interrupt_stack_table[usize::from(IST_MACHINE_CHECK - 1)] = VirtAddr::new(MACHINE_CHECK_STACK.top());
         tss
     });
 
@@ -101,9 +103,4 @@ pub fn init() {
 /// The kernel code segment selector (valid after [`init`]).
 pub fn kernel_code_selector() -> SegmentSelector {
     GDT.expect("GDT").1.kernel_code
-}
-
-/// All selectors (valid after [`init`]).
-pub fn selectors() -> Selectors {
-    GDT.expect("GDT").1
 }

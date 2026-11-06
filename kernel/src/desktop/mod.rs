@@ -131,14 +131,6 @@ impl Desktop {
         );
     }
 
-    pub fn settings(&self) -> &Settings {
-        &self.settings
-    }
-
-    pub fn window_count(&self) -> usize {
-        self.wm.windows().len()
-    }
-
     /// Opens an application window.
     pub fn open_app(&mut self, kind: AppKind, arg: Option<&str>, now_ms: u64) {
         self.wm.open(kind, arg, &mut env!(self, now_ms));
@@ -282,11 +274,11 @@ impl Desktop {
             let mut dirty = Vec::new();
             if used {
                 self.shortcuts.deselect(&mut |r| dirty.push(r));
-            } else if self.settings.show_desktop_icons {
-                if let Some(kind) = self.shortcuts.press(p, now_ms, &mut |r| dirty.push(r)) {
-                    crate::log::info!("desktop", "shortcut: open {}", kind.name());
-                    self.open_app(kind, None, now_ms);
-                }
+            } else if self.settings.show_desktop_icons
+                && let Some(kind) = self.shortcuts.press(p, now_ms, &mut |r| dirty.push(r))
+            {
+                crate::log::info!("desktop", "shortcut: open {}", kind.name());
+                self.open_app(kind, None, now_ms);
             }
             for r in dirty {
                 self.damage(r);
@@ -373,7 +365,12 @@ impl Desktop {
             self.wallpaper = wallpaper::render(screen, new.wallpaper, &self.theme, taskbar::HEIGHT);
             self.wm.invalidate_all();
             self.damage(self.screen);
-            crate::log::info!("desktop", "appearance changed: accent {}, wallpaper {}", crate::ui::theme::ACCENT_PRESETS[new.accent].0, new.wallpaper.name());
+            crate::log::info!(
+                "desktop",
+                "appearance changed: accent {}, wallpaper {}",
+                crate::ui::theme::ACCENT_PRESETS[new.accent].0,
+                new.wallpaper.name()
+            );
         }
         if new.pointer_speed != old.pointer_speed {
             ps2::set_pointer_speed(new.pointer_speed);

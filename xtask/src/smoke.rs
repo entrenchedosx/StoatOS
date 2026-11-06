@@ -18,6 +18,8 @@ pub struct Options {
     pub tcg: bool,
     pub memory_mib: u32,
     pub keep_running: bool,
+    /// Boot a kernel that deliberately faults (`pagefault` or `stack-overflow`).
+    pub fault: Option<String>,
 }
 
 /// Accumulates named checks so one failure does not hide the others.
@@ -28,7 +30,11 @@ pub(crate) struct Report {
 impl Report {
     pub(crate) fn check(&mut self, name: &str, ok: bool, detail: impl Into<String>) {
         let detail = detail.into();
-        println!("  [{}] {name}{}", if ok { "PASS" } else { "FAIL" }, if detail.is_empty() { String::new() } else { format!(" - {detail}") });
+        println!(
+            "  [{}] {name}{}",
+            if ok { "PASS" } else { "FAIL" },
+            if detail.is_empty() { String::new() } else { format!(" - {detail}") }
+        );
         self.rows.push((name.to_string(), ok, detail));
     }
 
@@ -128,8 +134,10 @@ impl Screenshot {
             return usize::MAX;
         }
         self.rgb
-            .chunks_exact(3)
-            .zip(other.rgb.chunks_exact(3))
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(other.rgb.as_chunks::<3>().0.iter())
             .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 8))
             .count()
     }
@@ -169,10 +177,10 @@ impl Guest {
         let deadline = Instant::now() + timeout;
         loop {
             let log = self.log();
-            if let Some(tail) = log.get(from..) {
-                if tail.contains(needle) {
-                    return Ok(tail.to_string());
-                }
+            if let Some(tail) = log.get(from..)
+                && tail.contains(needle)
+            {
+                return Ok(tail.to_string());
             }
             if let Some(status) = self.child.try_wait()? {
                 return err(format!("QEMU exited ({status}) while waiting for {needle:?}"));
@@ -198,7 +206,14 @@ fn free_port() -> Result<u16> {
 }
 
 pub fn run(opts: &Options) -> Result<()> {
-    let image = crate::build_image(opts.release, &["qemu-exit"])?;
+    let fault_feature = match opts.fault.as_deref() {
+        None => None,
+        Some("pagefault") => Some("fault-test-pagefault"),
+        Some("stack-overflow") => Some("fault-test-stack-overflow"),
+        Some(other) => return err(format!("unknown --fault {other:?}; use pagefault or stack-overflow")),
+    };
+    let features: Vec<&str> = fault_feature.into_iter().collect();
+    let image = crate::build_image(opts.release, &features)?;
     let build = util::build_dir();
     let shots = build.join("screenshots");
     std::fs::create_dir_all(&shots)?;
@@ -213,14 +228,16 @@ pub fn run(opts: &Options) -> Result<()> {
         accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
         serial: qemu::Serial::File(serial.clone()),
         qmp_port: Some(port),
-        debug_exit: true,
     };
     println!("booting TigerOS in QEMU (headless)...");
     let child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut guest = Guest { child, serial };
     let mut report = Report { rows: Vec::new() };
 
-    let outcome = crate::scenario::run(&mut guest, port, &shots, &mut report);
+    let outcome = match opts.fault.as_deref() {
+        Some(kind) => crate::scenario::run_fault(&mut guest, port, &shots, &mut report, kind),
+        None => crate::scenario::run(&mut guest, port, &shots, &mut report),
+    };
     if let Err(e) = &outcome {
         report.check("scenario completed", false, e.to_string());
         println!("\n--- serial log tail ---");

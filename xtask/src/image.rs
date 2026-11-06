@@ -82,10 +82,7 @@ pub fn build_esp(files: &[EspFile<'_>], size_mib: usize) -> Result<Vec<u8>> {
     let mut volume = Cursor::new(vec![0u8; size_mib * 1024 * 1024]);
     fatfs::format_volume(
         &mut volume,
-        fatfs::FormatVolumeOptions::new()
-            .fat_type(fatfs::FatType::Fat32)
-            .volume_label(*b"TIGEROS ESP")
-            .volume_id(0x5449_4745),
+        fatfs::FormatVolumeOptions::new().fat_type(fatfs::FatType::Fat32).volume_label(*b"TIGEROS ESP").volume_id(0x5449_4745),
     )?;
     {
         let fs = fatfs::FileSystem::new(&mut volume, fatfs::FsOptions::new())?;
@@ -108,7 +105,7 @@ pub fn build_esp(files: &[EspFile<'_>], size_mib: usize) -> Result<Vec<u8>> {
 
 /// Wraps an ESP image into a GPT disk (protective MBR, primary and backup GPT).
 pub fn wrap_gpt(esp: &[u8]) -> Result<Vec<u8>> {
-    if esp.len() % SECTOR != 0 {
+    if !esp.len().is_multiple_of(SECTOR) {
         return err("ESP size must be a multiple of the sector size");
     }
     let esp_sectors = (esp.len() / SECTOR) as u64;
@@ -197,10 +194,7 @@ mod tests {
     #[test]
     fn guid_mixed_endian_encoding() {
         // C12A7328-F81F-11D2-BA4B-00A0C93EC93B in on-disk byte order.
-        assert_eq!(
-            ESP_TYPE_GUID,
-            [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]
-        );
+        assert_eq!(ESP_TYPE_GUID, [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]);
     }
 
     fn small_disk() -> (Vec<u8>, Vec<u8>) {

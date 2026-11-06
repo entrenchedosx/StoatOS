@@ -77,11 +77,7 @@ pub fn init() {
 pub fn set_masked(irq: u8, masked: bool) {
     assert!(irq < 16, "invalid IRQ {irq}");
     let mut pics = PICS.lock();
-    let (mask, port, line) = if irq < 8 {
-        (&mut pics.master_mask, MASTER_DATA, irq)
-    } else {
-        (&mut pics.slave_mask, SLAVE_DATA, irq - 8)
-    };
+    let (mask, port, line) = if irq < 8 { (&mut pics.master_mask, MASTER_DATA, irq) } else { (&mut pics.slave_mask, SLAVE_DATA, irq - 8) };
     if masked {
         *mask |= 1 << line;
     } else {

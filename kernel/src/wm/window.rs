@@ -130,16 +130,6 @@ impl Window {
         self.client_rect().translate(self.frame.x, self.frame.y)
     }
 
-    /// Title bar in window-local coordinates.
-    pub fn title_rect(&self) -> Rect {
-        Rect::new(0, 0, self.frame.w, TITLE_HEIGHT)
-    }
-
-    /// Title bar in screen coordinates.
-    pub fn title_screen_rect(&self) -> Rect {
-        self.title_rect().translate(self.frame.x, self.frame.y)
-    }
-
     /// Window-local rectangle of a title-bar button.
     pub fn button_rect(&self, button: TitleButton) -> Rect {
         button_rect(self.frame.w, button)
@@ -205,10 +195,6 @@ impl Window {
         resized
     }
 
-    pub fn invalidate_client(&mut self) {
-        self.dirty_client = true;
-    }
-
     pub fn invalidate_frame(&mut self) {
         self.dirty_frame = true;
     }
@@ -220,8 +206,8 @@ impl Window {
 
     /// Delivers an event to the application. Returns the requests it made;
     /// repaints are noted on the window.
-    pub fn deliver(&mut self, event: &AppEvent, now_ms: u64, theme: &Theme, settings: &mut Settings) -> alloc::vec::Vec<Request> {
-        let mut ctx = AppCtx::new(now_ms, theme, settings);
+    pub fn deliver(&mut self, event: &AppEvent, now_ms: u64, settings: &mut Settings) -> alloc::vec::Vec<Request> {
+        let mut ctx = AppCtx::new(now_ms, settings);
         self.app.on_event(event, &mut ctx);
         let (requests, redraw) = ctx.finish();
         if redraw {
@@ -237,7 +223,7 @@ impl Window {
     }
 
     /// Repaints whatever is dirty. Returns the screen rectangles that changed.
-    pub fn render(&mut self, theme: &Theme, settings: &Settings, now_ms: u64) -> (Option<Rect>, Option<Rect>) {
+    pub fn render(&mut self, theme: &Theme, settings: &Settings) -> (Option<Rect>, Option<Rect>) {
         if !self.dirty_client && !self.dirty_frame {
             return (None, None);
         }
@@ -252,7 +238,7 @@ impl Window {
             let mut canvas = self.surface.canvas();
             canvas.fill_rect(client, palette::SURFACE);
             let mut view = canvas.sub(client);
-            self.app.paint(&mut view, &PaintCtx { theme, settings, now_ms, focused });
+            self.app.paint(&mut view, &PaintCtx { theme, settings, focused });
         }
         if paint_frame {
             let chrome = ChromeState {
@@ -272,7 +258,7 @@ impl Window {
         }
 
         let client_rect = paint_client.then(|| self.client_screen_rect());
-        let frame_rect = (self.dirty_frame).then(|| self.frame);
+        let frame_rect = (self.dirty_frame).then_some(self.frame);
         self.dirty_client = false;
         self.dirty_frame = false;
         (client_rect, frame_rect)
@@ -386,7 +372,13 @@ fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
             TitleButton::Maximize => Glyph::Maximize,
             TitleButton::Close => Glyph::Close,
         };
-        let ink = if hovered && button == TitleButton::Close { Color::WHITE } else if focused || hovered { palette::TEXT } else { palette::TEXT_DIM };
+        let ink = if hovered && button == TitleButton::Close {
+            Color::WHITE
+        } else if focused || hovered {
+            palette::TEXT
+        } else {
+            palette::TEXT_DIM
+        };
         let target = Rect::new(rect.x + (rect.w - 14) / 2, rect.y + (rect.h - 14) / 2, 14, 14);
         icons::draw_glyph(c, glyph, target, ink, theme);
     }

@@ -225,7 +225,7 @@ mod tests {
         for ch in ['i', 'M', 'w', '.', ' '] {
             assert_eq!(((f.glyph(ch).advance + 32) >> 6) as i32, cell, "{ch:?}");
         }
-        assert!(cell >= 7 && cell <= 10);
+        assert!((7..=10).contains(&cell));
     }
 
     #[test]

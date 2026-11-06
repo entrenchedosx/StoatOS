@@ -37,7 +37,15 @@ impl About {
             ("Bootloader", format!("{} {} ({})", boot.bootloader_name, boot.bootloader_version, boot.firmware.name())),
             ("Processor", String::from(cpu.brand())),
             ("Memory", format!("{} used of {} usable", human::bytes(mem.used_bytes()), human::bytes(mem.usable_bytes))),
-            ("Kernel heap", format!("{} in use, {} committed, {} allocations", human::bytes(mem.heap_used), human::bytes(mem.heap_size), mem.heap_allocs)),
+            (
+                "Kernel heap",
+                format!(
+                    "{} in use, {} committed, {} allocations",
+                    human::bytes(mem.heap_used),
+                    human::bytes(mem.heap_size),
+                    mem.heap_allocs
+                )
+            ),
             ("Display", display),
             ("Uptime", human::duration(time::uptime_ms() / 1000)),
             ("Applications", String::from("kernel-resident components (no ring-3 userspace yet)")),
@@ -86,7 +94,13 @@ impl App for About {
                 break;
             }
             canvas.draw_text_in(Fonts::BODY, Rect::new(28, y, label_w, 24), Align::Left, label, palette::TEXT_DIM);
-            canvas.draw_text_in(Fonts::BODY, Rect::new(28 + label_w, y, area.w - 28 - label_w - 24, 24), Align::Left, &value, palette::TEXT);
+            canvas.draw_text_in(
+                Fonts::BODY,
+                Rect::new(28 + label_w, y, area.w - 28 - label_w - 24, 24),
+                Align::Left,
+                &value,
+                palette::TEXT,
+            );
             y += 25;
         }
     }
