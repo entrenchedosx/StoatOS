@@ -1,0 +1,522 @@
+//! Pixel surfaces and the clipped, translated [`Canvas`] used for all drawing.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::color::{Color, blend_over};
+use crate::geom::{Point, Rect, Size};
+
+/// An owned ARGB pixel buffer.
+#[derive(Clone, Debug)]
+pub struct Surface {
+    width: i32,
+    height: i32,
+    pixels: Vec<u32>,
+}
+
+impl Surface {
+    /// Creates a fully transparent surface. Negative sizes become zero.
+    pub fn new(width: i32, height: i32) -> Self {
+        Self::filled(width, height, Color::TRANSPARENT)
+    }
+
+    pub fn filled(width: i32, height: i32, color: Color) -> Self {
+        let (width, height) = (width.max(0), height.max(0));
+        Self { width, height, pixels: vec![color.0; width as usize * height as usize] }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    pub fn size(&self) -> Size {
+        Size::new(self.width, self.height)
+    }
+
+    pub fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.width, self.height)
+    }
+
+    /// Row-major pixels; the stride equals [`width`](Self::width).
+    pub fn pixels(&self) -> &[u32] {
+        &self.pixels
+    }
+
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        &mut self.pixels
+    }
+
+    /// One scan line.
+    ///
+    /// # Panics
+    /// Panics if `y` is out of range.
+    pub fn row(&self, y: i32) -> &[u32] {
+        let w = self.width as usize;
+        &self.pixels[y as usize * w..(y as usize + 1) * w]
+    }
+
+    /// Pixel at `(x, y)` or `None` outside the surface.
+    pub fn get(&self, x: i32, y: i32) -> Option<u32> {
+        (x >= 0 && y >= 0 && x < self.width && y < self.height)
+            .then(|| self.pixels[y as usize * self.width as usize + x as usize])
+    }
+
+    /// Replaces the contents with a new (transparent) buffer of the given size.
+    pub fn resize(&mut self, width: i32, height: i32) {
+        *self = Self::new(width, height);
+    }
+
+    /// A canvas covering the whole surface.
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        let (w, h) = (self.width, self.height);
+        Canvas::new(&mut self.pixels, w, h, w as usize)
+    }
+}
+
+/// How a fill chooses its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paint {
+    Solid(Color),
+    /// Linear gradient from the first colour at the top to the second at the bottom.
+    Vertical(Color, Color),
+}
+
+impl Paint {
+    /// Colour for row `row` of a shape that is `height` rows tall.
+    pub fn at(&self, row: i32, height: i32) -> Color {
+        match *self {
+            Paint::Solid(c) => c,
+            Paint::Vertical(top, bottom) => {
+                if height <= 1 {
+                    top
+                } else {
+                    let t = (row.clamp(0, height - 1) as i64 * 255 / (height - 1) as i64) as u8;
+                    top.lerp(bottom, t)
+                }
+            }
+        }
+    }
+}
+
+impl From<Color> for Paint {
+    fn from(c: Color) -> Self {
+        Paint::Solid(c)
+    }
+}
+
+/// A mutable, clipped, origin-translated view onto a pixel buffer.
+///
+/// All drawing methods take coordinates in the canvas's *local* space, where
+/// `(0, 0)` is the top-left of the view; anything outside the clip is silently
+/// discarded. [`sub`](Canvas::sub) and [`clipped`](Canvas::clipped) create
+/// narrower views without copying pixels.
+pub struct Canvas<'a> {
+    pixels: &'a mut [u32],
+    stride: usize,
+    buf_w: i32,
+    buf_h: i32,
+    /// Local `(0, 0)` in buffer coordinates.
+    origin: Point,
+    /// Local extent of this view.
+    size: Size,
+    /// Visible area in buffer coordinates.
+    clip: Rect,
+}
+
+impl<'a> Canvas<'a> {
+    /// Wraps a pixel buffer of `width` x `height` pixels with `stride` pixels per row.
+    ///
+    /// # Panics
+    /// Panics if the buffer is too small for the stated geometry.
+    pub fn new(pixels: &'a mut [u32], width: i32, height: i32, stride: usize) -> Self {
+        let (width, height) = (width.max(0), height.max(0));
+        assert!(stride >= width as usize, "stride smaller than width");
+        let needed = if height == 0 { 0 } else { (height as usize - 1) * stride + width as usize };
+        assert!(pixels.len() >= needed, "pixel buffer too small");
+        Self {
+            pixels,
+            stride,
+            buf_w: width,
+            buf_h: height,
+            origin: Point::new(0, 0),
+            size: Size::new(width, height),
+            clip: Rect::new(0, 0, width, height),
+        }
+    }
+
+    /// Local size of the view.
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// Local bounds of the view: `(0, 0, w, h)`.
+    pub fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.size.w, self.size.h)
+    }
+
+    /// A child view covering `local` (clamped by this view's clip). Its local
+    /// origin is the top-left of `local`.
+    pub fn sub(&mut self, local: Rect) -> Canvas<'_> {
+        let view = local.translate(self.origin.x, self.origin.y);
+        Canvas {
+            pixels: &mut *self.pixels,
+            stride: self.stride,
+            buf_w: self.buf_w,
+            buf_h: self.buf_h,
+            origin: view.origin(),
+            size: local.size(),
+            clip: self.clip.intersection(&view),
+        }
+    }
+
+    /// A view with the same coordinates but a narrower clip.
+    pub fn clipped(&mut self, local: Rect) -> Canvas<'_> {
+        let area = local.translate(self.origin.x, self.origin.y);
+        Canvas {
+            pixels: &mut *self.pixels,
+            stride: self.stride,
+            buf_w: self.buf_w,
+            buf_h: self.buf_h,
+            origin: self.origin,
+            size: self.size,
+            clip: self.clip.intersection(&area),
+        }
+    }
+
+    /// Converts a local rectangle to buffer coordinates, intersected with the clip.
+    #[inline]
+    pub(crate) fn visible(&self, local: Rect) -> Rect {
+        local.translate(self.origin.x, self.origin.y).intersection(&self.clip)
+    }
+
+    /// The visible part of the view in local coordinates.
+    pub fn visible_local(&self) -> Rect {
+        self.clip.translate(-self.origin.x, -self.origin.y)
+    }
+
+    #[inline]
+    fn index(&self, bx: i32, by: i32) -> usize {
+        by as usize * self.stride + bx as usize
+    }
+
+    /// Mutable pixels of buffer row `by` over `[bx0, bx1)`. The caller must have
+    /// clipped the range with [`visible`](Self::visible).
+    #[inline]
+    pub(crate) fn span_mut(&mut self, by: i32, bx0: i32, bx1: i32) -> &mut [u32] {
+        debug_assert!(by >= 0 && by < self.buf_h && bx0 >= 0 && bx1 <= self.buf_w && bx0 <= bx1);
+        let start = self.index(bx0, by);
+        &mut self.pixels[start..start + (bx1 - bx0) as usize]
+    }
+
+    /// Reads a pixel at a local position (`None` if clipped away).
+    pub fn pixel(&self, x: i32, y: i32) -> Option<u32> {
+        let (bx, by) = (x + self.origin.x, y + self.origin.y);
+        self.clip.contains(Point::new(bx, by)).then(|| self.pixels[self.index(bx, by)])
+    }
+
+    /// Writes a pixel, replacing the old value (no blending).
+    pub fn set(&mut self, x: i32, y: i32, color: Color) {
+        let (bx, by) = (x + self.origin.x, y + self.origin.y);
+        if self.clip.contains(Point::new(bx, by)) {
+            let i = self.index(bx, by);
+            self.pixels[i] = color.0;
+        }
+    }
+
+    /// Composites a colour over the pixel at a local position.
+    pub fn put(&mut self, x: i32, y: i32, color: Color) {
+        let (bx, by) = (x + self.origin.x, y + self.origin.y);
+        if self.clip.contains(Point::new(bx, by)) {
+            let i = self.index(bx, by);
+            self.pixels[i] = blend_over(self.pixels[i], color.0);
+        }
+    }
+
+    /// Composites `color` over a pixel with extra `coverage` (0-255), for
+    /// anti-aliased edges.
+    pub(crate) fn put_coverage(&mut self, x: i32, y: i32, color: Color, coverage: u32) {
+        let (bx, by) = (x + self.origin.x, y + self.origin.y);
+        if self.clip.contains(Point::new(bx, by)) {
+            let i = self.index(bx, by);
+            self.pixels[i] = crate::color::blend_over_coverage(self.pixels[i], color.0, coverage);
+        }
+    }
+
+    /// Replaces the whole visible area with `color` (no blending).
+    pub fn clear(&mut self, color: Color) {
+        let clip = self.clip;
+        for by in clip.y..clip.bottom() {
+            self.span_mut(by, clip.x, clip.right()).fill(color.0);
+        }
+    }
+
+    /// Fills a rectangle, compositing translucent colours.
+    pub fn fill_rect(&mut self, rect: Rect, color: Color) {
+        self.fill_rect_paint(rect, Paint::Solid(color));
+    }
+
+    /// Fills a rectangle with a solid colour or vertical gradient.
+    pub fn fill_rect_paint(&mut self, rect: Rect, paint: Paint) {
+        let vis = self.visible(rect);
+        if vis.is_empty() {
+            return;
+        }
+        let (top, h) = (rect.y + self.origin.y, rect.h);
+        for by in vis.y..vis.bottom() {
+            let color = paint.at(by - top, h);
+            let span = self.span_mut(by, vis.x, vis.right());
+            if color.is_opaque() {
+                span.fill(color.0);
+            } else if color.a() != 0 {
+                for px in span {
+                    *px = blend_over(*px, color.0);
+                }
+            }
+        }
+    }
+
+    /// Horizontal line of `len` pixels starting at `(x, y)`.
+    pub fn hline(&mut self, x: i32, y: i32, len: i32, color: Color) {
+        self.fill_rect(Rect::new(x, y, len, 1), color);
+    }
+
+    /// Vertical line of `len` pixels starting at `(x, y)`.
+    pub fn vline(&mut self, x: i32, y: i32, len: i32, color: Color) {
+        self.fill_rect(Rect::new(x, y, 1, len), color);
+    }
+
+    /// Rectangle outline `thickness` pixels wide, drawn inside `rect`.
+    pub fn stroke_rect(&mut self, rect: Rect, thickness: i32, color: Color) {
+        let t = thickness.clamp(0, rect.w.min(rect.h) / 2 + 1);
+        if t == 0 || rect.is_empty() {
+            return;
+        }
+        let (top, rest) = rect.split_top(t);
+        let (middle, bottom) = rest.split_bottom(t);
+        self.fill_rect(top, color);
+        self.fill_rect(bottom, color);
+        let (left, rest) = middle.split_left(t);
+        let (_, right) = rest.split_right(t);
+        self.fill_rect(left, color);
+        self.fill_rect(right, color);
+    }
+
+    /// 1-pixel line between two points (Bresenham), composited.
+    pub fn line(&mut self, a: Point, b: Point, color: Color) {
+        let (mut x, mut y) = (a.x, a.y);
+        let dx = (b.x - a.x).abs();
+        let dy = -(b.y - a.y).abs();
+        let sx = if a.x < b.x { 1 } else { -1 };
+        let sy = if a.y < b.y { 1 } else { -1 };
+        let mut err = dx + dy;
+        loop {
+            self.put(x, y, color);
+            if x == b.x && y == b.y {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+
+    /// Copies `src` (all of it) to `dst`, compositing per pixel alpha.
+    pub fn blit(&mut self, src: &Surface, dst: Point) {
+        self.blit_rect(src, src.bounds(), dst);
+    }
+
+    /// Copies a sub-rectangle of `src` to `dst`, compositing per pixel alpha.
+    pub fn blit_rect(&mut self, src: &Surface, src_rect: Rect, dst: Point) {
+        self.blit_impl(src, src_rect, dst, false);
+    }
+
+    /// Like [`blit_rect`](Self::blit_rect) but treats the source as opaque and
+    /// copies rows verbatim (much faster; used for window interiors).
+    pub fn blit_opaque(&mut self, src: &Surface, src_rect: Rect, dst: Point) {
+        self.blit_impl(src, src_rect, dst, true);
+    }
+
+    fn blit_impl(&mut self, src: &Surface, src_rect: Rect, dst: Point, opaque: bool) {
+        let src_rect = src_rect.intersection(&src.bounds());
+        let dst_rect = Rect::new(dst.x, dst.y, src_rect.w, src_rect.h);
+        let vis = self.visible(dst_rect);
+        if vis.is_empty() {
+            return;
+        }
+        // Offset from buffer coordinates back to the source.
+        let dx = src_rect.x - (dst.x + self.origin.x);
+        let dy = src_rect.y - (dst.y + self.origin.y);
+        for by in vis.y..vis.bottom() {
+            let sy = by + dy;
+            let sx0 = vis.x + dx;
+            let src_row = &src.row(sy)[sx0 as usize..(sx0 + vis.w) as usize];
+            let out = self.span_mut(by, vis.x, vis.right());
+            if opaque {
+                out.copy_from_slice(src_row);
+            } else {
+                for (d, &s) in out.iter_mut().zip(src_row) {
+                    *d = blend_over(*d, s);
+                }
+            }
+        }
+    }
+
+    /// Multiplies the alpha of every pixel in `rect` by `factor / 255`.
+    pub fn fade_rect(&mut self, rect: Rect, factor: u8) {
+        let vis = self.visible(rect);
+        for by in vis.y..vis.bottom() {
+            for px in self.span_mut(by, vis.x, vis.right()) {
+                *px = Color(*px).fade(factor).0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: Color = Color::rgb(255, 0, 0);
+    const BLUE: Color = Color::rgb(0, 0, 255);
+
+    fn count(s: &Surface, color: Color) -> usize {
+        s.pixels().iter().filter(|&&p| p == color.0).count()
+    }
+
+    #[test]
+    fn fill_rect_clips_to_surface() {
+        let mut s = Surface::filled(10, 10, Color::BLACK);
+        s.canvas().fill_rect(Rect::new(-5, -5, 10, 10), RED);
+        assert_eq!(count(&s, RED), 25);
+        s.canvas().fill_rect(Rect::new(8, 8, 10, 10), BLUE);
+        assert_eq!(count(&s, BLUE), 4);
+    }
+
+    #[test]
+    fn sub_canvas_translates_and_clips() {
+        let mut s = Surface::filled(20, 20, Color::BLACK);
+        {
+            let mut c = s.canvas();
+            let mut sub = c.sub(Rect::new(5, 5, 6, 6));
+            assert_eq!(sub.size(), Size::new(6, 6));
+            sub.fill_rect(Rect::new(0, 0, 100, 100), RED); // clipped to the 6x6 view
+        }
+        assert_eq!(count(&s, RED), 36);
+        assert_eq!(s.get(5, 5), Some(RED.0));
+        assert_eq!(s.get(10, 10), Some(RED.0));
+        assert_eq!(s.get(11, 11), Some(Color::BLACK.0));
+        assert_eq!(s.get(4, 5), Some(Color::BLACK.0));
+    }
+
+    #[test]
+    fn nested_sub_canvases_compose() {
+        let mut s = Surface::filled(30, 30, Color::BLACK);
+        {
+            let mut c = s.canvas();
+            let mut a = c.sub(Rect::new(10, 10, 15, 15));
+            let mut b = a.sub(Rect::new(2, 2, 5, 5));
+            b.set(0, 0, RED);
+            b.set(-1, 0, BLUE); // clipped
+        }
+        assert_eq!(s.get(12, 12), Some(RED.0));
+        assert_eq!(count(&s, BLUE), 0);
+    }
+
+    #[test]
+    fn translucent_fill_blends() {
+        let mut s = Surface::filled(4, 1, Color::BLACK);
+        s.canvas().fill_rect(Rect::new(0, 0, 4, 1), Color::rgba(255, 255, 255, 128));
+        let p = Color(s.get(0, 0).unwrap());
+        assert!((p.r() as i32 - 128).abs() <= 1 && p.a() == 255);
+    }
+
+    #[test]
+    fn vertical_gradient_runs_top_to_bottom() {
+        let mut s = Surface::new(2, 11);
+        s.canvas().fill_rect_paint(Rect::new(0, 0, 2, 11), Paint::Vertical(Color::BLACK, Color::WHITE));
+        assert_eq!(Color(s.get(0, 0).unwrap()).r(), 0);
+        assert_eq!(Color(s.get(0, 10).unwrap()).r(), 255);
+        let mid = Color(s.get(1, 5).unwrap()).r() as i32;
+        assert!((mid - 128).abs() <= 2);
+        // Monotonic.
+        let mut prev = 0;
+        for y in 0..11 {
+            let v = Color(s.get(0, y).unwrap()).r();
+            assert!(v >= prev);
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn blit_composites_and_clips() {
+        let mut dst = Surface::filled(6, 6, Color::BLACK);
+        let mut src = Surface::new(4, 4);
+        src.canvas().fill_rect(Rect::new(0, 0, 4, 4), RED);
+        src.canvas().set(0, 0, Color::TRANSPARENT);
+        dst.canvas().blit(&src, Point::new(4, 4)); // only a 2x2 corner is visible
+        assert_eq!(count(&dst, RED), 3, "a 2x2 corner is visible and its top-left source pixel is transparent");
+        dst.canvas().blit(&src, Point::new(0, 0));
+        assert_eq!(dst.get(0, 0), Some(Color::BLACK.0), "transparent source pixel leaves the background");
+        assert_eq!(dst.get(1, 1), Some(RED.0));
+    }
+
+    #[test]
+    fn blit_opaque_copies_rows() {
+        let mut dst = Surface::filled(8, 8, Color::BLACK);
+        let src = Surface::filled(3, 3, BLUE);
+        dst.canvas().blit_opaque(&src, Rect::new(1, 1, 2, 2), Point::new(-1, 6));
+        // Visible part: 1 column x 2 rows at the bottom-left.
+        assert_eq!(count(&dst, BLUE), 2);
+        assert_eq!(dst.get(0, 6), Some(BLUE.0));
+        assert_eq!(dst.get(0, 7), Some(BLUE.0));
+    }
+
+    #[test]
+    fn stroke_rect_draws_a_frame() {
+        let mut s = Surface::filled(10, 10, Color::BLACK);
+        s.canvas().stroke_rect(Rect::new(1, 1, 8, 8), 1, RED);
+        assert_eq!(count(&s, RED), 28);
+        assert_eq!(s.get(4, 4), Some(Color::BLACK.0));
+        assert_eq!(s.get(1, 1), Some(RED.0));
+    }
+
+    #[test]
+    fn line_hits_endpoints_and_stays_connected() {
+        let mut s = Surface::filled(20, 20, Color::BLACK);
+        s.canvas().line(Point::new(2, 3), Point::new(17, 11), RED);
+        assert_eq!(s.get(2, 3), Some(RED.0));
+        assert_eq!(s.get(17, 11), Some(RED.0));
+        assert_eq!(count(&s, RED), 16, "one pixel per column for a shallow line");
+        s.canvas().line(Point::new(5, 15), Point::new(5, 15), BLUE);
+        assert_eq!(s.get(5, 15), Some(BLUE.0));
+    }
+
+    #[test]
+    fn zero_sized_and_out_of_range_operations_are_safe() {
+        let mut s = Surface::new(0, 0);
+        s.canvas().fill_rect(Rect::new(0, 0, 5, 5), RED);
+        s.canvas().clear(RED);
+        let mut t = Surface::new(5, 5);
+        t.canvas().blit(&s, Point::new(0, 0));
+        t.canvas().fill_rect(Rect::new(100, 100, 5, 5), RED);
+        assert_eq!(count(&t, RED), 0);
+    }
+
+    #[test]
+    fn fade_rect_scales_alpha() {
+        let mut s = Surface::filled(2, 2, RED);
+        s.canvas().fade_rect(Rect::new(0, 0, 1, 2), 128);
+        assert!((Color(s.get(0, 0).unwrap()).a() as i32 - 128).abs() <= 1);
+        assert_eq!(Color(s.get(1, 0).unwrap()).a(), 255);
+    }
+}

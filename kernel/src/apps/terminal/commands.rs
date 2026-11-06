@@ -1,0 +1,701 @@
+//! Terminal commands.
+//!
+//! Every command operates on real kernel services: the virtual file system,
+//! the timer, the frame allocator and heap, CPU identification, the kernel log
+//! and the window manager (through requests). Output goes into an [`Out`]
+//! buffer so the caller can either display it or redirect it to a file.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use tiger_util::datetime::WEEKDAY_NAMES;
+use tiger_util::human;
+use tiger_vfs::{NodeKind, VfsError, path};
+
+use super::{Line, Span};
+use crate::apps::{AppCtx, AppKind, Request};
+use crate::ui::theme::palette;
+use crate::{fs, sysinfo, time};
+
+/// Output produced by a command.
+#[derive(Default)]
+pub struct Out {
+    pub lines: Vec<Line>,
+}
+
+impl Out {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn line(&mut self, text: impl Into<String>) {
+        self.lines.push(Line::plain(text, palette::TERM_TEXT));
+    }
+
+    pub fn dim(&mut self, text: impl Into<String>) {
+        self.lines.push(Line::plain(text, palette::TEXT_DIM));
+    }
+
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.lines.push(Line::plain(text, palette::TERM_ERROR));
+    }
+
+    pub fn ok(&mut self, text: impl Into<String>) {
+        self.lines.push(Line::plain(text, palette::TERM_OK));
+    }
+
+    pub fn spans(&mut self, spans: Vec<Span>) {
+        self.lines.push(Line { spans });
+    }
+
+    /// The output as plain text, one line per row (for redirection).
+    pub fn to_plain_text(&self) -> String {
+        let mut text = String::new();
+        for line in &self.lines {
+            for span in &line.spans {
+                text.push_str(&span.text);
+            }
+            text.push('\n');
+        }
+        text
+    }
+}
+
+/// What the terminal should do after a command.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    ClearScreen,
+}
+
+/// State a command can read or change.
+pub struct Shell<'a, 'b> {
+    pub cwd: &'a mut String,
+    pub history: &'a [String],
+    pub ctx: &'a mut AppCtx<'b>,
+}
+
+type Handler = fn(&[String], &mut Shell, &mut Out) -> Flow;
+
+struct Command {
+    name: &'static str,
+    usage: &'static str,
+    help: &'static str,
+    run: Handler,
+}
+
+const COMMANDS: &[Command] = &[
+    Command { name: "help", usage: "help [command]", help: "list commands or describe one", run: cmd_help },
+    Command { name: "clear", usage: "clear", help: "clear the screen (Ctrl+L)", run: cmd_clear },
+    Command { name: "echo", usage: "echo [-n] [text...]", help: "print text; redirect with > or >>", run: cmd_echo },
+    Command { name: "about", usage: "about", help: "summarise this system", run: cmd_about },
+    Command { name: "uptime", usage: "uptime", help: "time since boot (from the PIT timer)", run: cmd_uptime },
+    Command { name: "mem", usage: "mem", help: "physical frames and kernel heap statistics", run: cmd_mem },
+    Command { name: "ls", usage: "ls [-l] [path...]", help: "list directory contents", run: cmd_ls },
+    Command { name: "cat", usage: "cat file...", help: "print files", run: cmd_cat },
+    Command { name: "pwd", usage: "pwd", help: "print the working directory", run: cmd_pwd },
+    Command { name: "cd", usage: "cd [path]", help: "change directory", run: cmd_cd },
+    Command { name: "mkdir", usage: "mkdir [-p] dir...", help: "create directories", run: cmd_mkdir },
+    Command { name: "touch", usage: "touch file...", help: "create empty files", run: cmd_touch },
+    Command { name: "rm", usage: "rm [-r] path...", help: "remove files or directories", run: cmd_rm },
+    Command { name: "cp", usage: "cp source dest", help: "copy a file", run: cmd_cp },
+    Command { name: "mv", usage: "mv source dest", help: "move or rename a file", run: cmd_mv },
+    Command { name: "stat", usage: "stat path...", help: "show file information", run: cmd_stat },
+    Command { name: "head", usage: "head [-n N] file", help: "first lines of a file", run: cmd_head },
+    Command { name: "tail", usage: "tail [-n N] file", help: "last lines of a file", run: cmd_tail },
+    Command { name: "wc", usage: "wc file...", help: "count lines, words and bytes", run: cmd_wc },
+    Command { name: "grep", usage: "grep pattern file...", help: "print lines containing text", run: cmd_grep },
+    Command { name: "hexdump", usage: "hexdump file", help: "show the first 256 bytes in hex", run: cmd_hexdump },
+    Command { name: "date", usage: "date", help: "current UTC date and time (from the RTC)", run: cmd_date },
+    Command { name: "cpu", usage: "cpu", help: "processor identification", run: cmd_cpu },
+    Command { name: "display", usage: "display", help: "framebuffer information", run: cmd_display },
+    Command { name: "dmesg", usage: "dmesg [-n lines]", help: "kernel log", run: cmd_dmesg },
+    Command { name: "mounts", usage: "mounts", help: "list mounted file systems", run: cmd_mounts },
+    Command { name: "ver", usage: "ver", help: "TigerOS version and build", run: cmd_ver },
+    Command { name: "open", usage: "open app [file]", help: "launch terminal, files, notes, settings or about", run: cmd_open },
+    Command { name: "history", usage: "history", help: "commands entered in this terminal", run: cmd_history },
+    Command { name: "reboot", usage: "reboot", help: "restart the machine", run: cmd_reboot },
+    Command { name: "shutdown", usage: "shutdown", help: "power off", run: cmd_shutdown },
+    Command { name: "exit", usage: "exit", help: "close this terminal", run: cmd_exit },
+];
+
+/// All command names (for tab completion).
+pub fn command_names() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|c| c.name)
+}
+
+/// Runs one parsed command.
+pub fn run(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let Some(name) = args.first() else { return Flow::Continue };
+    match COMMANDS.iter().find(|c| c.name == name) {
+        Some(command) => (command.run)(&args[1..], shell, out),
+        None => {
+            out.error(format!("{name}: command not found. Type 'help' for a list of commands."));
+            Flow::Continue
+        }
+    }
+}
+
+/// Resolves a user-supplied path against the working directory.
+pub fn resolve(cwd: &str, p: &str) -> Result<String, VfsError> {
+    path::normalize(cwd, p)
+}
+
+fn fail(out: &mut Out, what: &str, e: VfsError) {
+    out.error(format!("{what}: {e}"));
+}
+
+/// Splits leading `-x` style flags from the arguments.
+fn flags(args: &[String]) -> (Vec<char>, &[String]) {
+    let split = args.iter().position(|a| !(a.starts_with('-') && a.len() > 1)).unwrap_or(args.len());
+    let flags = args[..split].iter().flat_map(|a| a[1..].chars()).collect();
+    (flags, &args[split..])
+}
+
+/// Parses `-n N` from the front; returns `(count, rest)`.
+fn count_option<'a>(args: &'a [String], default: usize, out: &mut Out) -> Option<(usize, &'a [String])> {
+    if args.first().map(String::as_str) == Some("-n") {
+        match args.get(1).and_then(|v| v.parse::<usize>().ok()) {
+            Some(n) => return Some((n, &args[2..])),
+            None => {
+                out.error("-n needs a number");
+                return None;
+            }
+        }
+    }
+    Some((default, args))
+}
+
+fn read_text(cwd: &str, name: &str, out: &mut Out) -> Option<String> {
+    let full = match resolve(cwd, name) {
+        Ok(p) => p,
+        Err(e) => {
+            fail(out, name, e);
+            return None;
+        }
+    };
+    match fs::with(|v| v.read_file(&full)) {
+        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) => {
+            fail(out, name, e);
+            None
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ system */
+
+fn cmd_help(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    if let Some(name) = args.first() {
+        match COMMANDS.iter().find(|c| c.name == name) {
+            Some(c) => {
+                out.line(format!("usage: {}", c.usage));
+                out.dim(c.help);
+            }
+            None => out.error(format!("help: no such command: {name}")),
+        }
+        return Flow::Continue;
+    }
+    out.spans(alloc::vec![Span::new("Tiger Terminal commands", palette::TERM_OK)]);
+    for c in COMMANDS {
+        out.spans(alloc::vec![
+            Span::new(format!("  {:<9}", c.name), palette::TERM_DIR),
+            Span::new(c.help, palette::TERM_TEXT),
+        ]);
+    }
+    out.dim("Redirect output with > or >>, quote with '...' or \"...\". Tab completes commands and paths.");
+    Flow::Continue
+}
+
+fn cmd_clear(_: &[String], _: &mut Shell, _: &mut Out) -> Flow {
+    Flow::ClearScreen
+}
+
+fn cmd_echo(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let (newline, rest) = match args.first().map(String::as_str) {
+        Some("-n") => (false, &args[1..]),
+        _ => (true, args),
+    };
+    let text = rest.join(" ");
+    if newline {
+        out.line(text);
+    } else {
+        // Without a trailing newline the only difference is in redirected files.
+        out.lines.push(Line::plain(text, palette::TERM_TEXT));
+    }
+    Flow::Continue
+}
+
+fn cmd_about(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let b = crate::boot::info();
+    let m = crate::memory::stats();
+    let cpu = crate::arch::cpu::info();
+    let label = |k: &str, v: String, out: &mut Out| {
+        out.spans(alloc::vec![Span::new(format!("  {k:<13}"), palette::TERM_DIR), Span::new(v, palette::TERM_TEXT)]);
+    };
+    out.spans(alloc::vec![Span::new("TigerOS ", palette::TERM_OK), Span::new(format!("{} — Tiger Desktop", sysinfo::Build::VERSION), palette::TERM_TEXT)]);
+    label("Kernel", format!("x86-64 monolithic, Rust no_std, build {}", sysinfo::Build::revision()), out);
+    label("Boot", format!("{} {} via {}", b.bootloader_name, b.bootloader_version, b.firmware.name()), out);
+    label("CPU", String::from(cpu.brand()), out);
+    label("Memory", format!("{} used / {} usable", human::bytes(m.used_bytes()), human::bytes(m.usable_bytes)), out);
+    label("Uptime", human::duration(time::uptime_ms() / 1000), out);
+    label("Programs", String::from("kernel-resident (no userspace processes yet)"), out);
+    label("Storage", String::from("RAM filesystem only; nothing persists"), out);
+    Flow::Continue
+}
+
+fn cmd_uptime(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let secs = time::uptime_ms() / 1000;
+    out.line(format!("up {} ({} timer ticks at {} Hz)", human::duration(secs), time::ticks(), time::tick_hz()));
+    Flow::Continue
+}
+
+fn cmd_mem(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    for line in sysinfo::meminfo_text().lines() {
+        out.line(line);
+    }
+    Flow::Continue
+}
+
+fn cmd_cpu(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    for line in sysinfo::cpuinfo_text().lines() {
+        out.line(line);
+    }
+    Flow::Continue
+}
+
+fn cmd_display(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    for line in sysinfo::display_text().lines() {
+        out.line(line);
+    }
+    Flow::Continue
+}
+
+fn cmd_ver(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    out.line(sysinfo::version_line());
+    Flow::Continue
+}
+
+fn cmd_date(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    match time::wall_clock() {
+        Some(t) => {
+            let month = tiger_util::datetime::MONTH_NAMES[usize::from(t.month - 1)];
+            out.line(format!(
+                "{} {} {:>2} {:02}:{:02}:{:02} UTC {}",
+                WEEKDAY_NAMES[usize::from(t.weekday())],
+                month,
+                t.day,
+                t.hour,
+                t.minute,
+                t.second,
+                t.year
+            ));
+        }
+        None => out.error("date: the hardware clock does not hold a valid date"),
+    }
+    Flow::Continue
+}
+
+fn cmd_dmesg(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let Some((count, _)) = count_option(args, 40, out) else { return Flow::Continue };
+    let log = sysinfo::kernel_log_text();
+    let lines: Vec<&str> = log.lines().collect();
+    for line in &lines[lines.len().saturating_sub(count)..] {
+        out.dim(*line);
+    }
+    Flow::Continue
+}
+
+fn cmd_mounts(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let rows: Vec<(String, String)> = fs::with(|v| v.mounts().map(|(p, n)| (p.to_string(), n.to_string())).collect());
+    for (point, name) in rows {
+        out.line(format!("{name:<8} on {point}"));
+    }
+    Flow::Continue
+}
+
+fn cmd_history(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    for (i, entry) in shell.history.iter().enumerate() {
+        out.line(format!("{:>4}  {entry}", i + 1));
+    }
+    Flow::Continue
+}
+
+fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let Some(name) = args.first() else {
+        out.error("usage: open terminal|files|notes|settings|about [path]");
+        return Flow::Continue;
+    };
+    let lowered = name.to_lowercase();
+    let kind = AppKind::ALL.into_iter().find(|k| {
+        let full = k.name().to_lowercase();
+        full == lowered || full.trim_start_matches("tiger ") == lowered
+    });
+    match kind {
+        Some(kind) => {
+            let arg = args.get(1).and_then(|p| resolve(shell.cwd, p).ok());
+            shell.ctx.request(Request::Open { kind, arg });
+            out.ok(format!("opening {}", kind.name()));
+        }
+        None => out.error(format!("open: unknown application {name:?}")),
+    }
+    Flow::Continue
+}
+
+fn cmd_reboot(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    out.line("restarting...");
+    shell.ctx.request(Request::Reboot);
+    Flow::Continue
+}
+
+fn cmd_shutdown(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    out.line("powering off...");
+    shell.ctx.request(Request::Shutdown);
+    Flow::Continue
+}
+
+fn cmd_exit(_: &[String], shell: &mut Shell, _: &mut Out) -> Flow {
+    shell.ctx.request(Request::CloseWindow);
+    Flow::Continue
+}
+
+/* -------------------------------------------------------------- filesystem */
+
+fn cmd_pwd(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    out.line(shell.cwd.clone());
+    Flow::Continue
+}
+
+fn cmd_cd(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let target = args.first().map_or("/home/tiger", String::as_str);
+    match resolve(shell.cwd, target) {
+        Ok(full) => {
+            if fs::with(|v| v.is_dir(&full)) {
+                *shell.cwd = full;
+            } else if fs::with(|v| v.exists(&full)) {
+                fail(out, target, VfsError::NotADirectory);
+            } else {
+                fail(out, target, VfsError::NotFound);
+            }
+        }
+        Err(e) => fail(out, target, e),
+    }
+    Flow::Continue
+}
+
+fn cmd_ls(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let (flags, paths) = flags(args);
+    let long = flags.contains(&'l');
+    let targets: Vec<&str> = if paths.is_empty() { alloc::vec!["."] } else { paths.iter().map(String::as_str).collect() };
+    let multiple = targets.len() > 1;
+    for target in targets {
+        let full = match resolve(shell.cwd, target) {
+            Ok(p) => p,
+            Err(e) => {
+                fail(out, target, e);
+                continue;
+            }
+        };
+        let listing = fs::with(|v| -> Result<_, VfsError> {
+            let meta = v.metadata(&full)?;
+            let entries = if meta.kind == NodeKind::Directory { Some(v.read_dir(&full)?) } else { None };
+            Ok((meta, entries))
+        });
+        match listing {
+            Ok((meta, Some(entries))) => {
+                if multiple {
+                    out.dim(format!("{full}:"));
+                }
+                if long {
+                    for e in &entries {
+                        let (kind, color) = if e.kind == NodeKind::Directory { ('d', palette::TERM_DIR) } else { ('-', palette::TERM_TEXT) };
+                        out.spans(alloc::vec![
+                            Span::new(format!("{kind}  {:>9}  ", if e.kind == NodeKind::Directory { String::from("-") } else { e.size.to_string() }), palette::TEXT_DIM),
+                            Span::new(e.name.clone(), color),
+                        ]);
+                    }
+                } else {
+                    let spans: Vec<Span> = entries
+                        .iter()
+                        .flat_map(|e| {
+                            let color = if e.kind == NodeKind::Directory { palette::TERM_DIR } else { palette::TERM_TEXT };
+                            [Span::new(if e.kind == NodeKind::Directory { format!("{}/", e.name) } else { e.name.clone() }, color), Span::new("  ", color)]
+                        })
+                        .collect();
+                    if !spans.is_empty() {
+                        out.spans(spans);
+                    }
+                }
+                if entries.is_empty() {
+                    out.dim("(empty)");
+                }
+            }
+            Ok((meta, None)) => {
+                if long {
+                    out.line(format!("-  {:>9}  {full}", meta.size));
+                } else {
+                    out.line(full);
+                }
+            }
+            Err(e) => fail(out, target, e),
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_cat(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if args.is_empty() {
+        out.error("usage: cat file...");
+    }
+    for name in args {
+        let Ok(full) = resolve(shell.cwd, name) else {
+            out.error(format!("{name}: invalid path"));
+            continue;
+        };
+        match fs::with(|v| v.read_file(&full)) {
+            Ok(bytes) if bytes.contains(&0) => out.error(format!("{name}: binary file (try hexdump)")),
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let body = text.strip_suffix('\n').unwrap_or(&text);
+                if bytes.is_empty() {
+                    continue;
+                }
+                for line in body.split('\n') {
+                    out.line(line.replace('\r', ""));
+                }
+            }
+            Err(e) => fail(out, name, e),
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_mkdir(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let (flags, dirs) = flags(args);
+    if dirs.is_empty() {
+        out.error("usage: mkdir [-p] dir...");
+    }
+    for name in dirs {
+        match resolve(shell.cwd, name) {
+            Ok(full) => {
+                let result = fs::with(|v| if flags.contains(&'p') { v.create_dir_all(&full) } else { v.create_dir(&full) });
+                if let Err(e) = result {
+                    fail(out, name, e);
+                }
+            }
+            Err(e) => fail(out, name, e),
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_touch(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if args.is_empty() {
+        out.error("usage: touch file...");
+    }
+    for name in args {
+        match resolve(shell.cwd, name) {
+            Ok(full) => {
+                let result = fs::with(|v| if v.exists(&full) { Ok(()) } else { v.write_file(&full, b"") });
+                if let Err(e) = result {
+                    fail(out, name, e);
+                }
+            }
+            Err(e) => fail(out, name, e),
+        }
+    }
+    Flow::Continue
+}
+
+fn remove_recursive(vfs: &mut tiger_vfs::Vfs, full: &str) -> Result<(), VfsError> {
+    if vfs.is_dir(full) {
+        for entry in vfs.read_dir(full)? {
+            remove_recursive(vfs, &path::join(full, &entry.name))?;
+        }
+    }
+    vfs.remove(full)
+}
+
+fn cmd_rm(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let (flags, targets) = flags(args);
+    if targets.is_empty() {
+        out.error("usage: rm [-r] path...");
+    }
+    for name in targets {
+        match resolve(shell.cwd, name) {
+            Ok(full) => {
+                if full == "/" {
+                    out.error("rm: refusing to remove the root directory");
+                    continue;
+                }
+                let result = fs::with(|v| if flags.contains(&'r') { remove_recursive(v, &full) } else { v.remove(&full) });
+                if let Err(e) = result {
+                    fail(out, name, e);
+                }
+            }
+            Err(e) => fail(out, name, e),
+        }
+    }
+    Flow::Continue
+}
+
+/// Resolves the destination of cp/mv: into a directory keeps the source name.
+fn destination(cwd: &str, source: &str, dest: &str) -> Result<String, VfsError> {
+    let dest_full = resolve(cwd, dest)?;
+    if fs::with(|v| v.is_dir(&dest_full)) {
+        let name = path::split_parent(&resolve(cwd, source)?).map(|(_, n)| n.to_string()).ok_or(VfsError::InvalidPath)?;
+        Ok(path::join(&dest_full, &name))
+    } else {
+        Ok(dest_full)
+    }
+}
+
+fn copy_file(shell: &Shell, args: &[String], verb: &str, out: &mut Out) -> Option<(String, String)> {
+    let [source, dest] = args else {
+        out.error(format!("usage: {verb} source dest"));
+        return None;
+    };
+    let src = resolve(shell.cwd, source).map_err(|e| fail(out, source, e)).ok()?;
+    let dst = destination(shell.cwd, source, dest).map_err(|e| fail(out, dest, e)).ok()?;
+    let result = fs::with(|v| {
+        if v.is_dir(&src) {
+            return Err(VfsError::IsADirectory);
+        }
+        let data = v.read_file(&src)?;
+        v.write_file(&dst, &data)
+    });
+    match result {
+        Ok(()) => Some((src, dst)),
+        Err(e) => {
+            fail(out, source, e);
+            None
+        }
+    }
+}
+
+fn cmd_cp(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    copy_file(shell, args, "cp", out);
+    Flow::Continue
+}
+
+fn cmd_mv(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if let Some((src, dst)) = copy_file(shell, args, "mv", out) {
+        if src != dst {
+            if let Err(e) = fs::with(|v| v.remove(&src)) {
+                fail(out, &src, e);
+            }
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_stat(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if args.is_empty() {
+        out.error("usage: stat path...");
+    }
+    for name in args {
+        match resolve(shell.cwd, name).and_then(|full| fs::with(|v| v.metadata(&full)).map(|m| (full, m))) {
+            Ok((full, m)) => {
+                out.line(format!("  path: {full}"));
+                out.line(format!("  type: {}", if m.kind == NodeKind::Directory { "directory" } else { "regular file" }));
+                out.line(format!("  size: {} bytes ({})", m.size, human::bytes(m.size)));
+                out.line(format!("  mode: {}", if m.read_only { "read-only" } else { "read/write" }));
+            }
+            Err(e) => fail(out, name, e),
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_head(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let Some((count, rest)) = count_option(args, 10, out) else { return Flow::Continue };
+    let Some(name) = rest.first() else {
+        out.error("usage: head [-n N] file");
+        return Flow::Continue;
+    };
+    if let Some(text) = read_text(shell.cwd, name, out) {
+        for line in text.lines().take(count) {
+            out.line(line);
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_tail(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let Some((count, rest)) = count_option(args, 10, out) else { return Flow::Continue };
+    let Some(name) = rest.first() else {
+        out.error("usage: tail [-n N] file");
+        return Flow::Continue;
+    };
+    if let Some(text) = read_text(shell.cwd, name, out) {
+        let lines: Vec<&str> = text.lines().collect();
+        for line in &lines[lines.len().saturating_sub(count)..] {
+            out.line(*line);
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_wc(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if args.is_empty() {
+        out.error("usage: wc file...");
+    }
+    for name in args {
+        if let Some(text) = read_text(shell.cwd, name, out) {
+            out.line(format!("{:>7} {:>7} {:>7} {name}", text.lines().count(), text.split_whitespace().count(), text.len()));
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_grep(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let Some((pattern, files)) = args.split_first() else {
+        out.error("usage: grep pattern file...");
+        return Flow::Continue;
+    };
+    let show_names = files.len() > 1;
+    let mut matches = 0;
+    for name in files {
+        if let Some(text) = read_text(shell.cwd, name, out) {
+            for (number, line) in text.lines().enumerate().filter(|(_, l)| l.contains(pattern.as_str())) {
+                matches += 1;
+                if show_names {
+                    out.line(format!("{name}:{}: {line}", number + 1));
+                } else {
+                    out.line(format!("{}: {line}", number + 1));
+                }
+            }
+        }
+    }
+    if matches == 0 && !files.is_empty() {
+        out.dim("(no matches)");
+    }
+    Flow::Continue
+}
+
+fn cmd_hexdump(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let Some(name) = args.first() else {
+        out.error("usage: hexdump file");
+        return Flow::Continue;
+    };
+    let result = resolve(shell.cwd, name).and_then(|full| fs::with(|v| v.read_file(&full)));
+    match result {
+        Ok(bytes) => {
+            for (row, chunk) in bytes.chunks(16).take(16).enumerate() {
+                let hex: String = (0..16).map(|i| chunk.get(i).map_or(String::from("  "), |b| format!("{b:02x}")) + if i == 7 { "  " } else { " " }).collect();
+                let ascii: String = chunk.iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { '.' }).collect();
+                out.spans(alloc::vec![
+                    Span::new(format!("{:08x}  ", row * 16), palette::TEXT_DIM),
+                    Span::new(hex, palette::TERM_TEXT),
+                    Span::new(format!(" |{ascii}|"), palette::TERM_DIR),
+                ]);
+            }
+            if bytes.len() > 256 {
+                out.dim(format!("... {} more bytes", bytes.len() - 256));
+            }
+        }
+        Err(e) => fail(out, name, e),
+    }
+    Flow::Continue
+}

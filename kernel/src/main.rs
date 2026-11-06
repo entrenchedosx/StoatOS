@@ -10,22 +10,38 @@
 
 extern crate alloc;
 
+mod acpi;
+mod apps;
 mod arch;
 mod boot;
+mod clipboard;
+mod desktop;
+mod display;
+mod drivers;
 mod fatal;
+mod fs;
+mod input;
 mod log;
 mod memory;
 mod panic;
+mod panic_screen;
+mod power;
 mod sync;
+mod sysinfo;
 mod time;
+mod ui;
+mod wm;
 
-/// TigerOS version string.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+use alloc::vec::Vec;
+
+use display::Display;
+use tiger_gfx::geom::Rect;
+use wm::SystemAction;
 
 /// Kernel entry, called from `_start` on the boot stack with interrupts disabled.
 pub extern "C" fn kernel_main() -> ! {
     arch::serial::init();
-    log::info!("kernel", "TigerOS {} starting (git {} {})", VERSION, env!("TIGEROS_GIT_COMMIT"), env!("TIGEROS_GIT_DIRTY"));
+    log::info!("kernel", "TigerOS {} starting (git {} {})", sysinfo::Build::VERSION, sysinfo::Build::GIT_COMMIT, sysinfo::Build::GIT_STATE);
 
     let boot = boot::init();
     memory::set_hhdm_offset(boot.hhdm_offset);
@@ -53,10 +69,37 @@ pub extern "C" fn kernel_main() -> ! {
     memory::init(boot);
     memory::selftest::run();
 
+    let report = fs::init(boot.initramfs);
+    log::info!("vfs", "root filesystem ready ({} files from the initramfs)", report.files);
+
     arch::pic::init();
     time::init();
     let apic = arch::apic::init_virtual_wire();
     log::info!("apic", "local APIC {:?}, id {}, version {:#x}", apic.mode, apic.id, apic.version);
+
+    let Some(fb) = boot.framebuffer else {
+        log::error!("display", "the bootloader provided no framebuffer; nothing to draw on");
+        arch::enable_interrupts();
+        loop {
+            arch::wait_for_interrupt();
+        }
+    };
+    // SAFETY: `fb` is the bootloader's framebuffer, mapped by `memory::paging`;
+    // the display is the only code that draws to it.
+    let mut display = match unsafe { Display::new(&fb) } {
+        Ok(d) => d,
+        Err(e) => panic!("unusable framebuffer: {e}"),
+    };
+    panic_screen::install(fb);
+    log::info!("display", "{}x{} {} bpp framebuffer, write-combined", fb.width, fb.height, fb.bits_per_pixel);
+
+    let ps2 = drivers::ps2::init(fb.width as i32, fb.height as i32);
+    if !ps2.keyboard {
+        log::warn!("input", "no working PS/2 keyboard");
+    }
+    if !ps2.mouse {
+        log::warn!("input", "no working PS/2 mouse");
+    }
 
     arch::enable_interrupts();
     let t0 = time::ticks();
@@ -65,8 +108,67 @@ pub extern "C" fn kernel_main() -> ! {
     assert!(elapsed >= 40, "timer interrupts are not arriving ({elapsed} ticks in 50 ms)");
     log::info!("selftest", "timer: ok ({elapsed} ticks in 50 ms)");
 
+    let settings = fs::with(|vfs| vfs.read_to_string(desktop::settings::CONFIG_PATH))
+        .map(|text| desktop::settings::Settings::from_config_text(&text))
+        .unwrap_or_default();
+    let mut desktop = desktop::Desktop::new(display.size(), settings);
+    desktop.open_app(apps::AppKind::Terminal, None, time::uptime_ms());
+
     log::info!("kernel", "boot complete");
+    run_desktop(&mut display, &mut desktop)
+}
+
+/// The kernel event loop: input → update → repaint → sleep.
+///
+/// This is a cooperative loop on the boot CPU, not a preemptive scheduler:
+/// applications run inside event callbacks and must return promptly.
+fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
+    let mut last_second = u64::MAX;
+    let mut wall_clock = None;
+    let mut first_frame = true;
     loop {
-        arch::wait_for_interrupt();
+        let now_ms = time::uptime_ms();
+        while let Some(event) = input::pop() {
+            desktop.handle_input(event, time::uptime_ms());
+        }
+
+        let uptime_secs = now_ms / 1000;
+        if uptime_secs != last_second {
+            last_second = uptime_secs;
+            wall_clock = time::wall_clock();
+        }
+        desktop.update(now_ms, uptime_secs, wall_clock);
+
+        if let Some(action) = desktop.take_action() {
+            match action {
+                SystemAction::Shutdown => power::shutdown(),
+                SystemAction::Reboot => power::reboot(),
+            }
+        }
+
+        let damage: Vec<Rect> = desktop.take_damage();
+        if !damage.is_empty() {
+            {
+                let mut canvas = display.canvas();
+                for &rect in &damage {
+                    desktop.paint(&mut canvas, rect);
+                }
+            }
+            display.present(&damage);
+            if first_frame {
+                first_frame = false;
+                log::info!("desktop", "first frame presented; desktop ready");
+            }
+        }
+
+        // Sleep until the next interrupt, but only if nothing arrived while we
+        // were working: checking with interrupts masked and then executing
+        // `sti; hlt` back to back cannot lose a wake-up.
+        arch::disable_interrupts();
+        if input::has_pending() || desktop.has_damage() {
+            arch::enable_interrupts();
+        } else {
+            arch::wait_for_interrupt();
+        }
     }
 }

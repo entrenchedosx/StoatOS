@@ -6,7 +6,14 @@
 
 extern crate alloc;
 
+pub mod acpi;
 pub mod bitmap;
+pub mod cmdline;
 pub mod datetime;
 pub mod fixedstr;
+pub mod human;
+pub mod kv;
+pub mod lineedit;
 pub mod ringlog;
+pub mod scroll;
+pub mod textbuf;

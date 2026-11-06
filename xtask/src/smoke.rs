@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use crate::qemu::{self, Qmp};
+use crate::qemu;
 use crate::util::{self, Result, err};
 
 pub struct Options {
@@ -21,26 +21,26 @@ pub struct Options {
 }
 
 /// Accumulates named checks so one failure does not hide the others.
-struct Report {
-    rows: Vec<(String, bool, String)>,
+pub(crate) struct Report {
+    pub(crate) rows: Vec<(String, bool, String)>,
 }
 
 impl Report {
-    fn check(&mut self, name: &str, ok: bool, detail: impl Into<String>) {
+    pub(crate) fn check(&mut self, name: &str, ok: bool, detail: impl Into<String>) {
         let detail = detail.into();
         println!("  [{}] {name}{}", if ok { "PASS" } else { "FAIL" }, if detail.is_empty() { String::new() } else { format!(" - {detail}") });
         self.rows.push((name.to_string(), ok, detail));
     }
 
-    fn failures(&self) -> usize {
+    pub(crate) fn failures(&self) -> usize {
         self.rows.iter().filter(|r| !r.1).count()
     }
 }
 
 /// A decoded P6 PPM screenshot.
-pub struct Screenshot {
-    pub width: usize,
-    pub height: usize,
+pub(crate) struct Screenshot {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
     rgb: Vec<u8>,
 }
 
@@ -80,13 +80,13 @@ impl Screenshot {
         Ok(Self { width, height, rgb })
     }
 
-    pub fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
+    pub(crate) fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
         let i = (y * self.width + x) * 3;
         [self.rgb[i], self.rgb[i + 1], self.rgb[i + 2]]
     }
 
     /// Fraction of sampled pixels that are not (nearly) black.
-    pub fn lit_fraction(&self) -> f64 {
+    pub(crate) fn lit_fraction(&self) -> f64 {
         let step = 7;
         let (mut lit, mut total) = (0usize, 0usize);
         for y in (0..self.height).step_by(step) {
@@ -102,7 +102,7 @@ impl Screenshot {
     }
 
     /// Number of distinct colours among sampled pixels (a flat fill gives 1).
-    pub fn distinct_colors(&self) -> usize {
+    pub(crate) fn distinct_colors(&self) -> usize {
         let mut seen = std::collections::HashSet::new();
         for y in (0..self.height).step_by(3) {
             for x in (0..self.width).step_by(3) {
@@ -113,7 +113,7 @@ impl Screenshot {
     }
 
     /// Whether any pixel in the rectangle is close to `target`.
-    pub fn contains_color(&self, x0: usize, y0: usize, x1: usize, y1: usize, target: [u8; 3], tol: u8) -> bool {
+    pub(crate) fn contains_color(&self, x0: usize, y0: usize, x1: usize, y1: usize, target: [u8; 3], tol: u8) -> bool {
         (y0..y1.min(self.height)).any(|y| {
             (x0..x1.min(self.width)).any(|x| {
                 let p = self.pixel(x, y);
@@ -123,7 +123,7 @@ impl Screenshot {
     }
 
     /// Count of pixels that differ noticeably between two screenshots.
-    pub fn diff_pixels(&self, other: &Screenshot) -> usize {
+    pub(crate) fn diff_pixels(&self, other: &Screenshot) -> usize {
         if self.width != other.width || self.height != other.height {
             return usize::MAX;
         }
@@ -135,17 +135,17 @@ impl Screenshot {
     }
 }
 
-struct Guest {
-    child: Child,
+pub(crate) struct Guest {
+    pub(crate) child: Child,
     serial: PathBuf,
 }
 
 impl Guest {
-    fn log(&self) -> String {
+    pub(crate) fn log(&self) -> String {
         std::fs::read(&self.serial).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
     }
 
-    fn wait_for(&mut self, needle: &str, timeout: Duration) -> Result<()> {
+    pub(crate) fn wait_for(&mut self, needle: &str, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
             if self.log().contains(needle) {
@@ -158,6 +158,29 @@ impl Guest {
                 return err(format!("timed out waiting for {needle:?} in the serial log"));
             }
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Guest {
+    /// Waits for `needle` to appear in the part of the log after byte `from`
+    /// and returns that part of the log.
+    pub(crate) fn wait_after(&mut self, from: usize, needle: &str, timeout: Duration) -> Result<String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let log = self.log();
+            if let Some(tail) = log.get(from..) {
+                if tail.contains(needle) {
+                    return Ok(tail.to_string());
+                }
+            }
+            if let Some(status) = self.child.try_wait()? {
+                return err(format!("QEMU exited ({status}) while waiting for {needle:?}"));
+            }
+            if Instant::now() >= deadline {
+                return err(format!("timed out waiting for {needle:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }
@@ -197,7 +220,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut guest = Guest { child, serial };
     let mut report = Report { rows: Vec::new() };
 
-    let outcome = scenario(&mut guest, port, &shots, &mut report);
+    let outcome = crate::scenario::run(&mut guest, port, &shots, &mut report);
     if let Err(e) = &outcome {
         report.check("scenario completed", false, e.to_string());
         println!("\n--- serial log tail ---");
@@ -215,35 +238,5 @@ pub fn run(opts: &Options) -> Result<()> {
     if report.failures() > 0 {
         return err("smoke test failed");
     }
-    Ok(())
-}
-
-/// The test script proper.
-fn scenario(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> Result<()> {
-    // ---- boot ----
-    guest.wait_for("boot complete", Duration::from_secs(120))?;
-    let log = guest.log();
-    for (name, needle) in [
-        ("exceptions: GDT/TSS/IDT + breakpoint handled", "exceptions: ok"),
-        ("frame allocator self-test", "frames: ok"),
-        ("paging self-test", "paging: ok"),
-        ("kernel protections (W^X, guard pages)", "protections: ok"),
-        ("heap self-test", "heap: ok"),
-        ("timer interrupts arriving", "timer: ok"),
-    ] {
-        report.check(name, log.contains(needle), "");
-    }
-    report.check("no kernel panic during boot", !log.contains("KERNEL PANIC") && !log.contains("KERNEL EXCEPTION"), "");
-
-    let mut qmp = Qmp::connect(port, Duration::from_secs(10))?;
-    std::thread::sleep(Duration::from_millis(500));
-    let boot_shot = shots.join("01-boot.ppm");
-    qmp.screendump(&boot_shot, "ppm")?;
-    qmp.screendump(&shots.join("01-boot.png"), "png")?;
-    std::thread::sleep(Duration::from_millis(300));
-    let shot = Screenshot::load(&boot_shot)?;
-    report.check("framebuffer has a sensible size", shot.width >= 640 && shot.height >= 480, format!("{}x{}", shot.width, shot.height));
-
-    qmp.quit();
     Ok(())
 }

@@ -1,0 +1,378 @@
+//! The end-to-end smoke scenario.
+//!
+//! Drives the guest only through emulated hardware (PS/2 keyboard and mouse via
+//! QMP) and judges the result from the kernel's serial log and from screenshots.
+//! Positions of controls come from the layout line the kernel logs at start-up,
+//! so this script does not duplicate the desktop's geometry.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::qemu::Qmp;
+use crate::smoke::{Guest, Report, Screenshot};
+use crate::util::Result;
+
+/// Geometry of the shell, as logged by the kernel.
+#[derive(Debug, Clone)]
+struct Layout {
+    screen_w: i32,
+    taskbar_y: i32,
+    launcher_button: (i32, i32),
+    launcher_row0: (i32, i32),
+    launcher_row_pitch: i32,
+    launcher_shutdown: (i32, i32),
+    title_h: i32,
+    button_w: i32,
+    button_margin: i32,
+    button_gap: i32,
+}
+
+fn token<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.split_whitespace().find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
+}
+
+fn pair(text: &str) -> Option<(i32, i32)> {
+    let (a, b) = text.split_once(',')?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+fn parse_layout(log: &str) -> Result<Layout> {
+    let line = log.lines().find(|l| l.contains("desktop: layout:")).ok_or("kernel never logged its layout")?;
+    let get = |key: &str| token(line, key).ok_or_else(|| format!("layout line lacks {key}"));
+    let num = |key: &str| -> Result<i32> { Ok(get(key)?.parse()?) };
+    let xy = |key: &str| -> Result<(i32, i32)> { pair(get(key)?).ok_or_else(|| format!("bad pair for {key}").into()) };
+    let screen = get("screen")?;
+    let screen_w: i32 = screen.split_once('x').ok_or("bad screen size")?.0.parse()?;
+    Ok(Layout {
+        screen_w,
+        taskbar_y: num("taskbar_y")?,
+        launcher_button: xy("launcher_button")?,
+        launcher_row0: xy("launcher_row0")?,
+        launcher_row_pitch: num("launcher_row_pitch")?,
+        launcher_shutdown: xy("launcher_shutdown")?,
+        title_h: num("title_h")?,
+        button_w: num("button_w")?,
+        button_margin: num("button_margin")?,
+        button_gap: num("button_gap")?,
+    })
+}
+
+type Frame = (i32, i32, i32, i32);
+
+/// Id of the first window whose title contains `needle`.
+fn find_window(log: &str, needle: &str) -> Option<u32> {
+    log.lines().find_map(|line| {
+        let rest = line.split("wm: open window ").nth(1)?;
+        let (id, title) = rest.split_once(' ')?;
+        title.contains(needle).then(|| id.parse().ok()).flatten()
+    })
+}
+
+/// Window that most recently received focus after byte offset `from`.
+fn focused_after(log: &str, from: usize) -> Option<u32> {
+    log.get(from..)?.lines().filter_map(|l| l.split("wm: focus window ").nth(1)?.trim().parse().ok()).last()
+}
+
+/// Current frame of a window, replayed from the kernel's `wm:` log lines.
+fn window_frame(log: &str, id: u32, layout: &Layout) -> Option<Frame> {
+    let mut frame: Option<Frame> = None;
+    let mut before_maximize: Option<Frame> = None;
+    let open = format!("open window {id} ");
+    let moved = format!("moved window {id} to (");
+    let resized = format!("resized window {id} to ");
+    let maximize = format!("wm: maximize window {id}");
+    let unmaximize = format!("wm: unmaximize window {id}");
+    for line in log.lines() {
+        if line.trim_end().ends_with(&maximize) {
+            before_maximize = frame;
+            frame = Some((0, 0, layout.screen_w, layout.taskbar_y));
+        } else if line.trim_end().ends_with(&unmaximize) {
+            frame = before_maximize.take();
+        } else if let Some(rest) = line.split(&open).nth(1) {
+            // `"Title" at (x, y) WxH`
+            let at = rest.split(" at (").nth(1)?;
+            let (xy, size) = at.split_once(") ")?;
+            let (x, y) = xy.split_once(", ")?;
+            let (w, h) = size.trim().split_once('x')?;
+            frame = Some((x.parse().ok()?, y.parse().ok()?, w.parse().ok()?, h.parse().ok()?));
+        } else if let Some(rest) = line.split(&moved).nth(1) {
+            let (x, y) = rest.trim_end_matches(')').split_once(", ")?;
+            if let Some(f) = frame.as_mut() {
+                f.0 = x.parse().ok()?;
+                f.1 = y.parse().ok()?;
+            }
+        } else if let Some(rest) = line.split(&resized).nth(1) {
+            let (w, h) = rest.trim().split_once('x')?;
+            if let Some(f) = frame.as_mut() {
+                f.2 = w.parse().ok()?;
+                f.3 = h.parse().ok()?;
+            }
+        }
+    }
+    frame
+}
+
+struct Driver<'a> {
+    guest: &'a mut Guest,
+    qmp: Qmp,
+    layout: Layout,
+    shots: PathBuf,
+    report: &'a mut Report,
+}
+
+const WAIT: Duration = Duration::from_secs(20);
+
+impl Driver<'_> {
+    /// Current end of the serial log: later `expect`s only look past this.
+    fn mark(&self) -> usize {
+        self.guest.log().len()
+    }
+
+    /// Records whether `needle` appeared in the log after `from`.
+    fn expect(&mut self, name: &str, from: usize, needle: &str) -> bool {
+        match self.guest.wait_after(from, needle, WAIT) {
+            Ok(_) => {
+                self.report.check(name, true, "");
+                true
+            }
+            Err(e) => {
+                self.report.check(name, false, e.to_string());
+                false
+            }
+        }
+    }
+
+    fn shot(&mut self, name: &str) -> Result<Screenshot> {
+        std::thread::sleep(Duration::from_millis(400));
+        let ppm = self.shots.join(format!("{name}.ppm"));
+        self.qmp.screendump(&ppm, "ppm")?;
+        self.qmp.screendump(&self.shots.join(format!("{name}.png")), "png")?;
+        std::thread::sleep(Duration::from_millis(400));
+        Screenshot::load(&ppm)
+    }
+
+    /// Moves the pointer to an absolute position: pin it in the top-left
+    /// corner (the kernel clamps to the screen) and travel from there.
+    fn goto(&mut self, (x, y): (i32, i32)) -> Result<()> {
+        self.qmp.mouse_move(-4000, -4000)?;
+        self.qmp.mouse_move(x, y)
+    }
+
+    fn click_at(&mut self, p: (i32, i32)) -> Result<()> {
+        self.goto(p)?;
+        self.qmp.click("left")
+    }
+
+    fn double_click_at(&mut self, p: (i32, i32)) -> Result<()> {
+        self.goto(p)?;
+        self.qmp.click("left")?;
+        self.qmp.click("left")
+    }
+
+    fn drag(&mut self, from: (i32, i32), delta: (i32, i32)) -> Result<()> {
+        self.goto(from)?;
+        self.qmp.mouse_button("left", true)?;
+        std::thread::sleep(Duration::from_millis(80));
+        self.qmp.mouse_move(delta.0, delta.1)?;
+        std::thread::sleep(Duration::from_millis(80));
+        self.qmp.mouse_button("left", false)?;
+        std::thread::sleep(Duration::from_millis(80));
+        Ok(())
+    }
+
+    fn type_line(&mut self, text: &str) -> Result<()> {
+        self.qmp.type_text(text)?;
+        self.qmp.send_key(&["ret"], 20)?;
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    }
+
+    fn frame(&self, id: u32) -> Result<Frame> {
+        window_frame(&self.guest.log(), id, &self.layout).ok_or_else(|| format!("no frame logged for window {id}").into())
+    }
+
+    /// Centre of title-bar button `slot` (0 = close, 1 = maximise, 2 = minimise).
+    fn title_button(&self, id: u32, slot: i32) -> Result<(i32, i32)> {
+        let (x, y, w, _) = self.frame(id)?;
+        let l = &self.layout;
+        let left = w - l.button_margin - l.button_w * (slot + 1) - l.button_gap * slot;
+        Ok((x + left + l.button_w / 2, y + l.title_h / 2))
+    }
+
+    /// A point on a window's title bar clear of its icon and buttons.
+    fn title_point(&self, id: u32) -> Result<(i32, i32)> {
+        let (x, y, _, _) = self.frame(id)?;
+        Ok((x + 130, y + self.layout.title_h / 2))
+    }
+}
+
+/// Runs the whole scenario.
+pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> Result<()> {
+    // ---- boot ----
+    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    let log = guest.log();
+    for (name, needle) in [
+        ("exceptions: GDT/TSS/IDT + breakpoint handled", "exceptions: ok"),
+        ("frame allocator self-test", "frames: ok"),
+        ("paging self-test", "paging: ok"),
+        ("kernel protections (W^X, guard pages)", "protections: ok"),
+        ("heap self-test (growth, no leaks)", "heap: ok"),
+        ("timer interrupts arriving", "timer: ok"),
+        ("initramfs unpacked into the RAM filesystem", "initramfs unpacked"),
+        ("PS/2 keyboard and mouse initialised", "keyboard: true, mouse: true"),
+    ] {
+        report.check(name, log.contains(needle), "");
+    }
+    report.check("no kernel panic during boot", !log.contains("KERNEL PANIC") && !log.contains("KERNEL EXCEPTION"), "");
+
+    let layout = parse_layout(&log)?;
+    let qmp = Qmp::connect(port, Duration::from_secs(10))?;
+    let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
+
+    let boot = d.shot("01-boot")?;
+    d.report.check("framebuffer has a sensible size", boot.width >= 640 && boot.height >= 480, format!("{}x{}", boot.width, boot.height));
+    d.report.check("desktop is not blank", boot.lit_fraction() > 0.9 && boot.distinct_colors() > 300, format!("{} colours", boot.distinct_colors()));
+    let (lbx, lby) = d.layout.launcher_button;
+    d.report.check(
+        "amber brand accent visible in the taskbar",
+        boot.contains_color((lbx - 50) as usize, (lby - 14) as usize, (lbx + 50) as usize, (lby + 14) as usize, [0xF5, 0xA5, 0x24], 45),
+        "",
+    );
+    d.report.check("taskbar is dark", boot.pixel(640, (d.layout.taskbar_y + 30) as usize).iter().all(|&c| c < 40), "");
+
+    // ---- keyboard: type commands into the focused Terminal ----
+    let mark = d.mark();
+    d.type_line("help")?;
+    d.expect("keyboard: typed command reaches the terminal (help)", mark, "terminal: exec: help");
+    for cmd in ["mem", "uptime", "echo tiger > /tmp/smoke.txt", "ls /sys", "cat /sys/version"] {
+        let mark = d.mark();
+        d.type_line(cmd)?;
+        d.expect(&format!("terminal executes `{cmd}`"), mark, &format!("terminal: exec: {cmd}"));
+    }
+    let terminal = d.shot("02-terminal")?;
+    let changed = boot.diff_pixels(&terminal);
+    d.report.check("terminal output repainted on screen", changed > 4000, format!("{changed} pixels changed"));
+
+    // ---- mouse: launcher ----
+    let mark = d.mark();
+    d.click_at(d.layout.launcher_button)?;
+    d.expect("mouse: clicking the taskbar button opens the launcher", mark, "launcher opened");
+    let launcher = d.shot("03-launcher")?;
+    d.report.check("launcher menu painted", terminal.diff_pixels(&launcher) > 20_000, "");
+
+    let mark = d.mark();
+    let files_row = (d.layout.launcher_row0.0, d.layout.launcher_row0.1 + d.layout.launcher_row_pitch);
+    d.click_at(files_row)?;
+    d.expect("launcher opens Tiger Files", mark, "launcher: open Tiger Files");
+    d.expect("window manager creates and focuses the Files window", mark, "focus window 2");
+
+    // ---- window dragging ----
+    let (x0, y0, _, _) = d.frame(2)?;
+    let mark = d.mark();
+    let from = d.title_point(2)?;
+    d.drag(from, (140, 60))?;
+    d.expect("dragging a title bar moves the window", mark, &format!("moved window 2 to ({}, {})", x0 + 140, y0 + 60));
+
+    // ---- Files: keyboard navigation opens a file in Notes ----
+    let mark = d.mark();
+    d.qmp.send_key(&["down"], 20)?;
+    d.qmp.send_key(&["down"], 20)?;
+    d.qmp.send_key(&["ret"], 20)?;
+    d.expect("Files: keyboard selection + Enter opens the file in Tiger Notes", mark, "files: open /home/tiger/scratch.txt in Tiger Notes");
+    d.expect("Notes loads the file through the VFS", mark, "notes: opened /home/tiger/scratch.txt");
+
+    // ---- Notes: typing and saving ----
+    let original = std::fs::metadata(crate::util::repo_root().join("assets/initramfs/home/tiger/scratch.txt"))?.len() as usize;
+    let mark = d.mark();
+    d.qmp.type_text("TIGER ")?;
+    d.qmp.send_key(&["ctrl", "s"], 40)?;
+    d.expect("Notes: typed text is saved to the file system", mark, &format!("notes: saved /home/tiger/scratch.txt ({} bytes)", original + 6));
+    let notes = d.shot("04-notes")?;
+    d.report.check("multiple windows on screen", launcher.diff_pixels(&notes) > 50_000, "");
+
+    // ---- redirected terminal output is a real file ----
+    let mark = d.mark();
+    d.click_at(d.title_point(1)?)?;
+    d.expect("clicking a window's title focuses it", mark, "focus window 1");
+    d.type_line("open notes /tmp/smoke.txt")?;
+    d.expect("file written by `echo > file` is readable by Notes (6 bytes)", mark, "notes: opened /tmp/smoke.txt (6 bytes)");
+
+    // ---- Alt+Tab: the window that gets focus is on top, so its controls are reachable ----
+    let mark = d.mark();
+    d.qmp.send_key(&["alt", "tab"], 60)?;
+    d.expect("Alt+Tab switches focus", mark, "focus window");
+    let top = focused_after(&d.guest.log(), mark).ok_or("Alt+Tab did not log a focus change")?;
+
+    // ---- minimise / restore via title button and taskbar ----
+    let mark = d.mark();
+    d.click_at(d.title_button(top, 2)?)?;
+    d.expect("minimise button hides the window", mark, &format!("minimize window {top}"));
+    // Taskbar buttons are laid out in window-id order starting 18px past the launcher button.
+    let index = (1..=4u32).filter(|id| *id <= top).count() as i32 - 1;
+    let task_center = (d.layout.launcher_button.0 + 56 + 18 + index * 182 + 88, d.layout.taskbar_y + 23);
+    let mark = d.mark();
+    d.click_at(task_center)?;
+    d.expect("taskbar button restores the minimised window", mark, &format!("restore window {top}"));
+    let taskbar = d.shot("05-taskbar")?;
+    d.report.check("taskbar shows one button per window", taskbar.contains_color(150, (d.layout.taskbar_y + 8) as usize, 1000, (d.layout.taskbar_y + 12) as usize, [0x22, 0x25, 0x2B], 24), "");
+
+    // ---- maximise / restore by double-clicking the title ----
+    let mark = d.mark();
+    d.double_click_at(d.title_point(top)?)?;
+    d.expect("double-clicking a title bar maximises", mark, &format!("maximize window {top}"));
+    let maximized = d.shot("06-maximized")?;
+    d.report.check("maximised window fills the work area", maximized.diff_pixels(&notes) > 100_000, "");
+    let mark = d.mark();
+    d.double_click_at(d.title_point(top)?)?;
+    d.expect("double-clicking again restores", mark, &format!("unmaximize window {top}"));
+
+    // ---- resizing from the bottom-right corner ----
+    let (fx, fy, fw, fh) = d.frame(top)?;
+    let mark = d.mark();
+    d.drag((fx + fw - 2, fy + fh - 2), (60, 40))?;
+    d.expect("dragging a corner resizes the window", mark, &format!("resized window {top} to {}x{}", fw + 60, fh + 40));
+
+    // ---- Settings app changes the live theme ----
+    let mark = d.mark();
+    d.click_at(d.layout.launcher_button)?;
+    let settings_row = (d.layout.launcher_row0.0, d.layout.launcher_row0.1 + 3 * d.layout.launcher_row_pitch);
+    d.click_at(settings_row)?;
+    d.expect("launcher opens Tiger Settings", mark, "launcher: open Tiger Settings");
+    let settings = find_window(&d.guest.log(), "Tiger Settings").ok_or("Settings window never opened")?;
+    let (sx, sy, _, _) = d.frame(settings)?;
+    let mark = d.mark();
+    // Swatch 5 ("Sky") in the Appearance section; the client starts one pixel in, below the title bar.
+    d.click_at((sx + 1 + 28 + 5 * 46 + 19, sy + d.layout.title_h + 84 + 19))?;
+    d.expect("Settings: choosing an accent recolours the desktop", mark, "appearance changed: accent Sky");
+    let themed = d.shot("07-settings")?;
+    d.report.check("theme change visible on screen", maximized.diff_pixels(&themed) > 50_000, "");
+
+    // ---- closing a window ----
+    let mark = d.mark();
+    d.click_at(d.title_button(settings, 0)?)?;
+    d.expect("close button closes the window", mark, &format!("close window {settings}"));
+
+    // ---- shutdown through the launcher: real ACPI power-off ----
+    let mark = d.mark();
+    d.click_at(d.layout.launcher_button)?;
+    d.goto(d.layout.launcher_shutdown)?;
+    // The guest may power the VM off between the press and the release reaching
+    // QEMU, so a failure to deliver the click's second half is expected.
+    let _ = d.qmp.click("left");
+    d.expect("launcher Shut down starts ACPI power-off", mark, "ACPI S5");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exited = loop {
+        if d.guest.child.try_wait()?.is_some() {
+            break true;
+        }
+        if Instant::now() > deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    d.report.check("ACPI power-off terminates the virtual machine", exited, "");
+    if !exited {
+        d.qmp.quit();
+    }
+    Ok(())
+}

@@ -1,0 +1,195 @@
+//! Applications.
+//!
+//! TigerOS applications are currently **kernel-resident components**: they run
+//! in ring 0 inside the kernel image and talk to the window manager through the
+//! [`App`] trait below. The trait is deliberately shaped like a future
+//! userspace windowing protocol — events in, a canvas to paint on, requests
+//! out — so applications can later move to isolated processes without
+//! rewriting their logic.
+
+pub mod about;
+pub mod files;
+pub mod notes;
+pub mod settings;
+pub mod terminal;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use tiger_gfx::canvas::Canvas;
+use tiger_gfx::geom::{Point, Size};
+use tiger_input::{KeyEvent, PointerEvent};
+
+use crate::desktop::settings::Settings;
+use crate::ui::cursor::CursorKind;
+use crate::ui::icons::AppIcon;
+use crate::ui::theme::Theme;
+
+/// The built-in applications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AppKind {
+    Terminal,
+    Files,
+    Notes,
+    Settings,
+    About,
+}
+
+impl AppKind {
+    pub const ALL: [AppKind; 5] = [AppKind::Terminal, AppKind::Files, AppKind::Notes, AppKind::Settings, AppKind::About];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Terminal => "Tiger Terminal",
+            Self::Files => "Tiger Files",
+            Self::Notes => "Tiger Notes",
+            Self::Settings => "Tiger Settings",
+            Self::About => "Tiger About",
+        }
+    }
+
+    /// One-line description for the launcher.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Terminal => "Command line",
+            Self::Files => "Browse the file system",
+            Self::Notes => "Plain-text editor",
+            Self::Settings => "Appearance and input",
+            Self::About => "System information",
+        }
+    }
+
+    pub fn icon(self) -> AppIcon {
+        match self {
+            Self::Terminal => AppIcon::Terminal,
+            Self::Files => AppIcon::Files,
+            Self::Notes => AppIcon::Notes,
+            Self::Settings => AppIcon::Settings,
+            Self::About => AppIcon::About,
+        }
+    }
+
+    /// Client-area size a new window starts with.
+    pub fn default_size(self) -> Size {
+        match self {
+            Self::Terminal => Size::new(760, 440),
+            Self::Files => Size::new(780, 480),
+            Self::Notes => Size::new(640, 440),
+            Self::Settings => Size::new(700, 500),
+            Self::About => Size::new(560, 440),
+        }
+    }
+
+    /// Smallest client area the application lays out sensibly in.
+    pub fn min_size(self) -> Size {
+        match self {
+            Self::Terminal => Size::new(360, 200),
+            Self::Files => Size::new(480, 280),
+            Self::Notes => Size::new(360, 220),
+            Self::Settings => Size::new(560, 470),
+            Self::About => Size::new(480, 380),
+        }
+    }
+
+    /// Creates a fresh instance, optionally opened on `arg` (e.g. a file path).
+    pub fn create(self, arg: Option<&str>) -> Box<dyn App> {
+        match self {
+            Self::Terminal => Box::new(terminal::Terminal::new()),
+            Self::Files => Box::new(files::Files::new(arg)),
+            Self::Notes => Box::new(notes::Notes::new(arg)),
+            Self::Settings => Box::new(settings::SettingsApp::new()),
+            Self::About => Box::new(about::About::new()),
+        }
+    }
+}
+
+/// An event delivered to an application.
+#[derive(Clone, Copy, Debug)]
+pub enum AppEvent {
+    Key(KeyEvent),
+    /// Pointer event with coordinates local to the client area.
+    Pointer(PointerEvent),
+    /// The pointer left the window.
+    PointerLeft,
+    FocusChanged(bool),
+    /// Periodic timer, at the interval the app asked for via [`App::tick_interval_ms`].
+    Tick,
+    /// The client area changed size.
+    Resized(Size),
+}
+
+/// Something an application asks the desktop to do on its behalf.
+#[derive(Clone, Debug)]
+pub enum Request {
+    Open { kind: AppKind, arg: Option<String> },
+    CloseWindow,
+    Shutdown,
+    Reboot,
+}
+
+/// Services available to an application while it handles an event.
+pub struct AppCtx<'a> {
+    pub now_ms: u64,
+    pub theme: &'a Theme,
+    pub settings: &'a mut Settings,
+    requests: Vec<Request>,
+    redraw: bool,
+}
+
+impl<'a> AppCtx<'a> {
+    pub fn new(now_ms: u64, theme: &'a Theme, settings: &'a mut Settings) -> Self {
+        Self { now_ms, theme, settings, requests: Vec::new(), redraw: false }
+    }
+
+    /// Asks for the client area to be repainted.
+    pub fn invalidate(&mut self) {
+        self.redraw = true;
+    }
+
+    /// Queues a request for the desktop.
+    pub fn request(&mut self, request: Request) {
+        self.requests.push(request);
+    }
+
+    pub fn open(&mut self, kind: AppKind, arg: Option<&str>) {
+        self.request(Request::Open { kind, arg: arg.map(String::from) });
+    }
+
+    pub(crate) fn finish(self) -> (Vec<Request>, bool) {
+        (self.requests, self.redraw)
+    }
+}
+
+/// Read-only state for painting.
+pub struct PaintCtx<'a> {
+    pub theme: &'a Theme,
+    pub settings: &'a Settings,
+    pub now_ms: u64,
+    pub focused: bool,
+}
+
+/// A window's application.
+pub trait App {
+    fn kind(&self) -> AppKind;
+
+    /// Title shown in the window's title bar and the taskbar.
+    fn title(&self) -> String {
+        String::from(self.kind().name())
+    }
+
+    fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx);
+
+    /// Paints the client area. `canvas` is local to the client area.
+    fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx);
+
+    /// If `Some`, [`AppEvent::Tick`] is delivered at roughly this interval.
+    fn tick_interval_ms(&self) -> Option<u64> {
+        None
+    }
+
+    /// Cursor shape for a pointer at `p` (client-local).
+    fn cursor_at(&self, _p: Point) -> CursorKind {
+        CursorKind::Arrow
+    }
+}

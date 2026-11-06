@@ -1,1 +1,39 @@
+//! TigerOS software graphics library.
+//!
+//! A small, dependency-free 2-D rendering stack built for a CPU-rendered
+//! desktop. It is `no_std`, uses only integer arithmetic, and is fully
+//! unit-tested on the host.
+//!
+//! * [`geom`] – points, rectangles and damage [`Region`](geom::Region)s
+//! * [`color`] – ARGB colours and alpha compositing
+//! * [`canvas`] – [`Surface`](canvas::Surface) pixel buffers and the clipped
+//!   [`Canvas`](canvas::Canvas) every drawing operation goes through
+//! * [`shape`] – anti-aliased rounded rectangles, circles, lines and polygons
+//! * [`shadow`] – separable soft box shadows
+//! * [`font`] – pre-rasterised Inter and JetBrains Mono faces and text drawing
+
 #![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+pub mod canvas;
+pub mod color;
+pub mod font;
+pub mod geom;
+pub mod pixel;
+pub mod shadow;
+pub mod shape;
+pub mod trig;
+
+/// The generated font faces (see `build.rs`), e.g. [`fonts::INTER_REGULAR_13`].
+#[allow(missing_docs)]
+pub mod fonts {
+    use crate::font::{FontFace, Glyph};
+    include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
+}
+
+pub use canvas::{Canvas, Paint, Surface};
+pub use color::Color;
+pub use font::{Align, FontFace};
+pub use geom::{Point, Rect, Region, Size};
+pub use shadow::BoxShadow;

@@ -1,0 +1,34 @@
+Keyboard and mouse shortcuts
+============================
+
+Desktop
+  Meta (Windows key)     open or close the launcher
+  Alt+Tab                switch to the next window
+  Alt+F4                 close the focused window
+  Ctrl+Alt+T             open Tiger Terminal
+  Double-click title     maximise / restore
+
+Tiger Terminal
+  Tab                    complete commands and paths
+  Up / Down              command history
+  Ctrl+C                 abandon the current line
+  Ctrl+L                 clear the screen
+  Ctrl+U / Ctrl+K        delete to line start / end
+  Ctrl+W                 delete the previous word
+  Page Up / Page Down    scroll back
+
+Tiger Notes
+  Ctrl+S                 save to the path in the path bar
+  Ctrl+N                 new document
+  Ctrl+O or Ctrl+L       edit the path bar
+  Ctrl+A / C / X / V     select all / copy / cut / paste
+  Ctrl+Left / Right      move by word
+  Shift+movement         extend the selection
+
+Tiger Files
+  Up / Down              move the selection
+  Enter                  open (folders) or edit (files, in Tiger Notes)
+  Backspace              go up one folder
+  Delete                 delete the selected item
+  F2                     new folder
+  F5                     refresh

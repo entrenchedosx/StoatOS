@@ -1,0 +1,9 @@
+Third-party components in TigerOS
+=================================
+
+Limine bootloader (BSD-2-Clause) - loads the kernel. https://github.com/limine-bootloader/limine
+Inter typeface (SIL OFL 1.1)      - user interface text. https://rsms.me/inter/
+JetBrains Mono (SIL OFL 1.1)      - terminal and editor text. https://www.jetbrains.com/lp/mono/
+
+The fonts are rasterised at build time into bitmap tables; the licence texts are in assets/fonts/.
+Rust crates linked into the kernel: x86_64 (MIT/Apache-2.0), linked_list_allocator (MIT/Apache-2.0).
