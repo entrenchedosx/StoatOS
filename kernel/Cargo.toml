@@ -20,6 +20,8 @@ default = []
 fault-test-pagefault = []
 # Deliberately overflow the kernel stack (guard page + double-fault smoke test).
 fault-test-stack-overflow = []
+# Allocate until the machine is out of memory (allocation-failure smoke test).
+fault-test-oom = []
 
 [dependencies]
 tiger-gfx = { path = "../crates/tiger-gfx" }

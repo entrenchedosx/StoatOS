@@ -286,8 +286,7 @@ impl Notes {
     }
 
     fn path_key(&mut self, ev: KeyEvent) {
-        let chars: alloc::vec::Vec<char> = self.path_text.chars().collect();
-        let mut chars = chars;
+        let mut chars: alloc::vec::Vec<char> = self.path_text.chars().collect();
         match ev.key {
             Key::Enter | Key::KeypadEnter => return self.open_path(),
             Key::Escape | Key::Tab => self.focus = Focus::Editor,

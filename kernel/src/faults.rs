@@ -20,6 +20,16 @@ pub fn trigger() {
         crate::log::warn!("fault-test", "recursing until the kernel stack overflows on purpose");
         recurse(0);
     }
+    #[cfg(feature = "fault-test-oom")]
+    {
+        crate::log::warn!("fault-test", "allocating until the machine runs out of memory on purpose");
+        // Keep every block alive so memory really runs out; the allocator then
+        // returns null and `alloc` calls `handle_alloc_error`, which panics.
+        let mut hold = alloc::vec::Vec::new();
+        loop {
+            hold.push(alloc::vec![0u8; 1 << 20]);
+        }
+    }
 }
 
 /// Burns stack with an unbounded recursion the optimiser cannot flatten.

@@ -19,8 +19,8 @@ WHPX acceleration and also with pure software emulation (TCG), in debug and rele
 | Boot-info validation | WORKING | missing HHDM/memmap/kernel address panic with a message |
 | GDT, TSS, IST stacks, IDT | WORKING | breakpoint round trip at boot; #DF on IST proven by the stack-overflow test |
 | CPU exception diagnostics | WORKING | page-fault and double-fault tests check text and on-screen report |
-| Fatal-error screen + serial report + backtrace | WORKING | screenshot-verified in `--fault` runs; framebuffer must be 32 bpp XRGB, else serial only |
-| Panic and allocation-failure handlers | PARTIAL | panic path verified; heap exhaustion path (null → `handle_alloc_error` → panic) not exercised |
+| Fatal-error screen + serial report + backtrace | WORKING | screenshot-verified in all three `--fault` runs; framebuffer must be 32 bpp XRGB, else serial only |
+| Panic and allocation-failure handlers | WORKING | `--fault oom` exhausts memory: the allocator logs the request, `alloc` panics, the fatal screen is drawn without allocating |
 | Serial logging, in-memory log ring (`dmesg`) | WORKING | |
 | Timer: PIT 1 kHz tick, uptime | WORKING | self-test and wall-clock comparison |
 | RTC wall clock (UTC) | WORKING | read once at boot, advanced by uptime; shown in the taskbar |

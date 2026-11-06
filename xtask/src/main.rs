@@ -43,7 +43,7 @@ OPTIONS:
     --tcg            Force software emulation instead of WHPX/KVM/HVF
     --serial-stdio   Attach the guest serial console to this terminal (run)
     --reboot         smoke: end the scenario by restarting instead of shutting down
-    --fault <kind>   smoke: boot a kernel that deliberately faults (pagefault | stack-overflow)
+    --fault <kind>   smoke: boot a kernel that deliberately faults (pagefault | stack-overflow | oom)
     --no-selftest-exit  smoke: leave QEMU running for inspection on failure
 
 ENVIRONMENT:
@@ -82,7 +82,7 @@ fn real_main() -> Result<()> {
             "--serial-stdio" => opts.serial_stdio = true,
             "--no-selftest-exit" => opts.keep_running = true,
             "--reboot" => opts.reboot = true,
-            "--fault" => opts.fault = Some(args.next().ok_or("--fault needs pagefault or stack-overflow")?),
+            "--fault" => opts.fault = Some(args.next().ok_or("--fault needs pagefault, stack-overflow or oom")?),
             "--mem" => {
                 let value = args.next().ok_or("--mem needs a value in MiB")?;
                 opts.memory_mib = Some(value.parse().map_err(|_| format!("invalid --mem value {value:?}"))?);

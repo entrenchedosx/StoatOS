@@ -212,7 +212,8 @@ pub fn run(opts: &Options) -> Result<()> {
         None => None,
         Some("pagefault") => Some("fault-test-pagefault"),
         Some("stack-overflow") => Some("fault-test-stack-overflow"),
-        Some(other) => return err(format!("unknown --fault {other:?}; use pagefault or stack-overflow")),
+        Some("oom") => Some("fault-test-oom"),
+        Some(other) => return err(format!("unknown --fault {other:?}; use pagefault, stack-overflow or oom")),
     };
     let features: Vec<&str> = fault_feature.into_iter().collect();
     let image = crate::build_image(opts.release, &features)?;

@@ -335,7 +335,7 @@ impl WindowManager {
         let hit = self.topmost_at(p);
         match ev.kind {
             PointerKind::Move => {
-                self.update_hover(hit, p, env, actions);
+                self.update_hover(hit, env, actions);
                 hit.is_some()
             }
             PointerKind::ButtonDown(button) => {
@@ -392,7 +392,7 @@ impl WindowManager {
         }
     }
 
-    fn update_hover(&mut self, hit: Option<(usize, Hit)>, p: Point, env: &mut Env, actions: &mut Vec<SystemAction>) {
+    fn update_hover(&mut self, hit: Option<(usize, Hit)>, env: &mut Env, actions: &mut Vec<SystemAction>) {
         // Title-bar button hover highlight.
         let hovered_button = match hit {
             Some((index, Hit::Button(b))) => Some((self.windows[index].id, b)),
@@ -426,7 +426,6 @@ impl WindowManager {
                 self.cursor = self.windows[i].app.cursor_at(local);
             }
         }
-        let _ = p;
     }
 
     fn handle_grab(&mut self, grab: Grab, ev: PointerEvent, env: &mut Env, actions: &mut Vec<SystemAction>) {
