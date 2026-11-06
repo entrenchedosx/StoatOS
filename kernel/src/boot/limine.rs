@@ -87,12 +87,7 @@ unsafe impl<R, E: Sync> Sync for Request<R, E> {}
 
 impl<R, E> Request<R, E> {
     const fn with(id: [u64; 2], revision: u64, extra: E) -> Self {
-        Self {
-            id: [COMMON_MAGIC[0], COMMON_MAGIC[1], id[0], id[1]],
-            revision,
-            response: UnsafeCell::new(ptr::null()),
-            extra,
-        }
+        Self { id: [COMMON_MAGIC[0], COMMON_MAGIC[1], id[0], id[1]], revision, response: UnsafeCell::new(ptr::null()), extra }
     }
 
     /// The bootloader's response, or `None` if the request was not honoured.
@@ -103,11 +98,6 @@ impl<R, E> Request<R, E> {
         // SAFETY: the slot is a valid, aligned pointer-sized cell; the pointer
         // it holds is either null or points at a response the bootloader built.
         unsafe { ptr::read_volatile(self.response.get()).as_ref() }
-    }
-
-    /// Request-specific data supplied by the kernel.
-    pub fn extra(&self) -> &E {
-        &self.extra
     }
 }
 
@@ -352,11 +342,6 @@ impl File {
     /// Path of the file within its volume, with a leading slash.
     pub fn path(&self) -> &'static str {
         cstr(self.path)
-    }
-
-    /// The string associated with the module in the configuration file.
-    pub fn string(&self) -> &'static str {
-        cstr(self.string)
     }
 }
 

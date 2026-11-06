@@ -1,16 +1,14 @@
 //! Tiger Desktop visual identity: dark charcoal and graphite surfaces with a
 //! restrained amber accent that the user can change in Tiger Settings.
 
+use tiger_gfx::FontFace;
 use tiger_gfx::color::Color;
 use tiger_gfx::fonts;
-use tiger_gfx::FontFace;
 
 /// Fixed (non-accent) colours.
 pub mod palette {
     use tiger_gfx::color::Color;
 
-    pub const BG_DEEP: Color = Color::hex(0x0B0C0F);
-    pub const BG: Color = Color::hex(0x121418);
     pub const SURFACE: Color = Color::hex(0x1A1C21);
     pub const SURFACE_SUNKEN: Color = Color::hex(0x131519);
     pub const SURFACE_RAISED: Color = Color::hex(0x22252B);
@@ -83,5 +81,4 @@ impl Fonts {
     pub const DISPLAY: &'static FontFace = &fonts::INTER_SEMIBOLD_40;
     pub const MONO_SMALL: &'static FontFace = &fonts::MONO_REGULAR_12;
     pub const MONO: &'static FontFace = &fonts::MONO_REGULAR_13;
-    pub const MONO_BOLD: &'static FontFace = &fonts::MONO_BOLD_13;
 }

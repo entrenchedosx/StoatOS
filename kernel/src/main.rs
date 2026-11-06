@@ -19,6 +19,7 @@ mod desktop;
 mod display;
 mod drivers;
 mod fatal;
+mod faults;
 mod fs;
 mod input;
 mod log;
@@ -69,8 +70,8 @@ pub extern "C" fn kernel_main() -> ! {
     memory::init(boot);
     memory::selftest::run();
 
-    let report = fs::init(boot.initramfs);
-    log::info!("vfs", "root filesystem ready ({} files from the initramfs)", report.files);
+    let files = fs::init(boot.initramfs);
+    log::info!("vfs", "root filesystem ready ({files} files from the initramfs)");
 
     arch::pic::init();
     time::init();
@@ -148,6 +149,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
 
         let damage: Vec<Rect> = desktop.take_damage();
         if !damage.is_empty() {
+            let frame_start = time::uptime_ms();
             {
                 let mut canvas = display.canvas();
                 for &rect in &damage {
@@ -155,9 +157,11 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 }
             }
             display.present(&damage);
+            display::record_frame(time::uptime_ms() - frame_start, damage.iter().map(|r| r.area() as u64).sum());
             if first_frame {
                 first_frame = false;
                 log::info!("desktop", "first frame presented; desktop ready");
+                faults::trigger();
             }
         }
 

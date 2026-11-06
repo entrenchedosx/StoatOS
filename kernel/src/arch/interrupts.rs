@@ -31,14 +31,7 @@ static NMIS: AtomicU64 = AtomicU64::new(0);
 /// Panics if `irq` is out of range or already has a handler.
 pub fn register_irq(irq: u8, handler: IrqHandler) {
     let slot = &IRQ_HANDLERS[usize::from(irq)];
-    let installed = slot
-        .compare_exchange(
-            core::ptr::null_mut(),
-            handler as *mut (),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .is_ok();
+    let installed = slot.compare_exchange(core::ptr::null_mut(), handler as *mut (), Ordering::AcqRel, Ordering::Acquire).is_ok();
     assert!(installed, "IRQ {irq} already has a handler");
     pic::set_masked(irq, false);
 }

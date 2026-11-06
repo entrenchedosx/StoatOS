@@ -24,10 +24,7 @@ fn main() {
     println!("cargo:rustc-env=TIGEROS_GIT_COMMIT={git}");
     println!("cargo:rustc-env=TIGEROS_GIT_DIRTY={}", if dirty { "dirty" } else { "clean" });
     println!("cargo:rustc-env=TIGEROS_RUSTC={}", rustc_version());
-    println!(
-        "cargo:rustc-env=TIGEROS_PROFILE={}",
-        env::var("PROFILE").unwrap_or_else(|_| "unknown".into())
-    );
+    println!("cargo:rustc-env=TIGEROS_PROFILE={}", env::var("PROFILE").unwrap_or_else(|_| "unknown".into()));
     println!("cargo:rustc-env=TIGEROS_TARGET={target}");
 
     if let Some(root) = manifest_dir.parent() {
@@ -35,12 +32,12 @@ fn main() {
         if head.exists() {
             println!("cargo:rerun-if-changed={}", head.display());
             // Follow a symbolic ref so a new commit on the branch triggers a rebuild.
-            if let Ok(text) = fs::read_to_string(&head) {
-                if let Some(reference) = text.trim().strip_prefix("ref: ") {
-                    let ref_path = root.join(".git").join(reference);
-                    if ref_path.exists() {
-                        println!("cargo:rerun-if-changed={}", ref_path.display());
-                    }
+            if let Ok(text) = fs::read_to_string(&head)
+                && let Some(reference) = text.trim().strip_prefix("ref: ")
+            {
+                let ref_path = root.join(".git").join(reference);
+                if ref_path.exists() {
+                    println!("cargo:rerun-if-changed={}", ref_path.display());
                 }
             }
         }

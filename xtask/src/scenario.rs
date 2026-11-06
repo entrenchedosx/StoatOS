@@ -70,7 +70,7 @@ fn find_window(log: &str, needle: &str) -> Option<u32> {
 
 /// Window that most recently received focus after byte offset `from`.
 fn focused_after(log: &str, from: usize) -> Option<u32> {
-    log.get(from..)?.lines().filter_map(|l| l.split("wm: focus window ").nth(1)?.trim().parse().ok()).last()
+    log.get(from..)?.lines().filter_map(|l| l.split("wm: focus window ").nth(1)?.trim().parse().ok()).next_back()
 }
 
 /// Current frame of a window, replayed from the kernel's `wm:` log lines.
@@ -231,7 +231,11 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
 
     let boot = d.shot("01-boot")?;
     d.report.check("framebuffer has a sensible size", boot.width >= 640 && boot.height >= 480, format!("{}x{}", boot.width, boot.height));
-    d.report.check("desktop is not blank", boot.lit_fraction() > 0.9 && boot.distinct_colors() > 300, format!("{} colours", boot.distinct_colors()));
+    d.report.check(
+        "desktop is not blank",
+        boot.lit_fraction() > 0.9 && boot.distinct_colors() > 300,
+        format!("{} colours", boot.distinct_colors()),
+    );
     let (lbx, lby) = d.layout.launcher_button;
     d.report.check(
         "amber brand accent visible in the taskbar",
@@ -286,7 +290,11 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
     let mark = d.mark();
     d.qmp.type_text("TIGER ")?;
     d.qmp.send_key(&["ctrl", "s"], 40)?;
-    d.expect("Notes: typed text is saved to the file system", mark, &format!("notes: saved /home/tiger/scratch.txt ({} bytes)", original + 6));
+    d.expect(
+        "Notes: typed text is saved to the file system",
+        mark,
+        &format!("notes: saved /home/tiger/scratch.txt ({} bytes)", original + 6),
+    );
     let notes = d.shot("04-notes")?;
     d.report.check("multiple windows on screen", launcher.diff_pixels(&notes) > 50_000, "");
 
@@ -296,6 +304,29 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
     d.expect("clicking a window's title focuses it", mark, "focus window 1");
     d.type_line("open notes /tmp/smoke.txt")?;
     d.expect("file written by `echo > file` is readable by Notes (6 bytes)", mark, "notes: opened /tmp/smoke.txt (6 bytes)");
+
+    // ---- Terminal: Tab completes a command name ----
+    // (`open notes` moved focus to the new Notes window, so refocus the terminal first.)
+    d.click_at(d.title_point(1)?)?;
+    let mark = d.mark();
+    d.qmp.type_text("ab")?;
+    d.qmp.send_key(&["tab"], 20)?;
+    std::thread::sleep(Duration::from_millis(150));
+    d.qmp.send_key(&["ret"], 20)?;
+    d.expect("terminal: Tab completes `ab` to `about`", mark, "terminal: exec: about ");
+
+    // ---- Files: create and delete a folder from the keyboard ----
+    let mark = d.mark();
+    d.click_at((d.layout.launcher_button.0 + 56 + 18 + 182 + 88, d.layout.taskbar_y + 23))?;
+    d.expect("taskbar button focuses the Files window", mark, "focus window 2");
+    let mark = d.mark();
+    d.qmp.send_key(&["f2"], 20)?;
+    d.qmp.type_text("tmpdir")?;
+    d.qmp.send_key(&["ret"], 20)?;
+    d.expect("Files: F2 + name + Enter creates a folder", mark, "files: created /home/tiger/tmpdir");
+    let mark = d.mark();
+    d.qmp.send_key(&["delete"], 20)?;
+    d.expect("Files: Delete removes the selected folder", mark, "files: deleted /home/tiger/tmpdir");
 
     // ---- Alt+Tab: the window that gets focus is on top, so its controls are reachable ----
     let mark = d.mark();
@@ -314,7 +345,11 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
     d.click_at(task_center)?;
     d.expect("taskbar button restores the minimised window", mark, &format!("restore window {top}"));
     let taskbar = d.shot("05-taskbar")?;
-    d.report.check("taskbar shows one button per window", taskbar.contains_color(150, (d.layout.taskbar_y + 8) as usize, 1000, (d.layout.taskbar_y + 12) as usize, [0x22, 0x25, 0x2B], 24), "");
+    d.report.check(
+        "taskbar shows one button per window",
+        taskbar.contains_color(150, (d.layout.taskbar_y + 8) as usize, 1000, (d.layout.taskbar_y + 12) as usize, [0x22, 0x25, 0x2B], 24),
+        "",
+    );
 
     // ---- maximise / restore by double-clicking the title ----
     let mark = d.mark();
@@ -352,6 +387,26 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
     d.click_at(d.title_button(settings, 0)?)?;
     d.expect("close button closes the window", mark, &format!("close window {settings}"));
 
+    // ---- About shows live system information ----
+    let mark = d.mark();
+    d.click_at(d.layout.launcher_button)?;
+    let about_row = (d.layout.launcher_row0.0, d.layout.launcher_row0.1 + 4 * d.layout.launcher_row_pitch);
+    d.click_at(about_row)?;
+    d.expect("launcher opens Tiger About", mark, "launcher: open Tiger About");
+    let about = d.shot("08-about")?;
+    d.report.check("About window painted", themed.diff_pixels(&about) > 30_000, "");
+
+    // ---- live kernel data is readable through /sys ----
+    let top = find_window(&d.guest.log(), "Terminal").ok_or("terminal window missing")?;
+    d.click_at(d.title_point(top)?)?;
+    for cmd in ["cat /sys/interrupts", "cat /sys/memmap", "cat /sys/render", "dmesg -n 5"] {
+        let mark = d.mark();
+        d.type_line(cmd)?;
+        d.expect(&format!("terminal executes `{cmd}`"), mark, &format!("terminal: exec: {cmd}"));
+    }
+    let sysfs = d.shot("09-sysfs")?;
+    d.report.check("terminal shows /sys output", about.diff_pixels(&sysfs) > 10_000, "");
+
     // ---- shutdown through the launcher: real ACPI power-off ----
     let mark = d.mark();
     d.click_at(d.layout.launcher_button)?;
@@ -374,5 +429,43 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
     if !exited {
         d.qmp.quit();
     }
+    Ok(())
+}
+
+/// Smoke scenario for a kernel built with a deliberate fault: verifies the
+/// diagnostics, the on-screen report and (for stack overflow) the guard page.
+pub fn run_fault(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, kind: &str) -> Result<()> {
+    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    guest.wait_for("*** system halted ***", Duration::from_secs(60))?;
+    let log = guest.log();
+    let (cause, name) = match kind {
+        "pagefault" => ("null pointer dereference", "Page Fault (#PF)"),
+        "stack-overflow" => ("kernel stack overflow", "Double Fault (#DF)"),
+        other => return crate::util::err(format!("unknown fault kind {other}")),
+    };
+    report.check(&format!("kernel reports a {name}"), log.contains(name), "");
+    report.check(&format!("diagnostic names the cause ({cause})"), log.contains(cause), "");
+    report.check("register dump and backtrace printed", log.contains("RIP ") && log.contains("Backtrace"), "");
+    report.check("kernel halted instead of continuing", log.contains("*** system halted ***"), "");
+
+    let mut qmp = Qmp::connect(port, Duration::from_secs(10))?;
+    std::thread::sleep(Duration::from_millis(500));
+    let ppm = shots.join(format!("fault-{kind}.ppm"));
+    qmp.screendump(&ppm, "ppm")?;
+    qmp.screendump(&shots.join(format!("fault-{kind}.png")), "png")?;
+    std::thread::sleep(Duration::from_millis(400));
+    let shot = Screenshot::load(&ppm)?;
+    report.check(
+        "fatal-error screen replaces the desktop (dark red background)",
+        shot.pixel(8, 300) == [0x12, 0x0A, 0x0C],
+        format!("{:?}", shot.pixel(8, 300)),
+    );
+    report.check(
+        "fatal-error screen has the amber header bar",
+        shot.pixel(300, 2) == [0xF5, 0xA5, 0x24],
+        format!("{:?}", shot.pixel(300, 2)),
+    );
+    report.check("fatal-error text is drawn", shot.contains_color(40, 100, 700, 400, [0xE8, 0xE9, 0xEC], 30), "");
+    qmp.quit();
     Ok(())
 }

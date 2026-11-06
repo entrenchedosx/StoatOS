@@ -69,12 +69,7 @@ impl Color {
             div255(a as u32 * (255 - t) + b as u32 * t) as u8
         }
         let t = t as u32;
-        Color::rgba(
-            mix(self.r(), other.r(), t),
-            mix(self.g(), other.g(), t),
-            mix(self.b(), other.b(), t),
-            mix(self.a(), other.a(), t),
-        )
+        Color::rgba(mix(self.r(), other.r(), t), mix(self.g(), other.g(), t), mix(self.b(), other.b(), t), mix(self.a(), other.a(), t))
     }
 
     /// Lightens towards white by `amount`/255.
@@ -156,7 +151,7 @@ pub fn isqrt(n: u64) -> u64 {
         return n;
     }
     let mut x = n;
-    let mut y = (x + 1) / 2;
+    let mut y = x.div_ceil(2);
     while y < x {
         x = y;
         y = (x + n / x) / 2;

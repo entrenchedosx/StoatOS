@@ -105,10 +105,9 @@ impl FileSystem for RamFs {
 
     fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
         match self.lookup(path)? {
-            Node::Dir(children) => Ok(children
-                .iter()
-                .map(|(name, node)| DirEntry { name: name.clone(), kind: node.kind(), size: node.size() })
-                .collect()),
+            Node::Dir(children) => {
+                Ok(children.iter().map(|(name, node)| DirEntry { name: name.clone(), kind: node.kind(), size: node.size() }).collect())
+            }
             Node::File(_) => Err(VfsError::NotADirectory),
         }
     }
@@ -227,11 +226,7 @@ mod tests {
         let names: Vec<_> = fs.read_dir("/").unwrap().into_iter().map(|e| (e.name, e.kind, e.size)).collect();
         assert_eq!(
             names,
-            [
-                ("a".to_string(), NodeKind::Directory, 0),
-                ("b".to_string(), NodeKind::File, 2),
-                ("c".to_string(), NodeKind::File, 0)
-            ]
+            [("a".to_string(), NodeKind::Directory, 0), ("b".to_string(), NodeKind::File, 2), ("c".to_string(), NodeKind::File, 0)]
         );
     }
 

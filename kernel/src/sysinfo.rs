@@ -71,7 +71,7 @@ pub fn cpuinfo_text() -> String {
     let f = c.features;
     let flag = |on: bool, name: &str| if on { format!("{name} ") } else { String::new() };
     format!(
-        "Vendor:       {}\nModel name:   {}\nFamily:       {}\nModel:        {}\nStepping:     {}\nAddress bits: {} physical, {} virtual\nFeatures:     {}{}{}{}{}{}{}{}\nHypervisor:   {}\n",
+        "Vendor:       {}\nModel name:   {}\nFamily:       {}\nModel:        {}\nStepping:     {}\nAddress bits: {} physical, {} virtual\nFeatures:     {}{}{}{}{}{}{}{}{}\nHypervisor:   {}\n",
         c.vendor(),
         c.brand(),
         c.family,
@@ -80,6 +80,7 @@ pub fn cpuinfo_text() -> String {
         c.physical_address_bits,
         c.virtual_address_bits,
         flag(f.tsc, "tsc"),
+        flag(f.invariant_tsc, "tsc_invariant"),
         flag(f.pat, "pat"),
         flag(f.nx, "nx"),
         flag(f.apic, "apic"),
@@ -114,7 +115,7 @@ pub fn display_text() -> String {
 pub fn boot_text() -> String {
     let b = boot::info();
     format!(
-        "Bootloader:     {} {}\nFirmware:       {}\nLimine base rev {}\nHHDM offset:    {:#x}\nKernel virtual: {:#x}\nKernel physical:{:#x}\nACPI RSDP:      {}\nInitramfs:      {}\n",
+        "Bootloader:      {} {}\nFirmware:        {}\nLimine base rev: {}\nHHDM offset:     {:#x}\nKernel virtual:  {:#x}\nKernel physical: {:#x}\nACPI RSDP:       {}\nInitramfs:       {}\nBoot time (RTC): {}\nTSC frequency:   {}\n",
         b.bootloader_name,
         b.bootloader_version,
         b.firmware.name(),
@@ -124,7 +125,51 @@ pub fn boot_text() -> String {
         b.kernel_physical_base,
         b.rsdp.map_or(String::from("none"), |a| format!("{a:#x}")),
         b.initramfs.map_or(String::from("none"), |i| format!("{} bytes", i.len())),
+        b.boot_unix_time.map_or(String::from("unknown"), |t| {
+            let d = tiger_util::datetime::DateTime::from_unix(t);
+            format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", d.year, d.month, d.day, d.hour, d.minute, d.second)
+        }),
+        b.tsc_hz.map_or(String::from("not reported"), |hz| format!("{}.{:02} MHz", hz / 1_000_000, hz / 10_000 % 100)),
     )
+}
+
+/// The physical memory map as handed over by the bootloader.
+pub fn memmap_text() -> String {
+    let mut out = String::from("      start - end (exclusive)           size  type\n");
+    for r in boot::info().memory_map.regions() {
+        out.push_str(&format!("{:#014x} - {:#014x}  {:>9}  {}\n", r.base, r.end(), human::bytes(r.length), r.kind.name()));
+    }
+    out
+}
+
+/// Compositor statistics.
+pub fn render_text() -> String {
+    let s = crate::display::stats();
+    format!(
+        "Frames presented:  {}\nPixels presented:  {}\nTime composing:    {} ms total\nAverage frame:     {} ms\nSlowest frame:     {} ms\nLast frame:        {} ms\nTimer resolution:  1 ms\n",
+        s.frames,
+        s.pixels_presented,
+        s.total_ms,
+        s.total_ms.checked_div(s.frames).unwrap_or(0),
+        s.max_ms,
+        s.last_ms,
+    )
+}
+
+/// Interrupt and input statistics.
+pub fn interrupts_text() -> String {
+    let mut out = String::from("IRQ  count      device\n");
+    for (irq, device) in [(0u8, "PIT timer"), (1, "PS/2 keyboard"), (12, "PS/2 mouse")] {
+        out.push_str(&format!("{irq:<4} {:<10} {device}\n", arch::interrupts::irq_count(irq)));
+    }
+    out.push_str(&format!(
+        "\nspurious PIC interrupts: {}\nbreakpoint exceptions:   {}\ninput events queued:     {}\ninput events dropped:    {}\n",
+        arch::interrupts::spurious_count(),
+        arch::interrupts::breakpoint_count(),
+        crate::input::total(),
+        crate::input::dropped(),
+    ));
+    out
 }
 
 /// The retained kernel log as text.

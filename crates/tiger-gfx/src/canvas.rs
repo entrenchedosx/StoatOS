@@ -61,8 +61,7 @@ impl Surface {
 
     /// Pixel at `(x, y)` or `None` outside the surface.
     pub fn get(&self, x: i32, y: i32) -> Option<u32> {
-        (x >= 0 && y >= 0 && x < self.width && y < self.height)
-            .then(|| self.pixels[y as usize * self.width as usize + x as usize])
+        (x >= 0 && y >= 0 && x < self.width && y < self.height).then(|| self.pixels[y as usize * self.width as usize + x as usize])
     }
 
     /// Replaces the contents with a new (transparent) buffer of the given size.

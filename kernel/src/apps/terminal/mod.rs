@@ -102,7 +102,12 @@ impl Terminal {
             blink: true,
             focused: true,
         };
-        term.lines.push(Line { spans: alloc::vec![Span::new("Tiger Terminal", palette::TERM_OK), Span::new(alloc::format!("  ·  TigerOS {}", crate::sysinfo::Build::VERSION), palette::TEXT_DIM)] });
+        term.lines.push(Line {
+            spans: alloc::vec![
+                Span::new("Tiger Terminal", palette::TERM_OK),
+                Span::new(alloc::format!("  ·  TigerOS {}", crate::sysinfo::Build::VERSION), palette::TEXT_DIM)
+            ],
+        });
         term.lines.push(Line::plain("Type 'help' to list commands, 'about' for system details. Tab completes.", palette::TEXT_DIM));
         term.lines.push(Line::plain("", palette::TERM_TEXT));
         term
@@ -170,7 +175,9 @@ impl Terminal {
             Some(redirect) => {
                 let result = path::normalize(&self.cwd, &redirect.target).and_then(|full| {
                     let data = out.to_plain_text();
-                    crate::fs::with(|v| if redirect.append { v.append_file(&full, data.as_bytes()) } else { v.write_file(&full, data.as_bytes()) })
+                    crate::fs::with(|v| {
+                        if redirect.append { v.append_file(&full, data.as_bytes()) } else { v.write_file(&full, data.as_bytes()) }
+                    })
                 });
                 if let Err(e) = result {
                     self.push(Line::plain(alloc::format!("{}: {e}", redirect.target), palette::TERM_ERROR));
@@ -202,15 +209,15 @@ impl Terminal {
                 None => ("", word.as_str()),
             };
             let dir = commands::resolve(&self.cwd, if dir_part.is_empty() { "." } else { dir_part });
-            if let Ok(dir) = dir {
-                if let Ok(entries) = crate::fs::with(|v| v.read_dir(&dir)) {
-                    candidates.extend(
-                        entries
-                            .into_iter()
-                            .filter(|e| e.name.starts_with(prefix))
-                            .map(|e| (alloc::format!("{dir_part}{}", e.name), e.kind == NodeKind::Directory)),
-                    );
-                }
+            if let Ok(dir) = dir
+                && let Ok(entries) = crate::fs::with(|v| v.read_dir(&dir))
+            {
+                candidates.extend(
+                    entries
+                        .into_iter()
+                        .filter(|e| e.name.starts_with(prefix))
+                        .map(|e| (alloc::format!("{dir_part}{}", e.name), e.kind == NodeKind::Directory)),
+                );
             }
         }
         match candidates.len() {
@@ -443,7 +450,9 @@ impl App for Terminal {
         }
 
         // Scrollbar.
-        if let Some((start, len)) = scroll::thumb(self.size.h - 2 * PADDING, total_rows as i32, rows as i32, (max_back - self.scroll_back) as i32) {
+        if let Some((start, len)) =
+            scroll::thumb(self.size.h - 2 * PADDING, total_rows as i32, rows as i32, (max_back - self.scroll_back) as i32)
+        {
             let track = Rect::new(self.size.w - SCROLLBAR_W - 2, PADDING, SCROLLBAR_W - 2, self.size.h - 2 * PADDING);
             crate::ui::widgets::scrollbar(canvas, track, Rect::new(track.x, track.y + start, track.w, len), false, ctx.theme);
         }

@@ -55,8 +55,7 @@ pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, reserved_bottom:
     let (gx, gy) = (size.w * 70 / 100, usable_h * 46 / 100);
     let radius = (size.w.max(size.h) * 55 / 100) as i64;
     let r2 = radius * radius;
-    let area = Rect::from_ltrb(gx - radius as i32, gy - radius as i32, gx + radius as i32, gy + radius as i32)
-        .intersection(&bounds);
+    let area = Rect::from_ltrb(gx - radius as i32, gy - radius as i32, gx + radius as i32, gy + radius as i32).intersection(&bounds);
     for y in area.y..area.bottom() {
         let dy = (y - gy) as i64;
         for x in area.x..area.right() {
@@ -87,12 +86,7 @@ pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, reserved_bottom:
         let (mx, my) = ((x0 * 42 + x1 * 58) / 100, (y0 * 42 + y1 * 58) / 100);
         let color = if i % 4 == 1 { accent_band } else { band_color };
         canvas.fill_polygon(
-            &[
-                (px(x0), px(y0)),
-                (px(mx + thick), px(my + thick / 3)),
-                (px(x1), px(y1)),
-                (px(mx - thick / 2), px(my - thick / 3)),
-            ],
+            &[(px(x0), px(y0)), (px(mx + thick), px(my + thick / 3)), (px(x1), px(y1)), (px(mx - thick / 2), px(my - thick / 3))],
             color,
         );
     }
@@ -111,15 +105,9 @@ pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, reserved_bottom:
     canvas.draw_text(Fonts::DISPLAY, Point::new(cx - word_w / 2, word_y), word, Color::WHITE.with_alpha(228));
     let tag = "Tiger Desktop";
     let tag_w = Fonts::LARGE.text_width(tag);
-    canvas.draw_text(
-        Fonts::LARGE,
-        Point::new(cx - tag_w / 2, word_y + Fonts::DISPLAY.line_height + 4),
-        tag,
-        Color::WHITE.with_alpha(120),
-    );
+    canvas.draw_text(Fonts::LARGE, Point::new(cx - tag_w / 2, word_y + Fonts::DISPLAY.line_height + 4), tag, Color::WHITE.with_alpha(120));
 
     // The gradient covers every pixel with an opaque colour, so the wallpaper
     // is fully opaque and can be copied row by row.
-    drop(canvas);
     surface
 }

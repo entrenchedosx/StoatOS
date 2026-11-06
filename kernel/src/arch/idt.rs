@@ -42,15 +42,7 @@ struct IdtEntry {
 }
 
 impl IdtEntry {
-    const MISSING: Self = Self {
-        offset_low: 0,
-        selector: 0,
-        ist: 0,
-        flags: 0,
-        offset_mid: 0,
-        offset_high: 0,
-        reserved: 0,
-    };
+    const MISSING: Self = Self { offset_low: 0, selector: 0, ist: 0, flags: 0, offset_mid: 0, offset_high: 0, reserved: 0 };
 
     fn interrupt_gate(handler: u64, selector: u16, ist: u8) -> Self {
         Self {
@@ -132,10 +124,8 @@ pub fn init() {
         };
         *entry = IdtEntry::interrupt_gate(stubs + vector as u64 * STUB_SIZE, selector, ist);
     }
-    let pointer = DescriptorTablePointer {
-        limit: (size_of::<[IdtEntry; VECTORS]>() - 1) as u16,
-        base: VirtAddr::new(table.as_ptr() as u64),
-    };
+    let pointer =
+        DescriptorTablePointer { limit: (size_of::<[IdtEntry; VECTORS]>() - 1) as u16, base: VirtAddr::new(table.as_ptr() as u64) };
     // SAFETY: `pointer` describes a fully initialised static table whose
     // entries point at valid handler stubs in kernel text.
     unsafe { lidt(&pointer) };

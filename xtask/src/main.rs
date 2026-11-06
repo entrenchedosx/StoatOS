@@ -42,6 +42,7 @@ OPTIONS:
     --mem <MiB>      Guest memory (default 512)
     --tcg            Force software emulation instead of WHPX/KVM/HVF
     --serial-stdio   Attach the guest serial console to this terminal (run)
+    --fault <kind>   smoke: boot a kernel that deliberately faults (pagefault | stack-overflow)
     --no-selftest-exit  smoke: leave QEMU running for inspection on failure
 
 ENVIRONMENT:
@@ -57,6 +58,7 @@ struct Options {
     serial_stdio: bool,
     keep_running: bool,
     memory_mib: Option<u32>,
+    fault: Option<String>,
 }
 
 fn main() {
@@ -77,6 +79,7 @@ fn real_main() -> Result<()> {
             "--tcg" => opts.tcg = true,
             "--serial-stdio" => opts.serial_stdio = true,
             "--no-selftest-exit" => opts.keep_running = true,
+            "--fault" => opts.fault = Some(args.next().ok_or("--fault needs pagefault or stack-overflow")?),
             "--mem" => {
                 let value = args.next().ok_or("--mem needs a value in MiB")?;
                 opts.memory_mib = Some(value.parse().map_err(|_| format!("invalid --mem value {value:?}"))?);
@@ -103,7 +106,13 @@ fn real_main() -> Result<()> {
 }
 
 fn opts_for_smoke(o: &Options) -> smoke::Options {
-    smoke::Options { release: o.release, tcg: o.tcg, memory_mib: o.memory_mib.unwrap_or(512), keep_running: o.keep_running }
+    smoke::Options {
+        release: o.release,
+        tcg: o.tcg,
+        memory_mib: o.memory_mib.unwrap_or(512),
+        keep_running: o.keep_running,
+        fault: o.fault.clone(),
+    }
 }
 
 fn doctor() -> Result<()> {
@@ -188,22 +197,13 @@ pub fn build_image(release: bool, features: &[&str]) -> Result<PathBuf> {
     let path = out_dir.join(format!("tigeros-{profile}.img"));
     std::fs::write(&path, &disk)?;
     std::fs::write(out_dir.join("initramfs.tar"), &initramfs)?;
-    println!(
-        "kernel {} KiB, initramfs {} KiB, image {} MiB",
-        kernel.len() / 1024,
-        initramfs.len() / 1024,
-        disk.len() / (1024 * 1024)
-    );
+    println!("kernel {} KiB, initramfs {} KiB, image {} MiB", kernel.len() / 1024, initramfs.len() / 1024, disk.len() / (1024 * 1024));
     Ok(path)
 }
 
 fn run(opts: &Options) -> Result<()> {
     let image = build_image(opts.release, &[])?;
-    let serial = if opts.serial_stdio {
-        qemu::Serial::Stdio
-    } else {
-        qemu::Serial::File(util::build_dir().join("serial.log"))
-    };
+    let serial = if opts.serial_stdio { qemu::Serial::Stdio } else { qemu::Serial::File(util::build_dir().join("serial.log")) };
     let config = qemu::Config {
         image,
         memory_mib: opts.memory_mib.unwrap_or(512),
@@ -211,7 +211,6 @@ fn run(opts: &Options) -> Result<()> {
         accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
         serial,
         qmp_port: None,
-        debug_exit: false,
     };
     let mut cmd = qemu::command(&config)?;
     println!("starting QEMU (mouse is captured on click; release with Ctrl+Alt+G)");

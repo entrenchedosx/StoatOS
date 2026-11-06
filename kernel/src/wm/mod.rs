@@ -7,7 +7,6 @@
 
 pub mod window;
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 use tiger_gfx::canvas::Canvas;
@@ -99,10 +98,6 @@ impl WindowManager {
     /// Whether a drag, resize or button press currently owns the pointer.
     pub fn is_grabbing(&self) -> bool {
         self.grab.is_some()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.windows.is_empty()
     }
 
     fn index_of(&self, id: WindowId) -> Option<usize> {
@@ -289,18 +284,13 @@ impl WindowManager {
     /* --------------------------------------------------------------- input */
 
     fn topmost_at(&self, p: Point) -> Option<(usize, Hit)> {
-        self.windows
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, w)| !w.is_minimized())
-            .find_map(|(i, w)| w.hit_test(p).map(|hit| (i, hit)))
+        self.windows.iter().enumerate().rev().filter(|(_, w)| !w.is_minimized()).find_map(|(i, w)| w.hit_test(p).map(|hit| (i, hit)))
     }
 
     /// Delivers an event to a window's application and handles its requests.
     fn deliver_to(&mut self, id: WindowId, event: &AppEvent, env: &mut Env, actions: &mut Vec<SystemAction>) {
         let Some(index) = self.index_of(id) else { return };
-        let requests = self.windows[index].deliver(event, env.now_ms, env.theme, env.settings);
+        let requests = self.windows[index].deliver(event, env.now_ms, env.settings);
         if core::mem::take(&mut self.windows[index].title_changed) {
             self.tasks_changed = true;
         }
@@ -421,11 +411,11 @@ impl WindowManager {
             Some((index, Hit::Client(local))) => Some((self.windows[index].id, local)),
             _ => None,
         };
-        if let Some(old) = self.hover_window {
-            if target.map(|(id, _)| id) != Some(old) {
-                self.deliver_to(old, &AppEvent::PointerLeft, env, actions);
-                self.hover_window = None;
-            }
+        if let Some(old) = self.hover_window
+            && target.map(|(id, _)| id) != Some(old)
+        {
+            self.deliver_to(old, &AppEvent::PointerLeft, env, actions);
+            self.hover_window = None;
         }
         self.cursor = CursorKind::Arrow;
         if let Some((id, local)) = target {
@@ -488,7 +478,9 @@ impl WindowManager {
                     return;
                 };
                 let over = self.windows[i].frame.contains(p)
-                    && self.windows[i].button_rect(button).contains(Point::new(p.x - self.windows[i].frame.x, p.y - self.windows[i].frame.y));
+                    && self.windows[i]
+                        .button_rect(button)
+                        .contains(Point::new(p.x - self.windows[i].frame.x, p.y - self.windows[i].frame.y));
                 let w = &mut self.windows[i];
                 let want = over.then_some(button);
                 if w.hover_button != want {
@@ -588,7 +580,7 @@ impl WindowManager {
             if w.is_minimized() {
                 continue;
             }
-            let (client, frame) = w.render(env.theme, env.settings, now);
+            let (client, frame) = w.render(env.theme, env.settings);
             rects.extend(client);
             rects.extend(frame);
         }
@@ -604,11 +596,6 @@ impl WindowManager {
                 w.paint(canvas, clip);
             }
         }
-    }
-
-    /// The title of window `id`.
-    pub fn title_of(&self, id: WindowId) -> Option<String> {
-        self.index_of(id).map(|i| self.windows[i].title.clone())
     }
 }
 

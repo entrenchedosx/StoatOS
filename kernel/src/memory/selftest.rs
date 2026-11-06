@@ -52,11 +52,7 @@ fn frame_allocator() {
     assert_eq!(run.start_address().as_u64() % (512 * PAGE_SIZE), 0);
     for i in 0..512u64 {
         // SAFETY: frames belong to the run allocated above.
-        unsafe {
-            frames::free(x86_64::structures::paging::PhysFrame::containing_address(
-                run.start_address() + i * PAGE_SIZE,
-            ))
-        };
+        unsafe { frames::free(x86_64::structures::paging::PhysFrame::containing_address(run.start_address() + i * PAGE_SIZE)) };
     }
 
     // Zeroed allocations really are zero, even right after dirtying a frame.
@@ -108,10 +104,7 @@ fn page_mapper() {
 
     // Double mapping must be refused, not silently remapped.
     paging::map_new_pages(base, 1, paging::kernel_data_flags()).expect("first map");
-    assert_eq!(
-        paging::map_new_pages(base, 1, paging::kernel_data_flags()),
-        Err(paging::MapError::AlreadyMapped)
-    );
+    assert_eq!(paging::map_new_pages(base, 1, paging::kernel_data_flags()), Err(paging::MapError::AlreadyMapped));
     paging::unmap_pages(base, 1).expect("cleanup");
     crate::log::info!("selftest", "paging: ok (map, translate, unmap, double-map rejected)");
 }
@@ -132,9 +125,7 @@ fn kernel_protections() {
     assert!(!rf.contains(Flags::WRITABLE), "rodata must be read-only, got {rf:?}");
     let df = paging::flags_of(data).expect("data unmapped");
     assert!(df.contains(Flags::WRITABLE), "data must be writable, got {df:?}");
-    if x86_64::registers::model_specific::Efer::read()
-        .contains(x86_64::registers::model_specific::EferFlags::NO_EXECUTE_ENABLE)
-    {
+    if x86_64::registers::model_specific::Efer::read().contains(x86_64::registers::model_specific::EferFlags::NO_EXECUTE_ENABLE) {
         assert!(rf.contains(Flags::NO_EXECUTE) && df.contains(Flags::NO_EXECUTE), "data/rodata must be NX");
     }
 

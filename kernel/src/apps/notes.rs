@@ -71,10 +71,16 @@ impl Layout {
     }
 
     fn target_at(&self, p: Point) -> Option<Target> {
-        [(self.new, Target::New), (self.open, Target::Open), (self.save, Target::Save), (self.path, Target::PathField), (self.editor, Target::Editor)]
-            .into_iter()
-            .find(|(r, _)| r.contains(p))
-            .map(|(_, t)| t)
+        [
+            (self.new, Target::New),
+            (self.open, Target::Open),
+            (self.save, Target::Save),
+            (self.path, Target::PathField),
+            (self.editor, Target::Editor),
+        ]
+        .into_iter()
+        .find(|(r, _)| r.contains(p))
+        .map(|(_, t)| t)
     }
 }
 
@@ -412,7 +418,8 @@ impl Notes {
                     Some(Target::Editor) => {
                         self.focus = Focus::Editor;
                         let pos = self.pos_at(p);
-                        let double = matches!(self.last_click, Some((at, last)) if last == pos && ctx.now_ms.saturating_sub(at) <= DOUBLE_CLICK_MS);
+                        let double =
+                            matches!(self.last_click, Some((at, last)) if last == pos && ctx.now_ms.saturating_sub(at) <= DOUBLE_CLICK_MS);
                         if double {
                             self.buffer.set_cursor(pos, false);
                             self.buffer.word_left(false);
@@ -510,7 +517,15 @@ impl App for Notes {
         widgets::button(canvas, layout.open, "Open", ButtonKind::Normal, state(Target::Open), theme);
         widgets::button(canvas, layout.save, "Save", ButtonKind::Primary, state(Target::Save), theme);
         let caret_byte = self.path_text.char_indices().nth(self.path_caret).map_or(self.path_text.len(), |(i, _)| i);
-        widgets::text_input(canvas, layout.path, &self.path_text, "/path/to/file", Some(caret_byte), self.focus == Focus::Path && ctx.focused && self.blink, theme);
+        widgets::text_input(
+            canvas,
+            layout.path,
+            &self.path_text,
+            "/path/to/file",
+            Some(caret_byte),
+            self.focus == Focus::Path && ctx.focused && self.blink,
+            theme,
+        );
 
         // Editor.
         let editor = layout.editor;
@@ -538,15 +553,16 @@ impl App for Notes {
                 view.fill_rect(Rect::new(gutter + 1, y, editor.w - gutter - 1, line_h), Color::WHITE.with_alpha(9));
             }
             // Selection highlight for this line.
-            if let Some((start, end)) = selection {
-                if line >= start.line && line <= end.line {
-                    let len = self.buffer.line(line).len();
-                    let from = if line == start.line { start.col } else { 0 };
-                    let to = if line == end.line { end.col } else { len + 1 }; // +1: also mark the line break
-                    let x0 = text_x + (from as i32 - self.scroll_col as i32) * cell;
-                    let x1 = text_x + (to as i32 - self.scroll_col as i32) * cell;
-                    view.fill_rect(Rect::from_ltrb(x0.max(gutter + 1), y, x1.max(gutter + 1), y + line_h), theme.accent.with_alpha(78));
-                }
+            if let Some((start, end)) = selection
+                && line >= start.line
+                && line <= end.line
+            {
+                let len = self.buffer.line(line).len();
+                let from = if line == start.line { start.col } else { 0 };
+                let to = if line == end.line { end.col } else { len + 1 }; // +1: also mark the line break
+                let x0 = text_x + (from as i32 - self.scroll_col as i32) * cell;
+                let x1 = text_x + (to as i32 - self.scroll_col as i32) * cell;
+                view.fill_rect(Rect::from_ltrb(x0.max(gutter + 1), y, x1.max(gutter + 1), y + line_h), theme.accent.with_alpha(78));
             }
             // Line number.
             let number = format!("{}", line + 1);
@@ -560,10 +576,15 @@ impl App for Notes {
             text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
         }
         // Caret.
-        if ctx.focused && self.focus == Focus::Editor && self.blink && cursor.line >= self.scroll_line && cursor.line < self.scroll_line + rows {
+        if ctx.focused
+            && self.focus == Focus::Editor
+            && self.blink
+            && cursor.line >= self.scroll_line
+            && cursor.line < self.scroll_line + rows
+        {
             let x = gutter + 10 + (cursor.col as i32 - self.scroll_col as i32) * cell;
             let y = editor.y + 4 + (cursor.line - self.scroll_line) as i32 * line_h;
-            if x >= gutter + 1 {
+            if x > gutter {
                 view.fill_rect(Rect::new(x, y + 1, 2, line_h - 2), theme.accent_hi);
             }
         }
@@ -582,9 +603,27 @@ impl App for Notes {
             Tone::Ok => palette::SUCCESS,
             Tone::Error => palette::DANGER,
         };
-        let position = format!("Ln {}, Col {}   {} chars   {}", cursor.line + 1, cursor.col + 1, self.buffer.char_count(), if self.buffer.is_modified() { "modified" } else { "saved" });
+        let position = format!(
+            "Ln {}, Col {}   {} chars   {}",
+            cursor.line + 1,
+            cursor.col + 1,
+            self.buffer.char_count(),
+            if self.buffer.is_modified() { "modified" } else { "saved" }
+        );
         let pos_w = Fonts::SMALL.text_width(&position) + 24;
-        canvas.draw_text_in(Fonts::SMALL, Rect::new(status.x + 12, status.y, status.w - pos_w - 12, status.h), Align::Left, &self.status, tone_color);
-        canvas.draw_text_in(Fonts::SMALL, Rect::new(status.right() - pos_w, status.y, pos_w - 12, status.h), Align::Right, &position, palette::TEXT_FAINT);
+        canvas.draw_text_in(
+            Fonts::SMALL,
+            Rect::new(status.x + 12, status.y, status.w - pos_w - 12, status.h),
+            Align::Left,
+            &self.status,
+            tone_color,
+        );
+        canvas.draw_text_in(
+            Fonts::SMALL,
+            Rect::new(status.right() - pos_w, status.y, pos_w - 12, status.h),
+            Align::Right,
+            &position,
+            palette::TEXT_FAINT,
+        );
     }
 }

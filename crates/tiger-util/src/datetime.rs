@@ -14,8 +14,7 @@ pub struct DateTime {
 /// Abbreviated weekday names indexed by [`DateTime::weekday`] (0 = Sunday).
 pub const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /// Abbreviated month names indexed by `month - 1`.
-pub const MONTH_NAMES: [&str; 12] =
-    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+pub const MONTH_NAMES: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// Whether `year` is a Gregorian leap year.
 pub const fn is_leap_year(year: i64) -> bool {

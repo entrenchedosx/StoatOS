@@ -92,11 +92,7 @@ fn field_str(field: &[u8]) -> &[u8] {
 }
 
 fn checksum(header: &[u8]) -> u64 {
-    header
-        .iter()
-        .enumerate()
-        .map(|(i, &b)| if (148..156).contains(&i) { u64::from(b' ') } else { u64::from(b) })
-        .sum()
+    header.iter().enumerate().map(|(i, &b)| if (148..156).contains(&i) { u64::from(b' ') } else { u64::from(b) }).sum()
 }
 
 /// Parses every regular file and directory in `archive`.
@@ -135,7 +131,7 @@ pub fn entries(archive: &[u8]) -> Result<Vec<TarEntry<'_>>, TarError> {
             b'0' | 0 => Some(NodeKind::File),
             b'5' => Some(NodeKind::Directory),
             b'L' | b'K' => return Err(TarError::Unsupported), // GNU long name/link
-            _ => None, // symlinks, devices, pax headers: not representable, skipped
+            _ => None,                                        // symlinks, devices, pax headers: not representable, skipped
         };
         if let Some(kind) = kind {
             let normalised = path::normalize("/", &full).map_err(|_| TarError::InvalidPath)?;

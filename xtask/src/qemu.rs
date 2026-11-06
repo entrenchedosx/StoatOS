@@ -41,8 +41,6 @@ pub struct Config {
     pub serial: Serial,
     /// TCP port for the QMP control socket, if wanted.
     pub qmp_port: Option<u16>,
-    /// Attach the `isa-debug-exit` device so the guest can end the run.
-    pub debug_exit: bool,
 }
 
 /// Locates the QEMU system emulator.
@@ -70,9 +68,7 @@ pub fn find_qemu() -> Result<PathBuf> {
 /// override everything; otherwise the QEMU installation and common distro
 /// locations are searched.
 pub fn find_firmware(qemu: &Path) -> Result<Firmware> {
-    if let (Some(code), Some(vars)) =
-        (std::env::var_os("TIGEROS_OVMF_CODE"), std::env::var_os("TIGEROS_OVMF_VARS"))
-    {
+    if let (Some(code), Some(vars)) = (std::env::var_os("TIGEROS_OVMF_CODE"), std::env::var_os("TIGEROS_OVMF_VARS")) {
         return Ok(Firmware { code: code.into(), vars_template: vars.into() });
     }
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -93,9 +89,7 @@ pub fn find_firmware(qemu: &Path) -> Result<Firmware> {
     }
     let code_names = ["edk2-x86_64-code.fd", "OVMF_CODE.4m.fd", "OVMF_CODE.fd", "OVMF_CODE_4M.fd"];
     let vars_names = ["edk2-i386-vars.fd", "edk2-x86_64-vars.fd", "OVMF_VARS.4m.fd", "OVMF_VARS.fd", "OVMF_VARS_4M.fd"];
-    let find = |names: &[&str]| -> Option<PathBuf> {
-        dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
-    };
+    let find = |names: &[&str]| -> Option<PathBuf> { dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file()) };
     match (find(&code_names), find(&vars_names)) {
         (Some(code), Some(vars_template)) => Ok(Firmware { code, vars_template }),
         _ => err("UEFI firmware (OVMF/EDK2) not found; set TIGEROS_OVMF_CODE and TIGEROS_OVMF_VARS"),
@@ -148,9 +142,6 @@ pub fn command(config: &Config) -> Result<Command> {
     }
     if let Some(port) = config.qmp_port {
         cmd.arg("-qmp").arg(format!("tcp:127.0.0.1:{port},server=on,wait=off"));
-    }
-    if config.debug_exit {
-        cmd.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
     }
     if config.headless {
         cmd.args(["-display", "none"]);
@@ -211,10 +202,7 @@ impl Qmp {
     /// Presses and releases keys together (a chord such as `["ctrl", "a"]`).
     pub fn send_key(&mut self, qcodes: &[&str], hold_ms: u32) -> Result<()> {
         let keys: Vec<String> = qcodes.iter().map(|k| format!(r#"{{"type":"qcode","data":"{k}"}}"#)).collect();
-        self.execute(&format!(
-            r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{hold_ms}}}}}"#,
-            keys.join(",")
-        ))?;
+        self.execute(&format!(r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{hold_ms}}}}}"#, keys.join(",")))?;
         Ok(())
     }
 
@@ -267,9 +255,7 @@ impl Qmp {
     /// Writes a screenshot of the guest display (`format`: `ppm` or `png`).
     pub fn screendump(&mut self, path: &Path, format: &str) -> Result<()> {
         let file = path.display().to_string().replace('\\', "/");
-        self.execute(&format!(
-            r#"{{"execute":"screendump","arguments":{{"filename":"{file}","format":"{format}"}}}}"#
-        ))?;
+        self.execute(&format!(r#"{{"execute":"screendump","arguments":{{"filename":"{file}","format":"{format}"}}}}"#))?;
         Ok(())
     }
 
@@ -282,10 +268,8 @@ impl Qmp {
 
 /// Maps a character to a QEMU key code and whether Shift is needed (US layout).
 pub fn qcode_for(ch: char) -> Option<(bool, &'static str)> {
-    const LETTERS: [&str; 26] = [
-        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v",
-        "w", "x", "y", "z",
-    ];
+    const LETTERS: [&str; 26] =
+        ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"];
     const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
     Some(match ch {
         'a'..='z' => (false, LETTERS[ch as usize - 'a' as usize]),

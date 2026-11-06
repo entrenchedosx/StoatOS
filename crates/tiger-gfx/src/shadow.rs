@@ -29,17 +29,15 @@ fn edge(t: i32, span: i32) -> u32 {
     if t <= 0 {
         return 0;
     }
-    let u = (t as i64 * 1024 / span as i64) as i64;
-    let s = u * u * (3 * 1024 - 2 * u) >> 20; // 0..=1024
-    (s * 255 >> 10) as u32
+    let u = t as i64 * 1024 / span as i64;
+    let s = (u * u * (3 * 1024 - 2 * u)) >> 20; // 0..=1024
+    ((s * 255) >> 10) as u32
 }
 
 fn profile(len: i32, blur: i32) -> Vec<u8> {
     let total = len + 2 * blur;
     let span = 2 * blur;
-    (0..total)
-        .map(|k| div255(edge(k, span) * edge(total - 1 - k, span)) as u8)
-        .collect()
+    (0..total).map(|k| div255(edge(k, span) * edge(total - 1 - k, span)) as u8).collect()
 }
 
 impl BoxShadow {

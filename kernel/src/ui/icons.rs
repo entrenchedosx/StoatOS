@@ -4,9 +4,9 @@
 //! 96-unit design grid, so icons are crisp at every size and cost no image
 //! assets.
 
-use tiger_gfx::canvas::{Canvas, Paint, Surface};
+use tiger_gfx::canvas::{Canvas, Paint};
 use tiger_gfx::color::Color;
-use tiger_gfx::geom::{Point, Rect};
+use tiger_gfx::geom::Rect;
 use tiger_gfx::shape::POLY_ONE;
 
 use super::theme::{Theme, palette};
@@ -19,20 +19,14 @@ pub enum Glyph {
     Maximize,
     Restore,
     ChevronLeft,
-    ChevronRight,
-    ChevronUp,
-    ChevronDown,
-    Plus,
     Folder,
     File,
     ArrowUp,
     Home,
     Refresh,
     Trash,
-    Save,
     Power,
     Restart,
-    Check,
 }
 
 /// The applications that have icons.
@@ -108,7 +102,9 @@ impl Grid {
         c.stroke_circle_fx(cx, cy, self.len(ur) / (POLY_ONE / 16), self.len(uthick) / (POLY_ONE / 16), color);
     }
 
-    fn arc(&self, c: &mut Canvas, ux: i32, uy: i32, ur: i32, start: i32, end: i32, width: i32, color: Color) {
+    /// Strokes an arc of the circle at design point `(ux, uy)` with radius `ur`, from
+    /// `angles.0` to `angles.1` degrees (clockwise from 3 o'clock).
+    fn arc(&self, c: &mut Canvas, (ux, uy): (i32, i32), ur: i32, (start, end): (i32, i32), width: i32, color: Color) {
         let centre = self.p(ux, uy);
         let r = self.len(ur);
         let steps = ((end - start).abs() / 10).max(1);
@@ -137,13 +133,6 @@ pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, theme:
             c.stroke_rounded_rect(g.rect(18, 34, 44, 44), 3, (g.size / 12).max(1), color);
         }
         Glyph::ChevronLeft => g.poly_line(c, &[(60, 22), (34, 48), (60, 74)], w, color),
-        Glyph::ChevronRight => g.poly_line(c, &[(36, 22), (62, 48), (36, 74)], w, color),
-        Glyph::ChevronUp => g.poly_line(c, &[(22, 60), (48, 34), (74, 60)], w, color),
-        Glyph::ChevronDown => g.poly_line(c, &[(22, 36), (48, 62), (74, 36)], w, color),
-        Glyph::Plus => {
-            g.line(c, (48, 20), (48, 76), w, color);
-            g.line(c, (20, 48), (76, 48), w, color);
-        }
         Glyph::ArrowUp => {
             g.line(c, (48, 76), (48, 24), w, color);
             g.poly_line(c, &[(26, 46), (48, 24), (70, 46)], w, color);
@@ -153,7 +142,7 @@ pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, theme:
             g.poly_line(c, &[(26, 46), (26, 76), (70, 76), (70, 46)], w - 1, color);
         }
         Glyph::Refresh => {
-            g.arc(c, 48, 50, 26, -40, 250, w - 1, color);
+            g.arc(c, (48, 50), 26, (-40, 250), w - 1, color);
             g.polygon(c, &[(64, 12), (82, 34), (52, 36)], color);
         }
         Glyph::Trash => {
@@ -161,20 +150,14 @@ pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, theme:
             g.line(c, (38, 20), (58, 20), w - 2, color);
             g.poly_line(c, &[(26, 36), (30, 76), (66, 76), (70, 36)], w - 1, color);
         }
-        Glyph::Save => {
-            c.stroke_rounded_rect(g.rect(18, 18, 60, 60), 5, (g.size / 11).max(1), color);
-            c.fill_rect(g.rect(32, 18, 30, 18), color);
-            c.stroke_rounded_rect(g.rect(30, 52, 36, 26), 2, (g.size / 14).max(1), color);
-        }
         Glyph::Power => {
-            g.arc(c, 48, 52, 26, -50, 230, w, color);
+            g.arc(c, (48, 52), 26, (-50, 230), w, color);
             g.line(c, (48, 16), (48, 50), w, color);
         }
         Glyph::Restart => {
-            g.arc(c, 48, 50, 28, -60, 220, w, color);
+            g.arc(c, (48, 50), 28, (-60, 220), w, color);
             g.polygon(c, &[(70, 12), (84, 40), (54, 38)], color);
         }
-        Glyph::Check => g.poly_line(c, &[(20, 50), (40, 70), (76, 28)], w + 1, color),
         Glyph::Folder => {
             g.polygon(c, &[(10, 26), (36, 26), (44, 36), (86, 36), (86, 78), (10, 78)], theme.accent_lo);
             c.fill_rounded_rect(g.rect(10, 42, 76, 36), (g.size / 14).max(1), Paint::Vertical(theme.accent_hi, theme.accent));
@@ -243,34 +226,6 @@ pub fn draw_logo(c: &mut Canvas, rect: Rect, theme: &Theme) {
     // Three tapered claw marks, the outer two shorter.
     for (dx, top, bottom) in [(-24, 24, 76), (0, 14, 84), (24, 24, 76)] {
         let span = bottom - top;
-        g.polygon(
-            c,
-            &[
-                (58 + dx, top),
-                (64 + dx, top + span * 36 / 100),
-                (38 + dx, bottom),
-                (47 + dx, top + span * 44 / 100),
-            ],
-            ink,
-        );
+        g.polygon(c, &[(58 + dx, top), (64 + dx, top + span * 36 / 100), (38 + dx, bottom), (47 + dx, top + span * 44 / 100)], ink);
     }
-}
-
-/// Renders an application icon into a fresh surface of `size` x `size` pixels.
-pub fn render_app_icon(icon: AppIcon, size: i32, theme: &Theme) -> Surface {
-    let mut s = Surface::new(size, size);
-    draw_app_icon(&mut s.canvas(), icon, Rect::new(0, 0, size, size), theme);
-    s
-}
-
-/// Renders the logo into a fresh surface.
-pub fn render_logo(size: i32, theme: &Theme) -> Surface {
-    let mut s = Surface::new(size, size);
-    draw_logo(&mut s.canvas(), Rect::new(0, 0, size, size), theme);
-    s
-}
-
-/// Convenience: centre of a rectangle as a [`Point`].
-pub fn centre_of(rect: Rect) -> Point {
-    rect.center()
 }

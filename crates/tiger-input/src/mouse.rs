@@ -214,16 +214,7 @@ impl Pointer {
     /// Creates a pointer centred on a `width` x `height` screen.
     pub fn new(width: i32, height: i32) -> Self {
         let (width, height) = (width.max(1), height.max(1));
-        Self {
-            x: width / 2,
-            y: height / 2,
-            width,
-            height,
-            buttons: Buttons::none(),
-            speed: SPEED_UNIT,
-            rem_x: 0,
-            rem_y: 0,
-        }
+        Self { x: width / 2, y: height / 2, width, height, buttons: Buttons::none(), speed: SPEED_UNIT, rem_x: 0, rem_y: 0 }
     }
 
     /// Changes the screen size, keeping the pointer inside it.
@@ -287,12 +278,7 @@ impl Pointer {
         }
 
         if raw.wheel != 0 {
-            out.push(PointerEvent {
-                kind: PointerKind::Scroll(i32::from(raw.wheel)),
-                x: self.x,
-                y: self.y,
-                buttons: self.buttons,
-            });
+            out.push(PointerEvent { kind: PointerKind::Scroll(i32::from(raw.wheel)), x: self.x, y: self.y, buttons: self.buttons });
         }
         out
     }

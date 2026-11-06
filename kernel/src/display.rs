@@ -11,6 +11,35 @@ use tiger_gfx::pixel::FormatError;
 use crate::boot::FramebufferInfo;
 use crate::drivers::framebuffer::Framebuffer;
 
+/// Rendering statistics since boot.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderStats {
+    pub frames: u64,
+    /// Pixels copied to the framebuffer.
+    pub pixels_presented: u64,
+    pub total_ms: u64,
+    pub max_ms: u64,
+    pub last_ms: u64,
+}
+
+static STATS: crate::sync::SpinLock<RenderStats> =
+    crate::sync::SpinLock::new("render-stats", RenderStats { frames: 0, pixels_presented: 0, total_ms: 0, max_ms: 0, last_ms: 0 });
+
+/// Records one composed-and-presented frame.
+pub fn record_frame(duration_ms: u64, pixels: u64) {
+    let mut s = STATS.lock();
+    s.frames += 1;
+    s.pixels_presented += pixels;
+    s.total_ms += duration_ms;
+    s.max_ms = s.max_ms.max(duration_ms);
+    s.last_ms = duration_ms;
+}
+
+/// A snapshot of the rendering statistics.
+pub fn stats() -> RenderStats {
+    *STATS.lock()
+}
+
 /// Back buffer plus framebuffer.
 pub struct Display {
     framebuffer: Framebuffer,
@@ -34,10 +63,6 @@ impl Display {
         self.back.size()
     }
 
-    pub fn bounds(&self) -> Rect {
-        self.back.bounds()
-    }
-
     /// Canvas over the whole back buffer.
     pub fn canvas(&mut self) -> Canvas<'_> {
         self.back.canvas()
@@ -49,11 +74,5 @@ impl Display {
         for &rect in rects {
             self.framebuffer.present(self.back.pixels(), stride, rect);
         }
-    }
-
-    /// Copies the entire back buffer to the screen.
-    pub fn present_all(&mut self) {
-        let bounds = self.bounds();
-        self.present(&[bounds]);
     }
 }

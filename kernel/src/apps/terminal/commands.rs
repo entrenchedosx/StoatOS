@@ -199,10 +199,7 @@ fn cmd_help(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     }
     out.spans(alloc::vec![Span::new("Tiger Terminal commands", palette::TERM_OK)]);
     for c in COMMANDS {
-        out.spans(alloc::vec![
-            Span::new(format!("  {:<9}", c.name), palette::TERM_DIR),
-            Span::new(c.help, palette::TERM_TEXT),
-        ]);
+        out.spans(alloc::vec![Span::new(format!("  {:<9}", c.name), palette::TERM_DIR), Span::new(c.help, palette::TERM_TEXT),]);
     }
     out.dim("Redirect output with > or >>, quote with '...' or \"...\". Tab completes commands and paths.");
     Flow::Continue
@@ -234,7 +231,10 @@ fn cmd_about(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     let label = |k: &str, v: String, out: &mut Out| {
         out.spans(alloc::vec![Span::new(format!("  {k:<13}"), palette::TERM_DIR), Span::new(v, palette::TERM_TEXT)]);
     };
-    out.spans(alloc::vec![Span::new("TigerOS ", palette::TERM_OK), Span::new(format!("{} — Tiger Desktop", sysinfo::Build::VERSION), palette::TERM_TEXT)]);
+    out.spans(alloc::vec![
+        Span::new("TigerOS ", palette::TERM_OK),
+        Span::new(format!("{} — Tiger Desktop", sysinfo::Build::VERSION), palette::TERM_TEXT)
+    ]);
     label("Kernel", format!("x86-64 monolithic, Rust no_std, build {}", sysinfo::Build::revision()), out);
     label("Boot", format!("{} {} via {}", b.bootloader_name, b.bootloader_version, b.firmware.name()), out);
     label("CPU", String::from(cpu.brand()), out);
@@ -403,15 +403,22 @@ fn cmd_ls(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
             Ok((meta, entries))
         });
         match listing {
-            Ok((meta, Some(entries))) => {
+            Ok((_, Some(entries))) => {
                 if multiple {
                     out.dim(format!("{full}:"));
                 }
                 if long {
                     for e in &entries {
-                        let (kind, color) = if e.kind == NodeKind::Directory { ('d', palette::TERM_DIR) } else { ('-', palette::TERM_TEXT) };
+                        let (kind, color) =
+                            if e.kind == NodeKind::Directory { ('d', palette::TERM_DIR) } else { ('-', palette::TERM_TEXT) };
                         out.spans(alloc::vec![
-                            Span::new(format!("{kind}  {:>9}  ", if e.kind == NodeKind::Directory { String::from("-") } else { e.size.to_string() }), palette::TEXT_DIM),
+                            Span::new(
+                                format!(
+                                    "{kind}  {:>9}  ",
+                                    if e.kind == NodeKind::Directory { String::from("-") } else { e.size.to_string() }
+                                ),
+                                palette::TEXT_DIM
+                            ),
                             Span::new(e.name.clone(), color),
                         ]);
                     }
@@ -420,7 +427,10 @@ fn cmd_ls(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
                         .iter()
                         .flat_map(|e| {
                             let color = if e.kind == NodeKind::Directory { palette::TERM_DIR } else { palette::TERM_TEXT };
-                            [Span::new(if e.kind == NodeKind::Directory { format!("{}/", e.name) } else { e.name.clone() }, color), Span::new("  ", color)]
+                            [
+                                Span::new(if e.kind == NodeKind::Directory { format!("{}/", e.name) } else { e.name.clone() }, color),
+                                Span::new("  ", color),
+                            ]
                         })
                         .collect();
                     if !spans.is_empty() {
@@ -580,12 +590,11 @@ fn cmd_cp(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
 }
 
 fn cmd_mv(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
-    if let Some((src, dst)) = copy_file(shell, args, "mv", out) {
-        if src != dst {
-            if let Err(e) = fs::with(|v| v.remove(&src)) {
-                fail(out, &src, e);
-            }
-        }
+    if let Some((src, dst)) = copy_file(shell, args, "mv", out)
+        && src != dst
+        && let Err(e) = fs::with(|v| v.remove(&src))
+    {
+        fail(out, &src, e);
     }
     Flow::Continue
 }
@@ -683,7 +692,9 @@ fn cmd_hexdump(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     match result {
         Ok(bytes) => {
             for (row, chunk) in bytes.chunks(16).take(16).enumerate() {
-                let hex: String = (0..16).map(|i| chunk.get(i).map_or(String::from("  "), |b| format!("{b:02x}")) + if i == 7 { "  " } else { " " }).collect();
+                let hex: String = (0..16)
+                    .map(|i| chunk.get(i).map_or(String::from("  "), |b| format!("{b:02x}")) + if i == 7 { "  " } else { " " })
+                    .collect();
                 let ascii: String = chunk.iter().map(|&b| if (0x20..0x7F).contains(&b) { b as char } else { '.' }).collect();
                 out.spans(alloc::vec![
                     Span::new(format!("{:08x}  ", row * 16), palette::TEXT_DIM),

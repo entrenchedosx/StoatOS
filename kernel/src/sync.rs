@@ -52,11 +52,7 @@ impl<T> SpinLock<T> {
         let irq_was_enabled = arch::interrupts_enabled();
         arch::disable_interrupts();
         let mut spins = 0u64;
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        while self.locked.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             spin_loop();
             spins += 1;
             if spins > DEADLOCK_SPINS {
@@ -73,11 +69,7 @@ impl<T> SpinLock<T> {
     pub fn try_lock(&self) -> Option<SpinLockGuard<'_, T>> {
         let irq_was_enabled = arch::interrupts_enabled();
         arch::disable_interrupts();
-        if self
-            .locked
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
+        if self.locked.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             Some(SpinLockGuard { lock: self, irq_was_enabled })
         } else {
             if irq_was_enabled {
@@ -85,11 +77,6 @@ impl<T> SpinLock<T> {
             }
             None
         }
-    }
-
-    /// Returns whether the lock is currently held.
-    pub fn is_locked(&self) -> bool {
-        self.locked.load(Ordering::Relaxed)
     }
 }
 
@@ -152,11 +139,7 @@ impl<T> Once<T> {
     /// Initialises the cell with `value`. Returns the value back if the cell
     /// was already initialised (or is being initialised concurrently).
     pub fn set(&self, value: T) -> Result<(), T> {
-        if self
-            .state
-            .compare_exchange(ONCE_UNINIT, ONCE_RUNNING, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        if self.state.compare_exchange(ONCE_UNINIT, ONCE_RUNNING, Ordering::Acquire, Ordering::Relaxed).is_err() {
             return Err(value);
         }
         // SAFETY: we won the transition to RUNNING, so we have exclusive access.
@@ -174,16 +157,7 @@ impl<T> Once<T> {
             match self.state.load(Ordering::Acquire) {
                 ONCE_READY => break,
                 ONCE_UNINIT => {
-                    if self
-                        .state
-                        .compare_exchange(
-                            ONCE_UNINIT,
-                            ONCE_RUNNING,
-                            Ordering::Acquire,
-                            Ordering::Relaxed,
-                        )
-                        .is_ok()
-                    {
+                    if self.state.compare_exchange(ONCE_UNINIT, ONCE_RUNNING, Ordering::Acquire, Ordering::Relaxed).is_ok() {
                         // SAFETY: we won the transition to RUNNING.
                         unsafe { (*self.value.get()).write(init()) };
                         self.state.store(ONCE_READY, Ordering::Release);

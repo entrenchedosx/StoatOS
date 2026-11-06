@@ -40,17 +40,9 @@ impl GeneratedFs {
         if name.contains('/') {
             // Anything below a generated file is "inside a file".
             let first = name.split('/').next().unwrap_or("");
-            return if self.files.iter().any(|(n, _)| *n == first) {
-                Err(VfsError::NotADirectory)
-            } else {
-                Err(VfsError::NotFound)
-            };
+            return if self.files.iter().any(|(n, _)| *n == first) { Err(VfsError::NotADirectory) } else { Err(VfsError::NotFound) };
         }
-        self.files
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, g)| Some(*g))
-            .ok_or(VfsError::NotFound)
+        self.files.iter().find(|(n, _)| *n == name).map(|(_, g)| Some(*g)).ok_or(VfsError::NotFound)
     }
 }
 
@@ -71,11 +63,7 @@ impl FileSystem for GeneratedFs {
             None => Ok(self
                 .files
                 .iter()
-                .map(|(name, generate)| DirEntry {
-                    name: String::from(*name),
-                    kind: NodeKind::File,
-                    size: generate().len() as u64,
-                })
+                .map(|(name, generate)| DirEntry { name: String::from(*name), kind: NodeKind::File, size: generate().len() as u64 })
                 .collect()),
             Some(_) => Err(VfsError::NotADirectory),
         }
@@ -107,9 +95,7 @@ mod tests {
     use alloc::string::ToString;
 
     fn sample() -> GeneratedFs {
-        GeneratedFs::new("sysfs")
-            .with_file("version", || "TigerOS 1\n".to_string())
-            .with_file("answer", || "42\n".to_string())
+        GeneratedFs::new("sysfs").with_file("version", || "TigerOS 1\n".to_string()).with_file("answer", || "42\n".to_string())
     }
 
     #[test]

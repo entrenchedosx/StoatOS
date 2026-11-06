@@ -51,9 +51,3 @@ pub fn halt_forever() -> ! {
         x86_64::instructions::hlt();
     }
 }
-
-/// Runs `f` with interrupts masked and restores the previous state afterwards.
-#[inline]
-pub fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
-    irq::without_interrupts(f)
-}

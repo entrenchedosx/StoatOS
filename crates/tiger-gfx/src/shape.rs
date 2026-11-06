@@ -160,7 +160,7 @@ impl Canvas<'_> {
     /// pixel `(x, y)`'s centre is at `(x*16 + 8, y*16 + 8)`.
     pub fn fill_circle_fx(&mut self, cx16: i32, cy16: i32, r16: i32, color: Color) {
         let bounds = Rect::from_ltrb(
-            (cx16 - r16 - FX16) .div_euclid(FX16),
+            (cx16 - r16 - FX16).div_euclid(FX16),
             (cy16 - r16 - FX16).div_euclid(FX16),
             (cx16 + r16 + FX16).div_euclid(FX16) + 1,
             (cy16 + r16 + FX16).div_euclid(FX16) + 1,
@@ -245,7 +245,7 @@ impl Canvas<'_> {
                     }
                 }
                 crossings.sort_unstable();
-                for pair in crossings.chunks_exact(2) {
+                for pair in crossings.as_chunks::<2>().0 {
                     // Clip the span to the visible columns, in 1/256 px.
                     let xa = pair[0].max(vis.x * POLY_ONE);
                     let xb = pair[1].min(vis.right() * POLY_ONE);
@@ -302,22 +302,6 @@ impl Canvas<'_> {
             for p in [a, b] {
                 self.fill_circle_fx(p.0 / 16, p.1 / 16, (width / 2) / 16, color);
             }
-        }
-    }
-
-    /// Strokes an arc of a circle centred on pixel `(cx, cy)`. Angles are in
-    /// degrees, clockwise from 3 o'clock; the arc runs from `start` to `end`
-    /// (both inclusive) with round ends.
-    pub fn stroke_arc(&mut self, cx: i32, cy: i32, radius: i32, start: i32, end: i32, width_px: i32, color: Color) {
-        let centre = (cx * POLY_ONE + POLY_ONE / 2, cy * POLY_ONE + POLY_ONE / 2);
-        let r = radius * POLY_ONE;
-        let steps = ((end - start).abs() / 8).max(1);
-        let mut prev = crate::trig::polar(centre.0, centre.1, r, start);
-        for i in 1..=steps {
-            let angle = start + (end - start) * i / steps;
-            let next = crate::trig::polar(centre.0, centre.1, r, angle);
-            self.stroke_line_fx(prev, next, width_px * POLY_ONE, true, color);
-            prev = next;
         }
     }
 
@@ -409,8 +393,12 @@ mod tests {
         assert_eq!(corner.a(), 0, "the extreme corner is fully transparent");
         assert_eq!(Color(s.get(15, 0).unwrap()).a(), 255, "edges between corners stay opaque");
         assert_eq!(Color(s.get(15, 15).unwrap()).a(), 255);
-        let partial = (0..8).flat_map(|y| (0..8).map(move |x| (x, y)))
-            .filter(|&(x, y)| { let a = Color(s.get(x, y).unwrap()).a(); a > 0 && a < 255 })
+        let partial = (0..8)
+            .flat_map(|y| (0..8).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let a = Color(s.get(x, y).unwrap()).a();
+                a > 0 && a < 255
+            })
             .count();
         assert!(partial >= 6, "anti-aliased arc expected, got {partial}");
         let before = s.pixels().to_vec();

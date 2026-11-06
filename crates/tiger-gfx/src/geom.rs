@@ -94,8 +94,7 @@ impl Rect {
 
     /// Whether `other` lies entirely inside (an empty `other` is contained by anything).
     pub fn contains_rect(&self, other: &Rect) -> bool {
-        other.is_empty()
-            || (other.x >= self.x && other.y >= self.y && other.right() <= self.right() && other.bottom() <= self.bottom())
+        other.is_empty() || (other.x >= self.x && other.y >= self.y && other.right() <= self.right() && other.bottom() <= self.bottom())
     }
 
     pub fn intersects(&self, other: &Rect) -> bool {
@@ -119,12 +118,7 @@ impl Rect {
         if other.is_empty() {
             return *self;
         }
-        Rect::from_ltrb(
-            self.x.min(other.x),
-            self.y.min(other.y),
-            self.right().max(other.right()),
-            self.bottom().max(other.bottom()),
-        )
+        Rect::from_ltrb(self.x.min(other.x), self.y.min(other.y), self.right().max(other.right()), self.bottom().max(other.bottom()))
     }
 
     pub const fn translate(&self, dx: i32, dy: i32) -> Rect {

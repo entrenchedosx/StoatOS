@@ -43,11 +43,6 @@ impl<const N: usize> KernelStack<N> {
     pub fn top(&self) -> u64 {
         self.bottom() + N as u64
     }
-
-    /// Usable size in bytes.
-    pub const fn size(&self) -> usize {
-        N
-    }
 }
 
 impl<const N: usize> Default for KernelStack<N> {

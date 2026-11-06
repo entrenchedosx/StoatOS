@@ -36,11 +36,6 @@ impl Level {
 static MAX_LEVEL: AtomicU8 = AtomicU8::new(Level::Debug as u8);
 static RING: SpinLock<RingLog<RING_BYTES>> = SpinLock::new("kernel-log", RingLog::new());
 
-/// Sets the most verbose level that is recorded.
-pub fn set_max_level(level: Level) {
-    MAX_LEVEL.store(level as u8, Ordering::Relaxed);
-}
-
 /// Writes to serial and the ring simultaneously.
 struct Sink<'a> {
     ring: Option<&'a mut RingLog<RING_BYTES>>,
@@ -58,15 +53,7 @@ impl Write for Sink<'_> {
 
 fn write_record(sink: &mut Sink<'_>, level: Level, target: &str, args: fmt::Arguments<'_>) {
     let us = crate::time::uptime_us();
-    let _ = writeln!(
-        sink,
-        "[{:>5}.{:06}] {} {}: {}",
-        us / 1_000_000,
-        us % 1_000_000,
-        level.label(),
-        target,
-        args
-    );
+    let _ = writeln!(sink, "[{:>5}.{:06}] {} {}: {}", us / 1_000_000, us % 1_000_000, level.label(), target, args);
 }
 
 /// Records a message. Use the `info!`/`warn!`/... macros instead of calling

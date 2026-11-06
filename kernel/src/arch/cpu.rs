@@ -13,9 +13,6 @@ const MSR_PAT: u32 = 0x277;
 /// PA0=WB PA1=WT PA2=UC- PA3=UC PA4=WP PA5=WC PA6=UC- PA7=UC.
 const PAT_LAYOUT: u64 = 0x0007_0105_0007_0406;
 
-/// PAT index of the write-combining memory type under [`PAT_LAYOUT`].
-pub const PAT_INDEX_WRITE_COMBINING: u8 = 5;
-
 /// CPU feature bits TigerOS cares about.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Features {
@@ -39,8 +36,6 @@ pub struct CpuInfo {
     pub family: u32,
     pub model: u32,
     pub stepping: u32,
-    pub max_basic_leaf: u32,
-    pub max_extended_leaf: u32,
     pub physical_address_bits: u8,
     pub virtual_address_bits: u8,
     pub features: Features,
@@ -95,11 +90,7 @@ fn detect() -> CpuInfo {
     let base_family = (leaf1.eax >> 8) & 0xF;
     let base_model = (leaf1.eax >> 4) & 0xF;
     let family = if base_family == 0xF { base_family + ((leaf1.eax >> 20) & 0xFF) } else { base_family };
-    let model = if base_family == 0xF || base_family == 0x6 {
-        base_model | (((leaf1.eax >> 16) & 0xF) << 4)
-    } else {
-        base_model
-    };
+    let model = if base_family == 0xF || base_family == 0x6 { base_model | (((leaf1.eax >> 16) & 0xF) << 4) } else { base_model };
 
     let ext1 = if max_ext >= 0x8000_0001 { cpuid(0x8000_0001) } else { core::arch::x86_64::CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 } };
     let ext7 = if max_ext >= 0x8000_0007 { cpuid(0x8000_0007) } else { core::arch::x86_64::CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 } };
@@ -116,8 +107,6 @@ fn detect() -> CpuInfo {
         family,
         model,
         stepping: leaf1.eax & 0xF,
-        max_basic_leaf: leaf0.eax,
-        max_extended_leaf: max_ext,
         physical_address_bits: phys_bits,
         virtual_address_bits: virt_bits,
         features: Features {
@@ -155,14 +144,4 @@ pub fn init() -> &'static CpuInfo {
 /// Returns the detected CPU description.
 pub fn info() -> &'static CpuInfo {
     INFO.expect("cpu info")
-}
-
-/// Reads the time-stamp counter.
-#[inline]
-pub fn rdtsc() -> u64 {
-    // SAFETY: RDTSC is available on every x86-64 CPU and reads no memory.
-    #[allow(unused_unsafe)]
-    unsafe {
-        core::arch::x86_64::_rdtsc()
-    }
 }

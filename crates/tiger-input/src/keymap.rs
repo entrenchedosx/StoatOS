@@ -46,8 +46,7 @@ pub fn translate(key: Key, mods: Modifiers) -> Option<char> {
         KeypadStar => '*',
         KeypadMinus => '-',
         KeypadPlus => '+',
-        Keypad0 | Keypad1 | Keypad2 | Keypad3 | Keypad4 | Keypad5 | Keypad6 | Keypad7 | Keypad8 | Keypad9
-        | KeypadDot => {
+        Keypad0 | Keypad1 | Keypad2 | Keypad3 | Keypad4 | Keypad5 | Keypad6 | Keypad7 | Keypad8 | Keypad9 | KeypadDot => {
             // With Num Lock off the keypad acts as navigation keys.
             if !mods.num_lock() || shift {
                 return None;
@@ -97,8 +96,32 @@ mod tests {
     #[test]
     fn every_letter_maps_to_the_right_character() {
         let letters = [
-            Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L, Key::M,
-            Key::N, Key::O, Key::P, Key::Q, Key::R, Key::S, Key::T, Key::U, Key::V, Key::W, Key::X, Key::Y, Key::Z,
+            Key::A,
+            Key::B,
+            Key::C,
+            Key::D,
+            Key::E,
+            Key::F,
+            Key::G,
+            Key::H,
+            Key::I,
+            Key::J,
+            Key::K,
+            Key::L,
+            Key::M,
+            Key::N,
+            Key::O,
+            Key::P,
+            Key::Q,
+            Key::R,
+            Key::S,
+            Key::T,
+            Key::U,
+            Key::V,
+            Key::W,
+            Key::X,
+            Key::Y,
+            Key::Z,
         ];
         for (i, key) in letters.into_iter().enumerate() {
             assert_eq!(translate(key, NONE), Some((b'a' + i as u8) as char));

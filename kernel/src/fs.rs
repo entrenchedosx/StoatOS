@@ -1,8 +1,8 @@
 //! The kernel's virtual file system.
 //!
-//! * `/`    – a RAM filesystem populated at boot from the Limine `initramfs.tar`
-//!            module. **It is volatile**: nothing is ever written to disk.
-//! * `/sys` – a read-only filesystem whose files are generated from live kernel state.
+//! * `/` is a RAM filesystem populated at boot from the Limine `initramfs.tar`
+//!   module. **It is volatile**: nothing is ever written to disk.
+//! * `/sys` is a read-only filesystem whose files are generated from live kernel state.
 
 use alloc::boxed::Box;
 
@@ -18,22 +18,22 @@ static VFS: Once<SpinLock<Vfs>> = Once::new();
 /// Directories every system has, whether or not the initramfs provides them.
 const STANDARD_DIRS: [&str; 5] = ["/tmp", "/etc", "/home", "/home/tiger", "/usr"];
 
-/// Summary of filesystem start-up.
-pub struct InitReport {
-    pub files: usize,
-    pub directories: usize,
-    pub bytes: usize,
-}
-
 /// Builds the root filesystem and mounts `/sys`. Requires the heap.
-pub fn init(initramfs: Option<&[u8]>) -> InitReport {
+/// Returns the number of files unpacked from the initramfs.
+pub fn init(initramfs: Option<&[u8]>) -> usize {
     let mut root = RamFs::new();
-    let mut report = InitReport { files: 0, directories: 0, bytes: 0 };
+    let mut files = 0;
     match initramfs {
         Some(archive) => match tar::unpack(archive, &mut root) {
             Ok(stats) => {
-                report = InitReport { files: stats.files, directories: stats.directories, bytes: stats.bytes };
-                crate::log::info!("vfs", "initramfs unpacked: {} files, {} directories, {} bytes", stats.files, stats.directories, stats.bytes);
+                files = stats.files;
+                crate::log::info!(
+                    "vfs",
+                    "initramfs unpacked: {} files, {} directories, {} bytes",
+                    stats.files,
+                    stats.directories,
+                    stats.bytes
+                );
             }
             Err(e) => crate::log::error!("vfs", "initramfs is corrupt ({e}); starting with an empty root"),
         },
@@ -54,6 +54,9 @@ pub fn init(initramfs: Option<&[u8]>) -> InitReport {
         .with_file("cpuinfo", sysinfo::cpuinfo_text)
         .with_file("display", sysinfo::display_text)
         .with_file("boot", sysinfo::boot_text)
+        .with_file("memmap", sysinfo::memmap_text)
+        .with_file("interrupts", sysinfo::interrupts_text)
+        .with_file("render", sysinfo::render_text)
         .with_file("kmsg", sysinfo::kernel_log_text);
     vfs.mount("/sys", Box::new(sysfs)).expect("mounting /sys");
     for (point, name) in vfs.mounts() {
@@ -61,7 +64,7 @@ pub fn init(initramfs: Option<&[u8]>) -> InitReport {
     }
 
     assert!(VFS.set(SpinLock::new("vfs", vfs)).is_ok(), "filesystem initialised twice");
-    report
+    files
 }
 
 /// Runs `f` with exclusive access to the filesystem.

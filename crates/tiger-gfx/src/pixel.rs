@@ -136,7 +136,7 @@ mod tests {
         assert_eq!(f.pack(0xFF12_3456), 0x0012_3456);
         let mut out = [0u8; 8];
         f.write_row(&mut out, &[0xFF11_2233, 0xFF44_5566]);
-        assert_eq!(out, [0x33, 0x22, 0x11, 0x00 | 0xFF, 0x66, 0x55, 0x44, 0xFF], "bytes are little-endian words");
+        assert_eq!(out, [0x33, 0x22, 0x11, 0xFF, 0x66, 0x55, 0x44, 0xFF], "bytes are little-endian words");
     }
 
     #[test]
@@ -172,9 +172,6 @@ mod tests {
         assert_eq!(format(8, ch(3, 5), ch(3, 2), ch(2, 0)), Err(FormatError::UnsupportedDepth(8)));
         assert_eq!(format(32, ch(8, 28), ch(8, 8), ch(8, 0)), Err(FormatError::BadChannelLayout));
         assert_eq!(format(32, ch(0, 16), ch(8, 8), ch(8, 0)), Err(FormatError::BadChannelLayout));
-        assert_eq!(
-            PixelFormat::new(100, 10, 399, 32, ch(8, 16), ch(8, 8), ch(8, 0)),
-            Err(FormatError::PitchTooSmall)
-        );
+        assert_eq!(PixelFormat::new(100, 10, 399, 32, ch(8, 16), ch(8, 8), ch(8, 0)), Err(FormatError::PitchTooSmall));
     }
 }

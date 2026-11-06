@@ -131,15 +131,14 @@ pub enum Request {
 /// Services available to an application while it handles an event.
 pub struct AppCtx<'a> {
     pub now_ms: u64,
-    pub theme: &'a Theme,
     pub settings: &'a mut Settings,
     requests: Vec<Request>,
     redraw: bool,
 }
 
 impl<'a> AppCtx<'a> {
-    pub fn new(now_ms: u64, theme: &'a Theme, settings: &'a mut Settings) -> Self {
-        Self { now_ms, theme, settings, requests: Vec::new(), redraw: false }
+    pub fn new(now_ms: u64, settings: &'a mut Settings) -> Self {
+        Self { now_ms, settings, requests: Vec::new(), redraw: false }
     }
 
     /// Asks for the client area to be repainted.
@@ -165,7 +164,6 @@ impl<'a> AppCtx<'a> {
 pub struct PaintCtx<'a> {
     pub theme: &'a Theme,
     pub settings: &'a Settings,
-    pub now_ms: u64,
     pub focused: bool,
 }
 

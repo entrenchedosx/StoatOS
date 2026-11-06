@@ -230,10 +230,8 @@ impl TextBuffer {
     }
 
     pub fn move_left(&mut self, extend: bool) {
-        if !extend {
-            if let Some((start, _)) = self.selection() {
-                return self.set_cursor(start, false);
-            }
+        if !extend && let Some((start, _)) = self.selection() {
+            return self.set_cursor(start, false);
         }
         let Pos { line, col } = self.cursor;
         let target = if col > 0 {
@@ -247,10 +245,8 @@ impl TextBuffer {
     }
 
     pub fn move_right(&mut self, extend: bool) {
-        if !extend {
-            if let Some((_, end)) = self.selection() {
-                return self.set_cursor(end, false);
-            }
+        if !extend && let Some((_, end)) = self.selection() {
+            return self.set_cursor(end, false);
         }
         let Pos { line, col } = self.cursor;
         let target = if col < self.lines[line].len() {
