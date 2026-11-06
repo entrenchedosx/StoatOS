@@ -42,6 +42,7 @@ OPTIONS:
     --mem <MiB>      Guest memory (default 512)
     --tcg            Force software emulation instead of WHPX/KVM/HVF
     --serial-stdio   Attach the guest serial console to this terminal (run)
+    --reboot         smoke: end the scenario by restarting instead of shutting down
     --fault <kind>   smoke: boot a kernel that deliberately faults (pagefault | stack-overflow)
     --no-selftest-exit  smoke: leave QEMU running for inspection on failure
 
@@ -59,6 +60,7 @@ struct Options {
     keep_running: bool,
     memory_mib: Option<u32>,
     fault: Option<String>,
+    reboot: bool,
 }
 
 fn main() {
@@ -79,6 +81,7 @@ fn real_main() -> Result<()> {
             "--tcg" => opts.tcg = true,
             "--serial-stdio" => opts.serial_stdio = true,
             "--no-selftest-exit" => opts.keep_running = true,
+            "--reboot" => opts.reboot = true,
             "--fault" => opts.fault = Some(args.next().ok_or("--fault needs pagefault or stack-overflow")?),
             "--mem" => {
                 let value = args.next().ok_or("--mem needs a value in MiB")?;
@@ -112,6 +115,7 @@ fn opts_for_smoke(o: &Options) -> smoke::Options {
         memory_mib: o.memory_mib.unwrap_or(512),
         keep_running: o.keep_running,
         fault: o.fault.clone(),
+        reboot: o.reboot,
     }
 }
 
