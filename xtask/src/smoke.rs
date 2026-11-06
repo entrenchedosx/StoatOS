@@ -20,6 +20,8 @@ pub struct Options {
     pub keep_running: bool,
     /// Boot a kernel that deliberately faults (`pagefault` or `stack-overflow`).
     pub fault: Option<String>,
+    /// End the scenario with a restart (verifies the reset path) instead of a shutdown.
+    pub reboot: bool,
 }
 
 /// Accumulates named checks so one failure does not hide the others.
@@ -236,7 +238,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let outcome = match opts.fault.as_deref() {
         Some(kind) => crate::scenario::run_fault(&mut guest, port, &shots, &mut report, kind),
-        None => crate::scenario::run(&mut guest, port, &shots, &mut report),
+        None => crate::scenario::run(&mut guest, port, &shots, &mut report, opts.reboot),
     };
     if let Err(e) = &outcome {
         report.check("scenario completed", false, e.to_string());

@@ -207,7 +207,7 @@ impl Driver<'_> {
 }
 
 /// Runs the whole scenario.
-pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> Result<()> {
+pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, reboot: bool) -> Result<()> {
     // ---- boot ----
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
     let log = guest.log();
@@ -256,6 +256,19 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
     let terminal = d.shot("02-terminal")?;
     let changed = boot.diff_pixels(&terminal);
     d.report.check("terminal output repainted on screen", changed > 4000, format!("{changed} pixels changed"));
+
+    // ---- mouse wheel scrolls the terminal's scrollback ----
+    let (tx, ty, tw, th) = d.frame(1)?;
+    d.goto((tx + tw / 2, ty + th / 2))?;
+    for _ in 0..4 {
+        d.qmp.wheel(true)?;
+    }
+    let scrolled = d.shot("02b-wheel")?;
+    d.report.check(
+        "mouse wheel scrolls the terminal",
+        terminal.diff_pixels(&scrolled) > 4000,
+        format!("{} pixels changed", terminal.diff_pixels(&scrolled)),
+    );
 
     // ---- mouse: launcher ----
     let mark = d.mark();
@@ -407,14 +420,23 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
     let sysfs = d.shot("09-sysfs")?;
     d.report.check("terminal shows /sys output", about.diff_pixels(&sysfs) > 10_000, "");
 
-    // ---- shutdown through the launcher: real ACPI power-off ----
-    let mark = d.mark();
-    d.click_at(d.layout.launcher_button)?;
-    d.goto(d.layout.launcher_shutdown)?;
-    // The guest may power the VM off between the press and the release reaching
-    // QEMU, so a failure to deliver the click's second half is expected.
-    let _ = d.qmp.click("left");
-    d.expect("launcher Shut down starts ACPI power-off", mark, "ACPI S5");
+    if reboot {
+        // ---- restart through the terminal: real 8042 reset ----
+        let top = find_window(&d.guest.log(), "Terminal").ok_or("terminal window missing")?;
+        d.click_at(d.title_point(top)?)?;
+        let mark = d.mark();
+        d.type_line("reboot")?;
+        d.expect("terminal `reboot` starts a restart", mark, "power: restarting");
+    } else {
+        // ---- shutdown through the launcher: real ACPI power-off ----
+        let mark = d.mark();
+        d.click_at(d.layout.launcher_button)?;
+        d.goto(d.layout.launcher_shutdown)?;
+        // The guest may power the VM off between the press and the release reaching
+        // QEMU, so a failure to deliver the click's second half is expected.
+        let _ = d.qmp.click("left");
+        d.expect("launcher Shut down starts ACPI power-off", mark, "ACPI S5");
+    }
     let deadline = Instant::now() + Duration::from_secs(30);
     let exited = loop {
         if d.guest.child.try_wait()?.is_some() {
@@ -425,7 +447,11 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report) -> R
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    d.report.check("ACPI power-off terminates the virtual machine", exited, "");
+    d.report.check(
+        if reboot { "the machine resets (QEMU exits under -no-reboot)" } else { "ACPI power-off terminates the virtual machine" },
+        exited,
+        "",
+    );
     if !exited {
         d.qmp.quit();
     }

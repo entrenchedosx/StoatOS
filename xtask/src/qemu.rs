@@ -252,6 +252,15 @@ impl Qmp {
         Ok(())
     }
 
+    /// Scrolls the mouse wheel one notch (`up` = away from the user).
+    pub fn wheel(&mut self, up: bool) -> Result<()> {
+        let button = if up { "wheel-up" } else { "wheel-down" };
+        self.mouse_button(button, true)?;
+        self.mouse_button(button, false)?;
+        std::thread::sleep(Duration::from_millis(40));
+        Ok(())
+    }
+
     /// Writes a screenshot of the guest display (`format`: `ppm` or `png`).
     pub fn screendump(&mut self, path: &Path, format: &str) -> Result<()> {
         let file = path.display().to_string().replace('\\', "/");
