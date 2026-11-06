@@ -1,0 +1,147 @@
+//! Soft box shadows.
+//!
+//! A Gaussian-blurred rectangle is separable, so the shadow of a `w` x `h`
+//! box is the product of a horizontal and a vertical 1-D edge profile. Storing
+//! just those two profiles makes the shadow of a window cost two small arrays,
+//! and moving the window never requires recomputing anything.
+
+use alloc::vec::Vec;
+
+use crate::canvas::Canvas;
+use crate::color::{Color, div255};
+use crate::geom::{Point, Rect};
+
+/// Precomputed shadow for a box of a given size and blur radius.
+#[derive(Clone, Debug)]
+pub struct BoxShadow {
+    width: i32,
+    height: i32,
+    blur: i32,
+    profile_x: Vec<u8>,
+    profile_y: Vec<u8>,
+}
+
+/// Smooth rising edge: 0 at `t = 0`, 255 at `t >= span` (smoothstep).
+fn edge(t: i32, span: i32) -> u32 {
+    if span <= 0 || t >= span {
+        return 255;
+    }
+    if t <= 0 {
+        return 0;
+    }
+    let u = (t as i64 * 1024 / span as i64) as i64;
+    let s = u * u * (3 * 1024 - 2 * u) >> 20; // 0..=1024
+    (s * 255 >> 10) as u32
+}
+
+fn profile(len: i32, blur: i32) -> Vec<u8> {
+    let total = len + 2 * blur;
+    let span = 2 * blur;
+    (0..total)
+        .map(|k| div255(edge(k, span) * edge(total - 1 - k, span)) as u8)
+        .collect()
+}
+
+impl BoxShadow {
+    /// Shadow for a `width` x `height` box blurred by `blur` pixels on every side.
+    pub fn new(width: i32, height: i32, blur: i32) -> Self {
+        let (width, height, blur) = (width.max(0), height.max(0), blur.max(0));
+        Self { width, height, blur, profile_x: profile(width, blur), profile_y: profile(height, blur) }
+    }
+
+    pub fn blur(&self) -> i32 {
+        self.blur
+    }
+
+    /// Rectangle (relative to the box origin) that the shadow can touch.
+    pub fn extent(&self) -> Rect {
+        Rect::new(-self.blur, -self.blur, self.width + 2 * self.blur, self.height + 2 * self.blur)
+    }
+
+    /// Shadow strength 0-255 at `(x, y)` relative to the box's top-left.
+    pub fn strength_at(&self, x: i32, y: i32) -> u32 {
+        let (kx, ky) = (x + self.blur, y + self.blur);
+        if kx < 0 || ky < 0 || kx >= self.profile_x.len() as i32 || ky >= self.profile_y.len() as i32 {
+            return 0;
+        }
+        div255(self.profile_x[kx as usize] as u32 * self.profile_y[ky as usize] as u32)
+    }
+}
+
+impl Canvas<'_> {
+    /// Draws `shadow` for a box whose top-left is at `origin`, tinted with
+    /// `color` (whose alpha is the maximum shadow opacity). Pixels inside
+    /// `exclude` are skipped — pass the box itself so it is not darkened twice.
+    pub fn draw_shadow(&mut self, shadow: &BoxShadow, origin: Point, color: Color, exclude: Rect) {
+        let area = shadow.extent().translate(origin.x, origin.y);
+        let vis = area.intersection(&self.visible_local());
+        for y in vis.y..vis.bottom() {
+            // Split the row around the excluded rectangle.
+            let (left, right) = if y >= exclude.y && y < exclude.bottom() {
+                ((vis.x, exclude.x.clamp(vis.x, vis.right())), (exclude.right().clamp(vis.x, vis.right()), vis.right()))
+            } else {
+                ((vis.x, vis.right()), (0, 0))
+            };
+            for (x0, x1) in [left, right] {
+                for x in x0..x1 {
+                    let s = shadow.strength_at(x - origin.x, y - origin.y);
+                    if s != 0 {
+                        self.put(x, y, color.fade(s as u8));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::Surface;
+
+    #[test]
+    fn profile_is_symmetric_and_monotone_towards_the_middle() {
+        let p = profile(40, 8);
+        assert_eq!(p.len(), 56);
+        for i in 0..p.len() {
+            assert_eq!(p[i], p[p.len() - 1 - i], "asymmetric at {i}");
+        }
+        for i in 1..=p.len() / 2 {
+            assert!(p[i] >= p[i - 1], "not monotone at {i}");
+        }
+        assert_eq!(p[0], 0);
+        assert_eq!(p[28], 255);
+    }
+
+    #[test]
+    fn half_strength_lies_on_the_box_edge() {
+        let s = BoxShadow::new(100, 80, 10);
+        let on_edge = s.strength_at(0, 40);
+        assert!((115..=140).contains(&on_edge), "edge strength {on_edge}");
+        assert_eq!(s.strength_at(50, 40), 255);
+        assert_eq!(s.strength_at(-11, 40), 0);
+        assert!(s.strength_at(-5, 40) < on_edge);
+        assert_eq!(s.strength_at(1000, 0), 0);
+    }
+
+    #[test]
+    fn zero_blur_is_a_hard_box() {
+        let s = BoxShadow::new(10, 10, 0);
+        assert_eq!(s.strength_at(0, 0), 255);
+        assert_eq!(s.strength_at(9, 9), 255);
+        assert_eq!(s.strength_at(10, 5), 0);
+    }
+
+    #[test]
+    fn draws_around_but_not_inside_the_excluded_box() {
+        let mut surf = Surface::filled(60, 60, Color::WHITE);
+        let shadow = BoxShadow::new(30, 30, 8);
+        let boxr = Rect::new(15, 15, 30, 30);
+        surf.canvas().draw_shadow(&shadow, boxr.origin(), Color::rgba(0, 0, 0, 200), boxr);
+        assert_eq!(surf.get(30, 30), Some(Color::WHITE.0), "interior untouched");
+        let outside = Color(surf.get(14, 30).unwrap()).r();
+        assert!(outside < 200 && outside > 20, "soft shadow just outside the edge: {outside}");
+        let far = Color(surf.get(2, 30).unwrap()).r();
+        assert!(far > outside, "darkest nearest the box");
+    }
+}

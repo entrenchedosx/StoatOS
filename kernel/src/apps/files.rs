@@ -1,0 +1,776 @@
+//! Tiger Files: a graphical file manager over the virtual file system.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use tiger_gfx::canvas::Canvas;
+use tiger_gfx::color::Color;
+use tiger_gfx::font::Align;
+use tiger_gfx::geom::{Point, Rect, Size};
+use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use tiger_util::{human, scroll};
+use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
+
+use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
+use crate::ui::icons::{self, Glyph};
+use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::widgets::{self, Interaction};
+
+const TOOLBAR_H: i32 = 48;
+const STATUS_H: i32 = 26;
+const SIDEBAR_W: i32 = 150;
+const DETAILS_W: i32 = 236;
+/// The details panel is hidden when the window is narrower than this.
+const DETAILS_MIN_WIDTH: i32 = 700;
+const HEADER_H: i32 = 28;
+const ROW_H: i32 = 30;
+const HOME: &str = "/home/tiger";
+const DOUBLE_CLICK_MS: u64 = 450;
+const PREVIEW_BYTES: usize = 4096;
+const PREVIEW_LINES: usize = 14;
+
+const PLACES: [(&str, &str); 4] = [("Home", HOME), ("Root", "/"), ("Temp", "/tmp"), ("System", "/sys")];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Back,
+    Up,
+    Home,
+    Refresh,
+    NewFolder,
+    NewFile,
+    Delete,
+    Place(usize),
+    Row(usize),
+    Scrollbar,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Info,
+    Ok,
+    Error,
+}
+
+enum Mode {
+    Browse,
+    /// Typing a name for a new folder (`true`) or file (`false`).
+    Naming { folder: bool, text: String },
+}
+
+enum Preview {
+    None,
+    Directory(usize),
+    Text(Vec<String>, bool),
+    Binary(Vec<String>),
+    Error(String),
+}
+
+struct Layout {
+    back: Rect,
+    up: Rect,
+    home: Rect,
+    refresh: Rect,
+    path: Rect,
+    new_folder: Rect,
+    new_file: Rect,
+    delete: Rect,
+    sidebar: Rect,
+    list: Rect,
+    rows_area: Rect,
+    details: Option<Rect>,
+    status: Rect,
+}
+
+impl Layout {
+    fn new(size: Size) -> Self {
+        let button = |x| Rect::new(x, 7, 34, 34);
+        let actions_w = 3 * 34 + 2 * 6;
+        let actions_x = size.w - 10 - actions_w;
+        let body_y = TOOLBAR_H;
+        let body_h = (size.h - TOOLBAR_H - STATUS_H).max(0);
+        let details = (size.w >= DETAILS_MIN_WIDTH).then(|| Rect::new(size.w - DETAILS_W, body_y, DETAILS_W, body_h));
+        let list_right = details.map_or(size.w, |d| d.x);
+        let list = Rect::new(SIDEBAR_W, body_y, list_right - SIDEBAR_W, body_h);
+        Self {
+            back: button(10),
+            up: button(50),
+            home: button(90),
+            refresh: button(130),
+            path: Rect::new(176, 7, (actions_x - 176 - 12).max(40), 34),
+            new_folder: Rect::new(actions_x, 7, 34, 34),
+            new_file: Rect::new(actions_x + 40, 7, 34, 34),
+            delete: Rect::new(actions_x + 80, 7, 34, 34),
+            sidebar: Rect::new(0, body_y, SIDEBAR_W, body_h),
+            rows_area: Rect::new(list.x, list.y + HEADER_H, list.w, (list.h - HEADER_H).max(0)),
+            list,
+            details,
+            status: Rect::new(0, size.h - STATUS_H, size.w, STATUS_H),
+        }
+    }
+
+    fn place_rect(&self, i: usize) -> Rect {
+        Rect::new(self.sidebar.x + 8, self.sidebar.y + 36 + i as i32 * 34, self.sidebar.w - 16, 30)
+    }
+
+    fn visible_rows(&self) -> usize {
+        (self.rows_area.h / ROW_H).max(0) as usize
+    }
+}
+
+pub struct Files {
+    cwd: String,
+    entries: Vec<DirEntry>,
+    selected: Option<usize>,
+    scroll: usize,
+    back_stack: Vec<String>,
+    size: Size,
+    hover: Option<Target>,
+    pressed: Option<Target>,
+    last_click: Option<(u64, usize)>,
+    mode: Mode,
+    status: String,
+    tone: Tone,
+    preview: Preview,
+    dragging_scrollbar: Option<i32>,
+    blink: bool,
+}
+
+impl Files {
+    pub fn new(arg: Option<&str>) -> Self {
+        let start = arg.filter(|p| crate::fs::with(|v| v.is_dir(p))).unwrap_or(HOME);
+        let mut files = Self {
+            cwd: String::from(start),
+            entries: Vec::new(),
+            selected: None,
+            scroll: 0,
+            back_stack: Vec::new(),
+            size: AppKind::Files.default_size(),
+            hover: None,
+            pressed: None,
+            last_click: None,
+            mode: Mode::Browse,
+            status: String::new(),
+            tone: Tone::Info,
+            preview: Preview::None,
+            dragging_scrollbar: None,
+            blink: true,
+        };
+        files.refresh();
+        files
+    }
+
+    fn set_status(&mut self, tone: Tone, text: impl Into<String>) {
+        self.tone = tone;
+        self.status = text.into();
+    }
+
+    /// Re-reads the current directory.
+    fn refresh(&mut self) {
+        // If the directory vanished, fall back to the nearest existing parent.
+        while !crate::fs::with(|v| v.is_dir(&self.cwd)) {
+            match path::split_parent(&self.cwd) {
+                Some((parent, _)) => self.cwd = parent.to_string(),
+                None => break,
+            }
+        }
+        match crate::fs::with(|v| v.read_dir(&self.cwd)) {
+            Ok(mut entries) => {
+                entries.sort_by(|a, b| {
+                    (b.kind == NodeKind::Directory)
+                        .cmp(&(a.kind == NodeKind::Directory))
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
+                self.entries = entries;
+            }
+            Err(e) => {
+                self.entries.clear();
+                self.set_status(Tone::Error, format!("Cannot read {}: {e}", self.cwd));
+            }
+        }
+        if let Some(i) = self.selected {
+            if i >= self.entries.len() {
+                self.selected = None;
+            }
+        }
+        self.clamp_scroll();
+        self.update_preview();
+    }
+
+    fn navigate(&mut self, target: &str, record: bool) {
+        if !crate::fs::with(|v| v.is_dir(target)) {
+            return self.set_status(Tone::Error, format!("{target} is not a directory"));
+        }
+        if record && target != self.cwd {
+            self.back_stack.push(self.cwd.clone());
+        }
+        self.cwd = target.to_string();
+        self.selected = None;
+        self.scroll = 0;
+        self.mode = Mode::Browse;
+        self.refresh();
+        let count = self.entries.len();
+        self.set_status(Tone::Info, format!("{count} item{}", if count == 1 { "" } else { "s" }));
+        crate::log::info!("files", "navigated to {}", self.cwd);
+    }
+
+    fn go_up(&mut self) {
+        if let Some((parent, _)) = path::split_parent(&self.cwd) {
+            let parent = parent.to_string();
+            self.navigate(&parent, true);
+        }
+    }
+
+    fn go_back(&mut self) {
+        if let Some(previous) = self.back_stack.pop() {
+            self.navigate(&previous, false);
+        }
+    }
+
+    fn selected_path(&self) -> Option<String> {
+        self.selected.map(|i| path::join(&self.cwd, &self.entries[i].name))
+    }
+
+    fn open_selected(&mut self, ctx: &mut AppCtx) {
+        let Some(index) = self.selected else { return };
+        let entry = self.entries[index].clone();
+        let full = path::join(&self.cwd, &entry.name);
+        match entry.kind {
+            NodeKind::Directory => self.navigate(&full, true),
+            NodeKind::File => {
+                crate::log::info!("files", "open {full} in Tiger Notes");
+                ctx.open(AppKind::Notes, Some(&full));
+                self.set_status(Tone::Ok, format!("Opened {} in Tiger Notes", entry.name));
+            }
+        }
+    }
+
+    fn delete_selected(&mut self) {
+        let Some(full) = self.selected_path() else { return self.set_status(Tone::Info, "Select something to delete first") };
+        match crate::fs::with(|v| v.remove(&full)) {
+            Ok(()) => {
+                self.set_status(Tone::Ok, format!("Deleted {full}"));
+                crate::log::info!("files", "deleted {full}");
+                self.selected = None;
+                self.refresh();
+            }
+            Err(VfsError::DirectoryNotEmpty) => self.set_status(Tone::Error, "That folder is not empty; empty it first (or use `rm -r` in the terminal)"),
+            Err(e) => self.set_status(Tone::Error, format!("Cannot delete {full}: {e}")),
+        }
+    }
+
+    fn create_named(&mut self, folder: bool, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.mode = Mode::Browse;
+            return;
+        }
+        if path::validate_name(name).is_err() {
+            return self.set_status(Tone::Error, "That name is not valid");
+        }
+        let full = path::join(&self.cwd, name);
+        let result = crate::fs::with(|v| {
+            if v.exists(&full) {
+                Err(VfsError::AlreadyExists)
+            } else if folder {
+                v.create_dir(&full)
+            } else {
+                v.write_file(&full, b"")
+            }
+        });
+        match result {
+            Ok(()) => {
+                crate::log::info!("files", "created {full}");
+                self.mode = Mode::Browse;
+                self.refresh();
+                self.selected = self.entries.iter().position(|e| e.name == name);
+                self.ensure_selection_visible();
+                self.update_preview();
+                self.set_status(Tone::Ok, format!("Created {full}"));
+            }
+            Err(e) => self.set_status(Tone::Error, format!("Cannot create {full}: {e}")),
+        }
+    }
+
+    fn update_preview(&mut self) {
+        let Some(index) = self.selected else {
+            self.preview = Preview::None;
+            return;
+        };
+        let entry = &self.entries[index];
+        let full = path::join(&self.cwd, &entry.name);
+        self.preview = match entry.kind {
+            NodeKind::Directory => match crate::fs::with(|v| v.read_dir(&full)) {
+                Ok(items) => Preview::Directory(items.len()),
+                Err(e) => Preview::Error(e.to_string()),
+            },
+            NodeKind::File => match crate::fs::with(|v| v.read_file(&full)) {
+                Ok(bytes) => {
+                    let head = &bytes[..bytes.len().min(PREVIEW_BYTES)];
+                    if head.contains(&0) {
+                        Preview::Binary(
+                            head.chunks(8)
+                                .take(PREVIEW_LINES)
+                                .map(|c| c.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "))
+                                .collect(),
+                        )
+                    } else {
+                        let text = String::from_utf8_lossy(head);
+                        let lines: Vec<String> = text.lines().take(PREVIEW_LINES).map(|l| l.replace('\t', "    ")).collect();
+                        Preview::Text(lines, bytes.len() > PREVIEW_BYTES || text.lines().count() > PREVIEW_LINES)
+                    }
+                }
+                Err(e) => Preview::Error(e.to_string()),
+            },
+        };
+    }
+
+    fn clamp_scroll(&mut self) {
+        let rows = Layout::new(self.size).visible_rows() as i32;
+        self.scroll = scroll::clamp_offset(self.scroll as i32, self.entries.len() as i32, rows) as usize;
+    }
+
+    fn ensure_selection_visible(&mut self) {
+        let Some(i) = self.selected else { return };
+        let rows = Layout::new(self.size).visible_rows().max(1);
+        if i < self.scroll {
+            self.scroll = i;
+        } else if i >= self.scroll + rows {
+            self.scroll = i + 1 - rows;
+        }
+    }
+
+    fn select(&mut self, index: Option<usize>) {
+        if self.selected != index {
+            self.selected = index;
+            self.update_preview();
+        }
+        self.ensure_selection_visible();
+    }
+
+    /* -------------------------------------------------------------- input */
+
+    fn target_at(&self, layout: &Layout, p: Point) -> Option<Target> {
+        let buttons = [
+            (layout.back, Target::Back),
+            (layout.up, Target::Up),
+            (layout.home, Target::Home),
+            (layout.refresh, Target::Refresh),
+            (layout.new_folder, Target::NewFolder),
+            (layout.new_file, Target::NewFile),
+            (layout.delete, Target::Delete),
+        ];
+        if let Some((_, t)) = buttons.iter().find(|(r, _)| r.contains(p)) {
+            return Some(*t);
+        }
+        if let Some(i) = (0..PLACES.len()).find(|&i| layout.place_rect(i).contains(p)) {
+            return Some(Target::Place(i));
+        }
+        if let Some((start, len)) = self.thumb(layout) {
+            let track = self.scroll_track(layout);
+            if Rect::new(track.x - 4, track.y + start, track.w + 8, len).contains(p) {
+                return Some(Target::Scrollbar);
+            }
+        }
+        if layout.rows_area.contains(p) {
+            let row = ((p.y - layout.rows_area.y) / ROW_H) as usize + self.scroll;
+            let naming_offset = usize::from(matches!(self.mode, Mode::Naming { .. }));
+            if row >= naming_offset && row - naming_offset < self.entries.len() {
+                return Some(Target::Row(row - naming_offset));
+            }
+        }
+        None
+    }
+
+    fn scroll_track(&self, layout: &Layout) -> Rect {
+        Rect::new(layout.rows_area.right() - 10, layout.rows_area.y + 2, 6, layout.rows_area.h - 4)
+    }
+
+    fn thumb(&self, layout: &Layout) -> Option<(i32, i32)> {
+        let track = self.scroll_track(layout);
+        scroll::thumb(track.h, self.entries.len() as i32, layout.visible_rows() as i32, self.scroll as i32)
+    }
+
+    fn key(&mut self, ev: KeyEvent, ctx: &mut AppCtx) {
+        if !ev.pressed {
+            return;
+        }
+        if let Mode::Naming { folder, text } = &mut self.mode {
+            match ev.key {
+                Key::Escape => self.mode = Mode::Browse,
+                Key::Enter | Key::KeypadEnter => {
+                    let (folder, name) = (*folder, text.clone());
+                    self.create_named(folder, &name);
+                }
+                Key::Backspace => {
+                    text.pop();
+                }
+                _ => {
+                    if let Some(c) = ev.character.filter(|c| !c.is_control()) {
+                        text.push(c);
+                    }
+                }
+            }
+            return;
+        }
+        let rows = Layout::new(self.size).visible_rows().max(1);
+        let last = self.entries.len().saturating_sub(1);
+        let current = self.selected;
+        match ev.key {
+            Key::Down => self.select(Some(current.map_or(0, |i| (i + 1).min(last))).filter(|_| !self.entries.is_empty())),
+            Key::Up => self.select(Some(current.map_or(0, |i| i.saturating_sub(1))).filter(|_| !self.entries.is_empty())),
+            Key::PageDown => self.select(Some(current.map_or(0, |i| (i + rows).min(last))).filter(|_| !self.entries.is_empty())),
+            Key::PageUp => self.select(Some(current.map_or(0, |i| i.saturating_sub(rows))).filter(|_| !self.entries.is_empty())),
+            Key::Home => self.select(Some(0).filter(|_| !self.entries.is_empty())),
+            Key::End => self.select(Some(last).filter(|_| !self.entries.is_empty())),
+            Key::Enter | Key::KeypadEnter => self.open_selected(ctx),
+            Key::Backspace => self.go_up(),
+            Key::F5 => self.refresh(),
+            Key::Delete => self.delete_selected(),
+            Key::F2 => self.begin_naming(true),
+            Key::N if ev.modifiers.ctrl() => self.begin_naming(false),
+            _ => {}
+        }
+    }
+
+    fn begin_naming(&mut self, folder: bool) {
+        self.mode = Mode::Naming { folder, text: String::new() };
+        self.scroll = 0;
+        self.set_status(Tone::Info, if folder { "Name the new folder, then press Enter (Esc cancels)" } else { "Name the new file, then press Enter (Esc cancels)" });
+    }
+
+    fn press(&mut self, target: Target) {
+        match target {
+            Target::Back => self.go_back(),
+            Target::Up => self.go_up(),
+            Target::Home => self.navigate(HOME, true),
+            Target::Refresh => {
+                self.refresh();
+                self.set_status(Tone::Info, "Refreshed");
+            }
+            Target::NewFolder => self.begin_naming(true),
+            Target::NewFile => self.begin_naming(false),
+            Target::Delete => self.delete_selected(),
+            Target::Place(i) => self.navigate(PLACES[i].1, true),
+            Target::Row(_) | Target::Scrollbar => {}
+        }
+    }
+
+    fn pointer(&mut self, ev: PointerEvent, ctx: &mut AppCtx) {
+        let layout = Layout::new(self.size);
+        let p = Point::new(ev.x, ev.y);
+        match ev.kind {
+            PointerKind::Move => {
+                if let Some(grab) = self.dragging_scrollbar {
+                    let track = self.scroll_track(&layout);
+                    let offset = scroll::offset_for_thumb(track.h, self.entries.len() as i32, layout.visible_rows() as i32, p.y - track.y - grab);
+                    self.scroll = offset as usize;
+                }
+                self.hover = self.target_at(&layout, p);
+            }
+            PointerKind::ButtonDown(Button::Left) => {
+                self.pressed = self.target_at(&layout, p);
+                match self.pressed {
+                    Some(Target::Row(i)) => {
+                        self.select(Some(i));
+                        let double = matches!(self.last_click, Some((at, last)) if last == i && ctx.now_ms.saturating_sub(at) <= DOUBLE_CLICK_MS);
+                        if double {
+                            self.last_click = None;
+                            self.open_selected(ctx);
+                        } else {
+                            self.last_click = Some((ctx.now_ms, i));
+                        }
+                    }
+                    Some(Target::Scrollbar) => {
+                        if let Some((start, _)) = self.thumb(&layout) {
+                            let track = self.scroll_track(&layout);
+                            self.dragging_scrollbar = Some(p.y - track.y - start);
+                        }
+                    }
+                    None if layout.rows_area.contains(p) => self.select(None),
+                    _ => {}
+                }
+            }
+            PointerKind::ButtonUp(Button::Left) => {
+                let released = self.target_at(&layout, p);
+                if let (Some(pressed), Some(released)) = (self.pressed, released) {
+                    if pressed == released && !matches!(pressed, Target::Row(_) | Target::Scrollbar) {
+                        self.press(pressed);
+                    }
+                }
+                self.pressed = None;
+                self.dragging_scrollbar = None;
+            }
+            PointerKind::Scroll(notches) => {
+                let rows = layout.visible_rows() as i32;
+                self.scroll = scroll::clamp_offset(self.scroll as i32 - notches * 2, self.entries.len() as i32, rows) as usize;
+            }
+            _ => {}
+        }
+        ctx.invalidate();
+    }
+}
+
+fn tooltip(target: Target) -> Option<&'static str> {
+    Some(match target {
+        Target::Back => "Back",
+        Target::Up => "Up one folder",
+        Target::Home => "Go to the home folder",
+        Target::Refresh => "Refresh",
+        Target::NewFolder => "New folder",
+        Target::NewFile => "New file",
+        Target::Delete => "Delete the selected item",
+        _ => return None,
+    })
+}
+
+impl App for Files {
+    fn kind(&self) -> AppKind {
+        AppKind::Files
+    }
+
+    fn title(&self) -> String {
+        let name = path::split_parent(&self.cwd).map_or("/", |(_, n)| n);
+        format!("{name} — Tiger Files")
+    }
+
+    fn tick_interval_ms(&self) -> Option<u64> {
+        matches!(self.mode, Mode::Naming { .. }).then_some(530)
+    }
+
+    fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
+        match *event {
+            AppEvent::Key(ev) => self.key(ev, ctx),
+            AppEvent::Pointer(ev) => return self.pointer(ev, ctx),
+            AppEvent::PointerLeft => self.hover = None,
+            AppEvent::FocusChanged(_) => {}
+            AppEvent::Resized(size) => {
+                self.size = size;
+                self.clamp_scroll();
+            }
+            AppEvent::Tick => self.blink = !self.blink,
+        }
+        ctx.invalidate();
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        self.size = canvas.size();
+        self.clamp_scroll();
+        let layout = Layout::new(self.size);
+        let theme = ctx.theme;
+        canvas.clear(palette::SURFACE);
+
+        // Toolbar.
+        canvas.fill_rect(Rect::new(0, 0, self.size.w, TOOLBAR_H), palette::SURFACE_RAISED);
+        canvas.hline(0, TOOLBAR_H - 1, self.size.w, palette::BORDER);
+        let state = |t: Target| Interaction::new(self.hover == Some(t), self.pressed == Some(t) && self.hover == Some(t));
+        let tools = [
+            (layout.back, Glyph::ChevronLeft, Target::Back),
+            (layout.up, Glyph::ArrowUp, Target::Up),
+            (layout.home, Glyph::Home, Target::Home),
+            (layout.refresh, Glyph::Refresh, Target::Refresh),
+            (layout.new_folder, Glyph::Folder, Target::NewFolder),
+            (layout.new_file, Glyph::File, Target::NewFile),
+            (layout.delete, Glyph::Trash, Target::Delete),
+        ];
+        for (rect, glyph, target) in tools {
+            let disabled = (target == Target::Back && self.back_stack.is_empty()) || (target == Target::Delete && self.selected.is_none());
+            if disabled {
+                icons::draw_glyph(canvas, glyph, rect.centered(18, 18), palette::TEXT_FAINT, theme);
+            } else {
+                widgets::icon_button(canvas, rect, glyph, state(target), theme);
+            }
+        }
+        // Path bar.
+        widgets::sunken(canvas, layout.path, 6);
+        let crumb = Rect::new(layout.path.x + 12, layout.path.y, layout.path.w - 24, layout.path.h);
+        canvas.draw_text_in(Fonts::BODY, crumb, Align::Left, &self.cwd, palette::TEXT);
+
+        // Sidebar.
+        canvas.fill_rect(layout.sidebar, palette::SURFACE.darken(18));
+        canvas.vline(layout.sidebar.right() - 1, layout.sidebar.y, layout.sidebar.h, palette::BORDER);
+        canvas.draw_text(Fonts::CAPTION, Point::new(layout.sidebar.x + 14, layout.sidebar.y + 14), "PLACES", palette::TEXT_FAINT);
+        for (i, (name, target)) in PLACES.iter().enumerate() {
+            let rect = layout.place_rect(i);
+            let here = if *target == "/" { self.cwd == "/" } else { self.cwd == *target || self.cwd.starts_with(&format!("{target}/")) };
+            if here {
+                canvas.fill_rounded_rect(rect, 6, palette::SURFACE_HOVER);
+                canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 7, 3, rect.h - 14), 1, theme.accent);
+            } else if self.hover == Some(Target::Place(i)) {
+                canvas.fill_rounded_rect(rect, 6, palette::SURFACE_RAISED);
+            }
+            icons::draw_glyph(canvas, Glyph::Folder, Rect::new(rect.x + 10, rect.y + 6, 18, 18), palette::TEXT, theme);
+            canvas.draw_text_in(Fonts::BODY, Rect::new(rect.x + 36, rect.y, rect.w - 40, rect.h), Align::Left, name, if here { palette::TEXT } else { palette::TEXT_DIM });
+        }
+
+        self.paint_list(canvas, &layout, theme, ctx.focused);
+        if let Some(details) = layout.details {
+            self.paint_details(canvas, details, theme);
+        }
+
+        // Status bar.
+        canvas.fill_rect(layout.status, palette::SURFACE_RAISED);
+        canvas.hline(0, layout.status.y, layout.status.w, palette::BORDER);
+        let (text, color) = match self.hover.and_then(tooltip) {
+            Some(tip) => (String::from(tip), palette::TEXT_DIM),
+            None => (
+                self.status.clone(),
+                match self.tone {
+                    Tone::Info => palette::TEXT_DIM,
+                    Tone::Ok => palette::SUCCESS,
+                    Tone::Error => palette::DANGER,
+                },
+            ),
+        };
+        canvas.draw_text_in(Fonts::SMALL, Rect::new(12, layout.status.y, self.size.w - 24, STATUS_H), Align::Left, &text, color);
+    }
+}
+
+impl Files {
+    fn paint_list(&self, canvas: &mut Canvas, layout: &Layout, theme: &Theme, focused: bool) {
+        let list = layout.list;
+        canvas.fill_rect(list, palette::SURFACE_SUNKEN);
+        // Header.
+        let header = Rect::new(list.x, list.y, list.w, HEADER_H);
+        canvas.fill_rect(header, palette::SURFACE_RAISED.darken(10));
+        canvas.hline(header.x, header.bottom() - 1, header.w, palette::BORDER);
+        let size_x = list.right() - 150;
+        let type_x = list.right() - 76;
+        canvas.draw_text_in(Fonts::CAPTION, Rect::new(list.x + 44, header.y, 200, HEADER_H), Align::Left, "NAME", palette::TEXT_FAINT);
+        canvas.draw_text_in(Fonts::CAPTION, Rect::new(size_x, header.y, 66, HEADER_H), Align::Right, "SIZE", palette::TEXT_FAINT);
+        canvas.draw_text_in(Fonts::CAPTION, Rect::new(type_x, header.y, 60, HEADER_H), Align::Left, "TYPE", palette::TEXT_FAINT);
+
+        let mut view = canvas.clipped(layout.rows_area);
+        let rows = layout.visible_rows() + 1;
+        let mut y = layout.rows_area.y;
+        let mut skipped_naming = false;
+        if let Mode::Naming { folder, text } = &self.mode {
+            let row = Rect::new(list.x + 6, y + 2, list.w - 24, ROW_H - 4);
+            icons::draw_glyph(&mut view, if *folder { Glyph::Folder } else { Glyph::File }, Rect::new(row.x + 8, row.y + 4, 18, 18), palette::TEXT, theme);
+            let input = Rect::new(row.x + 36, row.y, row.w - 36, row.h);
+            let caret = text.len();
+            widgets::text_input(&mut view, input, text, if *folder { "New folder name" } else { "New file name" }, Some(caret), self.blink, theme);
+            y += ROW_H;
+            skipped_naming = true;
+        }
+        let first = self.scroll;
+        let visible = if skipped_naming { rows - 1 } else { rows };
+        for (n, entry) in self.entries.iter().enumerate().skip(first).take(visible) {
+            let row = Rect::new(list.x, y, list.w, ROW_H);
+            let selected = self.selected == Some(n);
+            let hovered = self.hover == Some(Target::Row(n));
+            if selected {
+                view.fill_rect(row, theme.accent.with_alpha(if focused { 52 } else { 30 }));
+                view.fill_rect(Rect::new(row.x, row.y, 3, row.h), theme.accent);
+            } else if hovered {
+                view.fill_rect(row, Color::WHITE.with_alpha(10));
+            } else if n % 2 == 1 {
+                view.fill_rect(row, Color::WHITE.with_alpha(4));
+            }
+            let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
+            icons::draw_glyph(&mut view, glyph, Rect::new(row.x + 14, row.y + 6, 18, 18), palette::TEXT, theme);
+            let name_w = (size_x - (row.x + 44) - 8).max(20);
+            view.draw_text_in(Fonts::BODY, Rect::new(row.x + 44, row.y, name_w, row.h), Align::Left, &entry.name, palette::TEXT);
+            if entry.kind == NodeKind::File {
+                view.draw_text_in(Fonts::SMALL, Rect::new(size_x, row.y, 66, row.h), Align::Right, &human::bytes(entry.size), palette::TEXT_DIM);
+            }
+            let kind = file_type(entry);
+            view.draw_text_in(Fonts::SMALL, Rect::new(type_x, row.y, 70, row.h), Align::Left, kind, palette::TEXT_FAINT);
+            y += ROW_H;
+        }
+        if self.entries.is_empty() && !skipped_naming {
+            view.draw_text_in(Fonts::BODY, Rect::new(list.x, layout.rows_area.y + 16, list.w, 24), Align::Center, "This folder is empty", palette::TEXT_FAINT);
+        }
+        if let Some((start, len)) = self.thumb(layout) {
+            let track = self.scroll_track(layout);
+            let hover = matches!(self.hover, Some(Target::Scrollbar)) || self.dragging_scrollbar.is_some();
+            widgets::scrollbar(&mut view, track, Rect::new(track.x, track.y + start, track.w, len), hover, theme);
+        }
+    }
+
+    fn paint_details(&self, canvas: &mut Canvas, rect: Rect, theme: &Theme) {
+        canvas.fill_rect(rect, palette::SURFACE);
+        canvas.vline(rect.x, rect.y, rect.h, palette::BORDER);
+        let mut view = canvas.clipped(rect);
+        let Some(index) = self.selected else {
+            view.draw_text_in(Fonts::BODY, rect, Align::Center, "Select an item to inspect it", palette::TEXT_FAINT);
+            return;
+        };
+        let entry = &self.entries[index];
+        let x = rect.x + 18;
+        let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
+        icons::draw_glyph(&mut view, glyph, Rect::new(x, rect.y + 16, 40, 40), palette::TEXT, theme);
+        view.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(x + 52, rect.y + 14, rect.w - 70, 22), Align::Left, &entry.name, palette::TEXT);
+        view.draw_text_in(Fonts::SMALL, Rect::new(x + 52, rect.y + 36, rect.w - 70, 18), Align::Left, file_type(entry), palette::TEXT_DIM);
+
+        let mut y = rect.y + 70;
+        let mut row = |label: &str, value: &str, view: &mut Canvas| {
+            view.draw_text_in(Fonts::CAPTION, Rect::new(x, y, 52, 16), Align::Left, label, palette::TEXT_FAINT);
+            view.draw_text_in(Fonts::SMALL, Rect::new(x + 56, y - 1, rect.w - 56 - 22, 18), Align::Left, value, palette::TEXT);
+            y += 20;
+        };
+        row("PATH", &path::join(&self.cwd, &entry.name), &mut view);
+        if entry.kind == NodeKind::File {
+            row("SIZE", &format!("{} bytes", entry.size), &mut view);
+        }
+        let writable = !(self.cwd == "/sys" || self.cwd.starts_with("/sys/"));
+        row("ACCESS", if writable { "read / write" } else { "read-only" }, &mut view);
+
+        y += 8;
+        view.hline(x, y, rect.w - 36, palette::BORDER);
+        y += 10;
+        match &self.preview {
+            Preview::None => {}
+            Preview::Directory(count) => {
+                view.draw_text_in(Fonts::SMALL, Rect::new(x, y, rect.w - 36, 18), Align::Left, &format!("{count} item{}", if *count == 1 { "" } else { "s" }), palette::TEXT_DIM);
+            }
+            Preview::Error(e) => {
+                view.draw_text_in(Fonts::SMALL, Rect::new(x, y, rect.w - 36, 18), Align::Left, e, palette::DANGER);
+            }
+            Preview::Text(lines, truncated) => {
+                view.draw_text_in(Fonts::CAPTION, Rect::new(x, y, 120, 14), Align::Left, "PREVIEW", palette::TEXT_FAINT);
+                y += 20;
+                let face = Fonts::MONO_SMALL;
+                let cols = ((rect.w - 36) / face.cell_width()) as usize;
+                for line in lines {
+                    let shown: String = line.chars().take(cols).collect();
+                    view.draw_text_grid(face, x, y + face.ascent, &shown, palette::TEXT_DIM);
+                    y += face.line_height + 1;
+                    if y + face.line_height > rect.bottom() - 6 {
+                        break;
+                    }
+                }
+                if *truncated {
+                    view.draw_text_grid(face, x, y + face.ascent, "…", palette::TEXT_FAINT);
+                }
+            }
+            Preview::Binary(rows) => {
+                view.draw_text_in(Fonts::CAPTION, Rect::new(x, y, 160, 14), Align::Left, "BINARY DATA (HEX)", palette::TEXT_FAINT);
+                y += 20;
+                let face = Fonts::MONO_SMALL;
+                for line in rows {
+                    view.draw_text_grid(face, x, y + face.ascent, line, palette::TEXT_DIM);
+                    y += face.line_height + 1;
+                    if y + face.line_height > rect.bottom() - 6 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn file_type(entry: &DirEntry) -> &'static str {
+    if entry.kind == NodeKind::Directory {
+        return "Folder";
+    }
+    match path::extension(&entry.name) {
+        Some("txt" | "md" | "log") => "Text",
+        Some("conf" | "cfg" | "toml" | "ini") => "Config",
+        Some("rs" | "c" | "h" | "asm" | "sh") => "Source",
+        Some("tar") => "Archive",
+        Some(_) => "File",
+        None => "File",
+    }
+}

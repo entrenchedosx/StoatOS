@@ -1,0 +1,23 @@
+Welcome to TigerOS
+==================
+
+TigerOS is a small, from-scratch operating system written in Rust.
+You are looking at Tiger Desktop, its graphical shell.
+
+Everything on this screen is drawn by the TigerOS kernel itself:
+  - the window manager and compositor
+  - the taskbar, launcher and desktop shortcuts
+  - the applications (Terminal, Files, Notes, Settings, About)
+
+Things to try
+-------------
+  * Click "TigerOS" in the taskbar (or press the Windows/Meta key) to open the launcher.
+  * Drag a window by its title bar. Double-click the title bar to maximise it.
+  * Open Tiger Terminal and run:  help   about   mem   uptime   ls /sys   cat /sys/cpuinfo
+  * Open Tiger Notes, type something, and press Ctrl+S to save it in this file system.
+  * Open Tiger Settings and change the accent colour or wallpaper.
+
+Important to know
+-----------------
+This file system lives in RAM. Files you create or edit are lost when the
+machine is powered off or restarted. There is no disk driver yet.

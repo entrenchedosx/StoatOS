@@ -1,0 +1,401 @@
+//! A top-level window: its application, geometry, backing surface and chrome.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+
+use tiger_gfx::canvas::{Canvas, Paint, Surface};
+use tiger_gfx::color::Color;
+use tiger_gfx::font::Align;
+use tiger_gfx::geom::{Point, Rect, Size};
+use tiger_gfx::shadow::BoxShadow;
+
+use crate::apps::{App, AppCtx, AppEvent, AppKind, PaintCtx, Request};
+use crate::desktop::settings::Settings;
+use crate::ui::icons::{self, Glyph};
+use crate::ui::theme::{Fonts, Theme, palette};
+
+pub type WindowId = u32;
+
+/// Height of the title bar.
+pub const TITLE_HEIGHT: i32 = 36;
+/// Corner radius of normal windows.
+pub const RADIUS: i32 = 10;
+/// Shadow blur radius and vertical offset.
+pub const SHADOW_BLUR: i32 = 22;
+pub const SHADOW_OFFSET_Y: i32 = 9;
+/// Width of the invisible resize zone along the window edges.
+pub const RESIZE_ZONE: i32 = 5;
+/// Size of a title-bar button.
+pub const BUTTON_W: i32 = 30;
+pub const BUTTON_H: i32 = 24;
+pub const BUTTON_GAP: i32 = 4;
+pub const BUTTON_MARGIN: i32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowState {
+    Normal,
+    Maximized,
+    Minimized,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// Which edges a resize grab moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Edges {
+    pub left: bool,
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl Edges {
+    pub fn any(self) -> bool {
+        self.left || self.right || self.bottom
+    }
+}
+
+/// What lies under a point in screen coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// Client area; the point is relative to the client's top-left.
+    Client(Point),
+    Title,
+    Button(TitleButton),
+    Edge(Edges),
+}
+
+pub struct Window {
+    pub id: WindowId,
+    pub kind: AppKind,
+    pub title: String,
+    pub app: Box<dyn App>,
+    /// Outer rectangle in screen coordinates (excluding the shadow).
+    pub frame: Rect,
+    /// Size and position to return to when un-maximising.
+    pub restore: Option<Rect>,
+    pub state: WindowState,
+    /// Whether the window was maximised before being minimised.
+    pub minimized_from_maximized: bool,
+    pub focused: bool,
+    pub hover_button: Option<TitleButton>,
+    pub pressed_button: Option<TitleButton>,
+    pub min_frame: Size,
+    surface: Surface,
+    shadow: BoxShadow,
+    pub(super) dirty_client: bool,
+    pub(super) dirty_frame: bool,
+    pub(super) next_tick_ms: Option<u64>,
+    /// Set when the title changed; the manager clears it and refreshes the taskbar.
+    pub(super) title_changed: bool,
+}
+
+impl Window {
+    pub fn new(id: WindowId, kind: AppKind, app: Box<dyn App>, frame: Rect) -> Self {
+        let min = kind.min_size();
+        let title = app.title();
+        Self {
+            id,
+            kind,
+            title,
+            app,
+            frame,
+            restore: None,
+            state: WindowState::Normal,
+            minimized_from_maximized: false,
+            focused: false,
+            hover_button: None,
+            pressed_button: None,
+            min_frame: Size::new(min.w + 2, min.h + TITLE_HEIGHT + 1),
+            surface: Surface::new(frame.w, frame.h),
+            shadow: BoxShadow::new(frame.w, frame.h, SHADOW_BLUR),
+            dirty_client: true,
+            dirty_frame: true,
+            next_tick_ms: None,
+            title_changed: false,
+        }
+    }
+
+    /// Client area in window-local coordinates.
+    pub fn client_rect(&self) -> Rect {
+        Rect::new(1, TITLE_HEIGHT, self.frame.w - 2, self.frame.h - TITLE_HEIGHT - 1)
+    }
+
+    /// Client area in screen coordinates.
+    pub fn client_screen_rect(&self) -> Rect {
+        self.client_rect().translate(self.frame.x, self.frame.y)
+    }
+
+    /// Title bar in window-local coordinates.
+    pub fn title_rect(&self) -> Rect {
+        Rect::new(0, 0, self.frame.w, TITLE_HEIGHT)
+    }
+
+    /// Title bar in screen coordinates.
+    pub fn title_screen_rect(&self) -> Rect {
+        self.title_rect().translate(self.frame.x, self.frame.y)
+    }
+
+    /// Window-local rectangle of a title-bar button.
+    pub fn button_rect(&self, button: TitleButton) -> Rect {
+        button_rect(self.frame.w, button)
+    }
+
+    pub fn is_minimized(&self) -> bool {
+        self.state == WindowState::Minimized
+    }
+
+    pub fn is_maximized(&self) -> bool {
+        self.state == WindowState::Maximized
+    }
+
+    /// Everything this window can paint: the frame plus its soft shadow.
+    pub fn paint_extent(&self) -> Rect {
+        if self.is_maximized() {
+            return self.frame;
+        }
+        let shadow = self.shadow.extent().translate(self.frame.x, self.frame.y + SHADOW_OFFSET_Y);
+        self.frame.union(&shadow)
+    }
+
+    /// Hit-tests a screen point against this window.
+    pub fn hit_test(&self, p: Point) -> Option<Hit> {
+        if !self.frame.contains(p) {
+            return None;
+        }
+        let local = Point::new(p.x - self.frame.x, p.y - self.frame.y);
+        for button in [TitleButton::Close, TitleButton::Maximize, TitleButton::Minimize] {
+            if self.button_rect(button).contains(local) {
+                return Some(Hit::Button(button));
+            }
+        }
+        if !self.is_maximized() {
+            let edges = Edges {
+                left: local.x < RESIZE_ZONE,
+                right: local.x >= self.frame.w - RESIZE_ZONE,
+                bottom: local.y >= self.frame.h - RESIZE_ZONE,
+            };
+            // The title bar's top edge is not a resize zone (reserved for dragging).
+            if edges.any() && (local.y >= TITLE_HEIGHT || edges.left && local.x < 2 || edges.right && local.x >= self.frame.w - 2) {
+                return Some(Hit::Edge(edges));
+            }
+        }
+        if local.y < TITLE_HEIGHT {
+            return Some(Hit::Title);
+        }
+        let client = self.client_rect();
+        Some(Hit::Client(Point::new(local.x - client.x, local.y - client.y)))
+    }
+
+    /// Changes the frame rectangle (reallocating the surface if the size changed).
+    /// Returns whether the size changed.
+    pub fn set_frame(&mut self, frame: Rect) -> bool {
+        let resized = frame.size() != self.frame.size();
+        self.frame = frame;
+        if resized {
+            self.surface = Surface::new(frame.w, frame.h);
+            self.shadow = BoxShadow::new(frame.w, frame.h, SHADOW_BLUR);
+            self.dirty_client = true;
+            self.dirty_frame = true;
+        }
+        resized
+    }
+
+    pub fn invalidate_client(&mut self) {
+        self.dirty_client = true;
+    }
+
+    pub fn invalidate_frame(&mut self) {
+        self.dirty_frame = true;
+    }
+
+    pub fn invalidate_all(&mut self) {
+        self.dirty_client = true;
+        self.dirty_frame = true;
+    }
+
+    /// Delivers an event to the application. Returns the requests it made;
+    /// repaints are noted on the window.
+    pub fn deliver(&mut self, event: &AppEvent, now_ms: u64, theme: &Theme, settings: &mut Settings) -> alloc::vec::Vec<Request> {
+        let mut ctx = AppCtx::new(now_ms, theme, settings);
+        self.app.on_event(event, &mut ctx);
+        let (requests, redraw) = ctx.finish();
+        if redraw {
+            self.dirty_client = true;
+        }
+        let title = self.app.title();
+        if title != self.title {
+            self.title = title;
+            self.dirty_frame = true;
+            self.title_changed = true;
+        }
+        requests
+    }
+
+    /// Repaints whatever is dirty. Returns the screen rectangles that changed.
+    pub fn render(&mut self, theme: &Theme, settings: &Settings, now_ms: u64) -> (Option<Rect>, Option<Rect>) {
+        if !self.dirty_client && !self.dirty_frame {
+            return (None, None);
+        }
+        let paint_client = self.dirty_client;
+        let paint_frame = self.dirty_frame || paint_client; // chrome is redrawn last to keep borders crisp
+        let client = self.client_rect();
+        let bounds = Rect::new(0, 0, self.frame.w, self.frame.h);
+        let maximized = self.is_maximized();
+        let focused = self.focused;
+
+        if paint_client {
+            let mut canvas = self.surface.canvas();
+            canvas.fill_rect(client, palette::SURFACE);
+            let mut view = canvas.sub(client);
+            self.app.paint(&mut view, &PaintCtx { theme, settings, now_ms, focused });
+        }
+        if paint_frame {
+            let chrome = ChromeState {
+                kind: self.kind,
+                title: &self.title,
+                size: self.frame.size(),
+                focused,
+                maximized,
+                hover: self.hover_button,
+                pressed: self.pressed_button,
+            };
+            let mut canvas = self.surface.canvas();
+            draw_chrome(&mut canvas, &chrome, theme);
+            if !maximized {
+                canvas.mask_rounded_corners(bounds, RADIUS);
+            }
+        }
+
+        let client_rect = paint_client.then(|| self.client_screen_rect());
+        let frame_rect = (self.dirty_frame).then(|| self.frame);
+        self.dirty_client = false;
+        self.dirty_frame = false;
+        (client_rect, frame_rect)
+    }
+
+    /// Composites this window (shadow and surface) into `canvas`, limited to `clip`.
+    pub fn paint(&self, canvas: &mut Canvas, clip: Rect) {
+        let extent = self.paint_extent();
+        if !extent.intersects(&clip) {
+            return;
+        }
+        let mut view = canvas.clipped(clip);
+        if !self.is_maximized() {
+            let origin = Point::new(self.frame.x, self.frame.y + SHADOW_OFFSET_Y);
+            view.draw_shadow(&self.shadow, origin, Color::rgba(0, 0, 0, 150), self.frame.inset(RADIUS));
+        }
+        let visible = self.frame.intersection(&clip);
+        if visible.is_empty() {
+            return;
+        }
+        // Rows within RADIUS of the top/bottom contain anti-aliased corner pixels
+        // and need blending; the middle band is fully opaque and can be copied.
+        let src_of = |r: Rect| r.translate(-self.frame.x, -self.frame.y);
+        let radius = if self.is_maximized() { 0 } else { RADIUS };
+        let top_band = Rect::new(self.frame.x, self.frame.y, self.frame.w, radius);
+        let bottom_band = Rect::new(self.frame.x, self.frame.bottom() - radius, self.frame.w, radius);
+        let middle = Rect::from_ltrb(self.frame.x, self.frame.y + radius, self.frame.right(), self.frame.bottom() - radius);
+        for band in [top_band, bottom_band] {
+            let part = band.intersection(&visible);
+            if !part.is_empty() {
+                view.blit_rect(&self.surface, src_of(part), part.origin());
+            }
+        }
+        let part = middle.intersection(&visible);
+        if !part.is_empty() {
+            view.blit_opaque(&self.surface, src_of(part), part.origin());
+        }
+    }
+}
+
+/// Window-local rectangle of a title-bar button for a window of width `width`.
+fn button_rect(width: i32, button: TitleButton) -> Rect {
+    let index = match button {
+        TitleButton::Close => 0,
+        TitleButton::Maximize => 1,
+        TitleButton::Minimize => 2,
+    };
+    let x = width - BUTTON_MARGIN - BUTTON_W * (index + 1) - BUTTON_GAP * index;
+    Rect::new(x, (TITLE_HEIGHT - BUTTON_H) / 2, BUTTON_W, BUTTON_H)
+}
+
+/// The window state the chrome depends on, copied out so the surface can be
+/// borrowed mutably while drawing.
+struct ChromeState<'a> {
+    kind: AppKind,
+    title: &'a str,
+    size: Size,
+    focused: bool,
+    maximized: bool,
+    hover: Option<TitleButton>,
+    pressed: Option<TitleButton>,
+}
+
+/// Draws the title bar, border and buttons.
+fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
+    let size = Rect::new(0, 0, w.size.w, w.size.h);
+    let maximized = w.maximized;
+    let radius = if maximized { 0 } else { RADIUS };
+    let focused = w.focused;
+
+    // Title bar background: rounded at the top, square at the bottom.
+    {
+        let mut bar = c.clipped(Rect::new(0, 0, size.w, TITLE_HEIGHT));
+        let paint = if focused {
+            Paint::Vertical(palette::SURFACE_RAISED.lighten(10), palette::SURFACE_RAISED)
+        } else {
+            Paint::Solid(palette::SURFACE_RAISED.darken(40))
+        };
+        bar.fill_rounded_rect(Rect::new(0, 0, size.w, TITLE_HEIGHT + radius + 2), radius, paint);
+    }
+    c.hline(1, TITLE_HEIGHT - 1, size.w - 2, palette::BORDER);
+    if focused {
+        // A thin accent line along the top marks the active window.
+        c.fill_rect(Rect::new(radius, 0, size.w - 2 * radius, 2), theme.accent.with_alpha(210));
+    }
+
+    // Icon and title.
+    icons::draw_app_icon(c, w.kind.icon(), Rect::new(12, (TITLE_HEIGHT - 20) / 2, 20, 20), theme);
+    let buttons_left = button_rect(w.size.w, TitleButton::Minimize).x;
+    let text_area = Rect::new(42, 0, (buttons_left - 42 - 8).max(0), TITLE_HEIGHT);
+    let color = if focused { palette::TEXT } else { palette::TEXT_DIM };
+    c.draw_text_in(Fonts::BODY_MEDIUM, text_area, Align::Left, w.title, color);
+
+    // Buttons.
+    for button in [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close] {
+        let rect = button_rect(w.size.w, button);
+        let hovered = w.hover == Some(button);
+        let pressed = w.pressed == Some(button) && hovered;
+        if hovered {
+            let fill = match (button, pressed) {
+                (TitleButton::Close, false) => palette::DANGER,
+                (TitleButton::Close, true) => palette::DANGER.darken(60),
+                (_, false) => palette::SURFACE_HOVER,
+                (_, true) => palette::SURFACE_PRESSED,
+            };
+            c.fill_rounded_rect(rect, 6, fill);
+        }
+        let glyph = match button {
+            TitleButton::Minimize => Glyph::Minimize,
+            TitleButton::Maximize if maximized => Glyph::Restore,
+            TitleButton::Maximize => Glyph::Maximize,
+            TitleButton::Close => Glyph::Close,
+        };
+        let ink = if hovered && button == TitleButton::Close { Color::WHITE } else if focused || hovered { palette::TEXT } else { palette::TEXT_DIM };
+        let target = Rect::new(rect.x + (rect.w - 14) / 2, rect.y + (rect.h - 14) / 2, 14, 14);
+        icons::draw_glyph(c, glyph, target, ink, theme);
+    }
+
+    // Outline (does not touch the interior).
+    let border = if focused { palette::BORDER_STRONG.lighten(24) } else { palette::BORDER };
+    if maximized {
+        c.stroke_rect(size, 1, border);
+    } else {
+        c.stroke_rounded_rect(size, radius, 1, border);
+    }
+}

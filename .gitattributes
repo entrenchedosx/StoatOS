@@ -1,0 +1,7 @@
+# Normalise line endings: the build embeds these files into boot images and the
+# Limine configuration/linker script must never contain CR characters.
+* text=auto eol=lf
+*.ttf binary
+*.png binary
+*.img binary
+*.tar binary

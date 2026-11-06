@@ -1,0 +1,182 @@
+//! Command-line parsing for the Tiger Terminal: quoting, escapes and output
+//! redirection (`>` / `>>`).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt;
+
+/// Output redirection target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Redirect {
+    pub append: bool,
+    pub target: String,
+}
+
+/// A parsed command line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Command {
+    /// Command name followed by its arguments.
+    pub args: Vec<String>,
+    pub redirect: Option<Redirect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    UnterminatedQuote,
+    MissingRedirectTarget,
+    TrailingEscape,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnterminatedQuote => "unterminated quote",
+            Self::MissingRedirectTarget => "missing file name after redirection",
+            Self::TrailingEscape => "line ends with a backslash",
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Token {
+    Word(String),
+    Redirect { append: bool },
+}
+
+fn tokenize(line: &str) -> Result<Vec<Token>, ParseError> {
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => {
+                if in_word {
+                    tokens.push(Token::Word(core::mem::take(&mut word)));
+                    in_word = false;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => word.push(c),
+                        None => return Err(ParseError::UnterminatedQuote),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some('n') => word.push('\n'),
+                            Some('t') => word.push('\t'),
+                            Some(c @ ('"' | '\\')) => word.push(c),
+                            Some(c) => {
+                                word.push('\\');
+                                word.push(c);
+                            }
+                            None => return Err(ParseError::UnterminatedQuote),
+                        },
+                        Some(c) => word.push(c),
+                        None => return Err(ParseError::UnterminatedQuote),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                word.push(chars.next().ok_or(ParseError::TrailingEscape)?);
+            }
+            '>' => {
+                if in_word {
+                    tokens.push(Token::Word(core::mem::take(&mut word)));
+                    in_word = false;
+                }
+                let append = chars.peek() == Some(&'>');
+                if append {
+                    chars.next();
+                }
+                tokens.push(Token::Redirect { append });
+            }
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    if in_word {
+        tokens.push(Token::Word(word));
+    }
+    Ok(tokens)
+}
+
+/// Parses one command line. An empty line yields a command with no arguments.
+pub fn parse(line: &str) -> Result<Command, ParseError> {
+    let mut command = Command::default();
+    let mut tokens = tokenize(line)?.into_iter();
+    while let Some(token) = tokens.next() {
+        match token {
+            Token::Word(w) => command.args.push(w),
+            Token::Redirect { append } => match tokens.next() {
+                Some(Token::Word(target)) => command.redirect = Some(Redirect { append, target }),
+                _ => return Err(ParseError::MissingRedirectTarget),
+            },
+        }
+    }
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(line: &str) -> Vec<String> {
+        parse(line).unwrap().args
+    }
+
+    #[test]
+    fn splits_on_whitespace() {
+        assert_eq!(args("ls  -l   /etc"), ["ls", "-l", "/etc"]);
+        assert_eq!(args("   "), Vec::<String>::new());
+        assert_eq!(args(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn quotes_group_words() {
+        assert_eq!(args(r#"echo "hello world" 'a  b'"#), ["echo", "hello world", "a  b"]);
+        assert_eq!(args(r#"echo "say \"hi\"""#), ["echo", r#"say "hi""#]);
+        assert_eq!(args(r"echo 'no \n escapes'"), ["echo", r"no \n escapes"]);
+        assert_eq!(args(r#"echo "a\nb""#), ["echo", "a\nb"]);
+        assert_eq!(args("echo ''"), ["echo", ""], "an empty quoted string is still an argument");
+        assert_eq!(args(r#"echo pre"mid dle"post"#), ["echo", "premid dlepost"]);
+    }
+
+    #[test]
+    fn backslash_escapes_outside_quotes() {
+        assert_eq!(args(r"echo a\ b"), ["echo", "a b"]);
+        assert_eq!(args(r"echo \>"), ["echo", ">"]);
+    }
+
+    #[test]
+    fn redirection() {
+        let c = parse("echo hi > /tmp/out").unwrap();
+        assert_eq!(c.args, ["echo", "hi"]);
+        assert_eq!(c.redirect, Some(Redirect { append: false, target: "/tmp/out".into() }));
+        let c = parse("echo hi>>log.txt").unwrap();
+        assert_eq!(c.args, ["echo", "hi"]);
+        assert_eq!(c.redirect, Some(Redirect { append: true, target: "log.txt".into() }));
+        assert_eq!(args(r#"echo ">" not redirect"#), ["echo", ">", "not", "redirect"]);
+    }
+
+    #[test]
+    fn errors() {
+        assert_eq!(parse("echo 'oops"), Err(ParseError::UnterminatedQuote));
+        assert_eq!(parse("echo \"oops"), Err(ParseError::UnterminatedQuote));
+        assert_eq!(parse("echo hi >"), Err(ParseError::MissingRedirectTarget));
+        assert_eq!(parse("echo hi > >"), Err(ParseError::MissingRedirectTarget));
+        assert_eq!(parse("echo \\"), Err(ParseError::TrailingEscape));
+    }
+}

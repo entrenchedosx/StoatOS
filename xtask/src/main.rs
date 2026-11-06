@@ -6,6 +6,7 @@
 mod image;
 mod limine;
 mod qemu;
+mod scenario;
 mod smoke;
 mod util;
 
