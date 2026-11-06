@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = [
+    "kernel",
+    "xtask",
+    "crates/tiger-gfx",
+    "crates/tiger-input",
+    "crates/tiger-vfs",
+    "crates/tiger-util",
+]
+# Everything that builds for the host. The kernel is a freestanding binary for
+# `x86_64-unknown-none` and is always built through `cargo xtask build`.
+default-members = [
+    "xtask",
+    "crates/tiger-gfx",
+    "crates/tiger-input",
+    "crates/tiger-vfs",
+    "crates/tiger-util",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/tigeros/tigeros"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "allow"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.dev]
+# The desktop does software rendering; an unoptimised kernel is unusably slow
+# under emulation, so even development builds are optimised.
+opt-level = 2
+debug = "line-tables-only"
+overflow-checks = true
+panic = "abort"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+overflow-checks = false
+panic = "abort"
+
+# Host-side tooling does not need kernel-grade optimisation in dev builds.
+[profile.dev.package.xtask]
+opt-level = 1

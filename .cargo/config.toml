@@ -1,0 +1,12 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# Flags for every build of the freestanding kernel target.
+#  - frame pointers keep the fatal-error backtrace walker reliable
+#  - static relocation + kernel code model match the higher-half link address
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "force-frame-pointers=yes",
+    "-C", "relocation-model=static",
+    "-C", "code-model=kernel",
+]

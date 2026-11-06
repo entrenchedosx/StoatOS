@@ -1,0 +1,265 @@
+//! Boot image construction: initramfs archive, FAT32 EFI system partition and
+//! a GPT-partitioned disk image around it.
+//!
+//! The output is a plain disk image that boots under UEFI (QEMU+OVMF, or a USB
+//! stick on real hardware): `\EFI\BOOT\BOOTX64.EFI` is Limine, which reads
+//! `\EFI\BOOT\limine.conf` and loads `\boot\tigeros.elf` plus the initramfs.
+
+use std::io::{Cursor, Write};
+use std::path::Path;
+
+use tiger_vfs::tar;
+
+use crate::util::{Result, err};
+
+const SECTOR: usize = 512;
+/// Partition starts at 1 MiB, the conventional alignment.
+const PARTITION_START_LBA: u64 = 2048;
+const GPT_ENTRY_COUNT: usize = 128;
+const GPT_ENTRY_SIZE: usize = 128;
+const GPT_ENTRY_SECTORS: u64 = (GPT_ENTRY_COUNT * GPT_ENTRY_SIZE / SECTOR) as u64;
+
+/// EFI System Partition type GUID C12A7328-F81F-11D2-BA4B-00A0C93EC93B.
+const ESP_TYPE_GUID: [u8; 16] = guid(0xC12A7328, 0xF81F, 0x11D2, [0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]);
+/// Fixed GUIDs keep the image byte-for-byte reproducible.
+const DISK_GUID: [u8; 16] = guid(0x7469_6765, 0x724F, 0x5300, [0x44, 0x49, 0x53, 0x4B, 0x00, 0x00, 0x00, 0x01]);
+const PARTITION_GUID: [u8; 16] = guid(0x7469_6765, 0x724F, 0x5300, [0x45, 0x53, 0x50, 0x00, 0x00, 0x00, 0x00, 0x01]);
+
+/// GUIDs are stored mixed-endian: the first three fields little-endian.
+const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
+    let a = a.to_le_bytes();
+    let b = b.to_le_bytes();
+    let c = c.to_le_bytes();
+    [a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]
+}
+
+/// CRC-32 (IEEE 802.3), as used by GPT.
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// Packs every file below `dir` into a ustar archive (sorted, so deterministic).
+pub fn build_initramfs(dir: &Path) -> Result<Vec<u8>> {
+    let mut builder = tar::Builder::new();
+    walk(dir, dir, &mut builder)?;
+    Ok(builder.finish())
+}
+
+fn walk(root: &Path, dir: &Path, builder: &mut tar::Builder) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let rel = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+        let archive_path = format!("/{rel}");
+        if path.is_dir() {
+            builder.add_dir(&archive_path, 0o755).map_err(|e| format!("{archive_path}: {e}"))?;
+            walk(root, &path, builder)?;
+        } else {
+            let data = std::fs::read(&path)?;
+            builder.add_file(&archive_path, 0o644, &data).map_err(|e| format!("{archive_path}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// A file to place on the EFI system partition.
+pub struct EspFile<'a> {
+    /// Absolute path on the partition, e.g. `/EFI/BOOT/BOOTX64.EFI`.
+    pub path: &'a str,
+    pub data: &'a [u8],
+}
+
+/// Formats a FAT32 volume of `size_mib` MiB and copies `files` into it.
+pub fn build_esp(files: &[EspFile<'_>], size_mib: usize) -> Result<Vec<u8>> {
+    let mut volume = Cursor::new(vec![0u8; size_mib * 1024 * 1024]);
+    fatfs::format_volume(
+        &mut volume,
+        fatfs::FormatVolumeOptions::new()
+            .fat_type(fatfs::FatType::Fat32)
+            .volume_label(*b"TIGEROS ESP")
+            .volume_id(0x5449_4745),
+    )?;
+    {
+        let fs = fatfs::FileSystem::new(&mut volume, fatfs::FsOptions::new())?;
+        let root = fs.root_dir();
+        for file in files {
+            let mut parts: Vec<&str> = file.path.split('/').filter(|p| !p.is_empty()).collect();
+            let name = parts.pop().ok_or("empty ESP path")?;
+            let mut dir = root.clone();
+            for part in parts {
+                dir = dir.create_dir(part)?;
+            }
+            let mut out = dir.create_file(name)?;
+            out.truncate()?;
+            out.write_all(file.data)?;
+            out.flush()?;
+        }
+    }
+    Ok(volume.into_inner())
+}
+
+/// Wraps an ESP image into a GPT disk (protective MBR, primary and backup GPT).
+pub fn wrap_gpt(esp: &[u8]) -> Result<Vec<u8>> {
+    if esp.len() % SECTOR != 0 {
+        return err("ESP size must be a multiple of the sector size");
+    }
+    let esp_sectors = (esp.len() / SECTOR) as u64;
+    let partition_end = PARTITION_START_LBA + esp_sectors; // exclusive
+    // 1 MiB of slack after the partition leaves room for the backup GPT.
+    let total_sectors = partition_end + 2048;
+    let last_lba = total_sectors - 1;
+    let backup_entries_lba = last_lba - GPT_ENTRY_SECTORS;
+    let first_usable = 2 + GPT_ENTRY_SECTORS;
+    let last_usable = backup_entries_lba - 1;
+
+    let mut disk = vec![0u8; total_sectors as usize * SECTOR];
+
+    // Protective MBR: one 0xEE partition spanning the disk.
+    {
+        let mbr = &mut disk[..SECTOR];
+        mbr[446 + 2] = 0x02; // starting CHS (0,0,2) per convention
+        mbr[446 + 4] = 0xEE;
+        mbr[446 + 5..446 + 8].copy_from_slice(&[0xFF, 0xFF, 0xFF]);
+        mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+        let span = (total_sectors - 1).min(u64::from(u32::MAX)) as u32;
+        mbr[446 + 12..446 + 16].copy_from_slice(&span.to_le_bytes());
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+    }
+
+    // One partition entry.
+    let mut entries = vec![0u8; GPT_ENTRY_COUNT * GPT_ENTRY_SIZE];
+    {
+        let e = &mut entries[..GPT_ENTRY_SIZE];
+        e[0..16].copy_from_slice(&ESP_TYPE_GUID);
+        e[16..32].copy_from_slice(&PARTITION_GUID);
+        e[32..40].copy_from_slice(&PARTITION_START_LBA.to_le_bytes());
+        e[40..48].copy_from_slice(&(partition_end - 1).to_le_bytes());
+        for (i, unit) in "TigerOS EFI System".encode_utf16().enumerate() {
+            e[56 + i * 2..58 + i * 2].copy_from_slice(&unit.to_le_bytes());
+        }
+    }
+    let entries_crc = crc32(&entries);
+
+    let header = |my_lba: u64, other_lba: u64, entries_lba: u64| -> [u8; 92] {
+        let mut h = [0u8; 92];
+        h[0..8].copy_from_slice(b"EFI PART");
+        h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        h[12..16].copy_from_slice(&92u32.to_le_bytes());
+        // h[16..20] = header CRC, filled below
+        h[24..32].copy_from_slice(&my_lba.to_le_bytes());
+        h[32..40].copy_from_slice(&other_lba.to_le_bytes());
+        h[40..48].copy_from_slice(&first_usable.to_le_bytes());
+        h[48..56].copy_from_slice(&last_usable.to_le_bytes());
+        h[56..72].copy_from_slice(&DISK_GUID);
+        h[72..80].copy_from_slice(&entries_lba.to_le_bytes());
+        h[80..84].copy_from_slice(&(GPT_ENTRY_COUNT as u32).to_le_bytes());
+        h[84..88].copy_from_slice(&(GPT_ENTRY_SIZE as u32).to_le_bytes());
+        h[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+        let crc = crc32(&h);
+        h[16..20].copy_from_slice(&crc.to_le_bytes());
+        h
+    };
+
+    let primary = header(1, last_lba, 2);
+    let backup = header(last_lba, 1, backup_entries_lba);
+    disk[SECTOR..SECTOR + 92].copy_from_slice(&primary);
+    disk[2 * SECTOR..2 * SECTOR + entries.len()].copy_from_slice(&entries);
+    let be = backup_entries_lba as usize * SECTOR;
+    disk[be..be + entries.len()].copy_from_slice(&entries);
+    let bh = last_lba as usize * SECTOR;
+    disk[bh..bh + 92].copy_from_slice(&backup);
+
+    let start = PARTITION_START_LBA as usize * SECTOR;
+    disk[start..start + esp.len()].copy_from_slice(esp);
+    Ok(disk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn crc32_matches_reference_vector() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn guid_mixed_endian_encoding() {
+        // C12A7328-F81F-11D2-BA4B-00A0C93EC93B in on-disk byte order.
+        assert_eq!(
+            ESP_TYPE_GUID,
+            [0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E, 0xC9, 0x3B]
+        );
+    }
+
+    fn small_disk() -> (Vec<u8>, Vec<u8>) {
+        let files = [
+            EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: b"efi-binary" },
+            EspFile { path: "/boot/tigeros.elf", data: &[0x7F, b'E', b'L', b'F', 1, 2, 3] },
+        ];
+        let esp = build_esp(&files, 34).unwrap();
+        (wrap_gpt(&esp).unwrap(), esp)
+    }
+
+    #[test]
+    fn gpt_headers_are_valid_and_consistent() {
+        let (disk, esp) = small_disk();
+        let sectors = disk.len() / SECTOR;
+        assert_eq!(&disk[510..512], &[0x55, 0xAA]);
+
+        let read_header = |lba: usize| -> Vec<u8> { disk[lba * SECTOR..lba * SECTOR + 92].to_vec() };
+        for (lba, other, entries_lba) in [(1usize, sectors - 1, 2usize), (sectors - 1, 1, sectors - 1 - 32)] {
+            let h = read_header(lba);
+            assert_eq!(&h[0..8], b"EFI PART");
+            let mut zeroed = h.clone();
+            zeroed[16..20].fill(0);
+            assert_eq!(crc32(&zeroed), u32::from_le_bytes(h[16..20].try_into().unwrap()), "header CRC at LBA {lba}");
+            assert_eq!(u64::from_le_bytes(h[24..32].try_into().unwrap()), lba as u64);
+            assert_eq!(u64::from_le_bytes(h[32..40].try_into().unwrap()), other as u64);
+            assert_eq!(u64::from_le_bytes(h[72..80].try_into().unwrap()), entries_lba as u64);
+            let entries = &disk[entries_lba * SECTOR..entries_lba * SECTOR + GPT_ENTRY_COUNT * GPT_ENTRY_SIZE];
+            assert_eq!(crc32(entries), u32::from_le_bytes(h[88..92].try_into().unwrap()), "entries CRC");
+            let first = u64::from_le_bytes(entries[32..40].try_into().unwrap());
+            let last = u64::from_le_bytes(entries[40..48].try_into().unwrap());
+            assert_eq!(first, PARTITION_START_LBA);
+            assert_eq!((last - first + 1) as usize * SECTOR, esp.len());
+            assert_eq!(&entries[0..16], &ESP_TYPE_GUID);
+        }
+    }
+
+    #[test]
+    fn partition_contains_readable_fat_filesystem() {
+        let (disk, esp) = small_disk();
+        let start = PARTITION_START_LBA as usize * SECTOR;
+        assert_eq!(&disk[start..start + esp.len()], &esp[..]);
+
+        let mut volume = Cursor::new(esp);
+        let fs = fatfs::FileSystem::new(&mut volume, fatfs::FsOptions::new()).unwrap();
+        let mut efi = fs.root_dir().open_dir("EFI").unwrap().open_dir("BOOT").unwrap().open_file("BOOTX64.EFI").unwrap();
+        let mut text = String::new();
+        efi.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "efi-binary");
+        assert_eq!(fs.volume_label(), "TIGEROS ESP");
+        let mut elf = Vec::new();
+        fs.root_dir().open_dir("boot").unwrap().open_file("tigeros.elf").unwrap().read_to_end(&mut elf).unwrap();
+        assert_eq!(elf, [0x7F, b'E', b'L', b'F', 1, 2, 3]);
+    }
+
+    #[test]
+    fn images_are_reproducible() {
+        let (a, _) = small_disk();
+        let (b, _) = small_disk();
+        assert!(a == b, "identical inputs must give identical images");
+    }
+}

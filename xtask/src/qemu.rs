@@ -1,0 +1,323 @@
+//! QEMU discovery, command-line construction and the QMP control client.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use crate::util::{self, Result, err};
+
+/// UEFI firmware files needed to boot an x86-64 guest.
+pub struct Firmware {
+    /// Read-only code image (`pflash` unit 0).
+    pub code: PathBuf,
+    /// Template for the writable NVRAM variable store (`pflash` unit 1).
+    pub vars_template: PathBuf,
+}
+
+/// Which accelerator to request.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Accel {
+    /// Hardware virtualisation where the host offers it, otherwise software emulation.
+    Auto,
+    /// Pure software emulation (slowest, most deterministic).
+    Tcg,
+}
+
+/// Where the guest's COM1 goes.
+pub enum Serial {
+    /// Write to a file (used by automated tests).
+    File(PathBuf),
+    /// Attach to this terminal.
+    Stdio,
+}
+
+pub struct Config {
+    pub image: PathBuf,
+    pub memory_mib: u32,
+    pub headless: bool,
+    pub accel: Accel,
+    pub serial: Serial,
+    /// TCP port for the QMP control socket, if wanted.
+    pub qmp_port: Option<u16>,
+    /// Attach the `isa-debug-exit` device so the guest can end the run.
+    pub debug_exit: bool,
+}
+
+/// Locates the QEMU system emulator.
+pub fn find_qemu() -> Result<PathBuf> {
+    if let Some(p) = std::env::var_os("QEMU_SYSTEM_X86_64") {
+        return Ok(p.into());
+    }
+    if let Some(p) = util::which("qemu-system-x86_64") {
+        return Ok(p);
+    }
+    for candidate in [
+        r"C:\Program Files\qemu\qemu-system-x86_64.exe",
+        r"C:\Program Files (x86)\qemu\qemu-system-x86_64.exe",
+        "/opt/homebrew/bin/qemu-system-x86_64",
+        "/usr/local/bin/qemu-system-x86_64",
+    ] {
+        if Path::new(candidate).is_file() {
+            return Ok(candidate.into());
+        }
+    }
+    err("qemu-system-x86_64 not found; install QEMU or set QEMU_SYSTEM_X86_64")
+}
+
+/// Locates OVMF/EDK2 firmware: `TIGEROS_OVMF_CODE` / `TIGEROS_OVMF_VARS`
+/// override everything; otherwise the QEMU installation and common distro
+/// locations are searched.
+pub fn find_firmware(qemu: &Path) -> Result<Firmware> {
+    if let (Some(code), Some(vars)) =
+        (std::env::var_os("TIGEROS_OVMF_CODE"), std::env::var_os("TIGEROS_OVMF_VARS"))
+    {
+        return Ok(Firmware { code: code.into(), vars_template: vars.into() });
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = qemu.parent() {
+        dirs.push(dir.join("share"));
+        dirs.push(dir.join("../share/qemu"));
+        dirs.push(dir.join("../share"));
+    }
+    for d in [
+        "/usr/share/qemu",
+        "/usr/share/OVMF",
+        "/usr/share/edk2/x64",
+        "/usr/share/edk2-ovmf/x64",
+        "/usr/share/edk2/ovmf",
+        "/opt/homebrew/share/qemu",
+    ] {
+        dirs.push(d.into());
+    }
+    let code_names = ["edk2-x86_64-code.fd", "OVMF_CODE.4m.fd", "OVMF_CODE.fd", "OVMF_CODE_4M.fd"];
+    let vars_names = ["edk2-i386-vars.fd", "edk2-x86_64-vars.fd", "OVMF_VARS.4m.fd", "OVMF_VARS.fd", "OVMF_VARS_4M.fd"];
+    let find = |names: &[&str]| -> Option<PathBuf> {
+        dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+    };
+    match (find(&code_names), find(&vars_names)) {
+        (Some(code), Some(vars_template)) => Ok(Firmware { code, vars_template }),
+        _ => err("UEFI firmware (OVMF/EDK2) not found; set TIGEROS_OVMF_CODE and TIGEROS_OVMF_VARS"),
+    }
+}
+
+/// Builds the QEMU command line for `config`.
+pub fn command(config: &Config) -> Result<Command> {
+    let qemu = find_qemu()?;
+    let fw = find_firmware(&qemu)?;
+    let build = util::build_dir();
+    std::fs::create_dir_all(&build)?;
+    // The variable store is writable guest state: use a private copy.
+    let vars = build.join("ovmf-vars.fd");
+    std::fs::copy(&fw.vars_template, &vars)?;
+
+    let mut cmd = Command::new(qemu);
+    cmd.args(["-name", "TigerOS", "-machine", "q35", "-smp", "1"]);
+    cmd.arg("-m").arg(format!("{}M", config.memory_mib));
+
+    match config.accel {
+        Accel::Tcg => {
+            cmd.args(["-accel", "tcg"]);
+        }
+        Accel::Auto => {
+            let hw = if cfg!(target_os = "windows") {
+                "whpx,kernel-irqchip=off"
+            } else if cfg!(target_os = "macos") {
+                "hvf"
+            } else {
+                "kvm"
+            };
+            cmd.args(["-accel", hw, "-accel", "tcg"]);
+        }
+    }
+
+    cmd.arg("-drive").arg(format!("if=pflash,format=raw,unit=0,readonly=on,file={}", fw.code.display()));
+    cmd.arg("-drive").arg(format!("if=pflash,format=raw,unit=1,file={}", vars.display()));
+    cmd.arg("-drive").arg(format!("if=none,id=boot,format=raw,file={}", config.image.display()));
+    cmd.args(["-device", "virtio-blk-pci,drive=boot,bootindex=0"]);
+    cmd.args(["-device", "VGA"]);
+
+    match &config.serial {
+        Serial::File(path) => {
+            cmd.arg("-serial").arg(format!("file:{}", path.display()));
+        }
+        Serial::Stdio => {
+            cmd.args(["-serial", "stdio"]);
+        }
+    }
+    if let Some(port) = config.qmp_port {
+        cmd.arg("-qmp").arg(format!("tcp:127.0.0.1:{port},server=on,wait=off"));
+    }
+    if config.debug_exit {
+        cmd.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    }
+    if config.headless {
+        cmd.args(["-display", "none"]);
+    } else if cfg!(target_os = "windows") {
+        cmd.args(["-display", "gtk"]);
+    }
+    cmd.arg("-no-reboot");
+    Ok(cmd)
+}
+
+/// Minimal QMP (QEMU Machine Protocol) client.
+pub struct Qmp {
+    writer: TcpStream,
+    reader: BufReader<TcpStream>,
+}
+
+impl Qmp {
+    /// Connects, retrying until `timeout`, and negotiates capabilities.
+    pub fn connect(port: u16, timeout: Duration) -> Result<Self> {
+        let deadline = Instant::now() + timeout;
+        let stream = loop {
+            match TcpStream::connect(("127.0.0.1", port)) {
+                Ok(s) => break s,
+                Err(e) if Instant::now() >= deadline => return err(format!("cannot connect to QMP on port {port}: {e}")),
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        let mut qmp = Self { reader: BufReader::new(stream.try_clone()?), writer: stream };
+        let mut greeting = String::new();
+        qmp.reader.read_line(&mut greeting)?;
+        if !greeting.contains("QMP") {
+            return err(format!("unexpected QMP greeting: {greeting}"));
+        }
+        qmp.execute(r#"{"execute":"qmp_capabilities"}"#)?;
+        Ok(qmp)
+    }
+
+    /// Sends one command and returns its raw JSON reply, skipping async events.
+    pub fn execute(&mut self, json: &str) -> Result<String> {
+        writeln!(self.writer, "{json}")?;
+        self.writer.flush()?;
+        loop {
+            let mut line = String::new();
+            if self.reader.read_line(&mut line)? == 0 {
+                return err("QMP connection closed");
+            }
+            if line.contains("\"event\"") {
+                continue;
+            }
+            if line.contains("\"error\"") {
+                return err(format!("QMP error for {json}: {}", line.trim()));
+            }
+            return Ok(line);
+        }
+    }
+
+    /// Presses and releases keys together (a chord such as `["ctrl", "a"]`).
+    pub fn send_key(&mut self, qcodes: &[&str], hold_ms: u32) -> Result<()> {
+        let keys: Vec<String> = qcodes.iter().map(|k| format!(r#"{{"type":"qcode","data":"{k}"}}"#)).collect();
+        self.execute(&format!(
+            r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{hold_ms}}}}}"#,
+            keys.join(",")
+        ))?;
+        Ok(())
+    }
+
+    /// Types an ASCII string (letters, digits, space, a few punctuation marks).
+    pub fn type_text(&mut self, text: &str) -> Result<()> {
+        for ch in text.chars() {
+            let (shift, code) = qcode_for(ch).ok_or_else(|| format!("cannot type {ch:?} through QMP"))?;
+            if shift {
+                self.send_key(&["shift", code], 20)?;
+            } else {
+                self.send_key(&[code], 20)?;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Ok(())
+    }
+
+    /// Moves the (relative) mouse by `(dx, dy)` pixels in chunks the PS/2
+    /// packet format can carry.
+    pub fn mouse_move(&mut self, mut dx: i32, mut dy: i32) -> Result<()> {
+        while dx != 0 || dy != 0 {
+            let (sx, sy) = (dx.clamp(-100, 100), dy.clamp(-100, 100));
+            self.execute(&format!(
+                r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"rel","data":{{"axis":"x","value":{sx}}}}},{{"type":"rel","data":{{"axis":"y","value":{sy}}}}}]}}}}"#
+            ))?;
+            dx -= sx;
+            dy -= sy;
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        Ok(())
+    }
+
+    /// Presses or releases a mouse button (`left`, `right`, `middle`).
+    pub fn mouse_button(&mut self, button: &str, down: bool) -> Result<()> {
+        self.execute(&format!(
+            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"btn","data":{{"down":{down},"button":"{button}"}}}}]}}}}"#
+        ))?;
+        Ok(())
+    }
+
+    /// Clicks (press, short pause, release).
+    pub fn click(&mut self, button: &str) -> Result<()> {
+        self.mouse_button(button, true)?;
+        std::thread::sleep(Duration::from_millis(60));
+        self.mouse_button(button, false)?;
+        std::thread::sleep(Duration::from_millis(60));
+        Ok(())
+    }
+
+    /// Writes a screenshot of the guest display (`format`: `ppm` or `png`).
+    pub fn screendump(&mut self, path: &Path, format: &str) -> Result<()> {
+        let file = path.display().to_string().replace('\\', "/");
+        self.execute(&format!(
+            r#"{{"execute":"screendump","arguments":{{"filename":"{file}","format":"{format}"}}}}"#
+        ))?;
+        Ok(())
+    }
+
+    /// Terminates the emulator.
+    pub fn quit(&mut self) {
+        let _ = writeln!(self.writer, r#"{{"execute":"quit"}}"#);
+        let _ = self.writer.flush();
+    }
+}
+
+/// Maps a character to a QEMU key code and whether Shift is needed (US layout).
+pub fn qcode_for(ch: char) -> Option<(bool, &'static str)> {
+    const LETTERS: [&str; 26] = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v",
+        "w", "x", "y", "z",
+    ];
+    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    Some(match ch {
+        'a'..='z' => (false, LETTERS[ch as usize - 'a' as usize]),
+        'A'..='Z' => (true, LETTERS[ch as usize - 'A' as usize]),
+        '0'..='9' => (false, DIGITS[ch as usize - '0' as usize]),
+        ' ' => (false, "spc"),
+        '\n' => (false, "ret"),
+        '.' => (false, "dot"),
+        ',' => (false, "comma"),
+        '/' => (false, "slash"),
+        '-' => (false, "minus"),
+        '=' => (false, "equal"),
+        ';' => (false, "semicolon"),
+        '\'' => (false, "apostrophe"),
+        '>' => (true, "dot"),
+        '_' => (true, "minus"),
+        ':' => (true, "semicolon"),
+        '!' => (true, "1"),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_mapping() {
+        assert_eq!(qcode_for('a'), Some((false, "a")));
+        assert_eq!(qcode_for('Z'), Some((true, "z")));
+        assert_eq!(qcode_for('7'), Some((false, "7")));
+        assert_eq!(qcode_for('>'), Some((true, "dot")));
+        assert_eq!(qcode_for('\u{00e9}'), None);
+    }
+}
