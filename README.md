@@ -55,7 +55,7 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask build [--release]` | build the kernel ELF for `x86_64-unknown-none` |
 | `cargo xtask image [--release]` | build the bootable GPT/FAT32 disk image `build/tigeros-<profile>.img` |
 | `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
-| `cargo xtask smoke [--release] [--tcg] [--fault pagefault\|stack-overflow]` | automated end-to-end test (below) |
+| `cargo xtask smoke [--release] [--tcg] [--mem MiB] [--reboot] [--fault pagefault\|stack-overflow\|oom]` | automated end-to-end test (below) |
 | `cargo xtask test` | host-side unit tests of all portable crates and the tooling |
 | `cargo xtask fetch` | download and verify the pinned Limine bootloader |
 | `cargo xtask clean` | remove `build/` and `target/` |
@@ -85,8 +85,8 @@ TigerOS is tested at three levels; none of them is simulated:
    verifies the result from the kernel's serial log and from screenshots: typing into the
    terminal, opening the launcher, dragging, resizing, minimising, maximising and closing
    windows, saving files from Notes, changing the theme in Settings, ACPI power-off, and
-   (with `--fault`) that deliberate page faults and stack overflows produce the right
-   diagnostics and fatal-error screen. Screenshots land in `build/screenshots/`.
+   (with `--fault`) that deliberate page faults, stack overflows and memory exhaustion produce
+   the right diagnostics and fatal-error screen. Screenshots land in `build/screenshots/`.
 
 ## Repository layout
 

@@ -107,7 +107,7 @@ pub fn text_input(c: &mut Canvas, rect: Rect, text: &str, placeholder: &str, car
     }
 }
 
-/// Draws a vertical scrollbar; returns the thumb rectangle.
+/// Draws a vertical scrollbar track with its thumb (`thumb` empty = no thumb).
 pub fn scrollbar(c: &mut Canvas, track: Rect, thumb: Rect, hover: bool, theme: &Theme) {
     c.fill_rounded_rect(track, track.w / 2, palette::SURFACE_SUNKEN);
     if !thumb.is_empty() {

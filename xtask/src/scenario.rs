@@ -462,16 +462,24 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, rebo
 /// diagnostics, the on-screen report and (for stack overflow) the guard page.
 pub fn run_fault(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, kind: &str) -> Result<()> {
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
-    guest.wait_for("*** system halted ***", Duration::from_secs(60))?;
+    guest.wait_for("*** system halted ***", Duration::from_secs(180))?;
     let log = guest.log();
-    let (cause, name) = match kind {
-        "pagefault" => ("null pointer dereference", "Page Fault (#PF)"),
-        "stack-overflow" => ("kernel stack overflow", "Double Fault (#DF)"),
+    // (headline expected in the report, text naming the cause, whether a register dump is expected)
+    let (name, cause, registers) = match kind {
+        "pagefault" => ("Page Fault (#PF)", "null pointer dereference", true),
+        "stack-overflow" => ("Double Fault (#DF)", "kernel stack overflow", true),
+        "oom" => ("KERNEL PANIC", "memory allocation of", false),
         other => return crate::util::err(format!("unknown fault kind {other}")),
     };
-    report.check(&format!("kernel reports a {name}"), log.contains(name), "");
+    report.check(&format!("kernel reports: {name}"), log.contains(name), "");
     report.check(&format!("diagnostic names the cause ({cause})"), log.contains(cause), "");
-    report.check("register dump and backtrace printed", log.contains("RIP ") && log.contains("Backtrace"), "");
+    report.check("backtrace printed", log.contains("Backtrace"), "");
+    if registers {
+        report.check("register dump printed", log.contains("RIP ") && log.contains("CR2 "), "");
+    }
+    if kind == "oom" {
+        report.check("the allocator logged the failed request", log.contains("heap: allocation of"), "");
+    }
     report.check("kernel halted instead of continuing", log.contains("*** system halted ***"), "");
 
     let mut qmp = Qmp::connect(port, Duration::from_secs(10))?;

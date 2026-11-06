@@ -30,15 +30,7 @@ pub const MMIO_SIZE: u64 = 1024 * 1024 * 1024;
 /// Scratch window used only by self-tests that exercise the mapper.
 pub const SCRATCH_BASE: u64 = 0xffff_d000_0000_0000;
 
-/// Rounds `value` up to a multiple of `align` (a power of two).
-pub const fn align_up(value: u64, align: u64) -> u64 {
-    (value + align - 1) & !(align - 1)
-}
-
-/// Rounds `value` down to a multiple of `align` (a power of two).
-pub const fn align_down(value: u64, align: u64) -> u64 {
-    value & !(align - 1)
-}
+pub use tiger_util::align::{align_down, align_up};
 
 /// Verifies the fixed kernel windows cannot collide with the bootloader's
 /// direct map, whose base we do not control.
@@ -50,16 +42,4 @@ pub fn check_against_hhdm(hhdm: u64) {
         !overlaps(HEAP_BASE, HEAP_MAX_SIZE) && !overlaps(MMIO_BASE, MMIO_SIZE),
         "HHDM at {hhdm:#x} overlaps the kernel's fixed virtual windows"
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alignment_helpers() {
-        assert_eq!(align_up(1, 4096), 4096);
-        assert_eq!(align_up(4096, 4096), 4096);
-        assert_eq!(align_down(8191, 4096), 4096);
-    }
 }
