@@ -6,6 +6,7 @@
 mod gui_fault;
 mod image;
 mod limine;
+mod native;
 mod qemu;
 mod scenario;
 mod scenario02;
@@ -32,6 +33,7 @@ COMMANDS:
     fetch       Download and verify the pinned Limine bootloader
     build       Build the kernel ELF
     users       Build standalone Rust userspace ELF applications
+    native      Build a standalone external app and optionally boot it
     image       Build the bootable disk image (build/tigeros-<profile>.img)
     data-image  Create the writable data disk if it does not already exist
     run         Build the image and boot it in QEMU
@@ -59,6 +61,9 @@ OPTIONS:
     --reboot         smoke: end the scenario by restarting instead of shutting down
     --fault <kind>   smoke: boot a kernel that deliberately faults (pagefault | stack-overflow | oom)
     --no-selftest-exit  smoke: leave QEMU running for inspection on failure
+    --path <dir>        native: directory containing the external app Cargo.toml
+    --name <name>       native: executable name (defaults to the directory name)
+    --run               native: boot the generated image and verify the app
 
 ENVIRONMENT:
     QEMU_SYSTEM_X86_64          path to qemu-system-x86_64
@@ -82,6 +87,9 @@ struct Options {
     data_mib: Option<u32>,
     rel_pointer: bool,
     abs_pointer: bool,
+    native_path: Option<PathBuf>,
+    native_name: Option<String>,
+    native_run: bool,
 }
 
 fn main() {
@@ -106,6 +114,9 @@ fn real_main() -> Result<()> {
             "--legacy" => opts.legacy = true,
             "--rel-pointer" => opts.rel_pointer = true,
             "--abs-pointer" => opts.abs_pointer = true,
+            "--run" => opts.native_run = true,
+            "--path" => opts.native_path = Some(args.next().ok_or("--path needs a directory")?.into()),
+            "--name" => opts.native_name = Some(args.next().ok_or("--name needs a value")?),
             "--data-image" => opts.data_image = Some(args.next().ok_or("--data-image needs a path")?.into()),
             "--existing-image" => opts.existing_image = Some(args.next().ok_or("--existing-image needs a path")?.into()),
             "--resolution" => opts.resolution = Some(parse_resolution(&args.next().ok_or("--resolution needs WxH")?)?),
@@ -132,6 +143,7 @@ fn real_main() -> Result<()> {
                 println!("{name}: {}", path.display());
             }
         }),
+        "native" => native::run(&opts),
         "data-image" => {
             let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
             image::ensure_data_image_mib(&path, opts.data_mib.unwrap_or(128))?;
@@ -268,14 +280,49 @@ pub fn build_image(release: bool, features: &[&str]) -> Result<PathBuf> {
 }
 
 pub fn build_image_at_resolution(release: bool, features: &[&str], resolution: Option<(u32, u32)>) -> Result<PathBuf> {
+    build_image_with_apps(release, features, resolution, &[], &[], None)
+}
+
+/// Builds an image with extra independently built executables. `startup` names
+/// are also written to `/etc/startup-apps`, which the kernel launches after its
+/// built-in boot workload; this is how an external demo gets deployed.
+pub fn build_image_with_apps(
+    release: bool,
+    features: &[&str],
+    resolution: Option<(u32, u32)>,
+    extra_apps: &[(String, PathBuf)],
+    startup: &[String],
+    output_name: Option<&str>,
+) -> Result<PathBuf> {
     let apps = build_userspace(release)?;
     let elf = build_kernel(release, features)?;
     let efi = limine::bootx64_efi()?;
 
     let root = util::repo_root();
-    let app_bytes: Vec<_> =
+    let mut app_bytes: Vec<(String, Vec<u8>)> =
         apps.iter().map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?))).collect::<Result<_>>()?;
-    let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes)?;
+    for (name, path) in extra_apps {
+        if apps.iter().any(|(built_in, _)| built_in == name) {
+            return err(format!("external app {name:?} collides with a built-in executable"));
+        }
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            return err(format!("invalid external app name {name:?}"));
+        }
+        app_bytes.push((format!("/bin/{name}.elf"), std::fs::read(path)?));
+    }
+    let mut extra_files = Vec::new();
+    if !startup.is_empty() {
+        let mut list = Vec::new();
+        for name in startup {
+            if !extra_apps.iter().any(|(candidate, _)| candidate == name) {
+                return err(format!("startup app {name:?} was not supplied"));
+            }
+            list.extend_from_slice(name.as_bytes());
+            list.push(b'\n');
+        }
+        extra_files.push(("/etc/startup-apps".to_string(), list));
+    }
+    let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &extra_files)?;
     let conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
     let kernel = std::fs::read(&elf)?;
     let efi_bytes = std::fs::read(&efi)?;
@@ -294,7 +341,7 @@ pub fn build_image_at_resolution(release: bool, features: &[&str], resolution: O
     let out_dir = util::build_dir();
     std::fs::create_dir_all(&out_dir)?;
     let profile = if release { "release" } else { "debug" };
-    let path = out_dir.join(format!("tigeros-{profile}.img"));
+    let path = out_dir.join(output_name.map_or_else(|| format!("tigeros-{profile}.img"), str::to_string));
     std::fs::write(&path, &disk)?;
     std::fs::write(out_dir.join("initramfs.tar"), &initramfs)?;
     println!("kernel {} KiB, initramfs {} KiB, image {} MiB", kernel.len() / 1024, initramfs.len() / 1024, disk.len() / (1024 * 1024));
@@ -333,6 +380,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "syscall-test",
         "fault-test",
         "tiger-status",
+        "platform-demo",
         "fault-null",
         "fault-write",
         "fault-nx",

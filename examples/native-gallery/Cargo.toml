@@ -1,0 +1,27 @@
+[package]
+name = "native-gallery"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+build = "build.rs"
+
+# This is a standalone package: it is deliberately not a member of the TigerOS
+# workspace, so `cargo xtask native` exercises the external build path.
+[workspace]
+
+[dependencies]
+tiger-rt = { path = "../../crates/tiger-rt" }
+tiger-ui = { path = "../../crates/tiger-ui" }
+
+[profile.dev]
+opt-level = 2
+debug = false
+panic = "abort"
+overflow-checks = true
+
+[profile.release]
+opt-level = 3
+lto = false
+debug = false
+panic = "abort"
