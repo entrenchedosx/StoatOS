@@ -143,7 +143,7 @@ pub fn run(kind: AppKind) -> ! {
         if redraw {
             let theme = settings.theme();
             let paint_ctx = PaintCtx { theme: &theme, settings: &settings, focused };
-            app.paint(&mut window.surface_mut().canvas(), &paint_ctx);
+            app.paint(&mut window.canvas(), &paint_ctx);
             if let Err(error) = window.present() {
                 crate::log::info!("app", "surface presentation failed: {}", error.0);
                 tiger_rt::exit(4);

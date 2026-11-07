@@ -383,6 +383,46 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     );
     let closed = wait_for_probe_windows_closed(&mut d, mark, "GUI ");
     d.report.check("probe windows are closed and reclaimed", closed.is_ok(), closed.err().map_or(String::new(), |e| e.to_string()));
+
+    // ---- shared-memory surfaces: hostile clients, then what presenting costs ----
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/surface-probe.elf")?;
+    // Both outcomes print a line starting with the program name; only PASS is success.
+    let hostile = d.guest.wait_after(mark, "surface-probe: surface-probe ", Duration::from_secs(150));
+    let verdict =
+        hostile.as_ref().map(|tail| tail.lines().find(|line| line.contains("surface-probe: surface-probe ")).unwrap_or("").to_string());
+    d.report.check(
+        "hostile shared-surface clients (invalid, foreign, overflowing, wrong-buffer, NX, use-after-destroy, crashing, exhausting) are contained and every frame reclaimed",
+        verdict.as_ref().is_ok_and(|line| line.contains("surface-probe PASS")),
+        verdict.as_ref().map_or_else(|e| e.to_string(), |line| line.split("surface-probe: ").nth(1).unwrap_or("").to_string()),
+    );
+    if let Ok(tail) = &hostile {
+        let faults = tail.matches("fault contained").count();
+        d.report.check(
+            "the NX, use-after-destroy and crash children each ended in a contained fault",
+            faults >= 3,
+            format!("{faults} contained faults while the probe ran"),
+        );
+    }
+    // Three runs: a single one is too noisy to compare strategies by (the
+    // client clock has millisecond resolution and the desktop competes for the CPU).
+    for run in 1..=3 {
+        focus(&mut d, terminal)?;
+        let mark = d.mark();
+        d.type_line("run /bin/gui-bench.elf")?;
+        let bench = d.guest.wait_after(mark, "gui-bench PASS", Duration::from_secs(120));
+        d.report.check(
+            &format!("presentation benchmark run {run}: copying, shared and zero-copy windows"),
+            bench.is_ok(),
+            bench.as_ref().err().map_or(String::new(), |e| e.to_string()),
+        );
+        if let Ok(tail) = &bench {
+            for line in tail.lines().filter(|line| line.contains("gui-bench mode=")) {
+                d.report.check("gui-bench measurement", true, line.split("gui-bench ").nth(1).unwrap_or("").to_string());
+            }
+        }
+    }
     focus(&mut d, terminal)?;
     let mark = d.mark();
     d.type_line("run /bin/storage-test.elf")?;
@@ -545,6 +585,21 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
                 get("io_interrupts"),
             ),
         );
+        let number = |key: &str| get(key).parse::<u64>().ok();
+        let (requests, interrupts, polled, timeouts) =
+            (number("io_requests"), number("io_interrupts"), number("io_by_poll"), number("io_timeouts"));
+        d.report.check(
+            "disk requests complete through the completion interrupt, not by polling or timeout",
+            matches!((requests, interrupts, polled, timeouts), (Some(r), Some(i), Some(p), Some(0)) if r > 0 && i > 0 && p * 10 <= r),
+            format!(
+                "requests={} interrupts={} completed_by_poll={} in_irq={} timeouts={}",
+                get("io_requests"),
+                get("io_interrupts"),
+                get("io_by_poll"),
+                get("io_in_irq"),
+                get("io_timeouts")
+            ),
+        );
     }
     focus(&mut d, terminal)?;
     let mark = d.mark();
@@ -574,20 +629,6 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     app_identity(&mut d, settings, "Tiger Settings")?;
     probe_memory(&mut d, terminal, "plus Settings")?;
     let (frame_x, frame_y, _, _) = d.frame(settings)?;
-        let number = |key: &str| get(key).parse::<u64>().ok();
-        let (requests, interrupts, polled, timeouts) = (number("io_requests"), number("io_interrupts"), number("io_by_poll"), number("io_timeouts"));
-        d.report.check(
-            "disk requests complete through the completion interrupt, not by polling or timeout",
-            matches!((requests, interrupts, polled, timeouts), (Some(r), Some(i), Some(p), Some(0)) if r > 0 && i > 0 && p * 10 <= r),
-            format!(
-                "requests={} interrupts={} completed_by_poll={} in_irq={} timeouts={}",
-                get("io_requests"),
-                get("io_interrupts"),
-                get("io_by_poll"),
-                get("io_in_irq"),
-                get("io_timeouts")
-            ),
-        );
     // Client origin is inside the 1-pixel border and below the title bar; the
     // sixth accent swatch ("Sky") is the app's own layout constant.
     let swatch = (frame_x + 1 + 28 + 5 * 46 + 19, frame_y + d.layout.title_h + 84 + 19);

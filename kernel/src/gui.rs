@@ -14,6 +14,8 @@ use crate::apps::AppKind;
 use crate::memory::user::AddressSpace;
 use crate::sync::SpinLock;
 
+mod shared;
+
 const MAX_WINDOWS: usize = 8;
 const MAX_OWNER_WINDOWS: usize = 4;
 const MAX_SURFACE_BYTES: usize = 32 * 1024 * 1024;
@@ -33,13 +35,21 @@ const EFAULT: i64 = -14;
 const ENOMEM: i64 = -12;
 const EBADF: i64 = -9;
 const EPERM: i64 = -1;
+const EBUSY: i64 = -16;
 
 struct UserWindow {
     handle: u64,
     owner: u64,
     kind: AppKind,
     title: String,
+    /// The kernel's private copy of the client's pixels. Empty (0x0) while the
+    /// window uses a shared-memory surface.
     surface: Surface,
+    /// Size of the client area, whichever way its pixels are held.
+    size: Size,
+    /// Bytes charged against the surface budget for this window.
+    bytes: usize,
+    shared: Option<shared::SharedSurface>,
     revision: u64,
     pending: bool,
     events: VecDeque<Event>,
@@ -55,6 +65,18 @@ struct Server {
     notices: Vec<Notification>,
     presents: u64,
     copied_pixels: u64,
+    /// Presents through the shared-memory surface (a subset of `presents`).
+    shared_presents: u64,
+    /// Bytes the kernel copied for copying presents: the user's pixels into a
+    /// kernel buffer and from there into the window's surface.
+    copy_bytes: u64,
+    /// Bytes copied to keep a retiring shared buffer equal to the new front one.
+    sync_bytes: u64,
+    /// Compositor reads of window pixels: how many, how long (microseconds of
+    /// TSC time) and how many bytes reached the canvas.
+    paints: u64,
+    paint_micros: u64,
+    paint_bytes: u64,
     closed: [u64; CLOSED_CAPACITY],
     closed_len: usize,
     /// Test-only: handles evicted from `closed` before the desktop drained it.
@@ -73,6 +95,12 @@ static SERVER: SpinLock<Server> = SpinLock::new(
         notices: Vec::new(),
         presents: 0,
         copied_pixels: 0,
+        shared_presents: 0,
+        copy_bytes: 0,
+        sync_bytes: 0,
+        paints: 0,
+        paint_micros: 0,
+        paint_bytes: 0,
         closed: [0; CLOSED_CAPACITY],
         closed_len: 0,
         #[cfg(feature = "fault-test-gui-attach")]
@@ -127,7 +155,7 @@ fn owned(server: &mut Server, pid: u64, handle: u64) -> Result<&mut UserWindow, 
 
 /// Called with the scheduler lock held. This function never acquires it, blocks,
 /// calls back into process management, or trusts a raw user address.
-pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u64, _d: u64) -> Result<i64, i64> {
+pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, c: u64, _d: u64) -> Result<i64, i64> {
     match number {
         16 => {
             if b != 112 {
@@ -172,6 +200,9 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
                 kind,
                 title,
                 surface,
+                size: Size::new(width as i32, height as i32),
+                bytes,
+                shared: None,
                 revision: 1,
                 pending: true,
                 events,
@@ -183,9 +214,16 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
             Ok(handle as i64)
         }
         17 => {
-            let mut server = SERVER.lock();
-            owned(&mut server, pid, a)?;
-            remove(&mut server, a);
+            let mapped = {
+                let mut server = SERVER.lock();
+                owned(&mut server, pid, a)?;
+                remove(&mut server, a)
+            };
+            // The surface's frames return to the allocator once the caller's
+            // own mapping of them is gone too.
+            if let Some(run) = mapped {
+                space.unmap_shared(run);
+            }
             Ok(0)
         }
         18 => {
@@ -201,6 +239,11 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
             {
                 let mut server = SERVER.lock();
                 let w = owned(&mut server, pid, a)?;
+                if w.shared.is_some() {
+                    // A window that draws into shared buffers presents with
+                    // SURFACE_PRESENT; mixing the two would race the compositor.
+                    return Err(EBUSY);
+                }
                 present.validate(w.surface.width() as u32, w.surface.height() as u32).map_err(|_| EINVAL)?;
             }
             // Validate the entire transfer before modifying compositor pixels.
@@ -209,6 +252,9 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
             let w = owned(&mut server, pid, a)?;
             // The surface may have been replaced while the lock was released to
             // copy the user's pixels; never index with geometry checked earlier.
+            if w.shared.is_some() {
+                return Err(EBUSY);
+            }
             present.validate(w.surface.width() as u32, w.surface.height() as u32).map_err(|_| EINVAL)?;
             let dst_stride = w.surface.width() as usize;
             for row in 0..height as usize {
@@ -224,6 +270,8 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
             w.damage = w.damage.union(&Rect::new(x as i32, y as i32, width as i32, height as i32));
             server.presents = server.presents.saturating_add(1);
             server.copied_pixels = server.copied_pixels.saturating_add(width as u64 * height as u64);
+            // Two copies: the user's bytes into `data`, then `data` into the surface.
+            server.copy_bytes = server.copy_bytes.saturating_add(byte_len + width as u64 * height as u64 * 4);
             Ok(0)
         }
         19 => {
@@ -291,14 +339,22 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
             w.close_cancel_epoch = w.close_cancel_epoch.wrapping_add(1);
             Ok(0)
         }
+        43 => shared::map(pid, space, a, b, c),
+        44 => shared::present(pid, space, a, b, c),
+        45 => shared::unmap(pid, space, a),
         _ => Err(-38),
     }
 }
 
-fn remove(server: &mut Server, handle: u64) {
+/// Removes a window and releases the window server's hold on its pixels. If the
+/// client still has a shared surface mapped, returns that run: the caller drops
+/// the client's mapping (the frames are freed when that last reference goes).
+fn remove(server: &mut Server, handle: u64) -> Option<crate::memory::shared::RunId> {
+    let mut mapped = None;
     if let Some(index) = server.windows.iter().position(|w| w.handle == handle) {
-        let w = server.windows.remove(index);
-        server.surface_bytes -= w.surface.pixels().len() * 4;
+        let mut w = server.windows.remove(index);
+        server.surface_bytes -= w.bytes;
+        mapped = shared::release(&mut w);
         // Queue the handle for the desktop, which closes the native window. A
         // full queue drops the oldest entry: the Tick cleanup remains a
         // fallback, so no window can survive a destroyed surface.
@@ -314,6 +370,7 @@ fn remove(server: &mut Server, handle: u64) {
         server.closed_len += 1;
         crate::log::info!("gui", "destroy pid={} handle={handle} bytes_remaining={}", w.owner, server.surface_bytes);
     }
+    mapped
 }
 
 /// Reclaims every window of an exiting process. Abnormal exits (anything but a
@@ -372,6 +429,7 @@ pub fn surface_totals() -> (usize, usize) {
 /// Live counters for `/sys/gui`.
 pub fn status_text() -> String {
     let server = SERVER.lock();
+    let (shared_runs, shared_frames, shared_peak, shared_created, shared_freed) = crate::memory::shared::stats();
     let mut text = format!(
         "windows={} limit={}\nper_process_limit={}\nsurface_bytes={} budget={}\npresents={}\ncopied_pixels={}\nqueued_notices={}\n",
         server.windows.len(),
@@ -383,20 +441,35 @@ pub fn status_text() -> String {
         server.copied_pixels,
         server.notices.len()
     );
+    text += &format!(
+        "presents_shared={}\npresent_copy_bytes={}\npresent_sync_bytes={}\ncompose_paints={}\ncompose_us={}\ncompose_bytes={}\n\
+         shared_windows={}\nshared_runs={shared_runs}\nshared_kib={}\nshared_peak_kib={}\nshared_created={shared_created}\nshared_freed={shared_freed}\n",
+        server.shared_presents,
+        server.copy_bytes,
+        server.sync_bytes,
+        server.paints,
+        server.paint_micros,
+        server.paint_bytes,
+        server.windows.iter().filter(|w| w.shared.is_some()).count(),
+        shared_frames * 4,
+        shared_peak * 4,
+    );
     #[cfg(feature = "fault-test-gui-attach")]
     {
         text += &format!("closed_evicted={}\n", server.closed_evicted);
     }
     for w in &server.windows {
         text += &format!(
-            "handle={} owner={} kind={} size={}x{} queued_events={} dropped_events={}\n",
+            "handle={} owner={} kind={} size={}x{} queued_events={} dropped_events={} backing={} bytes={}\n",
             w.handle,
             w.owner,
             w.kind as u32,
-            w.surface.width(),
-            w.surface.height(),
+            w.size.w,
+            w.size.h,
             w.events.len(),
-            w.overflows
+            w.overflows,
+            if w.shared.is_some() { "shared" } else { "copy" },
+            w.bytes
         );
     }
     text
@@ -411,7 +484,16 @@ pub fn broadcast_settings_changed(generation: u64) {
 }
 
 pub fn destroy_local(handle: u64) {
-    remove(&mut SERVER.lock(), handle);
+    let (owner, mapped) = {
+        let mut server = SERVER.lock();
+        let owner = server.windows.iter().find(|w| w.handle == handle).map(|w| w.owner);
+        (owner, remove(&mut server, handle))
+    };
+    // The window is gone but its client may live on with the surface mapped;
+    // release that mapping so the frames are not held until the client exits.
+    if let (Some(owner), Some(run)) = (owner, mapped) {
+        crate::process::release_surface_mapping(owner, run);
+    }
 }
 pub fn exists(handle: u64) -> bool {
     SERVER.lock().windows.iter().any(|w| w.handle == handle)
@@ -446,7 +528,7 @@ pub fn take_pending() -> Vec<PendingWindow> {
         .filter(|w| w.pending)
         .map(|w| {
             w.pending = false;
-            PendingWindow { handle: w.handle, owner: w.owner, kind: w.kind, size: w.surface.size() }
+            PendingWindow { handle: w.handle, owner: w.owner, kind: w.kind, size: w.size }
         })
         .collect()
 }
@@ -485,24 +567,30 @@ pub fn resize(handle: u64, requested: Size) {
     let actual = {
         let mut server = SERVER.lock();
         let Some(index) = server.windows.iter().position(|w| w.handle == handle) else { return };
-        let old = server.windows[index].surface.size();
+        let old = server.windows[index].size;
         if old == requested {
             return;
         }
-        let old_bytes = server.windows[index].surface.pixels().len() * 4;
-        let replacement = dimensions(requested.w as u32, requested.h as u32)
-            .ok()
-            .filter(|&bytes| bytes <= MAX_SURFACE_BYTES - server.surface_bytes + old_bytes)
-            .and_then(|bytes| Surface::try_new(requested.w, requested.h).ok().map(|surface| (bytes, surface)));
-        if let Some((bytes, surface)) = replacement {
-            server.surface_bytes = server.surface_bytes - old_bytes + bytes;
-            let w = &mut server.windows[index];
-            w.surface = surface;
-            w.revision = w.revision.wrapping_add(1);
-            w.damage = Rect::new(0, 0, requested.w, requested.h);
-            requested
+        if let Some(actual) = shared::resize(&mut server, index, requested) {
+            actual
         } else {
-            old
+            let old_bytes = server.windows[index].bytes;
+            let replacement = dimensions(requested.w as u32, requested.h as u32)
+                .ok()
+                .filter(|&bytes| bytes <= MAX_SURFACE_BYTES - server.surface_bytes + old_bytes)
+                .and_then(|bytes| Surface::try_new(requested.w, requested.h).ok().map(|surface| (bytes, surface)));
+            if let Some((bytes, surface)) = replacement {
+                server.surface_bytes = server.surface_bytes - old_bytes + bytes;
+                let w = &mut server.windows[index];
+                w.surface = surface;
+                w.size = requested;
+                w.bytes = bytes;
+                w.revision = w.revision.wrapping_add(1);
+                w.damage = Rect::new(0, 0, requested.w, requested.h);
+                requested
+            } else {
+                old
+            }
         }
     };
     enqueue_event(handle, Event::resize(actual.w as u32, actual.h as u32));
@@ -526,8 +614,15 @@ pub fn take_damage(handle: u64) -> Option<Rect> {
 }
 
 pub fn paint(handle: u64, canvas: &mut Canvas) {
-    let server = SERVER.lock();
-    if let Some(w) = server.windows.iter().find(|w| w.handle == handle) {
-        canvas.blit_opaque(&w.surface, w.surface.bounds(), Point::new(0, 0));
+    if shared::paint(handle, canvas) {
+        return;
     }
+    let started = crate::time::tsc_now();
+    let mut server = SERVER.lock();
+    let Some(w) = server.windows.iter().find(|w| w.handle == handle) else { return };
+    canvas.blit_opaque(&w.surface, w.surface.bounds(), Point::new(0, 0));
+    let bytes = canvas.visible_local().intersection(&w.surface.bounds()).area().max(0) as u64 * 4;
+    server.paints = server.paints.saturating_add(1);
+    server.paint_micros = server.paint_micros.saturating_add(crate::time::tsc_micros_since(started));
+    server.paint_bytes = server.paint_bytes.saturating_add(bytes);
 }

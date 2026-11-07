@@ -178,6 +178,115 @@ impl PresentSpec {
     }
 }
 
+/// Buffers in a shared-memory surface (front and back).
+pub const SURFACE_BUFFERS: u32 = 2;
+pub const SURFACE_INFO_BYTES: usize = 32;
+pub const SURFACE_PRESENT_BYTES: usize = 24;
+/// `SurfacePresent::flags` bit: the client redraws every pixel each frame, so
+/// the kernel need not copy the damaged area into the buffer being retired.
+pub const PRESENT_FULL_REDRAW: u32 = 1;
+/// Result of a shared present against a mapping that predates a resize: the
+/// present was ignored and the client should map the surface again.
+pub const SURFACE_STALE: i64 = 2;
+
+/// Reply to `SURFACE_MAP`: where the shared buffers are and which one to draw into.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SurfaceInfo {
+    /// User address of buffer 0; buffer `n` starts `n * buffer_bytes` later.
+    pub addr: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Row stride in pixels.
+    pub stride: u32,
+    pub buffers: u32,
+    /// Buffer the client may draw into now.
+    pub back: u32,
+    pub buffer_bytes: u32,
+}
+
+impl SurfaceInfo {
+    pub fn to_bytes(&self) -> [u8; SURFACE_INFO_BYTES] {
+        let mut out = [0u8; SURFACE_INFO_BYTES];
+        out[0..8].copy_from_slice(&self.addr.to_le_bytes());
+        for (n, value) in [self.width, self.height, self.stride, self.buffers, self.back, self.buffer_bytes].into_iter().enumerate() {
+            out[8 + n * 4..12 + n * 4].copy_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8; SURFACE_INFO_BYTES]) -> Self {
+        let word = |n: usize| u32::from_le_bytes(bytes[8 + n * 4..12 + n * 4].try_into().unwrap());
+        Self {
+            addr: u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
+            width: word(0),
+            height: word(1),
+            stride: word(2),
+            buffers: word(3),
+            back: word(4),
+            buffer_bytes: word(5),
+        }
+    }
+
+    /// Whether the reply describes buffers a client can safely index: the
+    /// stride covers a row and the buffers hold every row.
+    pub fn is_consistent(&self) -> bool {
+        self.buffers == SURFACE_BUFFERS
+            && self.back < self.buffers
+            && valid_dimensions(self.width, self.height)
+            && self.stride == self.width
+            && u64::from(self.stride) * u64::from(self.height) * 4 <= u64::from(self.buffer_bytes)
+            && self.addr != 0
+            && self.addr & 4095 == 0
+    }
+}
+
+/// Argument of `SURFACE_PRESENT`: the finished buffer and the area that changed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SurfacePresent {
+    pub buffer: u32,
+    pub flags: u32,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl SurfacePresent {
+    pub fn to_bytes(&self) -> [u8; SURFACE_PRESENT_BYTES] {
+        let mut out = [0u8; SURFACE_PRESENT_BYTES];
+        for (n, value) in [self.buffer, self.flags, self.x, self.y, self.w, self.h].into_iter().enumerate() {
+            out[n * 4..n * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8; SURFACE_PRESENT_BYTES]) -> Self {
+        let word = |n: usize| u32::from_le_bytes(bytes[n * 4..n * 4 + 4].try_into().unwrap());
+        Self { buffer: word(0), flags: word(1), x: word(2), y: word(3), w: word(4), h: word(5) }
+    }
+
+    /// Checks everything that does not need the window: known flags, a real
+    /// buffer, a non-empty rectangle inside `width` x `height`, with every sum
+    /// checked for overflow.
+    pub fn validate(&self, width: u32, height: u32) -> Result<(), ValidationError> {
+        if self.flags & !PRESENT_FULL_REDRAW != 0 {
+            return Err(ValidationError::Flags);
+        }
+        if self.buffer >= SURFACE_BUFFERS {
+            return Err(ValidationError::Address);
+        }
+        if self.w == 0 || self.h == 0 {
+            return Err(ValidationError::Dimensions);
+        }
+        if self.x.checked_add(self.w).is_none_or(|end| end > width) || self.y.checked_add(self.h).is_none_or(|end| end > height) {
+            return Err(ValidationError::Bounds);
+        }
+        Ok(())
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Event {
@@ -537,6 +646,45 @@ mod tests {
         p.byte_len = 16384;
         p.pixels = u64::MAX - 3;
         assert!(p.validate(64, 64).is_err());
+    }
+    #[test]
+    fn surface_present_rejects_every_malformed_request() {
+        let ok = SurfacePresent { buffer: 1, flags: 0, x: 0, y: 0, w: 64, h: 64 };
+        assert_eq!(ok.validate(64, 64), Ok(()));
+        assert_eq!(SurfacePresent { flags: PRESENT_FULL_REDRAW, ..ok }.validate(64, 64), Ok(()));
+        // Unknown flag bits, a third buffer, empty and overflowing rectangles.
+        assert!(SurfacePresent { flags: 2, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { buffer: 2, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { buffer: u32::MAX, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { w: 0, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { h: 0, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { x: u32::MAX, w: 2, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { y: u32::MAX - 1, h: 64, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { x: 1, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { w: 65, ..ok }.validate(64, 64).is_err());
+        assert!(SurfacePresent { w: u32::MAX, h: u32::MAX, ..ok }.validate(64, 64).is_err());
+    }
+    #[test]
+    fn surface_wire_structures_roundtrip() {
+        let present = SurfacePresent { buffer: 1, flags: 1, x: 7, y: 9, w: 30, h: 20 };
+        assert_eq!(SurfacePresent::from_bytes(&present.to_bytes()), present);
+        let info =
+            SurfaceInfo { addr: 0x4000_0000, width: 800, height: 600, stride: 800, buffers: 2, back: 1, buffer_bytes: 800 * 600 * 4 };
+        assert_eq!(SurfaceInfo::from_bytes(&info.to_bytes()), info);
+        assert!(info.is_consistent());
+    }
+    #[test]
+    fn surface_info_consistency_catches_hostile_replies() {
+        let info =
+            SurfaceInfo { addr: 0x4000_0000, width: 800, height: 600, stride: 800, buffers: 2, back: 0, buffer_bytes: 800 * 600 * 4 };
+        assert!(info.is_consistent());
+        assert!(!SurfaceInfo { buffers: 3, ..info }.is_consistent());
+        assert!(!SurfaceInfo { back: 2, ..info }.is_consistent());
+        assert!(!SurfaceInfo { stride: 801, ..info }.is_consistent());
+        assert!(!SurfaceInfo { buffer_bytes: 800 * 600 * 4 - 1, ..info }.is_consistent());
+        assert!(!SurfaceInfo { addr: 0, ..info }.is_consistent());
+        assert!(!SurfaceInfo { addr: 0x4000_0001, ..info }.is_consistent());
+        assert!(!SurfaceInfo { width: 5000, stride: 5000, ..info }.is_consistent());
     }
     #[test]
     fn directory_name_bounds() {

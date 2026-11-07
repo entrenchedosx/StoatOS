@@ -356,6 +356,32 @@ impl<'a> Canvas<'a> {
         self.blit_impl(src, src_rect, dst, true);
     }
 
+    /// Copies a rectangle of raw pixels (`src` holds `src_height` rows of
+    /// `src_width` pixels) to `dst`, forcing every copied pixel opaque. For
+    /// pixels that come from outside the compositor, whose alpha must not be
+    /// able to reveal what is beneath a window. Rows or columns outside `src`
+    /// are skipped, and a `src` too short for its stated size draws nothing.
+    pub fn blit_pixels_opaque(&mut self, src: &[u32], src_width: i32, src_height: i32, src_rect: Rect, dst: Point) {
+        if src_width <= 0 || src_height <= 0 || src.len() < src_width as usize * src_height as usize {
+            return;
+        }
+        let src_rect = src_rect.intersection(&Rect::new(0, 0, src_width, src_height));
+        let vis = self.visible(Rect::new(dst.x, dst.y, src_rect.w, src_rect.h));
+        if vis.is_empty() {
+            return;
+        }
+        let dx = src_rect.x - (dst.x + self.origin.x);
+        let dy = src_rect.y - (dst.y + self.origin.y);
+        for by in vis.y..vis.bottom() {
+            let row = (by + dy) as usize * src_width as usize;
+            let from = row + (vis.x + dx) as usize;
+            let out = self.span_mut(by, vis.x, vis.right());
+            for (d, &s) in out.iter_mut().zip(&src[from..from + vis.w as usize]) {
+                *d = s | 0xff00_0000;
+            }
+        }
+    }
+
     fn blit_impl(&mut self, src: &Surface, src_rect: Rect, dst: Point, opaque: bool) {
         let src_rect = src_rect.intersection(&src.bounds());
         let dst_rect = Rect::new(dst.x, dst.y, src_rect.w, src_rect.h);
@@ -498,6 +524,32 @@ mod tests {
         assert_eq!(count(&dst, BLUE), 2);
         assert_eq!(dst.get(0, 6), Some(BLUE.0));
         assert_eq!(dst.get(0, 7), Some(BLUE.0));
+    }
+
+    #[test]
+    fn raw_pixel_blit_forces_opacity_clips_and_rejects_short_buffers() {
+        // 4x3 raw pixels with a transparent alpha channel.
+        let raw: alloc::vec::Vec<u32> = (0..12).map(|n| 0x0000_0100 + n).collect();
+        let mut dst = Surface::filled(8, 8, Color::BLACK);
+        dst.canvas().blit_pixels_opaque(&raw, 4, 3, Rect::new(0, 0, 4, 3), Point::new(2, 2));
+        assert_eq!(dst.get(2, 2), Some(0xff00_0100), "alpha is forced opaque");
+        assert_eq!(dst.get(5, 4), Some(0xff00_010b));
+        assert_eq!(dst.get(1, 2), Some(Color::BLACK.0), "nothing outside the rectangle changes");
+        // Clipped at the destination edge: only the left column is visible.
+        let mut edge = Surface::filled(8, 8, Color::BLACK);
+        edge.canvas().blit_pixels_opaque(&raw, 4, 3, Rect::new(0, 0, 4, 3), Point::new(7, 0));
+        assert_eq!(edge.get(7, 0), Some(0xff00_0100));
+        assert_eq!(edge.get(7, 2), Some(0xff00_0108));
+        // A source rectangle reaching outside the pixels is cut down, and a
+        // buffer shorter than its stated size draws nothing.
+        let mut cut = Surface::filled(8, 8, Color::BLACK);
+        cut.canvas().blit_pixels_opaque(&raw, 4, 3, Rect::new(2, 1, 50, 50), Point::new(0, 0));
+        assert_eq!(cut.get(0, 0), Some(0xff00_0106));
+        assert_eq!(cut.get(2, 0), Some(Color::BLACK.0));
+        let mut none = Surface::filled(8, 8, Color::BLACK);
+        none.canvas().blit_pixels_opaque(&raw[..11], 4, 3, Rect::new(0, 0, 4, 3), Point::new(0, 0));
+        none.canvas().blit_pixels_opaque(&raw, 0, 3, Rect::new(0, 0, 4, 3), Point::new(0, 0));
+        assert_eq!(count(&none, Color::BLACK), 64);
     }
 
     #[test]

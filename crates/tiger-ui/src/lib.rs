@@ -3,7 +3,7 @@
 extern crate alloc;
 
 pub use tiger_gfx as gfx;
-use tiger_gfx::canvas::Surface;
+use tiger_gfx::canvas::{Canvas, Surface};
 use tiger_gfx::geom::{Rect, Size};
 pub use tiger_input as input;
 pub use tiger_protocol as protocol;
@@ -46,68 +46,185 @@ impl UiEvent {
     }
 }
 
-/// A private userspace pixel surface and its process-owned compositor handle.
-/// Dropping the object closes the window; the kernel also cleans it on exit.
+/// Where a window's pixels live.
+enum Backing {
+    /// A private surface in this process's heap, copied to the kernel by
+    /// `WINDOW_PRESENT` (the original path, also the fallback).
+    Private(Surface),
+    /// Two buffers shared with the compositor; see `SURFACE_MAP`.
+    Shared(SharedBuffers),
+}
+
+/// The mapping `SURFACE_MAP` returned and the buffer currently open for drawing.
+struct SharedBuffers {
+    info: protocol::SurfaceInfo,
+    back: u32,
+}
+
+impl SharedBuffers {
+    fn size(&self) -> Size {
+        Size::new(self.info.width as i32, self.info.height as i32)
+    }
+
+    /// The pixels of the buffer the compositor is not reading.
+    fn back_pixels(&mut self) -> &mut [u32] {
+        let start = self.info.addr + u64::from(self.back) * u64::from(self.info.buffer_bytes);
+        let pixels = self.info.stride as usize * self.info.height as usize;
+        // SAFETY: the kernel mapped `buffers` buffers of `buffer_bytes` bytes
+        // each, user read/write, starting at `addr`, and keeps the mapping until
+        // the window is destroyed or mapped again (which replaces `self.info`).
+        // `is_consistent` verified that a buffer holds stride * height pixels,
+        // and `back` is never the buffer the compositor reads, so nothing else
+        // accesses these pixels while the returned borrow lives.
+        unsafe { core::slice::from_raw_parts_mut(start as *mut u32, pixels) }
+    }
+}
+
+/// A native window and its pixels. By default the pixels live in buffers shared
+/// with the compositor (no copy per frame); if the kernel cannot provide them
+/// the window falls back to a private surface presented by copying. Dropping the
+/// object closes the window; the kernel also cleans it on exit.
 pub struct Window {
     handle: usize,
-    surface: Surface,
+    backing: Backing,
 }
 impl Window {
+    /// Creates a window backed by shared buffers when possible.
     pub fn create(title: &str, width: u32, height: u32, kind: u32) -> Result<Self> {
+        Self::create_with(title, width, height, kind, true)
+    }
+    /// Creates a window that always uses a private surface and copying presents.
+    pub fn create_private(title: &str, width: u32, height: u32, kind: u32) -> Result<Self> {
+        Self::create_with(title, width, height, kind, false)
+    }
+    fn create_with(title: &str, width: u32, height: u32, kind: u32, prefer_shared: bool) -> Result<Self> {
         let spec = CreateSpec::new(width, height, kind, short_title(title)).map_err(|_| Error(-22))?;
-        let surface = Surface::try_new(width as i32, height as i32).map_err(|_| Error(-12))?;
         let handle = tiger_rt::window_create(&spec)?;
-        Ok(Self { handle, surface })
+        let backing = match prefer_shared.then(|| tiger_rt::surface_map(handle)) {
+            Some(Ok(info)) => Backing::Shared(SharedBuffers { info, back: info.back }),
+            // No shared buffers (or not wanted): the kernel still holds a
+            // private copy for this window, so presenting by copy works.
+            _ => match Surface::try_new(width as i32, height as i32) {
+                Ok(surface) => Backing::Private(surface),
+                Err(_) => {
+                    let _ = tiger_rt::window_destroy(handle);
+                    return Err(Error(-12));
+                }
+            },
+        };
+        Ok(Self { handle, backing })
     }
     pub fn handle(&self) -> usize {
         self.handle
     }
+    /// Whether presents use shared buffers rather than copying.
+    pub fn is_shared(&self) -> bool {
+        matches!(self.backing, Backing::Shared(_))
+    }
+    pub fn size(&self) -> Size {
+        match &self.backing {
+            Backing::Private(surface) => surface.size(),
+            Backing::Shared(shared) => shared.size(),
+        }
+    }
     pub fn cancel_close(&self) -> Result<()> {
         tiger_rt::window_cancel_close(self.handle)
     }
-    pub fn surface(&self) -> &Surface {
-        &self.surface
-    }
-    pub fn surface_mut(&mut self) -> &mut Surface {
-        &mut self.surface
+    /// A canvas over the pixels to draw the next frame into.
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        match &mut self.backing {
+            Backing::Private(surface) => surface.canvas(),
+            Backing::Shared(shared) => {
+                let (width, height, stride) = (shared.info.width as i32, shared.info.height as i32, shared.info.stride as usize);
+                Canvas::new(shared.back_pixels(), width, height, stride)
+            }
+        }
     }
     pub fn set_title(&self, title: &str) -> Result<()> {
         tiger_rt::window_title(self.handle, short_title(title))
     }
+    /// Adopts the size the kernel now gives the window (after a resize event).
     pub fn resize_surface(&mut self, size: Size) -> Result<()> {
         if !protocol::valid_dimensions(size.w as u32, size.h as u32) {
             return Err(Error(-22));
         }
-        if self.surface.size() != size {
-            self.surface = Surface::try_new(size.w, size.h).map_err(|_| Error(-12))?;
+        match &mut self.backing {
+            Backing::Private(surface) => {
+                if surface.size() != size {
+                    *surface = Surface::try_new(size.w, size.h).map_err(|_| Error(-12))?;
+                }
+            }
+            Backing::Shared(shared) => {
+                // The kernel already gave the window a new run; map it and
+                // let the old mapping go. The size it reports is the truth.
+                let info = tiger_rt::surface_map(self.handle)?;
+                *shared = SharedBuffers { info, back: info.back };
+            }
         }
         Ok(())
     }
-    pub fn present(&self) -> Result<()> {
-        self.present_damage(self.surface.bounds())
+    /// Presents the whole window. The kernel keeps the retiring buffer equal to
+    /// the new front one, so a client may draw incrementally.
+    pub fn present(&mut self) -> Result<()> {
+        let bounds = Rect::new(0, 0, self.size().w, self.size().h);
+        self.present_damage(bounds)
     }
-    /// Copy only damaged rows in bounded tiles. Stride padding counts towards
-    /// the kernel's transfer bound, avoiding an unbounded interrupt-off copy.
-    pub fn present_damage(&self, damage: Rect) -> Result<()> {
-        let damage = damage.intersection(&self.surface.bounds());
+    /// Presents the whole window for a client that has just redrawn every pixel:
+    /// the kernel skips the buffer-to-buffer copy.
+    pub fn present_redrawn(&mut self) -> Result<()> {
+        let bounds = Rect::new(0, 0, self.size().w, self.size().h);
+        self.present_with(bounds, protocol::PRESENT_FULL_REDRAW)
+    }
+    /// Presents the damaged rectangle (copying presents send it in bounded tiles).
+    pub fn present_damage(&mut self, damage: Rect) -> Result<()> {
+        self.present_with(damage, 0)
+    }
+    fn present_with(&mut self, damage: Rect, flags: u32) -> Result<()> {
+        let bounds = Rect::new(0, 0, self.size().w, self.size().h);
+        let damage = damage.intersection(&bounds);
         if damage.is_empty() {
             return Ok(());
         }
-        let stride = self.surface.width() as usize;
-        for tile in Tiles::new(damage, stride) {
-            let start = tile.y as usize * stride + tile.x as usize;
-            let span = (tile.h as usize - 1) * stride + tile.w as usize;
-            tiger_rt::window_present(
-                self.handle,
-                tile.x as u32,
-                tile.y as u32,
-                tile.w as u32,
-                tile.h as u32,
-                stride as u32,
-                &self.surface.pixels()[start..start + span],
-            )?;
+        match &mut self.backing {
+            Backing::Private(surface) => {
+                // Copy only damaged rows in bounded tiles. Stride padding counts
+                // towards the kernel's transfer bound, avoiding an unbounded
+                // interrupt-off copy.
+                let stride = surface.width() as usize;
+                for tile in Tiles::new(damage, stride) {
+                    let start = tile.y as usize * stride + tile.x as usize;
+                    let span = (tile.h as usize - 1) * stride + tile.w as usize;
+                    tiger_rt::window_present(
+                        self.handle,
+                        tile.x as u32,
+                        tile.y as u32,
+                        tile.w as u32,
+                        tile.h as u32,
+                        stride as u32,
+                        &surface.pixels()[start..start + span],
+                    )?;
+                }
+                Ok(())
+            }
+            Backing::Shared(shared) => {
+                let request = protocol::SurfacePresent {
+                    buffer: shared.back,
+                    flags,
+                    x: damage.x as u32,
+                    y: damage.y as u32,
+                    w: damage.w as u32,
+                    h: damage.h as u32,
+                };
+                match tiger_rt::surface_present(self.handle, &request)? {
+                    back @ (0 | 1) => shared.back = back as u32,
+                    // The window was resized: nothing was presented, and the
+                    // resize event that follows makes `resize_surface` map again.
+                    protocol::SURFACE_STALE => {}
+                    _ => return Err(Error(-5)),
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
     pub fn poll_event(&self) -> Result<Option<UiEvent>> {
         let Some(event) = tiger_rt::window_event(self.handle)? else {
