@@ -67,8 +67,9 @@ monotonically independently of reusable slots.
 
 ## Scheduling and synchronisation
 
-process.rs has 32 slots including desktop PID0, with runnable, sleeping,
-waiting and terminated states. Four PIT ticks form a round-robin quantum.
+process.rs has 34 slots: desktop PID0, two kernel threads (idle and the
+filesystem worker) and 31 processes, with runnable, sleeping, waiting, kernel-sleep,
+filesystem-wait and terminated states. Four PIT ticks form a round-robin quantum.
 TrapFrame, CR3 and aligned FXSAVE64/FXRSTOR64 x87/MMX/XMM state are switched
 together. The freestanding Rust target uses no red zone or compiler FP/vector
 instructions; AVX/XSAVE remain unavailable.
@@ -82,8 +83,15 @@ sti; hlt while idle, providing a context when all user processes block.
 Spin locks mask interrupts. Syscalls complete synchronously or record a
 blocked state and reschedule through trap return. No Rust continuation or lock
 guard crosses a process switch; the scheduler lock drops before the epilogue.
-There is no arbitrary blocking kernel-thread API, sleeping mutex or priority
-scheduler. Trusted callbacks and synchronous I/O can still delay preemption.
+File system calls do not run in the trap: the call validates its arguments, queues a
+job and sleeps; the filesystem worker thread runs it with interrupts enabled behind a
+sleeping mutex (`KMutex`) and completes the call by writing the result into the
+sleeper's saved registers. A kernel thread blocks by marking itself asleep with
+interrupts off and yielding through a kernel-only software interrupt, so an
+interrupt that wakes it cannot be lost; an idle thread halts the CPU when nothing is
+runnable. There is no general kernel-thread API for drivers and no priority
+scheduler. Other system calls, trusted callbacks and the desktop's own file access can
+still delay preemption.
 
 ## Native API and fault containment
 
@@ -113,9 +121,12 @@ resource quotas or general kernel-OOM recovery are claimed.
 
 The VFS retains RamFs, initramfs ustar and generated /sys. A separate PCI
 transitional virtio-blk device identified by GET_ID TIGERDATA backs /home.
-The driver never writes the boot disk. It uses bounded sector I/O, one polled
-virtqueue, owned contiguous DMA memory and negotiated FLUSH. Timeout poisons
-the device; DMA memory remains until reset acknowledges ownership has ended.
+The driver never writes the boot disk. It uses bounded 4 KiB requests (eight in
+flight) on one virtqueue, owned contiguous DMA memory, negotiated FLUSH and an MSI-X
+completion interrupt that wakes the sleeping requester. A timeout resets the device,
+rebuilds the queue and retries once; a device that will not reset is marked dead and
+its DMA memory stays allocated until a reset acknowledges ownership has ended. See
+STORAGE.md, section "Block I/O path".
 
 Tiger Snapshot FS v1 is an explicit initial format reusing tested tar/RAM code:
 two checksummed, generation-numbered ustar banks. Each mutation writes and
@@ -127,7 +138,8 @@ falls back to volatile home.
 This is not a FAT32 kernel driver: the boot partition's FAT builder runs on
 the host. Legacy v1 snapshot images keep their 4 MiB archive cap and whole-tree write
 amplification; new disks use the copy-on-write v2 format described in STORAGE.md.
-VFS locking masks interrupts during polled I/O, so long operations delay input.
+The VFS lock is a sleeping mutex held across disk waits; it is still one lock, so the
+desktop thread's own file access waits behind a running worker job.
 Normal reboot persistence is tested; power-loss/crash consistency is not
 claimed. [STORAGE.md](STORAGE.md) specifies the format and error behaviour.
 

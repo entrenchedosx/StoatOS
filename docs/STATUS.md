@@ -27,10 +27,11 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Timer: PIT 1 kHz tick, uptime | WORKING | QEMU/TCG on Windows delivered only ~10 % of the ticks while the VM idled (measured: 6,724 after 69 s). The PIT stays the clock while it keeps up; if it lags by more than 10 % + 100 ms the TSC (calibrated against PIT channel 2) becomes the clock. Host-tested selection logic; effect seen in the serial log; accuracy of the calibration on real hardware is untested |
 | RTC wall clock (UTC) | WORKING | read once at boot, advanced by uptime; shown in the taskbar |
 | Local APIC virtual wire for PIC interrupts | WORKING | required for any legacy IRQ on Limine base revision 5+ |
-| IOAPIC / LAPIC timer / MSI | NOT IMPLEMENTED | legacy PIC + PIT only |
-| Synchronisation primitives | PARTIAL | IRQ-disabling spin lock, Once and fixed child-exit wait queue; no sleeping mutex |
+| IOAPIC, LAPIC timer | NOT IMPLEMENTED | legacy PIC + PIT only; on QEMU's q35 machine legacy PCI INTx is routed through the IOAPIC, so it never reaches the PIC |
+| MSI-X | PARTIAL | used by virtio-blk only: the table entry is programmed by hand (vector `0x50` to the boot CPU's local APIC, acknowledged there). Verified on QEMU q35 by a boot self-test and by 42,000+ interrupts under load; no MSI, no other device, no real hardware |
+| Synchronisation primitives | PARTIAL | IRQ-disabling spin lock, Once, fixed child-exit wait queue and a sleeping mutex (`KMutex`, held across disk waits by the VFS; contention in a context that cannot sleep panics instead of hanging); no condition variables, no priority handling |
 | Preemptive multitasking | WORKING | four-tick round-robin scheduling of desktop and independent Ring 3 workers; timer counts and comparable service checked |
-| General kernel threads | NOT IMPLEMENTED | desktop is the only resumable kernel task; syscall continuations never block |
+| Kernel threads | PARTIAL | the desktop plus two more: an idle thread (halts the CPU) and the filesystem worker. A thread marks itself asleep with interrupts off and yields through a kernel-only vector, so a wake-up from an interrupt cannot be lost; timed sleeps are woken on the tick. No general thread-creation API for drivers, 256 KiB worker stack without a guard page. User system calls still run to completion on one shared stack; only file system calls are handed to the worker |
 | SMP | NOT IMPLEMENTED | only the boot CPU runs |
 
 ## Memory
@@ -42,8 +43,8 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Write-combining framebuffer mapping (PAT) | WORKING | mapping set up at boot; performance benefit not measured |
 | Stack guard pages | WORKING | self-test + overflow fault test |
 | Kernel heap with growth | WORKING | self-test grows 16 → 36 MiB and checks for leaks |
-| Memory below 1 MiB, reclaiming bootloader memory | NOT IMPLEMENTED | withheld / never reclaimed |
-| Operation with little RAM | PARTIAL | the kernel-hosted desktop passes its whole scenario at 128 MiB. With six isolated apps each window costs several copies of its pixels, and the full smoke02 scenario fails at 128 MiB (clean `-12`, the app shows an "could not start" notification). 256 MiB passes it. Smaller sizes not tried |
+| Reclaiming bootloader memory | WORKING | everything Limine marks reclaimable is returned to the allocator once boot data has been copied: about 50 MiB of a 128 MiB machine (128 MiB, Terminal + Files + Notes + About open: 145 free frames before; 12,767 after the reclaim; 11,413 in the final tree, see PERFORMANCE_0.3.md). Bootloader memory above the allocator's range (top of RAM on bigger machines) and memory below 1 MiB stay withheld |
+| Operation with little RAM | WORKING | the full smoke02 scenario (six isolated apps, Notes save and reopen, clipboard, process termination, file operations, 16 MiB I/O under load, hostile clients, persistence across a reboot) passes at 128 MiB in debug and release builds (138 of 138), and at 256 and 512 MiB. 124 MiB and below do not boot (nothing reaches the kernel; cause not investigated). With six apps open 9,127 frames (35.7 MiB) are free at 128 MiB |
 
 ## Userspace and process lifecycle
 
@@ -55,11 +56,12 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | User buffer validation | WORKING | null, supervisor, noncanonical, overflow, unmapped/cross-page, read-only output and freed-pointer probes |
 | Preemptive context and FPU state | WORKING | two 350 ms CPU-bound workers without yield/sleep during load; repeated timer switches preserve different x87/XMM15 sentinels |
 | Sleep, child wait and wake-up | WORKING | atomic fixed-capacity wait queue; live child wait and delayed wait after memory reaping; no guard held across transfer |
-| Exit, kill, PID and metadata | PARTIAL | 32 task slots, monotonic PID; terminal lifecycle tested; child statuses retained until collected; no credentials/job control |
+| Exit, kill, PID and metadata | PARTIAL | 34 task slots (the desktop, two kernel threads, 31 processes), monotonic PID; terminal lifecycle tested; child statuses retained until collected; no credentials/job control |
 | Memory allocation/free and cleanup | WORKING | private zeroed pages, first-fit reuse, 128 reuse cycles; exact free-frame accounting on inactive-space destruction |
 | Native Rust runtime | PARTIAL | tiger-rt wrappers, entry/panic and Pages type; not std/libc or a general heap allocator |
 | Standard input/output | PARTIAL | stdout serial/dmesg; 256-byte nonblocking stdin routed by terminal/process adapter, tested end-to-end; no tty |
-| Graphical IPC (surface protocol v1) | WORKING | all six desktop apps are Ring 3 clients: process-owned windows, validated copied tiles, 64-event bounded queues, focus/resize/close/overflow events, handle ownership; smoke02 (110 checks) and the hostile `gui-probe`/`gui-flood` clients. Copied tiles, not shared memory |
+| Graphical IPC (surface protocol v1) | WORKING | all six desktop apps are Ring 3 clients: process-owned windows, 64-event bounded queues, focus/resize/close/overflow events, handle ownership; smoke02 (138 checks) and the hostile `gui-probe`/`gui-flood` clients. Pixels travel by validated copied tiles (the fallback) or through shared buffers (next row) |
+| Shared-memory window surfaces | WORKING | two buffers in one contiguous run mapped user RW+NX; flip protocol (compositor reads only the front buffer, client draws only the back one), banded compositor read with restart on flip, reference-counted frames freed after window destroy, process exit, kill or crash, kernel-copy-free present. `surface-probe` (hostile client: invalid/foreign/stale handles, malformed and overflowing requests, wrong-buffer presents, kernel calls given pointers into a surface, quota, 40-cycle churn, NX execute, use after destroy, crash and exit while mapped) passes in smoke02; all six apps use it by default. Measured effect in [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md). Limits: one CPU (the no-concurrent-access argument relies on it), memory per window is unchanged (two buffers either way), no shared surfaces between processes, resize shows the carried-over old pixels until the client redraws, no GPU or dmabuf-style import |
 | Process capabilities | WORKING | kill/power/launch/settings refused with `-1` for unprivileged processes; input only to own children; `cap-test` from Ring 3 |
 | Filesystem write policy | WORKING | userspace can only modify `/home` and `/tmp` (`-13` elsewhere, `..` resolved first); `cap-test` and host tests. No users or per-file permissions |
 | Resource exhaustion | WORKING | memory window, 32-slot process table and window/surface budget fail with errors and recover, frames return (`exhaust-test`, TCG 512 MiB; also run at 128 MiB, see VALIDATION.md) |
@@ -117,7 +119,7 @@ Tiger About.
 | RAM file system | WORKING | volatile root and /tmp; persistent /home mounted separately; 32 MiB RAM fs cap |
 | initramfs (Limine module, ustar) | WORKING | original assets plus ten independently compiled ELF executables |
 | `/sys` generated file system | WORKING | `cat /sys/...` verified |
-| virtio-blk | PARTIAL | transitional PCI I/O transport, bounded 4 KiB requests and FLUSH; completion is polled with interrupts disabled under the VFS lock, bounded by a calibrated-TSC 10 s deadline; per-request latency in `/sys/storage`; QEMU only |
+| virtio-blk | PARTIAL | transitional PCI I/O transport, up to eight 4 KiB requests and FLUSH in flight; completion by MSI-X interrupt with a 150 us spin and a timed re-check, 10 s timeout then device reset, queue rebuild and one retry (`cargo xtask disk-fault`); statistics in `/sys/storage`; QEMU only, one queue, INTx fallback untried (see STORAGE.md) |
 | Persistent home | WORKING | Tiger COW FS v2 mounted at /home on a blank data disk (v1 snapshot images still mount, unconverted); a Notes document, a six MiB file (byte-for-byte hash) and desktop settings survive a complete shutdown/new VM boot on the same disk (smoke02) |
 | Persistent filesystem errors | PARTIAL | host tests: write/flush failure rollback, poisoning, corruption fallback, unknown media refusal, full volume and remount/deletion; no hardware failure injection |
 | Host-compatible filesystem | NOT IMPLEMENTED | the data format is a documented native COW format (v2), not FAT32; the 4 MiB limit applies only to legacy v1 snapshot images |
@@ -133,8 +135,8 @@ Tiger About.
 ## Not implemented (by design, for now)
 
 USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
-general blocking kernel threads (so disk I/O still blocks the whole machine, with
-interrupts off, while it runs), TLS/dynamic linking, shared-memory surfaces, a
+a general kernel-thread API (only the filesystem worker can block), IOAPIC routing,
+TLS/dynamic linking, shared surfaces between processes, a
 cursor-shape protocol, application and desktop context menus, per-user
 permissions, a host-compatible data filesystem and crash-consistency guarantees.
 See [ROADMAP.md](ROADMAP.md).

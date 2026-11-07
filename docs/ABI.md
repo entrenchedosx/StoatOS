@@ -69,13 +69,17 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 40 | SETTINGS_GET | writable buffer, capacity | bytes of `key=value` desktop settings in force |
 | 41 | SETTINGS_SET | pointer, length (at most 1024) | revision number; needs `SETTINGS` |
 | 42 | PROCESS_MESSAGES | writable buffer, capacity | `GUI_TEXT` records: PID, newline, text, `0x1E` |
+| 43 | SURFACE_MAP | handle, writable 32-byte `SurfaceInfo` pointer, 32 | `0`; gives the window two shared pixel buffers and maps them into the caller (or returns the current mapping) |
+| 44 | SURFACE_PRESENT | handle, 24-byte `SurfacePresent` pointer, 24 | the buffer to draw into next (`0`/`1`), or `2` if the mapping is stale after a resize |
+| 45 | SURFACE_UNMAP | handle | `0`; returns the window to the copying path and releases the buffers |
 
 Errors use negative conventional values: `-1` not permitted (missing
 capability, or a process that is not the caller's child), `-2` absent
 process/file, `-11` retry, `-12` allocation failure, `-13` access denied
 (a mutation outside `/home` and `/tmp`, or an identity mismatch), `-14` invalid
 user memory, `-22` invalid argument, `-28` no space or quota exhausted, `-38`
-unknown syscall. Filesystem and process operations may report additional
+unknown syscall, `-16` busy (a copying present on a window that uses shared
+surfaces). Filesystem and process operations may report additional
 documented errors in future ABI-compatible extensions. Programs should handle
 all negative values. Syscall 14 is an initial input endpoint, not a POSIX tty;
 readiness and routing limitations are listed in STATUS.md.
@@ -131,10 +135,20 @@ command provides a convenient way to exercise this route.
 `GUI_TEXT` (syscall 11) is the original, minimal graphical operation: it copies
 text into a kernel-owned, per-process status record that Tiger Processes shows
 (through PROCESS_MESSAGES). Real windows use the surface protocol of syscalls
-16-23 and 39, documented in [GUI.md](GUI.md); all six desktop applications use it.
+16-23, 39 and 43-45, documented in [GUI.md](GUI.md); all six desktop applications use it.
 The application owns its scheduling, layout and pixels; the kernel owns the
-compositor, focus and input dispatch. It is a bounded copy protocol, not shared
-framebuffer access.
+compositor, focus and input dispatch. Pixels travel either by bounded copy
+(`WINDOW_PRESENT`) or through shared buffers (`SURFACE_*`, the default).
+
+### Blocking
+
+The file system calls (READ_FILE, WRITE_FILE, REMOVE, SPAWN, READ_DIR, STAT, MKDIR,
+READ_AT, WRITE_AT, TRUNCATE, RENAME, SYNC) are validated at the call and then
+executed by a kernel worker thread: the caller sleeps until the result arrives
+(shown as `FsWait` in Tiger Processes) while every other task keeps running. A
+process that is killed while its request is queued is not answered. The ABI is
+unchanged: results and error codes are the same as when the calls ran inside the
+trap.
 
 ## Executable and memory contract
 
@@ -214,6 +228,9 @@ This is a small native runtime, not the Rust standard library or libc.
 | `/bin/fault-syscall.elf` | Unsupported fast SYSCALL must produce UD6/status 134 |
 | `/bin/fault-privileged.elf` | CLI at CPL3/IOPL0 must produce GP13/status 141 |
 | `/bin/gui-probe.elf`, `/bin/gui-probe-child.elf` | Raw malformed window/present/event/title arguments, quotas, foreign handles and crash cleanup |
+| `/bin/surface-probe.elf`, `/bin/surface-probe-child.elf` | Hostile shared-surface client: invalid, foreign and stale handles, malformed structures and pointers, wrong-buffer presents, kernel calls handed pointers into a surface, quota, create/map/destroy churn, and children that execute from a surface, use it after destroying the window, crash while presenting or exit holding one |
+| `/bin/gui-bench.elf` | Presentation cost of the copying, shared and zero-copy strategies, read from the kernel's own counters |
+| `/bin/io-load.elf`, `/bin/tick-probe.elf` | Four passes of 16 MiB write, flush and verify while a second process measures how late its 1 ms sleeps wake |
 | `/bin/storage-test.elf` | Six MiB file create/verify/rename/truncate/delete, capacity errors, disk exhaustion on small volumes |
 | `/bin/cap-test.elf` | Every capability denial and write-policy rule from an unprivileged process, then a crash with an open window |
 | `/bin/gui-flood.elf` | A client that stops reading events while input keeps arriving: bounded queue, overflow event, newest events kept |

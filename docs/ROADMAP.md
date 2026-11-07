@@ -8,20 +8,28 @@ must not be presented as existing capabilities.
 
 ## Scheduler and responsiveness
 
-* **IRQ-driven virtio requests and a sleeping filesystem lock.** Today every disk
-  request is polled with interrupts disabled under the VFS lock, so a large write
-  freezes input and preemption for its duration. The wall-clock deadline only
-  guarantees that a hung device cannot wedge the kernel forever. This is the most
-  valuable stability item left.
-* Owned kernel stacks/continuations for blocking workers; retain the current
-  no-blocking-syscall-stack rule until this exists.
+* **Done in 0.3:** interrupt-driven virtio-blk with a kernel worker thread and a
+  sleeping VFS lock (see [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md)). What is left of
+  it: the VFS is still one lock, so the desktop thread's own file access can wait
+  behind a worker job (the likely source of the 17 ms worst input latency seen under
+  load); something still holds interrupts off for up to 14 ms during the load test;
+  write throughput is 3.8x lower than the old polled path in the emulator.
+* A general kernel-thread API so other drivers can block, a guard page under the
+  worker stack, and letting more system calls (spawn's ELF load, `WAIT`, GUI calls)
+  run off the shared trap stack. User system calls still run to completion with
+  interrupts off.
+* IOAPIC and ACPI interrupt routing, so legacy INTx devices work on q35 (MSI-X is
+  used for virtio-blk only), then a second queue / more devices.
 * Fallible allocation for the incidental kernel strings and vectors that can still
   be fatal under memory exhaustion. Priorities and measured scheduling latency.
 
 ## Graphical protocol and toolkit
 
-* Shared pixel surfaces with an explicit lifetime and aliasing proof, replacing
-  the current bounded copies. Until then copying is the safe, documented design.
+* **Done in 0.3:** shared double-buffered surfaces with reference-counted lifetime
+  and a flip protocol (see [GUI.md](GUI.md)). Next: damage-only compositing that skips
+  the window-manager backing copy, shared surfaces between processes (clipboard
+  images, thumbnails), a test that provokes a resize racing a present and a flip
+  during a banded compose, and GPU-style buffer import.
 * Cursor-shape requests, a window-resize protocol that lets an application refuse
   or constrain a size, and an application-visible minimise/restore event.
 * Use the existing, tested `ContextMenu` control: desktop (wallpaper, taskbar) and
