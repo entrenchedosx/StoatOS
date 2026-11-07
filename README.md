@@ -10,8 +10,13 @@ Ring 3 Rust ELF programs with private address spaces and a persistent data disk.
 
 *Real screenshots captured from QEMU by the smoke test: [launcher](docs/images/launcher.png), [settings](docs/images/settings.png), [fatal-error screen](docs/images/fatal-error.png).*
 
-*New verified screenshots: [userspace process IPC](docs/images/processes.png),
-[Notes reopened after reboot](docs/images/persisted-notes.png).*
+*Screenshots from the isolated-application run (`cargo xtask smoke02`):
+[Tiger Processes](docs/images/processes-userspace.png),
+[Tiger Settings after a real click changed the accent](docs/images/settings-userspace.png),
+[Tiger About](docs/images/about-userspace.png),
+[crash notification](docs/images/notification.png),
+[Notes reopened after reboot](docs/images/persisted-notes.png). The older
+[userspace IPC](docs/images/processes.png) image is from the first userspace milestone.*
 
 > **Current scope.** All six desktop applications run as separate Ring 3 ELF
 > processes with their own address spaces, talking to a kernel compositor through
