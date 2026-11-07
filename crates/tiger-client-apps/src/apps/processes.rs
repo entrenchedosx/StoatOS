@@ -84,6 +84,8 @@ pub fn describe_state(raw: &str) -> String {
         "Sleeping" => String::from("Sleeping"),
         "Waiting" => format!("Waiting for PID {argument}"),
         "GuiWait" => String::from("Waiting for events"),
+        "FsWait" => String::from("Waiting for the disk"),
+        "KernelSleep" => String::from("Kernel thread asleep"),
         "Terminated" => format!("Exited ({argument})"),
         other => String::from(other),
     }
@@ -489,6 +491,8 @@ mod tests {
         assert_eq!(describe_state("Runnable"), "Running");
         assert_eq!(describe_state("Waiting(12)"), "Waiting for PID 12");
         assert_eq!(describe_state("GuiWait(99)"), "Waiting for events");
+        assert_eq!(describe_state("FsWait(5)"), "Waiting for the disk");
+        assert_eq!(describe_state("KernelSleep(18446744073709551615)"), "Kernel thread asleep");
         assert_eq!(describe_state("Terminated(137)"), "Exited (137)");
         assert_eq!(describe_state("Mystery"), "Mystery");
     }

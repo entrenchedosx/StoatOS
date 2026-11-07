@@ -27,6 +27,10 @@ fault-test-oom = []
 # window attachment (`cargo xtask gui-fault`). Not part of any production build;
 # the arm is a kernel-side key chord that userspace cannot synthesise.
 fault-test-gui-attach = []
+# Test-only: after 500 disk writes the virtio-blk driver stops notifying the
+# device until it resets it, so the request-timeout, device-reset and retry path
+# runs under a real workload (`cargo xtask disk-fault`). Timeout is 2 s in this build.
+fault-test-disk = []
 
 [dependencies]
 tiger-protocol = { path = "../crates/tiger-protocol" }

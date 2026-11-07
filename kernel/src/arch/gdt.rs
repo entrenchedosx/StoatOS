@@ -115,6 +115,11 @@ pub fn kernel_code_selector() -> SegmentSelector {
     GDT.expect("GDT").1.kernel_code
 }
 
+/// The kernel data/stack segment selector (valid after [`init`]).
+pub fn kernel_data_selector() -> SegmentSelector {
+    GDT.expect("GDT").1.kernel_data
+}
+
 pub fn user_selectors() -> (u16, u16) {
     let selectors = &GDT.expect("GDT").1;
     (selectors.user_code.0, selectors.user_data.0)

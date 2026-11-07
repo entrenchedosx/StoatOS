@@ -12,6 +12,10 @@ use super::pic;
 /// Vector the local APIC uses for spurious interrupts.
 pub const VECTOR_APIC_SPURIOUS: u8 = 0xFF;
 
+/// Software interrupt (DPL 0, so user code cannot raise it) by which a kernel
+/// thread gives up the CPU after marking itself asleep.
+pub const VECTOR_YIELD: u8 = 0x81;
+
 const NUM_IRQS: usize = 16;
 
 /// A hardware interrupt handler. Runs with interrupts disabled, must be short,
@@ -60,6 +64,21 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         crate::latency::note(crate::latency::Section::Syscall, started);
         return;
     }
+    if vector == VECTOR_YIELD {
+        // Raised by kernel threads that have just marked themselves asleep.
+        crate::process::yield_trap(frame);
+        return;
+    }
+    if vector == crate::drivers::virtio_blk::MSI_VECTOR {
+        // Message-signalled completion from the disk; acknowledged at the local
+        // APIC (there is no PIC line behind it).
+        let started = crate::latency::now();
+        crate::drivers::virtio_blk::msi_interrupt();
+        super::apic::eoi();
+        crate::process::irq_tail(frame);
+        crate::latency::note(crate::latency::Section::Irq, started);
+        return;
+    }
     if frame.is_user() && vector < 32 && !matches!(vector, 2 | 18) {
         crate::process::fault(frame);
         return;
@@ -72,6 +91,9 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
             if v == pic::IRQ_BASE {
                 crate::process::on_timer(frame);
             }
+            // A completion interrupt may have woken a thread; run it now rather
+            // than at the next timer tick.
+            crate::process::irq_tail(frame);
             crate::latency::note(crate::latency::Section::Irq, started);
         }
         VECTOR_APIC_SPURIOUS => {
