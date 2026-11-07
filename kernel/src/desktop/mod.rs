@@ -79,6 +79,8 @@ impl Desktop {
         let work_area = Rect::new(0, 0, screen.w, anchor_top);
         let started = crate::time::uptime_ms();
         let wallpaper = wallpaper::render(screen, settings.wallpaper, &theme, taskbar::HEIGHT);
+        // The display's back buffer is the same size as the wallpaper.
+        crate::accounting::DESKTOP_FIXED_BYTES.store(wallpaper.pixels().len() as u64 * 8, core::sync::atomic::Ordering::Relaxed);
         crate::log::info!("desktop", "wallpaper \"{}\" rendered in {} ms", settings.wallpaper.name(), crate::time::uptime_ms() - started);
         ps2::set_pointer_speed(settings.pointer_speed);
         crate::log::info!(
@@ -405,6 +407,7 @@ impl Desktop {
             self.damage(extent);
         }
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
+        crate::accounting::WM_BACKING_BYTES.store(self.wm.backing_bytes(), core::sync::atomic::Ordering::Relaxed);
         if let Some((requested, generation)) = settings_channel::take_pending() {
             self.settings = requested;
             self.submission = Some(generation);

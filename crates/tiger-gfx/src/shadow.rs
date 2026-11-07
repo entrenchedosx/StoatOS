@@ -54,6 +54,11 @@ impl BoxShadow {
         Ok(Self { width, height, blur, profile_x: make_profile(width)?, profile_y: make_profile(height)? })
     }
 
+    /// Bytes held by the two edge profiles.
+    pub fn profile_bytes(&self) -> usize {
+        self.profile_x.len() + self.profile_y.len()
+    }
+
     /// Shadow for a `width` x `height` box blurred by `blur` pixels on every side.
     pub fn new(width: i32, height: i32, blur: i32) -> Self {
         let (width, height, blur) = (width.max(0), height.max(0), blur.max(0));

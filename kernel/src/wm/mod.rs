@@ -97,6 +97,11 @@ impl WindowManager {
         &self.windows
     }
 
+    /// Heap bytes of every window's backing store, for `/sys/memory`.
+    pub fn backing_bytes(&self) -> u64 {
+        self.windows.iter().map(|w| w.backing_bytes() as u64).sum()
+    }
+
     pub fn focused(&self) -> Option<WindowId> {
         self.focus
     }

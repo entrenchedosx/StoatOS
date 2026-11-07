@@ -946,6 +946,18 @@ pub fn gui_snapshot() -> Vec<(u64, String)> {
         .unwrap_or_default()
 }
 
+/// `(pid, name, frames)` for every task that owns an address space, and the
+/// frames of Ring 3 stacks/arenas are included in them.
+pub fn frames_by_task() -> Vec<(u64, String, usize)> {
+    // Best effort: when the caller is a syscall that already holds the
+    // scheduler lock (reading /sys/memory), the per-process list is omitted.
+    SCHEDULER
+        .get()
+        .and_then(|s| s.try_lock())
+        .map(|s| s.tasks.iter().filter_map(|t| t.space.as_ref().map(|space| (t.pid, t.name.clone(), space.frame_count()))).collect())
+        .unwrap_or_default()
+}
+
 pub fn snapshot() -> String {
     let Some(s) = SCHEDULER.get() else {
         return "scheduler starting\n".to_string();

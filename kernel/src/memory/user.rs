@@ -3,6 +3,7 @@
 
 use super::{frames, phys_to_virt};
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
 use x86_64::PhysAddr;
 use x86_64::registers::control::Cr3;
 use x86_64::structures::paging::PhysFrame;
@@ -20,6 +21,14 @@ struct Mapping {
     virt: u64,
     phys: u64,
     writable: bool,
+}
+
+/// Frames owned by every Ring 3 address space (data pages and page tables).
+static USER_FRAMES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Total frames held by user address spaces right now.
+pub fn user_frames() -> u64 {
+    USER_FRAMES.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 pub struct AddressSpace {
@@ -59,6 +68,7 @@ impl AddressSpace {
             if value & PRESENT == 0 {
                 let frame = frames::alloc_zeroed().ok_or("out of page-table frames")?;
                 self.tables.push(frame);
+                USER_FRAMES.fetch_add(1, Ordering::Relaxed);
                 value = frame.start_address().as_u64() | PRESENT | WRITE | USER;
                 // SAFETY: owned intermediate entry, lower half only.
                 unsafe { entry.write(value) };
@@ -85,11 +95,13 @@ impl AddressSpace {
                 // SAFETY: owned entry, non-overlapping page, W^X enforced above.
                 unsafe { entry.write(phys | PRESENT | USER | if writable { WRITE } else { 0 } | if executable { 0 } else { NX }) };
                 self.pages.push(Mapping { virt, phys, writable });
+                USER_FRAMES.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             });
             if let Err(e) = result {
                 while self.pages.len() > before {
                     let p = self.pages.pop().unwrap();
+                    USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
                     let entry = self.leaf(p.virt).expect("existing leaf");
                     // SAFETY: page never exposed to user; no surviving pointer.
                     unsafe {
@@ -176,6 +188,7 @@ impl AddressSpace {
         for virt in (start..start + len).step_by(PAGE as usize) {
             let i = self.pages.iter().position(|p| p.virt == virt).unwrap();
             let p = self.pages.swap_remove(i);
+            USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
             let entry = self.leaf(virt)?;
             // SAFETY: synchronous syscall, user cannot execute during removal.
             unsafe {
@@ -193,6 +206,7 @@ impl AddressSpace {
 impl Drop for AddressSpace {
     fn drop(&mut self) {
         assert_ne!(Cr3::read().0.start_address().as_u64(), self.root, "freeing active address space");
+        USER_FRAMES.fetch_sub(self.frame_count() as u64, Ordering::Relaxed);
         for p in &self.pages {
             // SAFETY: space is inactive, owned pages are inaccessible to others.
             unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(p.phys))) };

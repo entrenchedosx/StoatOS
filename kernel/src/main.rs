@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+mod accounting;
 mod acpi;
 mod apps;
 mod arch;
@@ -51,8 +52,8 @@ pub extern "C" fn kernel_main() -> ! {
     log::info!(
         "boot",
         "{} {} via {}, Limine base revision {}, HHDM {:#x}",
-        boot.bootloader_name,
-        boot.bootloader_version,
+        boot.bootloader_name(),
+        boot.bootloader_version(),
         boot.firmware.name(),
         boot.base_revision,
         boot.hhdm_offset
@@ -123,6 +124,11 @@ pub extern "C" fn kernel_main() -> ! {
     } else {
         log::info!("selftest", "timer: ok ({elapsed} ticks in ~{real_ms} ms)");
     }
+
+    // Everything needed from the bootloader has been copied: give its memory
+    // back. At 128 MiB this is roughly a third of the machine.
+    let reclaimed = memory::reclaim_bootloader_memory(boot);
+    log::info!("memory", "reclaimed {} KiB of bootloader memory", reclaimed / 1024);
 
     let settings = fs::with(|vfs| vfs.read_to_string(desktop::settings::CONFIG_PATH))
         .map(|text| desktop::settings::Settings::from_config_text(&text))

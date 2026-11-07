@@ -28,6 +28,9 @@ const STANDARD_DIRS: [&str; 5] = ["/tmp", "/etc", "/home", "/home/tiger", "/usr"
 pub fn init(initramfs: Option<&[u8]>) -> usize {
     let mut root = RamFs::new();
     let mut files = 0;
+    if let Some(archive) = initramfs {
+        crate::accounting::INITRAMFS_BYTES.store(archive.len() as u64, core::sync::atomic::Ordering::Relaxed);
+    }
     match initramfs {
         Some(archive) => match tar::unpack(archive, &mut root) {
             Ok(stats) => {
@@ -101,6 +104,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("interrupts", sysinfo::interrupts_text)
         .with_file("render", sysinfo::render_text)
         .with_file("gui", crate::gui::status_text)
+        .with_file("memory", sysinfo::memory_report_text)
         .with_file("kmsg", sysinfo::kernel_log_text);
     vfs.mount("/sys", Box::new(sysfs)).expect("mounting /sys");
     for (point, name) in vfs.mounts() {

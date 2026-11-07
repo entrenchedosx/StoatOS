@@ -27,6 +27,16 @@ pub struct FrameStats {
     pub usable_bytes: u64,
     pub total_frames: u64,
     pub free_frames: u64,
+    /// Fewest free frames ever observed after an allocation (peak demand).
+    pub min_free_frames: u64,
+}
+
+/// Lowest free-frame count seen right after an allocation. Updated under the
+/// allocator lock, read without it.
+static MIN_FREE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn note_free_count(free: usize) {
+    MIN_FREE.fetch_min(free as u64, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Builds the allocator from the boot memory map.
@@ -96,7 +106,10 @@ fn frame_at(index: usize) -> PhysFrame<Size4KiB> {
 
 /// Allocates one frame. Its contents are unspecified.
 pub fn alloc() -> Option<PhysFrame<Size4KiB>> {
-    allocator().lock().alloc().map(frame_at)
+    let mut a = allocator().lock();
+    let frame = a.alloc().map(frame_at);
+    note_free_count(a.free_count());
+    frame
 }
 
 /// Allocates one frame and zero-fills it.
@@ -113,7 +126,10 @@ pub fn alloc_zeroed() -> Option<PhysFrame<Size4KiB>> {
 /// Allocates `count` physically contiguous frames aligned to `align_frames`
 /// (a power of two, in frames).
 pub fn alloc_contiguous(count: usize, align_frames: usize) -> Option<PhysFrame<Size4KiB>> {
-    allocator().lock().alloc_contiguous(count, align_frames).map(frame_at)
+    let mut a = allocator().lock();
+    let frame = a.alloc_contiguous(count, align_frames).map(frame_at);
+    note_free_count(a.free_count());
+    frame
 }
 
 /// Returns a frame to the allocator.
@@ -134,6 +150,28 @@ pub unsafe fn free(frame: PhysFrame<Size4KiB>) {
     }
 }
 
+/// Adds the whole pages inside `[base, base + length)` to the free pool. For
+/// memory that was withheld at boot (the bootloader's own allocations) once
+/// nothing refers to it any more. Returns the bytes released.
+///
+/// # Safety
+/// No pointer, mapping or DMA agent may use the range afterwards, and it must
+/// not overlap memory the allocator already tracks as free.
+pub unsafe fn reclaim(base: u64, length: u64) -> u64 {
+    let first = (align_up(base, PAGE_SIZE) / PAGE_SIZE) as usize;
+    let last = (align_down(base.saturating_add(length), PAGE_SIZE) / PAGE_SIZE) as usize;
+    if last <= first {
+        return 0;
+    }
+    match allocator().lock().free_frames(first, last - first) {
+        Ok(()) => (last - first) as u64 * PAGE_SIZE,
+        Err(error) => {
+            crate::log::error!("frames", "cannot reclaim {base:#x}+{length:#x}: {error:?}");
+            0
+        }
+    }
+}
+
 /// Current allocator statistics.
 pub fn stats() -> FrameStats {
     let a = allocator().lock();
@@ -141,6 +179,7 @@ pub fn stats() -> FrameStats {
         usable_bytes: USABLE_BYTES.load(core::sync::atomic::Ordering::Relaxed),
         total_frames: a.total_frames() as u64,
         free_frames: a.free_count() as u64,
+        min_free_frames: MIN_FREE.load(core::sync::atomic::Ordering::Relaxed).min(a.free_count() as u64),
     }
 }
 

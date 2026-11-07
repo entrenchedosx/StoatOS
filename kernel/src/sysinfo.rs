@@ -88,6 +88,53 @@ pub fn meminfo_text() -> String {
     )
 }
 
+/// Where physical memory went, by owner, with whatever is not accounted for.
+pub fn memory_report_text() -> String {
+    use crate::accounting as acct;
+    const KIB: u64 = 1024;
+    let frames = memory::frames::stats();
+    let page = memory::layout::PAGE_SIZE;
+    let heap = memory::heap::stats();
+    let used_kib = (frames.total_frames - frames.free_frames) * page / KIB;
+    let tasks = crate::process::frames_by_task();
+    let process_kib = memory::user::user_frames() * page / KIB;
+    let (gui_bytes, gui_windows) = crate::gui::surface_totals();
+    let gui_kib = gui_bytes as u64 / KIB;
+    let wm_kib = acct::get(&acct::WM_BACKING_BYTES) / KIB;
+    let fixed_kib = acct::get(&acct::DESKTOP_FIXED_BYTES) / KIB;
+    let heap_kib = heap.size / KIB;
+    let mut text = format!(
+        "usable_kib={}\nframes_total={}\nframes_free={}\nframes_min_free={}\nframes_used_kib={used_kib}\n",
+        frames.usable_bytes / KIB,
+        frames.total_frames,
+        frames.free_frames,
+        frames.min_free_frames,
+    );
+    text += &format!(
+        "kernel_heap_kib={heap_kib}\nkernel_heap_used_kib={}\nkernel_heap_peak_kib={}\nkernel_heap_failures={}\n",
+        heap.used / KIB,
+        heap.peak / KIB,
+        heap.failures
+    );
+    text += &format!("process_frames_kib={process_kib}\nprocesses_listed={}\n", tasks.len());
+    for (pid, name, count) in &tasks {
+        text += &format!("process pid={pid} name={name} frames={count} kib={}\n", *count as u64 * page / KIB);
+    }
+    text +=
+        &format!("gui_server_surface_kib={gui_kib}\ngui_windows={gui_windows}\nwm_backing_kib={wm_kib}\ndesktop_fixed_kib={fixed_kib}\n");
+    text += &format!(
+        "initramfs_module_kib={}\ninitramfs_reclaimed_kib={}\n",
+        acct::get(&acct::INITRAMFS_BYTES) / KIB,
+        acct::get(&acct::RECLAIMED_MODULE_BYTES) / KIB
+    );
+    // Everything in the heap is already counted by its frames; processes own
+    // their frames outright. The remainder is the kernel image, the frame
+    // bitmap, DMA arenas, page tables of the kernel and similar.
+    let accounted = heap_kib + process_kib;
+    text += &format!("accounted_kib={accounted}\nunaccounted_kib={}\n", used_kib.saturating_sub(accounted));
+    text
+}
+
 pub fn cpuinfo_text() -> String {
     let c = arch::cpu::info();
     let f = c.features;
@@ -138,8 +185,8 @@ pub fn boot_text() -> String {
     let b = boot::info();
     format!(
         "Bootloader:      {} {}\nFirmware:        {}\nLimine base rev: {}\nHHDM offset:     {:#x}\nKernel virtual:  {:#x}\nKernel physical: {:#x}\nACPI RSDP:       {}\nInitramfs:       {}\nBoot time (RTC): {}\nTSC frequency:   {}\n",
-        b.bootloader_name,
-        b.bootloader_version,
+        b.bootloader_name(),
+        b.bootloader_version(),
         b.firmware.name(),
         b.base_revision,
         b.hhdm_offset,

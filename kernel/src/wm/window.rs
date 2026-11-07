@@ -96,6 +96,11 @@ pub struct Window {
 }
 
 impl Window {
+    /// Bytes of heap this window's own pixel store and shadow profile use.
+    pub fn backing_bytes(&self) -> usize {
+        self.surface.pixels().len() * 4 + self.shadow.profile_bytes()
+    }
+
     pub fn new(id: WindowId, kind: AppKind, app: Box<dyn App>, frame: Rect) -> Result<Self, alloc::collections::TryReserveError> {
         let min = kind.min_size();
         let title = app.title();

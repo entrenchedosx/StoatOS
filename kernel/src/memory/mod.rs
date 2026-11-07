@@ -77,6 +77,22 @@ pub fn stats() -> MemoryStats {
 
 /// Initialises all memory management. Must be called once, early, with
 /// interrupts disabled and after the IDT is loaded (so faults are diagnosable).
+/// Returns the bootloader's own allocations (its heap, page tables, the memory
+/// map and responses, the files it read from the boot disk) to the frame
+/// allocator. Call only after everything copied what it needs from the
+/// bootloader's responses and no code can still reach that memory. Returns the
+/// bytes released.
+pub fn reclaim_bootloader_memory(boot: &BootInfo) -> u64 {
+    let mut bytes = 0;
+    for region in boot.memory_map.regions().iter().filter(|r| r.kind == crate::boot::RegionKind::BootloaderReclaimable) {
+        // SAFETY: the kernel runs on its own page tables, stacks, GDT and IDT and
+        // copied every bootloader response it needs into `BootInfo`; the
+        // direct map already covers these frames for the allocator's use.
+        bytes += unsafe { frames::reclaim(region.base, region.length) };
+    }
+    bytes
+}
+
 pub fn init(boot: &'static BootInfo) {
     set_hhdm_offset(boot.hhdm_offset);
     layout::check_against_hhdm(boot.hhdm_offset);
