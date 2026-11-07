@@ -20,7 +20,7 @@ impl Surface {
     pub fn try_new(width: i32, height: i32) -> Result<Self, alloc::collections::TryReserveError> {
         let (width, height) = (width.max(0), height.max(0));
         let mut pixels = Vec::new();
-        let length = (width as usize).checked_mul(height as usize).unwrap_or(usize::MAX);
+        let length = (width as usize).saturating_mul(height as usize);
         pixels.try_reserve_exact(length)?;
         pixels.resize(length, 0);
         Ok(Self { width, height, pixels })

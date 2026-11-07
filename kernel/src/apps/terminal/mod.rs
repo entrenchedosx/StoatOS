@@ -91,6 +91,12 @@ pub struct Terminal {
     focused: bool,
 }
 
+impl Default for Terminal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Terminal {
     pub fn new() -> Self {
         let mut term = Self {

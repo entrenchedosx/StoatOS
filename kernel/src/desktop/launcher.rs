@@ -58,7 +58,15 @@ impl Launcher {
     pub fn new(anchor_top: i32) -> Self {
         let height = PADDING + HEADER_H + AppKind::ALL.len() as i32 * ROW_H + FOOTER_H + PADDING;
         let panel = Rect::new(8, anchor_top - height - 10, WIDTH, height);
-        Self { open: false, panel, hover: None, selected: 0, shadow: BoxShadow::new(WIDTH, height, SHADOW_BLUR), query: String::new(), matches: AppKind::ALL.to_vec() }
+        Self {
+            open: false,
+            panel,
+            hover: None,
+            selected: 0,
+            shadow: BoxShadow::new(WIDTH, height, SHADOW_BLUR),
+            query: String::new(),
+            matches: AppKind::ALL.to_vec(),
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -179,29 +187,42 @@ impl Launcher {
                 self.close();
             }
             Key::Down => {
-                if count == 0 { return Outcome::Consumed; }
+                if count == 0 {
+                    return Outcome::Consumed;
+                }
                 self.selected = (self.selected + 1) % count;
                 self.hover = Some(Item::App(self.selected));
                 damage(self.panel);
             }
             Key::Up => {
-                if count == 0 { return Outcome::Consumed; }
+                if count == 0 {
+                    return Outcome::Consumed;
+                }
                 self.selected = (self.selected + count - 1) % count;
                 self.hover = Some(Item::App(self.selected));
                 damage(self.panel);
             }
             Key::Enter | Key::KeypadEnter => {
-                if count == 0 { return Outcome::Consumed; }
+                if count == 0 {
+                    return Outcome::Consumed;
+                }
                 damage(self.extent());
                 return self.activate(Item::App(self.selected));
             }
             Key::Backspace => {
-                if ev.modifiers.ctrl() { self.query.clear(); } else { self.query.pop(); }
+                if ev.modifiers.ctrl() {
+                    self.query.clear();
+                } else {
+                    self.query.pop();
+                }
                 self.filter();
                 damage(self.panel);
             }
             _ => {
-                if let Some(ch) = ev.character && !ch.is_control() && self.query.len() + ch.len_utf8() <= 48 {
+                if let Some(ch) = ev.character
+                    && !ch.is_control()
+                    && self.query.len() + ch.len_utf8() <= 48
+                {
                     self.query.push(ch);
                     self.filter();
                     damage(self.panel);
@@ -213,8 +234,10 @@ impl Launcher {
 
     fn filter(&mut self) {
         let query = self.query.to_ascii_lowercase();
-        self.matches = AppKind::ALL.into_iter().filter(|kind| kind.name().to_ascii_lowercase().contains(&query)
-            || kind.description().to_ascii_lowercase().contains(&query)).collect();
+        self.matches = AppKind::ALL
+            .into_iter()
+            .filter(|kind| kind.name().to_ascii_lowercase().contains(&query) || kind.description().to_ascii_lowercase().contains(&query))
+            .collect();
         self.selected = 0;
         self.hover = (!self.matches.is_empty()).then_some(Item::App(0));
         crate::log::info!("desktop", "launcher search \"{}\" matches={}", self.query, self.matches.len());
@@ -234,7 +257,12 @@ impl Launcher {
         icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
         c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "Tiger Desktop", palette::TEXT);
         let hint = if self.query.is_empty() { "Type to search applications" } else { &self.query };
-        c.draw_text(Fonts::SMALL, Point::new(header.x + 56, header.y + 32), hint, if self.query.is_empty() { palette::TEXT_DIM } else { theme.accent });
+        c.draw_text(
+            Fonts::SMALL,
+            Point::new(header.x + 56, header.y + 32),
+            hint,
+            if self.query.is_empty() { palette::TEXT_DIM } else { theme.accent },
+        );
         separator(&mut c, header.x, header.bottom() + 2, header.w);
 
         // Application rows.

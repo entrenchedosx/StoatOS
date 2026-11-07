@@ -216,7 +216,9 @@ pub fn run(opts: &Options) -> Result<()> {
         Some(other) => return err(format!("unknown --fault {other:?}; use pagefault, stack-overflow or oom")),
     };
     let mut features: Vec<&str> = fault_feature.into_iter().collect();
-    if !opts.graphical_apps { features.push("legacy-desktop"); }
+    if !opts.graphical_apps {
+        features.push("legacy-desktop");
+    }
     let image = match &opts.existing_image {
         Some(path) if path.is_file() => path.canonicalize()?,
         Some(path) => return err(format!("boot image does not exist: {}", path.display())),
@@ -229,7 +231,13 @@ pub fn run(opts: &Options) -> Result<()> {
         if opts.release { "release" } else { "debug" },
         if opts.tcg { "tcg" } else { "auto" },
         opts.memory_mib,
-        opts.fault.as_deref().unwrap_or(if opts.existing_image.is_some() { "baseline-v01" } else if opts.graphical_apps { "desktop02" } else { "legacy-desktop" }),
+        opts.fault.as_deref().unwrap_or(if opts.existing_image.is_some() {
+            "baseline-v01"
+        } else if opts.graphical_apps {
+            "desktop02"
+        } else {
+            "legacy-desktop"
+        }),
         if opts.reboot { "-reboot" } else { "" }
     );
     let label = format!("{label}-disk{}m", opts.data_mib);
@@ -327,7 +335,11 @@ pub fn run(opts: &Options) -> Result<()> {
         opts.memory_mib,
         opts.fault,
         opts.reboot,
-        opts.graphical_apps, opts.resolution, opts.data_mib, second_boot_run, boot_hash
+        opts.graphical_apps,
+        opts.resolution,
+        opts.data_mib,
+        second_boot_run,
+        boot_hash
     );
     for (name, ok, detail) in &report.rows {
         evidence.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));

@@ -59,18 +59,18 @@ unsafe impl GlobalAlloc for Allocator {
                     return block.as_ptr();
                 }
             }
-            if let Some(arena) = arenas.iter_mut().find(|arena| arena.base == 0) {
-                if let Some(base) = Self::pages(ARENA_PAGES) {
-                    arena.base = base;
-                    // SAFETY: the fresh private page range is unused and stays
-                    // mapped for the remaining lifetime of this process.
-                    unsafe {
-                        arena.heap.init(base as *mut u8, ARENA_PAGES * PAGE);
-                    }
-                    let block = arena.heap.allocate_first_fit(layout).map_or(ptr::null_mut(), NonNull::as_ptr);
-                    self.unlock();
-                    return block;
+            if let Some(arena) = arenas.iter_mut().find(|arena| arena.base == 0)
+                && let Some(base) = Self::pages(ARENA_PAGES)
+            {
+                arena.base = base;
+                // SAFETY: the fresh private page range is unused and stays
+                // mapped for the remaining lifetime of this process.
+                unsafe {
+                    arena.heap.init(base as *mut u8, ARENA_PAGES * PAGE);
                 }
+                let block = arena.heap.allocate_first_fit(layout).map_or(ptr::null_mut(), NonNull::as_ptr);
+                self.unlock();
+                return block;
             }
             self.unlock();
             return ptr::null_mut();
