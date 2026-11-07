@@ -82,7 +82,11 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     assert!(STORAGE_TEXT.set(storage).is_ok());
     let sysfs = GeneratedFs::new("sysfs")
         .with_file("mounts", || MOUNT_TEXT.expect("mount text").clone())
-        .with_file("storage", || STORAGE_TEXT.expect("storage text").clone())
+        .with_file("storage", || {
+            let mut text = STORAGE_TEXT.expect("storage text").clone();
+            text.push_str(&crate::drivers::virtio_blk::io_stats_text());
+            text
+        })
         .with_file("clock", || {
             crate::time::wall_clock().map(|t| format!("{}\n", t.unix_timestamp())).unwrap_or_else(|| String::from("unavailable\n"))
         })
@@ -96,6 +100,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("memmap", sysinfo::memmap_text)
         .with_file("interrupts", sysinfo::interrupts_text)
         .with_file("render", sysinfo::render_text)
+        .with_file("gui", crate::gui::status_text)
         .with_file("kmsg", sysinfo::kernel_log_text);
     vfs.mount("/sys", Box::new(sysfs)).expect("mounting /sys");
     for (point, name) in vfs.mounts() {

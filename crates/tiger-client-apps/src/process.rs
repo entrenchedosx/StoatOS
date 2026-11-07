@@ -6,8 +6,23 @@ pub fn spawn_path(path: &str) -> Result<u64, String> {
 pub fn kill(pid: u64) -> Result<(), String> {
     tiger_rt::kill(pid as usize).map_err(message)
 }
+/// Like [`kill`], but reports the kernel's error number for the caller to explain.
+pub fn kill_code(pid: u64) -> Result<(), i64> {
+    tiger_rt::kill(pid as usize).map_err(|error| error.0)
+}
 pub fn send_input(pid: u64, input: &[u8]) -> Result<(), String> {
     tiger_rt::send_input(pid as usize, input).map(|_| ()).map_err(message)
+}
+pub fn send_input_code(pid: u64, input: &[u8]) -> Result<(), i64> {
+    tiger_rt::send_input(pid as usize, input).map(|_| ()).map_err(|error| error.0)
+}
+/// Raw PROCESS_MESSAGES records; see `tiger_rt::process_messages`.
+pub fn messages() -> String {
+    let mut output = alloc::vec![0u8; 16 * 1024];
+    match tiger_rt::process_messages(&mut output) {
+        Ok(count) if count <= output.len() => String::from_utf8_lossy(&output[..count]).into_owned(),
+        _ => String::new(),
+    }
 }
 pub fn snapshot() -> String {
     let mut output = alloc::vec![0u8; 16 * 1024];

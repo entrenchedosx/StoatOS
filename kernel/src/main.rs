@@ -71,6 +71,7 @@ pub extern "C" fn kernel_main() -> ! {
 
     memory::init(boot);
     memory::selftest::run();
+    time::calibrate_tsc();
 
     let files = fs::init(boot.initramfs);
     log::info!("vfs", "root filesystem ready ({files} files from the initramfs)");
@@ -146,6 +147,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
         desktop.update(now_ms, uptime_secs, wall_clock);
 
         if let Some(action) = desktop.take_action() {
+            desktop.flush_settings();
             match action {
                 SystemAction::Shutdown => power::shutdown(),
                 SystemAction::Reboot => power::reboot(),

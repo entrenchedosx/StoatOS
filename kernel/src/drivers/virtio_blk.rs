@@ -5,7 +5,7 @@
 //! Only the disk whose GET_ID equals TIGERDATA is returned to the filesystem.
 
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{Ordering, fence};
+use core::sync::atomic::{AtomicU64, Ordering, fence};
 
 use tiger_vfs::snapshot::{BlockDevice, SECTOR_SIZE};
 use tiger_vfs::{Result, VfsError};
@@ -16,7 +16,27 @@ use x86_64::structures::paging::PhysFrame;
 use crate::memory::{frames, phys_to_virt};
 
 const DMA_PAGES: usize = 5;
-const POLL_LIMIT: usize = 2_000_000;
+/// Hang bound for one request, not an expected latency: a host flush of a large
+/// image can take hundreds of milliseconds, and the wait runs with interrupts
+/// masked, so the bound is wall-clock time rather than an iteration count.
+const REQUEST_TIMEOUT_MS: u64 = 10_000;
+const RESET_TIMEOUT_MS: u64 = 1_000;
+
+static REQUESTS: AtomicU64 = AtomicU64::new(0);
+static TOTAL_MICROS: AtomicU64 = AtomicU64::new(0);
+static SLOWEST_MICROS: AtomicU64 = AtomicU64::new(0);
+
+/// Request counters for `/sys/storage` (all zero when the TSC is uncalibrated
+/// apart from the request count).
+pub fn io_stats_text() -> alloc::string::String {
+    let requests = REQUESTS.load(Ordering::Relaxed);
+    let total = TOTAL_MICROS.load(Ordering::Relaxed);
+    alloc::format!(
+        "io_requests={requests}\nio_total_us={total}\nio_mean_us={}\nio_slowest_us={}\n",
+        total.checked_div(requests).unwrap_or(0),
+        SLOWEST_MICROS.load(Ordering::Relaxed)
+    )
+}
 const F_RO: u32 = 1 << 5;
 const F_FLUSH: u32 = 1 << 9;
 const MAX_TRANSFER: usize = 4096;
@@ -216,9 +236,11 @@ impl VirtioBlk {
             write_volatile(self.ptr(avail_offset + 2).cast::<u16>(), self.available);
         }
         fence(Ordering::SeqCst);
+        let started = crate::time::tsc_now();
         self.w16(16, 0);
         let mut completed = false;
-        for _ in 0..POLL_LIMIT {
+        let mut deadline = crate::time::Deadline::after_ms(REQUEST_TIMEOUT_MS);
+        while !deadline.expired() {
             // SAFETY: device owns used.idx, which is aligned and volatile.
             let used = unsafe { read_volatile(self.ptr(self.used_offset + 2).cast::<u16>()) };
             if used != self.used {
@@ -231,10 +253,17 @@ impl VirtioBlk {
             }
             core::hint::spin_loop();
         }
+        let micros = crate::time::tsc_micros_since(started);
+        REQUESTS.fetch_add(1, Ordering::Relaxed);
+        TOTAL_MICROS.fetch_add(micros, Ordering::Relaxed);
+        SLOWEST_MICROS.fetch_max(micros, Ordering::Relaxed);
         if !completed {
             self.poisoned = true;
             self.w8(18, self.r8(18) | 128);
-            crate::log::error!("virtio-blk", "bounded I/O timeout; device poisoned, DMA arena retained");
+            crate::log::error!(
+                "virtio-blk",
+                "no completion after {REQUEST_TIMEOUT_MS} ms (kind {kind}, sector {sector}); device poisoned, DMA arena retained"
+            );
             return Err(VfsError::Io);
         }
         fence(Ordering::SeqCst);
@@ -272,7 +301,8 @@ impl Drop for VirtioBlk {
         self.w8(18, 0);
         // A reset acknowledgement ends device ownership. If it never arrives,
         // deliberately leak the arena rather than allowing DMA use-after-free.
-        for _ in 0..POLL_LIMIT {
+        let mut deadline = crate::time::Deadline::after_ms(RESET_TIMEOUT_MS);
+        while !deadline.expired() {
             if self.r8(18) == 0 {
                 for page in 0..DMA_PAGES {
                     let frame = PhysFrame::containing_address(PhysAddr::new(self.dma.start_address().as_u64() + page as u64 * 4096));

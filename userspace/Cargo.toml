@@ -27,6 +27,36 @@ path = "src/tiger_notes.rs"
 test = false
 bench = false
 [[bin]]
+name = "tiger-settings"
+path = "src/tiger_settings.rs"
+test = false
+bench = false
+[[bin]]
+name = "tiger-about"
+path = "src/tiger_about.rs"
+test = false
+bench = false
+[[bin]]
+name = "tiger-processes"
+path = "src/tiger_processes.rs"
+test = false
+bench = false
+[[bin]]
+name = "cap-test"
+path = "src/cap_test.rs"
+test = false
+bench = false
+[[bin]]
+name = "gui-flood"
+path = "src/gui_flood.rs"
+test = false
+bench = false
+[[bin]]
+name = "exhaust-test"
+path = "src/exhaust_test.rs"
+test = false
+bench = false
+[[bin]]
 name = "gui-probe"
 path = "src/gui_probe.rs"
 test = false

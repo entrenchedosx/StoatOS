@@ -17,6 +17,7 @@ use alloc::{
     vec::Vec,
 };
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tiger_protocol::caps;
 use x86_64::{
     PhysAddr,
     registers::control::{Cr3, Cr3Flags},
@@ -27,6 +28,8 @@ const MAX_TASKS: usize = 32;
 const MAX_IO: usize = 64 * 1024;
 const HEAP_START: u64 = 0x6000_0000;
 const HEAP_END: u64 = 0x6400_0000;
+const EPERM: i64 = -1;
+const EACCES: i64 = -13;
 static SCHEDULER: Once<SpinLock<Scheduler>> = Once::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static DESKTOP_IDLE: AtomicBool = AtomicBool::new(false);
@@ -83,6 +86,8 @@ struct Task {
     stdin_len: usize,
     waited: bool,
     app_kind: Option<u32>,
+    /// Privileges granted by whoever created the process; see `tiger_protocol::caps`.
+    caps: u32,
     launch_arg: String,
 }
 
@@ -96,7 +101,7 @@ struct Scheduler {
 }
 
 impl Scheduler {
-    fn spawn(&mut self, name: &str, bytes: &[u8], parent: u64) -> Result<u64, &'static str> {
+    fn spawn(&mut self, name: &str, bytes: &[u8], parent: u64, identity: Option<(u32, u32)>) -> Result<u64, &'static str> {
         let slot = self.tasks.iter().position(|t| {
             t.pid != 0 && matches!(t.state, State::Terminated(_)) && t.space.is_none() && (t.waited || t.parent == 0 && self.verified)
         });
@@ -136,12 +141,10 @@ impl Scheduler {
             stdin: [0; 256],
             stdin_len: 0,
             waited: false,
-            app_kind: match name {
-                "tiger-terminal" => Some(0),
-                "tiger-files" => Some(1),
-                "tiger-notes" => Some(2),
-                _ => None,
-            },
+            // Only the desktop's own launcher assigns an identity and capabilities;
+            // an executable's name or a window request can never confer either.
+            app_kind: identity.map(|(kind, _)| kind),
+            caps: identity.map_or(0, |(_, caps)| caps),
             launch_arg: String::new(),
         };
         crate::log::info!(
@@ -201,7 +204,7 @@ impl Scheduler {
         task.state = State::Terminated(status);
         crate::log::info!("process", "exit pid={} {} status={status} preemptions={}", task.pid, task.name, task.preemptions);
         let pid = task.pid;
-        crate::gui::owner_exit(pid);
+        crate::gui::owner_exit_with_status(pid, status);
         self.waiters.cancel(index as u64);
         let tasks = &mut self.tasks;
         self.waiters.wake_all(pid, |waiter| {
@@ -264,6 +267,7 @@ pub fn init() {
         stdin_len: 0,
         waited: false,
         app_kind: None,
+        caps: tiger_protocol::caps::ALL,
         launch_arg: String::new(),
     };
     let scheduler = Scheduler {
@@ -287,20 +291,15 @@ pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
     let bytes = crate::fs::with(|vfs| vfs.read_file(path)).map_err(|_| "executable not found")?;
     let mut s = SCHEDULER.expect("scheduler").lock();
     let parent = s.tasks[s.current].pid;
-    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent)
+    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None)
 }
 
 pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &'static str> {
-    use crate::apps::AppKind;
-    let name = match kind {
-        AppKind::Terminal => "tiger-terminal",
-        AppKind::Files => "tiger-files",
-        AppKind::Notes => "tiger-notes",
-        _ => return Err("application has not migrated to userspace"),
-    };
+    let name = kind.executable();
     let bytes = crate::fs::with(|vfs| vfs.read_file(&format!("/bin/{name}.elf"))).map_err(|_| "application executable missing")?;
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let pid = s.spawn(name, &bytes, 0)?;
+    let kind_id = kind as u32;
+    let pid = s.spawn(name, &bytes, 0, Some((kind_id, tiger_protocol::caps::for_app(kind_id))))?;
     let task = s.tasks.iter_mut().find(|t| t.pid == pid).unwrap();
     task.launch_arg = arg.unwrap_or("").to_string();
     crate::log::info!("gui", "launched {name} as isolated pid={pid} arg={}", task.launch_arg);
@@ -312,10 +311,10 @@ pub fn is_alive(pid: u64) -> bool {
 }
 
 pub fn wake_gui(pid: u64) {
-    if let Some(s) = SCHEDULER.get() {
-        if let Some(task) = s.lock().tasks.iter_mut().find(|t| t.pid == pid && matches!(t.state, State::GuiWait(_))) {
-            task.state = State::Runnable;
-        }
+    if let Some(s) = SCHEDULER.get()
+        && let Some(task) = s.lock().tasks.iter_mut().find(|t| t.pid == pid && matches!(t.state, State::GuiWait(_)))
+    {
+        task.state = State::Runnable;
     }
 }
 
@@ -422,6 +421,19 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     tiger_vfs::path::normalize("/home/tiger", text).map_err(|_| -22)
 }
 
+/// A path the caller wants to create, change or delete. Unprivileged
+/// processes may only do that under `/home` and `/tmp`: the programs in `/bin`
+/// and the system configuration are not theirs to replace.
+fn user_mutable_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
+    let path = user_path(s, ptr, len)?;
+    if tiger_vfs::path::user_may_modify(&path) { Ok(path) } else { Err(EACCES) }
+}
+
+/// Fails with `EPERM` unless the running process holds `capability`.
+fn require(s: &Scheduler, capability: u32) -> Result<(), i64> {
+    if s.tasks[s.current].caps & capability == capability { Ok(()) } else { Err(EPERM) }
+}
+
 fn fs_error(error: tiger_vfs::VfsError) -> i64 {
     use tiger_vfs::VfsError as E;
     match error {
@@ -513,13 +525,13 @@ pub fn syscall(frame: &mut TrapFrame) {
                 Ok(bytes.len() as i64)
             }
             7 => {
-                let path = user_path(&s, a, b)?;
+                let path = user_mutable_path(&s, a, b)?;
                 let bytes = user_bytes(&s, c, d)?;
                 crate::fs::with(|vfs| vfs.write_file(&path, &bytes)).map_err(fs_error)?;
                 Ok(d as i64)
             }
             8 => {
-                let path = user_path(&s, a, b)?;
+                let path = user_mutable_path(&s, a, b)?;
                 crate::fs::with(|vfs| vfs.remove(&path)).map_err(fs_error)?;
                 Ok(0)
             }
@@ -527,7 +539,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 let path = user_path(&s, a, b)?;
                 let bytes = crate::fs::with(|vfs| vfs.read_file(&path)).map_err(|_| -2i64)?;
                 let parent = s.tasks[i].pid;
-                s.spawn(path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf"), &bytes, parent)
+                s.spawn(path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf"), &bytes, parent, None)
                     .map(|pid| pid as i64)
                     .map_err(|_| -12)
             }
@@ -625,7 +637,11 @@ pub fn syscall(frame: &mut TrapFrame) {
                     new_identity = Some(kind);
                 }
                 let result = crate::gui::syscall(pid, s.tasks[i].space.as_ref().unwrap(), frame.rax, a, b, c, d);
-                if result.is_ok() && let Some(kind) = new_identity { s.tasks[i].app_kind = Some(kind); }
+                if result.is_ok()
+                    && let Some(kind) = new_identity
+                {
+                    s.tasks[i].app_kind = Some(kind);
+                }
                 result
             }
             23 => {
@@ -652,7 +668,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                     return Err(-22);
                 }
                 let mut out = vec![0; length];
-                for (entry, record) in entries.iter().zip(out.chunks_exact_mut(272)) {
+                for (entry, record) in entries.iter().zip(out.as_chunks_mut::<272>().0) {
                     if entry.name.len() > 256 {
                         return Err(-22);
                     }
@@ -681,7 +697,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 user_output(&s, c, d, &out)
             }
             26 => {
-                let path = user_path(&s, a, b)?;
+                let path = user_mutable_path(&s, a, b)?;
                 crate::fs::with(|vfs| vfs.create_dir(&path)).map_err(fs_error)?;
                 Ok(0)
             }
@@ -706,6 +722,11 @@ pub fn syscall(frame: &mut TrapFrame) {
                     return Err(-13);
                 }
                 let target = s.tasks.iter().position(|t| t.pid == a && !matches!(t.state, State::Terminated(_))).ok_or(-2i64)?;
+                // A process may end itself and the processes it started; ending
+                // anyone else's takes the KILL_ANY capability.
+                if target != i && s.tasks[target].parent != s.tasks[i].pid {
+                    require(&s, caps::KILL_ANY)?;
+                }
                 s.end_task(target, 137);
                 if target == i {
                     reschedule = true;
@@ -714,8 +735,13 @@ pub fn syscall(frame: &mut TrapFrame) {
             }
             29 => {
                 let bytes = user_bytes(&s, b, c)?;
+                let sender = s.tasks[i].pid;
                 let task =
                     s.tasks.iter_mut().find(|t| t.pid == a && t.pid != 0 && !matches!(t.state, State::Terminated(_))).ok_or(-2i64)?;
+                // Input is only ever delivered to a process the sender started.
+                if task.parent != sender {
+                    return Err(EPERM);
+                }
                 if bytes.len() > task.stdin.len() - task.stdin_len {
                     return Err(-11);
                 }
@@ -724,12 +750,14 @@ pub fn syscall(frame: &mut TrapFrame) {
                 Ok(bytes.len() as i64)
             }
             30 => {
+                require(&s, caps::LAUNCH)?;
                 let kind = crate::apps::AppKind::ALL.get(a as usize).copied().ok_or(-22i64)?;
                 let arg = if c == 0 { None } else { Some(user_path(&s, b, c)?) };
                 shell_request(crate::apps::Request::Open { kind, arg })
             }
             31 => user_output(&s, a, b, s.tasks[i].launch_arg.as_bytes()),
             32 => {
+                require(&s, caps::POWER)?;
                 let request = match a {
                     0 => crate::apps::Request::Shutdown,
                     1 => crate::apps::Request::Reboot,
@@ -738,7 +766,13 @@ pub fn syscall(frame: &mut TrapFrame) {
                 shell_request(request)
             }
             33 => {
-                let text = format!("{}\n{}{}{}", crate::sysinfo::version_line(), crate::sysinfo::uptime_text(), crate::sysinfo::meminfo_text(), crate::sysinfo::display_text());
+                let text = format!(
+                    "{}\n{}{}{}",
+                    crate::sysinfo::version_line(),
+                    crate::sysinfo::uptime_text(),
+                    crate::sysinfo::meminfo_text(),
+                    crate::sysinfo::display_text()
+                );
                 user_output(&s, a, b, text.as_bytes())
             }
             34 | 35 => {
@@ -748,7 +782,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 let mut request = [0u8; 48];
                 s.tasks[i].space.as_ref().unwrap().copy_in(a, &mut request).map_err(|_| -14i64)?;
                 let field = |n: usize| u64::from_le_bytes(request[n * 8..n * 8 + 8].try_into().unwrap());
-                let path = user_path(&s, field(0), field(1))?;
+                let path = if frame.rax == 35 { user_mutable_path(&s, field(0), field(1))? } else { user_path(&s, field(0), field(1))? };
                 let (offset, buffer, length, flags) = (field(2), field(3), field(4), field(5));
                 if flags != 0 || length > MAX_IO as u64 || offset.checked_add(length).is_none() {
                     return Err(-22);
@@ -767,19 +801,41 @@ pub fn syscall(frame: &mut TrapFrame) {
                 }
             }
             36 => {
-                let path = user_path(&s, a, b)?;
+                let path = user_mutable_path(&s, a, b)?;
                 crate::fs::with(|vfs| vfs.truncate(&path, c)).map_err(fs_error)?;
                 Ok(0)
             }
             37 => {
-                let old = user_path(&s, a, b)?;
-                let new = user_path(&s, c, d)?;
+                let old = user_mutable_path(&s, a, b)?;
+                let new = user_mutable_path(&s, c, d)?;
                 crate::fs::with(|vfs| vfs.rename(&old, &new)).map_err(fs_error)?;
                 Ok(0)
             }
             38 => {
                 crate::fs::with(|vfs| vfs.sync()).map_err(fs_error)?;
                 Ok(0)
+            }
+            42 => {
+                // Status lines published by graphical processes with GUI_TEXT:
+                // each record is the PID, a newline, the message, then 0x1E.
+                let mut text = String::new();
+                for task in s.tasks.iter().filter(|t| !t.gui.is_empty() && !matches!(t.state, State::Terminated(_))) {
+                    text += &format!("{}\n{}\u{1e}", task.pid, task.gui);
+                }
+                user_output(&s, a, b, text.as_bytes())
+            }
+            40 => {
+                let text = crate::desktop::settings_channel::applied_text();
+                user_output(&s, a, b, text.as_bytes())
+            }
+            41 => {
+                require(&s, caps::SETTINGS)?;
+                if b > crate::desktop::settings_channel::MAX_SUBMISSION as u64 {
+                    return Err(-22);
+                }
+                let bytes = user_bytes(&s, a, b)?;
+                let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
+                crate::desktop::settings_channel::submit(text).map(|generation| generation as i64).map_err(|_| -22)
             }
             _ => Err(-38),
         }

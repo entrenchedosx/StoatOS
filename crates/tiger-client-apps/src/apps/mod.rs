@@ -10,10 +10,15 @@ use tiger_gfx::{
 };
 use tiger_input::{KeyEvent, PointerEvent};
 
+#[path = "../../../../kernel/src/apps/about.rs"]
+pub mod about;
 #[path = "../../../../kernel/src/apps/files.rs"]
 pub mod files;
 #[path = "../../../../kernel/src/apps/notes.rs"]
 pub mod notes;
+pub mod processes;
+#[path = "../../../../kernel/src/apps/settings.rs"]
+pub mod settings;
 #[path = "../../../../kernel/src/apps/terminal/mod.rs"]
 pub mod terminal;
 
@@ -54,7 +59,9 @@ impl AppKind {
             Self::Terminal => Box::new(terminal::Terminal::new()),
             Self::Files => Box::new(files::Files::new(arg)),
             Self::Notes => Box::new(notes::Notes::new(arg)),
-            _ => panic!("application is not yet migrated"),
+            Self::Settings => Box::new(settings::SettingsApp::new()),
+            Self::About => Box::new(about::About::new()),
+            Self::Status => Box::new(processes::Processes::new()),
         }
     }
 }
