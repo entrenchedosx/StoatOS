@@ -36,6 +36,9 @@ unsafe impl<T: Send> Send for SpinLock<T> {}
 pub struct SpinLockGuard<'a, T> {
     lock: &'a SpinLock<T>,
     irq_was_enabled: bool,
+    /// When the lock was taken with interrupts on (zero otherwise): how long
+    /// interrupts stay disabled is what `/sys/latency` reports.
+    started: u64,
 }
 
 impl<T> SpinLock<T> {
@@ -62,7 +65,7 @@ impl<T> SpinLock<T> {
                 panic!("deadlock: spin lock `{}` could not be acquired", self.name);
             }
         }
-        SpinLockGuard { lock: self, irq_was_enabled }
+        SpinLockGuard { lock: self, irq_was_enabled, started: if irq_was_enabled { crate::latency::now() } else { 0 } }
     }
 
     /// Attempts to acquire the lock without spinning.
@@ -70,7 +73,7 @@ impl<T> SpinLock<T> {
         let irq_was_enabled = arch::interrupts_enabled();
         arch::disable_interrupts();
         if self.locked.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-            Some(SpinLockGuard { lock: self, irq_was_enabled })
+            Some(SpinLockGuard { lock: self, irq_was_enabled, started: if irq_was_enabled { crate::latency::now() } else { 0 } })
         } else {
             if irq_was_enabled {
                 arch::enable_interrupts();
@@ -98,6 +101,9 @@ impl<T> DerefMut for SpinLockGuard<'_, T> {
 impl<T> Drop for SpinLockGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
+        if self.started != 0 {
+            crate::latency::note(crate::latency::Section::Lock(self.lock.name), self.started);
+        }
         if self.irq_was_enabled {
             arch::enable_interrupts();
         }

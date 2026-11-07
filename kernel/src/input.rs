@@ -18,13 +18,15 @@ const BLANK: InputEvent = InputEvent::Pointer(PointerEvent { kind: PointerKind::
 
 struct Queue {
     events: [InputEvent; CAPACITY],
+    /// When each event was queued (a `latency::now()` reading), for latency statistics.
+    stamps: [u64; CAPACITY],
     head: usize,
     len: usize,
 }
 
 impl Queue {
     const fn new() -> Self {
-        Self { events: [BLANK; CAPACITY], head: 0, len: 0 }
+        Self { events: [BLANK; CAPACITY], stamps: [0; CAPACITY], head: 0, len: 0 }
     }
 
     fn push(&mut self, event: InputEvent) -> bool {
@@ -40,13 +42,16 @@ impl Queue {
                 && old.buttons == new.buttons
             {
                 self.events[last] = event;
+                self.stamps[last] = crate::latency::now();
                 return true;
             }
         }
         if self.len == CAPACITY {
             return false;
         }
-        self.events[(self.head + self.len) % CAPACITY] = event;
+        let at = (self.head + self.len) % CAPACITY;
+        self.events[at] = event;
+        self.stamps[at] = crate::latency::now();
         self.len += 1;
         true
     }
@@ -56,6 +61,7 @@ impl Queue {
             return None;
         }
         let event = self.events[self.head];
+        crate::latency::note_input(self.stamps[self.head]);
         self.head = (self.head + 1) % CAPACITY;
         self.len -= 1;
         Some(event)

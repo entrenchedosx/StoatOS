@@ -496,6 +496,61 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.type_line("echo after-exhaustion")?;
     d.expect("the desktop and Terminal keep working after resource exhaustion", mark, "terminal: exec: echo after-exhaustion");
 
+    // ---- the desktop keeps working during sustained disk I/O ----
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/io-load.elf")?;
+    d.expect("sustained 16 MiB file I/O starts", mark, "io-load start");
+    // While the disk is busy: type commands, switch windows, move the pointer.
+    for round in 0..5 {
+        focus(&mut d, files)?;
+        d.goto((300 + round * 40, 300))?;
+        focus(&mut d, terminal)?;
+        d.type_line(&format!("echo during-io-{round}"))?;
+    }
+    let load = d.guest.wait_after(mark, "io-load PASS", Duration::from_secs(120));
+    d.report.check(
+        "16 MiB written, flushed and read back byte for byte under load",
+        load.is_ok(),
+        load.as_ref().err().map_or(String::new(), |e| e.to_string()),
+    );
+    if let Ok(tail) = &load {
+        let line = tail.lines().find(|line| line.contains("io-load PASS")).unwrap_or("");
+        let get = |key: &str| value(line, key).unwrap_or("?");
+        let probe = tail.lines().find(|line| line.contains("tick-probe result")).unwrap_or("");
+        let probe_get = |key: &str| value(probe, key).unwrap_or("?");
+        // Typed commands the Terminal executed while the transfer was running.
+        let running = tail.split("io-load PASS").next().unwrap_or("");
+        let during = (0..5).filter(|round| running.contains(&format!("terminal: exec: echo during-io-{round}"))).count();
+        d.report.check(
+            "typing, window switching and pointer motion proceed during the transfer",
+            during >= 1,
+            format!(
+                "{during}/5 typed commands ran before the write finished; write_ms={} read_ms={} slowest_call_ms={} \
+                 tick_probe: wakeups={} max_gap_ms={} mean_gap_ms_x10={}; kernel: irq_off_max_us={} (syscall {} / lock {}) \
+                 sections_over_1ms={} input_events={} input_latency_max_us={} io_requests={} io_interrupts={}",
+                get("write_ms"),
+                get("read_ms"),
+                get("slowest_call_ms"),
+                probe_get("wakeups"),
+                probe_get("max_gap_ms"),
+                probe_get("mean_gap_ms_x10"),
+                get("irq_off_max_us"),
+                get("irq_off_syscall_max_us"),
+                get("irq_off_lock_max_us"),
+                get("irq_off_over_1ms"),
+                get("input_events"),
+                get("input_latency_max_us"),
+                get("io_requests"),
+                get("io_interrupts"),
+            ),
+        );
+    }
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("echo after-io-load")?;
+    d.expect("the Terminal still answers after the load", mark, "terminal: exec: echo after-io-load");
+
     // ---- Tiger About, Settings and Processes as isolated processes ----
     focus(&mut d, terminal)?;
     let mark = d.mark();

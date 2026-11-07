@@ -105,6 +105,14 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("render", sysinfo::render_text)
         .with_file("gui", crate::gui::status_text)
         .with_file("memory", sysinfo::memory_report_text)
+        .with_file("latency", crate::latency::report)
+        // Reading this file returns the report and starts a new measurement
+        // interval, so a test can time one operation.
+        .with_file("latency-reset", || {
+            let report = crate::latency::report();
+            crate::latency::reset();
+            report
+        })
         .with_file("kmsg", sysinfo::kernel_log_text);
     vfs.mount("/sys", Box::new(sysfs)).expect("mounting /sys");
     for (point, name) in vfs.mounts() {

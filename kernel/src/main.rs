@@ -24,6 +24,7 @@ mod faults;
 mod fs;
 mod gui;
 mod input;
+mod latency;
 mod log;
 mod memory;
 mod panic;

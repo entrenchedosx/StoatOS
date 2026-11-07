@@ -74,6 +74,7 @@ pub fn calibrate_tsc() {
         return;
     }
     TSC_PER_US.store(per_us, Ordering::Relaxed);
+    crate::latency::enable(per_us);
     crate::log::info!("time", "TSC calibrated against PIT channel 2: {per_us} MHz");
 }
 
