@@ -194,7 +194,21 @@ impl Guest {
         loop {
             let log = self.log();
             let tail = tail_from(&log, from);
-            if tail.contains(needle) {
+            if let Some(position) = tail.find(needle) {
+                // The serial file is read while the guest is still writing it, so
+                // the match can be a line's first half. Callers parse the rest
+                // of the line; give the guest a moment to finish writing it.
+                if !tail[position..].contains('\n') {
+                    for _ in 0..20 {
+                        std::thread::sleep(Duration::from_millis(50));
+                        let log = self.log();
+                        if tail_from(&log, from).get(position..).is_some_and(|rest| rest.contains('\n')) {
+                            break;
+                        }
+                    }
+                    let log = self.log();
+                    return Ok(tail_from(&log, from).to_string());
+                }
                 return Ok(tail.to_string());
             }
             if let Some(status) = self.child.try_wait()? {

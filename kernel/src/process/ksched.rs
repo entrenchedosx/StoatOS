@@ -230,12 +230,7 @@ fn fs_worker() -> ! {
     loop {
         let job = next_fs_job();
         // A process killed while its request waited needs no answer.
-        let waiting = SCHEDULER
-            .expect("scheduler")
-            .lock()
-            .tasks
-            .iter()
-            .any(|t| t.pid == job.pid && t.state == State::FsWait(job.id));
+        let waiting = SCHEDULER.expect("scheduler").lock().tasks.iter().any(|t| t.pid == job.pid && t.state == State::FsWait(job.id));
         if !waiting {
             continue;
         }

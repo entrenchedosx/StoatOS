@@ -252,7 +252,10 @@ impl Scheduler {
             return preferred;
         }
         let len = self.tasks.len();
-        (1..=len).map(|offset| (old + offset) % len).find(|&i| i != self.idle && self.tasks[i].state == State::Runnable).unwrap_or(self.idle)
+        (1..=len)
+            .map(|offset| (old + offset) % len)
+            .find(|&i| i != self.idle && self.tasks[i].state == State::Runnable)
+            .unwrap_or(self.idle)
     }
 
     fn terminate(&mut self, status: i64) {
@@ -640,7 +643,9 @@ pub fn syscall(frame: &mut TrapFrame) {
                 let length = d as i64;
                 s.defer_fs(
                     i,
-                    Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.write_file(&path, &bytes)).map(|()| length).map_err(fs_error))),
+                    Box::new(move || {
+                        FsOutcome::Done(crate::fs::with(|vfs| vfs.write_file(&path, &bytes)).map(|()| length).map_err(fs_error))
+                    }),
                 )
             }
             8 => {
@@ -652,10 +657,9 @@ pub fn syscall(frame: &mut TrapFrame) {
                 s.defer_fs(
                     i,
                     Box::new(move || match crate::fs::with(|vfs| vfs.read_file(&path)) {
-                        Ok(image) => FsOutcome::Spawn {
-                            name: path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string(),
-                            image,
-                        },
+                        Ok(image) => {
+                            FsOutcome::Spawn { name: path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string(), image }
+                        }
                         Err(_) => FsOutcome::Done(Err(-2)),
                     }),
                 )
@@ -824,12 +828,14 @@ pub fn syscall(frame: &mut TrapFrame) {
                 s.defer_fs(
                     i,
                     Box::new(move || {
-                        let info = crate::fs::with(|vfs| Ok::<_, tiger_vfs::VfsError>((vfs.metadata(&path)?, vfs.space(&path)?))).map_err(fs_error);
+                        let info = crate::fs::with(|vfs| Ok::<_, tiger_vfs::VfsError>((vfs.metadata(&path)?, vfs.space(&path)?)))
+                            .map_err(fs_error);
                         match info {
                             Ok((meta, space)) => {
                                 let mut out = alloc::vec![0u8; 40];
                                 out[..8].copy_from_slice(&meta.size.to_le_bytes());
-                                out[8..12].copy_from_slice(&(if meta.kind == tiger_vfs::NodeKind::File { 0u32 } else { 1u32 }).to_le_bytes());
+                                out[8..12]
+                                    .copy_from_slice(&(if meta.kind == tiger_vfs::NodeKind::File { 0u32 } else { 1u32 }).to_le_bytes());
                                 out[12..16].copy_from_slice(&u32::from(meta.read_only).to_le_bytes());
                                 out[16..20].copy_from_slice(&u32::from(space.persistent).to_le_bytes());
                                 out[24..32].copy_from_slice(&space.total_bytes.to_le_bytes());
@@ -988,12 +994,18 @@ pub fn syscall(frame: &mut TrapFrame) {
             36 => {
                 let path = user_mutable_path(&s, a, b)?;
                 let length = c;
-                s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.truncate(&path, length)).map(|()| 0).map_err(fs_error))))
+                s.defer_fs(
+                    i,
+                    Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.truncate(&path, length)).map(|()| 0).map_err(fs_error))),
+                )
             }
             37 => {
                 let old = user_mutable_path(&s, a, b)?;
                 let new = user_mutable_path(&s, c, d)?;
-                s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.rename(&old, &new)).map(|()| 0).map_err(fs_error))))
+                s.defer_fs(
+                    i,
+                    Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.rename(&old, &new)).map(|()| 0).map_err(fs_error))),
+                )
             }
             38 => s.defer_fs(i, Box::new(|| FsOutcome::Done(crate::fs::with(|vfs| vfs.sync()).map(|()| 0).map_err(fs_error)))),
             42 => {
