@@ -236,3 +236,43 @@ reuse retired blocks. They inject failures at all 18 sector-write boundaries of
 a two-block update and at both flush boundaries, corrupt metadata/data, reject
 malformed references and unknown nonblank media, and mount a v1 document without
 conversion. See the integration report for actual QEMU large-file/reboot results.
+
+## Block I/O path (TigerOS 0.3)
+
+File system system calls are queued to a kernel worker thread (`kfs`) and the
+caller sleeps; the worker runs the VFS with interrupts enabled behind a *sleeping*
+mutex, so the disk wait no longer happens inside the trap with interrupts off.
+
+* **Driver.** virtio-blk (legacy PCI transport) keeps up to eight requests in
+  flight; each owns three descriptors, a 16-byte header, a status byte and a 4 KiB
+  DMA buffer. A multi-block transfer submits up to eight 4 KiB requests and then
+  waits for them in order. Writes copy straight from the caller's slice into the DMA
+  buffer (no intermediate copy).
+* **Completion.** The device interrupt handler acknowledges the device, reaps the
+  used ring under the queue lock and wakes the sleeping thread after releasing it.
+  Completion arrives as an **MSI-X message** to the boot CPU's local APIC (vector
+  `0x50`, acknowledged at the APIC): QEMU's q35 machine routes legacy INTx only
+  through the IOAPIC, which TigerOS does not drive, so the PIC line never fires
+  there (measured: zero interrupts). The PCI INTx line through the PIC is kept as
+  the fallback. A boot self-test reads one sector and logs whether an interrupt
+  really arrived; if not, `/sys/storage` reports `io_irq_mode=polled`.
+* **Waiting.** A waiter first spins up to 150 us on the used ring (the emulated
+  device usually has the answer by then), then marks itself asleep *while still
+  holding the queue lock* and yields. A completion after that point finds a sleeper
+  to wake; one before it is seen by the re-check. A timed wake (10 ms, 1 ms when no
+  interrupt works) re-reads the ring so a lost interrupt cannot hang the thread.
+* **Failure.** A request with no completion after 10 s resets the device, rebuilds
+  the queue and fails the waiters; the driver then repeats the whole transfer
+  (read, write or flush) once. If the device does not reset it is marked dead and every later request fails
+  with `EIO`. `cargo xtask disk-fault` builds a kernel that stops notifying the
+  device after 500 writes to prove this path under the full scenario.
+* **Before the scheduler runs** (the boot mount) and anywhere sleeping is not allowed,
+  completion is polled against a wall-clock deadline.
+* **Statistics** (`/sys/storage`): requests, mean and slowest latency, interrupt
+  mode and count, completions by interrupt / spin / timed poll, sleeps, requests in
+  flight now and at peak, timeouts and recoveries.
+
+Limits: one disk, one queue, one CPU; the VFS lock is still one lock, so the desktop
+thread's own file access (Files, Notes) waits behind a running worker job; no
+request merging, reordering or caching; no hardware other than QEMU's virtio-blk has
+been tried; the INTx fallback has not been exercised (MSI-X worked).

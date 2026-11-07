@@ -20,8 +20,8 @@ Ring 3 Rust ELF programs with private address spaces and a persistent data disk.
 
 > **Current scope.** All six desktop applications run as separate Ring 3 ELF
 > processes with their own address spaces, talking to a kernel compositor through
-> a bounded, ownership-checked window protocol (copied pixel tiles, not shared
-> memory). The compositor, window manager, VFS and drivers are still kernel code,
+> a bounded, ownership-checked window protocol (shared, kernel-protected pixel
+> buffers with a copying fallback). The compositor, window manager, VFS and drivers are still kernel code,
 > so this is a monolithic kernel with isolated applications, not a microkernel.
 > `/home` persists on a separate virtio disk (Tiger COW FS v2). Single CPU, tested
 > only under QEMU TCG: no physical-hardware, acceleration or crash-consistency

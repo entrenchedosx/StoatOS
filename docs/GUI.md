@@ -208,3 +208,49 @@ the runtime allocator and toolkit compile for the real userspace target.
 These host checks do not by themselves establish GUI isolation, focus,
 preemption, clipboard behavior or crash recovery. See `VALIDATION.md` and the
 captured QEMU integration results for the actually exercised end-to-end paths.
+
+## Shared-memory surfaces (syscalls 43-45)
+
+A client asks for shared buffers with `SURFACE_MAP`; the copying protocol above
+stays available as the fallback and is what a window uses if the map is refused
+(no contiguous run of that size, or the surface budget is spent).
+
+* **Layout.** One physically contiguous, zeroed run holds two equal buffers of
+  `stride x height` ARGB pixels, mapped user read/write and never executable at
+  `0x4000_0000 + slot * 16 MiB` (a slot per window, eight per process). The reply
+  (`SurfaceInfo`: address, width, height, stride, buffers, back index, buffer
+  bytes) is checked for consistency by the runtime before any pixel is touched.
+* **Frame protocol.** The compositor reads only the *front* buffer; the client
+  draws only into the *back* buffer. `SURFACE_PRESENT {buffer, flags, x, y, w, h}`
+  must name the back buffer and a non-empty rectangle inside the window (every sum
+  is overflow-checked); the kernel makes it the front buffer, records the damage
+  and returns the new back index. Unless the client passes `PRESENT_FULL_REDRAW`,
+  the damaged rectangle is first copied into the buffer being retired, so the back
+  buffer always holds the last frame and incremental drawing works.
+* **Tearing.** The compositor copies the front buffer in 32-row bands, taking the
+  window-server lock for each band. A flip between bands restarts the walk (at
+  most three times; after that the frame is finished from whatever is front and the
+  window is repainted next frame), so a composed frame does not mix two presented
+  frames. On one CPU the client cannot run while a band is copied. A client that
+  writes the buffer it has already presented can tear only its own window.
+  Copied pixels are forced opaque, as in the copying path.
+* **Resize.** The desktop gives the window a new run (the overlapping area of the
+  old front buffer is carried over). The client's old mapping stays valid, because
+  its own reference keeps the frames alive; presents against it return `2` and are
+  ignored. The resize event makes the runtime map again, which replaces the old
+  mapping.
+* **Lifetime.** The window server and each mapping hold references to the run; the
+  frames return to the allocator when the last one is released: on
+  `WINDOW_DESTROY`, when the desktop closes the window, when the process exits or is
+  killed, and after a crash. Frames are zeroed when allocated, so a new surface
+  never shows what the frames held before.
+* **Budget.** A shared surface counts twice (two buffers) against the 32 MiB
+  surface budget; a refused map changes nothing and the window keeps copying.
+
+Other system calls never accept a pointer into a mapped surface (`-14`): the
+kernel does not treat the mapping as ordinary user memory.
+
+`/sys/gui` reports `presents`, `presents_shared`, `present_copy_bytes`,
+`present_sync_bytes`, `compose_paints`, `compose_us`, `compose_bytes`,
+`shared_windows`, `shared_runs`, `shared_kib`, `shared_peak_kib` and, per window,
+`backing=shared|copy`.

@@ -6,6 +6,52 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## TigerOS 0.3 verification (interrupt-driven storage, memory floor, shared surfaces)
+
+Run from the tree that carries this file; logs are in `build/claude/f03/` and
+`build/claude/a03/` (ignored by git). Same machine and caveats as above: QEMU 11.1,
+OVMF, q35, one vCPU, software-emulated host accelerator fallback, no real hardware.
+Measured before/after figures are in [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md).
+
+Quality gates: `cargo fmt --all -- --check`, `cargo clippy --workspace --exclude
+tiger-userspace --all-targets -D warnings`, the same for `tiger-kernel` (also with
+`--features fault-test-disk`) and `tiger-userspace` on `x86_64-unknown-none`: all
+pass. `cargo xtask test`: **303 host tests passed, 0 failed** (17 test binaries).
+
+| Command | Result |
+| --- | --- |
+| `cargo xtask smoke` (kernel-hosted desktop, reboot persistence) | 94 of 94 |
+| `cargo xtask smoke02` (six isolated apps, reboot persistence), 256 MiB | 138 of 138 |
+| `cargo xtask smoke02 --mem 128` (debug) | 138 of 138 |
+| `cargo xtask smoke02 --release --mem 128` | 138 of 138 |
+| `cargo xtask gui-fault` | 47 of 47 |
+| `cargo xtask disk-fault` (device stalled after 500 writes: timeout, reset, retry) | 139 of 139 |
+| `cargo xtask smoke --fault pagefault` / `stack-overflow` / `oom` | 8 of 8 each |
+| `cargo xtask smoke02 --mem 124`, `120`, `112`, `104`, `96`, `64` | the kernel never starts (the serial log ends after the firmware's boot line); sizes between 124 and 128 were not tried |
+
+A 512 MiB debug run of the final scenario
+(138 of 138) preceded the last formatting commit; every other row above ran on the
+final kernel.
+
+New scenarios in smoke02 (138 checks, up from 119): the 16 MiB x 4 file load with
+typing, window switching and pointer motion (5 of 5 commands ran, disk requests
+completed by interrupt, no timeout), the hostile shared-surface client, and the
+presentation benchmark (three runs). `disk-fault` additionally requires exactly one
+injected timeout. Not run on the final tree: a long-duration soak (the longest run is
+the scenario itself, about 5 minutes of guest time), a block-device failure test other
+than the injected stall, and a dedicated stress of the interrupt/sleep race beyond the
+42,000 interrupts of the load test.
+
+Defects found by running the tests during this work:
+
+| Found by | Defect | Fix |
+| --- | --- | --- |
+| first interrupt-driven run | the disk's interrupt line was unmasked before the PIC was initialised, and `pic::init` masks every line | enabled after the PIC and local APIC are set up |
+| second run | still zero interrupts: on q35 legacy INTx is routed only through the IOAPIC | MSI-X to the local APIC, INTx kept as the fallback, boot self-test that reports which one works |
+| same runs | with no interrupt the 10 ms re-check woke only at scheduling quanta: one 16 MiB pass took 107 s | 150 us spin first, expired timed sleeps woken on every tick |
+| smoke02 | the harness matched the first half of a log line and parsed empty fields | `wait_after` waits for the end of the line |
+| first surface probe | leak check compared free frames, which the growing kernel heap legitimately lowers | compare the kernel's own shared-run and shared-frame counters |
+
 ## State at the start of this session
 
 The 0.2 work of the previous agent was imported unchanged as a checkpoint
