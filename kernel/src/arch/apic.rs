@@ -7,7 +7,7 @@
 //! the classic *virtual wire* setup — or no legacy interrupt would ever reach
 //! the CPU.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use x86_64::registers::model_specific::Msr;
 

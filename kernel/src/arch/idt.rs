@@ -130,11 +130,7 @@ impl TrapFrame {
     /// A context that starts in the kernel at `entry` on the stack ending at
     /// `stack`, with interrupts enabled. Used for kernel threads.
     pub fn kernel(entry: u64, stack: u64) -> Self {
-        Self {
-            cs: u64::from(gdt::kernel_code_selector().0),
-            ss: u64::from(gdt::kernel_data_selector().0),
-            ..Self::user(entry, stack)
-        }
+        Self { cs: u64::from(gdt::kernel_code_selector().0), ss: u64::from(gdt::kernel_data_selector().0), ..Self::user(entry, stack) }
     }
 
     pub fn is_user(&self) -> bool {

@@ -365,7 +365,8 @@ impl Queue {
         let dma = frames::alloc_contiguous(layout.pages, 1).ok_or(VfsError::NoSpace)?;
         if dma.start_address().as_u64() >> 12 > u64::from(u32::MAX) {
             // SAFETY: nothing else references the frames just allocated.
-            (0..layout.pages).for_each(|page| unsafe { frames::free(PhysFrame::containing_address(dma.start_address() + page as u64 * 4096)) });
+            (0..layout.pages)
+                .for_each(|page| unsafe { frames::free(PhysFrame::containing_address(dma.start_address() + page as u64 * 4096)) });
             return Err(VfsError::Unsupported);
         }
         let mut queue = Self {
@@ -437,7 +438,13 @@ impl Queue {
             }
         }
         let has_data = kind != REQ_FLUSH;
-        self.descriptor(first, self.dma_address(header), HEADER_BYTES as u32, 1, if has_data { first as u16 + 1 } else { first as u16 + 2 });
+        self.descriptor(
+            first,
+            self.dma_address(header),
+            HEADER_BYTES as u32,
+            1,
+            if has_data { first as u16 + 1 } else { first as u16 + 2 },
+        );
         if has_data {
             // Descriptor flags: 1 = NEXT, 2 = WRITE (device writes into the buffer).
             let device_writes = kind != REQ_WRITE;
@@ -542,7 +549,9 @@ impl Drop for Queue {
             if self.r8(REG_STATUS) == 0 {
                 for page in 0..self.layout.pages {
                     // SAFETY: the reset was acknowledged and no request is outstanding.
-                    unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(self.dma.start_address().as_u64() + page as u64 * 4096))) };
+                    unsafe {
+                        frames::free(PhysFrame::containing_address(PhysAddr::new(self.dma.start_address().as_u64() + page as u64 * 4096)))
+                    };
                 }
                 return;
             }
@@ -697,11 +706,7 @@ fn part_range(part: usize, total: usize) -> core::ops::Range<usize> {
 /// outstanding one. After the first error nothing new is submitted, but every
 /// request already in flight is still waited for, so no slot or buffer is
 /// abandoned while the device may still use it.
-fn pipeline(
-    parts: usize,
-    mut start: impl FnMut(usize) -> Result<usize>,
-    mut finish: impl FnMut(usize, usize) -> Result<()>,
-) -> Result<()> {
+fn pipeline(parts: usize, mut start: impl FnMut(usize) -> Result<usize>, mut finish: impl FnMut(usize, usize) -> Result<()>) -> Result<()> {
     let mut ring = [(0usize, 0usize); SLOTS];
     let (mut head, mut count, mut next) = (0usize, 0usize, 0usize);
     let mut first_error = None;
@@ -909,7 +914,11 @@ pub fn enable_interrupt() {
             queue.bind_msix_vector();
             if queue.msix {
                 IRQ_MODE.store(MODE_MSIX, Ordering::Relaxed);
-                crate::log::info!("virtio-blk", "completion interrupt: MSI-X vector {MSI_VECTOR:#x} to local APIC {}", crate::arch::apic::id());
+                crate::log::info!(
+                    "virtio-blk",
+                    "completion interrupt: MSI-X vector {MSI_VECTOR:#x} to local APIC {}",
+                    crate::arch::apic::id()
+                );
                 return;
             }
         }
@@ -982,7 +991,10 @@ pub fn discover_data() -> Option<VirtioBlk> {
                             if line < 16 {
                                 IRQ_LINE.store(u64::from(line), Ordering::Relaxed);
                             } else {
-                                crate::log::warn!("virtio-blk", "no usable interrupt line ({line}); completion is polled by sleeping waiters");
+                                crate::log::warn!(
+                                    "virtio-blk",
+                                    "no usable interrupt line ({line}); completion is polled by sleeping waiters"
+                                );
                             }
                             return Some(VirtioBlk { sectors });
                         }
