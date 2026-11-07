@@ -45,6 +45,54 @@ fn node_kind(value: u32) -> NodeKind {
 /// shortened on a character boundary so `name + suffix` stays inside the
 /// filesystem's 255-byte component limit; otherwise saving a long-named large
 /// file would fail before the atomic rename could protect the original.
+fn decode_dir_record(record: &DirRecord) -> Result<DirEntry> {
+    if record.kind > 1 || record.name_len as usize > record.name.len() {
+        return Err(VfsError::Io);
+    }
+    let name = core::str::from_utf8(&record.name[..record.name_len as usize]).map_err(|_| VfsError::Io)?;
+    tiger_vfs::path::validate_name(name).map_err(|_| VfsError::Io)?;
+    Ok(DirEntry { name: name.to_string(), kind: node_kind(record.kind), size: record.size })
+}
+
+/// Collects a directory through the paged READ_AT interface. Each page re-lists
+/// the directory in the kernel, so entries added or removed during iteration can
+/// shift later pages; this is a best-effort walk, not a stable snapshot.
+fn read_dir_pages(mut fetch: impl FnMut(u64, &mut [DirRecord]) -> Result<usize>) -> Result<Vec<DirEntry>> {
+    let capacity = CHUNK / core::mem::size_of::<DirRecord>();
+    let mut records = alloc::vec![DirRecord::default(); capacity];
+    let mut entries = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let count = fetch(offset, &mut records)?;
+        if count > records.len() {
+            return Err(VfsError::Io);
+        }
+        if count == 0 {
+            break;
+        }
+        for record in &records[..count] {
+            entries.push(decode_dir_record(record)?);
+        }
+        offset += (count * core::mem::size_of::<DirRecord>()) as u64;
+        // The kernel returns full records and a short page only at end-of-dir.
+        if count < records.len() {
+            break;
+        }
+    }
+    Ok(entries)
+}
+
+fn merge_append(existing: &[u8], data: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let total = existing.len().checked_add(data.len()).ok_or(VfsError::NoSpace)?;
+    if total > limit {
+        return Err(VfsError::NoSpace);
+    }
+    let mut combined = Vec::with_capacity(total);
+    combined.extend_from_slice(existing);
+    combined.extend_from_slice(data);
+    Ok(combined)
+}
+
 fn staging_path(path: &str, pid: usize) -> String {
     let suffix = format!(".tiger-save-{pid}");
     let Some((parent, name)) = tiger_vfs::path::split_parent(path) else {
@@ -72,24 +120,7 @@ impl UserFs {
         self.metadata(path).is_ok_and(|m| m.kind == NodeKind::Directory)
     }
     pub fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
-        let empty = DirRecord::default();
-        // ABI v2 limits one listing to the 64 KiB transfer bound (240 records).
-        let mut records = alloc::vec![empty; CHUNK / core::mem::size_of::<DirRecord>()];
-        match tiger_rt::read_dir(path, &mut records) {
-            Ok(count) if count <= records.len() => records[..count]
-                .iter()
-                .map(|record| {
-                    if record.kind > 1 || record.name_len as usize > record.name.len() {
-                        return Err(VfsError::Io);
-                    }
-                    let name = core::str::from_utf8(&record.name[..record.name_len as usize]).map_err(|_| VfsError::Io)?;
-                    tiger_vfs::path::validate_name(name).map_err(|_| VfsError::Io)?;
-                    Ok(DirEntry { name: name.to_string(), kind: node_kind(record.kind), size: record.size })
-                })
-                .collect(),
-            Err(e) => Err(error(e)),
-            _ => Err(VfsError::Io),
-        }
+        read_dir_pages(|offset, records| tiger_rt::read_dir_page(path, offset, records).map_err(error))
     }
     pub fn read_at(&self, path: &str, output: &mut [u8], offset: u64) -> Result<usize> {
         if output.len() > CHUNK {
@@ -166,22 +197,21 @@ impl UserFs {
         }
         self.sync()
     }
-    /// Appends atomically by rebuilding the file and replacing it through the
-    /// staged write path. A failure leaves the previous contents intact instead
-    /// of truncating or half-extending them. The whole-file bound applies because
-    /// the existing contents are read into memory first.
+    /// Appends by rebuilding the file and replacing it through the staged write
+    /// path. A failure while staging or renaming leaves the previous contents
+    /// intact instead of truncating or half-extending them. The whole-file bound
+    /// applies because the existing contents are read into memory first.
+    ///
+    /// This is not a cross-process atomic append: two processes appending to the
+    /// same file concurrently can still lose one update (read-modify-write). The
+    /// staged rename protects against partial content, not lost updates.
     pub fn append_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
         let existing = match self.read_file(path) {
             Ok(bytes) => bytes,
             Err(VfsError::NotFound) => Vec::new(),
             Err(e) => return Err(e),
         };
-        let total = existing.len().checked_add(data.len()).ok_or(VfsError::NoSpace)?;
-        if total > MAX_FILE {
-            return Err(VfsError::NoSpace);
-        }
-        let mut combined = existing;
-        combined.extend_from_slice(data);
+        let combined = merge_append(&existing, data, MAX_FILE)?;
         self.write_file(path, &combined)
     }
     pub fn create_dir(&mut self, path: &str) -> Result<()> {
@@ -246,6 +276,68 @@ pub fn storage_description() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn dir_record(name: &str, kind: u32, size: u64) -> DirRecord {
+        let mut record = DirRecord { kind, size, name_len: name.len() as u32, ..Default::default() };
+        record.name[..name.len()].copy_from_slice(name.as_bytes());
+        record
+    }
+
+    fn paged(entries: &[DirRecord], per_page: usize) -> impl FnMut(u64, &mut [DirRecord]) -> Result<usize> + '_ {
+        move |offset, output| {
+            let start = (offset as usize) / core::mem::size_of::<DirRecord>();
+            if start >= entries.len() {
+                return Ok(0);
+            }
+            let count = per_page.min(output.len()).min(entries.len() - start);
+            output[..count].copy_from_slice(&entries[start..start + count]);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn pagination_covers_zero_one_and_boundary_counts() {
+        for &count in &[0usize, 1, 240, 241, 500, 1000] {
+            let records: Vec<DirRecord> = (0..count).map(|i| dir_record(&format!("f{i:04}"), 0, i as u64)).collect();
+            let entries = read_dir_pages(paged(&records, 240)).unwrap();
+            assert_eq!(entries.len(), count, "{count} entries");
+            for (i, entry) in entries.iter().enumerate() {
+                assert_eq!(entry.name, format!("f{i:04}"));
+                assert_eq!(entry.size, i as u64);
+                assert_eq!(entry.kind, NodeKind::File);
+            }
+        }
+    }
+
+    #[test]
+    fn pagination_rejects_malformed_records_and_fetch_errors() {
+        let mut record = dir_record("ok", 0, 0);
+        assert_eq!(decode_dir_record(&record).unwrap().name, "ok");
+        record.kind = 2;
+        assert_eq!(decode_dir_record(&record), Err(VfsError::Io));
+        record.kind = 0;
+        record.name_len = 257;
+        assert_eq!(decode_dir_record(&record), Err(VfsError::Io));
+        record.name_len = 2;
+        record.name[0] = 0xFF;
+        assert_eq!(decode_dir_record(&record), Err(VfsError::Io));
+        let failing = |_: u64, _: &mut [DirRecord]| Err::<usize, VfsError>(VfsError::Io);
+        assert_eq!(read_dir_pages(failing).unwrap_err(), VfsError::Io);
+        let overflowing = |_: u64, _: &mut [DirRecord]| Ok::<usize, VfsError>(9999);
+        assert_eq!(read_dir_pages(overflowing).unwrap_err(), VfsError::Io);
+    }
+
+    #[test]
+    fn append_merges_within_bound_and_refuses_oversize() {
+        assert_eq!(merge_append(b"", b"abc", 10).unwrap().as_slice(), b"abc");
+        assert_eq!(merge_append(b"one", b"two", 10).unwrap().as_slice(), b"onetwo");
+        assert_eq!(merge_append(b"abc", b"", 3).unwrap().as_slice(), b"abc");
+        assert_eq!(merge_append(b"", b"", 0).unwrap().as_slice(), b"");
+        assert_eq!(merge_append(b"abc", b"de", 4), Err(VfsError::NoSpace));
+        let original = [1u8, 2, 3];
+        assert!(merge_append(&original, &[4, 5], 4).is_err());
+        assert_eq!(original, [1, 2, 3], "a refused append leaves the source untouched");
+    }
+
     #[test]
     fn staging_names_fit_the_component_limit() {
         let long = format!("/home/tiger/{}.txt", "é".repeat(200));

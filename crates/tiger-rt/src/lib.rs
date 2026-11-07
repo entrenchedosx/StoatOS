@@ -185,6 +185,23 @@ pub fn read_dir(path: &str, output: &mut [DirRecord]) -> Result<usize> {
     }
     Ok(bytes / core::mem::size_of::<DirRecord>())
 }
+
+/// Reads one page of a directory listing. `offset` is a byte offset into the
+/// 272-byte record sequence and must be a multiple of `size_of::<DirRecord>()`.
+/// Returns the number of records written; zero means the end of the listing.
+pub fn read_dir_page(path: &str, offset: u64, output: &mut [DirRecord]) -> Result<usize> {
+    let bytes = core::mem::size_of_val(output);
+    // SAFETY: `DirRecord` is repr(C) and contains only integers and bytes, so
+    // every bit pattern is valid; u8 has the weakest alignment. The slice
+    // covers exactly `output`, and the kernel only writes complete records.
+    let raw = unsafe { core::slice::from_raw_parts_mut(output.as_mut_ptr() as *mut u8, bytes) };
+    let written = read_at(path, offset, raw)?;
+    let record = core::mem::size_of::<DirRecord>();
+    if written > bytes || written % record != 0 {
+        return Err(Error(-5));
+    }
+    Ok(written / record)
+}
 pub fn stat(path: &str) -> Result<FileInfo> {
     let mut info = FileInfo::default();
     call(number::STAT, path.as_ptr() as usize, path.len(), &mut info as *mut _ as usize, core::mem::size_of::<FileInfo>())?;
