@@ -72,8 +72,29 @@ impl Config {
     }
 }
 
+/// The value of the `Label:   value` line in generated status text, such as
+/// `/sys/cpuinfo`. The label must match the whole text before the colon.
+pub fn labelled<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        (name.trim() == label).then(|| value.trim())
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn labelled_values_match_whole_labels() {
+        let text = "Model name:   Fancy CPU @ 3.7GHz\nModel:        85\nBootloader:   Limine v12\nBootloader version: 12\n";
+        assert_eq!(super::labelled(text, "Model name"), Some("Fancy CPU @ 3.7GHz"));
+        assert_eq!(super::labelled(text, "Model"), Some("85"));
+        assert_eq!(super::labelled(text, "Bootloader"), Some("Limine v12"));
+        assert_eq!(super::labelled(text, "Boot"), None);
+        assert_eq!(super::labelled(text, "Missing"), None);
+        assert_eq!(super::labelled("no colon here", "no colon here"), None);
+        assert_eq!(super::labelled("Key:\n", "Key"), Some(""));
+    }
+
     use super::*;
 
     #[test]

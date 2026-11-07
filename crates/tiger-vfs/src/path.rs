@@ -98,9 +98,38 @@ pub fn extension(name: &str) -> Option<&str> {
     (dot > 0 && dot + 1 < name.len()).then(|| &name[dot + 1..])
 }
 
+/// Directories whose contents an unprivileged process may change. Everything
+/// else (programs in `/bin`, configuration in `/etc`, generated `/sys`) is
+/// read-only to userspace even where the underlying filesystem is writable.
+pub const USER_WRITABLE_ROOTS: [&str; 2] = ["/home", "/tmp"];
+
+/// Whether an unprivileged process may create, modify, rename or delete the
+/// already-normalised absolute `path`. The roots themselves stay protected, and
+/// a sibling such as `/homework` does not inherit `/home`'s permission.
+pub fn user_may_modify(path: &str) -> bool {
+    USER_WRITABLE_ROOTS.iter().any(|root| path.strip_prefix(root).is_some_and(|rest| rest.len() > 1 && rest.starts_with('/')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn userspace_may_only_modify_home_and_tmp() {
+        for allowed in ["/home/tiger/a.txt", "/home/x", "/tmp/y", "/tmp/a/b/c"] {
+            assert!(user_may_modify(allowed), "{allowed}");
+        }
+        for denied in
+            ["/", "/home", "/tmp", "/bin/tiger-notes.elf", "/etc/motd", "/sys/kmsg", "/homework/a", "/tmpfile", "/home/", "/boot/x"]
+        {
+            assert!(!user_may_modify(denied), "{denied}");
+        }
+        // Traversal is resolved by normalisation before the policy applies.
+        for escape in ["/home/../bin/x", "/tmp/../etc/motd", "/home/tiger/../../sys/kmsg"] {
+            assert!(!user_may_modify(&normalize("/home/tiger", escape).unwrap()), "{escape}");
+        }
+        assert!(user_may_modify(&normalize("/home/tiger", "notes/../today.txt").unwrap()));
+    }
 
     #[test]
     fn normalises_absolute_paths() {
