@@ -1,9 +1,10 @@
-# TigerOS userspace ABI v1
+# TigerOS userspace ABI v1 (TigerOS 0.4)
 
 TigerOS native programs are separate, statically linked x86-64 ELF64 `ET_EXEC`
 files. They execute in Ring 3 with a private lower-half address space. The
-`tiger-rt` crate supplies the Rust entry macro, panic handler, and safe wrappers;
-applications do not link kernel code or receive kernel pointers.
+`tiger-rt` crate supplies the Rust entry macro, panic handler, safe wrappers,
+threads, futexes and TLS-aware startup; applications do not link kernel code or
+receive kernel pointers. ABI version 1 is unchanged: 0.4 adds calls 46-51 below.
 
 ## Calling convention
 
@@ -72,6 +73,12 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 43 | SURFACE_MAP | handle, writable 32-byte `SurfaceInfo` pointer, 32 | `0`; gives the window two shared pixel buffers and maps them into the caller (or returns the current mapping) |
 | 44 | SURFACE_PRESENT | handle, 24-byte `SurfacePresent` pointer, 24 | the buffer to draw into next (`0`/`1`), or `2` if the mapping is stale after a resize |
 | 45 | SURFACE_UNMAP | handle | `0`; returns the window to the copying path and releases the buffers |
+| 46 | THREAD_CREATE | executable entry, argument | new thread ID; the entry runs with a private stack and TLS image |
+| 47 | THREAD_EXIT | status (low 8 bits) | does not return; ends only the calling thread |
+| 48 | THREAD_JOIN | thread ID | that thread's exit status; its stack and TLS mappings are released first |
+| 49 | GETTID | none | calling thread ID |
+| 50 | FUTEX_WAIT | 4-byte-aligned address, expected `u32`, timeout ms (`0` = forever) | `0` on wake; `-11` if the value differed; `-110` on timeout |
+| 51 | FUTEX_WAKE | 4-byte-aligned address, count (`0` = all) | number of threads woken |
 
 Errors use negative conventional values: `-1` not permitted (missing
 capability, or a process that is not the caller's child), `-2` absent
@@ -79,7 +86,8 @@ process/file, `-11` retry, `-12` allocation failure, `-13` access denied
 (a mutation outside `/home` and `/tmp`, or an identity mismatch), `-14` invalid
 user memory, `-22` invalid argument, `-28` no space or quota exhausted, `-38`
 unknown syscall, `-16` busy (a copying present on a window that uses shared
-surfaces). Filesystem and process operations may report additional
+surfaces, or a thread already blocked in join), `-110` futex timeout. A thread
+entry outside an executable mapping is `-13`. Filesystem and process operations may report additional
 documented errors in future ABI-compatible extensions. Programs should handle
 all negative values. Syscall 14 is an initial input endpoint, not a POSIX tty;
 readiness and routing limitations are listed in STATUS.md.
@@ -150,17 +158,59 @@ process that is killed while its request is queued is not answered. The ABI is
 unchanged: results and error codes are the same as when the calls ran inside the
 trap.
 
+### Threads, TLS and futexes
+
+A process is a leader task plus up to 15 sibling threads (16 threads including the
+main thread). Siblings share the leader's address space/CR3, heap, open window set,
+capabilities, working directory and stdin queue. Each sibling has its own trap
+frame, kernel-visible thread ID, 64 KiB user stack at a per-slot address, saved
+x87/XMM state and FS-relative TLS image. The global task table holds 160 tasks;
+at most 31 of them can be process leaders, so threads cannot consume the process
+slots reserved for new programs.
+
+`THREAD_CREATE` accepts an entry point that must lie in an executable mapping; the
+entry receives the supplied argument and must not return. `THREAD_EXIT` ends only
+the caller and returns its low-eight-bit status to a joiner. When the last thread
+exits, the whole process exits with that thread's status and its normal reaping
+path runs. `exit` (syscall 2) still terminates every thread immediately.
+`THREAD_JOIN` may wait for a sibling; after the target has terminated it releases
+the target's stack and TLS mappings and returns the status. It is not a general
+`waitpid` and does not accept a thread ID from another process. Joining a thread
+that is itself blocked in join reports `-16`. Repeating a completed join returns
+the recorded status again; the mappings are already released.
+
+Static initial-exec TLS is supported. The loader reads `PT_TLS`, validates its
+alignment and bounds, and maps a private copy for every thread in the
+`0x68000000` window (16 KiB per slot, 64 KiB stride, four pages). The x86-64
+variant-II thread pointer is `base + align_up(memsz, align)`, and the scheduler
+programs `IA32_FS_BASE` for each thread. `R_X86_64_TPOFF64`/local-exec accesses and
+the linker's `PT_TLS` metadata are therefore usable. There is no dynamic TLS
+(`__tls_get_addr`), TLS destructor, `FSGSBASE` permission for userspace, or
+per-thread stack guard page.
+
+`FUTEX_WAIT` checks an aligned 32-bit word in the calling process's address space
+and sleeps only if it still equals the expected value. `FUTEX_WAKE` wakes waiters
+on that word in the same process; `count == 0` wakes all. A process may have at
+most 64 futex waiters. A wake-up and a value mismatch are both reported through the
+documented return values; a timeout returns `-110`. There are no signals or
+interruptible waits. `tiger-rt::sync::Mutex` and `Condvar` are built on these
+calls; the kernel does not provide POSIX semaphores or pthreads.
+
 ## Executable and memory contract
 
 The loader accepts little-endian x86-64 ELF64 version 1, System V ABI,
-`ET_EXEC`, with at most 32 program headers. Dynamic loaders, relocations,
-`PT_INTERP`, `PT_DYNAMIC`, and executable stacks are unsupported. Each loadable
+`ET_EXEC`, with at most 32 program headers. Dynamic loaders, runtime relocations,
+`PT_INTERP`, `PT_DYNAMIC`, and executable stacks are unsupported. A single
+`PT_TLS` initial-exec template is supported as described above. Each loadable
 segment starts on a 4096-byte boundary with congruent file offset, is readable,
 and cannot be writable and executable simultaneously. Segment page ranges may
 not overlap. The entry address must be inside an executable LOAD segment.
 
 Executable segments occupy `0x00400000..0x40000000`; their total rounded memory
-size is limited to 16 MiB. Bytes between file size and memory size are zeroed.
+size is limited to 16 MiB. Per-thread TLS occupies four pages per slot in
+`0x68000000..0x68100000`; per-thread stacks occupy 16 pages per slot below
+`0x7ff00000`, leaving unmapped gaps between slots. Bytes between file size and
+memory size are zeroed.
 The kernel supplies private stack/heap regions outside the image range and
 retains ownership of page tables and all higher-half mappings. Applications
 must not set IOPL, interrupt flags directly, or access devices. A userspace
@@ -194,7 +244,11 @@ workspace's default target flags use the higher-half kernel code model.
 xtask scopes these overrides to its child process and disables userspace release
 LTO because the precompiled core library uses a different code model. Kernel
 release LTO remains enabled. Direct external builds must use equivalent scoped
-flags and the userspace linker script.
+flags and the userspace linker script. The supported external workflow is
+`cargo xtask native`, described in [NATIVE_APPS.md](NATIVE_APPS.md). It builds a
+package that is not a workspace member, copies the ELF into `/bin`, writes
+`/etc/startup-apps`, and can boot the result and verify the application's own
+markers and screenshot.
 
 A minimal application is:
 
@@ -211,7 +265,10 @@ fn main() -> ! {
 The entry macro establishes SysV stack alignment before calling Rust. Panics
 print a diagnostic and exit with code 101. `tiger_rt::Pages` owns an allocation
 and releases it on drop; it offers checked Rust slices over mapped user pages.
-This is a small native runtime, not the Rust standard library or libc.
+This is a small native runtime, not the Rust standard library or libc. There is no
+`std`, libc, pthread, signal, `mmap`, socket or dynamic-loader layer. `tiger-rt`
+provides only its documented wrappers, `thread`, `futex`, `sync`, `time`,
+`process`, `fs` and the bounded arena allocator.
 
 ## Included programs and evidence
 
@@ -235,7 +292,14 @@ This is a small native runtime, not the Rust standard library or libc.
 | `/bin/cap-test.elf` | Every capability denial and write-policy rule from an unprivileged process, then a crash with an open window |
 | `/bin/gui-flood.elf` | A client that stops reading events while input keeps arriving: bounded queue, overflow event, newest events kept |
 | `/bin/exhaust-test.elf` | Memory window, process table and surface budget driven to their limits, then recovery with no leaked frames |
+| `/bin/platform-demo.elf` | Two four-thread waves: TLS isolation, timer preemption, mutex/condvar, atomic, timed futex, join and stack/TLS slot reuse, plus a `/home` round trip |
 | `/bin/tiger-terminal.elf`, `tiger-files`, `tiger-notes`, `tiger-settings`, `tiger-about`, `tiger-processes` | The six desktop applications, started by the desktop launcher with their capabilities |
+
+A `cargo xtask native --run` image additionally contains the independent
+`native-gallery` example. It verifies version 1, a persistent `/home` write/read/
+remove cycle, creates a 640x360 shared-memory window, paints it, leaves it visible
+long enough for a QMP screenshot, and exits with status 0. The default image does
+not contain that program.
 
 The worker loops read TIME but never request a scheduling point while busy.
 Kernel timer-preemption counters and both completion messages are required to

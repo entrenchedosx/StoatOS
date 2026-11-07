@@ -1,13 +1,19 @@
 # Roadmap
 
-Implemented and tested: isolated Ring 3 processes, preemptive scheduling, a
-bounded window protocol, six Ring 3 desktop applications, process capabilities,
-a persistent copy-on-write home, and the resource-exhaustion and hostile-client
-checks listed in [VALIDATION.md](VALIDATION.md). Items below are future work and
-must not be presented as existing capabilities.
+Implemented and tested in 0.4: isolated Ring 3 processes with native threads and
+static TLS, futex-backed synchronization, an external Cargo app build/deploy
+workflow, a bounded window protocol, six Ring 3 desktop applications, process
+capabilities, a persistent copy-on-write home, and the resource-exhaustion and
+hostile-client checks listed in [VALIDATION.md](VALIDATION.md). Items below are
+future work and must not be presented as existing capabilities.
 
 ## Scheduler and responsiveness
 
+* **Done in 0.4:** up to 16 threads per process (160 tasks total), per-thread
+  stacks/TLS/FS base, THREAD_CREATE/EXIT/JOIN/GETTID, FUTEX_WAIT/WAKE, and futex-
+  backed Mutex/Condvar. `platform-demo` proves independent TLS values, preemption,
+  timed waits, join, and stack/TLS slot reuse. Next: detach/cancel, signals,
+  per-thread stack guards, priority inheritance and a general kernel-thread API.
 * **Done in 0.3:** interrupt-driven virtio-blk with a kernel worker thread and a
   sleeping VFS lock (see [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md)). What is left of
   it: the VFS is still one lock, so the desktop thread's own file access can wait
@@ -39,8 +45,19 @@ must not be presented as existing capabilities.
 * File-type associations beyond text-in-Notes and ELF-as-process.
 * Route stdout to the launching terminal and add proper tty semantics. Stdout is
   logged; stdin is a nonblocking 256-byte queue.
-* TLS, dynamic loading and richer allocation only with explicit ABI contracts and
-  isolated-fault tests.
+* Dynamic loading and a Rust `std`/libc port only with explicit ABI contracts and
+  isolated-fault tests. Static initial-exec TLS and native threads now exist; do not
+  confuse them with `std::thread` or a general TLS runtime.
+
+## Native applications
+
+* **Done in 0.4:** standalone Cargo package build, `/etc/startup-apps` deployment
+  into a boot image, and an end-to-end external GUI/filesystem demo
+  (`cargo xtask native --run`). See [NATIVE_APPS.md](NATIVE_APPS.md).
+* Package signing, an on-device installer/updater, a stable external SDK versioning
+  policy and a larger public runtime (std subset, networking, allocator guarantees).
+* More external examples: a CPU-bound simulation, a multi-window app, and a
+  long-running app with fault/recovery coverage.
 
 ## Security model
 
