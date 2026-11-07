@@ -51,6 +51,8 @@ OPTIONS:
     --existing-image <path>  smoke: test a previously built boot image
     --resolution <WxH>  Request a framebuffer mode (default 1280x800)
     --legacy         image/run: use kernel-hosted desktop compatibility apps
+    --rel-pointer    run: use the relative PS/2 mouse (QEMU captures the host mouse on click)
+    --abs-pointer    smoke: drive the mouse with absolute events through the vmmouse device
     --reboot         smoke: end the scenario by restarting instead of shutting down
     --fault <kind>   smoke: boot a kernel that deliberately faults (pagefault | stack-overflow | oom)
     --no-selftest-exit  smoke: leave QEMU running for inspection on failure
@@ -75,6 +77,8 @@ struct Options {
     resolution: Option<(u32, u32)>,
     legacy: bool,
     data_mib: Option<u32>,
+    rel_pointer: bool,
+    abs_pointer: bool,
 }
 
 fn main() {
@@ -97,6 +101,8 @@ fn real_main() -> Result<()> {
             "--no-selftest-exit" => opts.keep_running = true,
             "--reboot" => opts.reboot = true,
             "--legacy" => opts.legacy = true,
+            "--rel-pointer" => opts.rel_pointer = true,
+            "--abs-pointer" => opts.abs_pointer = true,
             "--data-image" => opts.data_image = Some(args.next().ok_or("--data-image needs a path")?.into()),
             "--existing-image" => opts.existing_image = Some(args.next().ok_or("--existing-image needs a path")?.into()),
             "--resolution" => opts.resolution = Some(parse_resolution(&args.next().ok_or("--resolution needs WxH")?)?),
@@ -152,6 +158,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         resolution: o.resolution,
         graphical_apps,
         data_mib: o.data_mib.unwrap_or(128),
+        absolute_pointer: o.abs_pointer,
     }
 }
 
@@ -349,10 +356,16 @@ fn run(opts: &Options) -> Result<()> {
         accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
         serial,
         qmp_stdio: false,
+        // Interactive runs use the absolute pointer unless asked not to.
+        absolute_pointer: !opts.rel_pointer,
     };
     image::ensure_data_image_mib(&config.data_image, opts.data_mib.unwrap_or(128))?;
     let mut cmd = qemu::command(&config)?;
-    println!("starting QEMU (mouse is captured on click; release with Ctrl+Alt+G)");
+    if config.absolute_pointer {
+        println!("starting QEMU (the pointer follows the host cursor; no mouse capture needed)");
+    } else {
+        println!("starting QEMU (relative mouse: click to capture it, release with Ctrl+Alt+G)");
+    }
     if !opts.serial_stdio {
         println!("serial log: {}", util::build_dir().join("serial.log").display());
     }

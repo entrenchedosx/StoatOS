@@ -16,6 +16,7 @@ use crate::util::{self, Result};
 #[derive(Debug, Clone)]
 pub(crate) struct Layout {
     pub(crate) screen_w: i32,
+    pub(crate) screen_h: i32,
     pub(crate) taskbar_y: i32,
     pub(crate) launcher_button: (i32, i32),
     pub(crate) launcher_row0: (i32, i32),
@@ -42,9 +43,11 @@ pub(crate) fn parse_layout(log: &str) -> Result<Layout> {
     let num = |key: &str| -> Result<i32> { Ok(get(key)?.parse()?) };
     let xy = |key: &str| -> Result<(i32, i32)> { pair(get(key)?).ok_or_else(|| format!("bad pair for {key}").into()) };
     let screen = get("screen")?;
-    let screen_w: i32 = screen.split_once('x').ok_or("bad screen size")?.0.parse()?;
+    let (screen_w, screen_h) = screen.split_once('x').ok_or("bad screen size")?;
+    let (screen_w, screen_h): (i32, i32) = (screen_w.parse()?, screen_h.parse()?);
     Ok(Layout {
         screen_w,
+        screen_h,
         taskbar_y: num("taskbar_y")?,
         launcher_button: xy("launcher_button")?,
         launcher_row0: xy("launcher_row0")?,
@@ -154,8 +157,20 @@ impl Driver<'_> {
     /// Moves the pointer to an absolute position: pin it in the top-left
     /// corner (the kernel clamps to the screen) and travel from there.
     pub(crate) fn goto(&mut self, (x, y): (i32, i32)) -> Result<()> {
+        if self.guest.absolute_pointer {
+            return self.qmp.mouse_abs((x, y), (self.layout.screen_w, self.layout.screen_h));
+        }
         self.qmp.mouse_move(-4000, -4000)?;
         self.qmp.mouse_move(x, y)
+    }
+
+    /// Moves the held pointer by `(dx, dy)` from `from` (a drag in progress).
+    fn move_by(&mut self, from: (i32, i32), (dx, dy): (i32, i32)) -> Result<()> {
+        if self.guest.absolute_pointer {
+            self.qmp.mouse_abs((from.0 + dx, from.1 + dy), (self.layout.screen_w, self.layout.screen_h))
+        } else {
+            self.qmp.mouse_move(dx, dy)
+        }
     }
 
     pub(crate) fn click_at(&mut self, p: (i32, i32)) -> Result<()> {
@@ -173,7 +188,7 @@ impl Driver<'_> {
         self.goto(from)?;
         self.qmp.mouse_button("left", true)?;
         std::thread::sleep(Duration::from_millis(80));
-        self.qmp.mouse_move(delta.0, delta.1)?;
+        self.move_by(from, delta)?;
         std::thread::sleep(Duration::from_millis(80));
         self.qmp.mouse_button("left", false)?;
         std::thread::sleep(Duration::from_millis(80));

@@ -7,7 +7,8 @@
 //! * [`keymap`] – US-layout translation of keys to characters
 //! * [`keyboard`] – modifier tracking, lock keys and key-repeat detection
 //! * [`mouse`] – PS/2 mouse packets → button/motion deltas, and a bounded
-//!   [`mouse::Pointer`] that turns deltas into absolute pointer events
+//!   [`mouse::Pointer`] that turns deltas (or absolute reports) into pointer events
+//! * [`vmmouse`] – absolute pointer reports of the VMware/QEMU `vmmouse` backdoor
 //!
 //! Nothing in this crate touches hardware, so every decoder is unit-tested on
 //! the host.
@@ -20,6 +21,7 @@ pub mod keyboard;
 pub mod keymap;
 pub mod mouse;
 pub mod scancode;
+pub mod vmmouse;
 
 pub use event::InputEvent;
 pub use key::{Key, KeyEvent, Modifiers};

@@ -72,7 +72,8 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | --- | --- | --- |
 | PS/2 keyboard: make/break, shift, ctrl, alt, caps/num lock, repeat, backspace, enter | WORKING | decoder unit tests; typing verified end to end in the smoke test |
 | Typed characters (US layout) | WORKING | other layouts not supported |
-| PS/2 mouse: motion, buttons, drag, wheel | WORKING | decoder tests; click/drag/resize verified end to end (wheel scrolling verified on the terminal) |
+| PS/2 mouse: motion, buttons, drag, wheel | WORKING | decoder tests; click/drag/resize verified end to end (wheel scrolling verified on the terminal). Relative only: under QEMU it works only while QEMU holds a mouse grab, and the guest and host pointers drift apart when the grab slips |
+| Absolute pointer (QEMU/VMware `vmmouse` over the backdoor port) | WORKING | detected at boot; the pointer is the host cursor's position, needs no grab and cannot drift. Report decoding and position mapping have host tests; `smoke02` (113/113) and `smoke` (94/94) pass driving every click, drag, resize and wheel step with absolute events (`--abs-pointer`), and `smoke` still passes 94/94 on the relative path (`vmport=off`). Not seen on screen by eye; real hardware and other emulators untested |
 | Keyboard LEDs | NOT IMPLEMENTED | |
 | USB input, absolute pointing devices | NOT IMPLEMENTED | PS/2 only |
 | Real PS/2 hardware / laptop touchpads | UNTESTED | |

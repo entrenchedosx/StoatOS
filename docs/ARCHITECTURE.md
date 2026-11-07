@@ -152,7 +152,7 @@ the reproducible GPT/FAT32 boot image. run creates a separate writable data
 image only if absent; clean preserves user data images. Limine bytes are
 SHA-256 pinned. QMP uses anonymous child pipes, with no local TCP requirement.
 
-Smoke injects real emulated PS/2 input and captures actual logs/screenshots.
+Smoke injects real emulated PS/2 input (relative, or with `--abs-pointer` absolute events through the vmmouse device) and captures actual logs/screenshots.
 A second QEMU process reuses the same disk and reopens the Notes document,
 comparing the expected byte count and FNV-1a hash. Configuration-specific
 evidence is retained under build/validation.

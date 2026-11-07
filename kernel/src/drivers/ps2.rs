@@ -15,6 +15,7 @@ use tiger_input::mouse::{MouseDecoder, Pointer};
 use x86_64::instructions::port::Port;
 
 use crate::arch::interrupts::register_irq;
+use crate::drivers::vmmouse;
 use crate::input;
 use crate::sync::SpinLock;
 
@@ -71,6 +72,9 @@ struct State {
     keyboard: Keyboard,
     mouse: MouseDecoder,
     pointer: Pointer,
+    /// The emulator's absolute pointer is active: PS/2 mouse bytes then only
+    /// announce a report and carry no motion of their own.
+    absolute: bool,
 }
 
 static STATE: SpinLock<Option<State>> = SpinLock::new("ps2", None);
@@ -277,8 +281,13 @@ pub fn init(screen_width: i32, screen_height: i32) -> Ps2Status {
     }
     let _ = write_command(CMD_WRITE_CONFIG) && write_data(final_config);
 
-    *STATE.lock() =
-        Some(State { keyboard: Keyboard::new(), mouse: MouseDecoder::new(wheel), pointer: Pointer::new(screen_width, screen_height) });
+    let absolute = mouse && vmmouse::enable();
+    *STATE.lock() = Some(State {
+        keyboard: Keyboard::new(),
+        mouse: MouseDecoder::new(wheel),
+        pointer: Pointer::new(screen_width, screen_height),
+        absolute,
+    });
     if keyboard {
         register_irq(IRQ_KEYBOARD, service);
     }
@@ -287,6 +296,11 @@ pub fn init(screen_width: i32, screen_height: i32) -> Ps2Status {
     }
     let status = Ps2Status { keyboard, mouse, mouse_wheel: wheel };
     crate::log::info!("ps2", "keyboard: {keyboard}, mouse: {mouse} (wheel: {wheel}), scancode set 1 via controller translation");
+    if absolute {
+        crate::log::info!("ps2", "pointer: absolute (vmmouse); the host cursor and the pointer cannot drift apart");
+    } else if mouse {
+        crate::log::info!("ps2", "pointer: relative PS/2; the emulator must grab the host mouse");
+    }
     status
 }
 
@@ -298,6 +312,7 @@ fn service() {
         let _ = read_data();
         return;
     };
+    let mut report_waiting = false;
     // Bounded so a misbehaving device cannot trap us in the handler.
     for _ in 0..32 {
         let st = status();
@@ -311,13 +326,30 @@ fn service() {
             continue;
         }
         if st & STATUS_AUX_DATA != 0 {
-            if let Some(raw) = state.mouse.feed(byte) {
+            if state.absolute {
+                // The byte only says "a report is waiting"; in absolute mode
+                // its fake one-count motion would move the pointer.
+                report_waiting = true;
+            } else if let Some(raw) = state.mouse.feed(byte) {
                 for event in state.pointer.apply(raw).iter() {
                     input::push(InputEvent::Pointer(*event));
                 }
             }
         } else if let Some(key) = state.keyboard.feed(byte) {
             input::push(InputEvent::Key(key));
+        }
+    }
+    if report_waiting {
+        let pointer = &mut state.pointer;
+        let healthy = vmmouse::drain(|report| {
+            for event in pointer.apply_absolute(report).iter() {
+                input::push(InputEvent::Pointer(*event));
+            }
+        });
+        if !healthy && !vmmouse::enable() {
+            // The device went away; fall back to the relative mouse.
+            state.absolute = false;
+            crate::log::warn!("ps2", "vmmouse stopped answering; using the relative PS/2 mouse");
         }
     }
 }

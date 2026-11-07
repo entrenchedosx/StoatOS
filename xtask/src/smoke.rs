@@ -27,6 +27,8 @@ pub struct Options {
     pub resolution: Option<(u32, u32)>,
     pub graphical_apps: bool,
     pub data_mib: u32,
+    /// Attach the absolute pointer and drive the mouse with absolute events.
+    pub absolute_pointer: bool,
 }
 
 /// Accumulates named checks so one failure does not hide the others.
@@ -153,6 +155,8 @@ impl Screenshot {
 pub(crate) struct Guest {
     pub(crate) child: Child,
     serial: PathBuf,
+    /// The mouse is an absolute device: positions are sent, not relative moves.
+    pub(crate) absolute_pointer: bool,
 }
 
 impl Guest {
@@ -295,10 +299,11 @@ pub fn run(opts: &Options) -> Result<()> {
         accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
         serial: qemu::Serial::File(serial.clone()),
         qmp_stdio: true,
+        absolute_pointer: opts.absolute_pointer,
     };
-    println!("booting TigerOS in QEMU (headless)...");
+    println!("booting TigerOS in QEMU (headless{})...", if opts.absolute_pointer { ", absolute pointer" } else { "" });
     let child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
-    let mut guest = Guest { child, serial };
+    let mut guest = Guest { child, serial, absolute_pointer: opts.absolute_pointer };
     let mut report = Report { rows: Vec::new() };
 
     let outcome = match opts.fault.as_deref() {
@@ -331,11 +336,12 @@ pub fn run(opts: &Options) -> Result<()> {
             accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
             serial: qemu::Serial::File(serial.clone()),
             qmp_stdio: true,
+            absolute_pointer: opts.absolute_pointer,
         };
         println!("booting a second TigerOS VM with the same writable disk...");
         let child = qemu::command(&config)?.spawn()?;
         second_boot_run = true;
-        let mut guest = Guest { child, serial };
+        let mut guest = Guest { child, serial, absolute_pointer: opts.absolute_pointer };
         let outcome = if opts.graphical_apps {
             crate::scenario02::run_persistence(&mut guest, &shots, &mut report)
         } else {

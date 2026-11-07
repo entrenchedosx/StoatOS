@@ -43,6 +43,11 @@ pub struct Config {
     pub serial: Serial,
     /// Use private child pipes for QMP; requires no host network permission.
     pub qmp_stdio: bool,
+    /// Enable QEMU's absolute pointer (`vmport=on`, which brings the `vmmouse`). The guest then knows where the
+    /// host cursor is: no mouse capture is needed and the cursor cannot escape
+    /// the window or drift from the guest pointer. Without it the guest only
+    /// sees relative PS/2 motion and QEMU must grab the host mouse.
+    pub absolute_pointer: bool,
 }
 
 /// Locates the QEMU system emulator.
@@ -109,7 +114,15 @@ pub fn command(config: &Config) -> Result<Command> {
     std::fs::copy(&fw.vars_template, &vars)?;
 
     let mut cmd = Command::new(qemu);
-    cmd.args(["-name", "TigerOS", "-machine", "q35", "-smp", "1"]);
+    // The vmmouse reaches the guest through the VMware backdoor port. With
+    // `vmport=on` the machine creates the vmmouse itself and links it to its
+    // i8042; a separately added `-device vmmouse` lacks that link and QEMU
+    // refuses to start.
+    // `vmport` defaults to "auto", which is on here, and the guest enables an
+    // absolute pointer whenever it finds the backdoor, so a relative-mouse run
+    // must switch it off explicitly.
+    let machine = if config.absolute_pointer { "q35,vmport=on" } else { "q35,vmport=off" };
+    cmd.args(["-name", "TigerOS", "-machine", machine, "-smp", "1"]);
     cmd.arg("-m").arg(format!("{}M", config.memory_mib));
 
     match config.accel {
@@ -155,6 +168,12 @@ pub fn command(config: &Config) -> Result<Command> {
     }
     cmd.arg("-no-reboot");
     Ok(cmd)
+}
+
+/// QEMU absolute coordinate (0..=0x7fff) for the middle of `pixel` on an axis
+/// `size` pixels long.
+fn abs_axis(pixel: i32, size: i32) -> i64 {
+    (((i64::from(pixel.clamp(0, size - 1)) * 2 + 1) * 0x8000) / (i64::from(size) * 2)).min(0x7fff)
 }
 
 /// Minimal QMP (QEMU Machine Protocol) client.
@@ -261,6 +280,19 @@ impl Qmp {
         Ok(())
     }
 
+    /// Moves the pointer to pixel `(x, y)` of a `width` x `height` screen with an
+    /// absolute event. QEMU's absolute range is 0..=0x7fff per axis; the value
+    /// aimed for is the middle of the pixel so rounding in either direction
+    /// still lands on it.
+    pub fn mouse_abs(&mut self, (x, y): (i32, i32), (width, height): (i32, i32)) -> Result<()> {
+        let (ax, ay) = (abs_axis(x, width), abs_axis(y, height));
+        self.execute(&format!(
+            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"abs","data":{{"axis":"x","value":{ax}}}}},{{"type":"abs","data":{{"axis":"y","value":{ay}}}}}]}}}}"#
+        ))?;
+        std::thread::sleep(Duration::from_millis(15));
+        Ok(())
+    }
+
     /// Clicks (press, short pause, release).
     pub fn click(&mut self, button: &str) -> Result<()> {
         self.mouse_button(button, true)?;
@@ -322,6 +354,25 @@ pub fn qcode_for(ch: char) -> Option<(bool, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absolute_coordinates_land_on_the_requested_pixel() {
+        // The guest turns a 0..=0xFFFF report into floor(report * size / 65536).
+        // QEMU scales its 0..=0x7fff axis up to that range; the exact formula
+        // differs between ways of rounding, so every plausible one must work.
+        for size in [640, 1024, 1280, 1366, 1920] {
+            for pixel in 0..size {
+                let value = abs_axis(pixel, size);
+                assert!((0..=0x7fff).contains(&value));
+                for report in [value * 0xFFFF / 0x7FFF, value * 2, value * 2 + 1] {
+                    let landed = (report.min(0xFFFF) * i64::from(size)) >> 16;
+                    assert_eq!(landed, i64::from(pixel), "size {size} pixel {pixel} value {value} report {report}");
+                }
+            }
+        }
+        assert_eq!(abs_axis(-5, 100), abs_axis(0, 100), "off-screen requests are clamped");
+        assert_eq!(abs_axis(500, 100), abs_axis(99, 100));
+    }
 
     #[test]
     fn key_mapping() {
