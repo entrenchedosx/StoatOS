@@ -222,6 +222,18 @@ impl<D: BlockDevice> CowFs<D> {
         Ok(BlockRef { block, checksum: crc32(bytes) })
     }
 
+    /// Writes several physical blocks that are consecutive on disk in one
+    /// transfer. `first_block` is one-based; `bytes` is a whole number of
+    /// blocks and starts at the first one.
+    fn write_blocks(&mut self, first_block: u32, bytes: &[u8]) -> Result<()> {
+        let first = DATA_START + (first_block as u64 - 1) * 8;
+        if let Err(e) = self.device.get_mut().write_sectors(first, bytes) {
+            self.poisoned = true;
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Publishes a prepared tree only after both ordered flushes succeed.
     fn commit(&mut self, candidate: Tree) -> Result<()> {
         self.check_writable()?;
@@ -288,17 +300,46 @@ impl<D: BlockDevice> CowFs<D> {
         let mut candidate = self.tree.clone();
         candidate.insert(name.to_string(), node.clone());
         encode_tree(&candidate)?;
-        for (logical, physical) in (first..last).zip(free) {
-            if data.is_empty() {
-                break;
+        if !data.is_empty() {
+            let offset = offset as usize;
+            let end = end as usize;
+            let mut logical = first;
+            while logical < last {
+                let physical = free[logical - first];
+                let block_start = logical * BLOCK_SIZE;
+                let from = block_start.max(offset);
+                let to = (block_start + BLOCK_SIZE).min(end);
+                if from == block_start && to == block_start + BLOCK_SIZE {
+                    // Fully overwritten blocks whose physical neighbours are
+                    // consecutive share one transfer. This is the common shape
+                    // of a sequential write, where allocation walks the free
+                    // list in order.
+                    let mut run = 1;
+                    while logical + run < last {
+                        let next_physical = free[logical - first + run];
+                        let next_start = (logical + run) * BLOCK_SIZE;
+                        if next_physical != physical + run as u32 || next_start < offset || next_start + BLOCK_SIZE > end {
+                            break;
+                        }
+                        run += 1;
+                    }
+                    let data_start = block_start - offset;
+                    let bytes = run * BLOCK_SIZE;
+                    self.write_blocks(physical, &data[data_start..data_start + bytes])?;
+                    for index in 0..run {
+                        let at = data_start + index * BLOCK_SIZE;
+                        node.blocks[logical + index] =
+                            BlockRef { block: physical + index as u32, checksum: crc32(&data[at..at + BLOCK_SIZE]) };
+                    }
+                    logical += run;
+                } else {
+                    let mut bytes = [0; BLOCK_SIZE];
+                    self.read_block(node.blocks[logical], &mut bytes)?;
+                    bytes[from - block_start..to - block_start].copy_from_slice(&data[from - offset..to - offset]);
+                    node.blocks[logical] = self.write_block(physical, &bytes)?;
+                    logical += 1;
+                }
             }
-            let mut bytes = [0; BLOCK_SIZE];
-            self.read_block(node.blocks[logical], &mut bytes)?;
-            let block_start = logical * BLOCK_SIZE;
-            let from = block_start.max(offset as usize);
-            let to = (block_start + BLOCK_SIZE).min(end as usize);
-            bytes[from - block_start..to - block_start].copy_from_slice(&data[from - offset as usize..to - offset as usize]);
-            node.blocks[logical] = self.write_block(physical, &bytes)?;
         }
         candidate.insert(name.to_string(), node);
         self.commit(candidate)?;
@@ -473,6 +514,36 @@ impl<D: BlockDevice> FileSystem for CowFs<D> {
             let pos = offset as usize + done;
             let logical = pos / BLOCK_SIZE;
             let within = pos % BLOCK_SIZE;
+            if within == 0 && count - done >= BLOCK_SIZE {
+                // Sequential files keep their blocks consecutive on disk. Read
+                // the whole run in one device request instead of one per block;
+                // every block still gets its own CRC check.
+                let max_blocks = (count - done) / BLOCK_SIZE;
+                let mut run = 0usize;
+                let mut next = 0u32;
+                while run < max_blocks && logical + run < node.blocks.len() {
+                    let block = node.blocks[logical + run].block;
+                    if block == 0 || block > self.blocks || (run > 0 && block != next) {
+                        break;
+                    }
+                    next = block + 1;
+                    run += 1;
+                }
+                if run >= 2 {
+                    let first = node.blocks[logical].block;
+                    let sector = DATA_START + (u64::from(first) - 1) * 8;
+                    let bytes = run * BLOCK_SIZE;
+                    self.device.borrow_mut().read_sectors(sector, &mut output[done..done + bytes])?;
+                    for index in 0..run {
+                        let at = done + index * BLOCK_SIZE;
+                        if crc32(&output[at..at + BLOCK_SIZE]) != node.blocks[logical + index].checksum {
+                            return Err(VfsError::Io);
+                        }
+                    }
+                    done += bytes;
+                    continue;
+                }
+            }
             let n = (BLOCK_SIZE - within).min(count - done);
             let mut bytes = [0; BLOCK_SIZE];
             self.read_block(node.blocks[logical], &mut bytes)?;
@@ -624,6 +695,9 @@ mod tests {
         fail_after: Option<usize>,
         flushes: usize,
         fail_flush: Option<usize>,
+        /// Largest single sector transfer the filesystem asked for.
+        max_write_bytes: usize,
+        max_read_bytes: usize,
     }
     impl Disk {
         fn new(mib: usize) -> Self {
@@ -633,6 +707,8 @@ mod tests {
                 fail_after: None,
                 flushes: 0,
                 fail_flush: None,
+                max_write_bytes: 0,
+                max_read_bytes: 0,
             }
         }
         fn fork(&self) -> Self {
@@ -642,6 +718,8 @@ mod tests {
                 fail_after: None,
                 flushes: 0,
                 fail_flush: None,
+                max_write_bytes: 0,
+                max_read_bytes: 0,
             }
         }
     }
@@ -659,6 +737,30 @@ mod tests {
             }
             self.writes += 1;
             *self.bytes.lock().unwrap().get_mut(sector as usize).ok_or(VfsError::Io)? = *bytes;
+            Ok(())
+        }
+        fn read_sectors(&mut self, sector: u64, data: &mut [u8]) -> Result<()> {
+            if !data.len().is_multiple_of(SECTOR_SIZE)
+                || sector.checked_add((data.len() / SECTOR_SIZE) as u64).is_none_or(|end| end > self.sector_count())
+            {
+                return Err(VfsError::Io);
+            }
+            self.max_read_bytes = self.max_read_bytes.max(data.len());
+            for (i, part) in data.as_chunks_mut::<SECTOR_SIZE>().0.iter_mut().enumerate() {
+                self.read_sector(sector + i as u64, part)?;
+            }
+            Ok(())
+        }
+        fn write_sectors(&mut self, sector: u64, data: &[u8]) -> Result<()> {
+            if !data.len().is_multiple_of(SECTOR_SIZE)
+                || sector.checked_add((data.len() / SECTOR_SIZE) as u64).is_none_or(|end| end > self.sector_count())
+            {
+                return Err(VfsError::Io);
+            }
+            self.max_write_bytes = self.max_write_bytes.max(data.len());
+            for (i, part) in data.as_chunks::<SECTOR_SIZE>().0.iter().enumerate() {
+                self.write_sector(sector + i as u64, part)?;
+            }
             Ok(())
         }
         fn flush(&mut self) -> Result<()> {
@@ -829,6 +931,25 @@ mod tests {
         assert_eq!(fs.read_file("/Documents/legacy.txt").unwrap(), b"from TigerOS 0.1");
         fs.rename("/Documents/legacy.txt", "/Documents/renamed.txt").unwrap();
         assert!(fs.space().unwrap().persistent);
+    }
+
+    #[test]
+    fn contiguous_blocks_are_batched_and_still_checksummed() {
+        let disk = Disk::new(8);
+        let mut fs = CowFs::mount(disk.clone(), RamFs::new()).unwrap();
+        let bytes: Vec<u8> = (0..6 * BLOCK_SIZE).map(|i| (i.wrapping_mul(37) ^ (i >> 3)) as u8).collect();
+        fs.write_file("/run", &bytes).unwrap();
+        assert_eq!(fs.device.get_mut().max_write_bytes, 6 * BLOCK_SIZE, "contiguous data blocks were not batched into one transfer");
+        fs.device.get_mut().max_read_bytes = 0;
+        let mut output = vec![0; bytes.len()];
+        fs.read_at("/run", &mut output, 0).unwrap();
+        assert_eq!(output, bytes);
+        assert_eq!(fs.device.get_mut().max_read_bytes, 6 * BLOCK_SIZE, "contiguous data blocks were not read in one transfer");
+        // The batched read path must verify every block, not just the first.
+        let middle = fs.tree["/run"].blocks[3].block;
+        let sector = (DATA_START + (u64::from(middle) - 1) * 8) as usize;
+        disk.bytes.lock().unwrap()[sector][17] ^= 1;
+        assert_eq!(fs.read_file("/run"), Err(VfsError::Io));
     }
 
     #[test]

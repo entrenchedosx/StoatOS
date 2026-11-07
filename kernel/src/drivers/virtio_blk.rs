@@ -33,7 +33,10 @@ use crate::sync::SpinLock;
 /// Requests that can be in flight at once.
 const SLOTS: usize = 8;
 const DESCRIPTORS_PER_SLOT: usize = 3;
-const MAX_TRANSFER: usize = 4096;
+/// One request's payload. Larger than a file-system block on purpose: the COW
+/// filesystem coalesces neighbouring blocks, and every extra request costs a
+/// device notification (and, without suppression, an interrupt).
+const MAX_TRANSFER: usize = 32 * 1024;
 const HEADER_BYTES: usize = 16;
 /// Hang bound for one request. A host flush of a big image can take hundreds of
 /// milliseconds; this only has to tell "slow" from "never". The stall-injection
@@ -43,8 +46,13 @@ const REQUEST_TIMEOUT_MS: u64 = if cfg!(feature = "fault-test-disk") { 2_000 } e
 const POLL_INTERVAL_MS: u64 = 10;
 /// ... and this often when no completion interrupt is available at all.
 const POLLED_INTERVAL_MS: u64 = 1;
-/// How long a waiter spins on the used ring before it sleeps.
-const SPIN_MICROS: u64 = 150;
+/// How long a waiter spins on the used ring before it sleeps. The device is
+/// emulated, so a sleep costs a context switch plus an interrupt injection;
+/// a longer poll is cheaper for the requests that finish promptly.
+const SPIN_MICROS: u64 = 500;
+/// Available-ring flag asking the device not to interrupt us. Waiters set it
+/// while they poll and clear it before going to sleep.
+const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1;
 const RESET_TIMEOUT_MS: u64 = 1_000;
 
 const F_RO: u32 = 1 << 5;
@@ -212,6 +220,9 @@ impl Wakeups {
             self.len += 1;
         }
     }
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
     fn wake_all(&self) {
         for &task in &self.tasks[..self.len] {
             crate::process::wake_kernel(task);
@@ -256,6 +267,8 @@ struct Queue {
     dead: bool,
     /// The queue's completion interrupt is a message-signalled vector (bound again after every reset).
     msix: bool,
+    /// The available ring currently asks the device not to interrupt.
+    suppressed: bool,
 }
 
 /// The device queue, shared by the submitting threads and the interrupt handler.
@@ -313,6 +326,7 @@ impl Queue {
         self.last_used = 0;
         self.slots = [Slot { state: SlotState::Free, started: 0, waiter: None }; SLOTS];
         self.in_flight = 0;
+        self.suppressed = false;
         IN_FLIGHT.store(0, Ordering::Relaxed);
         self.w8(REG_STATUS, 1); // ACKNOWLEDGE
         self.w8(REG_STATUS, 3); // DRIVER
@@ -381,6 +395,7 @@ impl Queue {
             sectors: 0,
             dead: false,
             msix: false,
+            suppressed: false,
         };
         queue.handshake()?;
         // Capacity is a little-endian 64-bit field; no MSI-X vector is enabled,
@@ -417,6 +432,21 @@ impl Queue {
 
     fn free_slot(&self) -> Option<usize> {
         self.slots.iter().position(|slot| slot.state == SlotState::Free)
+    }
+
+    /// Asks the device to suppress (or resume) completion interrupts. The
+    /// caller holds the queue lock, so no completion can slip between the flag
+    /// write and the ring check that follows it.
+    fn set_interrupt_suppressed(&mut self, suppress: bool) {
+        if self.suppressed == suppress {
+            return;
+        }
+        self.suppressed = suppress;
+        let flags = if suppress { VIRTQ_AVAIL_F_NO_INTERRUPT } else { 0 };
+        // SAFETY: the available-ring flags field is the first aligned u16 of
+        // our private arena and is not concurrently written by anyone else.
+        unsafe { write_volatile(self.ptr(self.layout.avail).cast::<u16>(), flags) };
+        fence(Ordering::SeqCst);
     }
 
     /// Queues one request in `slot` and tells the device. `write_data` is copied
@@ -612,7 +642,9 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
                 }
                 queue.slots[slot].state = SlotState::Free;
                 drop(guard);
-                wake.wake_all();
+                if !wake.is_empty() {
+                    wake.wake_all();
+                }
                 return if status == 0 { Ok(()) } else { Err(status_error(status)) };
             }
             SlotState::Free => return Err(VfsError::Io),
@@ -624,7 +656,9 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
         if deadline.expired() {
             queue.recover(&mut wake);
             drop(guard);
-            wake.wake_all();
+            if !wake.is_empty() {
+                wake.wake_all();
+            }
             return Err(VfsError::Io);
         }
         if sleepable && crate::time::tsc_micros_since(spin_started) < SPIN_MICROS {
@@ -632,10 +666,23 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
             // than a context switch. Interrupts are enabled between looks (the
             // queue lock is dropped), so this never delays another task for long.
             drop(guard);
-            wake.wake_all();
+            if !wake.is_empty() {
+                wake.wake_all();
+            }
             core::hint::spin_loop();
             spun = true;
         } else if sleepable {
+            if queue.suppressed {
+                // Stop suppressing interrupts and check the ring once more
+                // before sleeping: a completion that happened since the last
+                // look is seen here, and one after it will interrupt us.
+                queue.set_interrupt_suppressed(false);
+                drop(guard);
+                if !wake.is_empty() {
+                    wake.wake_all();
+                }
+                continue;
+            }
             SLEEPS.fetch_add(1, Ordering::Relaxed);
             spun = false;
             queue.slots[slot].waiter = Some(crate::process::current_task());
@@ -645,11 +692,15 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
             let interval = if IRQ_MODE.load(Ordering::Relaxed) == MODE_POLLED { POLLED_INTERVAL_MS } else { POLL_INTERVAL_MS };
             crate::process::prepare_kernel_sleep(crate::time::uptime_ms() + interval);
             drop(guard);
-            wake.wake_all();
+            if !wake.is_empty() {
+                wake.wake_all();
+            }
             crate::process::kernel_yield();
         } else {
             drop(guard);
-            wake.wake_all();
+            if !wake.is_empty() {
+                wake.wake_all();
+            }
             core::hint::spin_loop();
         }
     }
@@ -681,11 +732,16 @@ fn acquire_slot() -> Result<usize> {
 }
 
 fn submit(kind: u32, sector: u64, write_data: Option<&[u8]>, data_len: usize) -> Result<usize> {
+    // Interrupts are masked while the queue lock is held, so decide this first.
+    let sleepable = crate::process::can_sleep();
     let slot = acquire_slot()?;
     let mut guard = QUEUE.lock();
     let Some(queue) = guard.as_mut() else { return Err(VfsError::Io) };
     if queue.slots[slot].state != SlotState::Free {
         return Err(VfsError::Busy);
+    }
+    if sleepable {
+        queue.set_interrupt_suppressed(true);
     }
     queue.submit(slot, kind, sector, write_data, data_len);
     Ok(slot)
