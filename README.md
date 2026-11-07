@@ -56,7 +56,12 @@ cargo xtask doctor      # check that everything needed is installed
 cargo xtask run         # build, create the disk image, boot it in a QEMU window
 ```
 
-Click inside the QEMU window to capture the mouse; release it with **Ctrl+Alt+G**.
+The mouse needs no capture: `cargo xtask run` gives the guest QEMU's absolute pointer
+(`vmmouse`), so the TigerOS pointer sits exactly under the host cursor and leaves the
+window only when the host cursor does. If the guest does not find that device (a
+different QEMU command line, or real hardware) it falls back to the relative PS/2
+mouse, which QEMU only delivers while it holds a grab: click in the window to capture it
+and release with **Ctrl+Alt+G**. `cargo xtask run --rel-pointer` forces the relative mouse.
 Inside TigerOS: the **Meta (Windows) key** or the **TigerOS** taskbar button opens the
 launcher, **Alt+Tab** switches windows, **Ctrl+Alt+T** opens a terminal. All shortcuts are
 listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.

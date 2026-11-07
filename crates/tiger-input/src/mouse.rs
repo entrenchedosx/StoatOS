@@ -166,6 +166,19 @@ impl PointerEvent {
     }
 }
 
+/// A report from an absolute pointing device (a tablet, or the emulator's
+/// `vmmouse`): where the host pointer is, rather than how far it moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AbsoluteMouse {
+    /// Horizontal position, `0..=0xFFFF` across the whole screen.
+    pub x: u32,
+    /// Vertical position, `0..=0xFFFF` down the whole screen.
+    pub y: u32,
+    /// Wheel notches since the previous report, positive when scrolled up.
+    pub wheel: i32,
+    pub buttons: Buttons,
+}
+
 /// Up to five events produced by one packet (move, three buttons, wheel).
 #[derive(Clone, Copy, Debug)]
 pub struct PointerEvents {
@@ -284,9 +297,108 @@ impl Pointer {
     }
 }
 
+impl Pointer {
+    /// Applies an absolute report and returns the resulting events in the same
+    /// order as [`apply`](Self::apply): move, button changes, scroll.
+    ///
+    /// The position is the report's fraction of the screen, so a pointer that
+    /// has been driven by a relative device is simply replaced by the host's
+    /// position; nothing accumulates and nothing drifts.
+    pub fn apply_absolute(&mut self, report: AbsoluteMouse) -> PointerEvents {
+        let mut out = PointerEvents::new();
+        let scale = |value: u32, size: i32| -> i32 {
+            // value / 65536 of the screen, so 0xFFFF lands on the last pixel.
+            ((u64::from(value.min(0xFFFF)) * size as u64) >> 16) as i32
+        };
+        let (old_x, old_y) = (self.x, self.y);
+        self.x = scale(report.x, self.width).clamp(0, self.width - 1);
+        self.y = scale(report.y, self.height).clamp(0, self.height - 1);
+        self.rem_x = 0;
+        self.rem_y = 0;
+        if (self.x, self.y) != (old_x, old_y) {
+            out.push(PointerEvent { kind: PointerKind::Move, x: self.x, y: self.y, buttons: self.buttons });
+        }
+        for button in [Button::Left, Button::Right, Button::Middle] {
+            let now = report.buttons.contains(button);
+            if now != self.buttons.contains(button) {
+                self.buttons.set(button, now);
+                let kind = if now { PointerKind::ButtonDown(button) } else { PointerKind::ButtonUp(button) };
+                out.push(PointerEvent { kind, x: self.x, y: self.y, buttons: self.buttons });
+            }
+        }
+        if report.wheel != 0 {
+            out.push(PointerEvent { kind: PointerKind::Scroll(report.wheel), x: self.x, y: self.y, buttons: self.buttons });
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn absolute(x: u32, y: u32) -> AbsoluteMouse {
+        AbsoluteMouse { x, y, wheel: 0, buttons: Buttons::none() }
+    }
+
+    #[test]
+    fn absolute_reports_map_to_the_whole_screen() {
+        let mut pointer = Pointer::new(1280, 800);
+        // Corners and centre.
+        pointer.apply_absolute(absolute(0, 0));
+        assert_eq!(pointer.position(), (0, 0));
+        pointer.apply_absolute(absolute(0xFFFF, 0xFFFF));
+        assert_eq!(pointer.position(), (1279, 799));
+        pointer.apply_absolute(absolute(0x8000, 0x8000));
+        assert_eq!(pointer.position(), (640, 400));
+        // Every pixel column is reachable exactly: the harness-style inverse
+        // of the mapping lands back on the same pixel.
+        for column in [0, 1, 7, 639, 640, 1278, 1279] {
+            let report = ((column as u64 * 2 + 1) * 65536 / (1280 * 2)) as u32;
+            pointer.apply_absolute(absolute(report, 0));
+            assert_eq!(pointer.position().0, column, "report {report}");
+        }
+    }
+
+    #[test]
+    fn absolute_motion_replaces_any_relative_position() {
+        let mut pointer = Pointer::new(800, 600);
+        pointer.apply(RawMouse { dx: 50, dy: 50, wheel: 0, buttons: Buttons::none() });
+        let events = pointer.apply_absolute(absolute(0x4000, 0x4000));
+        assert_eq!(pointer.position(), (200, 150));
+        assert_eq!(events.as_slice().len(), 1);
+        assert_eq!(events.as_slice()[0].kind, PointerKind::Move);
+        // The same position again produces no event.
+        assert!(pointer.apply_absolute(absolute(0x4000, 0x4000)).as_slice().is_empty());
+    }
+
+    #[test]
+    fn absolute_reports_generate_button_and_wheel_events_in_order() {
+        let mut pointer = Pointer::new(1000, 1000);
+        pointer.apply_absolute(absolute(0, 0)); // the pointer starts at the centre
+        let mut buttons = Buttons::none();
+        buttons.set(Button::Left, true);
+        let events = pointer.apply_absolute(AbsoluteMouse { x: 0x8000, y: 0x8000, wheel: 2, buttons });
+        let kinds: Vec<PointerKind> = events.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [PointerKind::Move, PointerKind::ButtonDown(Button::Left), PointerKind::Scroll(2)]);
+        // The button event happens at the new position and reports the held buttons.
+        assert!(events.as_slice()[1].buttons.left());
+        assert_eq!((events.as_slice()[1].x, events.as_slice()[1].y), (500, 500));
+        // Releasing without moving produces only the release.
+        let release = pointer.apply_absolute(absolute(0x8000, 0x8000));
+        assert_eq!(release.as_slice().len(), 1);
+        assert_eq!(release.as_slice()[0].kind, PointerKind::ButtonUp(Button::Left));
+    }
+
+    #[test]
+    fn out_of_range_absolute_values_stay_on_screen() {
+        let mut pointer = Pointer::new(640, 480);
+        pointer.apply_absolute(absolute(u32::MAX, u32::MAX));
+        assert_eq!(pointer.position(), (639, 479));
+        let mut tiny = Pointer::new(1, 1);
+        tiny.apply_absolute(absolute(0xFFFF, 0xFFFF));
+        assert_eq!(tiny.position(), (0, 0));
+    }
 
     fn packet(flags: u8, dx: u8, dy: u8) -> [u8; 3] {
         [flags | 0x08, dx, dy]
