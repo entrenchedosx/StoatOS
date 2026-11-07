@@ -521,6 +521,91 @@ mod tests {
     }
 
     #[test]
+    fn randomized_ops_match_a_naive_model() {
+        // Model operations use 64-bit arithmetic so the test itself cannot
+        // overflow while checking the library's clipping.
+        fn intersect(a: Rect, b: Rect) -> Option<Rect> {
+            let left = a.x.max(b.x) as i64;
+            let top = a.y.max(b.y) as i64;
+            let right = (a.x as i64 + a.w as i64).min(b.x as i64 + b.w as i64);
+            let bottom = (a.y as i64 + a.h as i64).min(b.y as i64 + b.h as i64);
+            (right > left && bottom > top).then(|| Rect::new(left as i32, top as i32, (right - left) as i32, (bottom - top) as i32))
+        }
+
+        const W: i32 = 23;
+        const H: i32 = 17;
+        const SW: i32 = 9;
+        const SH: i32 = 7;
+        const CLEAR: u32 = 0xff10_1010;
+
+        let mut seed = 0x1234_5678u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+
+        let mut surface = Surface::filled(W, H, Color(CLEAR));
+        let mut model = vec![CLEAR; (W * H) as usize];
+        let mut source = Surface::new(SW, SH);
+        let mut src_pixels = vec![0u32; (SW * SH) as usize];
+        for y in 0..SH {
+            for x in 0..SW {
+                // Only fully opaque or fully transparent source pixels: blending
+                // is then an exact copy, independent of the blend implementation.
+                let pixel = if next() & 1 == 0 { 0xff00_0000 | (next() & 0x00ff_ffff) } else { 0 };
+                src_pixels[(y * SW + x) as usize] = pixel;
+                source.canvas().set(x, y, Color(pixel));
+            }
+        }
+
+        // Drawing through a translated, clipped child view exercises origin,
+        // clip and stride handling, not just the plain surface canvas.
+        let view = Rect::new(4, 3, 12, 10);
+        let origin = Point::new(view.x, view.y);
+        let buffer = Rect::new(0, 0, W, H);
+        let mut canvas = surface.canvas();
+        let mut child = canvas.sub(view);
+        for _ in 0..300 {
+            let rect = Rect::new((next() % 40) as i32 - 8, (next() % 40) as i32 - 8, (next() % 20) as i32 + 1, (next() % 20) as i32 + 1);
+            if next() & 1 == 0 {
+                let color = Color::rgb((next() & 0xff) as u8, (next() & 0xff) as u8, (next() & 0xff) as u8);
+                child.fill_rect(rect, color);
+                let vis = intersect(rect.translate(origin.x, origin.y), view).and_then(|r| intersect(r, buffer));
+                if let Some(vis) = vis {
+                    for y in vis.y..vis.y + vis.h {
+                        for x in vis.x..vis.x + vis.w {
+                            model[(y * W + x) as usize] = color.0;
+                        }
+                    }
+                }
+            } else {
+                let src_rect =
+                    Rect::new((next() % 14) as i32 - 3, (next() % 12) as i32 - 3, (next() % 12) as i32 + 1, (next() % 10) as i32 + 1);
+                let dst = Point::new((next() % 30) as i32 - 6, (next() % 30) as i32 - 6);
+                child.blit_rect(&source, src_rect, dst);
+                let Some(clipped) = intersect(src_rect, Rect::new(0, 0, SW, SH)) else { continue };
+                let dst_rect = Rect::new(dst.x, dst.y, clipped.w, clipped.h);
+                let vis = intersect(dst_rect.translate(origin.x, origin.y), view).and_then(|r| intersect(r, buffer));
+                if let Some(vis) = vis {
+                    for by in vis.y..vis.y + vis.h {
+                        for bx in vis.x..vis.x + vis.w {
+                            let sx = clipped.x + (bx - (dst.x + origin.x));
+                            let sy = clipped.y + (by - (dst.y + origin.y));
+                            let pixel = src_pixels[(sy * SW + sx) as usize];
+                            if pixel >> 24 != 0 {
+                                model[(by * W + bx) as usize] = pixel;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(surface.pixels(), model.as_slice());
+    }
+
+    #[test]
     fn zero_sized_and_out_of_range_operations_are_safe() {
         let mut s = Surface::new(0, 0);
         s.canvas().fill_rect(Rect::new(0, 0, 5, 5), RED);

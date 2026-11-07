@@ -265,6 +265,83 @@ mod tests {
     }
 
     #[test]
+    fn randomized_operations_preserve_data_and_accounting() {
+        let mut fs = RamFs::with_capacity(4 * 1024 * 1024);
+        for dir in ["/a", "/a/b", "/c"] {
+            fs.create_dir(dir).unwrap();
+        }
+        let mut model: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut seed = 0x9E37_79B9u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let paths = ["/a/x", "/a/y", "/a/b/z", "/c/w", "/top"];
+        let mut renamed = 0usize;
+        for _ in 0..400 {
+            // Snapshot the keys so operations that mutate the model cannot
+            // invalidate the choice made for this iteration.
+            let existing: Vec<String> = model.keys().cloned().collect();
+            match next() % 6 {
+                0 | 1 => {
+                    let path = paths[(next() % paths.len() as u32) as usize];
+                    let length = (next() % 300) as usize;
+                    let mut data = Vec::with_capacity(length);
+                    for i in 0..length {
+                        data.push((i as u32 * 31 + next() % 251) as u8);
+                    }
+                    fs.write_file(path, &data).unwrap();
+                    model.insert(path.to_string(), data);
+                }
+                2 => {
+                    let path = paths[(next() % paths.len() as u32) as usize];
+                    let length = (next() % 90) as usize;
+                    let extra: Vec<u8> = (0..length).map(|i| ((i as u32) ^ (next() % 255)) as u8).collect();
+                    fs.append_file(path, &extra).unwrap();
+                    model.entry(path.to_string()).or_default().extend_from_slice(&extra);
+                }
+                3 => {
+                    let path = if existing.is_empty() { String::new() } else { existing[(next() as usize) % existing.len()].clone() };
+                    if !path.is_empty() {
+                        fs.remove(&path).unwrap();
+                        model.remove(&path).unwrap();
+                    }
+                }
+                4 => {
+                    let path = if existing.is_empty() { String::new() } else { existing[(next() as usize) % existing.len()].clone() };
+                    if !path.is_empty() {
+                        let new = format!("/a/renamed{renamed}");
+                        renamed += 1;
+                        fs.rename(&path, &new).unwrap();
+                        let data = model.remove(&path).unwrap();
+                        model.insert(new, data);
+                    }
+                }
+                _ => {
+                    let path = if existing.is_empty() { String::new() } else { existing[(next() as usize) % existing.len()].clone() };
+                    if !path.is_empty() {
+                        let size = (next() % 400) as u64;
+                        fs.truncate(&path, size).unwrap();
+                        model.get_mut(&path).unwrap().resize(size as usize, 0);
+                    }
+                }
+            }
+            assert_eq!(fs.used_bytes(), model.values().map(Vec::len).sum::<usize>(), "used-byte accounting drifted");
+            for (path, expected) in &model {
+                assert_eq!(&fs.read_file(path).unwrap(), expected, "contents of {path}");
+            }
+            let mut expected: Vec<String> =
+                model.keys().filter_map(|p| p.strip_prefix("/a/")).filter(|rest| !rest.contains('/')).map(String::from).collect();
+            expected.push(String::from("b"));
+            expected.sort();
+            let listing: Vec<String> = fs.read_dir("/a").unwrap().into_iter().map(|entry| entry.name).collect();
+            assert_eq!(listing, expected, "directory listing matches the model");
+        }
+    }
+
+    #[test]
     fn append_creates_and_extends() {
         let mut fs = RamFs::new();
         fs.append_file("/log", b"one\n").unwrap();

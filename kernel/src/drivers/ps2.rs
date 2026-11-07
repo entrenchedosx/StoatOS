@@ -321,8 +321,16 @@ fn service() {
         }
         let byte = read_data();
         if st & STATUS_ERROR_MASK != 0 {
-            // Transmission error: the byte is untrustworthy; resynchronise decoders.
-            state.mouse.resync();
+            // Transmission error: the byte is untrustworthy, so drop the partial
+            // scancode/report sequence of the device that produced it. The status
+            // bit says which port it came from; resynchronising the other device
+            // would leave the faulty one stuck mid-sequence (for example a
+            // dangling 0xE0 that turns the next real byte into a bogus key).
+            if st & STATUS_AUX_DATA != 0 {
+                state.mouse.resync();
+            } else {
+                state.keyboard.resync();
+            }
             continue;
         }
         if st & STATUS_AUX_DATA != 0 {

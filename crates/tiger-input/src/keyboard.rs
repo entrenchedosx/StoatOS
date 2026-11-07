@@ -73,6 +73,15 @@ impl Keyboard {
         Some(KeyEvent { key: raw.key, pressed: raw.pressed, repeat, modifiers, character })
     }
 
+    /// Discards a partial scancode sequence after a transmission error.
+    ///
+    /// Only the decoder's prefix state is dropped. Keys already reported as held
+    /// stay held: the bad byte does not reveal which key it belonged to, so
+    /// clearing them would turn a lost release into a phantom release event.
+    pub fn resync(&mut self) {
+        self.decoder = ScancodeDecoder::new();
+    }
+
     /// Forgets all key state (used after a keyboard reset, when release codes
     /// may have been lost).
     pub fn reset(&mut self) {
@@ -134,6 +143,23 @@ mod tests {
         assert!(kb.modifiers().shift());
         feed_all(&mut kb, &[0xB6]);
         assert!(!kb.modifiers().shift());
+    }
+
+    #[test]
+    fn resync_discards_a_partial_extended_sequence() {
+        let mut kb = Keyboard::new();
+        assert!(kb.feed(0xE0).is_none(), "0xE0 starts an extended sequence");
+        kb.resync();
+        // After resynchronising, a base code must decode as itself rather than
+        // being consumed as the extended scancode the lost byte belonged to.
+        let ev = kb.feed(0x1E).expect("A decodes after resync");
+        assert_eq!((ev.key, ev.pressed, ev.character), (Key::A, true, Some('a')));
+        // Held modifiers survive: they were reported before the bad byte arrived.
+        assert!(kb.feed(0x2A).unwrap().modifiers.shift());
+        assert!(kb.feed(0xE0).is_none());
+        kb.resync();
+        assert!(kb.modifiers().shift(), "resync keeps keys that are already down");
+        assert!(kb.is_down(Key::A));
     }
 
     #[test]
