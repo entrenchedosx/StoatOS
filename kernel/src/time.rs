@@ -12,6 +12,11 @@ const IRQ_TIMER: u8 = 0;
 static TICKS: AtomicU64 = AtomicU64::new(0);
 /// TSC cycles per microsecond, or zero before (or without) calibration.
 static TSC_PER_US: AtomicU64 = AtomicU64::new(0);
+/// TSC reading when the tick counter started, the origin of the cycle clock.
+static TSC_ORIGIN: AtomicU64 = AtomicU64::new(0);
+/// Set once the tick counter has been seen lagging and the TSC became the
+/// clock (see `tiger_util::clock`); it is never cleared.
+static TSC_IS_CLOCK: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Wall-clock time read from the RTC at boot, together with the uptime (in
@@ -27,6 +32,7 @@ fn on_timer_irq() {
 pub fn init() {
     register_irq(IRQ_TIMER, on_timer_irq);
     pit::init();
+    TSC_ORIGIN.store(tsc_now(), Ordering::Relaxed);
     RUNNING.store(true, Ordering::Release);
 
     let rtc = arch::rtc::read();
@@ -132,10 +138,38 @@ pub fn tick_hz() -> u64 {
     (pit::BASE_HZ + u64::from(pit::RELOAD) / 2) / u64::from(pit::RELOAD)
 }
 
-/// Microseconds since the tick source started.
-pub fn uptime_us() -> u64 {
+/// Microseconds the tick counter alone accounts for.
+fn tick_micros() -> u64 {
     let t = u128::from(ticks());
     (t * u128::from(pit::RELOAD) * 1_000_000 / u128::from(pit::BASE_HZ)) as u64
+}
+
+/// Microseconds since the tick source started, according to the calibrated TSC.
+fn tsc_micros() -> Option<u64> {
+    let per_us = TSC_PER_US.load(Ordering::Relaxed);
+    // Zero means the tick counter has not started, so there is no origin yet.
+    let origin = TSC_ORIGIN.load(Ordering::Relaxed);
+    (per_us != 0 && origin != 0).then(|| read_tsc().saturating_sub(origin) / per_us)
+}
+
+/// Microseconds of timer interrupts that were due but never arrived (an idle
+/// virtual CPU on a coarse host timer delivers few), zero while the tick
+/// counter keeps up. Once the TSC has taken over, this is how far behind the
+/// tick counter alone would be.
+pub fn lost_tick_micros() -> u64 {
+    if TSC_IS_CLOCK.load(Ordering::Relaxed) { tsc_micros().unwrap_or(0).saturating_sub(tick_micros()) } else { 0 }
+}
+
+/// Microseconds since the tick source started. The PIT tick count is the
+/// authority while it keeps up; if it is seen lagging the calibrated TSC
+/// becomes the clock, so sleeps, timeouts and double-click intervals stay in
+/// real time under an emulator that coalesces timer interrupts.
+pub fn uptime_us() -> u64 {
+    let (uptime, latched) = tiger_util::clock::choose(tick_micros(), tsc_micros(), TSC_IS_CLOCK.load(Ordering::Relaxed));
+    if latched {
+        TSC_IS_CLOCK.store(true, Ordering::Relaxed);
+    }
+    uptime
 }
 
 /// Milliseconds since the tick source started.

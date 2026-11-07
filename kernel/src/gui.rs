@@ -277,15 +277,21 @@ fn remove(server: &mut Server, handle: u64) {
 }
 
 /// Reclaims every window of an exiting process. Abnormal exits (anything but a
-/// clean status or an explicit kill) surface as a native notification. Identity
-/// is captured before the surface is released; this never calls process
-/// management, wakes a task, or blocks, so it is safe under the scheduler lock.
-pub fn owner_exit_with_status(pid: u64, status: i64) {
+/// clean status or an explicit kill) surface as a native notification. The name
+/// comes from a window the process owned or, for an application the desktop
+/// launched (`app_kind`) that died before creating one, from that launch, so a
+/// failed start is never silent. Identity is captured before the surface is
+/// released; this never calls process management, wakes a task, or blocks, so
+/// it is safe under the scheduler lock.
+pub fn owner_exit_with_status(pid: u64, status: i64, app_kind: Option<u32>) {
     let mut server = SERVER.lock();
     if status != 0 && status != 137 {
-        let name = server.windows.iter().find(|w| w.owner == pid).map(|w| w.kind.name());
-        if let Some(name) = name {
-            push_notice(&mut server, "Application stopped", &format!("{name} exited with status {status}."));
+        let window = server.windows.iter().find(|w| w.owner == pid).map(|w| (w.kind.name(), true));
+        let launched = app_kind.and_then(|kind| AppKind::ALL.get(kind as usize)).map(|kind| (kind.name(), false));
+        match window.or(launched) {
+            Some((name, true)) => push_notice(&mut server, "Application stopped", &format!("{name} exited with status {status}.")),
+            Some((name, false)) => push_notice(&mut server, "Application could not start", &format!("{name} exited with status {status}.")),
+            None => {}
         }
     }
     while let Some(handle) = server.windows.iter().find(|w| w.owner == pid).map(|w| w.handle) {

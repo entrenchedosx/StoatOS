@@ -181,23 +181,47 @@ impl Guest {
     /// Waits for `needle` to appear in the part of the log after byte `from`
     /// and returns that part of the log.
     pub(crate) fn wait_after(&mut self, from: usize, needle: &str, timeout: Duration) -> Result<String> {
-        let deadline = Instant::now() + timeout;
+        let started = Instant::now();
+        let deadline = started + timeout;
         loop {
             let log = self.log();
-            if let Some(tail) = log.get(from..)
-                && tail.contains(needle)
-            {
+            let tail = tail_from(&log, from);
+            if tail.contains(needle) {
                 return Ok(tail.to_string());
             }
             if let Some(status) = self.child.try_wait()? {
                 return err(format!("QEMU exited ({status}) while waiting for {needle:?}"));
             }
             if Instant::now() >= deadline {
-                return err(format!("timed out waiting for {needle:?}"));
+                let last: Vec<&str> = tail.lines().rev().take(4).collect();
+                return err(format!(
+                    "timed out after {:.0} s waiting for {needle:?} (searched {} of {} log bytes; last lines, newest first: {last:?})",
+                    started.elapsed().as_secs_f64(),
+                    tail.len(),
+                    log.len()
+                ));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+/// The part of `log` written after byte offset `from`.
+///
+/// Offsets are taken as `log.len()` of a lossily decoded serial capture. If the
+/// capture ended inside a multi-byte character at that moment, the decoder's
+/// replacement character has a different length than the completed character,
+/// so the same offset can later fall inside a character. Slicing there would
+/// fail, and a wait that treated that as "not found" would time out even
+/// though the line is present. Move forward to the next character boundary
+/// instead; at most three bytes of the line at the offset are skipped, never
+/// the newer lines a caller is waiting for.
+pub(crate) fn tail_from(log: &str, from: usize) -> &str {
+    let mut start = from.min(log.len());
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
+    &log[start..]
 }
 
 impl Drop for Guest {
@@ -367,4 +391,29 @@ pub fn run(opts: &Options) -> Result<()> {
         return err("smoke test failed");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tail_from;
+
+    #[test]
+    fn tail_is_everything_after_the_offset() {
+        assert_eq!(tail_from("abc\ndef\n", 4), "def\n");
+        assert_eq!(tail_from("abc", 0), "abc");
+        assert_eq!(tail_from("abc", 3), "");
+        assert_eq!(tail_from("abc", 99), "", "offsets past the end are clamped");
+    }
+
+    #[test]
+    fn an_offset_inside_a_character_moves_to_the_next_boundary() {
+        // "é" is two bytes; offset 1 would split it.
+        let log = "é line\nnext line\n";
+        assert!(log.get(1..).is_none(), "the situation this guards against");
+        assert_eq!(tail_from(log, 1), " line\nnext line\n");
+        // A three-byte character split at either interior byte.
+        let log = "a—b";
+        assert_eq!(tail_from(log, 2), "b");
+        assert_eq!(tail_from(log, 3), "b");
+    }
 }

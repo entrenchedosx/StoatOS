@@ -8,7 +8,9 @@ extern crate alloc;
 
 pub mod acpi;
 pub mod align;
+pub mod assoc;
 pub mod bitmap;
+pub mod clock;
 pub mod cmdline;
 pub mod datetime;
 pub mod fixedstr;

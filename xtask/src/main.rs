@@ -292,6 +292,12 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         // Keep native object linking for low-address userspace: LLVM fat LTO
         // rejects merging core's kernel model with the application's small one.
         .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        // The initramfs holds every program. Debug info is ~97% of a trivial
+        // program's size, the loader never reads it, and the extra tens of MiB
+        // stop the image booting with 128 MiB of RAM. Set
+        // CARGO_PROFILE_{DEV,RELEASE}_DEBUG=line-tables-only for a debugging build.
+        .env("CARGO_PROFILE_RELEASE_DEBUG", "false")
+        .env("CARGO_PROFILE_DEV_DEBUG", "false")
         .args(["build", "--package", "tiger-userspace", "--target", KERNEL_TARGET, "--bins"]);
     if release {
         cmd.arg("--release");

@@ -94,7 +94,18 @@ fn processes() {
         check(rt::kill(pid).is_ok(), "kill child");
         check(rt::wait(pid) == Ok(137), "reap killed child");
     }
-    let again = rt::spawn("/bin/worker-a.elf");
+    // Collecting a status frees the slot's bookkeeping; the desktop's
+    // housekeeping finishes releasing the process's memory a moment later, and
+    // only then can the slot be reused.
+    let mut again = Err(Error(-12));
+    for _ in 0..300 {
+        again = rt::spawn("/bin/worker-a.elf");
+        if again.is_ok() {
+            break;
+        }
+        check(again == Err(Error(-12)), "unexpected error while waiting for a free process slot");
+        check(rt::sleep(10).is_ok(), "sleep");
+    }
     check(again.is_ok(), "process table not reusable after reaping");
     check(rt::wait(again.unwrap_or(0)).is_ok(), "reap replacement child");
     rt::print("exhaust-test processes PASS table limit enforced, slots reusable after reaping\n");
@@ -128,10 +139,23 @@ fn windows() {
     rt::print("exhaust-test surfaces PASS budget enforced and returned\n");
 }
 
+/// Prints the kernel's own account of timer behaviour, as evidence in the log.
+fn report_clock() {
+    let mut buffer = [0u8; 256];
+    if let Ok(length) = rt::read_file("/sys/uptime", &mut buffer)
+        && let Some(text) = buffer.get(..length)
+    {
+        rt::print("exhaust-test clock: ");
+        rt::write(text).ok();
+    }
+}
+
 fn main() -> ! {
+    report_clock();
     memory();
     processes();
     windows();
+    report_clock();
     rt::print("exhaust-test PASS memory, process table and window surfaces recover after exhaustion\n");
     rt::exit(0)
 }

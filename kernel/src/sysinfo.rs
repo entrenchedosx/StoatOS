@@ -58,7 +58,14 @@ pub fn os_release() -> String {
 
 pub fn uptime_text() -> String {
     let secs = time::uptime_ms() / 1000;
-    format!("{} seconds ({})\ntimer ticks: {} at {} Hz\n", secs, human::duration(secs), time::ticks(), time::tick_hz())
+    format!(
+        "{} seconds ({})\ntimer ticks: {} at {} Hz\nlost timer ticks recovered from the TSC: {} ms\n",
+        secs,
+        human::duration(secs),
+        time::ticks(),
+        time::tick_hz(),
+        time::lost_tick_micros() / 1000
+    )
 }
 
 pub fn meminfo_text() -> String {
