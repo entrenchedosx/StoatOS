@@ -105,7 +105,7 @@ fn wait_until(d: &mut Driver<'_>, mark: usize, what: &str, done: impl Fn(&str) -
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let log = d.guest.log();
-        if log.get(mark..).is_some_and(&done) {
+        if done(crate::smoke::tail_from(&log, mark)) {
             std::thread::sleep(Duration::from_millis(300));
             return Ok(());
         }
@@ -307,6 +307,20 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("userspace Files creates a persistent directory", mark, "files: created /home/tiger/smoke02-dir");
     d.qmp.send_key(&["delete"], 40)?;
     d.expect("userspace Files deletes the selected directory", mark, "files: deleted /home/tiger/smoke02-dir");
+
+    // A binary file type has no associated application: Enter must not open it
+    // in the text editor.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "n"], 40)?;
+    d.qmp.type_text("assoc.png")?;
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("userspace Files creates a file", mark, "files: created /home/tiger/assoc.png");
+    let mark = d.mark();
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("Files declines to open a known binary type in the text editor", mark, "files: no application is associated with assoc.png");
+    let mark = d.mark();
+    d.qmp.send_key(&["delete"], 40)?;
+    d.expect("userspace Files deletes the test file", mark, "files: deleted /home/tiger/assoc.png");
 
     focus(&mut d, terminal)?;
     let mark = d.mark();

@@ -88,6 +88,8 @@ struct Task {
     app_kind: Option<u32>,
     /// Privileges granted by whoever created the process; see `tiger_protocol::caps`.
     caps: u32,
+    /// Whether the process ever created a window (its launch did not fail early).
+    had_window: bool,
     launch_arg: String,
 }
 
@@ -145,6 +147,7 @@ impl Scheduler {
             // an executable's name or a window request can never confer either.
             app_kind: identity.map(|(kind, _)| kind),
             caps: identity.map_or(0, |(_, caps)| caps),
+            had_window: false,
             launch_arg: String::new(),
         };
         crate::log::info!(
@@ -204,7 +207,7 @@ impl Scheduler {
         task.state = State::Terminated(status);
         crate::log::info!("process", "exit pid={} {} status={status} preemptions={}", task.pid, task.name, task.preemptions);
         let pid = task.pid;
-        crate::gui::owner_exit_with_status(pid, status);
+        crate::gui::owner_exit_with_status(pid, status, task.app_kind.filter(|_| !task.had_window));
         self.waiters.cancel(index as u64);
         let tasks = &mut self.tasks;
         self.waiters.wake_all(pid, |waiter| {
@@ -268,6 +271,7 @@ pub fn init() {
         waited: false,
         app_kind: None,
         caps: tiger_protocol::caps::ALL,
+        had_window: false,
         launch_arg: String::new(),
     };
     let scheduler = Scheduler {
@@ -641,6 +645,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                     && let Some(kind) = new_identity
                 {
                     s.tasks[i].app_kind = Some(kind);
+                    s.tasks[i].had_window = true;
                 }
                 result
             }

@@ -9,6 +9,7 @@ use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use tiger_util::assoc;
 use tiger_util::lineedit::LineEditor;
 use tiger_util::{human, scroll};
 use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
@@ -278,19 +279,33 @@ impl Files {
         let Some(index) = self.selected else { return };
         let entry = self.entries[index].clone();
         let full = path::join(&self.cwd, &entry.name);
-        match entry.kind {
-            NodeKind::Directory => self.navigate(&full, true),
-            NodeKind::File if entry.name.ends_with(".elf") => match crate::process::spawn_path(&full) {
+        if entry.kind == NodeKind::Directory {
+            return self.navigate(&full, true);
+        }
+        // The name decides known types; for anything else the first bytes do,
+        // so a binary file is never handed to the text editor.
+        let handler = assoc::handler_for(&entry.name, || {
+            let mut head = alloc::vec![0u8; 512];
+            let length = crate::fs::with(|v| v.read_at(&full, &mut head, 0)).ok()?;
+            head.truncate(length);
+            Some(head)
+        });
+        match handler {
+            assoc::Handler::Program => match crate::process::spawn_path(&full) {
                 Ok(pid) => {
                     self.set_status(Tone::Ok, format!("Started {} as PID {pid}", entry.name));
                     crate::log::info!("files", "started PID {pid}: {full}");
                 }
                 Err(error) => self.set_status(Tone::Error, format!("Cannot launch {}: {error}", entry.name)),
             },
-            NodeKind::File => {
+            assoc::Handler::TextEditor => {
                 crate::log::info!("files", "open {full} in Tiger Notes");
                 ctx.open(AppKind::Notes, Some(&full));
                 self.set_status(Tone::Ok, format!("Opened {} in Tiger Notes", entry.name));
+            }
+            assoc::Handler::Unsupported => {
+                crate::log::info!("files", "no application is associated with {}", entry.name);
+                self.set_status(Tone::Info, format!("No application is associated with {}", entry.name));
             }
         }
     }

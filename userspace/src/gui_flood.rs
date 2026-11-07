@@ -23,14 +23,46 @@ fn check(ok: bool, message: &str) {
     }
 }
 
+/// `(queued_events, dropped_events)` the kernel reports for `handle` in `/sys/gui`.
+fn window_counters(handle: usize) -> Option<(u64, u64)> {
+    let mut buffer = [0u8; 2048];
+    let length = rt::read_file("/sys/gui", &mut buffer).ok()?;
+    let text = core::str::from_utf8(buffer.get(..length)?).ok()?;
+    let field = |line: &str, key: &str| -> Option<u64> { line.split_whitespace().find_map(|word| word.strip_prefix(key)?.parse().ok()) };
+    text.lines().find_map(|line| {
+        (field(line, "handle=")? == handle as u64).then(|| Some((field(line, "queued_events=")?, field(line, "dropped_events=")?)))?
+    })
+}
+
+/// Waits, without reading the queue, until the kernel reports an overflow and
+/// the stream of new events has stopped. Observable state replaces a fixed
+/// sleep: a guest's idea of a second is not a host's under emulation.
+fn wait_for_overflow(handle: usize) {
+    let (mut last_queued, mut steady) = (u64::MAX, 0);
+    for _ in 0..1200 {
+        check(rt::sleep(100).is_ok(), "sleep");
+        if let Some((queued, dropped)) = window_counters(handle)
+            && dropped > 0
+        {
+            steady = if queued == last_queued { steady + 1 } else { 0 };
+            last_queued = queued;
+            // One second without new events: the harness has stopped typing.
+            if steady >= 10 {
+                return;
+            }
+        }
+    }
+    check(false, "the kernel never reported an overflow");
+}
+
 fn main() -> ! {
     let spec = CreateSpec::new(320, 200, 2, "GUI flood probe").unwrap_or_else(|_| rt::exit(2));
     let handle = rt::window_create(&spec);
     check(handle.is_ok(), "create window");
     let handle = handle.unwrap_or(0);
-    rt::print("gui-flood ready: not reading events for 6 s\n");
+    rt::print("gui-flood ready: not reading events until the queue overflows\n");
     // Ignore the queue while the harness types far more than 64 events.
-    check(rt::sleep(6000).is_ok(), "sleep");
+    wait_for_overflow(handle);
 
     let (mut total, mut keys, mut overflows, mut dropped) = (0usize, 0usize, 0usize, 0i32);
     loop {
