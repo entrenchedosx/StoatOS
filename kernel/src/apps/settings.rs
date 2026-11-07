@@ -248,10 +248,18 @@ impl App for SettingsApp {
             palette::TEXT,
         );
 
+        // Say what is true of this boot: /home is only persistent when the data
+        // disk mounted. Ask about the mount, not the config file, which does
+        // not exist until the first change is saved.
+        let storage = if crate::fs::with(|v| v.space("/home")).is_ok_and(|space| space.persistent) {
+            "persistent disk"
+        } else {
+            "volatile this boot"
+        };
         canvas.draw_text(
             Fonts::SMALL,
             Point::new(MARGIN, self.size.h - 26),
-            &format!("Changes apply immediately and are saved to {CONFIG_PATH} (RAM only)."),
+            &format!("Changes apply immediately and are saved to {CONFIG_PATH} ({storage})."),
             palette::TEXT_FAINT,
         );
     }

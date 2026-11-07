@@ -47,13 +47,7 @@ impl About {
             ("Version", format!("TigerOS {}", sysinfo::Build::VERSION)),
             ("Build", format!("{revision} · {} profile", release_value(&release, "BUILD_PROFILE").unwrap_or("unknown"))),
             ("Toolchain", String::from(toolchain)),
-            (
-                "Architecture",
-                format!(
-                    "x86-64 · {} · preemptive kernel with Ring 3 processes",
-                    release_value(&release, "BUILD_TARGET").unwrap_or("unknown target")
-                )
-            ),
+            ("Architecture", format!("x86-64 · {}", release_value(&release, "BUILD_TARGET").unwrap_or("unknown target"))),
             (
                 "Bootloader",
                 format!(

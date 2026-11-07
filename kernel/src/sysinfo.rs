@@ -30,9 +30,9 @@ impl Build {
 /// How applications run, for Tiger About.
 pub fn applications() -> &'static str {
     if cfg!(feature = "legacy-desktop") {
-        "compatibility mode: applications run inside the kernel"
+        "compatibility mode: apps run in the kernel"
     } else {
-        "Ring 3 ELF processes; shell, compositor and drivers run in the kernel"
+        "Ring 3 processes; compositor and drivers in kernel"
     }
 }
 

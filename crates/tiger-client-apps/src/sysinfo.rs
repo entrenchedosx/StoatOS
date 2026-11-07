@@ -17,7 +17,7 @@ pub fn os_release() -> String {
     read("/sys/os-release")
 }
 pub fn applications() -> &'static str {
-    "Ring 3 ELF processes; shell, compositor and drivers run in the kernel"
+    "Ring 3 processes; compositor and drivers in kernel"
 }
 pub fn applications_badge() -> &'static str {
     "ISOLATED USERSPACE"
