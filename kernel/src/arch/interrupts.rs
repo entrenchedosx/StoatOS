@@ -55,7 +55,9 @@ pub fn spurious_count() -> u64 {
 pub extern "C" fn dispatch(frame: &mut TrapFrame) {
     let vector = frame.vector();
     if vector == 0x80 {
+        let started = crate::latency::now();
         crate::process::syscall(frame);
+        crate::latency::note(crate::latency::Section::Syscall, started);
         return;
     }
     if frame.is_user() && vector < 32 && !matches!(vector, 2 | 18) {
@@ -65,10 +67,12 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
     match vector {
         0..=31 => handle_exception(frame),
         v if (pic::IRQ_BASE..pic::IRQ_BASE + 16).contains(&v) => {
+            let started = crate::latency::now();
             handle_irq(v - pic::IRQ_BASE);
             if v == pic::IRQ_BASE {
                 crate::process::on_timer(frame);
             }
+            crate::latency::note(crate::latency::Section::Irq, started);
         }
         VECTOR_APIC_SPURIOUS => {
             // Local APIC spurious interrupts must not be acknowledged.

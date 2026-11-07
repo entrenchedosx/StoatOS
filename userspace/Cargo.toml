@@ -62,6 +62,16 @@ path = "src/memprobe.rs"
 test = false
 bench = false
 [[bin]]
+name = "io-load"
+path = "src/io_load.rs"
+test = false
+bench = false
+[[bin]]
+name = "tick-probe"
+path = "src/tick_probe.rs"
+test = false
+bench = false
+[[bin]]
 name = "gui-probe"
 path = "src/gui_probe.rs"
 test = false
