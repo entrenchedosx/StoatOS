@@ -127,6 +127,12 @@ pub fn wake_kernel(task: usize) {
     }
 }
 
+/// Asks for a context switch at the next trap return. Callers hold the
+/// scheduler lock and have already set `prefer`, so this only sets the flag.
+pub(super) fn request_switch() {
+    NEED_RESCHED.store(true, Ordering::Release);
+}
+
 /// Wakes kernel threads whose timed sleep has expired, so a polling wait is
 /// resumed within one timer tick rather than at the next scheduling quantum.
 /// Threads sleeping with no deadline (waiting only for a wake-up) are untouched.

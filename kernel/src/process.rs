@@ -161,7 +161,11 @@ impl Scheduler {
         let mut space = AddressSpace::new(self.kernel_root)?;
         for seg in &elf.segments {
             let start = seg.vaddr & !4095;
-            let pages = (seg.vaddr + seg.memory_size + 4095 - start) / 4096;
+            // The validator bounds this already; keep the loader free of
+            // arithmetic that a malformed image could turn into a panic.
+            let segment_end = seg.vaddr.checked_add(seg.memory_size).ok_or("invalid ELF64 executable")?;
+            let rounded_end = segment_end.checked_add(4095).ok_or("invalid ELF64 executable")?;
+            let pages = (rounded_end - start) / 4096;
             if pages != 0 {
                 space.map(start, pages, seg.writable(), seg.executable())?;
             }
@@ -385,10 +389,15 @@ pub fn is_alive(pid: u64) -> bool {
 }
 
 pub fn wake_gui(pid: u64) {
-    if let Some(s) = SCHEDULER.get()
-        && let Some(task) = s.lock().tasks.iter_mut().find(|t| t.pid == pid && matches!(t.state, State::GuiWait(_)))
-    {
-        task.state = State::Runnable;
+    if let Some(scheduler) = SCHEDULER.get() {
+        let mut s = scheduler.lock();
+        if let Some(index) = s.tasks.iter().position(|t| t.pid == pid && matches!(t.state, State::GuiWait(_))) {
+            s.tasks[index].state = State::Runnable;
+            // GUI work is interactive: run the client at the next interrupt
+            // instead of waiting out the four-tick scheduling quantum.
+            s.prefer = Some(index);
+            ksched::request_switch();
+        }
     }
 }
 
@@ -1044,24 +1053,33 @@ pub fn syscall(frame: &mut TrapFrame) {
 }
 
 /// Runs only in the desktop task: frees inactive spaces outside IRQ context.
+/// The address spaces are removed under the scheduler lock but dropped after
+/// it is released: freeing thousands of frames with interrupts disabled was
+/// one of the longest interrupt-off sections in the system.
 pub fn housekeeping() {
     if !ENABLED.load(Ordering::Acquire) {
         return;
     }
-    let mut s = SCHEDULER.expect("scheduler").lock();
-    assert_eq!(s.current, 0);
-    for t in &mut s.tasks {
-        if matches!(t.state, State::Terminated(_))
-            && let Some(space) = t.space.take()
-        {
-            t.freed_frames = space.frame_count();
-            let before = crate::memory::frames::stats().free_frames;
-            drop(space);
-            assert_eq!(crate::memory::frames::stats().free_frames - before, t.freed_frames as u64, "process frame cleanup mismatch");
+    loop {
+        let next = {
+            let mut s = SCHEDULER.expect("scheduler").lock();
+            assert_eq!(s.current, 0);
+            let Some(t) = s.tasks.iter_mut().find(|t| matches!(t.state, State::Terminated(_)) && t.space.is_some()) else {
+                break;
+            };
+            let space = t.space.take().expect("space checked above");
+            let frames = space.frame_count();
+            t.freed_frames = frames;
             t.allocations.clear();
-            crate::log::info!("process", "reaped pid={} {} freed_frames={}", t.pid, t.name, t.freed_frames);
-        }
+            (space, frames, t.pid, t.name.clone())
+        };
+        let (space, frames, pid, name) = next;
+        let before = crate::memory::frames::stats().free_frames;
+        drop(space);
+        assert_eq!(crate::memory::frames::stats().free_frames - before, frames as u64, "process frame cleanup mismatch");
+        crate::log::info!("process", "reaped pid={pid} {name} freed_frames={frames}");
     }
+    let mut s = SCHEDULER.expect("scheduler").lock();
     if !s.verified {
         let passed = ["worker-a", "worker-b", "syscall-test"].iter().all(|name| {
             s.tasks.iter().any(|t| {
