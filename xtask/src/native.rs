@@ -30,13 +30,16 @@ pub fn run(opts: &crate::Options) -> Result<()> {
     std::fs::copy(&elf, &deployed)?;
     println!("native ELF: {}", deployed.display());
 
-    let image = crate::build_image_with_apps(
+    let resources = opts.native_assets.as_ref().map(|path| asset_files(path, &name)).transpose()?.unwrap_or_default();
+    deployment_manifest(&name, &deployed, &resources)?;
+    let image = crate::build_image_with_resources(
         opts.release,
         &[],
         opts.resolution,
         &[(name.clone(), deployed)],
         std::slice::from_ref(&name),
         Some("tigeros-native.img"),
+        &resources,
     )?;
     println!("native image: {}", image.display());
     if opts.native_run {
@@ -47,7 +50,7 @@ pub fn run(opts: &crate::Options) -> Result<()> {
     Ok(())
 }
 
-fn build(directory: &Path, name: &str, release: bool) -> Result<PathBuf> {
+pub(crate) fn build(directory: &Path, name: &str, release: bool) -> Result<PathBuf> {
     let target = util::repo_root().join("target").join("native");
     let mut cmd = Command::new(util::cargo());
     cmd.current_dir(util::repo_root())
@@ -71,4 +74,178 @@ fn build(directory: &Path, name: &str, release: bool) -> Result<PathBuf> {
         return err(format!("external app ELF missing: {}", elf.display()));
     }
     Ok(elf)
+}
+
+/// Builds the genuine TigerMC portable component against the TigerOS SDK. The
+/// normal image is launcher-driven; --run adds a boot-time validation launch.
+pub fn tigermc(opts: &crate::Options) -> Result<()> {
+    ensure_game_toolchain()?;
+    if let Some(path) = &opts.existing_image {
+        if !opts.native_run {
+            return err("tigermc --existing-image requires --run");
+        }
+        let image = if path.is_absolute() { path.clone() } else { util::repo_root().join(path) };
+        return crate::smoke::run_native_game(image, opts.tcg, opts.memory_mib.unwrap_or(1024), opts.data_mib.unwrap_or(128));
+    }
+    let directory = util::repo_root().join("examples/tigermc-native");
+    let assets = opts.native_assets.clone().unwrap_or_else(|| util::build_dir().join("tigermc-assets"));
+    if opts.native_assets.is_none() && !assets.join("manifest.json").is_file() {
+        prepare_tigermc(&assets)?;
+    }
+    let resources = asset_files(&assets, "tigermc")?;
+    if resources.is_empty() {
+        return err("TigerMC asset pack is empty; prepare build/tigermc-assets first");
+    }
+    let elf = build(&directory, "tigermc", opts.release)?;
+    let deployed = util::build_dir().join("apps/tigermc.elf");
+    std::fs::create_dir_all(deployed.parent().expect("app output"))?;
+    std::fs::copy(elf, &deployed)?;
+    let name = String::from("tigermc");
+    deployment_manifest(&name, &deployed, &resources)?;
+    let startup = if opts.native_run { vec![name.clone()] } else { Vec::new() };
+    let image = crate::build_image_with_resources(
+        opts.release,
+        &[],
+        opts.resolution,
+        &[(name, deployed)],
+        &startup,
+        Some("tigeros-tigermc.img"),
+        &resources,
+    )?;
+    println!("TigerMC native image: {}", image.display());
+    if opts.native_run {
+        crate::smoke::run_native_game(image, opts.tcg, opts.memory_mib.unwrap_or(1024), opts.data_mib.unwrap_or(128))?;
+    } else {
+        println!("TigerMC installed in the application launcher; game assets at /share/tigermc");
+    }
+    Ok(())
+}
+
+/// Stable is an installed alias on the verified host, so pin its actual
+/// compiler identity explicitly without asking rustup to fetch another alias.
+fn ensure_game_toolchain() -> Result<()> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(rustc).args(["--version", "--verbose"]).output()?;
+    let version = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || !version.lines().any(|line| line == "release: 1.99.1") {
+        return err(format!(
+            "TigerMC native builds require the validated Rust 1.99.1 compiler; found {}. Select that installed toolchain or explicitly revalidate a newer compiler before updating this gate.",
+            version.lines().next().unwrap_or("no compiler version")
+        ));
+    }
+    Ok(())
+}
+
+/// Expensive world generation is scoped to the game workflow and only runs
+/// when a prepared scene is absent. Existing exports and player files survive.
+fn prepare_tigermc(output: &Path) -> Result<()> {
+    let root = util::repo_root();
+    let resources = root.join("TigerMC/.local/horizon-client/26.3");
+    let mut directory = util::build_dir().join("tigermc-export");
+    let complete = |dir: &Path| ["world.bin", "world.json", "core-oracle.bin"].iter().all(|file| dir.join(file).is_file());
+    if !complete(&directory) {
+        // A failed earlier preparation may have left partial output. The
+        // exporter intentionally refuses to replace it; choose a fresh path.
+        let mut attempt = 1;
+        while directory.exists() {
+            attempt += 1;
+            directory = util::build_dir().join(format!("tigermc-export-prepare{attempt}"));
+        }
+        util::run(
+            Command::new(util::cargo())
+                .current_dir(&root)
+                .env("CARGO_TARGET_DIR", root.join("target/tigermc-export"))
+                .args(["run", "--offline", "--manifest-path"])
+                .arg(root.join("tools/tigermc-export/Cargo.toml"))
+                .arg("--")
+                .arg(&resources)
+                .arg(directory.join("world.bin"))
+                .args(["1337", "2", "0", "0"]),
+        )?;
+    }
+    let python = std::env::var_os("TIGEROS_PYTHON").unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
+    util::run(
+        Command::new(python)
+            .current_dir(&root)
+            .arg(root.join("tools/package_tigermc.py"))
+            .arg("--resources")
+            .arg(resources)
+            .arg("--world")
+            .arg(directory.join("world.bin"))
+            .arg("--output")
+            .arg(output),
+    )?;
+    Ok(())
+}
+
+/// Records exactly which independent executable and asset bytes were packaged.
+fn deployment_manifest(name: &str, elf: &Path, resources: &[(String, Vec<u8>)]) -> Result<()> {
+    let mut manifest = format!("{}  /bin/{name}.elf\n", util::sha256_hex(&std::fs::read(elf)?));
+    for (path, bytes) in resources {
+        manifest.push_str(&format!("{}  {path}\n", util::sha256_hex(bytes)));
+    }
+    let path = util::build_dir().join("apps").join(format!("{name}-deployment.sha256"));
+    std::fs::write(&path, manifest)?;
+    println!("application deployment hashes: {}", path.display());
+    Ok(())
+}
+
+/// A selected asset directory is packaged deterministically and cannot escape
+/// through symlinks or junctions. It never follows the original game's save dirs.
+fn asset_files(directory: &Path, name: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let directory = if directory.is_absolute() { directory.to_path_buf() } else { util::repo_root().join(directory) };
+    let root = directory.canonicalize().map_err(|e| format!("asset directory {}: {e}", directory.display()))?;
+    let mut files = Vec::new();
+    asset_walk(&root, &root, &format!("/share/{name}"), &mut files)?;
+    Ok(files)
+}
+
+fn asset_walk(root: &Path, directory: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+    let mut entries = std::fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let resolved = path.canonicalize()?;
+        if !resolved.starts_with(root) || resolved != path || entry.file_type()?.is_symlink() {
+            return err(format!("asset path escapes its pack or is a symlink: {}", path.display()));
+        }
+        if entry.file_type()?.is_dir() {
+            asset_walk(root, &resolved, prefix, files)?;
+        } else if entry.file_type()?.is_file() {
+            let relative = resolved.strip_prefix(root)?.to_str().ok_or("asset paths must be valid UTF-8")?.replace('\\', "/");
+            let destination = format!("{prefix}/{relative}");
+            if destination.len() > 255 {
+                return err(format!("asset path exceeds the application ABI: {destination}"));
+            }
+            files.push((destination, std::fs::read(resolved)?));
+        } else {
+            return err(format!("unsupported asset file: {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn asset_pack_preserves_bytes_and_sorted_nested_paths() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!("tiger-assets-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("z.bin"), [0, 255, 3]).unwrap();
+        std::fs::write(root.join("nested/a.txt"), b"real asset").unwrap();
+        let files = asset_files(&root, "game").unwrap();
+        assert_eq!(
+            files,
+            vec![(String::from("/share/game/nested/a.txt"), b"real asset".to_vec()), (String::from("/share/game/z.bin"), vec![0, 255, 3]),]
+        );
+        // Every created path is directly beneath the unique temporary root.
+        std::fs::remove_file(root.join("nested/a.txt")).unwrap();
+        std::fs::remove_file(root.join("z.bin")).unwrap();
+        std::fs::remove_dir(root.join("nested")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 }

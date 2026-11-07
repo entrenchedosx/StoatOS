@@ -17,6 +17,36 @@ pub const ARGB8888: u32 = 1;
 pub const FILE: u32 = 0;
 pub const DIRECTORY: u32 = 1;
 
+/// Process-local memory snapshot. Heap bytes count live ALLOC page ranges,
+/// including allocator arenas; private frames also include image, stacks, TLS
+/// and page tables, but exclude shared window surfaces. These are committed
+/// pages, not an allocator's requested/live object byte count.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryInfo {
+    pub heap_bytes: u64,
+    pub private_frames: u64,
+    pub allocations: u64,
+    pub heap_limit_bytes: u64,
+}
+
+pub const MEMORY_INFO_BYTES: usize = 32;
+
+impl MemoryInfo {
+    pub fn to_bytes(&self) -> [u8; MEMORY_INFO_BYTES] {
+        let mut bytes = [0; MEMORY_INFO_BYTES];
+        for (index, value) in [self.heap_bytes, self.private_frames, self.allocations, self.heap_limit_bytes].into_iter().enumerate() {
+            bytes[index * 8..index * 8 + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8; MEMORY_INFO_BYTES]) -> Self {
+        let word = |index: usize| u64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap());
+        Self { heap_bytes: word(0), private_frames: word(1), allocations: word(2), heap_limit_bytes: word(3) }
+    }
+}
+
 pub mod app_kind {
     pub const TERMINAL: u32 = 0;
     pub const FILES: u32 = 1;
@@ -568,10 +598,21 @@ const _: () = assert!(core::mem::size_of::<Event>() == 32);
 const _: () = assert!(core::mem::size_of::<DirRecord>() == 272);
 const _: () = assert!(core::mem::size_of::<FileInfo>() == 40);
 const _: () = assert!(core::mem::size_of::<FileIo>() == 48);
+const _: () = assert!(core::mem::size_of::<MemoryInfo>() == MEMORY_INFO_BYTES);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn memory_snapshot_wire_layout() {
+        let info = MemoryInfo { heap_bytes: 4096, private_frames: 42, allocations: 1, heap_limit_bytes: 64 * 1024 * 1024 };
+        let bytes = info.to_bytes();
+        assert_eq!(&bytes[0..8], &[0, 16, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&bytes[8..16], &[42, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&bytes[16..24], &[1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&bytes[24..32], &[0, 0, 0, 4, 0, 0, 0, 0]);
+        assert_eq!(MemoryInfo::from_bytes(&bytes), info);
+    }
     #[test]
     fn application_capabilities_are_least_privilege() {
         use caps::*;

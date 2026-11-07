@@ -1,6 +1,7 @@
 //! Userspace allocator: reusable 1 MiB arenas for small objects and individually
-//! reclaimable page allocations for large pixel buffers. Process exit reclaims
-//! all arena pages through address-space teardown.
+//! reclaimable page allocations for large pixel buffers. One empty arena is
+//! retained for reuse; additional empty arenas return their pages immediately.
+//! Process exit reclaims every remaining page through address-space teardown.
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr::{self, NonNull};
@@ -66,7 +67,7 @@ unsafe impl GlobalAlloc for Allocator {
             {
                 arena.base = base;
                 // SAFETY: the fresh private page range is unused and stays
-                // mapped for the remaining lifetime of this process.
+                // mapped until all allocations from this arena are returned.
                 unsafe {
                     arena.heap.init(base as *mut u8, ARENA_PAGES * PAGE);
                 }
@@ -103,13 +104,27 @@ unsafe impl GlobalAlloc for Allocator {
         // SAFETY: exclusive heap access under the allocator lock.
         let arenas = unsafe { &mut *self.arenas.get() };
         let address = pointer as usize;
-        if let Some(arena) = arenas.iter_mut().find(|a| a.base != 0 && address >= a.base && address < a.base + ARENA_PAGES * PAGE) {
+        if let Some(index) = arenas.iter().position(|a| a.base != 0 && address >= a.base && address < a.base + ARENA_PAGES * PAGE) {
             // SAFETY: GlobalAlloc contract guarantees pointer/layout describe
             // the live allocation returned from this arena exactly once.
             unsafe {
-                arena.heap.deallocate(NonNull::new_unchecked(pointer), layout);
+                arenas[index].heap.deallocate(NonNull::new_unchecked(pointer), layout);
+            }
+            // A game can temporarily expand its job queues or chunk metadata
+            // across many arenas. Keep one warm arena, but do not retain every
+            // high-water allocation for the rest of the process lifetime.
+            let release = arenas[index].heap.used() == 0
+                && arenas.iter().enumerate().any(|(other, arena)| other != index && arena.base != 0 && arena.heap.used() == 0);
+            let base = arenas[index].base;
+            if release {
+                // No live allocation points into the heap now. Replace its
+                // free-list state before releasing the lock or unmapping it.
+                arenas[index] = Arena::empty();
             }
             self.unlock();
+            if release {
+                let _ = super::call(super::number::FREE, base, ARENA_PAGES, 0, 0);
+            }
             return;
         }
         self.unlock();

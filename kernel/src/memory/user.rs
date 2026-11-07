@@ -53,6 +53,8 @@ struct SharedMapping {
 pub struct AddressSpace {
     root: u64,
     tables: Vec<PhysFrame>,
+    /// Sorted by virtual address between public operations. Binary lookup
+    /// bounds per-page pointer-validation cost for large game allocations.
     pages: Vec<Mapping>,
     /// Shared surfaces. Their frames are not owned by this space, and ordinary
     /// system calls do not treat them as user memory (they are not in `pages`).
@@ -69,6 +71,7 @@ impl AddressSpace {
             let src = phys_to_virt(PhysAddr::new(kernel_root)).as_ptr::<u64>().add(256);
             core::ptr::copy_nonoverlapping(src, dst, 256);
         }
+        USER_FRAMES.fetch_add(1, Ordering::Relaxed);
         Ok(Self { root: root.start_address().as_u64(), tables: alloc::vec![root], pages: Vec::new(), shared: Vec::new() })
     }
 
@@ -99,6 +102,28 @@ impl AddressSpace {
         }
         // SAFETY: owned leaf table, index in 0..512.
         Ok(unsafe { phys_to_virt(PhysAddr::new(table)).as_mut_ptr::<u64>().add(((virt >> 12) & 511) as usize) })
+    }
+
+    /// Finds a leaf in existing tables without allocating or borrowing the
+    /// mapping vector. Only called for a private mapping owned by this space.
+    fn existing_leaf(root: u64, virt: u64) -> Option<*mut u64> {
+        let mut table = root;
+        for level in (1..=3).rev() {
+            let index = ((virt >> (12 + level * 9)) & 511) as usize;
+            // SAFETY: root and every followed table belong to this live space;
+            // the bounded index names one u64 page-table entry.
+            let value = unsafe { phys_to_virt(PhysAddr::new(table)).as_ptr::<u64>().add(index).read() };
+            if value & PRESENT == 0 {
+                return None;
+            }
+            table = value & ADDRESS;
+        }
+        // SAFETY: the walk found a present leaf table owned by this space.
+        Some(unsafe { phys_to_virt(PhysAddr::new(table)).as_mut_ptr::<u64>().add(((virt >> 12) & 511) as usize) })
+    }
+
+    fn mapping(&self, page: u64) -> Option<&Mapping> {
+        self.pages.binary_search_by_key(&page, |mapping| mapping.virt).ok().map(|index| &self.pages[index])
     }
 
     pub fn map(&mut self, start: u64, count: u64, writable: bool, executable: bool) -> Result<(), &'static str> {
@@ -134,6 +159,9 @@ impl AddressSpace {
                 return Err(e);
             }
         }
+        // Appends above can fill a previously freed lower address. Sorting
+        // only after success leaves rollback's tail-pop ownership unchanged.
+        self.pages.sort_unstable_by_key(|mapping| mapping.virt);
         Ok(())
     }
 
@@ -225,7 +253,7 @@ impl AddressSpace {
         }
         let mut page = addr & !(PAGE - 1);
         while page < end {
-            if !self.pages.iter().any(|p| p.virt == page && (!write || p.writable)) {
+            if !self.mapping(page).is_some_and(|mapping| !write || mapping.writable) {
                 return false;
             }
             page += PAGE;
@@ -237,7 +265,7 @@ impl AddressSpace {
     /// validate thread entry points; it is intentionally page-granular because
     /// an entry address may point at any instruction in its text page.
     pub fn is_executable(&self, addr: u64) -> bool {
-        addr < USER_END && self.pages.iter().any(|p| p.virt == addr & !(PAGE - 1) && p.executable)
+        addr < USER_END && self.mapping(addr & !(PAGE - 1)).is_some_and(|mapping| mapping.executable)
     }
 
     pub fn copy_in(&self, addr: u64, out: &mut [u8]) -> Result<(), &'static str> {
@@ -261,7 +289,7 @@ impl AddressSpace {
         while len > 0 {
             let page = addr & !(PAGE - 1);
             let offset = addr - page;
-            let mapping = self.pages.iter().find(|p| p.virt == page).expect("validated page");
+            let mapping = self.mapping(page).expect("validated page");
             let n = len.min((PAGE - offset) as usize);
             let phys = phys_to_virt(PhysAddr::new(mapping.phys + offset)).as_mut_ptr::<u8>();
             // SAFETY: complete range validated before copying; owned physical
@@ -291,20 +319,26 @@ impl AddressSpace {
         if !start.is_multiple_of(PAGE) || count == 0 || !self.validate(start, len as usize, true) {
             return Err("invalid free range");
         }
-        for virt in (start..start + len).step_by(PAGE as usize) {
-            let i = self.pages.iter().position(|p| p.virt == virt).unwrap();
-            let p = self.pages.swap_remove(i);
-            USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
-            let entry = self.leaf(virt)?;
+        let root = self.root;
+        let active = Cr3::read().0.start_address().as_u64() == root;
+        // Compact once rather than repeatedly searching and swap-removing a
+        // page. This preserves sorted lookup and allocates no kernel memory.
+        self.pages.retain(|p| {
+            if p.virt < start || p.virt >= start + len {
+                return true;
+            }
+            let entry = Self::existing_leaf(root, p.virt).expect("validated page table");
             // SAFETY: synchronous syscall, user cannot execute during removal.
             unsafe {
                 entry.write(0);
                 frames::free(PhysFrame::containing_address(PhysAddr::new(p.phys)))
             };
-            if Cr3::read().0.start_address().as_u64() == self.root {
-                x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
+            USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
+            if active {
+                x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(p.virt));
             }
-        }
+            false
+        });
         Ok(())
     }
 }

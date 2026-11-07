@@ -34,6 +34,7 @@ COMMANDS:
     build       Build the kernel ELF
     users       Build standalone Rust userspace ELF applications
     native      Build a standalone external app and optionally boot it
+    tigermc     Build and install the native TigerMC component; --run validates it
     image       Build the bootable disk image (build/tigeros-<profile>.img)
     data-image  Create the writable data disk if it does not already exist
     run         Build the image and boot it in QEMU
@@ -53,7 +54,7 @@ OPTIONS:
     --serial-stdio   Attach the guest serial console to this terminal (run)
     --data-image <path>  Use this writable disk (run); default build/data.img
     --data-mib <MiB>  Size of newly created data disks (default 128; never resizes existing)
-    --existing-image <path>  smoke: test a previously built boot image
+    --existing-image <path>  run/smoke/tigermc: use a previously built boot image
     --resolution <WxH>  Request a framebuffer mode (default 1280x800)
     --legacy         image/run: use kernel-hosted desktop compatibility apps
     --rel-pointer    run: use the relative PS/2 mouse (QEMU captures the host mouse on click)
@@ -63,6 +64,7 @@ OPTIONS:
     --no-selftest-exit  smoke: leave QEMU running for inspection on failure
     --path <dir>        native: directory containing the external app Cargo.toml
     --name <name>       native: executable name (defaults to the directory name)
+    --assets <dir>      native: read-only files installed under /share/<name>
     --run               native: boot the generated image and verify the app
 
 ENVIRONMENT:
@@ -89,6 +91,7 @@ struct Options {
     abs_pointer: bool,
     native_path: Option<PathBuf>,
     native_name: Option<String>,
+    native_assets: Option<PathBuf>,
     native_run: bool,
 }
 
@@ -117,6 +120,7 @@ fn real_main() -> Result<()> {
             "--run" => opts.native_run = true,
             "--path" => opts.native_path = Some(args.next().ok_or("--path needs a directory")?.into()),
             "--name" => opts.native_name = Some(args.next().ok_or("--name needs a value")?),
+            "--assets" => opts.native_assets = Some(args.next().ok_or("--assets needs a directory")?.into()),
             "--data-image" => opts.data_image = Some(args.next().ok_or("--data-image needs a path")?.into()),
             "--existing-image" => opts.existing_image = Some(args.next().ok_or("--existing-image needs a path")?.into()),
             "--resolution" => opts.resolution = Some(parse_resolution(&args.next().ok_or("--resolution needs WxH")?)?),
@@ -144,6 +148,7 @@ fn real_main() -> Result<()> {
             }
         }),
         "native" => native::run(&opts),
+        "tigermc" => native::tigermc(&opts),
         "data-image" => {
             let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
             image::ensure_data_image_mib(&path, opts.data_mib.unwrap_or(128))?;
@@ -294,6 +299,21 @@ pub fn build_image_with_apps(
     startup: &[String],
     output_name: Option<&str>,
 ) -> Result<PathBuf> {
+    build_image_with_resources(release, features, resolution, extra_apps, startup, output_name, &[])
+}
+
+/// Resource files live in the read-only application tree, independently of ELF
+/// sections and kernel compilation. Every supplied path is an absolute VFS path.
+#[allow(clippy::too_many_arguments)]
+pub fn build_image_with_resources(
+    release: bool,
+    features: &[&str],
+    resolution: Option<(u32, u32)>,
+    extra_apps: &[(String, PathBuf)],
+    startup: &[String],
+    output_name: Option<&str>,
+    resources: &[(String, Vec<u8>)],
+) -> Result<PathBuf> {
     let apps = build_userspace(release)?;
     let elf = build_kernel(release, features)?;
     let efi = limine::bootx64_efi()?;
@@ -310,7 +330,7 @@ pub fn build_image_with_apps(
         }
         app_bytes.push((format!("/bin/{name}.elf"), std::fs::read(path)?));
     }
-    let mut extra_files = Vec::new();
+    let mut extra_files = resources.to_vec();
     if !startup.is_empty() {
         let mut list = Vec::new();
         for name in startup {
@@ -334,7 +354,7 @@ pub fn build_image_with_apps(
             image::EspFile { path: "/boot/tigeros.elf", data: &kernel },
             image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
         ],
-        ESP_SIZE_MIB,
+        ESP_SIZE_MIB.max((kernel.len() + initramfs.len() + efi_bytes.len()).div_ceil(1024 * 1024) + 16),
     )?;
     let disk = image::wrap_gpt(&esp)?;
 
@@ -420,7 +440,15 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
 }
 
 fn run(opts: &Options) -> Result<()> {
-    let image = build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)?;
+    let image = if let Some(path) = &opts.existing_image {
+        let image = if path.is_absolute() { path.clone() } else { util::repo_root().join(path) };
+        if !image.is_file() {
+            return err(format!("boot image not found: {}", image.display()));
+        }
+        image
+    } else {
+        build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)?
+    };
     let serial = if opts.serial_stdio { qemu::Serial::Stdio } else { qemu::Serial::File(util::build_dir().join("serial.log")) };
     let config = qemu::Config {
         image,

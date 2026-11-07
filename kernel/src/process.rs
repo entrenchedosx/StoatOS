@@ -919,6 +919,20 @@ pub fn syscall(frame: &mut TrapFrame) {
                 Ok(0)
             }
             4 => Ok(time::uptime_ms() as i64),
+            52 => Ok(time::monotonic_us() as i64),
+            53 => {
+                if b != tiger_protocol::MEMORY_INFO_BYTES as u64 || c != 0 || d != 0 {
+                    return Err(-22);
+                }
+                let task = &s.tasks[leader];
+                let info = tiger_protocol::MemoryInfo {
+                    heap_bytes: task.allocations.iter().map(|(_, pages)| pages * 4096).sum(),
+                    private_frames: task.space.as_ref().ok_or(-14i64)?.frame_count() as u64,
+                    allocations: task.allocations.len() as u64,
+                    heap_limit_bytes: HEAP_END - HEAP_START,
+                };
+                user_output(&s, a, b, &info.to_bytes()).map(|_| 0)
+            }
             5 => Ok(s.tasks[leader].pid as i64),
             6 => {
                 let path = user_path(&s, a, b)?;

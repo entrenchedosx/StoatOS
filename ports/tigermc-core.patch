@@ -1,0 +1,2476 @@
+--- a/TigerMC/Cargo.lock
++++ b/TigerMC/Cargo.lock
+@@ -1631,7 +1631,9 @@
+ name = "horizon-core"
+ version = "0.1.0"
+ dependencies = [
++ "hashbrown 0.16.1",
+  "libm",
++ "once_cell",
+ ]
+ 
+ [[package]]
+--- a/TigerMC/crates/horizon-core/Cargo.toml
++++ b/TigerMC/crates/horizon-core/Cargo.toml
+@@ -7,34 +7,45 @@
+ description = "Horizon simulation foundations for the pinned vanilla Java Edition target"
+ 
+ [features]
++default = ["std"]
++# Host filesystem, interning and debug backtraces. Simulation can use core + alloc.
++std = []
+ # Records the call sites of LegacyRandom draws (mob AI parity debugging).
+-rng-trace = []
++rng-trace = ["std"]
+ 
+ [dependencies]
+ libm = "=0.2.16"
++hashbrown = { version = "=0.16.1", default-features = false, features = ["default-hasher"] }
++once_cell = { version = "=1.21.4", default-features = false, features = ["alloc"] }
+ 
+ [[bin]]
+ name = "horizon-parity"
++required-features = ["std"]
+ path = "src/bin/parity.rs"
+ 
+ [[bin]]
+ name = "horizon-tick-parity"
++required-features = ["std"]
+ path = "src/bin/tick_parity.rs"
+ 
+ [[bin]]
+ name = "horizon-geometry-parity"
++required-features = ["std"]
+ path = "src/bin/geometry_parity.rs"
+ 
+ [[bin]]
+ name = "horizon-noise-parity"
++required-features = ["std"]
+ path = "src/bin/noise_parity.rs"
+ 
+ [[bin]]
+ name = "horizon-density-parity"
++required-features = ["std"]
+ path = "src/bin/density_parity.rs"
+ 
+ [[bin]]
+ name = "horizon-float-log-parity"
++required-features = ["std"]
+ path = "src/bin/float_log_parity.rs"
+ 
+ [lints]
+--- a/TigerMC/crates/horizon-core/src/biome/seed_hash.rs
++++ b/TigerMC/crates/horizon-core/src/biome/seed_hash.rs
+@@ -1,3 +1,6 @@
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ // SHA-256 specialized to one eight-byte input. This is a world-seed compatibility
+ // transform, not a general-purpose cryptography interface.
+ const K: [u32; 64] = [
+--- a/TigerMC/crates/horizon-core/src/biome.rs
++++ b/TigerMC/crates/horizon-core/src/biome.rs
+@@ -1,5 +1,8 @@
+ //! Block-to-quart biome lookup for Java Edition 26.3.
+ //! Selection is independent of the provider that stores or generates quart biomes.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ mod seed_hash;
+ use crate::position::BlockPos;
+ 
+@@ -39,49 +42,50 @@
+         const B: i64 = 1442695040888963407;
+         let g = |m: i64| m.wrapping_mul(m.wrapping_mul(A).wrapping_add(B));
+         let root = g(seed);
+-        let m0: [i64; 2] =
+-            std::array::from_fn(|x: usize| root.wrapping_add(coordinate[0].wrapping_add(x as i64)));
+-        let m1: [[i64; 2]; 2] = std::array::from_fn(|x: usize| {
+-            std::array::from_fn(|y: usize| {
++        let m0: [i64; 2] = core::array::from_fn(|x: usize| {
++            root.wrapping_add(coordinate[0].wrapping_add(x as i64))
++        });
++        let m1: [[i64; 2]; 2] = core::array::from_fn(|x: usize| {
++            core::array::from_fn(|y: usize| {
+                 g(m0[x]).wrapping_add(coordinate[1].wrapping_add(y as i64))
+             })
+         });
+-        let m2: [[[i64; 2]; 2]; 2] = std::array::from_fn(|x: usize| {
+-            std::array::from_fn(|y: usize| {
+-                std::array::from_fn(|z: usize| {
++        let m2: [[[i64; 2]; 2]; 2] = core::array::from_fn(|x: usize| {
++            core::array::from_fn(|y: usize| {
++                core::array::from_fn(|z: usize| {
+                     g(m1[x][y]).wrapping_add(coordinate[2].wrapping_add(z as i64))
+                 })
+             })
+         });
+-        let m3: [[[i64; 2]; 2]; 2] = std::array::from_fn(|x: usize| {
+-            std::array::from_fn(|y: usize| {
+-                std::array::from_fn(|z: usize| {
++        let m3: [[[i64; 2]; 2]; 2] = core::array::from_fn(|x: usize| {
++            core::array::from_fn(|y: usize| {
++                core::array::from_fn(|z: usize| {
+                     g(m2[x][y][z]).wrapping_add(coordinate[0].wrapping_add(x as i64))
+                 })
+             })
+         });
+-        let m4: [[[i64; 2]; 2]; 2] = std::array::from_fn(|x: usize| {
+-            std::array::from_fn(|y: usize| {
+-                std::array::from_fn(|z: usize| {
++        let m4: [[[i64; 2]; 2]; 2] = core::array::from_fn(|x: usize| {
++            core::array::from_fn(|y: usize| {
++                core::array::from_fn(|z: usize| {
+                     g(m3[x][y][z]).wrapping_add(coordinate[1].wrapping_add(y as i64))
+                 })
+             })
+         });
+-        let m5: [[[i64; 2]; 2]; 2] = std::array::from_fn(|x: usize| {
+-            std::array::from_fn(|y: usize| {
+-                std::array::from_fn(|z: usize| {
++        let m5: [[[i64; 2]; 2]; 2] = core::array::from_fn(|x: usize| {
++            core::array::from_fn(|y: usize| {
++                core::array::from_fn(|z: usize| {
+                     g(m4[x][y][z]).wrapping_add(coordinate[2].wrapping_add(z as i64))
+                 })
+             })
+         });
+-        let m6: [[[i64; 2]; 2]; 2] = std::array::from_fn(|x: usize| {
+-            std::array::from_fn(|y: usize| {
+-                std::array::from_fn(|z: usize| g(m5[x][y][z]).wrapping_add(seed))
+-            })
+-        });
+-        let m7: [[[i64; 2]; 2]; 2] = std::array::from_fn(|x: usize| {
+-            std::array::from_fn(|y: usize| {
+-                std::array::from_fn(|z: usize| g(m6[x][y][z]).wrapping_add(seed))
++        let m6: [[[i64; 2]; 2]; 2] = core::array::from_fn(|x: usize| {
++            core::array::from_fn(|y: usize| {
++                core::array::from_fn(|z: usize| g(m5[x][y][z]).wrapping_add(seed))
++            })
++        });
++        let m7: [[[i64; 2]; 2]; 2] = core::array::from_fn(|x: usize| {
++            core::array::from_fn(|y: usize| {
++                core::array::from_fn(|z: usize| g(m6[x][y][z]).wrapping_add(seed))
+             })
+         });
+         let mut selected = base;
+@@ -118,7 +122,7 @@
+         const B: i64 = 1442695040888963407;
+         let g = |m: i64| m.wrapping_mul(m.wrapping_mul(A).wrapping_add(B));
+         let root = g(seed);
+-        std::array::from_fn(|corner| {
++        core::array::from_fn(|corner| {
+             let [x, y, z] = [(corner >> 2) & 1, (corner >> 1) & 1, corner & 1].map(|v| v as i64);
+             let m0 = root.wrapping_add(coordinate[0].wrapping_add(x));
+             let m1 = g(m0).wrapping_add(coordinate[1].wrapping_add(y));
+@@ -178,8 +182,8 @@
+         let mut best = f64::INFINITY;
+         for corner in 0..8 {
+             let offsets = [(corner >> 2) & 1, (corner >> 1) & 1, corner & 1];
+-            let quart: [i32; 3] = std::array::from_fn(|i| base[i].wrapping_add(offsets[i]));
+-            let delta: [f64; 3] = std::array::from_fn(|i| fractions[i] - f64::from(offsets[i]));
++            let quart: [i32; 3] = core::array::from_fn(|i| base[i].wrapping_add(offsets[i]));
++            let delta: [f64; 3] = core::array::from_fn(|i| fractions[i] - f64::from(offsets[i]));
+             let mut mixed = seed;
+             for coordinate in quart.into_iter().cycle().take(6) {
+                 mixed = mixed
+@@ -278,7 +282,7 @@
+                 let corner = BiomeZoom::select_corner(block, &zoom.corner_jitter(base));
+                 let offsets = [(corner >> 2) & 1, (corner >> 1) & 1, corner & 1];
+                 let quart: [i32; 3] =
+-                    std::array::from_fn(|i| base[i].wrapping_add(offsets[i] as i32));
++                    core::array::from_fn(|i| base[i].wrapping_add(offsets[i] as i32));
+                 assert_eq!(
+                     quart,
+                     zoom.quart_at_block(block),
+--- a/TigerMC/crates/horizon-core/src/carving/ellipsoid.rs
++++ b/TigerMC/crates/horizon-core/src/carving/ellipsoid.rs
+@@ -1,5 +1,8 @@
+ //! Shared cave/canyon ellipsoid traversal and path reachability.
+ use super::{CarvingMask, CarvingMaskError};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{geometry::floor_i32, position::ChunkPos};
+ 
+ pub trait CarverOutput {
+@@ -25,15 +28,15 @@
+     Output(E),
+     IterationLimit,
+ }
+-impl<E: std::fmt::Display> std::fmt::Display for CarveError<E> {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl<E: core::fmt::Display> core::fmt::Display for CarveError<E> {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         match self {
+             Self::Output(e) => e.fmt(f),
+             Self::IterationLimit => f.write_str("carver traversal budget exhausted"),
+         }
+     }
+ }
+-impl<E: std::error::Error + 'static> std::error::Error for CarveError<E> {}
++impl<E: core::error::Error + 'static> core::error::Error for CarveError<E> {}
+ 
+ /// Tests a cave/canyon path against the target chunk's center. Thickness math
+ /// first rounds in float precision, while distances use doubles.
+--- a/TigerMC/crates/horizon-core/src/carving.rs
++++ b/TigerMC/crates/horizon-core/src/carving.rs
+@@ -1,4 +1,7 @@
+ //! Packed carving masks and vanilla's ordered inclusive column segments.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ mod ellipsoid;
+ pub use ellipsoid::{
+     CarveError, CarverOutput, can_reach, carve_ellipsoid, carve_ellipsoid_with_budget,
+@@ -19,8 +22,8 @@
+     NegativeIndex,
+     Capacity,
+ }
+-impl std::fmt::Display for CarvingMaskError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for CarvingMaskError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str(match self {
+             Self::InvalidBounds => "carving mask height must be between 1 and 4064",
+             Self::NegativeIndex => "carving mask index is negative",
+@@ -28,7 +31,7 @@
+         })
+     }
+ }
+-impl std::error::Error for CarvingMaskError {}
++impl core::error::Error for CarvingMaskError {}
+ 
+ /// Bits are contiguous in Y, then Z, then X. Coordinates retain Java's wrapping
+ /// index arithmetic and positive out-of-range aliases. Growth is capped at
+@@ -87,7 +90,7 @@
+     /// No per-cell or per-column allocation is required.
+     pub fn columns(&self) -> impl Iterator<Item = CarvingColumn> + '_ {
+         let mut cursor = Cursor::default();
+-        std::iter::from_fn(move || cursor.next(self))
++        core::iter::from_fn(move || cursor.next(self))
+     }
+     /// Like vanilla's callback traversal, changes made by the visitor affect the
+     /// next run search, but do not change the already selected run's boundaries.
+--- a/TigerMC/crates/horizon-core/src/density/arithmetic.rs
++++ b/TigerMC/crates/horizon-core/src/density/arithmetic.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ pub(super) fn java_power(base: f64, exponent: f64) -> f64 {
+     // Native libm can propagate a signaling NaN base even for exponent zero;
+@@ -211,12 +214,14 @@
+                 max_exclusive,
+                 inside,
+                 outside,
+-            } => apply!(Self::ConstantRangeChoice {
+-                min_inclusive,
+-                max_exclusive,
+-                inside,
+-                outside
+-            }),
++            } => {
++                apply!(Self::ConstantRangeChoice {
++                    min_inclusive,
++                    max_exclusive,
++                    inside,
++                    outside
++                })
++            }
+             Self::Clamp { min, max } => apply!(Self::Clamp { min, max }),
+         }
+     }
+--- a/TigerMC/crates/horizon-core/src/density/beardifier.rs
++++ b/TigerMC/crates/horizon-core/src/density/beardifier.rs
+@@ -2,7 +2,11 @@
+ //! Discovery/filtering of live structure starts is a separate world subsystem.
+ use super::{DensitySampler, SampleError, SamplerContext, check_buffer};
+ use crate::noise::DensityVolume;
+-use std::sync::{Arc, OnceLock};
++use crate::portable::OnceLock;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
++use alloc::sync::Arc;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct StructureBounds {
+@@ -82,7 +86,7 @@
+                     );
+                     let squared = kx * kx + ky * ky + kz * kz;
+                     weights[((z * size + x) * size + y) as usize] =
+-                        crate::jmath::pow(std::f64::consts::E, -squared / f64::from(distance))
++                        crate::jmath::pow(core::f64::consts::E, -squared / f64::from(distance))
+                             as f32;
+                 }
+             }
+@@ -213,7 +217,7 @@
+         let mut density = f64::from(value);
+         for piece in &self.kernel_pieces {
+             let (low, high) = (piece.bounds.minimum, piece.bounds.maximum);
+-            let d: [i32; 3] = std::array::from_fn(|i| {
++            let d: [i32; 3] = core::array::from_fn(|i| {
+                 0.max(
+                     low[i]
+                         .wrapping_sub([x, y, z][i])
+@@ -227,7 +231,7 @@
+         }
+         for junction in &self.kernel_junctions {
+             let d: [i32; 3] =
+-                std::array::from_fn(|i| [x, y, z][i].wrapping_sub(junction.source[i]));
++                core::array::from_fn(|i| [x, y, z][i].wrapping_sub(junction.source[i]));
+             density += junction.kernel.factor(d[0], d[1], d[2], d[1]) * 0.4;
+         }
+         density as f32
+@@ -265,13 +269,13 @@
+         let sizes = volume.sizes();
+         // Deliberately floor, not ceil: the first bulk lattice sample can lie
+         // below the affected bounds and is evaluated without the scalar guard.
+-        let low: [i32; 3] = std::array::from_fn(|i| {
++        let low: [i32; 3] = core::array::from_fn(|i| {
+             bounds.minimum[i]
+                 .wrapping_sub(minimum[i])
+                 .max(0)
+                 .div_euclid(steps[i])
+         });
+-        let high: [i32; 3] = std::array::from_fn(|i| {
++        let high: [i32; 3] = core::array::from_fn(|i| {
+             ((sizes[i] - 1) as i32).min(
+                 bounds.maximum[i]
+                     .wrapping_sub(minimum[i])
+@@ -285,7 +289,7 @@
+                         .index([x as usize, y as usize, z as usize])
+                         .expect("bounded structure density indices");
+                     let local = [x, y, z];
+-                    let point = std::array::from_fn(|i| {
++                    let point = core::array::from_fn(|i| {
+                         minimum[i].wrapping_add(local[i].wrapping_mul(steps[i]))
+                     });
+                     buffer[index] = self.sample_unchecked(point);
+@@ -322,12 +326,12 @@
+ fn kernel() -> &'static [f32; 13824] {
+     static KERNEL: OnceLock<[f32; 13824]> = OnceLock::new();
+     KERNEL.get_or_init(|| {
+-        std::array::from_fn(|i| {
++        core::array::from_fn(|i| {
+             let z = (i / 576) as f64 - 12.;
+             let x = ((i / 24) % 24) as f64 - 12.;
+             let y = (i % 24) as f64 - 12. + 0.5;
+             let squared = (x * x + y * y) + z * z;
+-            crate::jmath::pow(std::f64::consts::E, -squared / 16.) as f32
++            crate::jmath::pow(core::f64::consts::E, -squared / 16.) as f32
+         })
+     })
+ }
+--- a/TigerMC/crates/horizon-core/src/density/cache.rs
++++ b/TigerMC/crates/horizon-core/src/density/cache.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::position::BlockPos;
+ 
+ #[derive(Debug)]
+@@ -126,7 +129,7 @@
+             buffer.copy_from_slice(&cell.buffer);
+             return Ok(());
+         }
+-        let mut cached = std::mem::take(&mut cell.buffer);
++        let mut cached = core::mem::take(&mut cell.buffer);
+         cached.resize(volume.size(), 0.0);
+         // Unwritten values after a failed child are deterministic. Differential
+         // error tests use a reference arena with the same zero-initialization.
+--- a/TigerMC/crates/horizon-core/src/density/end_islands.rs
++++ b/TigerMC/crates/horizon-core/src/density/end_islands.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{
+     noise::SimplexNoise,
+     random::{LegacyRandom, RandomSource},
+--- a/TigerMC/crates/horizon-core/src/density/graph/compiler.rs
++++ b/TigerMC/crates/horizon-core/src/density/graph/compiler.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ /// A compiler and cache-ID namespace for one immutable set of density inputs.
+ /// Share resulting samplers across workers, with a separate SamplerContext per
+--- a/TigerMC/crates/horizon-core/src/density/graph/mod.rs
++++ b/TigerMC/crates/horizon-core/src/density/graph/mod.rs
+@@ -2,7 +2,10 @@
+ //! Seeded noise registration is supported; serialized codecs and remaining
+ //! function kinds are pending.
+ use super::*;
+-use std::collections::HashMap;
++use crate::portable::collections::HashMap;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ mod compiler;
+ mod seeded;
+ #[cfg(test)]
+@@ -197,7 +200,7 @@
+             Self::Surface { density, upper, .. } => vec![density, upper],
+             Self::IntervalSelect {
+                 input, branches, ..
+-            } => std::iter::once(input).chain(branches.iter_mut()).collect(),
++            } => core::iter::once(input).chain(branches.iter_mut()).collect(),
+         }
+     }
+     fn key(&self) -> Vec<u64> {
+@@ -232,15 +235,17 @@
+                 shift_x,
+                 shift_y,
+                 shift_z,
+-            } => vec![
+-                14,
+-                noise.0 as u64,
+-                d(xz_scale),
+-                d(y_scale),
+-                id(shift_x),
+-                id(shift_y),
+-                id(shift_z),
+-            ],
++            } => {
++                vec![
++                    14,
++                    noise.0 as u64,
++                    d(xz_scale),
++                    d(y_scale),
++                    id(shift_x),
++                    id(shift_y),
++                    id(shift_z),
++                ]
++            }
+             Self::OffsetNoise { noise, kind } => vec![15, noise.0 as u64, kind as u64],
+             Self::BlendedNoise(v) => vec![
+                 16,
+@@ -373,12 +378,12 @@
+         Self::Noise(e)
+     }
+ }
+-impl std::fmt::Display for CompileError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for CompileError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         write!(f, "density graph compilation failed: {self:?}")
+     }
+ }
+-impl std::error::Error for CompileError {}
++impl core::error::Error for CompileError {}
+ 
+ #[derive(Clone, Debug)]
+ enum Definition {
+--- a/TigerMC/crates/horizon-core/src/density/graph/seeded.rs
++++ b/TigerMC/crates/horizon-core/src/density/graph/seeded.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{
+     noise::NormalNoise,
+     random::{
+@@ -6,6 +9,7 @@
+         XoroshiroPositionalRandom, XoroshiroRandom,
+     },
+ };
++#[cfg(feature = "std")]
+ use std::sync::Mutex;
+ 
+ #[derive(Debug)]
+@@ -19,7 +23,11 @@
+ pub(super) struct SeededContext {
+     seed: i64,
+     factory: Factory,
++    #[cfg(feature = "std")]
+     instances: Mutex<HashMap<NoiseId, Arc<dyn Noise>>>,
++    // Compilation is worker-owned; published samplers remain Send + Sync.
++    #[cfg(not(feature = "std"))]
++    instances: core::cell::RefCell<HashMap<NoiseId, Arc<dyn Noise>>>,
+ }
+ impl SeededContext {
+     pub(super) fn end_islands(&self) -> Arc<dyn DensitySampler> {
+@@ -34,7 +42,10 @@
+         Self {
+             seed,
+             factory,
++            #[cfg(feature = "std")]
+             instances: Mutex::new(HashMap::new()),
++            #[cfg(not(feature = "std"))]
++            instances: core::cell::RefCell::new(HashMap::new()),
+         }
+     }
+     pub(super) fn noise(
+@@ -55,9 +66,15 @@
+                 &mut LegacyRandom::new(self.seed.wrapping_add(offset)),
+             )?));
+         }
++        #[cfg(feature = "std")]
+         let mut instances = self
+             .instances
+             .lock()
++            .map_err(|_| CompileError::PoisonedNoiseCache)?;
++        #[cfg(not(feature = "std"))]
++        let mut instances = self
++            .instances
++            .try_borrow_mut()
+             .map_err(|_| CompileError::PoisonedNoiseCache)?;
+         if let Some(noise) = instances.get(&id) {
+             return Ok(noise.clone());
+--- a/TigerMC/crates/horizon-core/src/density/graph/tests.rs
++++ b/TigerMC/crates/horizon-core/src/density/graph/tests.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use std::sync::Mutex;
+ 
+ #[test]
+--- a/TigerMC/crates/horizon-core/src/density/interpolation.rs
++++ b/TigerMC/crates/horizon-core/src/density/interpolation.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ /// Interpolation over a coarse density grid. Scalar queries and volume queries
+ /// retain vanilla's distinct floating-point paths and child bulk calls.
+@@ -33,19 +36,19 @@
+     ) -> Result<(), SampleError> {
+         let minimum = volume.minimum();
+         let maximum = volume.maximum();
+-        let first: [i32; 3] = std::array::from_fn(|i| minimum[i].div_euclid(self.cell_size[i]));
+-        let counts: [i32; 3] = std::array::from_fn(|i| {
++        let first: [i32; 3] = core::array::from_fn(|i| minimum[i].div_euclid(self.cell_size[i]));
++        let counts: [i32; 3] = core::array::from_fn(|i| {
+             maximum[i]
+                 .div_euclid(self.cell_size[i])
+                 .wrapping_sub(first[i])
+                 .wrapping_add(1)
+         });
+-        let sizes = std::array::from_fn(|i| {
++        let sizes = core::array::from_fn(|i| {
+             counts[i].wrapping_add(i32::from(maximum[i].rem_euclid(self.cell_size[i]) != 0))
+         });
+         let coarse = DensityVolume::new(
+             sizes,
+-            std::array::from_fn(|i| first[i].wrapping_mul(self.cell_size[i])),
++            core::array::from_fn(|i| first[i].wrapping_mul(self.cell_size[i])),
+             self.cell_size,
+         )?;
+         context.with_buffer(coarse.size(), |context, samples| {
+@@ -63,10 +66,10 @@
+                     let xs = [x, next(x, size_x)];
+                     // Corner bit 0 selects X, bit 2 Z (bit 1, Y, is added per cell).
+                     let columns: [usize; 4] =
+-                        std::array::from_fn(|i| (xs[i & 1] + zs[i >> 1] * size_x) * size_y);
++                        core::array::from_fn(|i| (xs[i & 1] + zs[i >> 1] * size_x) * size_y);
+                     for y in 0..count_y {
+                         let ys = [y, next(y, size_y)];
+-                        let corners = std::array::from_fn(|corner| {
++                        let corners = core::array::from_fn(|corner| {
+                             samples[columns[(corner & 1) | ((corner >> 1) & 2)]
+                                 + ys[(corner >> 1) & 1]]
+                         });
+@@ -118,7 +121,7 @@
+             let alpha_z = (z % cell[2]) as f32 * self.inverse[2];
+             for x in (0..size_x).step_by(4) {
+                 let alpha_x: [f32; 4] =
+-                    std::array::from_fn(|lane| (x % cell[0] + lane) as f32 * self.inverse[0]);
++                    core::array::from_fn(|lane| (x % cell[0] + lane) as f32 * self.inverse[0]);
+                 let (cell_x, cell_z) = (x / cell[0], z / cell[2]);
+                 let (near_0, near_1) = (column(cell_x, cell_z), column(cell_x, cell_z + 1));
+                 let (far_0, far_1) = (column(cell_x + 1, cell_z), column(cell_x + 1, cell_z + 1));
+@@ -126,7 +129,7 @@
+                 let level = |y: usize| -> [f32; 4] {
+                     let near = lerp(alpha_z, near_0[y], near_1[y]);
+                     let far = lerp(alpha_z, far_0[y], far_1[y]);
+-                    std::array::from_fn(|lane| lerp(alpha_x[lane], near, far))
++                    core::array::from_fn(|lane| lerp(alpha_x[lane], near, far))
+                 };
+                 let block = &mut output[(x + z * size_x) * size_y..][..4 * size_y];
+                 let (a, rest) = block.split_at_mut(size_y);
+@@ -139,10 +142,10 @@
+                 for ((a, b), (c, d)) in cells {
+                     let top = level(cell_y + 1);
+                     let increment: [f32; 4] =
+-                        std::array::from_fn(|lane| (top[lane] - bottom[lane]) * self.inverse[1]);
++                        core::array::from_fn(|lane| (top[lane] - bottom[lane]) * self.inverse[1]);
+                     // `low + increment * start[1]`, the cell starting at its Y 0.
+                     let mut value: [f32; 4] =
+-                        std::array::from_fn(|lane| bottom[lane] + increment[lane] * 0.0);
++                        core::array::from_fn(|lane| bottom[lane] + increment[lane] * 0.0);
+                     let quads = a
+                         .as_chunks_mut::<4>()
+                         .0
+@@ -158,7 +161,7 @@
+                         let mut rows = [[0.0; 4]; 4];
+                         for row in &mut rows {
+                             *row = value;
+-                            value = std::array::from_fn(|lane| value[lane] + increment[lane]);
++                            value = core::array::from_fn(|lane| value[lane] + increment[lane]);
+                         }
+                         for (lane, quad) in [a, b, c, d].into_iter().enumerate() {
+                             quad.copy_from_slice(&[
+@@ -177,16 +180,16 @@
+                 if full < size_y {
+                     let top = level(cell_y + 1);
+                     let increment: [f32; 4] =
+-                        std::array::from_fn(|lane| (top[lane] - bottom[lane]) * self.inverse[1]);
++                        core::array::from_fn(|lane| (top[lane] - bottom[lane]) * self.inverse[1]);
+                     let mut value: [f32; 4] =
+-                        std::array::from_fn(|lane| bottom[lane] + increment[lane] * 0.0);
++                        core::array::from_fn(|lane| bottom[lane] + increment[lane] * 0.0);
+                     for y in full..size_y {
+                         for (lane, column) in
+                             [&mut *a, &mut *b, &mut *c, &mut *d].into_iter().enumerate()
+                         {
+                             column[y] = value[lane];
+                         }
+-                        value = std::array::from_fn(|lane| value[lane] + increment[lane]);
++                        value = core::array::from_fn(|lane| value[lane] + increment[lane]);
+                     }
+                 }
+             }
+@@ -202,13 +205,13 @@
+         cell: [usize; 3],
+         corners: [f32; 8],
+     ) -> Result<(), SampleError> {
+-        let offset: [i32; 3] = std::array::from_fn(|i| {
++        let offset: [i32; 3] = core::array::from_fn(|i| {
+             coarse.minimum()[i]
+                 .wrapping_add((cell[i] as i32).wrapping_mul(self.cell_size[i]))
+                 .wrapping_sub(volume.minimum()[i])
+         });
+         let start = offset.map(|offset| offset.wrapping_neg().max(0));
+-        let end: [i32; 3] = std::array::from_fn(|i| {
++        let end: [i32; 3] = core::array::from_fn(|i| {
+             self.cell_size[i]
+                 .min((volume.sizes()[i] as i32).wrapping_sub(offset[i]))
+                 .wrapping_sub(1)
+@@ -246,7 +249,7 @@
+             // A row four columns wide (a whole cell) runs its columns' independent
+             // repeated-addition chains side by side, so their additions overlap.
+             if end[0] - start[0] == 3 {
+-                let columns: [_; 4] = std::array::from_fn(|i| column(start[0] + i as i32));
++                let columns: [_; 4] = core::array::from_fn(|i| column(start[0] + i as i32));
+                 if let Some(rows) = four_columns(output, columns.map(|(index, ..)| index), length) {
+                     let mut values = columns.map(|(_, value, _)| value);
+                     let increments = columns.map(|(.., increment)| increment);
+@@ -308,19 +311,19 @@
+         position: [i32; 3],
+     ) -> Result<f32, SampleError> {
+         let remainder: [i32; 3] =
+-            std::array::from_fn(|i| position[i].rem_euclid(self.cell_size[i]));
++            core::array::from_fn(|i| position[i].rem_euclid(self.cell_size[i]));
+         if remainder == [0; 3] {
+             return self.input.sample_value(context, position);
+         }
+         let volume = DensityVolume::new(
+             [2; 3],
+-            std::array::from_fn(|i| position[i].wrapping_sub(remainder[i])),
++            core::array::from_fn(|i| position[i].wrapping_sub(remainder[i])),
+             self.cell_size,
+         )?;
+         context.with_buffer(8, |context, corners| {
+             self.input.sample_volume(context, corners, volume)?;
+             let alpha: [f32; 3] =
+-                std::array::from_fn(|i| remainder[i] as f32 / self.cell_size[i] as f32);
++                core::array::from_fn(|i| remainder[i] as f32 / self.cell_size[i] as f32);
+             // Samples use Y-innermost storage; interpolation blends X, Y, Z.
+             let xy0 = lerp(
+                 alpha[1],
+@@ -366,7 +369,7 @@
+         // The reference evaluates the complete block-resolution bounding volume
+         // before selecting strided samples, including trailing unsampled blocks.
+         let dense = DensityVolume::new(
+-            std::array::from_fn(|i| (volume.sizes()[i] as i32).wrapping_mul(volume.steps()[i])),
++            core::array::from_fn(|i| (volume.sizes()[i] as i32).wrapping_mul(volume.steps()[i])),
+             volume.minimum(),
+             [1; 3],
+         )?;
+@@ -376,7 +379,7 @@
+             for z in 0..sz {
+                 for x in 0..sx {
+                     for y in 0..sy {
+-                        let source = dense.index(std::array::from_fn(|i| {
++                        let source = dense.index(core::array::from_fn(|i| {
+                             [x, y, z][i] * volume.steps()[i] as usize
+                         }));
+                         output[(x + z * sx) * sy + y] = samples[source.unwrap()];
+@@ -440,10 +443,10 @@
+         let size = [cell_xz, cell_y, cell_xz];
+         let (xz_inv, y_inv) = (1.0 / cell_xz as f32, 1.0 / cell_y as f32);
+         let (min, max) = (volume.minimum(), volume.maximum());
+-        let first: [i32; 3] = std::array::from_fn(|i| min[i].div_euclid(size[i]));
+-        let count: [i32; 3] = std::array::from_fn(|i| max[i].div_euclid(size[i]) - first[i] + 1);
++        let first: [i32; 3] = core::array::from_fn(|i| min[i].div_euclid(size[i]));
++        let count: [i32; 3] = core::array::from_fn(|i| max[i].div_euclid(size[i]) - first[i] + 1);
+         let cells: [i32; 3] =
+-            std::array::from_fn(|i| count[i] + i32::from(max[i].rem_euclid(size[i]) != 0));
++            core::array::from_fn(|i| count[i] + i32::from(max[i].rem_euclid(size[i]) != 0));
+         let corner = |x: i32, y: i32, z: i32| {
+             Lattice::value([
+                 (first[0] + x) * size[0],
+@@ -476,11 +479,11 @@
+                         corner(cell_x, next_y, next_z),
+                         corner(next_x, next_y, next_z),
+                     );
+-                    let out: [i32; 3] = std::array::from_fn(|i| {
++                    let out: [i32; 3] = core::array::from_fn(|i| {
+                         (first[i] + [cell_x, cell_y, cell_z][i]) * size[i] - min[i]
+                     });
+                     let lo = out.map(|out| 0.max(-out));
+-                    let hi: [i32; 3] = std::array::from_fn(|i| size[i].min(sizes[i] - out[i]) - 1);
++                    let hi: [i32; 3] = core::array::from_fn(|i| size[i].min(sizes[i] - out[i]) - 1);
+                     for z in lo[2]..=hi[2] {
+                         let alpha_z = z as f32 * xz_inv;
+                         let v00_ = lerp(alpha_z, v000, v001);
+@@ -545,14 +548,14 @@
+ 
+                 // The whole-cell path itself, with every position written.
+                 let first: [i32; 3] =
+-                    std::array::from_fn(|i| minimum[i].div_euclid(sampler.cell_size[i]));
+-                let levels: [i32; 3] = std::array::from_fn(|i| {
++                    core::array::from_fn(|i| minimum[i].div_euclid(sampler.cell_size[i]));
++                let levels: [i32; 3] = core::array::from_fn(|i| {
+                     (volume.maximum()[i].div_euclid(sampler.cell_size[i]) - first[i] + 1)
+                         + i32::from(volume.maximum()[i].rem_euclid(sampler.cell_size[i]) != 0)
+                 });
+                 let coarse = DensityVolume::new(
+                     levels,
+-                    std::array::from_fn(|i| first[i] * sampler.cell_size[i]),
++                    core::array::from_fn(|i| first[i] * sampler.cell_size[i]),
+                     sampler.cell_size,
+                 )
+                 .unwrap();
+--- a/TigerMC/crates/horizon-core/src/density/interval.rs
++++ b/TigerMC/crates/horizon-core/src/density/interval.rs
+@@ -1,5 +1,8 @@
+ //! Selected vanilla interval operations used for density graph range analysis.
+ use super::arithmetic::{java_max, java_min};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum IntervalError {
+@@ -8,8 +11,8 @@
+     EmptyInput,
+     NanMappedBound,
+ }
+-impl std::fmt::Display for IntervalError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for IntervalError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str(match self {
+             Self::NanBound => "interval endpoint is NaN",
+             Self::InvertedBounds => "interval endpoints are reversed",
+@@ -18,7 +21,7 @@
+         })
+     }
+ }
+-impl std::error::Error for IntervalError {}
++impl core::error::Error for IntervalError {}
+ 
+ #[derive(Clone, Copy, Debug)]
+ pub struct Interval {
+--- a/TigerMC/crates/horizon-core/src/density/mod.rs
++++ b/TigerMC/crates/horizon-core/src/density/mod.rs
+@@ -2,11 +2,14 @@
+ //!
+ //! Evaluation primitives and an initial graph compiler; complete terrain
+ //! generation is pending. Bulk evaluation retains its own floating-point path.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{
+     geometry::Axis,
+     noise::{DensityError, DensityVolume, Noise},
+ };
+-use std::sync::Arc;
++use alloc::sync::Arc;
+ 
+ mod beardifier;
+ pub use beardifier::{
+@@ -63,8 +66,8 @@
+         Self::Volume(value)
+     }
+ }
+-impl std::fmt::Display for SampleError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for SampleError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         match self {
+             Self::Volume(error) => error.fmt(f),
+             Self::SurfaceRequiresSingleLayer => {
+@@ -84,7 +87,7 @@
+         }
+     }
+ }
+-impl std::error::Error for SampleError {}
++impl core::error::Error for SampleError {}
+ 
+ /// Worker-owned temporary storage. Samplers can be shared across workers; their
+ /// scratch buffers cannot. World fields are immutable for an evaluation context.
+@@ -95,7 +98,7 @@
+     fields: WorldFields,
+     sparse: bool,
+     /// Planes of y-fixed slices already sampled (`with_planes`).
+-    planes: Option<std::collections::HashMap<slice::PlaneKey, Vec<f32>>>,
++    planes: Option<crate::portable::collections::HashMap<slice::PlaneKey, Vec<f32>>>,
+ }
+ impl SamplerContext {
+     fn with_buffer<T>(
+@@ -125,7 +128,7 @@
+     }
+ }
+ 
+-pub trait DensitySampler: std::fmt::Debug + Send + Sync {
++pub trait DensitySampler: core::fmt::Debug + Send + Sync {
+     fn sample_value(
+         &self,
+         context: &mut SamplerContext,
+--- a/TigerMC/crates/horizon-core/src/density/power.rs
++++ b/TigerMC/crates/horizon-core/src/density/power.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ /// Both operands evaluate in base/exponent order, including zero and one bases.
+ #[derive(Clone, Debug)]
+--- a/TigerMC/crates/horizon-core/src/density/rounding.rs
++++ b/TigerMC/crates/horizon-core/src/density/rounding.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ #[derive(Clone, Copy, Debug)]
+ pub enum RoundMode {
+--- a/TigerMC/crates/horizon-core/src/density/selection.rs
++++ b/TigerMC/crates/horizon-core/src/density/selection.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ #[derive(Clone, Debug)]
+ pub struct RangeChoiceSampler {
+@@ -186,12 +189,12 @@
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct InvalidIntervals;
+-impl std::fmt::Display for InvalidIntervals {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for InvalidIntervals {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str("compiled interval selection requires one more branch than thresholds, at most 256 branches")
+     }
+ }
+-impl std::error::Error for InvalidIntervals {}
++impl core::error::Error for InvalidIntervals {}
+ 
+ /// Compiled interval selection. Threshold order is preserved, including NaNs
+ /// and equal thresholds; sorting and codec validation belong to the compiler.
+--- a/TigerMC/crates/horizon-core/src/density/slice.rs
++++ b/TigerMC/crates/horizon-core/src/density/slice.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ /// Coordinates fixed by the compiled single-axis or combined XZ slice node.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+--- a/TigerMC/crates/horizon-core/src/density/spline.rs
++++ b/TigerMC/crates/horizon-core/src/density/spline.rs
+@@ -1,5 +1,8 @@
+ use super::*;
+-use std::collections::HashMap;
++use crate::portable::collections::HashMap;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum SplineError {
+@@ -8,8 +11,8 @@
+     MissingCoordinate,
+     NanConstant,
+ }
+-impl std::fmt::Display for SplineError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for SplineError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str(match self {
+             Self::NanConstant => "a compiled constant spline cannot be NaN",
+             Self::EmptyPoints => "a multipoint spline requires at least one point",
+@@ -18,7 +21,7 @@
+         })
+     }
+ }
+-impl std::error::Error for SplineError {}
++impl core::error::Error for SplineError {}
+ 
+ #[derive(Clone, Debug)]
+ pub struct SplinePoint<C = usize> {
+--- a/TigerMC/crates/horizon-core/src/density/surface.rs
++++ b/TigerMC/crates/horizon-core/src/density/surface.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ /// The unsliced search primitive. Compiled terrain graphs wrap this in a Y=0
+ /// slice through `compile_surface_search`, so their upper bound is horizontal.
+--- a/TigerMC/crates/horizon-core/src/density/terrain_noise.rs
++++ b/TigerMC/crates/horizon-core/src/density/terrain_noise.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{
+     noise::{NoiseBuildError, NoiseStack, SmearedPerlinNoise},
+     random::RandomSource,
+@@ -214,7 +217,7 @@
+ impl DensitySampler for DistanceToPointSampler {
+     fn sample_value(&self, _: &mut SamplerContext, position: [i32; 3]) -> Result<f32, SampleError> {
+         let delta: [f32; 3] =
+-            std::array::from_fn(|i| self.point[i].wrapping_sub(position[i]) as f32);
++            core::array::from_fn(|i| self.point[i].wrapping_sub(position[i]) as f32);
+         Ok(self.metric.compute3(delta[0], delta[1], delta[2]))
+     }
+ }
+--- a/TigerMC/crates/horizon-core/src/density/tests.rs
++++ b/TigerMC/crates/horizon-core/src/density/tests.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{noise::PerlinNoise, random::LegacyRandom};
+ 
+ #[test]
+@@ -641,7 +644,7 @@
+ 
+ #[test]
+ fn spline_coordinate_cache_retries_nan_scalars_but_reuses_nan_volumes() {
+-    use std::sync::atomic::{AtomicUsize, Ordering};
++    use core::sync::atomic::{AtomicUsize, Ordering};
+     #[derive(Debug)]
+     struct Counted {
+         value: f32,
+@@ -964,7 +967,7 @@
+ /// sampled once for one x/z lattice.
+ #[test]
+ fn kept_planes_match_fresh_slices_across_vertical_lattices() {
+-    use std::sync::atomic::{AtomicUsize, Ordering};
++    use core::sync::atomic::{AtomicUsize, Ordering};
+     #[derive(Debug)]
+     struct Counted(NoiseSampler, AtomicUsize);
+     impl DensitySampler for Counted {
+--- a/TigerMC/crates/horizon-core/src/density/world_fields.rs
++++ b/TigerMC/crates/horizon-core/src/density/world_fields.rs
+@@ -1,4 +1,7 @@
+ use super::*;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ /// Vanilla's three density fields, resolved at evaluation time rather than
+ /// during graph compilation. Their declared ranges do not inspect bindings.
+@@ -31,7 +34,7 @@
+ 
+ /// Old-world blending provider. The full vanilla Blender data model and
+ /// distance-weighting algorithm are a separate, still pending implementation.
+-pub trait DensityBlender: std::fmt::Debug + Send + Sync {
++pub trait DensityBlender: core::fmt::Debug + Send + Sync {
+     fn is_empty(&self) -> bool;
+     fn blend_density(&self, position: [i32; 3], input: f32) -> f32;
+ }
+--- a/TigerMC/crates/horizon-core/src/fast_hash.rs
++++ b/TigerMC/crates/horizon-core/src/fast_hash.rs
+@@ -1,7 +1,10 @@
+ //! A fast, non-cryptographic hasher (the Fx hash used by rustc) for hot maps
+ //! keyed by small integers, such as chunk coordinates. Iteration order of
+ //! such maps carries no meaning: the default hasher's is random anyway.
+-use std::hash::{BuildHasherDefault, Hasher};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
++use core::hash::{BuildHasherDefault, Hasher};
+ 
+ const SEED: u64 = 0xf135_7aea_2e62_a9c5;
+ 
+@@ -59,8 +62,8 @@
+     }
+ }
+ pub type FxBuild = BuildHasherDefault<FxHasher>;
+-pub type FxHashMap<K, V> = std::collections::HashMap<K, V, FxBuild>;
+-pub type FxHashSet<K> = std::collections::HashSet<K, FxBuild>;
++pub type FxHashMap<K, V> = crate::portable::collections::HashMap<K, V, FxBuild>;
++pub type FxHashSet<K> = crate::portable::collections::HashSet<K, FxBuild>;
+ 
+ #[cfg(test)]
+ mod tests {
+@@ -76,9 +79,9 @@
+         }
+         assert_eq!(map.len(), 6400);
+         assert_eq!(map[&(-7, 13)], -91);
+-        let mut low = std::collections::HashSet::new();
++        let mut low = crate::portable::collections::HashSet::new();
+         for x in 0..64 {
+-            low.insert(std::hash::BuildHasher::hash_one(&FxBuild::default(), (x, 0)) & 63);
++            low.insert(core::hash::BuildHasher::hash_one(&FxBuild::default(), (x, 0)) & 63);
+         }
+         assert!(low.len() > 32, "low bits vary: {}", low.len());
+     }
+--- a/TigerMC/crates/horizon-core/src/geometry/border.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/border.rs
+@@ -1,18 +1,26 @@
+ //! Pinned world-border extent geometry and tick-driven size interpolation.
+ //! Saved-data codecs, listeners, damage and synchronization are separate layers.
+ use super::{Aabb, ShapeError, ShapeOp, Vec3, VoxelShape, clamp, java_max, java_min};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ #[derive(Debug)]
+ pub enum BorderError {
+     InvalidParameters,
+     Shape(ShapeError),
+ }
+-impl std::fmt::Display for BorderError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+-        match self {Self::InvalidParameters=>f.write_str("border requires finite nonnegative sizes, finite centers and nonnegative limits/duration"),Self::Shape(e)=>e.fmt(f)}
+-    }
+-}
+-impl std::error::Error for BorderError {}
++impl core::fmt::Display for BorderError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        match self {
++            Self::InvalidParameters => {
++                f.write_str("border requires finite nonnegative sizes, finite centers and nonnegative limits/duration")
++            }
++            Self::Shape(e) => e.fmt(f),
++        }
++    }
++}
++impl core::error::Error for BorderError {}
+ impl From<ShapeError> for BorderError {
+     fn from(e: ShapeError) -> Self {
+         Self::Shape(e)
+--- a/TigerMC/crates/horizon-core/src/geometry/mod.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/mod.rs
+@@ -3,6 +3,9 @@
+ //! Operation order and Java floating-point edge cases are deliberate. These are
+ //! simulation coordinates; rendering may use a separate camera-relative format.
+ 
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ pub mod border;
+ mod movement;
+ mod shape;
+@@ -235,7 +238,7 @@
+         Self::new(coordinates[0], coordinates[1], coordinates[2])
+     }
+     pub fn align(self, axes: [bool; 3]) -> Self {
+-        let coordinates = std::array::from_fn::<_, 3, _>(|i| {
++        let coordinates = core::array::from_fn::<_, 3, _>(|i| {
+             if axes[i] {
+                 floor_i32(self.components()[i]) as f64
+             } else {
+@@ -271,7 +274,7 @@
+         Self::new(-self.z, self.y, self.x)
+     }
+     pub fn direction_from_rotation(pitch: f32, yaw: f32) -> Self {
+-        let yaw_radians = -yaw * trig::DEG_TO_RAD - std::f32::consts::PI;
++        let yaw_radians = -yaw * trig::DEG_TO_RAD - core::f32::consts::PI;
+         let cy = trig::cos(yaw_radians as f64);
+         let sy = trig::sin(yaw_radians as f64);
+         let pitch_radians = -pitch * trig::DEG_TO_RAD;
+--- a/TigerMC/crates/horizon-core/src/geometry/movement.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/movement.rs
+@@ -1,5 +1,8 @@
+ //! Entity geometry helpers operating on an already selected collider list.
+ use super::{Aabb, Axis, Vec3, VoxelShape};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ /// BlockGetter's floor-height decision for caller-selected collision shapes.
+ /// The lower block is queried lazily only if the current shape is empty.
+@@ -38,7 +41,7 @@
+     mut collect: impl FnMut(Aabb) -> Vec<&'s VoxelShape>,
+ ) -> Vec3 {
+     try_resolve_step_movement(movement, aabb, max_step, on_ground, |bounds| {
+-        Ok::<_, std::convert::Infallible>(collect(bounds))
++        Ok::<_, core::convert::Infallible>(collect(bounds))
+     })
+     .unwrap_or_else(|never| match never {})
+ }
+@@ -46,7 +49,7 @@
+ /// The same movement/step decision with fallible, owned or borrowed collider
+ /// collections. A provider failure stops before the next query and returns no
+ /// movement result. Existing world-query side effects are not rolled back.
+-pub fn try_resolve_step_movement<S: std::borrow::Borrow<VoxelShape>, E>(
++pub fn try_resolve_step_movement<S: core::borrow::Borrow<VoxelShape>, E>(
+     movement: Vec3,
+     aabb: Aabb,
+     max_step: f32,
+@@ -100,7 +103,7 @@
+ pub fn resolve_shape_movement(movement: Vec3, aabb: Aabb, shapes: &[&VoxelShape]) -> Vec3 {
+     resolve_borrowed_shape_movement(movement, aabb, shapes)
+ }
+-fn resolve_borrowed_shape_movement<S: std::borrow::Borrow<VoxelShape>>(
++fn resolve_borrowed_shape_movement<S: core::borrow::Borrow<VoxelShape>>(
+     movement: Vec3,
+     aabb: Aabb,
+     shapes: &[S],
+@@ -118,7 +121,7 @@
+         result[axis as usize] = VoxelShape::collide_all(
+             axis,
+             moved,
+-            shapes.iter().map(std::borrow::Borrow::borrow),
++            shapes.iter().map(core::borrow::Borrow::borrow),
+             amount,
+         );
+     }
+@@ -137,7 +140,7 @@
+     borrowed_step_heights(aabb, shapes, max_step, current_y)
+ }
+ 
+-fn borrowed_step_heights<S: std::borrow::Borrow<VoxelShape>>(
++fn borrowed_step_heights<S: core::borrow::Borrow<VoxelShape>>(
+     aabb: Aabb,
+     shapes: &[S],
+     max_step: f32,
+--- a/TigerMC/crates/horizon-core/src/geometry/shape/create.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/shape/create.rs
+@@ -1,5 +1,8 @@
+ use super::{ShapeError, ShapeOp, VoxelShape};
+ use crate::geometry::{Aabb, Axis, COLLISION_EPSILON};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ impl VoxelShape {
+     /// Shapes.create(AABB): thin-box rejection and up to 1/8 cube quantization.
+@@ -25,10 +28,10 @@
+             return Ok(Self::block());
+         }
+         let sizes = bits.map(|bits| 1usize << bits);
+-        let lo = std::array::from_fn::<_, 3, _>(|i| {
++        let lo = core::array::from_fn::<_, 3, _>(|i| {
+             round_small(aabb.min(Axis::ALL[i]) * sizes[i] as f64) as usize
+         });
+-        let hi = std::array::from_fn::<_, 3, _>(|i| {
++        let hi = core::array::from_fn::<_, 3, _>(|i| {
+             round_small(aabb.max(Axis::ALL[i]) * sizes[i] as f64) as usize
+         });
+         let mut occupied = Vec::with_capacity(sizes[0] * sizes[1] * sizes[2]);
+--- a/TigerMC/crates/horizon-core/src/geometry/shape/face.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/shape/face.rs
+@@ -1,5 +1,8 @@
+ use super::{ShapeError, VoxelShape, volume};
+ use crate::geometry::{Aabb, Axis, COLLISION_EPSILON, Direction, Vec3};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ impl VoxelShape {
+     /// Native face selection samples just inside the unit-block boundary. The
+@@ -11,7 +14,7 @@
+         }
+         self.identity
+             .faces
+-            .get_or_init(|| Box::new(std::array::from_fn(|_| std::sync::OnceLock::new())))
++            .get_or_init(|| Box::new(core::array::from_fn(|_| crate::portable::OnceLock::new())))
+             [direction as usize]
+             .get_or_init(|| self.calculate_face(direction))
+             .clone()
+@@ -59,9 +62,9 @@
+         // from the selected occupancy. Sparse slices can therefore be nonempty
+         // by native metadata even when their decomposition contains no boxes.
+         let min =
+-            std::array::from_fn(|i| self.discrete_min[i].clamp(starts[i], ends[i]) - starts[i]);
++            core::array::from_fn(|i| self.discrete_min[i].clamp(starts[i], ends[i]) - starts[i]);
+         let max =
+-            std::array::from_fn(|i| self.discrete_max[i].clamp(starts[i], ends[i]) - starts[i]);
++            core::array::from_fn(|i| self.discrete_max[i].clamp(starts[i], ends[i]) - starts[i]);
+         if (0..3).any(|i| min[i] >= max[i]) {
+             return Ok(Self::empty());
+         }
+@@ -74,7 +77,7 @@
+         }) {
+             return Ok(Self::block());
+         }
+-        let sizes = std::array::from_fn(|i| coords[i].len() - 1);
++        let sizes = core::array::from_fn(|i| coords[i].len() - 1);
+         let mut occupied = Vec::with_capacity(volume(sizes)?);
+         for x in 0..sizes[0] {
+             for y in 0..sizes[1] {
+@@ -119,7 +122,7 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use std::sync::Arc;
++    use alloc::sync::Arc;
+     #[test]
+     fn face_cache_is_lazy_shared_and_does_not_retain_parent() {
+         let shape = VoxelShape::from_cube(
+--- a/TigerMC/crates/horizon-core/src/geometry/shape/join.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/shape/join.rs
+@@ -1,5 +1,8 @@
+ use super::{ShapeError, VoxelShape, volume};
+ use crate::geometry::{Axis, COLLISION_EPSILON};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ /// A four-bit truth table, indexed as (first << 1) | second.
+ /// True for two empty cells would describe an unbounded volume, which vanilla
+@@ -64,7 +67,7 @@
+             });
+         }
+         let mergers = self.mergers(other, only_first, only_second)?;
+-        let sizes = std::array::from_fn(|i| mergers[i].coords.len() - 1);
++        let sizes = core::array::from_fn(|i| mergers[i].coords.len() - 1);
+         let count = volume(sizes)?;
+         let mut occupied = Vec::with_capacity(count);
+         for x in 0..sizes[0] {
+@@ -120,7 +123,7 @@
+             }
+         }
+         let mergers = self.mergers(other, only_first, only_second)?;
+-        let sizes = std::array::from_fn(|i| mergers[i].coords.len() - 1);
++        let sizes = core::array::from_fn(|i| mergers[i].coords.len() - 1);
+         volume(sizes)?;
+         for x in 0..sizes[0] {
+             for y in 0..sizes[1] {
+@@ -253,7 +256,7 @@
+         let value = if choose_a { a[i - 1] } else { b[j - 1] };
+         if !matches!(
+             last.partial_cmp(&(value - COLLISION_EPSILON)),
+-            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
++            Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
+         ) {
+             coords.push(value);
+             first.push(ai);
+@@ -295,7 +298,7 @@
+         second.push(i as i32);
+     }
+     if swap {
+-        std::mem::swap(&mut first, &mut second);
++        core::mem::swap(&mut first, &mut second);
+     }
+     Merger {
+         coords: lower.iter().chain(upper).copied().collect(),
+--- a/TigerMC/crates/horizon-core/src/geometry/shape.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/shape.rs
+@@ -1,9 +1,13 @@
+ use super::{
+     Aabb, Axis, BlockHit, COLLISION_EPSILON, Direction, Vec3, clamp, floor_i32, java_max, java_min,
+ };
++use crate::portable::OnceLock;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::position::BlockPos;
+-use std::fmt;
+-use std::sync::{Arc, OnceLock};
++use alloc::sync::Arc;
++use core::fmt;
+ mod create;
+ mod face;
+ mod join;
+@@ -22,7 +26,7 @@
+         write!(f, "invalid voxel shape: {self:?}")
+     }
+ }
+-impl std::error::Error for ShapeError {}
++impl core::error::Error for ShapeError {}
+ 
+ /// Immutable discrete occupancy with exact double coordinate boundaries.
+ ///
+@@ -68,7 +72,7 @@
+         }
+     }
+     fn to_vecs(&self) -> [Vec<f64>; 3] {
+-        std::array::from_fn(|i| self[i].to_vec())
++        core::array::from_fn(|i| self[i].to_vec())
+     }
+     /// Every boundary plus its axis's offset, the same addition as moving
+     /// each axis on its own.
+@@ -96,7 +100,7 @@
+         }
+     }
+ }
+-impl std::ops::Index<usize> for Coords {
++impl core::ops::Index<usize> for Coords {
+     type Output = [f64];
+     fn index(&self, axis: usize) -> &[f64] {
+         &self.values[self.starts[axis]..self.starts[axis + 1]]
+@@ -138,7 +142,7 @@
+         }) {
+             return Err(ShapeError::InvalidCoordinates);
+         }
+-        let sizes = std::array::from_fn(|i| coords[i].len() - 1);
++        let sizes = core::array::from_fn(|i| coords[i].len() - 1);
+         let count = volume(sizes)?;
+         if count != occupied.len() {
+             return Err(ShapeError::InvalidOccupancy);
+@@ -615,7 +619,7 @@
+             shape.closest_point(Vec3::new(0.1, 0.9, 0.5)),
+             Some(Vec3::new(0.1, 0.5, 0.5))
+         );
+-        assert!(VoxelShape::from_grid(std::array::from_fn(|_| vec![0.0, 1.0]), &[]).is_err());
++        assert!(VoxelShape::from_grid(core::array::from_fn(|_| vec![0.0, 1.0]), &[]).is_err());
+     }
+     #[test]
+     fn moved_boxes_are_the_moved_shapes_decomposition() {
+--- a/TigerMC/crates/horizon-core/src/geometry/sweep.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/sweep.rs
+@@ -1,5 +1,8 @@
+ //! BlockGetter.forEachBlockIntersectedBetween's ordered movement-path visits.
+ use super::{Aabb, TraversalError, Vec3, clamp, floor_i32};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{fast_hash::FxHashSet, position::BlockPos};
+ 
+ struct Sweep<'v, V> {
+@@ -118,14 +121,14 @@
+             -1
+         }
+     });
+-    let increment = std::array::from_fn::<_, 3, _>(|i| {
++    let increment = core::array::from_fn::<_, 3, _>(|i| {
+         if sign[i] == 0 {
+             f64::MAX
+         } else {
+             sign[i] as f64 / delta[i]
+         }
+     });
+-    let mut boundary = std::array::from_fn::<_, 3, _>(|i| {
++    let mut boundary = core::array::from_fn::<_, 3, _>(|i| {
+         let value = origin.components()[i];
+         let fraction = value - (value.floor() as i64) as f64;
+         increment[i]
+@@ -157,7 +160,7 @@
+             continue;
+         };
+         step = step.wrapping_add(1);
+-        let clamped = std::array::from_fn::<_, 3, _>(|i| {
++        let clamped = core::array::from_fn::<_, 3, _>(|i| {
+             clamp(
+                 point.components()[i],
+                 position[i] as f64 + 1.0e-5_f32 as f64,
+@@ -165,7 +168,7 @@
+             )
+         });
+         let opposite =
+-            std::array::from_fn::<_, 3, _>(|i| floor_i32(clamped[i] - size[i] * corner[i] as f64));
++            core::array::from_fn::<_, 3, _>(|i| floor_i32(clamped[i] - size[i] * corner[i] as f64));
+         let blocks = BlockPos::between_corners_in_direction(
+             pos,
+             BlockPos::new(opposite[0], opposite[1], opposite[2]),
+--- a/TigerMC/crates/horizon-core/src/geometry/traversal.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/traversal.rs
+@@ -1,7 +1,10 @@
+ //! Ordered block visits for a finite ray, as in BlockGetter.traverseBlocks.
+ use super::{Vec3, floor_i32};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::position::BlockPos;
+-use std::fmt;
++use core::fmt;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum TraversalError {
+@@ -14,7 +17,7 @@
+         write!(f, "block traversal failed: {self:?}")
+     }
+ }
+-impl std::error::Error for TraversalError {}
++impl core::error::Error for TraversalError {}
+ 
+ /// Visit blocks in vanilla ray order until the visitor returns Some, or the
+ /// segment is exhausted. `None` corresponds to vanilla's miss callback.
+@@ -49,14 +52,14 @@
+             -1
+         }
+     });
+-    let step = std::array::from_fn::<_, 3, _>(|i| {
++    let step = core::array::from_fn::<_, 3, _>(|i| {
+         if sign[i] == 0 {
+             f64::MAX
+         } else {
+             sign[i] as f64 / delta[i]
+         }
+     });
+-    let mut boundary = std::array::from_fn::<_, 3, _>(|i| {
++    let mut boundary = core::array::from_fn::<_, 3, _>(|i| {
+         let value = origin.components()[i];
+         let fraction = value - (value.floor() as i64) as f64;
+         step[i]
+--- a/TigerMC/crates/horizon-core/src/geometry/trig.rs
++++ b/TigerMC/crates/horizon-core/src/geometry/trig.rs
+@@ -1,5 +1,8 @@
+ //! Vanilla's quantized float sine table with Java double-to-long indexing.
+-use std::sync::OnceLock;
++use crate::portable::OnceLock;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ pub const DEG_TO_RAD: f32 = f32::from_bits(0x3c8e_fa35);
+ pub const RAD_TO_DEG: f32 = f32::from_bits(0x4265_2ee0);
+@@ -56,7 +59,7 @@
+     }
+     let steep = y > x;
+     if steep {
+-        std::mem::swap(&mut x, &mut y);
++        core::mem::swap(&mut x, &mut y);
+     }
+     // Mth.fastInvSqrt
+     let half = 0.5 * d2;
+@@ -70,10 +73,10 @@
+     let sd = y * cos[index] - x * s_phi;
+     let mut theta = asin[index] + (6.0 + sd * sd) * sd * 0.166_666_666_666_666_66;
+     if steep {
+-        theta = std::f64::consts::FRAC_PI_2 - theta;
++        theta = core::f64::consts::FRAC_PI_2 - theta;
+     }
+     if negative_x {
+-        theta = std::f64::consts::PI - theta;
++        theta = core::f64::consts::PI - theta;
+     }
+     if negative_y {
+         theta = -theta;
+@@ -347,7 +350,7 @@
+         assert_eq!(sin(f64::INFINITY), sine_table()[65535]);
+         assert_eq!(sin(f64::NEG_INFINITY), sine_table()[0]);
+         assert_eq!(cos(0.0), 1.0);
+-        assert_eq!(sin(std::f64::consts::FRAC_PI_2), 1.0);
++        assert_eq!(sin(core::f64::consts::FRAC_PI_2), 1.0);
+     }
+ 
+     #[test]
+--- a/TigerMC/crates/horizon-core/src/jmath.rs
++++ b/TigerMC/crates/horizon-core/src/jmath.rs
+@@ -20,6 +20,9 @@
+ //! So these functions return what vanilla returns on the same machine, on
+ //! Linux and on an Apple silicon Mac alike.
+ 
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ /// `Math.round(float)`, bit for bit: exact (no `x + 0.5` in `f32`), ties toward
+ /// positive infinity, saturating to the `int` range, NaN to 0.
+ pub fn round_f32(a: f32) -> i32 {
+@@ -159,6 +162,9 @@
+ #[allow(clippy::excessive_precision, clippy::approx_constant, clippy::eq_op)]
+ pub mod fdlibm {
+     use super::{hi, with_hi};
++    #[cfg(not(feature = "std"))]
++    #[allow(unused_imports)]
++    use crate::portable::FloatExt as _;
+ 
+     const TWO54: f64 = 1.80143985094819840000e+16;
+ 
+@@ -312,7 +318,7 @@
+             return a + b;
+         }
+         if b > a {
+-            std::mem::swap(&mut a, &mut b);
++            core::mem::swap(&mut a, &mut b);
+         }
+         let mut ha = hi(a);
+         let mut hb = hi(b);
+@@ -377,6 +383,9 @@
+ )]
+ pub mod aarch64 {
+     use super::hi;
++    #[cfg(not(feature = "std"))]
++    #[allow(unused_imports)]
++    use crate::portable::FloatExt as _;
+ 
+     const S: [f64; 6] = [
+         -1.66666666666666324348e-01,
+@@ -563,6 +572,9 @@
+ /// arguments, small ones and ones next to multiples of pi/2 among them; not a
+ /// proof.
+ pub mod exact {
++    #[cfg(not(feature = "std"))]
++    #[allow(unused_imports)]
++    use crate::portable::FloatExt as _;
+     /// A value `hi + lo` with |lo| <= ulp(hi) / 2.
+     #[derive(Clone, Copy)]
+     struct Dd(f64, f64);
+@@ -625,7 +637,7 @@
+ 
+     /// `x - k * pi/2` and the quadrant `k mod 4`, for |x| <= 2^20.
+     fn reduce(x: f64) -> (Dd, u32) {
+-        let k = (x * std::f64::consts::FRAC_2_PI).round();
++        let k = (x * core::f64::consts::FRAC_2_PI).round();
+         let r = Dd(x - k * P1, 0.0)
+             .add(Dd(-(k * P2), 0.0))
+             .add(Dd(-(k * P3), 0.0))
+@@ -644,7 +656,7 @@
+             for j in 0..len {
+                 let mut y = partials[j];
+                 if x.abs() < y.abs() {
+-                    std::mem::swap(&mut x, &mut y);
++                    core::mem::swap(&mut x, &mut y);
+                 }
+                 let hi = x + y;
+                 let lo = y - (hi - x);
+@@ -867,8 +879,8 @@
+         assert_eq!(exact::sin(0.0).to_bits(), 0);
+         assert_eq!(exact::sin(-0.0).to_bits(), (-0.0f64).to_bits());
+         assert!(exact::sin(f64::NAN).is_nan() && exact::cos(f64::INFINITY).is_nan());
+-        assert_eq!(exact::sin(std::f64::consts::FRAC_PI_2), 1.0);
+-        assert_eq!(exact::cos(std::f64::consts::PI), -1.0);
++        assert_eq!(exact::sin(core::f64::consts::FRAC_PI_2), 1.0);
++        assert_eq!(exact::cos(core::f64::consts::PI), -1.0);
+         assert_eq!(exact::sin(3.0e6), 3.0e6f64.sin());
+     }
+ 
+--- a/TigerMC/crates/horizon-core/src/lib.rs
++++ b/TigerMC/crates/horizon-core/src/lib.rs
+@@ -3,6 +3,13 @@
+ //! This is not a playable game. Differential checks cover only the operations
+ //! listed in docs/rust-parity.md; the rest of vanilla remains unimplemented.
+ #![forbid(unsafe_code)]
++#![cfg_attr(not(feature = "std"), no_std)]
++
++extern crate alloc;
++#[cfg(all(test, not(feature = "std")))]
++#[macro_use]
++extern crate std;
++mod portable;
+ 
+ pub mod biome;
+ pub mod carving;
+@@ -10,11 +17,14 @@
+ pub mod fast_hash;
+ pub mod geometry;
+ pub mod jmath;
++#[cfg(feature = "std")]
+ pub mod level_key;
++#[cfg(feature = "std")]
+ pub mod no_ai;
+ pub mod noise;
+ pub mod paletted;
+ pub mod position;
++#[cfg(feature = "std")]
+ pub mod prepared_files;
+ pub mod random;
+ pub mod storage;
+@@ -24,5 +34,6 @@
+ pub mod release;
+ pub mod version;
+ 
++#[cfg(feature = "std")]
+ pub use level_key::LevelKey;
+ pub use version::VANILLA_VERSION;
+--- a/TigerMC/crates/horizon-core/src/noise/mod.rs
++++ b/TigerMC/crates/horizon-core/src/noise/mod.rs
+@@ -3,6 +3,9 @@
+ //! Coordinates use double precision; Perlin interpolation and its derivatives
+ //! use single precision. Keep operation order: algebraic rearrangement changes
+ //! world generation. Complete density graphs and terrain generation remain absent.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ mod normal;
+ mod perlin;
+ mod simplex;
+@@ -21,12 +24,12 @@
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct NanRange;
+-impl std::fmt::Display for NanRange {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for NanRange {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str("noise interval bounds cannot include NaN")
+     }
+ }
+-impl std::error::Error for NanRange {}
++impl core::error::Error for NanRange {}
+ 
+ /// The immutable offsets and permutation table shared by gradient samplers.
+ #[derive(Clone, Debug)]
+@@ -38,8 +41,8 @@
+ impl GradientTable {
+     pub fn new(random: &mut impl RandomSource, offset_scale: f64) -> Self {
+         // Zero scale still consumes all three draws.
+-        let offsets = std::array::from_fn(|_| random.next_double() * offset_scale);
+-        let mut permutations = std::array::from_fn(|i| i as u8);
++        let offsets = core::array::from_fn(|_| random.next_double() * offset_scale);
++        let mut permutations = core::array::from_fn(|i| i as u8);
+         for i in 0..256 {
+             let other = i + random.next_int_bound((256 - i) as i32).unwrap() as usize;
+             permutations.swap(i, other);
+@@ -180,7 +183,7 @@
+         let volume = DensityVolume::new([1; 3], [0; 3], [1; 3]).unwrap();
+         let mut random = LegacyRandom::new(0);
+         let mut values =
+-            std::array::from_fn::<_, 5, _>(|_| f32::from_bits(random.next_int() as u32));
++            core::array::from_fn::<_, 5, _>(|_| f32::from_bits(random.next_int() as u32));
+         let tail = values[1..].iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+         noise
+             .add_to_volume(&mut values, volume, 1.0, 1.0, 1.0)
+@@ -279,7 +282,7 @@
+ 
+     #[test]
+     fn stack_snapshots_share_layers_and_preserve_zero_amplitude_semantics() {
+-        use std::sync::Arc;
++        use alloc::sync::Arc;
+         let sampler: Arc<dyn Noise> = Arc::new(PerlinNoise::new(&mut LegacyRandom::new(0)));
+         let mut builder = NoiseStack::builder();
+         builder.add(Arc::clone(&sampler), 1.0, 0.0);
+--- a/TigerMC/crates/horizon-core/src/noise/normal.rs
++++ b/TigerMC/crates/horizon-core/src/noise/normal.rs
+@@ -1,6 +1,9 @@
+ use super::{NanRange, NoiseStack, PerlinNoise};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::random::{PositionalRandom, RandomSource};
+-use std::sync::Arc;
++use alloc::sync::Arc;
+ 
+ /// An allocation bound for the builder API (the vanilla data codec allows 32).
+ const MAX_BUILDER_OCTAVES: i32 = 4096;
+@@ -18,8 +21,8 @@
+     PositiveLegacyOctaves,
+     LegacyWorkLimit,
+ }
+-impl std::fmt::Display for NoiseBuildError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for NoiseBuildError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str(match self {
+             Self::NegativeOctaveCount => "octave count cannot be negative",
+             Self::TooManyOctaves => "octave count exceeds the 4096-layer allocation bound",
+@@ -36,7 +39,7 @@
+         })
+     }
+ }
+-impl std::error::Error for NoiseBuildError {}
++impl core::error::Error for NoiseBuildError {}
+ impl From<NanRange> for NoiseBuildError {
+     fn from(_: NanRange) -> Self {
+         Self::NanRange
+--- a/TigerMC/crates/horizon-core/src/noise/perlin.rs
++++ b/TigerMC/crates/horizon-core/src/noise/perlin.rs
+@@ -2,6 +2,9 @@
+     DensityError, DensityVolume, GradientTable, PERLIN_GRADIENTS, dot, lerp2, lerp3, smoothstep,
+     smoothstep_derivative, wrap,
+ };
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{geometry::floor_i32, random::RandomSource};
+ 
+ #[derive(Clone, Debug)]
+@@ -31,11 +34,11 @@
+     }
+ 
+     fn coordinates(&self, point: [f64; 3]) -> ([i32; 3], [f64; 3]) {
+-        let shifted: [f64; 3] = std::array::from_fn(|i| wrap(point[i]) + self.table.offsets[i]);
++        let shifted: [f64; 3] = core::array::from_fn(|i| wrap(point[i]) + self.table.offsets[i]);
+         let cell = shifted.map(floor_i32);
+         (
+             cell,
+-            std::array::from_fn(|i| shifted[i] - f64::from(cell[i])),
++            core::array::from_fn(|i| shifted[i] - f64::from(cell[i])),
+         )
+     }
+ 
+@@ -74,7 +77,7 @@
+         let rows = [
+             lower, lower_x, upper, upper_x, lower, lower_x, upper, upper_x,
+         ];
+-        std::array::from_fn(|i| {
++        core::array::from_fn(|i| {
+             (self
+                 .table
+                 .permute(rows[i].wrapping_add(cell_z).wrapping_add((i / 4) as i32))
+@@ -83,7 +86,7 @@
+     }
+ 
+     fn corner_values(gradients: [[f32; 3]; 8], point: [f32; 3]) -> [f32; 8] {
+-        std::array::from_fn(|i| {
++        core::array::from_fn(|i| {
+             dot(
+                 gradients[i],
+                 [
+@@ -115,7 +118,7 @@
+         let values = Self::corner_values(gradients, point);
+         let fade = point.map(smoothstep);
+         let gradient =
+-            std::array::from_fn::<_, 3, _>(|axis| lerp3(fade, gradients.map(|g| g[axis])));
++            core::array::from_fn::<_, 3, _>(|axis| lerp3(fade, gradients.map(|g| g[axis])));
+         let changes = [
+             lerp2(
+                 fade[1],
+@@ -280,7 +283,7 @@
+                     if let Some(terms) = terms.as_ref().filter(|_| y + 4 <= size_y) {
+                         let block = &cells[y..y + 4];
+                         if block.windows(2).all(|pair| pair[0] != pair[1]) {
+-                            let indices: [[usize; 8]; 4] = std::array::from_fn(|lane| {
++                            let indices: [[usize; 8]; 4] = core::array::from_fn(|lane| {
+                                 self.gradient_indices_at(p, q, block[lane], cell_z)
+                             });
+                             add_four(
+@@ -326,7 +329,7 @@
+                         continue;
+                     }
+                     let dy = offsets[y];
+-                    let values = std::array::from_fn(|i| {
++                    let values = core::array::from_fn(|i| {
+                         xz_dots[i] + y_gradients[i] * (dy - ((i >> 1) & 1) as f32)
+                     });
+                     column[y] += amplitude * lerp3([fade_x, fades[y], fade_z], values);
+@@ -351,8 +354,8 @@
+ 
+ impl CornerTerms {
+     fn new(dx: f32, dz: f32) -> Self {
+-        Self(std::array::from_fn(|corner| {
+-            std::array::from_fn(|gradient| {
++        Self(core::array::from_fn(|corner| {
++            core::array::from_fn(|gradient| {
+                 let [gx, gy, gz] = PERLIN_GRADIENTS[gradient];
+                 [
+                     gx * (dx - (corner & 1) as f32) + gz * (dz - (corner >> 1) as f32),
+@@ -473,10 +476,10 @@
+     [fade_x, fade_z]: [f32; 2],
+     amplitude: f32,
+ ) {
+-    let dy: [f32; 4] = std::array::from_fn(|lane| offsets[lane]);
+-    let fy: [f32; 4] = std::array::from_fn(|lane| fades[lane]);
+-    let values: [[f32; 4]; 8] = std::array::from_fn(|i| {
+-        std::array::from_fn(|lane| {
++    let dy: [f32; 4] = core::array::from_fn(|lane| offsets[lane]);
++    let fy: [f32; 4] = core::array::from_fn(|lane| fades[lane]);
++    let values: [[f32; 4]; 8] = core::array::from_fn(|i| {
++        core::array::from_fn(|lane| {
+             let [dot, gradient] = corner(i, lane);
+             dot + gradient * (dy[lane] - ((i >> 1) & 1) as f32)
+         })
+--- a/TigerMC/crates/horizon-core/src/noise/simplex.rs
++++ b/TigerMC/crates/horizon-core/src/noise/simplex.rs
+@@ -1,4 +1,7 @@
+ use super::{GRADIENTS, GradientTable};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::{geometry::floor_i32, random::RandomSource};
+ 
+ #[derive(Clone, Debug)]
+@@ -77,7 +80,7 @@
+         let skew = (shifted[0] + shifted[1] + shifted[2]) * (1.0 / 3.0);
+         let cell = shifted.map(|v| floor_i32(v + skew));
+         let unskew = f64::from(cell[0].wrapping_add(cell[1]).wrapping_add(cell[2])) * (1.0 / 6.0);
+-        let point: [f64; 3] = std::array::from_fn(|i| shifted[i] - (f64::from(cell[i]) - unskew));
++        let point: [f64; 3] = core::array::from_fn(|i| shifted[i] - (f64::from(cell[i]) - unskew));
+         let [x, y, z] = point;
+         let (a, b) = if x >= y {
+             if y >= z {
+@@ -107,12 +110,12 @@
+         let first = Self::corner(grad([0; 3]), point, 0.6);
+         let second = Self::corner(
+             grad(a),
+-            std::array::from_fn(|i| point[i] - f64::from(a[i]) + (1.0 / 6.0)),
++            core::array::from_fn(|i| point[i] - f64::from(a[i]) + (1.0 / 6.0)),
+             0.6,
+         );
+         let third = Self::corner(
+             grad(b),
+-            std::array::from_fn(|i| point[i] - f64::from(b[i]) + (1.0 / 3.0)),
++            core::array::from_fn(|i| point[i] - f64::from(b[i]) + (1.0 / 3.0)),
+             0.6,
+         );
+         let fourth = Self::corner(grad([1; 3]), point.map(|v| v - 1.0 + 0.5), 0.6);
+--- a/TigerMC/crates/horizon-core/src/noise/stack.rs
++++ b/TigerMC/crates/horizon-core/src/noise/stack.rs
+@@ -1,9 +1,12 @@
+ use super::{DensityError, DensityVolume, NanRange, PerlinNoise, SimplexNoise, SmearedPerlinNoise};
+-use std::sync::Arc;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
++use alloc::sync::Arc;
+ 
+ /// Immutable noise sampling. Implementations may override the default scalar
+ /// volume traversal when vanilla has a distinct bulk arithmetic path.
+-pub trait Noise: std::fmt::Debug + Send + Sync {
++pub trait Noise: core::fmt::Debug + Send + Sync {
+     fn range(&self) -> Result<[f32; 2], NanRange>;
+     fn get2(&self, x: f64, z: f64) -> f32;
+     fn get3(&self, x: f64, y: f64, z: f64) -> f32;
+--- a/TigerMC/crates/horizon-core/src/noise/volume.rs
++++ b/TigerMC/crates/horizon-core/src/noise/volume.rs
+@@ -1,4 +1,7 @@
+ use crate::geometry::Axis;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum DensityError {
+@@ -7,8 +10,8 @@
+     VolumeTooLarge,
+     BufferTooShort,
+ }
+-impl std::fmt::Display for DensityError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for DensityError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str(match self {
+             Self::NonpositiveDimensions => "density dimensions must be positive",
+             Self::NonpositiveSteps => "density coordinate steps must be positive",
+@@ -17,7 +20,7 @@
+         })
+     }
+ }
+-impl std::error::Error for DensityError {}
++impl core::error::Error for DensityError {}
+ 
+ /// A bounded strided density volume. The flat layout is Z, X, Y (Y innermost).
+ /// Block coordinate multiplication and addition retain Java's i32 wrapping.
+@@ -62,7 +65,7 @@
+         self.size
+     }
+     pub fn maximum(self) -> [i32; 3] {
+-        std::array::from_fn(|axis| self.coordinate(axis, self.sizes[axis]).wrapping_sub(1))
++        core::array::from_fn(|axis| self.coordinate(axis, self.sizes[axis]).wrapping_sub(1))
+     }
+     pub fn index(self, position: [usize; 3]) -> Option<usize> {
+         if (0..3).any(|i| position[i] >= self.sizes[i]) {
+@@ -77,14 +80,15 @@
+     /// Find an exact lattice sample, retaining Java's wrapped subtraction and
+     /// extent multiplication. Coordinates between samples are cache misses.
+     pub fn index_of_block(self, position: [i32; 3]) -> Option<usize> {
+-        let relative: [i32; 3] = std::array::from_fn(|i| position[i].wrapping_sub(self.minimum[i]));
++        let relative: [i32; 3] =
++            core::array::from_fn(|i| position[i].wrapping_sub(self.minimum[i]));
+         for (axis, value) in relative.iter().enumerate() {
+             let extent = (self.sizes[axis] as i32).wrapping_mul(self.steps[axis]);
+             if *value < 0 || *value >= extent || *value % self.steps[axis] != 0 {
+                 return None;
+             }
+         }
+-        self.index(std::array::from_fn(|i| {
++        self.index(core::array::from_fn(|i| {
+             (relative[i] / self.steps[i]) as usize
+         }))
+     }
+--- a/TigerMC/crates/horizon-core/src/paletted.rs
++++ b/TigerMC/crates/horizon-core/src/paletted.rs
+@@ -8,6 +8,9 @@
+ //! in index order, and the value that did not fit is added last. Palettes
+ //! never shrink while resident; `pack` writes the canonical saved form.
+ 
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::storage::{locate, mask};
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -94,12 +97,12 @@
+     /// The declared bit count does not match the palette.
+     BadBits { declared: u8, expected: u8 },
+ }
+-impl std::fmt::Display for PaletteError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for PaletteError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         write!(f, "{self:?}")
+     }
+ }
+-impl std::error::Error for PaletteError {}
++impl core::error::Error for PaletteError {}
+ 
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ enum Palette {
+@@ -127,11 +130,23 @@
+ /// Values below this are looked up in a table indexed by value once a
+ /// palette outgrows the scan: every block state and biome id of 26.3.
+ const DENSE_VALUES: u32 = 1 << 16;
++#[cfg(feature = "std")]
+ thread_local! {
+     /// `palette_ids`' table: 1 + the id of each value seen, 0 for the others.
+     /// Only the entries of the palette being built are set, and they are
+     /// cleared again before it returns.
+-    static DENSE_IDS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
++    static DENSE_IDS: core::cell::RefCell<Vec<u32>> = const { core::cell::RefCell::new(Vec::new()) };
++}
++// Per-call scratch storage preserves the algorithm without pretending TLS exists.
++fn with_dense_ids<T>(f: impl FnOnce(&core::cell::RefCell<Vec<u32>>) -> T) -> T {
++    #[cfg(feature = "std")]
++    {
++        DENSE_IDS.with(f)
++    }
++    #[cfg(not(feature = "std"))]
++    {
++        f(&core::cell::RefCell::new(Vec::new()))
++    }
+ }
+ /// The distinct `values` in first-occurrence order and each value's index in
+ /// them. A run of one value (most of a section) is matched once, a scan finds
+@@ -162,7 +177,7 @@
+         return (palette, ids);
+     }
+     if palette.iter().chain(rest).all(|&v| v < DENSE_VALUES) {
+-        DENSE_IDS.with(|table| {
++        with_dense_ids(|table| {
+             let mut table = table.borrow_mut();
+             for (id, &v) in palette.iter().enumerate() {
+                 let v = v as usize;
+@@ -191,7 +206,7 @@
+             }
+         });
+     } else {
+-        let mut lookup: std::collections::HashMap<u32, u32> = palette
++        let mut lookup: crate::portable::collections::HashMap<u32, u32> = palette
+             .iter()
+             .enumerate()
+             .map(|(i, &v)| (v, i as u32))
+@@ -1238,7 +1253,8 @@
+     fn baseline_palette_ids(values: &[u32]) -> (Vec<u32>, Vec<u32>) {
+         let mut palette: Vec<u32> = Vec::new();
+         let mut small = true;
+-        let mut lookup: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
++        let mut lookup: crate::portable::collections::HashMap<u32, u32> =
++            crate::portable::collections::HashMap::new();
+         let mut ids = Vec::with_capacity(values.len());
+         for &value in values {
+             let id = if small {
+@@ -1286,7 +1302,7 @@
+             let r = rng(&mut state);
+             let run = 1 + (r % 8) as usize;
+             let v = 100 + ((r >> 8) % 24) as u32 * 37;
+-            surface.extend(std::iter::repeat_n(v, run.min(4096 - surface.len())));
++            surface.extend(core::iter::repeat_n(v, run.min(4096 - surface.len())));
+         }
+         let global: Vec<u32> = (0..4096)
+             .map(|_| (rng(&mut state) % 600) as u32 * 41)
+@@ -1326,6 +1342,7 @@
+                 "{name} again"
+             );
+         }
++        #[cfg(feature = "std")]
+         DENSE_IDS.with(|t| assert!(t.borrow().iter().all(|&slot| slot == 0)));
+     }
+     /// `palette_ids` against the pre-optimization implementation over the
+--- a/TigerMC/crates/horizon-core/src/position/iter.rs
++++ b/TigerMC/crates/horizon-core/src/position/iter.rs
+@@ -1,15 +1,18 @@
+ //! Inclusive block boxes in vanilla's fixed and movement-dependent visit orders.
+ use super::BlockPos;
+ use crate::geometry::{Aabb, Axis, Vec3, floor_i32};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct BlockIterationTooLarge;
+-impl std::fmt::Display for BlockIterationTooLarge {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for BlockIterationTooLarge {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str("block box exceeds the positive Java-int iteration domain")
+     }
+ }
+-impl std::error::Error for BlockIterationTooLarge {}
++impl core::error::Error for BlockIterationTooLarge {}
+ 
+ /// Value iterator; each position is independent of later cursor updates.
+ ///
+@@ -34,9 +37,9 @@
+     ) -> Result<Self, BlockIterationTooLarge> {
+         let a = [a.x, a.y, a.z];
+         let b = [b.x, b.y, b.z];
+-        let min = std::array::from_fn::<_, 3, _>(|i| a[i].min(b[i]));
+-        let max = std::array::from_fn::<_, 3, _>(|i| a[i].max(b[i]));
+-        let sizes = std::array::from_fn::<_, 3, _>(|i| (max[i] as i64 - min[i] as i64 + 1) as u64);
++        let min = core::array::from_fn::<_, 3, _>(|i| a[i].min(b[i]));
++        let max = core::array::from_fn::<_, 3, _>(|i| a[i].max(b[i]));
++        let sizes = core::array::from_fn::<_, 3, _>(|i| (max[i] as i64 - min[i] as i64 + 1) as u64);
+         let count = sizes
+             .into_iter()
+             .try_fold(1u64, |total, size| {
+@@ -93,7 +96,7 @@
+     }
+ }
+ impl ExactSizeIterator for BlockBoxIter {}
+-impl std::iter::FusedIterator for BlockBoxIter {}
++impl core::iter::FusedIterator for BlockBoxIter {}
+ 
+ impl BlockPos {
+     #[inline]
+--- a/TigerMC/crates/horizon-core/src/position.rs
++++ b/TigerMC/crates/horizon-core/src/position.rs
+@@ -1,4 +1,7 @@
+ //! Integer coordinates and vanilla's packed position formats.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ mod iter;
+ pub use iter::{BlockBoxIter, BlockIterationTooLarge};
+ 
+--- a/TigerMC/crates/horizon-core/src/random/hash.rs
++++ b/TigerMC/crates/horizon-core/src/random/hash.rs
+@@ -1,6 +1,9 @@
+ //! Original MD5 implementation for vanilla's deterministic name-derived seeds.
+ //! Integer algorithm and vectors: https://www.rfc-editor.org/rfc/rfc1321
+ //! This is an internal seed transform, not an authentication API.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ const K: [u32; 64] = [
+     0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+     0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+@@ -33,7 +36,7 @@
+         }
+     }
+     fn block(&mut self, block: &[u8; 64]) {
+-        let words = std::array::from_fn::<_, 16, _>(|i| {
++        let words = core::array::from_fn::<_, 16, _>(|i| {
+             u32::from_le_bytes(block[i * 4..i * 4 + 4].try_into().unwrap())
+         });
+         let [mut a, mut b, mut c, mut d] = self.state;
+@@ -91,7 +94,7 @@
+         padding[0] = 0x80;
+         self.update(&padding[..count]);
+         self.update(&length);
+-        std::array::from_fn(|i| self.state[i / 4].to_le_bytes()[i % 4])
++        core::array::from_fn(|i| self.state[i / 4].to_le_bytes()[i % 4])
+     }
+ }
+ fn seed(digest: [u8; 16]) -> [u64; 2] {
+--- a/TigerMC/crates/horizon-core/src/random/positional.rs
++++ b/TigerMC/crates/horizon-core/src/random/positional.rs
+@@ -1,4 +1,7 @@
+ use super::{LegacyRandom, RandomSource, XoroshiroRandom, seed_from_hash, seed_from_hash_utf16};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::position::BlockPos;
+ 
+ #[allow(clippy::wrong_self_convention)] // These are seeded factories, matching Java's fromSeed/fromHashOf.
+--- a/TigerMC/crates/horizon-core/src/random/worldgen.rs
++++ b/TigerMC/crates/horizon-core/src/random/worldgen.rs
+@@ -1,5 +1,8 @@
+ //! Legacy bit-sampling adapter used by vanilla's world-generation random stream.
+ use super::{InvalidBound, LegacyRandom, PositionalRandom, RandomSource, XoroshiroRandom};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::position::BlockPos;
+ 
+ mod sealed {
+--- a/TigerMC/crates/horizon-core/src/random.rs
++++ b/TigerMC/crates/horizon-core/src/random.rs
+@@ -1,4 +1,7 @@
+ //! Vanilla's two seeded random streams. No platform/default Rust RNG is used.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ mod hash;
+ mod positional;
+ mod worldgen;
+@@ -13,7 +16,7 @@
+ /// counterpart of the mob AI oracle's `TracingRandom`).
+ #[cfg(feature = "rng-trace")]
+ pub mod trace {
+-    use std::cell::{Cell, RefCell};
++    use core::cell::{Cell, RefCell};
+     thread_local! {
+         static ON: Cell<bool> = const { Cell::new(false) };
+         static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+@@ -23,7 +26,7 @@
+     }
+     /// The draws recorded since the last call, as `bits=value: frames`.
+     pub fn take() -> Vec<String> {
+-        LOG.with(|l| std::mem::take(&mut *l.borrow_mut()))
++        LOG.with(|l| core::mem::take(&mut *l.borrow_mut()))
+     }
+     pub(super) fn record(bits: u32, value: i32) {
+         if !ON.with(Cell::get) {
+@@ -55,13 +58,13 @@
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct InvalidBound;
+ 
+-impl std::fmt::Display for InvalidBound {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for InvalidBound {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.write_str("bound must be positive")
+     }
+ }
+ 
+-impl std::error::Error for InvalidBound {}
++impl core::error::Error for InvalidBound {}
+ 
+ pub trait RandomSource: Sized {
+     type Positional: PositionalRandom<Source = Self>;
+--- a/TigerMC/crates/horizon-core/src/release.rs
++++ b/TigerMC/crates/horizon-core/src/release.rs
+@@ -1,6 +1,9 @@
+ //! Which Horizon release this build is (docs/versioning.md). Not Minecraft's version: that is
+ //! [`crate::version`], generated from the game's own files.
+ 
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ /// The release's version (`0.2.3`, no `v`): release.yml builds every release with `HORIZON_VERSION`
+ /// set from its tag, so there are no version-bump commits. None for a build from source.
+ pub const RELEASE: Option<&str> = match option_env!("HORIZON_VERSION") {
+--- a/TigerMC/crates/horizon-core/src/storage.rs
++++ b/TigerMC/crates/horizon-core/src/storage.rs
+@@ -1,5 +1,8 @@
+ //! Palette indices packed into padded 64-bit words, not a continuous bitstream.
+ 
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ /// `n / per_word` for `n < MAGIC_LEN` by multiplication: `MAGIC[bits].0 =
+ /// ceil(2^20 / (64 / bits))` is exact while `n * (64 / bits) < 2^20`. `.1` is
+ /// the bits a word's entries fill (`64 / bits * bits`): looked up, not divided
+@@ -49,13 +52,13 @@
+     ValueTooLarge(u32),
+ }
+ 
+-impl std::fmt::Display for StorageError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for StorageError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         write!(f, "{self:?}")
+     }
+ }
+ 
+-impl std::error::Error for StorageError {}
++impl core::error::Error for StorageError {}
+ 
+ /// One entry's word and bit shift, so a read and the write that follows it
+ /// compute the position once.
+@@ -107,7 +110,7 @@
+ impl PackedStorage {
+     /// The heap bytes of the packed words (`horizon-ctl memory`).
+     pub fn heap_bytes(&self) -> usize {
+-        self.words.capacity() * std::mem::size_of::<u64>()
++        self.words.capacity() * core::mem::size_of::<u64>()
+     }
+     pub fn new(bits: u8, len: usize) -> Result<Self, StorageError> {
+         let per_word = Self::per_word(bits)?;
+--- a/TigerMC/crates/horizon-core/src/text.rs
++++ b/TigerMC/crates/horizon-core/src/text.rs
+@@ -1,5 +1,8 @@
+ //! Java text conversions shared by registry and client resource binding.
+ 
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ /// JDK 25 Integer.parseInt decimal semantics, including BMP decimal digits.
+ pub fn parse_java_integer(text: &str) -> Option<i32> {
+     parse_java_decimal(text, i128::from(i32::MAX)).map(|value| value as i32)
+--- a/TigerMC/crates/horizon-core/src/ticks/generation.rs
++++ b/TigerMC/crates/horizon-core/src/ticks/generation.rs
+@@ -1,6 +1,9 @@
+ //! Generation-stage tick storage and routing, before level tick execution.
+ use super::{ChunkTicks, SavedTick, ScheduledTick, TickTypeId};
+ use crate::fast_hash::FxHashSet;
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ use crate::position::BlockPos;
+ 
+ /// Proto chunks retain the first request for a type/position in insertion order.
+--- a/TigerMC/crates/horizon-core/src/ticks/heap.rs
++++ b/TigerMC/crates/horizon-core/src/ticks/heap.rs
+@@ -1,6 +1,10 @@
+ //! Array heap with the pinned JDK PriorityQueue's equal-key and iterator-removal
+ //! behavior. Equal comparator keys are observable in saved and loaded ticks.
+-use std::{cmp::Ordering, collections::VecDeque};
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
++use alloc::collections::VecDeque;
++use core::cmp::Ordering;
+ 
+ #[derive(Clone, Debug)]
+ pub(super) struct Heap<T> {
+--- a/TigerMC/crates/horizon-core/src/ticks/index.rs
++++ b/TigerMC/crates/horizon-core/src/ticks/index.rs
+@@ -1,5 +1,8 @@
+ //! Deadline index whose traversal matches the pinned fastutil long map. Heap
+ //! insertion order decides exact ties between chunk heads after save loading.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ #[derive(Clone, Debug)]
+ pub(super) struct DeadlineIndex {
+     keys: Vec<i64>,
+@@ -59,8 +62,8 @@
+         }
+     }
+     fn rehash(&mut self, capacity: usize) {
+-        let old_keys = std::mem::replace(&mut self.keys, vec![0; capacity + 1]);
+-        let old_values = std::mem::replace(&mut self.values, vec![0; capacity + 1]);
++        let old_keys = core::mem::replace(&mut self.keys, vec![0; capacity + 1]);
++        let old_values = core::mem::replace(&mut self.values, vec![0; capacity + 1]);
+         for slot in (0..old_keys.len() - 1).rev() {
+             if old_keys[slot] == 0 {
+                 continue;
+--- a/TigerMC/crates/horizon-core/src/ticks/mod.rs
++++ b/TigerMC/crates/horizon-core/src/ticks/mod.rs
+@@ -1,5 +1,8 @@
+ //! Scheduled block/fluid tick machinery for Java Edition 26.3. Type IDs identify
+ //! registry-owned types; each block/fluid registry uses its own LevelTicks.
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ mod generation;
+ pub use generation::{
+     ProtoChunkTicks, TickContainerAccess, WorldGenTickAccess, WorldGenTickContainers,
+@@ -8,9 +11,10 @@
+ mod index;
+ use crate::fast_hash::{FxHashMap, FxHashSet};
+ use crate::position::{BlockPos, ChunkPos};
++use alloc::collections::VecDeque;
++use core::cmp::Ordering;
+ use heap::Heap;
+ use index::DeadlineIndex;
+-use std::{cmp::Ordering, collections::VecDeque};
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ pub struct TickTypeId(pub u32);
+@@ -344,12 +348,12 @@
+     ChunkAlreadyAdded,
+     WrongChunk,
+ }
+-impl std::fmt::Display for TickError {
+-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++impl core::fmt::Display for TickError {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         write!(f, "scheduled tick invariant: {self:?}")
+     }
+ }
+-impl std::error::Error for TickError {}
++impl core::error::Error for TickError {}
+ 
+ #[derive(Default)]
+ pub struct LevelTicks {
+@@ -432,7 +436,7 @@
+             return Err(TickError::AlreadyCollecting);
+         }
+         self.collecting = true;
+-        let mut containers = std::mem::take(&mut self.containers_to_tick);
++        let mut containers = core::mem::take(&mut self.containers_to_tick);
+         let chunks = &mut self.chunks;
+         let compare = |a: i64, b: i64| {
+             chunks[&a]
+--- a/TigerMC/crates/horizon-core/src/version.rs
++++ b/TigerMC/crates/horizon-core/src/version.rs
+@@ -1,6 +1,9 @@
+ //! What Minecraft 26.3 states about itself (the client jar's `version.json`,
+ //! `SharedConstants.getCurrentVersion()`). Generated by tools/gen_version_consts.py; do not edit by hand.
+ 
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++use crate::portable::prelude::*;
+ /// `WorldVersion.id()`.
+ pub const VERSION_ID: &str = "26.3";
+ /// `WorldVersion.name()`: level.dat, the server list, crash reports.
+--- /dev/null
++++ b/TigerMC/crates/horizon-core/rustfmt.toml
+@@ -0,0 +1,4 @@
++edition = "2024"
++max_width = 100
++use_small_heuristics = "Default"
++newline_style = "Unix"
+--- /dev/null
++++ b/TigerMC/crates/horizon-core/src/portable.rs
+@@ -0,0 +1,155 @@
++//! Narrow core/alloc portability helpers; this is not a standard-library port.
++
++pub(crate) mod collections {
++    #[cfg(not(feature = "std"))]
++    pub use hashbrown::{HashMap, HashSet};
++    #[cfg(feature = "std")]
++    pub use std::collections::{HashMap, HashSet};
++}
++
++#[cfg(feature = "std")]
++pub(crate) use std::sync::OnceLock;
++
++/// Safe allocation-backed publication for immutable lookup tables. Concurrent
++/// initializers may compute duplicates; once_cell publishes one and drops the
++/// others. No scheduler, TLS, blocking mutex, or unsafe game code is required.
++#[cfg(not(feature = "std"))]
++#[derive(Debug)]
++pub(crate) struct OnceLock<T>(once_cell::race::OnceBox<T>);
++
++#[cfg(not(feature = "std"))]
++impl<T> OnceLock<T> {
++    pub const fn new() -> Self {
++        Self(once_cell::race::OnceBox::new())
++    }
++
++    pub fn get(&self) -> Option<&T> {
++        self.0.get()
++    }
++
++    pub fn get_or_init(&self, f: impl FnOnce() -> T) -> &T {
++        self.0.get_or_init(|| alloc::boxed::Box::new(f()))
++    }
++}
++
++#[cfg(not(feature = "std"))]
++impl<T> Default for OnceLock<T> {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++#[cfg(not(feature = "std"))]
++#[allow(unused_imports)]
++pub(crate) mod prelude {
++    pub(crate) use super::FloatExt as _;
++    pub use alloc::{
++        borrow::ToOwned,
++        boxed::Box,
++        format,
++        string::{String, ToString},
++        vec,
++        vec::Vec,
++    };
++}
++
++// Freestanding Rust supplies basic arithmetic but no libm methods. The game
++// already pins libm 0.2.16: use it rather than approximating its calculations.
++#[cfg(not(feature = "std"))]
++#[allow(dead_code)]
++pub(crate) trait FloatExt: Sized {
++    fn floor(self) -> Self;
++    fn ceil(self) -> Self;
++    fn round(self) -> Self;
++    fn trunc(self) -> Self;
++    fn sqrt(self) -> Self;
++    fn sin(self) -> Self;
++    fn cos(self) -> Self;
++    fn tan(self) -> Self;
++    fn asin(self) -> Self;
++    fn atan2(self, other: Self) -> Self;
++    fn exp(self) -> Self;
++    fn ln(self) -> Self;
++    fn log10(self) -> Self;
++    fn powf(self, exponent: Self) -> Self;
++    fn cbrt(self) -> Self;
++    fn mul_add(self, a: Self, b: Self) -> Self;
++    fn rem_euclid(self, rhs: Self) -> Self;
++}
++
++#[cfg(not(feature = "std"))]
++macro_rules! float_ext {
++    ($ty:ty, $floor:ident, $ceil:ident, $round:ident, $trunc:ident, $sqrt:ident,
++     $sin:ident, $cos:ident, $tan:ident, $asin:ident, $atan2:ident, $exp:ident, $log:ident, $log10:ident,
++     $pow:ident, $cbrt:ident, $fma:ident) => {
++        impl FloatExt for $ty {
++            fn floor(self) -> Self {
++                libm::$floor(self)
++            }
++            fn ceil(self) -> Self {
++                libm::$ceil(self)
++            }
++            fn round(self) -> Self {
++                libm::$round(self)
++            }
++            fn trunc(self) -> Self {
++                libm::$trunc(self)
++            }
++            fn sqrt(self) -> Self {
++                libm::$sqrt(self)
++            }
++            fn sin(self) -> Self {
++                libm::$sin(self)
++            }
++            fn cos(self) -> Self {
++                libm::$cos(self)
++            }
++            fn tan(self) -> Self {
++                libm::$tan(self)
++            }
++            fn asin(self) -> Self {
++                libm::$asin(self)
++            }
++            fn atan2(self, other: Self) -> Self {
++                libm::$atan2(self, other)
++            }
++            fn exp(self) -> Self {
++                libm::$exp(self)
++            }
++            fn ln(self) -> Self {
++                libm::$log(self)
++            }
++            fn log10(self) -> Self {
++                libm::$log10(self)
++            }
++            fn powf(self, exponent: Self) -> Self {
++                libm::$pow(self, exponent)
++            }
++            fn cbrt(self) -> Self {
++                libm::$cbrt(self)
++            }
++            fn mul_add(self, a: Self, b: Self) -> Self {
++                libm::$fma(self, a, b)
++            }
++            fn rem_euclid(self, rhs: Self) -> Self {
++                let remainder = self % rhs;
++                if remainder < 0.0 {
++                    remainder + rhs.abs()
++                } else {
++                    remainder
++                }
++            }
++        }
++    };
++}
++
++#[cfg(not(feature = "std"))]
++float_ext!(
++    f32, floorf, ceilf, roundf, truncf, sqrtf, sinf, cosf, tanf, asinf, atan2f, expf, logf, log10f,
++    powf, cbrtf, fmaf
++);
++#[cfg(not(feature = "std"))]
++float_ext!(
++    f64, floor, ceil, round, trunc, sqrt, sin, cos, tan, asin, atan2, exp, log, log10, pow, cbrt,
++    fma
++);

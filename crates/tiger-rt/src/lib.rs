@@ -60,6 +60,9 @@ pub mod number {
     pub const GETTID: usize = 49;
     pub const FUTEX_WAIT: usize = 50;
     pub const FUTEX_WAKE: usize = 51;
+    /// Calibrated elapsed microseconds; PIT resolution when TSC is unavailable.
+    pub const MONOTONIC_US: usize = 52;
+    pub const MEMORY_INFO: usize = 53;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +107,20 @@ pub fn sleep(ms: usize) -> Result<()> {
 }
 pub fn time_ms() -> usize {
     call(number::TIME, 0, 0, 0, 0).unwrap_or(0)
+}
+/// Nondecreasing elapsed microseconds. A calibrated TSC supplies sub-tick
+/// resolution; without it the kernel falls back to its PIT counter. Older
+/// kernels without this extension fall back to the millisecond clock.
+/// Measure an interval using this clock alone, rather than mixing with TIME.
+pub fn time_us() -> u64 {
+    call(number::MONOTONIC_US, 0, 0, 0, 0).map_or_else(|_| (time_ms() as u64).saturating_mul(1000), |us| us as u64)
+}
+/// Committed memory belonging to the calling process. Shared surfaces are
+/// excluded, and heap_bytes includes reserved allocator arenas.
+pub fn memory_info() -> Result<protocol::MemoryInfo> {
+    let mut bytes = [0; protocol::MEMORY_INFO_BYTES];
+    call(number::MEMORY_INFO, bytes.as_mut_ptr() as usize, bytes.len(), 0, 0)?;
+    Ok(protocol::MemoryInfo::from_bytes(&bytes))
 }
 pub fn pid() -> usize {
     call(number::GETPID, 0, 0, 0, 0).unwrap_or(0)
@@ -421,7 +438,7 @@ pub mod futex {
 }
 
 pub mod sync {
-    use crate::{Error, futex, thread};
+    use crate::{Error, futex};
     use core::cell::UnsafeCell;
     use core::hint::spin_loop;
     use core::ops::{Deref, DerefMut};
@@ -444,16 +461,22 @@ pub mod sync {
         }
 
         pub fn lock(&self) -> MutexGuard<'_, T> {
+            self.lock_raw();
+            MutexGuard { mutex: self }
+        }
+
+        fn lock_raw(&self) {
+            if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                return;
+            }
             loop {
-                if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-                    return MutexGuard { mutex: self };
+                // A contended owner must keep state 2 after acquiring: other
+                // waiters may still be asleep, and its unlock must pass the
+                // wake to one of them. Reacquiring as state 1 loses that chain.
+                if self.state.swap(2, Ordering::Acquire) == 0 {
+                    return;
                 }
-                if self.state.swap(2, Ordering::Acquire) != 0 {
-                    let _ = futex::wait_forever(&self.state, 2);
-                }
-                while self.state.load(Ordering::Relaxed) == 2 {
-                    thread::yield_now();
-                }
+                let _ = futex::wait_forever(&self.state, 2);
             }
         }
 
@@ -468,12 +491,7 @@ pub mod sync {
         }
 
         fn relock_raw(&self) {
-            loop {
-                if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
-                    return;
-                }
-                let _ = futex::wait_forever(&self.state, 1);
-            }
+            self.lock_raw();
         }
     }
 
@@ -555,18 +573,43 @@ pub mod time {
     pub struct Instant(u64);
     impl Instant {
         pub fn now() -> Self {
-            Self(super::time_ms() as u64)
+            Self(super::time_us())
         }
         pub fn elapsed(&self) -> Duration {
-            Duration::from_millis((super::time_ms() as u64).saturating_sub(self.0))
+            Duration::from_micros(super::time_us().saturating_sub(self.0))
         }
         pub fn duration_since(&self, earlier: Instant) -> Duration {
-            Duration::from_millis(self.0.saturating_sub(earlier.0))
+            Duration::from_micros(self.0.saturating_sub(earlier.0))
         }
     }
     pub fn sleep(duration: Duration) {
-        let ms = duration.as_millis().min(86_400_000) as usize;
+        let ms = sleep_millis(duration);
         let _ = super::sleep(ms);
+    }
+
+    fn sleep_millis(duration: Duration) -> usize {
+        duration.as_nanos().div_ceil(1_000_000).min(86_400_000) as usize
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn intervals_retain_sub_millisecond_precision() {
+            assert_eq!(Instant(1_000_007).duration_since(Instant(1_000_001)), Duration::from_micros(6));
+            assert_eq!(Instant(2_010_000).duration_since(Instant(1_000_000)), Duration::from_micros(1_010_000));
+            assert_eq!(Instant(1).duration_since(Instant(2)), Duration::ZERO);
+        }
+
+        #[test]
+        fn sleep_rounds_up_to_the_scheduler_resolution() {
+            assert_eq!(sleep_millis(Duration::ZERO), 0);
+            assert_eq!(sleep_millis(Duration::from_nanos(1)), 1);
+            assert_eq!(sleep_millis(Duration::from_micros(1000)), 1);
+            assert_eq!(sleep_millis(Duration::from_micros(1001)), 2);
+            assert_eq!(sleep_millis(Duration::MAX), 86_400_000);
+        }
     }
 }
 

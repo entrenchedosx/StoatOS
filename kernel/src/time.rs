@@ -18,6 +18,9 @@ static TSC_ORIGIN: AtomicU64 = AtomicU64::new(0);
 /// clock (see `tiger_util::clock`); it is never cleared.
 static TSC_IS_CLOCK: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Last high-resolution result. Clamping protects clients if firmware's TSC
+/// ever moves backwards; no uncalibrated cycle counts cross the userspace ABI.
+static MONOTONIC_US: AtomicU64 = AtomicU64::new(0);
 
 /// Wall-clock time read from the RTC at boot, together with the uptime (in
 /// microseconds) at which it was read. Later wall-clock queries add the
@@ -176,6 +179,17 @@ pub fn uptime_us() -> u64 {
 /// Milliseconds since the tick source started.
 pub fn uptime_ms() -> u64 {
     uptime_us() / 1_000
+}
+
+/// Microsecond clock for frame pacing and profiling. Unlike `uptime_us`, the
+/// calibrated cycle clock is used immediately so clients can measure intervals
+/// shorter than a timer interrupt. Both clocks have the tick source's origin,
+/// but clients must measure an interval using a single clock. On machines with
+/// no calibrated TSC this has the PIT's coarser resolution. This is an elapsed
+/// clock, not a wall clock and not a microsecond sleep guarantee.
+pub fn monotonic_us() -> u64 {
+    let observed = tsc_micros().unwrap_or_else(tick_micros).min(i64::MAX as u64);
+    MONOTONIC_US.fetch_max(observed, Ordering::Relaxed).max(observed)
 }
 
 /// Current wall-clock time in UTC, if the RTC provided a valid date at boot.

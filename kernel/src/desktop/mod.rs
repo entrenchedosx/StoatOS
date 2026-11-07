@@ -90,6 +90,7 @@ impl Desktop {
             settings.wallpaper.name(),
             settings.pointer_speed
         );
+        let tigermc_installed = crate::fs::with(|vfs| vfs.metadata("/bin/tigermc.elf")).is_ok();
         let mut desktop = Self {
             screen: Rect::new(0, 0, screen.w, screen.h),
             applied: settings.clone(),
@@ -98,7 +99,7 @@ impl Desktop {
             wallpaper,
             cursors: Cursors::new(),
             wm: WindowManager::new(screen, work_area),
-            launcher: Launcher::new(taskbar.rect().y),
+            launcher: Launcher::new(taskbar.rect().y, tigermc_installed),
             taskbar,
             shortcuts: Shortcuts::new(),
             toasts: Toasts::new(screen.w, anchor_top),
@@ -251,6 +252,17 @@ impl Desktop {
                 self.open_app(kind, None, now_ms);
                 let button = self.taskbar.launcher_button();
                 self.damage(button);
+            }
+            Outcome::TigerMc => {
+                crate::log::info!("desktop", "launcher: open TigerMC");
+                match crate::process::spawn_path("/bin/tigermc.elf") {
+                    Ok(pid) => crate::log::info!("desktop", "TigerMC isolated pid={pid}"),
+                    Err(error) => {
+                        self.toasts.push(now_ms, "TigerMC could not start", &alloc::format!("{error:?}"));
+                        self.damage(self.toasts.extent());
+                    }
+                }
+                self.damage(self.taskbar.launcher_button());
             }
             Outcome::Restart => self.actions.push(SystemAction::Reboot),
             Outcome::Shutdown => self.actions.push(SystemAction::Shutdown),

@@ -1,10 +1,12 @@
-# TigerOS userspace ABI v1 (TigerOS 0.4)
+# TigerOS userspace ABI v1 (TigerOS 0.4 game extension)
 
 TigerOS native programs are separate, statically linked x86-64 ELF64 `ET_EXEC`
 files. They execute in Ring 3 with a private lower-half address space. The
 `tiger-rt` crate supplies the Rust entry macro, panic handler, safe wrappers,
 threads, futexes and TLS-aware startup; applications do not link kernel code or
-receive kernel pointers. ABI version 1 is unchanged: 0.4 adds calls 46-51 below.
+receive kernel pointers. ABI version 1 is unchanged: 0.4 added calls 46-51;
+the 0.4 game extension adds the compatible clock and memory-query extensions
+52-53 below.
 
 ## Calling convention
 
@@ -37,7 +39,7 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 7 | WRITE_FILE | path pointer, path length, input pointer, length | bytes written; replaces file contents |
 | 8 | REMOVE | path pointer, path length | `0` |
 | 9 | SPAWN | executable path pointer, path length | new PID |
-| 10 | ALLOC | number of 4096-byte pages (1–256) | page-aligned, zero-filled private address |
+| 10 | ALLOC | number of 4096-byte pages (1-4096) | page-aligned, zero-filled private address |
 | 11 | GUI_TEXT | UTF-8 pointer, length (at most 1024 bytes) | bytes accepted; updates this process's graphical status |
 | 12 | YIELD | none | `0` after rescheduling |
 | 13 | WAIT | child PID | child exit status after termination; faults return 128 + exception vector |
@@ -79,6 +81,8 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 49 | GETTID | none | calling thread ID |
 | 50 | FUTEX_WAIT | 4-byte-aligned address, expected `u32`, timeout ms (`0` = forever) | `0` on wake; `-11` if the value differed; `-110` on timeout |
 | 51 | FUTEX_WAKE | 4-byte-aligned address, count (`0` = all) | number of threads woken |
+| 52 | MONOTONIC_US | none | nondecreasing elapsed microseconds; calibrated TSC, or PIT resolution when unavailable |
+| 53 | MEMORY_INFO | writable output pointer, exact size 32, two reserved zero arguments | `0`; writes the calling process's committed-memory snapshot |
 
 Errors use negative conventional values: `-1` not permitted (missing
 capability, or a process that is not the caller's child), `-2` absent
@@ -196,6 +200,41 @@ documented return values; a timeout returns `-110`. There are no signals or
 interruptible waits. `tiger-rt::sync::Mutex` and `Condvar` are built on these
 calls; the kernel does not provide POSIX semaphores or pthreads.
 
+### Frame clock and memory diagnostics
+
+MONOTONIC_US uses the TSC calibrated against PIT channel 2 immediately, allowing
+sub-millisecond frame intervals. It has the system tick source's origin and a
+nondecreasing clamp; a missing calibrated TSC falls back to the PIT counter with
+coarser resolution. It is not UTC or a guarantee of microsecond sleep accuracy.
+The existing TIME call retains its PIT/coalesced-tick selection, so the two calls
+can differ before TIME's TSC latch activates: measure an interval with one clock.
+`tiger_rt::time_us` and `tiger_rt::time::Instant` use this extension; the wrapper
+falls back to TIME on an older kernel. `time::sleep` rounds nonzero fractional
+milliseconds up to the scheduler resolution and caps one call at 24 hours.
+
+MEMORY_INFO writes four little-endian `u64`s in this order:
+
+| Offset | Field | Meaning |
+| --- | --- | --- |
+| 0 | heap_bytes | committed bytes in live ALLOC ranges, including reserved allocator arenas |
+| 8 | private_frames | process-owned image, heap, stack, TLS and page-table frames; excludes shared surfaces |
+| 16 | allocations | live ALLOC range count |
+| 24 | heap_limit_bytes | fixed private-heap window size, currently 64 MiB |
+
+The size must be exactly 32 and both reserved arguments zero (`-22` otherwise).
+Null, read-only, freed or shared-surface output pointers fail with `-14` through
+the ordinary whole-buffer validation path. It does not inspect another process
+or report live Rust-object sizes. The snapshot includes all sibling threads.
+
+ALLOC accepts at most 16 MiB per call within `0x60000000..0x64000000` (64 MiB).
+This limit already existed in the 0.4 implementation; older documentation's
+256-page/1-MiB per-call limit was stale. `Pages` owns full ranges. The runtime
+allocator uses reusable 1-MiB arenas for objects up to 128 KiB, and directly
+reclaimable page ranges for larger objects, including an alignment/header
+overhead within the per-call limit. One fully empty arena stays warm; additional
+empty arenas now return their pages. It remains a bounded `core`/`alloc` runtime,
+not a Rust standard-library port.
+
 ## Executable and memory contract
 
 The loader accepts little-endian x86-64 ELF64 version 1, System V ABI,
@@ -268,7 +307,13 @@ and releases it on drop; it offers checked Rust slices over mapped user pages.
 This is a small native runtime, not the Rust standard library or libc. There is no
 `std`, libc, pthread, signal, `mmap`, socket or dynamic-loader layer. `tiger-rt`
 provides only its documented wrappers, `thread`, `futex`, `sync`, `time`,
-`process`, `fs` and the bounded arena allocator.
+`process`, `fs` and the bounded arena allocator. The optional `tiger-game` crate
+adds game-facing services on top of those calls: shared-buffer windows with
+full/damage presentation, decoded input edges, fixed-step frame timing, and bounded
+asset/save transfers. It adds no separate graphics ABI. Pointer lock, raw relative
+motion, fullscreen, audio and GPU access remain absent. `platform-demo` contains
+native probes for the clock and memory extensions. None of these interfaces is
+`std`, libc or POSIX compatibility.
 
 ## Included programs and evidence
 
@@ -292,8 +337,13 @@ provides only its documented wrappers, `thread`, `futex`, `sync`, `time`,
 | `/bin/cap-test.elf` | Every capability denial and write-policy rule from an unprivileged process, then a crash with an open window |
 | `/bin/gui-flood.elf` | A client that stops reading events while input keeps arriving: bounded queue, overflow event, newest events kept |
 | `/bin/exhaust-test.elf` | Memory window, process table and surface budget driven to their limits, then recovery with no leaked frames |
-| `/bin/platform-demo.elf` | Two four-thread waves: TLS isolation, timer preemption, mutex/condvar, atomic, timed futex, join and stack/TLS slot reuse, plus a `/home` round trip |
+| `/bin/platform-demo.elf` | Two four-thread waves: TLS isolation, timer preemption, mutex/condvar, atomic, timed futex, join and stack/TLS slot reuse, plus a `/home` round trip; game-extension probes additionally exercise four queued mutex waiters, microsecond clock samples, empty-arena reclamation/reuse, 4-MiB page allocations and hostile memory-query pointers |
 | `/bin/tiger-terminal.elf`, `tiger-files`, `tiger-notes`, `tiger-settings`, `tiger-about`, `tiger-processes` | The six desktop applications, started by the desktop launcher with their capabilities |
+
+`cargo xtask tigermc` additionally installs `/bin/tigermc.elf` and a selected
+`/share/tigermc` asset pack. The normal image has neither. The component runs as
+an unprivileged Ring 3 process and exits with status 0 after saving its viewer
+state; see [NATIVE_APPS.md](NATIVE_APPS.md).
 
 A `cargo xtask native --run` image additionally contains the independent
 `native-gallery` example. It verifies version 1, a persistent `/home` write/read/

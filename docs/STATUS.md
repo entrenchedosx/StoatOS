@@ -7,7 +7,8 @@ limits), **UNTESTED** (implemented but not exercised), **NOT IMPLEMENTED**.
 QEMU smoke test (`cargo xtask smoke`), which drives the *emulated* PS/2 hardware and inspects
 the serial log and screenshots. Current userspace/persistence tests run on QEMU 11.1
 with OVMF on Windows using TCG. The 0.4 thread/TLS/native runs are debug builds at
-128 and 512 MiB; release numbers elsewhere are historical 0.3 evidence. The automatic
+128 and 512 MiB, with the native game extension at 1024 MiB; release numbers
+elsewhere are historical 0.3 evidence. The automatic
 accelerator run falls back to TCG because WHPX access is denied (0x80070005) in this
 session; current changes are **not verified on WHPX or physical hardware**.
 [VALIDATION.md](VALIDATION.md) records the exact configurations and evidence.
@@ -69,16 +70,19 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Fault containment | PARTIAL | tested supervisor/null/text/NX/SYSCALL/CLI faults and a crash with an open window; faults in the kernel-hosted desktop, compositor or drivers, and kernel allocation exhaustion, remain fatal |
 | Extended CPU state | PARTIAL | per-thread IA32_FS_BASE and FS-relative TLS work; FSGSBASE remains disabled for userspace and AVX/XSAVE are unavailable |
 
-## Native platform (0.4)
+## Native platform (0.4, including the game extension)
 
 | Feature | Status | Evidence / limits |
 | --- | --- | --- |
 | User threads | WORKING | THREAD_CREATE/EXIT/JOIN/GETTID; up to 16 threads per process and 160 tasks globally; leader/sibling share CR3, heap, windows, capabilities and stdin while each has a private trap frame, stack, TLS and FPU state. `platform-demo` runs two four-thread waves; join releases the stack and TLS and the second wave reuses the slots; slot exhaustion returns `-12` |
 | Thread-safe TLS | WORKING | PT_TLS parser plus per-thread 16 KiB TLS slots at 0x68000000; scheduler switches FS base; `platform-demo` checks four distinct values across preemption, condvar wake and join. No dynamic TLS, TLS destructors or FSGSBASE |
 | Futexes and user synchronisation | WORKING | FUTEX_WAIT/WAKE on aligned process-local words, 64-waiter cap, timed wait returns `-110`; `tiger-rt::sync::Mutex`/`Condvar` and a 4-thread contended aggregate pass. No signals or priority inheritance |
-| External app build and deployment | WORKING | `examples/native-gallery` is a standalone Cargo package outside the workspace; `cargo xtask native --run` builds it with the userspace code model/linker script, packages it with `/etc/startup-apps`, boots QEMU, verifies its filesystem and GUI markers, and saves a screenshot. No package signing or on-device installer |
-| Rust `std` | NOT IMPLEMENTED | no std, libc, pthread, general `String`/`Vec` runtime, std I/O, filesystem or networking; only `tiger-rt` and the small TigerUI stack. **Do not claim otherwise** |
-| TigerMC (Horizon) | NOT IMPLEMENTED on TigerOS | the existing `TigerMC/` source is a std/wgpu/winit/networking desktop port and is not built into TigerOS; it remains an external project with no TigerOS runtime claim |
+| External app build and deployment | WORKING | `examples/native-gallery` is a standalone Cargo package outside the workspace; `cargo xtask native --run` builds it with the userspace code model/linker script, packages it and optional `/share/<name>` assets with `/etc/startup-apps`, boots QEMU, verifies its filesystem and GUI markers, and saves a screenshot. No package signing or on-device installer |
+| Game services | PARTIAL | `tiger-game` supplies shared-buffer `GameWindow`, full/damage presentation, decoded input edges, fixed-step `FrameClock`, and bounded asset/save I/O. The TigerMC component uses these APIs; pointer lock, raw relative motion, fullscreen and GPU APIs do not exist |
+| Clock and memory diagnostics | WORKING | syscalls 52/53 provide calibrated elapsed microseconds and a process-local committed-memory snapshot; `platform-demo` exercises 1024 monotonic samples, 4-MiB allocations, empty-arena reclamation and hostile output pointers in both 512- and 128-MiB smoke02 runs |
+| TigerMC source component | PARTIAL | the actual `horizon-core` source builds `no_std` with `default-features = false`; a Ring 3 viewer executes its Java RNG, scheduled ticks, Perlin worker, real generated world and supplied textures. QEMU/TCG: 13/13 over two boots, including keyboard/pointer input, 121,478/170,258 changed pixels, exit/reap, launcher relaunch and post-reboot state reload. See [TIGERMC_SOURCE.md](TIGERMC_SOURCE.md) |
+| TigerMC complete gameplay | NOT IMPLEMENTED | the original client, integrated server, full `horizon-world`, mesher, wgpu renderer, networking, audio and complete Minecraft loop are not running on TigerOS. A scene viewer is not a playable-game claim |
+| Rust `std` | NOT IMPLEMENTED | no std, libc, pthread, general `String`/`Vec` runtime, std I/O, filesystem or networking; only `tiger-rt`, `tiger-game` and the small TigerUI stack. **Do not claim otherwise**; the concrete target-spec/PAL prerequisites are listed in [TIGERMC_COMPATIBILITY.md](TIGERMC_COMPATIBILITY.md#rust-standard-library-route) |
 
 ## Input
 
@@ -88,6 +92,7 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Typed characters (US layout) | WORKING | other layouts not supported |
 | PS/2 mouse: motion, buttons, drag, wheel | WORKING | decoder tests; click/drag/resize verified end to end (wheel scrolling verified on the terminal). Relative only: under QEMU it works only while QEMU holds a mouse grab, and the guest and host pointers drift apart when the grab slips |
 | Absolute pointer (QEMU/VMware `vmmouse` over the backdoor port) | WORKING | detected at boot; the pointer is the host cursor's position, needs no grab and cannot drift. Report decoding and position mapping have host tests; `smoke02` (140/140) and `smoke` (94/94) pass driving every click, drag, resize and wheel step with absolute events (`--abs-pointer`), and `smoke` still passes 94/94 on the relative path (`vmport=off`). Not seen on screen by eye; real hardware and other emulators untested |
+| Pointer lock, raw relative motion, fullscreen | NOT IMPLEMENTED | game input uses delivered client coordinates and button/key edges; the absolute QEMU pointer is clamped to the desktop |
 | Keyboard LEDs | NOT IMPLEMENTED | |
 | USB input, absolute pointing devices | NOT IMPLEMENTED | PS/2 only |
 | Real PS/2 hardware / laptop touchpads | UNTESTED | |

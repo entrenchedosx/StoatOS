@@ -6,7 +6,9 @@ runs its own kernel, and presents **Tiger Desktop**: a graphical shell with a wi
 manager, taskbar, launcher and applications, alongside independently scheduled
 Ring 3 Rust ELF programs with private address spaces, native threads/TLS and a
 persistent data disk. Standalone Cargo applications can be built outside the OS
-workspace, packaged into an image and launched as native apps.
+workspace, packaged into an image and launched as native apps. A native game
+foundation adds shared-buffer frames, fixed-step timing, bounded assets/saves and
+a partial Horizon/TigerMC component.
 
 ![Tiger Desktop](docs/images/desktop.png)
 
@@ -23,6 +25,9 @@ workspace, packaged into an image and launched as native apps.
 *An independently compiled external app, captured by `cargo xtask native --run`:
 [Native Gallery](docs/images/native-gallery.png).*
 
+*A real TigerMC scene from the 0.4 game extension, captured from QEMU after
+emulated keyboard input: [TigerMC native scene](docs/images/tigermc-native.png).*
+
 > **Current scope.** All six desktop applications run as separate Ring 3 ELF
 > processes with their own address spaces, talking to a kernel compositor through
 > a bounded, ownership-checked window protocol (shared, kernel-protected pixel
@@ -30,7 +35,10 @@ workspace, packaged into an image and launched as native apps.
 > so this is a monolithic kernel with isolated applications, not a microkernel.
 > `/home` persists on a separate virtio disk (Tiger COW FS v2). Native user
 > threads, static initial-exec TLS and futex-backed Mutex/Condvar are implemented;
-> Rust `std`, libc, dynamic linking and networking are not. Single CPU, tested only
+> Rust `std`, libc, dynamic linking and networking are not; the concrete std-port
+> prerequisites are in [TIGERMC_COMPATIBILITY.md](docs/TIGERMC_COMPATIBILITY.md#rust-standard-library-route).
+> A partial TigerMC component executes real Horizon terrain code and exported world data in a Ring 3
+> process; the complete gameplay client still does not run. Single CPU, tested only
 > under QEMU TCG: no physical-hardware, acceleration or crash-consistency claim.
 > See [status](docs/STATUS.md) and [validation](docs/VALIDATION.md).
 
@@ -45,11 +53,11 @@ workspace, packaged into an image and launched as native apps.
 | Input | PS/2 keyboard (scancode set 1, modifiers, repeat) and mouse (IntelliMouse wheel) |
 | Graphics | integer-only 2-D renderer: back buffer, damage tracking, anti-aliased shapes, shadows, alpha, bitmap fonts |
 | Desktop | wallpaper, taskbar with labelled uptime/UTC clock, launcher, shortcuts, cursor, window manager |
-| Apps | Tiger Terminal, Files, Notes, Settings, About, Processes, each a Ring 3 ELF built on the shared TigerUI toolkit; kernel-hosted compatibility build behind `--legacy`; independently compiled `native-gallery` demo through `cargo xtask native` |
-| Processes | Ring 3, private page tables, ELF64 loader with PT_TLS, int80 ABI v1 (52 calls), up to 16 threads per process and 160 tasks, futexes, per-process capabilities, `/home`+`/tmp`-only write policy, 4-tick preemption, sleep/wait, fault containment, x87/XMM context |
+| Apps | Tiger Terminal, Files, Notes, Settings, About, Processes, each a Ring 3 ELF built on the shared TigerUI toolkit; kernel-hosted compatibility build behind `--legacy`; independently compiled `native-gallery` demo through `cargo xtask native`; optional launcher-driven TigerMC component |
+| Processes | Ring 3, private page tables, ELF64 loader with PT_TLS, int80 ABI v1 (54 calls), up to 16 threads per process and 160 tasks, futexes, per-process capabilities, `/home`+`/tmp`-only write policy, 4-tick preemption, sleep/wait, fault containment, x87/XMM context, monotonic-microsecond/memory diagnostics and the `tiger-game` window/input/timing layer |
 | Storage | persistent `/home` (copy-on-write v2, up to 1 GiB, ranged I/O, rename, truncate, sync) on a separate virtio-blk disk; RAM initramfs root and `/tmp`, generated read-only `/sys` |
 | Power | ACPI S5 shutdown, 8042/triple-fault reboot |
-| Tooling | `cargo xtask` builds the image, runs QEMU, and runs automated end-to-end tests |
+| Tooling | `cargo xtask` builds the image, runs QEMU, runs automated end-to-end tests, and packages external apps/assets (including the optional TigerMC component) |
 
 ## Quick start
 
@@ -69,6 +77,11 @@ window only when the host cursor does. If the guest does not find that device (a
 different QEMU command line, or real hardware) it falls back to the relative PS/2
 mouse, which QEMU only delivers while it holds a grab: click in the window to capture it
 and release with **Ctrl+Alt+G**. `cargo xtask run --rel-pointer` forces the relative mouse.
+
+The optional TigerMC build needs the supplied `TigerMC/` source and resources, Rust
+1.99.1 (the validated compiler), and Python with Pillow. It is not required for the
+normal OS image; see [docs/NATIVE_APPS.md](docs/NATIVE_APPS.md).
+
 Inside TigerOS: the **Meta (Windows) key** or the **TigerOS** taskbar button opens the
 launcher, **Alt+Tab** switches windows, **Ctrl+Alt+T** opens a terminal. All shortcuts are
 listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
@@ -80,7 +93,8 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask doctor` | report which host tools were found |
 | `cargo xtask build [--release]` | build the kernel ELF for `x86_64-unknown-none` |
 | `cargo xtask users [--release]` | build the standalone userspace executables |
-| `cargo xtask native --path dir [--name name] [--run]` | build an external Cargo app, package it with `/etc/startup-apps`, and optionally boot and verify it |
+| `cargo xtask native --path dir [--name name] [--assets dir] [--run]` | build an external Cargo app, package it and optional read-only resources, and optionally boot and verify it |
+| `cargo xtask tigermc [--run] [--tcg] [--mem MiB] [--existing-image path]` | build the optional native TigerMC component and image, or validate a built image |
 | `cargo xtask data-image [--data-image path]` | create a blank writable data image only if absent |
 | `cargo xtask image [--release]` | build the bootable GPT/FAT32 disk image `build/tigeros-<profile>.img` |
 | `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
@@ -146,6 +160,13 @@ workspace, boots it with QEMU, verifies its serial markers and captures a real
 screenshot. It is a deployment test, not a test that Rust `std` or arbitrary
 desktop libraries run on TigerOS.
 
+The game layer, `cargo xtask tigermc --run`, builds the real `horizon-core`
+freestanding port and viewer, packages exported world/texture data, boots twice,
+injects keyboard/pointer input, verifies the frame changes, checks process reaping
+and the launcher, and reloads viewer state after a complete VM restart. It also
+exercises asset errors, arena reclamation and large allocations. This is a
+**partial** native component, not the complete gameplay client.
+
 ## Repository layout
 
 ```
@@ -166,9 +187,13 @@ crates/
   tiger-util/      bitmap, text buffer, ACPI parsing, ...  (host-tested)
   tiger-elf/       bounded static ELF64 validator (host-tested)
   tiger-rt/        no_std userspace ABI wrappers and runtime
+  tiger-game/      no_std game window/input/time/asset services
 userspace/         standalone Rust programs and isolation probes
 examples/          external applications built outside the workspace
-xtask/             build, image, QEMU and test automation
+  tigermc-native/  Horizon core integration and native CPU scene viewer
+tools/             host exporter and asset packaging
+ports/             preserved Horizon core port manifest/patch
+extask/             build, image, QEMU and test automation
 assets/            fonts (OFL) and the initramfs contents
 boot/limine.conf   bootloader configuration
 docs/              architecture, status, roadmap
@@ -182,6 +207,8 @@ tests/             how the test layers fit together
 * [docs/ROADMAP.md](docs/ROADMAP.md) — the path to user space and a fuller desktop
 * [docs/ABI.md](docs/ABI.md), [storage](docs/STORAGE.md), [desktop](docs/DESKTOP.md)
 * [docs/NATIVE_APPS.md](docs/NATIVE_APPS.md) — external build and deployment workflow
+* [docs/TIGERMC_SOURCE.md](docs/TIGERMC_SOURCE.md) — preserved source, port and evidence
+* [docs/TIGERMC_COMPATIBILITY.md](docs/TIGERMC_COMPATIBILITY.md) — Horizon dependency/compatibility audit
 * [docs/VALIDATION.md](docs/VALIDATION.md) - actual integration evidence and limits
 
 ## License
