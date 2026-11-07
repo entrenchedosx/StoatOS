@@ -113,8 +113,9 @@ impl<T> Drop for SpinLockGuard<'_, T> {
 /// Bookkeeping for a [`KMutex`]: whether it is held, and which tasks sleep on it.
 struct KMutexState {
     held: bool,
-    /// Bit `n` is set while task `n` waits for the lock.
-    waiters: u64,
+    /// Bit `n` is set while task `n` waits for the lock. The scheduler has more
+    /// than 64 task slots now that user threads share a process.
+    waiters: [u64; 8],
 }
 
 /// A mutex a kernel thread can hold across operations that sleep (such as disk
@@ -144,7 +145,7 @@ pub struct KMutexGuard<'a, T> {
 
 impl<T> KMutex<T> {
     pub const fn new(name: &'static str, value: T) -> Self {
-        Self { name, state: SpinLock::new("kmutex-state", KMutexState { held: false, waiters: 0 }), value: UnsafeCell::new(value) }
+        Self { name, state: SpinLock::new("kmutex-state", KMutexState { held: false, waiters: [0; 8] }), value: UnsafeCell::new(value) }
     }
 
     pub fn lock(&self) -> KMutexGuard<'_, T> {
@@ -161,8 +162,8 @@ impl<T> KMutex<T> {
                     panic!("kernel mutex `{}` is held and the caller cannot sleep", self.name);
                 }
                 let me = crate::process::current_task();
-                assert!(me < 64, "task index does not fit the waiter mask");
-                state.waiters |= 1 << me;
+                assert!(me < 512, "task index does not fit the waiter mask");
+                state.waiters[me / 64] |= 1 << (me % 64);
                 // Marked asleep before the state lock is released: the unlock
                 // that wakes this thread finds it asleep, never half-way there.
                 crate::process::prepare_kernel_sleep(u64::MAX);
@@ -194,10 +195,12 @@ impl<T> Drop for KMutexGuard<'_, T> {
             state.held = false;
             core::mem::take(&mut state.waiters)
         };
-        while waiters != 0 {
-            let task = waiters.trailing_zeros() as usize;
-            waiters &= waiters - 1;
-            crate::process::wake_kernel(task);
+        for (word, bits) in waiters.iter_mut().enumerate() {
+            while *bits != 0 {
+                let task = word * 64 + bits.trailing_zeros() as usize;
+                *bits &= *bits - 1;
+                crate::process::wake_kernel(task);
+            }
         }
     }
 }
