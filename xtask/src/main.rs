@@ -342,6 +342,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "storage-test",
         "dir-page-test",
         "cap-test",
+        "memprobe",
         "gui-flood",
         "gui-attach-fault",
         "gui-destroy-probe",

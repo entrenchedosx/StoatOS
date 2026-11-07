@@ -141,6 +141,40 @@ fn app_identity(d: &mut Driver<'_>, window: u32, name: &str) -> Result<u64> {
     Ok(pid)
 }
 
+/// Records the kernel's memory accounting at this point of the scenario: runs
+/// `memprobe` in the Terminal and reports free frames, the low-water mark and
+/// the biggest consumers, so every run leaves a memory profile behind.
+fn probe_memory(d: &mut Driver<'_>, terminal: u32, label: &str) -> Result<()> {
+    // The probe runs in the Terminal; hand the focus back afterwards so the
+    // steps that follow still talk to the application they expect.
+    let previous = d.guest.log().lines().rev().find_map(|line| line.split("wm: focus window ").nth(1)?.trim().parse::<u32>().ok());
+    focus(d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/memprobe.elf")?;
+    let done = d.guest.wait_after(mark, "memprobe end", Duration::from_secs(30));
+    let detail = match &done {
+        Ok(tail) => {
+            let get = |key: &str| tail.lines().find_map(|line| value(line, key)).unwrap_or("?");
+            format!(
+                "free_frames={} min_free_frames={} heap_kib={} process_frames_kib={} gui_surface_kib={} wm_backing_kib={} unaccounted_kib={}",
+                get("frames_free"),
+                get("frames_min_free"),
+                get("kernel_heap_kib"),
+                get("process_frames_kib"),
+                get("gui_server_surface_kib"),
+                get("wm_backing_kib"),
+                get("unaccounted_kib")
+            )
+        }
+        Err(e) => e.to_string(),
+    };
+    d.report.check(&format!("memory profile: {label}"), done.is_ok(), detail);
+    if let Some(previous) = previous.filter(|&window| window != terminal) {
+        focus(d, previous)?;
+    }
+    Ok(())
+}
+
 fn expected_document() -> Result<String> {
     let original = std::fs::read_to_string(util::repo_root().join("assets/initramfs/home/tiger/scratch.txt"))?;
     Ok(format!("{PREFIX}{}", original.replace("\r\n", "\n").replace('\r', "\n")))
@@ -186,6 +220,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     let terminal_pid = app_identity(&mut d, terminal, "Tiger Terminal")?;
+    probe_memory(&mut d, terminal, "Terminal only")?;
     let boot = d.shot("02-01-boot")?;
     d.report.check(
         "native desktop has real rendered content",
@@ -219,6 +254,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("Notes window attaches to compositor", mark, "gui: attached");
     let notes = latest_window(&d.guest.log(), "Tiger Notes").ok_or("Notes window missing")?;
     let notes_pid = app_identity(&mut d, notes, "Tiger Notes")?;
+    probe_memory(&mut d, terminal, "Terminal, Files and Notes")?;
     let log = d.guest.log();
     let cr3s: std::collections::HashSet<_> =
         [terminal_pid, files_pid, notes_pid].into_iter().filter_map(|pid| ring3_address_space(&log, pid)).collect();
@@ -467,6 +503,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("Tiger About window is created by a userspace process", mark, "gui: attached");
     let about = latest_window(&d.guest.log(), "Tiger About").ok_or("About window missing")?;
     app_identity(&mut d, about, "Tiger About")?;
+    probe_memory(&mut d, terminal, "plus About")?;
     let about_shot = d.shot("02-08-about")?;
     d.report.check(
         "Tiger About renders system information from Ring 3",
@@ -480,6 +517,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("Tiger Settings window is created by a userspace process", mark, "gui: attached");
     let settings = latest_window(&d.guest.log(), "Tiger Settings").ok_or("Settings window missing")?;
     app_identity(&mut d, settings, "Tiger Settings")?;
+    probe_memory(&mut d, terminal, "plus Settings")?;
     let (frame_x, frame_y, _, _) = d.frame(settings)?;
     // Client origin is inside the 1-pixel border and below the title bar; the
     // sixth accent swatch ("Sky") is the app's own layout constant.
@@ -497,6 +535,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("Tiger Processes window is created by a userspace process", mark, "gui: attached");
     let processes = latest_window(&d.guest.log(), "Tiger Processes").ok_or("Processes window missing")?;
     let processes_pid = app_identity(&mut d, processes, "Tiger Processes")?;
+    probe_memory(&mut d, terminal, "all six applications")?;
     focus(&mut d, processes)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "r"], 40)?;

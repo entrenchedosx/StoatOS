@@ -10,6 +10,7 @@ use limine::{
 };
 
 use crate::sync::Once;
+use tiger_util::fixedstr::FixedString;
 
 /* The bootloader scans the kernel image between the start and end markers. */
 
@@ -213,8 +214,9 @@ pub struct BootInfo {
     pub rsdp: Option<u64>,
     /// Contents of the `initramfs.tar` boot module, if present.
     pub initramfs: Option<&'static [u8]>,
-    pub bootloader_name: &'static str,
-    pub bootloader_version: &'static str,
+    /// Copied out of the bootloader's response so that memory can be reclaimed.
+    bootloader_name: FixedString<32>,
+    bootloader_version: FixedString<32>,
     pub firmware: FirmwareType,
     pub boot_unix_time: Option<i64>,
     pub tsc_hz: Option<u64>,
@@ -294,8 +296,8 @@ pub fn init() -> &'static BootInfo {
         kernel_virtual_base: exe.virtual_base,
         rsdp: RSDP.response().map(|r| r.address as u64).filter(|&a| a != 0),
         initramfs,
-        bootloader_name: BOOTLOADER_INFO.response().map_or("unknown", |r| r.name()),
-        bootloader_version: BOOTLOADER_INFO.response().map_or("", |r| r.version()),
+        bootloader_name: fixed(BOOTLOADER_INFO.response().map_or("unknown", |r| r.name())),
+        bootloader_version: fixed(BOOTLOADER_INFO.response().map_or("", |r| r.version())),
         firmware,
         boot_unix_time: DATE_AT_BOOT.response().map(|r| r.timestamp),
         tsc_hz: TSC_FREQUENCY.response().map(|r| r.frequency),
@@ -303,6 +305,22 @@ pub fn init() -> &'static BootInfo {
     };
     let _ = BOOT_INFO.set(info);
     BOOT_INFO.expect("boot info")
+}
+
+fn fixed(text: &str) -> FixedString<32> {
+    let mut out = FixedString::new();
+    out.push_str(text);
+    out
+}
+
+impl BootInfo {
+    pub fn bootloader_name(&self) -> &str {
+        self.bootloader_name.as_str()
+    }
+
+    pub fn bootloader_version(&self) -> &str {
+        self.bootloader_version.as_str()
+    }
 }
 
 /// The validated boot information.

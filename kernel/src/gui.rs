@@ -363,6 +363,12 @@ pub fn take_notifications() -> Vec<Notification> {
     core::mem::take(&mut SERVER.lock().notices)
 }
 
+/// Bytes held by kernel copies of client surfaces, and how many there are.
+pub fn surface_totals() -> (usize, usize) {
+    let server = SERVER.lock();
+    (server.surface_bytes, server.windows.len())
+}
+
 /// Live counters for `/sys/gui`.
 pub fn status_text() -> String {
     let server = SERVER.lock();
