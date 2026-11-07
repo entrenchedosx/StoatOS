@@ -588,11 +588,14 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         let number = |key: &str| get(key).parse::<u64>().ok();
         let (requests, interrupts, polled, timeouts) =
             (number("io_requests"), number("io_interrupts"), number("io_by_poll"), number("io_timeouts"));
+        // The disk-stall build injects exactly one hang, which must show up as one timeout.
+        let injected = d.guest.log().contains("fault-test-disk: stalling the device");
+        let expected = u64::from(injected);
         d.report.check(
-            "disk requests complete through the completion interrupt, not by polling or timeout",
-            matches!((requests, interrupts, polled, timeouts), (Some(r), Some(i), Some(p), Some(0)) if r > 0 && i > 0 && p * 10 <= r),
+            "disk requests complete through the completion interrupt, not by polling; timeouts only where one was injected",
+            matches!((requests, interrupts, polled, timeouts), (Some(r), Some(i), Some(p), Some(t)) if r > 0 && i > 0 && p * 10 <= r && t == expected),
             format!(
-                "requests={} interrupts={} completed_by_poll={} in_irq={} timeouts={}",
+                "requests={} interrupts={} completed_by_poll={} in_irq={} timeouts={} (expected {expected})",
                 get("io_requests"),
                 get("io_interrupts"),
                 get("io_by_poll"),
