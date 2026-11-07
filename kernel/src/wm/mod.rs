@@ -146,6 +146,12 @@ impl WindowManager {
         let app = Box::new(crate::apps::remote::RemoteApp::new(&pending));
         let id = self.open_instance(kind, app, pending.size, env);
         if id == 0 {
+            // The client already owns a validated GUI surface. Without a native
+            // window it would wait for input forever while holding surface
+            // quota, so release the surface: its next GUI call fails and the
+            // application exits instead of hanging invisibly.
+            crate::gui::destroy_local(handle);
+            crate::log::warn!("gui", "attach failed pid={owner} handle={handle}; released the client surface");
             return 0;
         }
         if let Some(index) = self.index_of(id) {
