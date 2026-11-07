@@ -1,142 +1,162 @@
 # TigerOS architecture
 
-TigerOS is a small monolithic kernel plus a desktop shell, all in one `no_std` binary.
-This document describes how the pieces fit together. For what is verified and what is
-missing, read [STATUS.md](STATUS.md).
+TigerOS is a single-CPU x86-64 monolithic Rust kernel. The original graphical
+desktop runs as a preemptible kernel task alongside standalone Ring 3 ELF64
+processes. A dedicated virtio-blk disk backs persistent /home. See
+[STATUS.md](STATUS.md) and [VALIDATION.md](VALIDATION.md) for evidence and limits.
 
-## 1. Boot
+## Boot and CPU entry
 
-```
-UEFI firmware (OVMF) ──► Limine (BOOTX64.EFI) ──► kernel ELF at 0xffffffff80000000
-        reads \EFI\BOOT\limine.conf, loads \boot\tigeros.elf and \boot\initramfs.tar
-```
+UEFI/OVMF loads pinned Limine v12.9.6, the higher-half kernel ELF and initramfs.
+TigerOS implements Limine base revision 6 bindings. _start switches to a guarded
+512 KiB boot stack; owned boot information validates the handoff.
 
-* The kernel implements the Limine protocol itself (`kernel/src/boot/limine.rs`),
-  written against the v12 `PROTOCOL.md`: base revision **6**, request markers, and the
-  HHDM, memory-map, framebuffer, executable-address, RSDP, module, bootloader-info,
-  firmware-type, date and TSC-frequency requests. (The `limine` crate was not used: its
-  current release needs nightly Rust.)
-* `_start` (assembly, `arch/entry.rs`) switches to a kernel-owned 512 KiB stack that has an
-  unmapped guard page below it, then calls `kernel_main`.
-* `boot::init` validates the handoff (a missing HHDM, memory map or kernel address is a
-  panic with a clear message) and copies it into an owned `BootInfo`.
-* The linker script (`kernel/linker.ld`) produces three page-aligned `PT_LOAD` segments:
-  text (R+X), rodata (R), data+bss (R+W), so W^X can be enforced later.
+The GDT contains kernel and user code/data descriptors plus a TSS. RSP0 points
+to a guarded supervisor-only 256 KiB entry stack; #DF, NMI and #MC use separate
+guarded IST stacks. Syscalls never suspend a kernel continuation on RSP0, so
+one entry stack suffices on the boot CPU.
 
-## 2. CPU setup and interrupts
+The IDT stubs save a uniform TrapFrame: all GPRs, vector/error and hardware
+RIP/CS/RFLAGS/RSP/SS. Only int 0x80 is DPL3. The interrupt gate changes stacks
+through the TSS and clears IF before Rust dispatch. iretq restores the chosen
+frame, including SS:RSP in long mode for both kernel and user contexts.
 
-* **GDT/TSS** (`arch/gdt.rs`): flat 64-bit segments plus a TSS whose Interrupt Stack Table
-  gives #DF, NMI and #MC their own 32 KiB stacks (each with a guard page). User-mode
-  descriptors are installed for the future ring-3 entry code but nothing uses them yet.
-* **IDT** (`arch/idt.rs`): all 256 vectors point at generated 16-byte assembly stubs that
-  normalise the stack (dummy error code where the CPU pushes none), push the vector, and
-  jump to a common routine that saves every GPR into a `TrapFrame` and calls the Rust
-  dispatcher. The frame layout is exactly what a future preemptive scheduler needs.
-* **Exceptions are fatal** except breakpoint and NMI. The fatal path (`fatal.rs`) never
-  touches the heap or blocks on a lock: it builds a report in fixed buffers, prints it to
-  the serial port, draws it on the framebuffer (`panic_screen.rs`) and halts. Page faults
-  are decoded (access type, present/protection, null-pointer and guard-page hints) and a
-  frame-pointer backtrace is printed after verifying each frame is mapped.
-* **Legacy interrupts**: Limine (base revision 5+) enables the local APIC and masks LINT0,
-  the pin the 8259 PIC uses. `arch/apic.rs` unmasks it in ExtINT mode ("virtual wire") so
-  PIT and PS/2 interrupts keep flowing through the PIC. Spurious IRQ 7/15 are detected.
-* **Locks** (`sync.rs`): `SpinLock` disables interrupts while held (so a handler can never
-  deadlock against the code it interrupted) and panics, naming the lock, if it spins
-  implausibly long. `Once` is a minimal write-once cell.
+No kernel code uses GS-relative state; no user GS pointer is followed, so this
+ABI needs no swapgs. Unused SYSCALL/SYSENTER entry paths are disabled explicitly.
+FSGSBASE and OSXSAVE are disabled; TLS and AVX are unsupported. Userspace requires
+NX/NXE, and CR0.WP enforces supervisor write protection.
 
-## 3. Memory
+The PIT supplies approximately 1 kHz through PIC/local-APIC virtual wire. IRQs
+are acknowledged before scheduling. PS/2 handlers retain the bounded event
+queue. IOAPIC, SMP, LAPIC timer, MSI and USB remain unimplemented.
 
-```
-0xffff_8000_0000_0000..   direct map of RAM (HHDM, set by Limine, 2 MiB pages, RW+NX)
-0xffff_a000_0000_0000..   kernel heap window (16 MiB mapped at boot, grows on demand to 1 GiB)
-0xffff_c000_0000_0000..   MMIO window (local APIC registers, uncached)
-0xffff_ffff_8000_0000..   kernel image: text R+X, rodata R, data/bss RW+NX
-```
+## Address spaces and ownership
 
-* **Frames** (`memory/frames.rs` + `tiger_util::bitmap`): one bit per 4 KiB frame up to the
-  highest usable address; the bitmap is carved out of the first big-enough usable region.
-  Only memory the bootloader marked *usable* is ever handed out; the first MiB is withheld.
-  Double frees are detected and logged.
-* **Paging** (`memory/paging.rs`): the kernel replaces Limine's tables with its own
-  (built on the `x86_64` crate's mapper). The framebuffer is mapped write-combining through
-  PAT entry 5 (the mapper refuses the PAT bit, so it is set directly in the PTE). Stack
-  guard pages are simply left unmapped. A lock-free page-table walker lets the fatal path
-  check addresses safely.
-* **Heap** (`memory/heap.rs`): `linked_list_allocator` wrapped in an interrupt-safe lock with
-  on-demand growth, statistics, and a diagnostic on failure. Failure returns null, which makes
-  `alloc` panic into the fatal screen. Interrupt handlers never allocate.
+| Window | Purpose |
+| --- | --- |
+| 0x00400000..0x40000000 | static user image, at most 16 MiB total rounded segments |
+| 0x60000000..0x61000000 | private page allocations, first-fit reuse |
+| 64 KiB below 0x7fff0000 | private user stack, unmapped guard boundaries |
+| HHDM, typically 0xffff800000000000 | supervisor direct map |
+| 0xffffa00000000000 | shared supervisor heap window |
+| 0xffffc00000000000 | uncached kernel MMIO |
+| 0xffffffff80000000 | kernel RX/R/RW image sections |
 
-## 4. Input
+The bitmap frame allocator, kernel W^X, framebuffer PAT mapping, guarded stacks
+and growable linked-list heap remain. Each user process owns a PML4, lower-half
+table frames and user pages. Its upper 256 PML4 entries share long-lived
+supervisor tables. Heap growth stays inside this shared hierarchy.
 
-PS/2 only (`drivers/ps2.rs`): the controller is reset and configured explicitly, left in
-*translation* mode so keyboards deliver scancode set 1, and the mouse is switched into
-IntelliMouse mode when it supports the wheel. IRQ 1/12 share one handler that drains the
-output buffer and demultiplexes by the aux bit. Decoding is pure logic in `tiger-input`
-(scancode state machine, US keymap, modifier/lock tracking, repeat detection, mouse packet
-resynchronisation, bounded pointer with sub-pixel remainders). Decoded events enter a
-256-slot queue (`input.rs`) that collapses consecutive pointer moves so motion can never
-crowd out clicks or keys.
+memory/user.rs rejects W+X, zero-fills new frames and tracks ownership. The
+host-tested tiger-elf parser validates the entire static x86-64 ET_EXEC before
+allocation: bounds, program headers, alignment, readable non-overlapping
+segments, BSS, permissions and executable entry. Dynamic loading and TLS are
+unsupported.
 
-## 5. Graphics
+Syscalls check the entire address range and output write permission before
+copying through owned physical pages' HHDM aliases. They never form Rust
+references to unchecked user addresses. Null, unmapped, supervisor,
+noncanonical, overflowing and cross-page buffers are rejected. IF remains
+clear and no sibling user thread can change mappings during the copy.
 
-`tiger-gfx` is a dependency-free, integer-only software renderer.
+The desktop reaper frees only inactive user spaces and asserts the physical
+free-frame count increases by exactly the recorded ownership count. Shared
+kernel tables are never freed. Exit metadata survives memory reaping until
+WAIT collects it. Orphans are recyclable after boot validation. PIDs increase
+monotonically independently of reusable slots.
 
-* Pixels are `0xAARRGGBB` with straight alpha in a heap **back buffer**. Drawing goes
-  through a clipped, origin-translated `Canvas`.
-* Primitives: rectangles, lines, gradients, rounded rectangles, circles, thick lines and
-  polygons with anti-aliasing (distance estimates; 8 sub-scanlines with exact horizontal
-  coverage), separable soft **box shadows**, and text.
-* **Fonts** are rasterised at build time (`crates/tiger-gfx/build.rs`, using `fontdue` on the
-  host) from Inter and JetBrains Mono into 8-bit coverage bitmaps, so the kernel contains no
-  font engine and uses no floating point.
-* `drivers/framebuffer.rs` presents *damaged rectangles only*. `tiger_gfx::pixel` converts
-  canonical pixels to the real format (32/24/16 bpp, any channel order); the common XRGB
-  case is a row-wise `memcpy`.
+## Scheduling and synchronisation
 
-## 6. Desktop and window manager
+process.rs has 32 slots including desktop PID0, with runnable, sleeping,
+waiting and terminated states. Four PIT ticks form a round-robin quantum.
+TrapFrame, CR3 and aligned FXSAVE64/FXRSTOR64 x87/MMX/XMM state are switched
+together. The freestanding Rust target uses no red zone or compiler FP/vector
+instructions; AVX/XSAVE remain unavailable.
 
-* **Damage-driven composition.** State changes record damage (`Region`, with merging that
-  never loses covered pixels). `Desktop::paint` repaints only those rectangles, back to
-  front: wallpaper (pre-rendered), shortcuts, windows (each with its own surface, shadow and
-  rounded corners), taskbar, launcher, cursor. Moving the mouse repaints only the cursor's
-  small rectangle.
-* **Windows** (`wm/`): z-order, focus, title-bar drag, edge/corner resize, minimise,
-  maximise (double-click), close, pointer capture while a button is held, Alt+Tab, Alt+F4,
-  clamping so a title bar can never be lost off-screen.
-* **Applications** implement `apps::App`: events in (key, pointer in client coordinates,
-  focus, tick, resize), a canvas to paint on, requests out (open an app, close, shut down).
-  This is deliberately shaped like a future userspace window protocol. Today they are
-  ordinary Rust objects in the kernel.
-* **Settings** are one `Settings` value; the desktop diffs it after every callback and
-  re-renders only what depends on what changed, then stores it in `/etc/tiger-desktop.conf`.
+The timer path neither allocates nor frees. Sleep deadlines are checked at
+scheduling points. A fixed-capacity host-tested wait queue registers child
+exit events atomically with blocking. Termination wakes a parent with status;
+killing a waiter cancels its registration. Desktop remains runnable and uses
+sti; hlt while idle, providing a context when all user processes block.
 
-## 7. File systems
+Spin locks mask interrupts. Syscalls complete synchronously or record a
+blocked state and reschedule through trap return. No Rust continuation or lock
+guard crosses a process switch; the scheduler lock drops before the epilogue.
+There is no arbitrary blocking kernel-thread API, sleeping mutex or priority
+scheduler. Trusted callbacks and synchronous I/O can still delay preemption.
 
-`tiger-vfs` provides the `FileSystem` trait, a mount table, `RamFs` (capacity-limited),
-`GeneratedFs` (read-only files computed on read) and a ustar reader/writer. At boot the
-kernel unpacks `initramfs.tar` (loaded by Limine as a module) into a root `RamFs` and mounts
-a `GeneratedFs` at `/sys` exposing live data (`version`, `uptime`, `meminfo`, `cpuinfo`,
-`display`, `boot`, `memmap`, `interrupts`, `render`, `kmsg`). Everything is volatile.
+## Native API and fault containment
 
-## 8. Event loop
+[ABI.md](ABI.md) documents int80 ABI v1: stdout, bounded nonblocking stdin,
+filesystem read/write/remove, exit, time/sleep, PID, spawn/wait, page
+allocation/free, yield and graphical text IPC. Paths are UTF-8 pointer/length
+pairs; no Rust object layout crosses the boundary. stdout goes to serial/log;
+Terminal send or the process window routes stdin.
 
-`run_desktop` (`main.rs`) is a cooperative loop on the boot CPU: drain input → advance
-timers and repaint dirty windows → handle power requests → composite and present damage →
-sleep with `sti; hlt` (checked with interrupts masked so no wake-up can be lost). It is not
-a preemptive scheduler, and applications must return promptly from their callbacks.
+tiger-rt supplies entry/panic support, wrappers and an owned Pages allocation.
+userspace/linker.ld separates low-address RX/R/RW segments. xtask uses a private
+userspace target directory and small code model instead of kernel linker flags.
 
-## 9. Build and test tooling
+Two independent workers busy-loop without yielding while preserving different
+x87/XMM15 sentinels. Kernel verification requires successful exits, repeated
+timer preemptions and comparable service. Another ELF asserts syscall, pointer,
+filesystem, allocation reuse, sleep and child-wait contracts. Dedicated probes
+fault on supervisor/null/read-only/NX accesses, disabled SYSCALL and CLI.
 
-`cargo xtask` (the `xtask/` crate) downloads Limine v12.9.6 and verifies it against pinned
-SHA-256 digests, packs `assets/initramfs/` into a ustar archive, builds a GPT disk with a
-FAT32 EFI system partition (byte-for-byte reproducible: fixed GUIDs, fixed timestamps),
-discovers QEMU and the UEFI firmware, and implements the QMP client used by the smoke test.
-The test scenario locates controls from a `layout:` line the kernel logs at start-up, so the
-tool does not duplicate the desktop's geometry.
+Synchronous Ring3 faults terminate only the offender and schedule another task.
+Kernel faults retain allocation-free fatal diagnostics, framebuffer report and
+halt. NMI/machine check retain kernel treatment. Original desktop apps remain
+trusted kernel code. No multi-user credentials, filesystem permissions,
+resource quotas or general kernel-OOM recovery are claimed.
 
-## 10. Unsafe code policy
+## Filesystem and block I/O
 
-`unsafe_op_in_unsafe_fn` is denied workspace-wide and every `unsafe` block carries a
-`// SAFETY:` comment. Unsafe code is concentrated in: boot protocol structures, assembly
-stubs and port/MSR/CR access (`arch/`), page-table and frame manipulation (`memory/`),
-framebuffer access, and the fatal path. The portable crates contain essentially none.
+The VFS retains RamFs, initramfs ustar and generated /sys. A separate PCI
+transitional virtio-blk device identified by GET_ID TIGERDATA backs /home.
+The driver never writes the boot disk. It uses bounded sector I/O, one polled
+virtqueue, owned contiguous DMA memory and negotiated FLUSH. Timeout poisons
+the device; DMA memory remains until reset acknowledges ownership has ended.
+
+Tiger Snapshot FS v1 is an explicit initial format reusing tested tar/RAM code:
+two checksummed, generation-numbered ustar banks. Each mutation writes and
+flushes an inactive payload, then writes and flushes its header. Failure rolls
+back RAM and poisons further writes until remount. Blank disks are seeded from
+initramfs; unknown/corrupt nonblank media is refused. Mount failure visibly
+falls back to volatile home.
+
+This is not a FAT32 kernel driver: the boot partition's FAT builder runs on
+the host. The snapshot archive cap is 4 MiB with whole-tree write amplification.
+VFS locking masks interrupts during polled I/O, so long operations delay input.
+Normal reboot persistence is tested; power-loss/crash consistency is not
+claimed. [STORAGE.md](STORAGE.md) specifies the format and error behaviour.
+
+## Graphics and migration
+
+The integer-only renderer retains clipped back-buffer drawing, alpha, shapes,
+shadows and build-time fonts. Damage rectangles are composited back-to-front
+and only damaged framebuffer regions are presented.
+
+The original apps share desktop task0 and return promptly from callbacks.
+Tiger Processes displays copied per-process GUI_TEXT records, routes stdin,
+and manages programs it launches. The status logic executes in a genuine ELF;
+the compositor owns rendering. Shared pixel surfaces and a complete window
+server are future work. Notes gains bounded undo/redo; Files gains editable
+paths/history and ELF launch. Settings use /home/tiger/tiger-desktop.conf.
+See [DESKTOP.md](DESKTOP.md).
+
+## Tooling and evidence
+
+xtask image builds apps/kernel, embeds /bin/*.elf in initramfs and constructs
+the reproducible GPT/FAT32 boot image. run creates a separate writable data
+image only if absent; clean preserves user data images. Limine bytes are
+SHA-256 pinned. QMP uses anonymous child pipes, with no local TCP requirement.
+
+Smoke injects real emulated PS/2 input and captures actual logs/screenshots.
+A second QEMU process reuses the same disk and reopens the Notes document,
+comparing the expected byte count and FNV-1a hash. Configuration-specific
+evidence is retained under build/validation.
+
+Architecture entry/return semantics follow the
+[Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
+Unsafe code is concentrated in CPU entry, owned paging, DMA, framebuffer and
+fatal paths, with local safety comments.

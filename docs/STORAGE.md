@@ -1,0 +1,227 @@
+# Persistent storage
+
+TigerOS mounts a dedicated virtio block data disk at `/home`. Tiger Notes,
+Tiger Files and terminal filesystem commands use the VFS, so their normal
+operations on `/home/tiger/...` reach this mount. Desktop settings are stored
+at `/home/tiger/tiger-desktop.conf`. The initramfs root, `/etc`, `/tmp` and
+generated `/sys` remain separate; `/tmp` is intentionally volatile.
+
+## Disk transport
+
+`kernel/src/drivers/virtio_blk.rs` enumerates PCI configuration space and uses
+the legacy I/O-port transport of a transitional virtio-blk device. QEMU must
+attach the writable image with:
+
+```text
+-drive if=none,id=data,format=raw,cache=writeback,file=build/data.img
+-device virtio-blk-pci,drive=data,disable-modern=on,serial=TIGERDATA
+```
+
+`cargo xtask run` supplies these arguments automatically. The boot image is a
+different virtio device. GET_ID selects `TIGERDATA` independently of PCI order;
+the driver never writes sectors of a device with a different identifier.
+
+Queue 0 uses one three-descriptor request at a time and a private contiguous
+DMA arena. Sector reads/writes are capacity checked; v2 also uses bounded
+4 KiB transfers through the same descriptor chain, reducing a file-block
+operation from eight device requests to one. Transfer length, sector alignment,
+overflow and complete end sector are validated before DMA publication. The
+driver negotiates FLUSH and refuses read-only devices or devices lacking
+flush support. Completion polling has a fixed iteration limit. A timeout
+poisons the device, which retains its DMA arena until an acknowledged reset;
+an unacknowledged reset deliberately leaks the arena rather than freeing
+memory still accessible by the device. Interrupt notifications are suppressed.
+
+The initial implementation polls synchronously while the VFS lock disables
+interrupts. It does not park a task or acquire scheduler locks during I/O.
+Long writes can therefore delay input and preemption. An interrupt-driven
+request queue and sleeping filesystem mutex are future work; this transport
+is for single-CPU QEMU use, not a general hardware storage stack.
+
+The request layout follows the [OASIS virtio block specification](https://docs.oasis-open.org/virtio/virtio/v1.0/cs04/virtio-v1.0-cs04.html).
+
+## Tiger Snapshot FS v1
+
+This remains a compatibility mount for existing `TGRSNAP1` data images. TigerOS
+0.2 creates **Tiger COW FS v2** on new blank disks instead. Existing v1 images
+are never automatically converted or expanded. To migrate, copy documents to
+a separately created v2 image using host tooling or an explicit application
+copy; retain the original image until the copy has been verified.
+
+This initial format was chosen to reuse the existing host-tested ustar parser
+and RAM filesystem rather than combine a new FAT allocator with the first
+DMA driver. It is explicit, versioned, and independent of the boot FAT32
+partition. It is **not FAT32** and cannot be mounted by host FAT drivers.
+
+The disk is split into two equal banks (`sector_count / 2` sectors each).
+Each bank starts with one 512-byte header followed by a complete ustar tree.
+Little-endian header fields are:
+
+| Offset | Bytes | Value |
+| --- | --- | --- |
+| 0 | 8 | ASCII `TGRSNAP1` |
+| 8 | 4 | Format version 1 |
+| 12 | 4 | Reserved, zero |
+| 16 | 8 | Monotonically increasing generation, starts at 1 |
+| 24 | 8 | Archive length in bytes |
+| 32 | 4 | IEEE CRC-32 of the archive |
+| 36 | 4 | IEEE CRC-32 of header bytes 0 through 35 |
+| 40 | 472 | Reserved, zero |
+
+Mount validates each header, archive bounds, payload checksum and tar content,
+then chooses the highest valid generation. Both zeroed headers indicate a
+new volume; the initial tree is copied from the initramfs `/home`. An unknown
+or corrupt nonblank volume is refused, never automatically reformatted.
+If the disk cannot be mounted, boot continues with a logged **VOLATILE** home.
+The About window and terminal `about` report the actual mount state.
+
+Each mutation clones the RAM tree, applies the operation, serialises the
+result into the inactive bank, flushes the payload, writes its header, then
+flushes again before reporting success. On failure the in-memory mutation is
+rolled back and further writes fail until remount. Reads of the last accepted
+tree remain available. Successful writes, creation, append and deletion thus
+all persist through a normal complete reboot.
+
+Limits: at most a 4 MiB archive including tar headers/padding, ustar-compatible
+paths (up to 255 bytes with valid name/prefix splits), no links or permissions,
+no concurrent filesystem transactions, and whole-tree write amplification.
+Some interrupted-write cases recover through the previous bank. **Crash
+consistency and power-loss durability are not claimed**: torn sectors, device
+cache semantics and arbitrary power loss have not been exhaustively tested.
+
+## Tiger COW FS v2
+
+The native v2 format removes the 4 MiB snapshot limit without loading file
+contents into a RAM tree or rewriting every document on each save. It retains
+the bounded virtio transport and CRC-32 implementation. A small native format
+was chosen over adding a second unverified FAT allocation and recovery stack
+during the userspace migration. It is **not FAT32** and requires TigerOS or
+TigerOS host tooling to read it.
+
+Files use 4 KiB copy-on-write blocks. A partial read fetches only touched blocks
+and checks each whole-block CRC before copying output. A partial write allocates
+replacement blocks for touched regions; untouched file blocks remain shared
+between successive metadata generations. Gaps are sparse zero blocks. Truncate
+shrinks or extends files; a partially retained last block is copied and zeroed
+so removed bytes cannot reappear on later extension. Directory and file renames
+are one metadata transaction. File-to-file rename replacement is supported for
+atomic staged saves; replacing a directory is rejected.
+
+The metadata tree contains UTF-8 full paths, file/directory kinds, logical sizes
+and ordered block references. Directory listings are sorted by path. Mount
+rejects malformed paths, missing directory parents, duplicated paths or physical
+blocks, invalid sizes and out-of-range references before accepting a tree.
+Metadata is bounded to 512 KiB and 4096 entries. Supported images range from
+slightly more than 1 MiB to 1 GiB; 64 MiB or larger is recommended. The image's
+physical capacity, metadata overhead and space retained for recovery determine
+usable space. Logical file size is bounded by the data region. Metadata limits
+may be reached before disk capacity, especially with long names or many sparse
+files. Out-of-space operations return `NoSpace` without discarding accepted data.
+
+### Layout
+
+All sector numbers use 512-byte sectors. Integers are little endian.
+
+| Sectors | Contents |
+| --- | --- |
+| 0, 1 | Alternating superblocks |
+| 2..7 | Reserved |
+| 8..1031 | Metadata bank 0 (512 KiB maximum) |
+| 1032..2055 | Metadata bank 1 (512 KiB maximum) |
+| 2056 onward | 4 KiB file blocks, eight sectors each |
+
+Superblock fields:
+
+| Offset | Bytes | Value |
+| --- | --- | --- |
+| 0 | 8 | ASCII `TIGRCOW2` |
+| 8 | 4 | Format version 2 |
+| 12 | 4 | Reserved zero |
+| 16 | 8 | Monotonic generation, starts at 1 |
+| 24 | 8 | Exact device sector count |
+| 32 | 4 | Metadata byte length, 8..524288 |
+| 36 | 4 | Metadata CRC-32 |
+| 40 | 8 | First data sector, 2056 |
+| 48 | 4 | Data block size, 4096 |
+| 52 | 4 | CRC-32 of header bytes 0..51 |
+| 56 | 456 | Reserved zero |
+
+Metadata begins with `TMD2` and a 32-bit entry count. Each entry stores a one-byte
+kind (1=file, 2=directory), a 16-bit path byte length, a 64-bit logical size,
+a 32-bit block-reference count, path bytes, then eight-byte block references
+(`u32` physical index and `u32` CRC). Physical indices are one-based relative to
+sector 2056. Index zero with CRC zero means a sparse zero block. The root is
+implicit. A file has exactly `ceil(size/4096)` references; directories have none.
+
+### Commit and recovery
+
+Allocation excludes every block referenced by **either** accepted generation.
+The next transaction writes new file blocks and the inactive metadata bank,
+flushes them, writes the matching superblock and flushes again. Only then does
+the in-memory tree change and the operation report success. Deleted blocks may
+remain occupied by the previous generation until a subsequent metadata commit.
+Capacity reporting includes these protected blocks rather than advertising them
+as writable free space. A full volume can still accept metadata-only removal or
+directory operations; one additional metadata transaction retires the recovery
+generation and allows reuse.
+
+Mount validates both headers and metadata checksums/structure, choosing the
+highest valid generation. Damaged latest metadata falls back to the previous
+valid generation. File data CRCs are checked on reads, not by scanning all files
+at mount; a corrupt data block returns `Io` rather than silently returning bytes
+or falling back to an older whole filesystem. A write or flush failure poisons
+the mount for further mutations until remount. Reads retain the last accepted
+in-memory metadata. A failed final flush is ambiguous: a new complete generation
+may already be on disk despite the reported error.
+
+Only a completely zero-filled disk is automatically initialized. Zero headers
+with unknown data elsewhere are rejected after a bounded whole-disk scan. Known
+v1 volumes are detected using both legacy header positions and mounted through
+the compatibility driver; unknown/corrupt nonblank volumes are never formatted.
+This conservative initial scan can add latency to the first boot of a large
+blank disk. Once formatted, mount reads only metadata.
+
+**The fault tests establish recovery at the simulated write-request boundaries,
+not general crash consistency.** Torn-sector writes, a lying device cache,
+controller failure and physical hardware power loss remain unverified. CRC-32
+detects accidental corruption and is not cryptographic authentication.
+
+### VFS interface and mount visibility
+
+`FileSystem` and `Vfs` expose bounded `read_at`, `write_at`, `truncate`, `rename`,
+`sync`, and `space` operations in addition to existing whole-file APIs. V2 partial
+I/O does not allocate a whole file. RAM and v1 compatibility mounts have fallback
+partial I/O; these can copy whole files. Cross-mount rename returns `Unsupported`.
+`sync` requests a device flush; ordinary v1/v2 successful mutations already
+include ordered flushing. `SpaceInfo` reports `total_bytes`, `used_bytes` and
+an explicit `persistent` boolean. RAM space accounting reports volatile capacity.
+`/sys/mounts` lists `<kind> on <path>` lines. `/sys/storage` is labelled as a
+capacity snapshot taken at mount, not live free-space accounting.
+
+The filesystem still executes synchronously under the IRQ-disabling VFS lock.
+Large transactions can delay input/preemption; partial I/O reduces transfer and
+allocation size but does not make this an asynchronous storage subsystem.
+
+## Reproducible checks
+
+```text
+cargo test -p tiger-vfs
+cargo xtask data-image
+cargo xtask smoke --tcg
+```
+
+The portable snapshot tests exercise remount after creation/update/append and
+deletion, checksum corruption fallback, refusal of unknown volumes, write
+failure rollback, poisoning, capacity errors and CRC-32's reference vector.
+The QEMU smoke scenario saves a document through Notes, shuts down the full
+machine, boots a second QEMU with the same data image, and reopens the file.
+The actual executed integration results are recorded in `STATUS.md` and the
+generated smoke report; the command above is not itself a claim of passage.
+
+The v2 host tests additionally write and remount a 6 MiB + 33 byte file on a
+64 MiB disk, update across a 4 KiB boundary, verify sparse extension/truncation,
+directory rename/delete and atomic file replacement, fill a small volume and
+reuse retired blocks. They inject failures at all 18 sector-write boundaries of
+a two-block update and at both flush boundaries, corrupt metadata/data, reject
+malformed references and unknown nonblank media, and mount a v1 document without
+conversion. See the integration report for actual QEMU large-file/reboot results.
