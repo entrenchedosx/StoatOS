@@ -12,6 +12,13 @@ by the cheapest layer that can see it. All commands are run from the repository 
 
 Useful variants: `--release`, `--tcg` (force software emulation), `--mem <MiB>`.
 The smoke test writes `build/smoke-serial.log` (kernel log) and `build/screenshots/*.png`.
+It also launches genuine Ring 3 ELF programs, verifies preemption/fairness and
+x87/XMM state, checks invalid syscall buffers and contained hostile execution,
+then saves Notes, starts a second complete QEMU process with the same data disk,
+and compares the reopened document's exact expected length/content hash.
+QMP uses private process pipes rather than a TCP socket. Per-configuration
+reports, serial logs and screenshots are retained in `build/validation/`.
+See `docs/VALIDATION.md` for actual results and limitations.
 
 Why there are no `cargo test` unit tests inside the kernel crate: it is a freestanding
 `no_main` binary. Anything worth unit-testing was therefore placed in a portable crate; what

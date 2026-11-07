@@ -5,9 +5,11 @@ limits), **UNTESTED** (implemented but not exercised), **NOT IMPLEMENTED**.
 
 "Verified" below means one of: a host unit test, a boot-time self-test, or the automated
 QEMU smoke test (`cargo xtask smoke`), which drives the *emulated* PS/2 hardware and inspects
-the serial log and screenshots. Everything was run on QEMU 11.1 with OVMF on Windows, with
-WHPX acceleration and also with pure software emulation (TCG), in debug and release builds.
-**It has not been run on physical hardware.**
+the serial log and screenshots. Current userspace/persistence tests run on QEMU 11.1
+with OVMF on Windows using TCG, including release with 128 MiB RAM. The automatic
+accelerator run falls back to TCG because WHPX access is denied (0x80070005) in this
+session; current changes are **not verified on WHPX or physical hardware**.
+[VALIDATION.md](VALIDATION.md) records the exact configurations and evidence.
 
 ## Boot and kernel
 
@@ -26,8 +28,9 @@ WHPX acceleration and also with pure software emulation (TCG), in debug and rele
 | RTC wall clock (UTC) | WORKING | read once at boot, advanced by uptime; shown in the taskbar |
 | Local APIC virtual wire for PIC interrupts | WORKING | required for any legacy IRQ on Limine base revision 5+ |
 | IOAPIC / LAPIC timer / MSI | NOT IMPLEMENTED | legacy PIC + PIT only |
-| Synchronisation primitives | WORKING | interrupt-disabling spin lock with deadlock detection, `Once` |
-| Preemptive multitasking / kernel threads | NOT IMPLEMENTED | the desktop is a cooperative event loop |
+| Synchronisation primitives | PARTIAL | IRQ-disabling spin lock, Once and fixed child-exit wait queue; no sleeping mutex |
+| Preemptive multitasking | WORKING | four-tick round-robin scheduling of desktop and independent Ring 3 workers; timer counts and comparable service checked |
+| General kernel threads | NOT IMPLEMENTED | desktop is the only resumable kernel task; syscall continuations never block |
 | SMP | NOT IMPLEMENTED | only the boot CPU runs |
 
 ## Memory
@@ -41,6 +44,24 @@ WHPX acceleration and also with pure software emulation (TCG), in debug and rele
 | Kernel heap with growth | WORKING | self-test grows 16 → 36 MiB and checks for leaks |
 | Memory below 1 MiB, reclaiming bootloader memory | NOT IMPLEMENTED | withheld / never reclaimed |
 | Operation with little RAM | PARTIAL | smoke test passes with 128 MiB; smaller sizes not tried |
+
+## Userspace and process lifecycle
+
+| Feature | Status | Evidence / limits |
+| --- | --- | --- |
+| Ring 3 entry/return, TSS privilege stack, int80 ABI v1 | WORKING | standalone Rust ELF programs enter with CS 0x23, call syscalls, sleep/wait and exit |
+| Private address spaces and kernel isolation | WORKING | distinct CR3s; supervisor/null/read-only/NX fault probes terminate offenders while desktop survives |
+| ELF64 loader | PARTIAL | bounded static x86-64 ET_EXEC, W^X/BSS; eight host tests; no dynamic linking, TLS or relocations |
+| User buffer validation | WORKING | null, supervisor, noncanonical, overflow, unmapped/cross-page, read-only output and freed-pointer probes |
+| Preemptive context and FPU state | WORKING | two 350 ms CPU-bound workers without yield/sleep during load; repeated timer switches preserve different x87/XMM15 sentinels |
+| Sleep, child wait and wake-up | WORKING | atomic fixed-capacity wait queue; live child wait and delayed wait after memory reaping; no guard held across transfer |
+| Exit, kill, PID and metadata | PARTIAL | 32 task slots, monotonic PID; terminal lifecycle tested; child statuses retained until collected; no credentials/job control |
+| Memory allocation/free and cleanup | WORKING | private zeroed pages, first-fit reuse, 128 reuse cycles; exact free-frame accounting on inactive-space destruction |
+| Native Rust runtime | PARTIAL | tiger-rt wrappers, entry/panic and Pages type; not std/libc or a general heap allocator |
+| Standard input/output | PARTIAL | stdout serial/dmesg; 256-byte nonblocking stdin routed by terminal/process adapter, tested end-to-end; no tty |
+| Graphical IPC | PARTIAL | bounded GUI_TEXT from standalone tiger-status ELF to trusted compositor; no general user window server |
+| Fault containment | PARTIAL | tested supervisor/null/text/NX/SYSCALL/CLI faults; kernel app faults and kernel allocation exhaustion remain fatal |
+| Extended CPU state | NOT IMPLEMENTED | AVX/XSAVE and FSGSBASE disabled; no user TLS |
 
 ## Input
 
@@ -68,25 +89,30 @@ WHPX acceleration and also with pure software emulation (TCG), in debug and rele
 | Multiple monitors, HiDPI scaling, GPU acceleration | NOT IMPLEMENTED | |
 | Window animations, translucency of windows | NOT IMPLEMENTED | |
 
-## Applications (kernel-resident, not isolated processes)
+## Desktop applications (trusted kernel components and userspace adapter)
 
 | App | Status | Notes |
 | --- | --- | --- |
-| Tiger Terminal | WORKING | 32 commands (`help clear echo about uptime mem ls cat cd pwd mkdir touch rm cp mv stat head tail wc grep hexdump date cpu display dmesg mounts ver open history reboot shutdown exit`), history, Tab completion, redirection (`>`, `>>`), scrollback. Tab and redirection verified end to end; most other commands verified only by being executed. No pipes, no scripting, no external programs |
-| Tiger Files | WORKING | browse, places, inspect/preview, new file/folder, delete, open in Notes; keyboard navigation, create and delete verified; mouse list interaction and scrollbar dragging are UNTESTED |
-| Tiger Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; open/save verified end to end; mouse selection and double-click word select are UNTESTED; undo/redo is NOT IMPLEMENTED |
+| Tiger Terminal | WORKING | existing commands/history/completion/redirection/scrollback preserved; ps/run/kill/send add native process control and stdin, verified end to end; no pipes/scripting or tty stdout routing |
+| Tiger Files | PARTIAL | original browse/preview/create/delete/open preserved; Ctrl+L path editing, Alt back/forward and ELF launch implemented; these new navigation controls need dedicated end-to-end coverage |
+| Tiger Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, undo/redo and exact reopen after complete VM restart tested; mouse selection/double-click remain UNTESTED |
 | Tiger Settings | WORKING | accent, wallpaper, desktop shortcuts, clock format, pointer speed; accent change verified; the other controls are UNTESTED end to end |
 | Tiger About | WORKING | all values read from the live kernel |
+| Tiger Processes | PARTIAL | scheduler table, user-generated GUI_TEXT/stdin tested; monitor-launched processes have close cleanup, but full window protocol is future work |
 
 ## File systems and storage
 
 | Feature | Status | Evidence / limits |
 | --- | --- | --- |
 | VFS with mount table | WORKING | host tests |
-| RAM file system | WORKING | **volatile** — contents are lost on shutdown; 32 MiB cap |
-| initramfs (Limine module, ustar) | WORKING | 7 files unpacked each boot |
+| RAM file system | WORKING | volatile root and /tmp; persistent /home mounted separately; 32 MiB RAM fs cap |
+| initramfs (Limine module, ustar) | WORKING | original assets plus ten independently compiled ELF executables |
 | `/sys` generated file system | WORKING | `cat /sys/...` verified |
-| Disk drivers, persistent file systems | NOT IMPLEMENTED | no AHCI/NVMe/virtio-blk driver, no FAT/ext driver in the kernel |
+| virtio-blk | PARTIAL | transitional PCI I/O transport, bounded sector reads/writes and FLUSH; polled under IRQ-disabled VFS lock; QEMU only |
+| Persistent home | WORKING | Tiger Snapshot FS v1 mounted at /home; Notes exact contents survive shutdown/new VM boot on same disk; settings also stored there |
+| Persistent filesystem errors | PARTIAL | host tests: write/flush failure rollback, poisoning, corruption fallback, unknown media refusal, full volume and remount/deletion; no hardware failure injection |
+| Host-compatible filesystem | NOT IMPLEMENTED | data format is explicitly documented native snapshot v1, not FAT32; archive limit 4 MiB |
+| Crash/power-loss consistency | NOT IMPLEMENTED | normal reboot persistence proven; torn-sector/arbitrary power-loss guarantees not claimed |
 
 ## Power
 
@@ -97,6 +123,7 @@ WHPX acceleration and also with pure software emulation (TCG), in debug and rele
 
 ## Not implemented (by design, for now)
 
-Ring-3 user space, system calls, ELF loading, process isolation, preemptive scheduling,
-persistent storage, USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics
-drivers. See [ROADMAP.md](ROADMAP.md).
+USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
+general blocking kernel threads, TLS/dynamic linking, full userspace GUI migration,
+permissions, a host-compatible data filesystem and crash-consistency guarantees.
+See [ROADMAP.md](ROADMAP.md).

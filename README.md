@@ -3,16 +3,21 @@
 TigerOS is a small, from-scratch x86-64 operating system written in Rust. It boots
 through UEFI with the [Limine](https://github.com/limine-bootloader/limine) bootloader,
 runs its own kernel, and presents **Tiger Desktop**: a graphical shell with a window
-manager, taskbar, launcher and five applications — all drawn by the kernel itself.
+manager, taskbar, launcher and applications, alongside independently scheduled
+Ring 3 Rust ELF programs with private address spaces and a persistent data disk.
 
 ![Tiger Desktop](docs/images/desktop.png)
 
 *Real screenshots captured from QEMU by the smoke test: [launcher](docs/images/launcher.png), [settings](docs/images/settings.png), [fatal-error screen](docs/images/fatal-error.png).*
 
-> **Honest scope.** TigerOS is a *kernel-hosted* desktop. The applications are
-> components linked into the kernel and run in ring 0. There is no user space, no
-> system calls, no process isolation and no persistent storage yet. See
-> [docs/STATUS.md](docs/STATUS.md) for what is verified and what is not.
+*New verified screenshots: [userspace process IPC](docs/images/processes.png),
+[Notes reopened after reboot](docs/images/persisted-notes.png).*
+
+> **Current scope.** Userspace programs are genuine standalone ELF executables.
+> The original desktop apps remain trusted kernel components while Tiger Processes
+> displays a userspace application's graphical text IPC. `/home` persists on a
+> separate virtio disk using Tiger Snapshot FS v1. This is an early single-CPU OS,
+> with no crash-consistency or physical-hardware claim. See [status](docs/STATUS.md).
 
 ## What is in the box
 
@@ -25,8 +30,9 @@ manager, taskbar, launcher and five applications — all drawn by the kernel its
 | Input | PS/2 keyboard (scancode set 1, modifiers, repeat) and mouse (IntelliMouse wheel) |
 | Graphics | integer-only 2-D renderer: back buffer, damage tracking, anti-aliased shapes, shadows, alpha, bitmap fonts |
 | Desktop | wallpaper, taskbar with labelled uptime/UTC clock, launcher, shortcuts, cursor, window manager |
-| Apps | Tiger Terminal, Tiger Files, Tiger Notes, Tiger Settings, Tiger About |
-| Storage | RAM file system seeded from an initramfs, read-only `/sys` with live kernel data (**volatile**) |
+| Apps | Tiger Terminal, Files, Notes, Settings, About, Processes; native ELF launch/input/kill |
+| Processes | Ring 3, private page tables, ELF64 loader, int80 ABI v1, 4-tick preemption, sleep/wait, fault containment, x87/XMM context |
+| Storage | persistent `/home` on a separate virtio-blk disk; RAM initramfs root and `/tmp`, generated read-only `/sys` |
 | Power | ACPI S5 shutdown, 8042/triple-fault reboot |
 | Tooling | `cargo xtask` builds the image, runs QEMU, and runs automated end-to-end tests |
 
@@ -53,6 +59,8 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | --- | --- |
 | `cargo xtask doctor` | report which host tools were found |
 | `cargo xtask build [--release]` | build the kernel ELF for `x86_64-unknown-none` |
+| `cargo xtask users [--release]` | build the standalone userspace executables |
+| `cargo xtask data-image [--data-image path]` | create a blank writable data image only if absent |
 | `cargo xtask image [--release]` | build the bootable GPT/FAT32 disk image `build/tigeros-<profile>.img` |
 | `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
 | `cargo xtask smoke [--release] [--tcg] [--mem MiB] [--reboot] [--fault pagefault\|stack-overflow\|oom]` | automated end-to-end test (below) |
@@ -67,6 +75,16 @@ automatically with software emulation (`--tcg`) as the fallback.
 The serial console (kernel log) is written to `build/serial.log`, or to the terminal with
 `--serial-stdio`. Inside TigerOS the same log is available through `dmesg` and `/sys/kmsg`.
 
+`run` creates `build/data.img` on first use and preserves it across later builds and
+`xtask clean`. Use `--data-image path` for another persistent volume. The boot image
+`build/tigeros-<profile>.img` is separate and may be rebuilt freely. Documents and
+settings under `/home/tiger` persist; `/tmp` and the initramfs root are volatile.
+Never replace a data image whose contents you want to keep.
+
+Inside Tiger Terminal, try `ps`, `run /bin/worker-a.elf`, `open processes`,
+`send PID Hello` and `kill PID`. Native runtime examples and the versioned syscall
+contract are documented in [docs/ABI.md](docs/ABI.md).
+
 The disk image is a standard UEFI-bootable GPT disk, so it can also be written to a USB
 stick — but TigerOS has only been run in QEMU (see [docs/STATUS.md](docs/STATUS.md)).
 
@@ -74,18 +92,24 @@ stick — but TigerOS has only been run in QEMU (see [docs/STATUS.md](docs/STATU
 
 TigerOS is tested at three levels; none of them is simulated:
 
-1. **Host unit tests** (`cargo xtask test`) — about 180 tests for the portable crates:
+1. **Host unit tests** (`cargo xtask test`) - portable crate tests:
    graphics primitives and blending, PS/2 decoding, the VFS and tar format, text editing,
-   command parsing, ACPI parsing, GPT/FAT image construction.
+   command parsing, ACPI parsing, GPT/FAT image construction, ELF validation,
+   persistent filesystem recovery/error handling, undo/redo and wait queues.
 2. **Boot-time self-tests** — every boot, before the desktop starts, the kernel checks its
    exception handling, frame allocator, page mapper, W^X protections, stack guard pages,
-   heap (including growth and leak detection) and timer, and halts on the first failure.
+   heap (including growth and leak detection) and timer. Standalone ELF tests then
+   check syscall pointers, read/write/free, wait/sleep, timer fairness, x87/XMM state,
+   and contained userspace faults. Kernel setup failures halt; failed userspace
+   assertions cause a nonzero process exit and fail the integration gate.
 3. **End-to-end smoke test** (`cargo xtask smoke`) — boots the real image in QEMU/OVMF,
    injects keyboard and mouse input through the *emulated PS/2 hardware* over QMP, and
    verifies the result from the kernel's serial log and from screenshots: typing into the
    terminal, opening the launcher, dragging, resizing, minimising, maximising and closing
    windows, saving files from Notes, changing the theme in Settings, ACPI power-off, and
-   (with `--fault`) that deliberate page faults, stack overflows and memory exhaustion produce
+   process launch/stdin/IPC/termination, Notes undo/redo and exact document contents
+   after shutdown and a second complete QEMU boot on the same data disk, plus
+   (with `--fault`) that deliberate kernel page faults, stack overflows and memory exhaustion produce
    the right diagnostics and fatal-error screen. Screenshots land in `build/screenshots/`.
 
 ## Repository layout
@@ -95,6 +119,7 @@ kernel/            the kernel binary (no_std, x86_64-unknown-none)
   src/arch/        GDT, IDT, PIC, PIT, RTC, APIC, serial, entry stubs
   src/boot/        Limine protocol bindings and boot-info validation
   src/memory/      frames, paging, heap, self-tests
+  src/process.rs   scheduler, lifecycle, syscalls and IPC
   src/drivers/     PS/2, framebuffer
   src/wm/          window manager
   src/desktop/     taskbar, launcher, shortcuts, settings, compositor
@@ -105,6 +130,9 @@ crates/
   tiger-input/     PS/2 and keymap decoding    (host-tested)
   tiger-vfs/       VFS, RAM fs, tar            (host-tested)
   tiger-util/      bitmap, text buffer, ACPI parsing, ...  (host-tested)
+  tiger-elf/       bounded static ELF64 validator (host-tested)
+  tiger-rt/        no_std userspace ABI wrappers and runtime
+userspace/         standalone Rust programs and isolation probes
 xtask/             build, image, QEMU and test automation
 assets/            fonts (OFL) and the initramfs contents
 boot/limine.conf   bootloader configuration
@@ -117,6 +145,8 @@ tests/             how the test layers fit together
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the system is built
 * [docs/STATUS.md](docs/STATUS.md) — what works, what is partial, what is not implemented
 * [docs/ROADMAP.md](docs/ROADMAP.md) — the path to user space and a fuller desktop
+* [docs/ABI.md](docs/ABI.md), [storage](docs/STORAGE.md), [desktop](docs/DESKTOP.md)
+* [docs/VALIDATION.md](docs/VALIDATION.md) - actual integration evidence and limits
 
 ## License
 

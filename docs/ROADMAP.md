@@ -1,47 +1,41 @@
 # Roadmap
 
-The kernel and desktop are deliberately structured so that the big missing pieces slot in
-without rewriting what exists. This is the order in which they would be built.
+Isolated userspace, preemptive scheduling and a persistent home are implemented.
+[VALIDATION.md](VALIDATION.md) records the actual checks. Items below are future
+work and must not be presented as existing capabilities.
 
-## 1. Cooperative → preemptive tasks
+## Scheduler and responsiveness
 
-* The interrupt stubs already save a full `TrapFrame`; add a `Task` with its own kernel stack
-  and a context switch in the timer IRQ path.
-* Move the desktop event loop into a task; give blocking primitives (sleep, wait-for-input)
-  a wait queue instead of the current polling loop.
-* Replace the PIC/PIT with IOAPIC routing and the LAPIC timer (needs a MADT parser).
+* IRQ-driven virtio requests, sleeping filesystem mutexes and safe cancellation.
+* Owned kernel stacks/continuations for blocking workers; retain the current
+  no-blocking-syscall-stack rule until this exists.
+* Resource quotas, fallible kernel allocation and long-duration spawn/kill/wait
+  stress. Priorities and measured scheduling latency after correctness.
 
-## 2. User space
+## Userspace migration
 
-* Syscall entry (`syscall`/`sysret`, MSRs `STAR`/`LSTAR`/`FMASK`); the GDT already has user
-  descriptors in a `sysret`-compatible order.
-* Per-process address spaces (clone the kernel half of the PML4), user stacks, `swapgs` in
-  the interrupt stubs for ring-3 entries.
-* An ELF loader over the VFS; a minimal libc-free runtime crate (`tiger-rt`) for apps.
-* A window protocol: the `apps::App` trait (events in, pixels/requests out) is shaped for this.
-  Application surfaces would become shared memory mapped into the app and the compositor.
+* Versioned window creation/event queues and validated shared pixel surfaces.
+* Move a small editor into an ELF while preserving trusted Notes as a fallback.
+* Route stdout to launching terminals, add asynchronous exit notifications and
+  proper tty semantics. Current stdout is logged; stdin is nonblocking.
+* TLS, dynamic loading and richer allocation only with explicit ABI contracts
+  and isolated-fault tests.
 
-## 3. Storage
+## Storage
 
-* PCI enumeration, then virtio-blk (easy to test under QEMU) and AHCI/NVMe for real machines.
-* A FAT32 driver first (the boot partition is FAT32 already), then a native file system.
-* Mount it through the existing `FileSystem` trait; give Settings a persistent backing file.
+* Host-interoperable FAT32 or another mature persistent format. Keep existing
+  snapshot volumes readable and provide migration.
+* Torn-sector/device-cache/interrupted-write testing before crash-consistency
+  claims. Alternating banks alone do not establish power-loss guarantees.
+* Handles, partial I/O, larger files, permissions and resource accounting.
+* Modern virtio PCI/MMIO, AHCI/NVMe and physical-hardware validation.
 
-## 4. Desktop depth
+## Desktop and hardware
 
-* Undo/redo and find in Tiger Notes; a real file-open dialog; drag-and-drop between windows.
-* Keyboard layouts beyond US; keyboard LEDs; IME-free text input for more of Unicode.
-* USB (xHCI) HID for keyboards and mice; PS/2 stays as the fallback.
-* Window animations and translucency using the existing alpha compositor; multi-monitor.
-
-## 5. Hardware and platform
-
-* Native GPU drivers (start with virtio-gpu and Bochs/QEMU std VGA mode setting).
-* Networking (virtio-net, then a small TCP/IP stack), audio (Intel HDA).
-* Real-hardware bring-up: PS/2 quirks, ACPI beyond S5, SMP.
-
-## Quality work that should not wait
-
-* Run on physical hardware and fix what that finds (none of it has been tried).
-* Exercise heap exhaustion and other rare failure paths in the smoke test.
-* Add a CI workflow that runs `cargo xtask test` and `cargo xtask smoke --tcg`.
+* File dialogs, search/replace, drag-and-drop and broader selection testing.
+* Profile input/frame latency under filesystem/process load; preserve damage
+  redraw and avoid repainting unchanged surfaces.
+* General userspace-owned windows with compositor disconnect cleanup.
+* Keyboard layouts/LEDs, Unicode input, USB HID, virtio GPU/network/audio.
+* MADT/IOAPIC and LAPIC timer. SMP requires replacing single-CPU assumptions.
+* CI with pinned Rust/QEMU/OVMF and retained configuration-specific evidence.
