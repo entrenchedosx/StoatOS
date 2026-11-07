@@ -23,6 +23,10 @@ fault-test-pagefault = []
 fault-test-stack-overflow = []
 # Allocate until the machine is out of memory (allocation-failure smoke test).
 fault-test-oom = []
+# Test-only: let the kernel desktop arm a one-shot refusal of the next native
+# window attachment (`cargo xtask gui-fault`). Not part of any production build;
+# the arm is a kernel-side key chord that userspace cannot synthesise.
+fault-test-gui-attach = []
 
 [dependencies]
 tiger-protocol = { path = "../crates/tiger-protocol" }

@@ -185,6 +185,15 @@ impl Desktop {
     }
 
     fn on_key(&mut self, ev: KeyEvent, now_ms: u64) {
+        // Test-only: a kernel-side chord arms the window-attach fault. Input
+        // arrives from the PS/2 driver, so no userspace application can
+        // synthesise it, and the handler itself exists only in a
+        // `fault-test-gui-attach` build.
+        #[cfg(feature = "fault-test-gui-attach")]
+        if ev.pressed && !ev.repeat && ev.key == Key::F10 && ev.modifiers.ctrl() && ev.modifiers.alt() && ev.modifiers.shift() {
+            self.wm.arm_attach_fault();
+            return;
+        }
         if ev.pressed && !ev.repeat {
             let m = ev.modifiers;
             match ev.key {
