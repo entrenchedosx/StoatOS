@@ -23,8 +23,9 @@ frame, including SS:RSP in long mode for both kernel and user contexts.
 
 No kernel code uses GS-relative state; no user GS pointer is followed, so this
 ABI needs no swapgs. Unused SYSCALL/SYSENTER entry paths are disabled explicitly.
-FSGSBASE and OSXSAVE are disabled; TLS and AVX are unsupported. Userspace requires
-NX/NXE, and CR0.WP enforces supervisor write protection.
+FSGSBASE and OSXSAVE are disabled; each user thread still receives a private
+IA32_FS_BASE for initial-exec TLS, while AVX remains unsupported. Userspace
+requires NX/NXE, and CR0.WP enforces supervisor write protection.
 
 The PIT supplies approximately 1 kHz through PIC/local-APIC virtual wire. IRQs
 are acknowledged before scheduling. PS/2 handlers retain the bounded event
@@ -36,7 +37,8 @@ queue. IOAPIC, SMP, LAPIC timer, MSI and USB remain unimplemented.
 | --- | --- |
 | 0x00400000..0x40000000 | static user image, at most 16 MiB total rounded segments |
 | 0x60000000..0x61000000 | private page allocations, first-fit reuse |
-| 64 KiB below 0x7fff0000 | private user stack, unmapped guard boundaries |
+| 0x68000000..0x68100000 | per-thread TLS: 16 KiB used per 64 KiB slot |
+| below 0x7ff00000 | per-thread 64 KiB stack, 128 KiB slot stride |
 | HHDM, typically 0xffff800000000000 | supervisor direct map |
 | 0xffffa00000000000 | shared supervisor heap window |
 | 0xffffc00000000000 | uncached kernel MMIO |
@@ -50,8 +52,9 @@ supervisor tables. Heap growth stays inside this shared hierarchy.
 memory/user.rs rejects W+X, zero-fills new frames and tracks ownership. The
 host-tested tiger-elf parser validates the entire static x86-64 ET_EXEC before
 allocation: bounds, program headers, alignment, readable non-overlapping
-segments, BSS, permissions and executable entry. Dynamic loading and TLS are
-unsupported.
+segments, BSS, permissions and executable entry. Dynamic loading and runtime
+relocations are unsupported, but a validated `PT_TLS` template is copied into
+every thread's private TLS slot and the scheduler sets that thread's FS base.
 
 Syscalls check the entire address range and output write permission before
 copying through owned physical pages' HHDM aliases. They never form Rust
@@ -67,17 +70,23 @@ monotonically independently of reusable slots.
 
 ## Scheduling and synchronisation
 
-process.rs has 34 slots: desktop PID0, two kernel threads (idle and the
-filesystem worker) and 31 processes, with runnable, sleeping, waiting, kernel-sleep,
-filesystem-wait and terminated states. Four PIT ticks form a round-robin quantum.
-TrapFrame, CR3 and aligned FXSAVE64/FXRSTOR64 x87/MMX/XMM state are switched
-together. The freestanding Rust target uses no red zone or compiler FP/vector
-instructions; AVX/XSAVE remain unavailable.
+process.rs has 160 task slots: desktop PID0, two kernel threads (idle and the
+filesystem worker), up to 31 process leaders and their sibling threads, with
+runnable, sleeping, waiting, kernel-sleep, filesystem-wait, futex-wait, joining
+and terminated states. A process has one leader plus at most 15 siblings; siblings
+share CR3, heap, windows, capabilities and stdin, while each task carries its own
+TrapFrame, stack, TLS mapping, FS base and FPU state. Four PIT ticks form a
+round-robin quantum. TrapFrame, CR3, FS base and aligned FXSAVE64/FXRSTOR64
+x87/MMX/XMM state are switched together. The freestanding Rust target uses no red
+zone or compiler FP/vector instructions; AVX/XSAVE remain unavailable.
 
-The timer path neither allocates nor frees. Sleep deadlines are checked at
-scheduling points. A fixed-capacity host-tested wait queue registers child
-exit events atomically with blocking. Termination wakes a parent with status;
-killing a waiter cancels its registration. Desktop remains runnable and uses
+The timer path neither allocates nor frees. Sleep and futex deadlines are checked
+at scheduling points; a timed-out futex returns `-110`. A fixed-capacity
+host-tested wait queue registers child exit events atomically with blocking.
+Termination wakes a parent with status; killing a waiter cancels its registration.
+Thread exit wakes a joining sibling; the last thread runs the ordinary process
+exit path. Joining releases the target's stack and TLS mappings, and a second
+thread wave reuses those slots. Desktop remains runnable and uses
 sti; hlt while idle, providing a context when all user processes block.
 
 Spin locks mask interrupts. Syscalls complete synchronously or record a
@@ -96,14 +105,16 @@ still delay preemption.
 ## Native API and fault containment
 
 [ABI.md](ABI.md) documents int80 ABI v1: stdout, bounded nonblocking stdin,
-filesystem read/write/remove, exit, time/sleep, PID, spawn/wait, page
-allocation/free, yield and graphical text IPC. Paths are UTF-8 pointer/length
+filesystem read/write/remove, exit, time/sleep, PID, spawn/wait, threads, join,
+futexes, page allocation/free, yield and graphical text IPC. Paths are UTF-8 pointer/length
 pairs; no Rust object layout crosses the boundary. stdout goes to serial/log;
 Terminal send or the process window routes stdin.
 
-tiger-rt supplies entry/panic support, wrappers and an owned Pages allocation.
-userspace/linker.ld separates low-address RX/R/RW segments. xtask uses a private
-userspace target directory and small code model instead of kernel linker flags.
+tiger-rt supplies entry/panic support, wrappers, an owned Pages allocation,
+threads, futexes, TLS-aware startup, `Mutex`/`Condvar`, time and filesystem
+helpers. userspace/linker.ld separates low-address RX/R/RW segments and emits
+PT_TLS from `.tdata`/`.tbss`. xtask uses a private userspace target directory and
+small code model instead of kernel linker flags.
 
 Two independent workers busy-loop without yielding while preserving different
 x87/XMM15 sentinels. Kernel verification requires successful exits, repeated
@@ -152,9 +163,10 @@ and only damaged framebuffer regions are presented.
 The original apps share desktop task0 and return promptly from callbacks.
 Tiger Processes displays copied per-process GUI_TEXT records, routes stdin,
 and manages programs it launches. The status logic executes in a genuine ELF;
-the compositor owns rendering. Shared pixel surfaces and a complete window
-server are future work. Notes gains bounded undo/redo; Files gains editable
-paths/history and ELF launch. Settings use /home/tiger/tiger-desktop.conf.
+the compositor owns rendering. Shared pixel surfaces are implemented and used by
+the six isolated apps; a separate general-purpose window server is still future
+work. Notes gains bounded undo/redo; Files gains editable paths/history and ELF
+launch. Settings use /home/tiger/tiger-desktop.conf.
 See [DESKTOP.md](DESKTOP.md).
 
 ## Tooling and evidence
@@ -163,6 +175,14 @@ xtask image builds apps/kernel, embeds /bin/*.elf in initramfs and constructs
 the reproducible GPT/FAT32 boot image. run creates a separate writable data
 image only if absent; clean preserves user data images. Limine bytes are
 SHA-256 pinned. QMP uses anonymous child pipes, with no local TCP requirement.
+
+External applications are ordinary standalone Cargo packages, not workspace
+members. `cargo xtask native` builds one with the userspace linker script and
+code model, adds `/bin/<name>.elf` and `/etc/startup-apps`, and can boot the image.
+The kernel treats that list as trusted initramfs configuration and launches each
+named executable after the built-in boot workload. This is a packaging and launch
+path, not an on-device installer, package manager or signature check. See
+[NATIVE_APPS.md](NATIVE_APPS.md).
 
 Smoke injects real emulated PS/2 input (relative, or with `--abs-pointer` absolute events through the vmmouse device) and captures actual logs/screenshots.
 A second QEMU process reuses the same disk and reopens the Notes document,

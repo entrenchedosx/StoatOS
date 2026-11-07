@@ -6,6 +6,56 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## TigerOS 0.4 verification (threads, TLS, external apps)
+
+Run on 7 November 2026 from the 0.4 working tree that is committed with this file.
+QEMU 11.1/OVMF on Windows 11, one vCPU, TCG only. Source-tree formatting and all
+Clippy configurations pass; `cargo xtask test` reports **306 passed, 0 failed**.
+The host suite includes ten `tiger-elf` tests, including PT_TLS bounds and
+alignment cases.
+
+| Command | Result |
+| --- | --- |
+| `cargo xtask smoke --tcg` (legacy desktop; two boots) | **94/94** |
+| `cargo xtask smoke02 --tcg --mem 512` (six apps; two boots) | **140/140** |
+| `cargo xtask smoke02 --tcg --mem 128` (six apps; two boots) | **140/140** |
+| `cargo xtask smoke --fault pagefault` | **8/8** |
+| `cargo xtask smoke --fault stack-overflow` | **8/8** |
+| `cargo xtask smoke --fault oom` | **8/8** |
+| `cargo xtask gui-fault` | **47/47** |
+| `cargo xtask disk-fault` (stall, reset, retry; two boots) | **141/141** |
+| `cargo xtask native --path examples/native-gallery --name native-gallery --run --tcg` | **PASS** |
+
+The boot selftest now requires `platform-demo` to exit 0 with released frames;
+its serial output recorded eight thread entries over two waves, TLS bases
+`0x68000040`..`0x68040040`, thread exits, and
+`platform-demo PASS threads=8 tls=8 mutex condvar futex-timeout join-reuse fs`.
+The external app loaded independently as PID 7, completed its `/home` roundtrip,
+reported `native-gallery WINDOW 640x360 shared`, was captured to PNG, and exited 0
+with `native-gallery PASS fs gui external-build`.
+
+Evidence is retained under `build/validation/debug-tcg-512m-legacy-desktop-disk128m-run16/`,
+`build/validation/debug-tcg-512m-desktop02-disk128m-run21/`,
+`build/validation/debug-tcg-128m-desktop02-disk128m-run5/`,
+`build/validation/debug-tcg-512m-gui-fault-disk128m-run9/`,
+`build/validation/debug-tcg-512m-disk-fault-disk128m-run5/`, the three
+`debug-tcg-512m-<fault>-disk128m-run7/` directories, and `build/native/`.
+Raw transcript copies are in `build/audit/final-*.log` (ignored build output).
+
+Defects found by these runs and fixed in 0.4:
+
+| Found by | Defect | Fix |
+| --- | --- | --- |
+| second-wave thread demo | PID/TID allocation let a sibling receive the leader's TID after enough spawns | leaders and threads now consume one monotonic TID space; the second wave checks uniqueness |
+| smoke02 cap-test | killing an already terminated child returned success while its status placeholder still owned an address space | KILL checks terminated state first and returns `-2` consistently |
+| host `tiger-elf` test | malformed `filesz > memsz` expected `Truncated` rather than `TooLarge` | test now distinguishes the two validation failures |
+| Clippy | two new FS-base MSR reads lacked safety comments | documented the privileged diagnostic reads |
+
+Not run on this 0.4 tree: release mode, 256 MiB, alternate resolutions, WHPX/KVM,
+physical hardware, long-duration soak, or crash/power-loss consistency. The
+128 MiB result is a debug TCG result. Do not infer Rust `std` or dynamic-linking
+support from the external app: it is a `no_std` TigerOS ELF using the v1 ABI.
+
 ## TigerOS 0.3 verification (interrupt-driven storage, memory floor, shared surfaces)
 
 Run from the tree that carries this file; logs are in `build/claude/f03/` and

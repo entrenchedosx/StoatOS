@@ -1,8 +1,8 @@
 # TigerOS 0.4 handoff
 
-This document describes the tree as verified during the 0.3.1 hardening run. It is a
-starting point for 0.4 work on larger native Rust applications; it is not a promise
-that unimplemented interfaces exist. The authoritative details remain
+This document began as a snapshot of the 0.3.1 hardening tree. Its historical sections
+describe the starting point for the 0.4 work; the delta below records what 0.4 added.
+It is not a promise that unimplemented interfaces exist. The authoritative details remain
 [ARCHITECTURE.md](ARCHITECTURE.md), [ABI.md](ABI.md), [GUI.md](GUI.md),
 [STORAGE.md](STORAGE.md) and [STATUS.md](STATUS.md), but some of those documents
 predate the 0.3.1 compositor and suppression changes; the corrections are noted at
@@ -12,7 +12,30 @@ Starting commit for this run: `749c432` (`Fix frame-cleanup race in housekeeping
 Ending code commit: `cba7497` (`Bound compositor lock holds and protect sleeping
 virtio waiters`); the handoff itself is committed immediately afterwards.
 
+## 0.4 delta (implemented)
+
+* Scheduler: up to 16 user threads per process, 160 task slots, a separate
+  31-process-leader limit, THREAD_CREATE/EXIT/JOIN/GETTID, per-thread stacks and
+  FS-relative TLS. A leader and its siblings share CR3, heap, windows, capabilities
+  and stdin; each task has its own frame, stack, TLS, FS base and FPU state.
+* Synchronisation: FUTEX_WAIT/FUTEX_WAKE on process-local aligned words, timed
+  waits, and futex-backed `tiger-rt::sync::Mutex`/`Condvar`. `platform-demo`
+  exercises contended aggregation, preemption, TLS isolation and slot reuse.
+* TLS: validated `PT_TLS` initial-exec templates, 16 KiB per-thread slots, x86-64
+  variant-II thread pointers, and scheduler FS-base switching. No dynamic TLS or
+  userspace FSGSBASE.
+* External apps: standalone Cargo packages outside the workspace,
+  `cargo xtask native`, `/etc/startup-apps` packaging and an end-to-end GUI/
+  filesystem demo. See [NATIVE_APPS.md](NATIVE_APPS.md).
+* Still absent: Rust `std`/libc/pthreads, signals, dynamic linking, networking,
+  audio, SMP and hardware validation. `TigerMC/` remains an external std/wgpu
+  project and is not a TigerOS application.
+
 ## 1. Kernel and userspace architecture
+
+> Historical 0.3.1 details follow. Statements below that user threads/TLS are
+> absent, that the scheduler has 34 slots, or that TLS is unsupported are superseded
+> by the 0.4 delta above and by [ABI.md](ABI.md)/[STATUS.md](STATUS.md).
 
 * Single-CPU, higher-half, monolithic x86-64 Rust kernel. UEFI/OVMF boots pinned
   Limine v12.9.6 (base revision 6). The kernel has its own page tables, a guarded

@@ -4,7 +4,9 @@ TigerOS is a small, from-scratch x86-64 operating system written in Rust. It boo
 through UEFI with the [Limine](https://github.com/limine-bootloader/limine) bootloader,
 runs its own kernel, and presents **Tiger Desktop**: a graphical shell with a window
 manager, taskbar, launcher and applications, alongside independently scheduled
-Ring 3 Rust ELF programs with private address spaces and a persistent data disk.
+Ring 3 Rust ELF programs with private address spaces, native threads/TLS and a
+persistent data disk. Standalone Cargo applications can be built outside the OS
+workspace, packaged into an image and launched as native apps.
 
 ![Tiger Desktop](docs/images/desktop.png)
 
@@ -18,14 +20,19 @@ Ring 3 Rust ELF programs with private address spaces and a persistent data disk.
 [Notes reopened after reboot](docs/images/persisted-notes.png). The older
 [userspace IPC](docs/images/processes.png) image is from the first userspace milestone.*
 
+*An independently compiled external app, captured by `cargo xtask native --run`:
+[Native Gallery](docs/images/native-gallery.png).*
+
 > **Current scope.** All six desktop applications run as separate Ring 3 ELF
 > processes with their own address spaces, talking to a kernel compositor through
 > a bounded, ownership-checked window protocol (shared, kernel-protected pixel
 > buffers with a copying fallback). The compositor, window manager, VFS and drivers are still kernel code,
 > so this is a monolithic kernel with isolated applications, not a microkernel.
-> `/home` persists on a separate virtio disk (Tiger COW FS v2). Single CPU, tested
-> only under QEMU TCG: no physical-hardware, acceleration or crash-consistency
-> claim. See [status](docs/STATUS.md) and [validation](docs/VALIDATION.md).
+> `/home` persists on a separate virtio disk (Tiger COW FS v2). Native user
+> threads, static initial-exec TLS and futex-backed Mutex/Condvar are implemented;
+> Rust `std`, libc, dynamic linking and networking are not. Single CPU, tested only
+> under QEMU TCG: no physical-hardware, acceleration or crash-consistency claim.
+> See [status](docs/STATUS.md) and [validation](docs/VALIDATION.md).
 
 ## What is in the box
 
@@ -38,8 +45,8 @@ Ring 3 Rust ELF programs with private address spaces and a persistent data disk.
 | Input | PS/2 keyboard (scancode set 1, modifiers, repeat) and mouse (IntelliMouse wheel) |
 | Graphics | integer-only 2-D renderer: back buffer, damage tracking, anti-aliased shapes, shadows, alpha, bitmap fonts |
 | Desktop | wallpaper, taskbar with labelled uptime/UTC clock, launcher, shortcuts, cursor, window manager |
-| Apps | Tiger Terminal, Files, Notes, Settings, About, Processes, each a Ring 3 ELF built on the shared TigerUI toolkit; kernel-hosted compatibility build behind `--legacy` |
-| Processes | Ring 3, private page tables, ELF64 loader, int80 ABI v1 (43 calls), per-process capabilities, `/home`+`/tmp`-only write policy, 4-tick preemption, sleep/wait, fault containment, x87/XMM context |
+| Apps | Tiger Terminal, Files, Notes, Settings, About, Processes, each a Ring 3 ELF built on the shared TigerUI toolkit; kernel-hosted compatibility build behind `--legacy`; independently compiled `native-gallery` demo through `cargo xtask native` |
+| Processes | Ring 3, private page tables, ELF64 loader with PT_TLS, int80 ABI v1 (52 calls), up to 16 threads per process and 160 tasks, futexes, per-process capabilities, `/home`+`/tmp`-only write policy, 4-tick preemption, sleep/wait, fault containment, x87/XMM context |
 | Storage | persistent `/home` (copy-on-write v2, up to 1 GiB, ranged I/O, rename, truncate, sync) on a separate virtio-blk disk; RAM initramfs root and `/tmp`, generated read-only `/sys` |
 | Power | ACPI S5 shutdown, 8042/triple-fault reboot |
 | Tooling | `cargo xtask` builds the image, runs QEMU, and runs automated end-to-end tests |
@@ -73,6 +80,7 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask doctor` | report which host tools were found |
 | `cargo xtask build [--release]` | build the kernel ELF for `x86_64-unknown-none` |
 | `cargo xtask users [--release]` | build the standalone userspace executables |
+| `cargo xtask native --path dir [--name name] [--run]` | build an external Cargo app, package it with `/etc/startup-apps`, and optionally boot and verify it |
 | `cargo xtask data-image [--data-image path]` | create a blank writable data image only if absent |
 | `cargo xtask image [--release]` | build the bootable GPT/FAT32 disk image `build/tigeros-<profile>.img` |
 | `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
@@ -133,6 +141,11 @@ that the surface, handle, focus target, taskbar entry and quotas are released �
 including handle destroys that do not end the process, create/destroy churn, the
 destroyed-handle ring's overflow fallback and a client killed during IPC.
 
+The external-app layer, `cargo xtask native --run`, builds a package outside the
+workspace, boots it with QEMU, verifies its serial markers and captures a real
+screenshot. It is a deployment test, not a test that Rust `std` or arbitrary
+desktop libraries run on TigerOS.
+
 ## Repository layout
 
 ```
@@ -154,6 +167,7 @@ crates/
   tiger-elf/       bounded static ELF64 validator (host-tested)
   tiger-rt/        no_std userspace ABI wrappers and runtime
 userspace/         standalone Rust programs and isolation probes
+examples/          external applications built outside the workspace
 xtask/             build, image, QEMU and test automation
 assets/            fonts (OFL) and the initramfs contents
 boot/limine.conf   bootloader configuration
@@ -167,6 +181,7 @@ tests/             how the test layers fit together
 * [docs/STATUS.md](docs/STATUS.md) — what works, what is partial, what is not implemented
 * [docs/ROADMAP.md](docs/ROADMAP.md) — the path to user space and a fuller desktop
 * [docs/ABI.md](docs/ABI.md), [storage](docs/STORAGE.md), [desktop](docs/DESKTOP.md)
+* [docs/NATIVE_APPS.md](docs/NATIVE_APPS.md) — external build and deployment workflow
 * [docs/VALIDATION.md](docs/VALIDATION.md) - actual integration evidence and limits
 
 ## License
