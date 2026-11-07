@@ -190,6 +190,13 @@ pub struct PaintCtx<'a> {
 pub trait App {
     fn kind(&self) -> AppKind;
 
+    /// GUI handle of an isolated client window, if this app proxies one. The
+    /// window manager uses it to close the frame as soon as its surface is
+    /// destroyed, without waiting for the next client tick.
+    fn gui_handle(&self) -> Option<u64> {
+        None
+    }
+
     /// Title shown in the window's title bar and the taskbar.
     fn title(&self) -> String {
         String::from(self.kind().name())

@@ -41,6 +41,23 @@ fn node_kind(value: u32) -> NodeKind {
     if value == 1 { NodeKind::Directory } else { NodeKind::File }
 }
 
+/// Sibling staging path for an atomic large save. The final component is
+/// shortened on a character boundary so `name + suffix` stays inside the
+/// filesystem's 255-byte component limit; otherwise saving a long-named large
+/// file would fail before the atomic rename could protect the original.
+fn staging_path(path: &str, pid: usize) -> String {
+    let suffix = format!(".tiger-save-{pid}");
+    let Some((parent, name)) = tiger_vfs::path::split_parent(path) else {
+        return format!("{path}{suffix}");
+    };
+    let keep = tiger_vfs::path::MAX_NAME.saturating_sub(suffix.len()).max(1);
+    let mut end = name.len().min(keep);
+    while end > 0 && !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{parent}/{}{suffix}", &name[..end])
+}
+
 impl UserFs {
     pub fn metadata(&self, path: &str) -> Result<Metadata> {
         stat(path).map(|m| Metadata { kind: node_kind(m.kind), size: m.size, read_only: m.read_only != 0 })
@@ -132,7 +149,7 @@ impl UserFs {
         } else {
             // Large writes use a sibling staging file and atomic filesystem rename.
             // The original remains intact if an allocation or sector write fails.
-            let temporary = format!("{path}.tiger-save-{}", tiger_rt::pid());
+            let temporary = staging_path(path, tiger_rt::pid());
             tiger_rt::write_file(&temporary, &[]).map_err(error)?;
             let staged = (|| {
                 for (i, chunk) in data.chunks(CHUNK).enumerate() {
@@ -149,21 +166,23 @@ impl UserFs {
         }
         self.sync()
     }
+    /// Appends atomically by rebuilding the file and replacing it through the
+    /// staged write path. A failure leaves the previous contents intact instead
+    /// of truncating or half-extending them. The whole-file bound applies because
+    /// the existing contents are read into memory first.
     pub fn append_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
-        let offset = match self.metadata(path) {
-            Ok(m) => m.size,
-            Err(VfsError::NotFound) => 0,
+        let existing = match self.read_file(path) {
+            Ok(bytes) => bytes,
+            Err(VfsError::NotFound) => Vec::new(),
             Err(e) => return Err(e),
         };
-        for (i, chunk) in data.chunks(CHUNK).enumerate() {
-            if self.write_at(path, chunk, offset + (i * CHUNK) as u64)? != chunk.len() {
-                return Err(VfsError::Io);
-            }
+        let total = existing.len().checked_add(data.len()).ok_or(VfsError::NoSpace)?;
+        if total > MAX_FILE {
+            return Err(VfsError::NoSpace);
         }
-        if data.is_empty() && !self.exists(path) {
-            tiger_rt::write_file(path, &[]).map_err(error)?;
-        }
-        self.sync()
+        let mut combined = existing;
+        combined.extend_from_slice(data);
+        self.write_file(path, &combined)
     }
     pub fn create_dir(&mut self, path: &str) -> Result<()> {
         tiger_rt::mkdir(path).map_err(error)
@@ -227,6 +246,20 @@ pub fn storage_description() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn staging_names_fit_the_component_limit() {
+        let long = format!("/home/tiger/{}.txt", "é".repeat(200));
+        let staged = staging_path(&long, 7);
+        let name = staged.rsplit('/').next().unwrap();
+        assert!(name.len() <= tiger_vfs::path::MAX_NAME, "staging name is {} bytes", name.len());
+        assert!(staged.starts_with("/home/tiger/"));
+        assert!(staged.ends_with(".tiger-save-7"));
+        assert_eq!(staging_path("/home/a.txt", 3), "/home/a.txt.tiger-save-3");
+        // A name shortened to a single multi-byte character still truncates on
+        // a character boundary and stays valid.
+        assert_eq!(staging_path("/h/é", 1), "/h/é.tiger-save-1");
+    }
+
     #[test]
     fn storage_errors_remain_distinct() {
         assert_eq!(error(tiger_rt::Error(-28)), VfsError::NoSpace);

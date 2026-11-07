@@ -35,6 +35,9 @@ impl App for RemoteApp {
     fn kind(&self) -> AppKind {
         self.kind
     }
+    fn gui_handle(&self) -> Option<u64> {
+        Some(self.handle)
+    }
     fn title(&self) -> String {
         self.title.clone()
     }

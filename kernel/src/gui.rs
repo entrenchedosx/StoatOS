@@ -19,6 +19,9 @@ const MAX_OWNER_WINDOWS: usize = 4;
 const MAX_SURFACE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CLIPBOARD: usize = 64 * 1024;
 const EVENT_CAPACITY: usize = 64;
+/// Destroyed handles reported to the desktop so it can close their native
+/// windows immediately. Fixed size: `remove` also runs under the scheduler lock.
+const CLOSED_CAPACITY: usize = 16;
 const EINVAL: i64 = -22;
 const EFAULT: i64 = -14;
 const ENOMEM: i64 = -12;
@@ -46,11 +49,22 @@ struct Server {
     notices: Vec<Notification>,
     presents: u64,
     copied_pixels: u64,
+    closed: [u64; CLOSED_CAPACITY],
+    closed_len: usize,
 }
 
 static SERVER: SpinLock<Server> = SpinLock::new(
     "gui",
-    Server { windows: Vec::new(), next_handle: 1, surface_bytes: 0, notices: Vec::new(), presents: 0, copied_pixels: 0 },
+    Server {
+        windows: Vec::new(),
+        next_handle: 1,
+        surface_bytes: 0,
+        notices: Vec::new(),
+        presents: 0,
+        copied_pixels: 0,
+        closed: [0; CLOSED_CAPACITY],
+        closed_len: 0,
+    },
 );
 
 pub struct Notification {
@@ -272,6 +286,15 @@ fn remove(server: &mut Server, handle: u64) {
     if let Some(index) = server.windows.iter().position(|w| w.handle == handle) {
         let w = server.windows.remove(index);
         server.surface_bytes -= w.surface.pixels().len() * 4;
+        // Queue the handle for the desktop, which closes the native window. A
+        // full queue drops the oldest entry: the Tick cleanup remains a
+        // fallback, so no window can survive a destroyed surface.
+        if server.closed_len == CLOSED_CAPACITY {
+            server.closed.copy_within(1.., 0);
+            server.closed_len -= 1;
+        }
+        server.closed[server.closed_len] = handle;
+        server.closed_len += 1;
         crate::log::info!("gui", "destroy pid={} handle={handle} bytes_remaining={}", w.owner, server.surface_bytes);
     }
 }
@@ -365,6 +388,21 @@ pub fn destroy_local(handle: u64) {
 }
 pub fn exists(handle: u64) -> bool {
     SERVER.lock().windows.iter().any(|w| w.handle == handle)
+}
+
+/// Handles whose surfaces were destroyed since the last call. The desktop
+/// closes their native windows; the remote-app Tick check remains a fallback
+/// if this allocation fails.
+pub fn take_closed() -> Vec<u64> {
+    let mut server = SERVER.lock();
+    let count = server.closed_len;
+    let mut out = Vec::new();
+    if out.try_reserve_exact(count).is_err() {
+        return out;
+    }
+    out.extend_from_slice(&server.closed[..count]);
+    server.closed_len = 0;
+    out
 }
 
 /// Scheduler uses this before sleeping with interrupts masked. Checking under

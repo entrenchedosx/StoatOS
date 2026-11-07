@@ -211,6 +211,14 @@ impl WindowManager {
         }
     }
 
+    /// Closes the native window whose client surface was destroyed. Handles are
+    /// unique, so a stale queued handle simply matches nothing.
+    pub fn close_gui_handle(&mut self, handle: u64, env: &mut Env) {
+        if let Some(id) = self.windows.iter().find(|w| w.app.gui_handle() == Some(handle)).map(|w| w.id) {
+            self.close(id, env);
+        }
+    }
+
     /// Userspace clients receive a close event and have a bounded grace period
     /// to finish. Actual process exit or WINDOW_DESTROY removes the native view.
     fn request_close(&mut self, id: WindowId, env: &mut Env) {

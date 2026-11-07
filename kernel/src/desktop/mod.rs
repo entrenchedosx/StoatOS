@@ -381,6 +381,11 @@ impl Desktop {
                 crate::gui::destroy_local(pending.handle);
             }
         }
+        // A client may destroy its surface and keep running. Remove the native
+        // frame now rather than leaving it visible until the next client tick.
+        for handle in crate::gui::take_closed() {
+            self.wm.close_gui_handle(handle, &mut env!(self, now_ms));
+        }
         let mut notices_changed = false;
         for notice in crate::gui::take_notifications() {
             notices_changed |= self.toasts.push(now_ms, &notice.title, &notice.message);
