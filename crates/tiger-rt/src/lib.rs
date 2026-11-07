@@ -48,6 +48,9 @@ pub mod number {
     pub const RENAME: usize = 37;
     pub const SYNC: usize = 38;
     pub const WINDOW_CANCEL_CLOSE: usize = 39;
+    pub const SETTINGS_GET: usize = 40;
+    pub const SETTINGS_SET: usize = 41;
+    pub const PROCESS_MESSAGES: usize = 42;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +211,20 @@ pub fn launch_app(kind: usize, arg: Option<&str>) -> Result<usize> {
 }
 pub fn launch_arg(output: &mut [u8]) -> Result<usize> {
     call(number::LAUNCH_ARG, output.as_mut_ptr() as usize, output.len(), 0, 0)
+}
+/// Reads the desktop settings in force as `key=value` config text.
+pub fn settings_get(output: &mut [u8]) -> Result<usize> {
+    call(number::SETTINGS_GET, output.as_mut_ptr() as usize, output.len(), 0, 0)
+}
+/// Submits new desktop settings (requires the SETTINGS capability). Returns the
+/// revision number the change will be announced with.
+pub fn settings_set(text: &str) -> Result<usize> {
+    call(number::SETTINGS_SET, text.as_ptr() as usize, text.len(), 0, 0)
+}
+/// Status lines graphical processes published with GUI_TEXT, as records of
+/// `pid`, newline, message, then the ASCII record separator 0x1E.
+pub fn process_messages(output: &mut [u8]) -> Result<usize> {
+    call(number::PROCESS_MESSAGES, output.as_mut_ptr() as usize, output.len(), 0, 0)
 }
 pub fn power(reboot: bool) -> Result<()> {
     call(number::POWER, usize::from(reboot), 0, 0, 0).map(|_| ())

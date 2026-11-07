@@ -26,6 +26,37 @@ pub mod app_kind {
     pub const PROCESSES: u32 = 5;
 }
 
+/// Privileges of a process, fixed by the kernel when it is created.
+///
+/// Identity never confers privilege: a program cannot gain a capability by
+/// choosing a window kind or an executable name. The desktop grants the set
+/// below to the applications it launches itself; every process started with
+/// SPAWN begins with none, whatever its parent holds.
+pub mod caps {
+    use super::app_kind;
+
+    /// Terminate processes the caller did not start.
+    pub const KILL_ANY: u32 = 1 << 0;
+    /// Request shutdown or reboot.
+    pub const POWER: u32 = 1 << 1;
+    /// Change desktop settings.
+    pub const SETTINGS: u32 = 1 << 2;
+    /// Ask the shell to open applications.
+    pub const LAUNCH: u32 = 1 << 3;
+    pub const ALL: u32 = KILL_ANY | POWER | SETTINGS | LAUNCH;
+
+    /// Capabilities the desktop grants to the application it launches as `kind`.
+    pub const fn for_app(kind: u32) -> u32 {
+        match kind {
+            app_kind::TERMINAL => KILL_ANY | POWER | LAUNCH,
+            app_kind::FILES => LAUNCH,
+            app_kind::SETTINGS => SETTINGS,
+            app_kind::PROCESSES => KILL_ANY,
+            _ => 0,
+        }
+    }
+}
+
 pub mod event_kind {
     pub const KEY: u32 = 1;
     pub const POINTER: u32 = 2;
@@ -34,6 +65,8 @@ pub mod event_kind {
     pub const CLOSE: u32 = 5;
     pub const POINTER_LEFT: u32 = 6;
     pub const OVERFLOW: u32 = 7;
+    /// Desktop settings changed; clients re-read them with SETTINGS_GET.
+    pub const SETTINGS: u32 = 8;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +250,11 @@ impl Event {
     }
     pub const fn close() -> Self {
         Self { kind: event_kind::CLOSE, flags: 0, a: 0, b: 0, c: 0, d: 0, text: 0, reserved: 0 }
+    }
+    /// `generation` identifies the settings revision now in force, letting a
+    /// client that has submitted newer values ignore a stale notification.
+    pub const fn settings_changed(generation: u32) -> Self {
+        Self { kind: event_kind::SETTINGS, flags: 0, a: generation as i32, b: 0, c: 0, d: 0, text: 0, reserved: 0 }
     }
     pub const fn pointer_left() -> Self {
         Self { kind: event_kind::POINTER_LEFT, flags: 0, a: 0, b: 0, c: 0, d: 0, text: 0, reserved: 0 }
@@ -426,6 +464,20 @@ const _: () = assert!(core::mem::size_of::<FileIo>() == 48);
 mod tests {
     use super::*;
     #[test]
+    fn application_capabilities_are_least_privilege() {
+        use caps::*;
+        assert_eq!(for_app(app_kind::NOTES), 0);
+        assert_eq!(for_app(app_kind::ABOUT), 0);
+        assert_eq!(for_app(app_kind::SETTINGS), SETTINGS);
+        assert_eq!(for_app(app_kind::PROCESSES), KILL_ANY);
+        assert_eq!(for_app(app_kind::FILES), LAUNCH);
+        assert_eq!(for_app(app_kind::TERMINAL) & SETTINGS, 0);
+        assert_eq!(for_app(u32::MAX), 0);
+        for kind in 0..6 {
+            assert_eq!(for_app(kind) & !ALL, 0);
+        }
+    }
+    #[test]
     fn malformed_titles_and_dimensions() {
         assert!(CreateSpec::new(64, 64, 0, "Notes").is_ok());
         assert!(CreateSpec::new(63, 64, 0, "Notes").is_err());
@@ -488,8 +540,7 @@ mod tests {
     }
     #[test]
     fn directory_name_bounds() {
-        let mut record = DirRecord::default();
-        record.name_len = 257;
+        let mut record = DirRecord { name_len: 257, ..DirRecord::default() };
         assert!(record.name().is_none());
         record.name_len = 1;
         record.name[0] = 0xFF;

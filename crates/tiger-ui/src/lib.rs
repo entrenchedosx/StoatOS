@@ -21,6 +21,8 @@ pub enum UiEvent {
     Resized(Size),
     Close,
     Overflow(u32),
+    /// Desktop settings changed; carries the revision now in force.
+    SettingsChanged(u32),
 }
 impl UiEvent {
     /// Reject unknown and malformed wire events instead of constructing invalid enums.
@@ -38,6 +40,7 @@ impl UiEvent {
             }
             event_kind::CLOSE => Some(Self::Close),
             event_kind::OVERFLOW => Some(Self::Overflow(event.a as u32)),
+            event_kind::SETTINGS if event.a >= 0 => Some(Self::SettingsChanged(event.a as u32)),
             _ => None,
         }
     }
