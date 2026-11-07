@@ -117,7 +117,7 @@ fn main() -> ! {
     rt::print(&format!(
         "io-load PASS bytes={TOTAL} hash={hash:#x} write_ms={write_ms} read_ms={read_ms} slowest_call_ms={slowest_call} \
          irq_off_max_us={} irq_off_syscall_max_us={} irq_off_lock_max_us={} irq_off_over_1ms={} input_events={} input_latency_max_us={} \
-         io_requests={} io_interrupts={} io_by_poll={} io_in_irq={} io_timeouts={}\n",
+         io_requests={} io_interrupts={} io_by_poll={} io_in_irq={} io_timeouts={} io_suppressed_with_sleepers={} io_sleepers={}\n",
         field(&latency, "irq_off_max_us"),
         field(&latency, "irq_off_syscall_max_us"),
         field(&latency, "irq_off_lock_max_us"),
@@ -129,6 +129,8 @@ fn main() -> ! {
         field(&storage, "io_completed_by_poll"),
         field(&storage, "io_completed_in_irq"),
         field(&storage, "io_timeouts"),
+        field(&storage, "io_suppressed_with_sleepers"),
+        field(&storage, "io_sleepers"),
     ));
     rt::exit(0)
 }

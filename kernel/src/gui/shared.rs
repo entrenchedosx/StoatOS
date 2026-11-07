@@ -228,10 +228,19 @@ pub(super) fn present(pid: u64, space: &AddressSpace, handle: u64, spec: u64, le
             let (low, high) = pixels.split_at_mut(stride);
             let (from, to) = if request.buffer == 0 { (low, high) } else { (high, low) };
             let width = size.w as usize;
-            for row in rect.y..rect.bottom() {
-                let start = row as usize * width + rect.x as usize;
-                let end = start + rect.w as usize;
+            if rect.x == 0 && rect.w as usize == width {
+                // A full-width damage band is contiguous in both buffers, so
+                // one memcpy replaces one copy per row. A full present is the
+                // common case for a client that does not track damage.
+                let start = rect.y as usize * width;
+                let end = rect.bottom() as usize * width;
                 to[start..end].copy_from_slice(&from[start..end]);
+            } else {
+                for row in rect.y..rect.bottom() {
+                    let start = row as usize * width + rect.x as usize;
+                    let end = start + rect.w as usize;
+                    to[start..end].copy_from_slice(&from[start..end]);
+                }
             }
             copied = rect.w as u64 * rect.h as u64 * 4;
         }
