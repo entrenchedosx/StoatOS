@@ -13,11 +13,14 @@ Ring 3 Rust ELF programs with private address spaces and a persistent data disk.
 *New verified screenshots: [userspace process IPC](docs/images/processes.png),
 [Notes reopened after reboot](docs/images/persisted-notes.png).*
 
-> **Current scope.** Userspace programs are genuine standalone ELF executables.
-> The original desktop apps remain trusted kernel components while Tiger Processes
-> displays a userspace application's graphical text IPC. `/home` persists on a
-> separate virtio disk using Tiger Snapshot FS v1. This is an early single-CPU OS,
-> with no crash-consistency or physical-hardware claim. See [status](docs/STATUS.md).
+> **Current scope.** All six desktop applications run as separate Ring 3 ELF
+> processes with their own address spaces, talking to a kernel compositor through
+> a bounded, ownership-checked window protocol (copied pixel tiles, not shared
+> memory). The compositor, window manager, VFS and drivers are still kernel code,
+> so this is a monolithic kernel with isolated applications, not a microkernel.
+> `/home` persists on a separate virtio disk (Tiger COW FS v2). Single CPU, tested
+> only under QEMU TCG: no physical-hardware, acceleration or crash-consistency
+> claim. See [status](docs/STATUS.md) and [validation](docs/VALIDATION.md).
 
 ## What is in the box
 
@@ -30,9 +33,9 @@ Ring 3 Rust ELF programs with private address spaces and a persistent data disk.
 | Input | PS/2 keyboard (scancode set 1, modifiers, repeat) and mouse (IntelliMouse wheel) |
 | Graphics | integer-only 2-D renderer: back buffer, damage tracking, anti-aliased shapes, shadows, alpha, bitmap fonts |
 | Desktop | wallpaper, taskbar with labelled uptime/UTC clock, launcher, shortcuts, cursor, window manager |
-| Apps | Tiger Terminal, Files, Notes, Settings, About, Processes; native ELF launch/input/kill |
-| Processes | Ring 3, private page tables, ELF64 loader, int80 ABI v1, 4-tick preemption, sleep/wait, fault containment, x87/XMM context |
-| Storage | persistent `/home` on a separate virtio-blk disk; RAM initramfs root and `/tmp`, generated read-only `/sys` |
+| Apps | Tiger Terminal, Files, Notes, Settings, About, Processes, each a Ring 3 ELF built on the shared TigerUI toolkit; kernel-hosted compatibility build behind `--legacy` |
+| Processes | Ring 3, private page tables, ELF64 loader, int80 ABI v1 (43 calls), per-process capabilities, `/home`+`/tmp`-only write policy, 4-tick preemption, sleep/wait, fault containment, x87/XMM context |
+| Storage | persistent `/home` (copy-on-write v2, up to 1 GiB, ranged I/O, rename, truncate, sync) on a separate virtio-blk disk; RAM initramfs root and `/tmp`, generated read-only `/sys` |
 | Power | ACPI S5 shutdown, 8042/triple-fault reboot |
 | Tooling | `cargo xtask` builds the image, runs QEMU, and runs automated end-to-end tests |
 

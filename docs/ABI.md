@@ -42,13 +42,77 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 13 | WAIT | child PID | child exit status after termination; faults return 128 + exception vector |
 | 14 | READ_INPUT | output pointer, capacity | bytes copied or `-11` when no input is available |
 | 15 | FREE | allocation base, page count | `0`; releases a complete allocation |
+| 16 | WINDOW_CREATE | `CreateSpec` pointer, size 112 | process-owned window handle |
+| 17 | WINDOW_DESTROY | handle | `0` |
+| 18 | WINDOW_PRESENT | handle, `PresentSpec` pointer, size 40 | `0` |
+| 19 | WINDOW_EVENT | handle, writable `Event` pointer, size 32 | `1` event, `0` empty |
+| 20 | WINDOW_TITLE | handle, UTF-8 pointer, length | `0` |
+| 21 | CLIP_SET | UTF-8 pointer, length (at most 64 KiB) | `0` |
+| 22 | CLIP_GET | writable buffer, capacity | bytes copied |
+| 23 | GUI_WAIT | handle, timeout in milliseconds | `0` after wake-up or timeout |
+| 24 | READ_DIR | path pointer, path length, writable buffer, byte capacity | bytes of 272-byte `DirRecord`s |
+| 25 | STAT | path pointer, path length, writable 40-byte `FileInfo` | `0` |
+| 26 | MKDIR | path pointer, path length | `0`; **mutating** |
+| 27 | PROCESS_INFO | writable buffer, capacity | bytes of text: one process per line |
+| 28 | KILL | PID | `0`; see capabilities |
+| 29 | SEND_INPUT | PID, pointer, length | bytes queued; own children only |
+| 30 | LAUNCH_APP | application kind, optional path pointer, length | `0` once queued; needs `LAUNCH` |
+| 31 | LAUNCH_ARG | writable buffer, capacity | bytes of this process's launch argument |
+| 32 | POWER | `0` shutdown, `1` reboot | `0`; needs `POWER` |
+| 33 | SYSTEM_INFO | writable buffer, capacity | version, uptime, memory and display text |
+| 34 | READ_AT | 48-byte `FileIo` pointer | bytes read |
+| 35 | WRITE_AT | 48-byte `FileIo` pointer | bytes written; **mutating** |
+| 36 | TRUNCATE | path pointer, path length, new size | `0`; **mutating** |
+| 37 | RENAME | old path, old length, new path, new length | `0`; **mutating** (both paths) |
+| 38 | SYNC | none | `0` after a device flush |
+| 39 | WINDOW_CANCEL_CLOSE | handle | `0`; cancels the shell's close deadline |
+| 40 | SETTINGS_GET | writable buffer, capacity | bytes of `key=value` desktop settings in force |
+| 41 | SETTINGS_SET | pointer, length (at most 1024) | revision number; needs `SETTINGS` |
+| 42 | PROCESS_MESSAGES | writable buffer, capacity | `GUI_TEXT` records: PID, newline, text, `0x1E` |
 
-Errors use negative conventional values: `-2` absent process/file, `-11` retry,
-`-12` allocation failure, `-14` invalid user memory, `-22` invalid argument,
-`-38` unknown syscall. Filesystem and process operations may report additional
+Errors use negative conventional values: `-1` not permitted (missing
+capability, or a process that is not the caller's child), `-2` absent
+process/file, `-11` retry, `-12` allocation failure, `-13` access denied
+(a mutation outside `/home` and `/tmp`, or an identity mismatch), `-14` invalid
+user memory, `-22` invalid argument, `-28` no space or quota exhausted, `-38`
+unknown syscall. Filesystem and process operations may report additional
 documented errors in future ABI-compatible extensions. Programs should handle
 all negative values. Syscall 14 is an initial input endpoint, not a POSIX tty;
 readiness and routing limitations are listed in STATUS.md.
+
+### Privileges
+
+Authority is a per-process capability set, fixed by whoever created the
+process and never changeable by the process itself. A program cannot obtain a
+capability by choosing an executable name or a window kind. `tiger_protocol::caps`
+defines four capabilities, and the desktop grants them only to the applications it
+launches:
+
+| Capability | Needed for | Granted to |
+| --- | --- | --- |
+| `KILL_ANY` | KILL of a process the caller did not start | Terminal, Processes |
+| `POWER` | POWER | Terminal |
+| `LAUNCH` | LAUNCH_APP | Terminal, Files |
+| `SETTINGS` | SETTINGS_SET | Settings |
+
+Every process started with SPAWN (including everything the Terminal runs) begins
+with none, whatever its parent holds. Without a capability a process can still end
+itself and the processes it started, and deliver input only to its own children.
+SETTINGS_GET, process listing, clipboard and file reads are unprivileged.
+
+**Filesystem write policy.** WRITE_FILE, REMOVE, MKDIR, WRITE_AT, TRUNCATE and
+RENAME (both paths) apply only to paths under `/home` and `/tmp` after `.` and
+`..` are resolved. Elsewhere (`/bin`, `/etc`, `/sys`, and the roots themselves)
+they fail with `-13`, even where the underlying filesystem is writable, so a
+program cannot replace the executables the desktop launches. This is a fixed
+policy for all unprivileged processes, not a general permission system: there are
+no users, owners or per-file modes, and every process can read every file.
+`cap-test` (below) checks each rule from Ring 3, including path-traversal spellings.
+
+SPAWN returns `-12` when all 32 process slots are in use. Collecting a child's
+status (WAIT) frees its bookkeeping; the memory is released and the slot becomes
+reusable when the desktop's housekeeping next runs, a few milliseconds later, so a
+program that spawns immediately after reaping should retry briefly.
 
 READ_FILE requires capacity for the entire file and returns `-22` if the output
 is too small. The kernel validates writable output pages before copying.
@@ -64,12 +128,13 @@ the desktop/terminal. It has no tty line discipline. `tiger-status` consumes
 queued text and publishes it through GUI_TEXT. The terminal's `send PID TEXT`
 command provides a convenient way to exercise this route.
 
-`GUI_TEXT` is the first explicit graphical IPC operation. It copies text into a
-kernel-owned, per-process status record consumed by a desktop window. The
-application owns its scheduling and text generation; the kernel owns drawing
-and input dispatch. Existing Notes/Files/Terminal remain kernel components
-during this incremental migration. This is a bounded text protocol, not shared
-framebuffer access or a complete window server protocol.
+`GUI_TEXT` (syscall 11) is the original, minimal graphical operation: it copies
+text into a kernel-owned, per-process status record that Tiger Processes shows
+(through PROCESS_MESSAGES). Real windows use the surface protocol of syscalls
+16-23 and 39, documented in [GUI.md](GUI.md); all six desktop applications use it.
+The application owns its scheduling, layout and pixels; the kernel owns the
+compositor, focus and input dispatch. It is a bounded copy protocol, not shared
+framebuffer access.
 
 ## Executable and memory contract
 
@@ -148,6 +213,12 @@ This is a small native runtime, not the Rust standard library or libc.
 | `/bin/fault-nx.elf` | Execute a private RW+NX heap page; must produce PF14/status 142 |
 | `/bin/fault-syscall.elf` | Unsupported fast SYSCALL must produce UD6/status 134 |
 | `/bin/fault-privileged.elf` | CLI at CPL3/IOPL0 must produce GP13/status 141 |
+| `/bin/gui-probe.elf`, `/bin/gui-probe-child.elf` | Raw malformed window/present/event/title arguments, quotas, foreign handles and crash cleanup |
+| `/bin/storage-test.elf` | Six MiB file create/verify/rename/truncate/delete, capacity errors, disk exhaustion on small volumes |
+| `/bin/cap-test.elf` | Every capability denial and write-policy rule from an unprivileged process, then a crash with an open window |
+| `/bin/gui-flood.elf` | A client that stops reading events while input keeps arriving: bounded queue, overflow event, newest events kept |
+| `/bin/exhaust-test.elf` | Memory window, process table and surface budget driven to their limits, then recovery with no leaked frames |
+| `/bin/tiger-terminal.elf`, `tiger-files`, `tiger-notes`, `tiger-settings`, `tiger-about`, `tiger-processes` | The six desktop applications, started by the desktop launcher with their capabilities |
 
 The worker loops read TIME but never request a scheduling point while busy.
 Kernel timer-preemption counters and both completion messages are required to

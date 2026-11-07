@@ -27,10 +27,21 @@ DMA arena. Sector reads/writes are capacity checked; v2 also uses bounded
 operation from eight device requests to one. Transfer length, sector alignment,
 overflow and complete end sector are validated before DMA publication. The
 driver negotiates FLUSH and refuses read-only devices or devices lacking
-flush support. Completion polling has a fixed iteration limit. A timeout
-poisons the device, which retains its DMA arena until an acknowledged reset;
-an unacknowledged reset deliberately leaks the arena rather than freeing
-memory still accessible by the device. Interrupt notifications are suppressed.
+flush support. Completion polling is bounded by wall-clock time: the kernel
+calibrates the TSC against PIT channel 2 at boot (about 20 ms, interrupts off)
+and gives each request a 10 s hang deadline and each reset wait 1 s. Without a
+usable TSC it falls back to a large iteration count. A timeout poisons the
+device, which retains its DMA arena until an acknowledged reset; an
+unacknowledged reset deliberately leaks the arena rather than freeing memory
+still accessible by the device. Interrupt notifications are suppressed.
+
+The first version used a 2 000 000-iteration limit. That expired within tens of
+milliseconds under software emulation, so the first slow host flush poisoned the
+disk and every later write failed (observed: `mkdir` failing right after a
+burst of window activity). A bound that means "hung" has to be time, not a
+count. `/sys/storage` now also reports `io_requests`, `io_total_us`,
+`io_mean_us` and `io_slowest_us` measured with that clock (all zero when the TSC
+is uncalibrated).
 
 The initial implementation polls synchronously while the VFS lock disables
 interrupts. It does not park a task or acquire scheduler locks during I/O.

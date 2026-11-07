@@ -16,7 +16,7 @@ These source inclusions are a transitional source layout, not calls into Ring 0.
 ## Compatibility and representation
 
 The original syscall ABI calls 0–15 and `VERSION == 1` are preserved. Graphical
-protocol version `tiger_protocol::GUI_VERSION == 1` adds calls 16–23. It uses
+protocol version `tiger_protocol::GUI_VERSION == 1` adds calls 16–23 and 39; the settings and process-message calls 40–42 were added later without changing any v1 layout. It uses
 the existing `int 0x80` entry: operation in RAX, arguments in RDI, RSI, RDX and
 R10, signed result in RAX. Negative results are errors, including `-22` invalid
 arguments, `-14` inaccessible user memory and `-38` unsupported operation.
@@ -92,6 +92,7 @@ to the client area, and may be negative while dragging outside it.
 | 5 CLOSE | shell requests client close |
 | 6 POINTER_LEFT | clear hover state |
 | 7 OVERFLOW | `a` dropped-event count; invalidate transient input state/repaint |
+| 8 SETTINGS | `a` revision of the desktop settings now in force; re-read them with SETTINGS_GET. Ignore it if this process has submitted a newer revision |
 
 Modifier bits are Shift=1, Ctrl=2, Alt=4, Meta=8, Caps Lock=16, Num Lock=32.
 Pointer button bits are Left=1, Right=2, Middle=4. For down/up, `flags` is the
@@ -160,8 +161,10 @@ process fault/exit cleanup. There are no userspace threads in this ABI.
 ## Filesystem and process extensions
 
 Calls 24–38 supply directory listing, metadata, mkdir, process listing/kill,
-stdin delivery, application launch/arguments, power, range I/O, truncation,
-rename and sync. Call 33 is reserved for system information until implemented.
+stdin delivery, application launch/arguments, power, system information, range
+I/O, truncation, rename and sync; calls 40–42 supply desktop settings and the
+text records of `GUI_TEXT` processes. [ABI.md](ABI.md) lists every call, its
+capability requirement and the filesystem write policy.
 `DirRecord` is 272 bytes (`kind:u32,name_len:u32,size:u64,name:[u8;256]`);
 the raw directory syscall uses byte capacity and returns byte length, while the
 typed runtime wrapper accepts/returns record counts. `FileInfo` is 40 bytes
@@ -172,6 +175,26 @@ File kind 0 means regular file, 1 means directory.
 48 bytes. Read/write-at requests are limited to 64 KiB and flags zero; larger
 files use multiple bounded calls. Sync success reflects the storage driver's
 implemented flushing behavior, not an untested power-loss guarantee.
+
+## TigerUI controls
+
+`tiger-ui` supplies the window wrapper and portable control models that every
+application shares. They only map events to state; applications keep their data
+and layout, and painting reuses the same widget code as the desktop shell.
+
+| Control | Model |
+| --- | --- |
+| `Window` | private surface, bounded damage tiles, event polling, title and close handshake |
+| `TextField` | UTF-8-safe single-line editing and caret |
+| `Button` | hover/press/click: a click needs press and release inside; disabled state |
+| `ListView` | selection, hover, wheel and keyboard navigation, double-click, scroll clamping, hit testing against a scrolled viewport |
+| `ContextMenu` | popup kept inside a bounding rectangle (flips at edges), disabled entries, separators, keyboard navigation |
+| `Scroll`, `Layout`, `list_row`, `menu_item` | scrolling arithmetic and shared row/menu painters |
+
+Tiger Processes is built from `ListView`, `Button` and `TextField`. Notes, Files,
+Terminal, Settings and About share their painting code with the kernel-hosted
+compatibility versions, so there is one implementation of each application.
+`ContextMenu` has host tests but no application uses it yet.
 
 ## Validation boundaries
 

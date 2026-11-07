@@ -70,18 +70,44 @@ explicit resynchronisation event. `owner_exit` removes surfaces/events
 synchronously; the desktop removes the corresponding window-manager adapter at
 its next service tick, including adapters for minimised windows.
 
+## Process authority and notifications
+
+Window handles are only one layer. Process authority is a capability set fixed at
+creation (see [ABI.md](ABI.md)): only the Terminal and Processes applications can
+end other processes, only the Terminal can power the machine off, only Settings can
+change desktop settings, and unprivileged processes cannot write outside `/home`
+and `/tmp`. `/home` and `/tmp` are shared, so these rules protect the system
+(executables, configuration, desktop state), not one application's files from
+another.
+
+Settings travel as text through SETTINGS_SET; the desktop parses, clamps and
+applies them, and announces the new revision to every window with event 8. A
+client that has submitted a newer revision ignores older announcements.
+
+An exit with any status other than 0 or the explicit kill status 137 while the
+process owns a window produces a desktop notification, drawn as a card above the
+taskbar (up to four, six seconds each, identical messages folded). Window
+surfaces are reclaimed in the same step.
+
 ## Status and limits
+
+"Verified" means a passing check in the QEMU integration run (`cargo xtask
+smoke02`, TCG, QEMU 11.1, OVMF; evidence in [VALIDATION.md](VALIDATION.md)).
 
 | Area | Status | Evidence / limit |
 | --- | --- | --- |
-| Raw GUI isolation probe source | PARTIAL | Both standalone Rust ELF binaries compile for `x86_64-unknown-none`; QEMU result must be recorded separately |
-| Hostile GUI descriptors and pointers | UNTESTED | Assertions above are implemented; pending the current image integration run |
-| Cross-process handle denial | UNTESTED | Separate child address space, not a simulated PID |
-| Crash cleanup | UNTESTED | Child deliberately faults; parent checks stale handle and continued graphics |
-| Event overflow under hostile input | PARTIAL | Bounded server policy inspected; this probe does not inject 64 independent hardware events |
-| Shared-memory graphics | NOT IMPLEMENTED | Protocol uses copied tiles; there are no shared surface aliases to validate |
-| General kernel allocation failure recovery | PARTIAL | Pixel/event allocations are fallible; incidental string and desktop allocations can still be fatal |
-| Multi-user desktop permissions | NOT IMPLEMENTED | Clipboard and filesystem are shared by the single-user session |
+| Hostile GUI descriptors, pointers, titles, geometry, quotas | WORKING | `gui-probe` passes every assertion above in the smoke02 run |
+| Cross-process handle denial | WORKING | the probe's child is a separate address space; all foreign calls return `-1` |
+| Crash cleanup (probe child, `cap-test`) | WORKING | surfaces destroyed, stale handles `-9`, desktop keeps running; checked by log and by later input working |
+| Event overflow under input | WORKING | `gui-flood` stops reading, the harness types 80 real events through the PS/2 path; the client sees at most 65 events, an overflow event with a drop count, and its newest keys |
+| Capability denial (kill, power, launch, settings, input) | WORKING | `cap-test` from Ring 3; positive paths (own files, own child) also checked |
+| System-file write protection incl. `..` spellings | WORKING | `cap-test`; policy function also has host tests |
+| Memory, process-table and surface-budget exhaustion | WORKING | `exhaust-test`: every limit fails with an error, resources return, free frames return to within 64 of the start |
+| Crash notification toast | WORKING | log line plus a pixel check of the card; screenshot kept |
+| Shared-memory graphics | NOT IMPLEMENTED | Copied tiles are bounded and cannot alias compositor memory; a shared mapping would need its own validation and lifetime proof |
+| General kernel allocation failure recovery | PARTIAL | Pixel/event/window allocations are fallible; incidental string and desktop allocations can still be fatal. `exhaust-test` did not trigger such a path |
+| Per-user permissions, per-file access control | NOT IMPLEMENTED | One session; every process can read every file and use the shared clipboard |
+| Run on WHPX/KVM or physical hardware | UNTESTED | only TCG was available |
 
-The test does not establish full kernel memory safety, denial-of-service
-resistance, sustained low-memory stability, or physical-hardware correctness.
+These tests do not establish full kernel memory safety, denial-of-service
+resistance beyond the listed limits, or physical-hardware behaviour.

@@ -1,11 +1,14 @@
 # Native userspace applications
 
-Tiger Terminal, Tiger Files and Tiger Notes are separately linked Rust ELF64
-executables: `/bin/tiger-terminal.elf`, `/bin/tiger-files.elf` and
-`/bin/tiger-notes.elf`. The desktop launcher starts each as a separate Ring 3
-process. The source for their rendering, command editor, text editor and file
-browser is shared with the temporary kernel compatibility implementations through
-Rust path modules in `crates/tiger-client-apps/src/apps/mod.rs`.
+All six desktop applications are separately linked Rust ELF64 executables:
+`/bin/tiger-terminal.elf`, `tiger-files`, `tiger-notes`, `tiger-settings`,
+`tiger-about` and `tiger-processes`. The desktop launcher starts each as a
+separate Ring 3 process with only the capabilities listed in [ABI.md](ABI.md).
+Terminal, Files, Notes, Settings and About share their rendering and logic with
+the kernel compatibility implementations (the `legacy-desktop` build) through Rust
+path modules in `crates/tiger-client-apps/src/apps/mod.rs`, so there is one
+implementation of each. Tiger Processes exists only as a userspace application;
+the compatibility build keeps its older kernel-hosted version.
 
 `tiger-client-apps` supplies the application event loop and service facade;
 `tiger-ui` supplies private ARGB surfaces, widgets, typography and window IPC;
@@ -46,9 +49,28 @@ power-loss consistency for the filesystem or disk device. Directory listing is
 currently bounded by the 64 KiB syscall transfer limit (240 records); oversized
 listings return an error rather than silently omitting entries.
 
-Settings, About and Processes retain kernel compatibility implementations.
-Application settings are loaded at launch from `/home/tiger/tiger-desktop.conf`;
-live theme broadcasts and a cursor-shape protocol are not implemented yet.
+Settings reads the desktop settings through SETTINGS_GET and submits a change
+with SETTINGS_SET (it alone holds the `SETTINGS` capability). The desktop applies
+it, stores `/home/tiger/tiger-desktop.conf` 500 ms after the last change (and before
+any shutdown or reboot), and announces the new revision to every window, which
+re-reads the settings and repaints: an accent change reaches already-open
+applications without restarting them. Applications that are not allowed to change
+settings roll back a refused change locally. A cursor-shape protocol is not
+implemented: pointer shapes are chosen by the shell.
+
+About displays only what `/sys` reports (version, build profile and target, boot,
+CPU, memory, heap, display, uptime, storage) and does not call into the kernel.
+
+Tiger Processes is built from TigerUI controls. It lists every process with PID,
+name, scheduler state in words, parent, private memory and context switches,
+refreshed every 500 ms; the selection follows the process rather than the row.
+Delete or the End Process button ends the selected process; Ctrl+R or the Start
+Status Worker button starts `/bin/tiger-status.elf` as its own child and selects
+it; a line typed in the field and Enter goes to the selected process's stdin.
+Ending or sending to a process that is not its own child is refused by the kernel
+unless it was granted `KILL_ANY`, and the message says why. Messages that
+graphical processes publish with GUI_TEXT appear below the table. Closing it ends
+the workers it started.
 
 Build and exercise the full boot image with the repository `cargo xtask` tooling.
 Host checks for the shared application layer can be run separately:
