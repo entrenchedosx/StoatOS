@@ -27,6 +27,19 @@ impl Build {
     }
 }
 
+/// How applications run, for Tiger About.
+pub fn applications() -> &'static str {
+    if cfg!(feature = "legacy-desktop") {
+        "compatibility mode: applications run inside the kernel"
+    } else {
+        "Ring 3 ELF processes; shell, compositor and drivers run in the kernel"
+    }
+}
+
+pub fn applications_badge() -> &'static str {
+    if cfg!(feature = "legacy-desktop") { "COMPATIBILITY MODE" } else { "ISOLATED USERSPACE" }
+}
+
 /// One-line version string.
 pub fn version_line() -> String {
     format!("TigerOS {} ({}) x86_64, built with {}", Build::VERSION, Build::revision(), Build::RUSTC)
@@ -34,10 +47,12 @@ pub fn version_line() -> String {
 
 pub fn os_release() -> String {
     format!(
-        "NAME=\"TigerOS\"\nVERSION=\"{}\"\nID=tigeros\nPRETTY_NAME=\"TigerOS {}\"\nBUILD_ID=\"{}\"\nHOME_URL=\"https://github.com/tigeros/tigeros\"\n",
+        "NAME=\"TigerOS\"\nVERSION=\"{}\"\nID=tigeros\nPRETTY_NAME=\"TigerOS {}\"\nBUILD_ID=\"{}\"\nBUILD_PROFILE=\"{}\"\nBUILD_TARGET=\"{}\"\nHOME_URL=\"https://github.com/tigeros/tigeros\"\n",
         Build::VERSION,
         Build::VERSION,
-        Build::revision()
+        Build::revision(),
+        Build::PROFILE,
+        Build::TARGET
     )
 }
 

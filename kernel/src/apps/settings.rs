@@ -75,6 +75,12 @@ pub struct SettingsApp {
     dragging_slider: bool,
 }
 
+impl Default for SettingsApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SettingsApp {
     pub fn new() -> Self {
         Self { size: AppKind::Settings.default_size(), hover: None, dragging_slider: false }

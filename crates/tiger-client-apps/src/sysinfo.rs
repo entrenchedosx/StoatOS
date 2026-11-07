@@ -13,6 +13,18 @@ pub(crate) fn read(path: &str) -> String {
         Err(error) => format!("{path}: {error}\n"),
     }
 }
+pub fn os_release() -> String {
+    read("/sys/os-release")
+}
+pub fn applications() -> &'static str {
+    "Ring 3 ELF processes; shell, compositor and drivers run in the kernel"
+}
+pub fn applications_badge() -> &'static str {
+    "ISOLATED USERSPACE"
+}
+pub fn uptime_text() -> String {
+    read("/sys/uptime")
+}
 pub fn version_line() -> String {
     read("/sys/version").trim_end().into()
 }

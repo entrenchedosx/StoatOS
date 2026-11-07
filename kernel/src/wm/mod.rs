@@ -7,9 +7,9 @@
 
 pub mod window;
 
-use alloc::vec::Vec;
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::vec::Vec;
 
 use tiger_gfx::canvas::Canvas;
 use tiger_gfx::geom::{Point, Rect, Region, Size};
@@ -124,7 +124,7 @@ impl WindowManager {
 
     /// Creates and focuses a window for `kind`.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>, env: &mut Env) -> WindowId {
-        if !cfg!(feature = "legacy-desktop") && matches!(kind, AppKind::Terminal | AppKind::Files | AppKind::Notes) {
+        if !cfg!(feature = "legacy-desktop") {
             match crate::process::spawn_app(kind, arg) {
                 Ok(pid) => crate::log::info!("gui", "launch {} pid={pid}; waiting for user window", kind.name()),
                 Err(error) => {
@@ -145,7 +145,9 @@ impl WindowManager {
         let kind = pending.kind;
         let app = Box::new(crate::apps::remote::RemoteApp::new(&pending));
         let id = self.open_instance(kind, app, pending.size, env);
-        if id == 0 { return 0; }
+        if id == 0 {
+            return 0;
+        }
         if let Some(index) = self.index_of(id) {
             let client = self.windows[index].client_rect().size();
             self.deliver_to(id, &AppEvent::Resized(client), env, &mut Vec::new());

@@ -8,8 +8,10 @@
 
 pub mod launcher;
 pub mod settings;
+pub mod settings_channel;
 pub mod shortcuts;
 pub mod taskbar;
+pub mod toast;
 
 use alloc::vec::Vec;
 
@@ -28,6 +30,10 @@ use launcher::{Launcher, Outcome};
 use settings::Settings;
 use shortcuts::Shortcuts;
 use taskbar::{Taskbar, TaskbarHit, TaskbarState};
+use toast::Toasts;
+
+/// Quiet time after the last settings change before they are written to disk.
+const SETTINGS_PERSIST_DELAY_MS: u64 = 500;
 
 pub struct Desktop {
     screen: Rect,
@@ -40,12 +46,18 @@ pub struct Desktop {
     taskbar: Taskbar,
     launcher: Launcher,
     shortcuts: Shortcuts,
+    toasts: Toasts,
     pointer: Point,
     cursor_kind: CursorKind,
     task_hover: Option<TaskbarHit>,
     damage: Region,
     last_uptime_secs: u64,
     last_clock_minute: Option<u8>,
+    /// Uptime at which changed settings must reach the disk, if any are waiting.
+    persist_due: Option<u64>,
+    /// Revision of a client submission being applied; announced to clients.
+    submission: Option<u64>,
+    announce: bool,
     /// Uptime and wall clock last given to `update`, for painting the tray.
     tray_inputs: Option<(u64, Option<DateTime>)>,
     actions: Vec<SystemAction>,
@@ -63,11 +75,19 @@ impl Desktop {
     pub fn new(screen: Size, settings: Settings) -> Self {
         let theme = settings.theme();
         let taskbar = Taskbar::new(screen);
-        let work_area = Rect::new(0, 0, screen.w, taskbar.rect().y);
+        let anchor_top = taskbar.rect().y;
+        let work_area = Rect::new(0, 0, screen.w, anchor_top);
         let started = crate::time::uptime_ms();
         let wallpaper = wallpaper::render(screen, settings.wallpaper, &theme, taskbar::HEIGHT);
         crate::log::info!("desktop", "wallpaper \"{}\" rendered in {} ms", settings.wallpaper.name(), crate::time::uptime_ms() - started);
         ps2::set_pointer_speed(settings.pointer_speed);
+        crate::log::info!(
+            "desktop",
+            "settings in force: accent {}, wallpaper {}, pointer speed {}/16",
+            crate::ui::theme::ACCENT_PRESETS[settings.accent].0,
+            settings.wallpaper.name(),
+            settings.pointer_speed
+        );
         let mut desktop = Self {
             screen: Rect::new(0, 0, screen.w, screen.h),
             applied: settings.clone(),
@@ -79,15 +99,20 @@ impl Desktop {
             launcher: Launcher::new(taskbar.rect().y),
             taskbar,
             shortcuts: Shortcuts::new(),
+            toasts: Toasts::new(screen.w, anchor_top),
             pointer: Point::new(screen.w / 2, screen.h / 2),
             cursor_kind: CursorKind::Arrow,
             task_hover: None,
             damage: Region::new(),
             last_uptime_secs: u64::MAX,
             last_clock_minute: None,
+            persist_due: None,
+            submission: None,
+            announce: false,
             tray_inputs: None,
             actions: Vec::new(),
         };
+        settings_channel::publish(&desktop.settings, None);
         desktop.damage(desktop.screen);
         desktop.log_layout();
         desktop
@@ -238,7 +263,14 @@ impl Desktop {
             return self.sync_cursor(false);
         }
 
-        // 2. The open launcher is modal.
+        // 2a. A press on a notification dismisses it and goes no further.
+        if ev.kind == PointerKind::ButtonDown(Button::Left) && self.toasts.press(p) {
+            let extent = self.toasts.extent();
+            self.damage(extent);
+            return self.sync_cursor(false);
+        }
+
+        // 2b. The open launcher is modal.
         if self.launcher.is_open() {
             let on_button = self.taskbar.launcher_button().contains(p);
             let mut dirty = Vec::new();
@@ -339,7 +371,7 @@ impl Desktop {
                 Request::Open { kind, arg } => self.open_app(kind, arg.as_deref(), now_ms),
                 Request::Shutdown => self.actions.push(SystemAction::Shutdown),
                 Request::Reboot => self.actions.push(SystemAction::Reboot),
-                Request::CloseWindow => {},
+                Request::CloseWindow => {}
             }
         }
         for pending in crate::gui::take_pending() {
@@ -349,9 +381,31 @@ impl Desktop {
                 crate::gui::destroy_local(pending.handle);
             }
         }
+        let mut notices_changed = false;
+        for notice in crate::gui::take_notifications() {
+            notices_changed |= self.toasts.push(now_ms, &notice.title, &notice.message);
+        }
+        notices_changed |= self.toasts.expire(now_ms);
+        if notices_changed {
+            let extent = self.toasts.extent();
+            self.damage(extent);
+        }
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
+        if let Some((requested, generation)) = settings_channel::take_pending() {
+            self.settings = requested;
+            self.submission = Some(generation);
+            self.announce = true;
+        }
         if self.settings != self.applied {
-            self.apply_settings();
+            self.apply_settings(now_ms);
+        }
+        if self.announce {
+            self.announce = false;
+            let generation = settings_channel::publish(&self.settings, self.submission.take());
+            crate::gui::broadcast_settings_changed(generation);
+        }
+        if self.persist_due.is_some_and(|due| now_ms >= due) {
+            self.flush_settings();
         }
         for rect in self.wm.take_damage() {
             self.damage(rect);
@@ -374,7 +428,7 @@ impl Desktop {
         self.tray_inputs = Some((uptime_secs, wall_clock));
     }
 
-    fn apply_settings(&mut self) {
+    fn apply_settings(&mut self, now_ms: u64) {
         let old = core::mem::replace(&mut self.applied, self.settings.clone());
         let new = self.settings.clone();
         if new.accent != old.accent || new.wallpaper != old.wallpaper {
@@ -401,9 +455,21 @@ impl Desktop {
             let tray = self.taskbar.tray();
             self.damage(tray);
         }
-        let text = new.to_config_text();
-        if let Err(e) = crate::fs::with(|vfs| vfs.write_file(settings::CONFIG_PATH, text.as_bytes())) {
-            crate::log::warn!("desktop", "could not store settings: {e}");
+        // Storing is deferred: a slider drag changes settings every frame, and
+        // each store is a synchronous disk transaction.
+        self.persist_due = Some(now_ms + SETTINGS_PERSIST_DELAY_MS);
+        self.announce = true;
+    }
+
+    /// Writes settings that changed but have not been stored yet.
+    pub fn flush_settings(&mut self) {
+        if self.persist_due.take().is_none() {
+            return;
+        }
+        let text = self.applied.to_config_text();
+        match crate::fs::with(|vfs| vfs.write_file(settings::CONFIG_PATH, text.as_bytes())) {
+            Ok(()) => crate::log::info!("desktop", "settings stored in {}", settings::CONFIG_PATH),
+            Err(e) => crate::log::warn!("desktop", "could not store settings: {e}"),
         }
     }
 
@@ -442,6 +508,7 @@ impl Desktop {
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
         self.launcher.paint(&mut c, rect, &self.theme);
+        self.toasts.paint(&mut c, rect, &self.theme);
 
         let cursor = self.cursor_rect();
         if cursor.intersects(&rect) {

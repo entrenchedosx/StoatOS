@@ -10,6 +10,8 @@ use crate::arch::{self, pit};
 const IRQ_TIMER: u8 = 0;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
+/// TSC cycles per microsecond, or zero before (or without) calibration.
+static TSC_PER_US: AtomicU64 = AtomicU64::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Wall-clock time read from the RTC at boot, together with the uptime (in
@@ -43,6 +45,81 @@ pub fn init() {
         ),
         None => crate::log::warn!("time", "RTC contents are invalid; wall clock unavailable"),
     }
+}
+
+/// Measures the TSC against PIT channel 2 for about 20 ms. Works with
+/// interrupts disabled, so it can run before the system tick exists; callers
+/// needing bounded busy-waits (device polling with interrupts masked) use it
+/// because the tick counter does not advance while interrupts are off.
+pub fn calibrate_tsc() {
+    const COUNT: u16 = 23_864; // 19 999 us at the 1 193 182 Hz input clock
+    const MICROS: u64 = COUNT as u64 * 1_000_000 / pit::BASE_HZ;
+    if !arch::cpu::info().features.tsc {
+        crate::log::warn!("time", "no TSC; bounded waits fall back to iteration limits");
+        return;
+    }
+    let start = read_tsc();
+    let reached = pit::busy_wait_ticks(COUNT);
+    let cycles = read_tsc().wrapping_sub(start);
+    let per_us = cycles / MICROS;
+    // Anything outside 100 MHz..100 GHz is a failed measurement, not a clock.
+    if !reached || !(100..=100_000).contains(&per_us) {
+        crate::log::warn!("time", "TSC calibration failed ({cycles} cycles); bounded waits use iteration limits");
+        return;
+    }
+    TSC_PER_US.store(per_us, Ordering::Relaxed);
+    crate::log::info!("time", "TSC calibrated against PIT channel 2: {per_us} MHz");
+}
+
+fn read_tsc() -> u64 {
+    // SAFETY: RDTSC has no memory effects; callers check the TSC feature bit.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// A hang bound for busy-waits that run with interrupts masked. It is wall-clock
+/// based when the TSC is calibrated, so slow emulation or a slow host disk does
+/// not turn a long operation into a false failure; otherwise it counts polls.
+pub struct Deadline {
+    end_tsc: Option<u64>,
+    polls_left: u64,
+}
+
+impl Deadline {
+    /// Iteration budget per millisecond when no clock is available. Deliberately
+    /// large: this path only needs to terminate eventually, not be accurate.
+    const FALLBACK_POLLS_PER_MS: u64 = 200_000;
+
+    pub fn after_ms(ms: u64) -> Self {
+        let per_us = TSC_PER_US.load(Ordering::Relaxed);
+        Self {
+            end_tsc: (per_us != 0).then(|| read_tsc().saturating_add(ms.saturating_mul(1000).saturating_mul(per_us))),
+            polls_left: ms.saturating_mul(Self::FALLBACK_POLLS_PER_MS),
+        }
+    }
+
+    /// Returns true once the bound has been exceeded. Call once per poll.
+    pub fn expired(&mut self) -> bool {
+        match self.end_tsc {
+            Some(end) => read_tsc() >= end,
+            None => {
+                self.polls_left = self.polls_left.saturating_sub(1);
+                self.polls_left == 0
+            }
+        }
+    }
+}
+
+/// Microseconds elapsed since `start_tsc`, or zero when the TSC is uncalibrated.
+pub fn tsc_micros_since(start_tsc: u64) -> u64 {
+    match TSC_PER_US.load(Ordering::Relaxed) {
+        0 => 0,
+        per_us => read_tsc().saturating_sub(start_tsc) / per_us,
+    }
+}
+
+/// Raw TSC reading for [`tsc_micros_since`].
+pub fn tsc_now() -> u64 {
+    if arch::cpu::info().features.tsc { read_tsc() } else { 0 }
 }
 
 /// Timer interrupts since boot.

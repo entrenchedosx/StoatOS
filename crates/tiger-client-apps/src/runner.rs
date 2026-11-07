@@ -1,12 +1,26 @@
 //! One private graphical application, event queue and surface per executable.
 use crate::{
     apps::{App, AppCtx, AppEvent, AppKind, PaintCtx, Request},
-    desktop::settings::{CONFIG_PATH, Settings},
+    desktop::settings::Settings,
 };
 use alloc::{format, string::String};
 use tiger_ui::{UiEvent, Window};
 
-fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings) -> bool {
+/// The desktop's current settings, or defaults if the kernel cannot supply them.
+fn fetch_settings() -> Settings {
+    let mut buffer = [0u8; 1024];
+    match tiger_rt::settings_get(&mut buffer) {
+        Ok(length) if length <= buffer.len() => Settings::from_config_text(&String::from_utf8_lossy(&buffer[..length])),
+        _ => Settings::default(),
+    }
+}
+
+/// Runs one event through the application. A settings change it makes is
+/// submitted to the desktop, which decides whether to apply it; if the kernel
+/// refuses (the process lacks the capability) the local copy is rolled back so
+/// the application never displays settings that are not in force.
+fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitted: &mut u32) -> bool {
+    let before = settings.clone();
     let mut ctx = AppCtx::new(tiger_rt::time_ms() as u64, settings);
     app.on_event(&event, &mut ctx);
     let (requests, redraw) = ctx.finish();
@@ -21,16 +35,26 @@ fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings) -> bool
             crate::log::info!("app", "desktop request failed: {}", error.0);
         }
     }
+    if *settings != before {
+        match tiger_rt::settings_set(&settings.to_config_text()) {
+            Ok(generation) => *submitted = generation as u32,
+            Err(error) => {
+                crate::log::info!("app", "settings change refused ({})", error.0);
+                *settings = before;
+            }
+        }
+        return true;
+    }
     redraw
 }
 
 /// Executes the existing application implementation entirely in Ring 3.
 pub fn run(kind: AppKind) -> ! {
     let argument = launch_argument();
-    let mut settings = crate::fs::with(|v| v.read_file(CONFIG_PATH))
-        .ok()
-        .map(|bytes| Settings::from_config_text(&String::from_utf8_lossy(&bytes)))
-        .unwrap_or_default();
+    let mut settings = fetch_settings();
+    // Revision of the newest settings this process has submitted; announcements
+    // older than that describe a state it has already replaced.
+    let mut submitted = 0u32;
     let mut app = kind.create(argument.as_deref());
     let size = kind.default_size();
     let mut window = match Window::create(&app.title(), size.w as u32, size.h as u32, kind as u32) {
@@ -83,20 +107,31 @@ pub fn run(kind: AppKind) -> ! {
                     redraw = true;
                     continue;
                 }
+                UiEvent::SettingsChanged(generation) => {
+                    if generation >= submitted {
+                        let current = fetch_settings();
+                        if current != settings {
+                            settings = current;
+                            redraw = true;
+                            crate::log::info!("app", "{} adopted desktop settings revision {generation}", kind.name());
+                        }
+                    }
+                    continue;
+                }
                 UiEvent::Overflow(_) => {
                     crate::log::info!("app", "input queue overflow; cancelling pointer interaction");
                     redraw = true;
                     AppEvent::PointerLeft
                 }
             };
-            redraw |= dispatch(app.as_mut(), event, &mut settings);
+            redraw |= dispatch(app.as_mut(), event, &mut settings, &mut submitted);
         }
         let now = tiger_rt::time_ms() as u64;
-        if let Some(interval) = app.tick_interval_ms() {
-            if now >= next_tick {
-                redraw |= dispatch(app.as_mut(), AppEvent::Tick, &mut settings);
-                next_tick = now.saturating_add(interval.max(1));
-            }
+        if let Some(interval) = app.tick_interval_ms()
+            && now >= next_tick
+        {
+            redraw |= dispatch(app.as_mut(), AppEvent::Tick, &mut settings, &mut submitted);
+            next_tick = now.saturating_add(interval.max(1));
         }
         let title = app.title();
         if title != last_title {

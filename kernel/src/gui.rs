@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use tiger_gfx::canvas::{Canvas, Surface};
 use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_protocol::{CreateSpec, Event, PresentSpec};
+use tiger_protocol::{CreateSpec, Event, PresentSpec, event_kind};
 
 use crate::apps::AppKind;
 use crate::memory::user::AddressSpace;
@@ -48,19 +48,14 @@ struct Server {
     copied_pixels: u64,
 }
 
-static SERVER: SpinLock<Server> = SpinLock::new("gui", Server { windows: Vec::new(), next_handle: 1, surface_bytes: 0, notices: Vec::new(), presents: 0, copied_pixels: 0 });
+static SERVER: SpinLock<Server> = SpinLock::new(
+    "gui",
+    Server { windows: Vec::new(), next_handle: 1, surface_bytes: 0, notices: Vec::new(), presents: 0, copied_pixels: 0 },
+);
 
 pub struct Notification {
     pub title: String,
     pub message: String,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Stats {
-    pub windows: usize,
-    pub surface_bytes: usize,
-    pub presents: u64,
-    pub copied_pixels: u64,
 }
 
 /// Window awaiting attachment to the native window manager.
@@ -115,7 +110,13 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
             space.copy_in(a, &mut spec).map_err(|_| EFAULT)?;
             let mut title_bytes = [0u8; 96];
             title_bytes.copy_from_slice(&spec[16..]);
-            let create = CreateSpec { width: u32_at(&spec, 0), height: u32_at(&spec, 4), kind: u32_at(&spec, 8), flags: u32_at(&spec, 12), title: title_bytes };
+            let create = CreateSpec {
+                width: u32_at(&spec, 0),
+                height: u32_at(&spec, 4),
+                kind: u32_at(&spec, 8),
+                flags: u32_at(&spec, 12),
+                title: title_bytes,
+            };
             create.validate().map_err(|_| EINVAL)?;
             let (width, height) = (create.width, create.height);
             let bytes = dimensions(width, height)?;
@@ -138,7 +139,19 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
             let handle = server.next_handle;
             server.next_handle = server.next_handle.checked_add(1).ok_or(-28)?;
             server.surface_bytes += bytes;
-            server.windows.push(UserWindow { handle, owner: pid, kind, title, surface, revision: 1, pending: true, events, overflows: 0, close_cancel_epoch: 0, damage: Rect::new(0, 0, width as i32, height as i32) });
+            server.windows.push(UserWindow {
+                handle,
+                owner: pid,
+                kind,
+                title,
+                surface,
+                revision: 1,
+                pending: true,
+                events,
+                overflows: 0,
+                close_cancel_epoch: 0,
+                damage: Rect::new(0, 0, width as i32, height as i32),
+            });
             crate::log::info!("gui", "create pid={pid} handle={handle} client={width}x{height} kind={}", kind as u32);
             Ok(handle as i64)
         }
@@ -167,6 +180,9 @@ pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u
             let data = bytes_in(space, pixels, byte_len as usize)?;
             let mut server = SERVER.lock();
             let w = owned(&mut server, pid, a)?;
+            // The surface may have been replaced while the lock was released to
+            // copy the user's pixels; never index with geometry checked earlier.
+            present.validate(w.surface.width() as u32, w.surface.height() as u32).map_err(|_| EINVAL)?;
             let dst_stride = w.surface.width() as usize;
             for row in 0..height as usize {
                 let src = row * stride as usize * 4;
@@ -260,17 +276,10 @@ fn remove(server: &mut Server, handle: u64) {
     }
 }
 
-/// Safe to call under the process lock: cleanup never wakes a task.
-pub fn owner_exit(pid: u64) {
-    let mut server = SERVER.lock();
-    while let Some(handle) = server.windows.iter().find(|w| w.owner == pid).map(|w| w.handle) {
-        remove(&mut server, handle);
-    }
-}
-
-/// Nonzero graphical-client exits surface as native notifications. Identity is
-/// captured before reclaiming the surface; this function never calls process
-/// management and is safe under the scheduler lock.
+/// Reclaims every window of an exiting process. Abnormal exits (anything but a
+/// clean status or an explicit kill) surface as a native notification. Identity
+/// is captured before the surface is released; this never calls process
+/// management, wakes a task, or blocks, so it is safe under the scheduler lock.
 pub fn owner_exit_with_status(pid: u64, status: i64) {
     let mut server = SERVER.lock();
     if status != 0 && status != 137 {
@@ -279,30 +288,70 @@ pub fn owner_exit_with_status(pid: u64, status: i64) {
             push_notice(&mut server, "Application stopped", &format!("{name} exited with status {status}."));
         }
     }
-    while let Some(handle) = server.windows.iter().find(|w| w.owner == pid).map(|w| w.handle) { remove(&mut server, handle); }
+    while let Some(handle) = server.windows.iter().find(|w| w.owner == pid).map(|w| w.handle) {
+        remove(&mut server, handle);
+    }
 }
 
 fn push_notice(server: &mut Server, title: &str, message: &str) {
-    if server.notices.len() == 8 { server.notices.remove(0); }
-    if server.notices.try_reserve(1).is_err() { return; }
+    if server.notices.len() == 8 {
+        server.notices.remove(0);
+    }
+    if server.notices.try_reserve(1).is_err() {
+        return;
+    }
     let bounded = |text: &str, max: usize| {
         let mut end = text.len().min(max);
-        while !text.is_char_boundary(end) { end -= 1; }
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
         String::from(&text[..end])
     };
     server.notices.push(Notification { title: bounded(title, 64), message: bounded(message, 180) });
 }
 
-pub fn notify(title: &str, message: &str) { push_notice(&mut SERVER.lock(), title, message); }
-pub fn take_notifications() -> Vec<Notification> { core::mem::take(&mut SERVER.lock().notices) }
-pub fn stats() -> Stats {
-    let server = SERVER.lock();
-    Stats { windows: server.windows.len(), surface_bytes: server.surface_bytes, presents: server.presents, copied_pixels: server.copied_pixels }
+pub fn notify(title: &str, message: &str) {
+    push_notice(&mut SERVER.lock(), title, message);
+}
+pub fn take_notifications() -> Vec<Notification> {
+    core::mem::take(&mut SERVER.lock().notices)
 }
 
-pub fn broadcast_settings_changed() {
+/// Live counters for `/sys/gui`.
+pub fn status_text() -> String {
+    let server = SERVER.lock();
+    let mut text = format!(
+        "windows={} limit={}\nper_process_limit={}\nsurface_bytes={} budget={}\npresents={}\ncopied_pixels={}\nqueued_notices={}\n",
+        server.windows.len(),
+        MAX_WINDOWS,
+        MAX_OWNER_WINDOWS,
+        server.surface_bytes,
+        MAX_SURFACE_BYTES,
+        server.presents,
+        server.copied_pixels,
+        server.notices.len()
+    );
+    for w in &server.windows {
+        text += &format!(
+            "handle={} owner={} kind={} size={}x{} queued_events={} dropped_events={}\n",
+            w.handle,
+            w.owner,
+            w.kind as u32,
+            w.surface.width(),
+            w.surface.height(),
+            w.events.len(),
+            w.overflows
+        );
+    }
+    text
+}
+
+/// Tells every window that desktop settings of revision `generation` are in force.
+pub fn broadcast_settings_changed(generation: u64) {
     let handles: Vec<u64> = SERVER.lock().windows.iter().map(|w| w.handle).collect();
-    for handle in handles { enqueue_event(handle, Event { kind: 8, ..Event::default() }); }
+    for handle in handles {
+        enqueue_event(handle, Event::settings_changed(generation as u32));
+    }
 }
 
 pub fn destroy_local(handle: u64) {
@@ -339,11 +388,11 @@ pub fn enqueue_event(handle: u64, event: Event) {
         let Some(w) = server.windows.iter_mut().find(|w| w.handle == handle) else { return };
         // Consecutive motion/resize messages are replaceable; keys and buttons
         // remain ordered. On overflow notify clients to reset capture/modifiers.
-        if matches!(event.kind, 2 | 4)
-            && (event.kind != 2 || event.c == 0)
+        if matches!(event.kind, event_kind::POINTER | event_kind::RESIZE)
+            && (event.kind != event_kind::POINTER || event.c == 0)
             && let Some(last) = w.events.back_mut()
             && last.kind == event.kind
-            && (event.kind != 2 || last.c == 0)
+            && (event.kind != event_kind::POINTER || last.c == 0)
         {
             *last = event;
         } else {

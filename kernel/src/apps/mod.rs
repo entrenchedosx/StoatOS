@@ -51,6 +51,18 @@ impl AppKind {
         }
     }
 
+    /// Name of the Ring 3 executable in `/bin` that implements the application.
+    pub fn executable(self) -> &'static str {
+        match self {
+            Self::Terminal => "tiger-terminal",
+            Self::Files => "tiger-files",
+            Self::Notes => "tiger-notes",
+            Self::Settings => "tiger-settings",
+            Self::About => "tiger-about",
+            Self::Status => "tiger-processes",
+        }
+    }
+
     /// One-line description for the launcher.
     pub fn description(self) -> &'static str {
         match self {
@@ -187,15 +199,21 @@ pub trait App {
 
     /// Request an orderly close. Returning false keeps the native window alive
     /// while an isolated client handles CLOSE or reaches its bounded deadline.
-    fn request_close(&mut self, _now_ms: u64) -> bool { true }
+    fn request_close(&mut self, _now_ms: u64) -> bool {
+        true
+    }
 
     /// Background service ticks are needed for remote-client exit cleanup even
     /// while its window is minimized. Trusted applications retain idle behavior.
-    fn background_ticks(&self) -> bool { false }
+    fn background_ticks(&self) -> bool {
+        false
+    }
 
     /// Isolated clients can supply the union of their copied surface damage.
     /// None means a full client repaint for ordinary trusted applications.
-    fn take_paint_damage(&mut self) -> Option<Rect> { None }
+    fn take_paint_damage(&mut self) -> Option<Rect> {
+        None
+    }
 
     /// Paints the client area. `canvas` is local to the client area.
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx);

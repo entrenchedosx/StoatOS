@@ -129,7 +129,8 @@ fn real_main() -> Result<()> {
             println!("writable data disk: {}", path.display());
             Ok(())
         }
-        "image" => build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution).map(|p| println!("image: {}", p.display())),
+        "image" => build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)
+            .map(|p| println!("image: {}", p.display())),
         "run" => run(&opts),
         "smoke" => smoke::run(&opts_for_smoke(&opts, false)),
         "smoke02" => smoke::run(&opts_for_smoke(&opts, true)),
@@ -164,7 +165,9 @@ fn parse_resolution(value: &str) -> Result<(u32, u32)> {
 }
 
 fn framebuffer_config(source: &str, resolution: Option<(u32, u32)>) -> Result<String> {
-    let Some((width, height)) = resolution else { return Ok(source.to_string()); };
+    let Some((width, height)) = resolution else {
+        return Ok(source.to_string());
+    };
     parse_resolution(&format!("{width}x{height}"))?;
     let mut found = false;
     let mut output = String::new();
@@ -177,22 +180,10 @@ fn framebuffer_config(source: &str, resolution: Option<(u32, u32)>) -> Result<St
             output.push('\n');
         }
     }
-    if !found { return err("Limine configuration has no resolution entry"); }
-    Ok(output)
-}
-
-#[cfg(test)]
-mod option_tests {
-    #[test]
-    fn resolution_override_is_bounded_and_does_not_mutate_source() {
-        let source = "/TigerOS\n    resolution: 1280x800x32\n    protocol: limine\n";
-        assert!(super::framebuffer_config(source, Some((1024, 768))).unwrap().contains("resolution: 1024x768x32"));
-        assert!(source.contains("1280x800"));
-        assert!(super::parse_resolution("1600x900").is_ok());
-        for bad in ["0x0", "639x480", "3841x2160", "1280", "1280x800x32"] {
-            assert!(super::parse_resolution(bad).is_err(), "{bad}");
-        }
+    if !found {
+        return err("Limine configuration has no resolution entry");
     }
+    Ok(output)
 }
 
 fn doctor() -> Result<()> {
@@ -322,9 +313,15 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "tiger-terminal",
         "tiger-files",
         "tiger-notes",
+        "tiger-settings",
+        "tiger-about",
+        "tiger-processes",
         "gui-probe",
         "gui-probe-child",
         "storage-test",
+        "cap-test",
+        "gui-flood",
+        "exhaust-test",
     ] {
         let path = target.join(KERNEL_TARGET).join(profile).join(name);
         if !path.is_file() {
@@ -394,4 +391,18 @@ fn clean() -> Result<()> {
         }
     }
     util::run(Command::new(util::cargo()).current_dir(util::repo_root()).arg("clean"))
+}
+
+#[cfg(test)]
+mod option_tests {
+    #[test]
+    fn resolution_override_is_bounded_and_does_not_mutate_source() {
+        let source = "/TigerOS\n    resolution: 1280x800x32\n    protocol: limine\n";
+        assert!(super::framebuffer_config(source, Some((1024, 768))).unwrap().contains("resolution: 1024x768x32"));
+        assert!(source.contains("1280x800"));
+        assert!(super::parse_resolution("1600x900").is_ok());
+        for bad in ["0x0", "639x480", "3841x2160", "1280", "1280x800x32"] {
+            assert!(super::parse_resolution(bad).is_err(), "{bad}");
+        }
+    }
 }

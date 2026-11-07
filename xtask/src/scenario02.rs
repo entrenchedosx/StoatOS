@@ -1,11 +1,11 @@
 //! Graphical applications are driven through emulated PS/2 input. Assertions
 //! correlate compositor windows with real Ring 3 PIDs and private CR3 values.
-use std::path::Path;
-use std::time::{Duration, Instant};
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, note_fingerprint, parse_layout, verify_userspace};
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 const PREFIX: &str = "TIGER02 ";
 const DOCUMENT: &str = "/home/tiger/scratch.txt";
@@ -16,16 +16,17 @@ fn value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn owner(log: &str, window: u32) -> Option<u64> {
-    log.lines().filter(|line| line.contains("gui: attached "))
-        .find_map(|line| (value(line, "window")?.parse::<u32>().ok()? == window)
-            .then(|| value(line, "pid")?.parse().ok()).flatten())
+    log.lines()
+        .filter(|line| line.contains("gui: attached "))
+        .find_map(|line| (value(line, "window")?.parse::<u32>().ok()? == window).then(|| value(line, "pid")?.parse().ok()).flatten())
 }
 
 fn ring3_address_space(log: &str, pid: u64) -> Option<&str> {
     let entered = format!("ring3: entered pid={pid} ");
-    if !log.lines().any(|line| line.contains(&entered) && line.contains("cs=0x23")) { return None; }
-    log.lines().find(|line| line.contains(&format!("spawn pid={pid} ")))
-        .and_then(|line| value(line, "cr3"))
+    if !log.lines().any(|line| line.contains(&entered) && line.contains("cs=0x23")) {
+        return None;
+    }
+    log.lines().find(|line| line.contains(&format!("spawn pid={pid} "))).and_then(|line| value(line, "cr3"))
 }
 
 fn latest_window(log: &str, needle: &str) -> Option<u32> {
@@ -40,60 +41,90 @@ fn task_point(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
     // Authoritative desktop geometry handles shrinking task buttons at low
     // resolutions and removal of a terminated application's buttons.
     if let Some(point) = log.lines().rev().find_map(|line| {
-        if !line.contains("desktop: task ") || value(line, "window")?.parse::<u32>().ok()? != window { return None; }
+        if !line.contains("desktop: task ") || value(line, "window")?.parse::<u32>().ok()? != window {
+            return None;
+        }
         let nums: Vec<i32> = value(line, "rect")?.split(',').map(str::parse).collect::<std::result::Result<_, _>>().ok()?;
         (nums.len() == 4).then(|| (nums[0] + nums[2] / 2, nums[1] + nums[3] / 2))
-    }) { return Ok(point); }
+    }) {
+        return Ok(point);
+    }
     Err(format!("desktop never logged taskbar geometry for window {window}").into())
 }
 
 fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
     let log = d.guest.log();
     let focused = log.lines().rev().find_map(|line| line.split("wm: focus window ").nth(1)?.trim().parse::<u32>().ok());
-    let minimized = log.lines().rev().find_map(|line| {
-        if line.contains(&format!("wm: minimize window {window}")) { Some(true) }
-        else if line.contains(&format!("wm: restore window {window}")) { Some(false) }
-        else { None }
-    }).unwrap_or(false);
-    if focused == Some(window) && !minimized { return Ok(()); }
+    let minimized = log
+        .lines()
+        .rev()
+        .find_map(|line| {
+            if line.contains(&format!("wm: minimize window {window}")) {
+                Some(true)
+            } else if line.contains(&format!("wm: restore window {window}")) {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false);
+    if focused == Some(window) && !minimized {
+        return Ok(());
+    }
     d.click_at(task_point(d, window)?)?;
     // Window events are queued asynchronously for their owning process.
     std::thread::sleep(Duration::from_millis(150));
     Ok(())
 }
 
-/// True once the probe's crashing window has closed and `window` regained
-/// focus afterwards. The probe reports success before the compositor reaps its
-/// windows, so typing straight away would deliver the first key to a window
-/// that is about to disappear.
-fn focus_restored_after_probe(tail: &str, window: u32) -> bool {
-    let mut closed = false;
+/// True once windows whose title starts with `title_prefix` have opened and
+/// every one of them has closed again. A probe reports success before the
+/// compositor reaps its windows, and whether a crashing child manages to attach
+/// a window first varies with scheduling, so this tracks whichever windows
+/// actually opened rather than assuming a fixed pair. Typing earlier would
+/// deliver the first key to a window that is about to disappear.
+fn probe_windows_closed(tail: &str, title_prefix: &str) -> bool {
+    let marked = format!("\"{title_prefix}");
+    let id_of = |line: &str, marker: &str| line.split(marker).nth(1)?.split_whitespace().next()?.parse::<u32>().ok();
+    let mut open = Vec::new();
+    let mut seen = false;
     for line in tail.lines() {
-        if line.contains("wm: close window ") && line.contains("GUI probe deliberate crash") {
-            closed = true;
-        } else if closed
-            && let Some(id) = line.split("wm: focus window ").nth(1).and_then(|rest| rest.trim().parse::<u32>().ok())
-        {
-            return id == window;
+        if let Some(id) = id_of(line, "wm: open window ").filter(|_| line.contains(&marked)) {
+            open.push(id);
+            seen = true;
+        } else if let Some(id) = id_of(line, "wm: close window ") {
+            open.retain(|&w| w != id);
         }
     }
-    false
+    seen && open.is_empty()
 }
 
-fn wait_for_probe_windows_closed(d: &mut Driver<'_>, mark: usize, window: u32) -> Result<()> {
+/// Polls the serial log written after `mark` until `done` accepts it, then lets
+/// cross-process input settle (key events travel asynchronously to their owner).
+fn wait_until(d: &mut Driver<'_>, mark: usize, what: &str, done: impl Fn(&str) -> bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let log = d.guest.log();
-        if log.get(mark..).is_some_and(|tail| focus_restored_after_probe(tail, window)) {
-            // Cross-process key events travel asynchronously to the owner.
-            std::thread::sleep(Duration::from_millis(150));
+        if log.get(mark..).is_some_and(&done) {
+            std::thread::sleep(Duration::from_millis(300));
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return util::err("probe windows never closed and returned focus to the Terminal");
+            return util::err(format!("timed out waiting until {what}"));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn wait_for_probe_windows_closed(d: &mut Driver<'_>, mark: usize, title_prefix: &str) -> Result<()> {
+    wait_until(d, mark, &format!("windows titled {title_prefix:?} have closed"), |tail| probe_windows_closed(tail, title_prefix))
+}
+
+/// A process that dies instantly never gets its window attached by the
+/// compositor, so the only evidence of cleanup is the kernel destroying its
+/// surface after the process announced the crash.
+fn crash_window_reclaimed(tail: &str, announcement: &str) -> bool {
+    tail.split_once(announcement).is_some_and(|(_, after)| after.contains("gui: destroy pid="))
 }
 
 fn app_identity(d: &mut Driver<'_>, window: u32, name: &str) -> Result<u64> {
@@ -101,7 +132,9 @@ fn app_identity(d: &mut Driver<'_>, window: u32, name: &str) -> Result<u64> {
     let pid = owner(&log, window).ok_or_else(|| format!("{name} window {window} has no userspace owner"))?;
     let cr3 = ring3_address_space(&log, pid);
     d.report.check(&format!("{name} renders from an isolated Ring 3 ELF"), cr3.is_some(), format!("window={window} pid={pid} cr3={cr3:?}"));
-    if cr3.is_none() { return util::err(format!("{name} never entered Ring 3")); }
+    if cr3.is_none() {
+        return util::err(format!("{name} never entered Ring 3"));
+    }
     Ok(pid)
 }
 
@@ -125,12 +158,18 @@ fn power_off(d: &mut Driver<'_>, terminal: u32, reboot: bool) -> Result<()> {
     d.expect("real userspace power request reaches the kernel", mark, if reboot { "power: restarting" } else { "ACPI S5" });
     let deadline = Instant::now() + Duration::from_secs(30);
     let exited = loop {
-        if d.guest.child.try_wait()?.is_some() { break true; }
-        if Instant::now() >= deadline { break false; }
+        if d.guest.child.try_wait()?.is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
         std::thread::sleep(Duration::from_millis(100));
     };
     d.report.check("the complete VM stops before persistence reboot", exited, "");
-    if !exited { d.qmp.quit(); }
+    if !exited {
+        d.qmp.quit();
+    }
     Ok(())
 }
 
@@ -145,9 +184,18 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     let terminal_pid = app_identity(&mut d, terminal, "Tiger Terminal")?;
     let boot = d.shot("02-01-boot")?;
-    d.report.check("native desktop has real rendered content", boot.lit_fraction() > 0.9 && boot.distinct_colors() > 300, format!("{}x{}, {} colours", boot.width, boot.height, boot.distinct_colors()));
-    let dark_top_rows = (0..boot.height.min(100)).filter(|&y| (0..boot.width).step_by(7).all(|x| boot.pixel(x, y).iter().all(|&c| c < 8))).count();
-    d.report.check("guest framebuffer has no large black band above desktop", dark_top_rows < 8, format!("{dark_top_rows} wholly black rows among top100"));
+    d.report.check(
+        "native desktop has real rendered content",
+        boot.lit_fraction() > 0.9 && boot.distinct_colors() > 300,
+        format!("{}x{}, {} colours", boot.width, boot.height, boot.distinct_colors()),
+    );
+    let dark_top_rows =
+        (0..boot.height.min(100)).filter(|&y| (0..boot.width).step_by(7).all(|x| boot.pixel(x, y).iter().all(|&c| c < 8))).count();
+    d.report.check(
+        "guest framebuffer has no large black band above desktop",
+        dark_top_rows < 8,
+        format!("{dark_top_rows} wholly black rows among top100"),
+    );
 
     // Launcher and file navigation create separate real application processes.
     let mark = d.mark();
@@ -169,8 +217,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let notes = latest_window(&d.guest.log(), "Tiger Notes").ok_or("Notes window missing")?;
     let notes_pid = app_identity(&mut d, notes, "Tiger Notes")?;
     let log = d.guest.log();
-    let cr3s: std::collections::HashSet<_> = [terminal_pid, files_pid, notes_pid].into_iter().filter_map(|pid| ring3_address_space(&log, pid)).collect();
-    d.report.check("three graphical processes have distinct private page tables", cr3s.len() == 3 && terminal_pid != files_pid && files_pid != notes_pid, format!("Terminal={terminal_pid}, Files={files_pid}, Notes={notes_pid}"));
+    let cr3s: std::collections::HashSet<_> =
+        [terminal_pid, files_pid, notes_pid].into_iter().filter_map(|pid| ring3_address_space(&log, pid)).collect();
+    d.report.check(
+        "three graphical processes have distinct private page tables",
+        cr3s.len() == 3 && terminal_pid != files_pid && files_pid != notes_pid,
+        format!("Terminal={terminal_pid}, Files={files_pid}, Notes={notes_pid}"),
+    );
 
     let mark = d.mark();
     d.qmp.type_text(PREFIX)?;
@@ -191,7 +244,10 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("taskbar restores the user-owned Notes window", mark, &format!("restore window {notes}"));
     d.qmp.send_key(&["ctrl", "home"], 40)?;
     std::thread::sleep(Duration::from_millis(150));
-    for _ in 0..PREFIX.len() { d.qmp.send_key(&["shift", "right"], 40)?; std::thread::sleep(Duration::from_millis(50)); }
+    for _ in 0..PREFIX.len() {
+        d.qmp.send_key(&["shift", "right"], 40)?;
+        std::thread::sleep(Duration::from_millis(50));
+    }
     d.qmp.send_key(&["ctrl", "c"], 40)?;
     d.shot("02-03b-notes-selection")?;
     std::thread::sleep(Duration::from_millis(200));
@@ -206,7 +262,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // Original command editing, completion, history and filesystem operations
     // now execute in the isolated Terminal through the public syscall API.
     for cmd in ["help", "ps", "pwd", "uptime", "ls /home/tiger", "cat /home/tiger/clipboard02.txt", "mounts", "df"] {
-        let mark = d.mark(); d.type_line(cmd)?;
+        let mark = d.mark();
+        d.type_line(cmd)?;
         d.expect(&format!("userspace Terminal executes `{cmd}`"), mark, &format!("terminal: exec: {cmd}"));
     }
     let mark = d.mark();
@@ -244,35 +301,212 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     focus(&mut d, files)?;
     let mark = d.mark();
-    d.qmp.send_key(&["f2"], 40)?; d.qmp.type_text("smoke02-dir")?; d.qmp.send_key(&["ret"], 40)?;
+    d.qmp.send_key(&["f2"], 40)?;
+    d.qmp.type_text("smoke02-dir")?;
+    d.qmp.send_key(&["ret"], 40)?;
     d.expect("userspace Files creates a persistent directory", mark, "files: created /home/tiger/smoke02-dir");
     d.qmp.send_key(&["delete"], 40)?;
     d.expect("userspace Files deletes the selected directory", mark, "files: deleted /home/tiger/smoke02-dir");
 
     focus(&mut d, terminal)?;
-    let mark = d.mark(); d.type_line("run /bin/fault-null.elf")?;
+    let mark = d.mark();
+    d.type_line("run /bin/fault-null.elf")?;
     d.expect("another userspace page fault remains contained", mark, "fault contained: pid=");
-    let mark = d.mark(); d.type_line("echo desktop-survived")?;
+    let mark = d.mark();
+    d.type_line("echo desktop-survived")?;
     d.expect("desktop and Terminal remain usable after process fault", mark, "terminal: exec: echo desktop-survived");
-    let mark = d.mark(); d.type_line("run /bin/gui-probe.elf")?;
+    let mark = d.mark();
+    d.type_line("run /bin/gui-probe.elf")?;
     let probes = d.guest.wait_after(mark, "gui isolation probes PASS ownership dimensions pointers crash cleanup", Duration::from_secs(90));
-    d.report.check("malformed graphical IPC, ownership and GUI-crash cleanup probes", probes.is_ok(), probes.err().map_or(String::new(), |e| e.to_string()));
-    d.expect("foreign window handles are denied before child crashes", mark, "gui child PASS foreign handles denied; deliberate UD2 follows");
-    let closed = wait_for_probe_windows_closed(&mut d, mark, terminal);
-    d.report.check("probe windows close and the Terminal regains focus", closed.is_ok(), closed.err().map_or(String::new(), |e| e.to_string()));
-    let mark = d.mark(); d.type_line("run /bin/storage-test.elf")?;
+    d.report.check(
+        "malformed graphical IPC, ownership and GUI-crash cleanup probes",
+        probes.is_ok(),
+        probes.err().map_or(String::new(), |e| e.to_string()),
+    );
+    d.expect(
+        "foreign window handles are denied before child crashes",
+        mark,
+        "gui child PASS foreign handles denied; deliberate UD2 follows",
+    );
+    let closed = wait_for_probe_windows_closed(&mut d, mark, "GUI ");
+    d.report.check("probe windows are closed and reclaimed", closed.is_ok(), closed.err().map_or(String::new(), |e| e.to_string()));
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/storage-test.elf")?;
     let storage = d.guest.wait_after(mark, "storage-test create PASS six MiB document synced", Duration::from_secs(180));
-    d.report.check("real userspace creates and syncs a file larger than four MiB", storage.is_ok(), storage.err().map_or(String::new(), |e| e.to_string()));
-    d.expect("directory, truncate, rename, delete and capacity errors propagate", mark, "storage-test operations PASS create read write truncate rename delete capacity errors");
-    d.expect("every byte of the six MiB file is read and checked", mark, "storage-test six MiB integrity PASS bytes=6291456 hash=0xb18c45c6ce6a0685");
+    d.report.check(
+        "real userspace creates and syncs a file larger than four MiB",
+        storage.is_ok(),
+        storage.err().map_or(String::new(), |e| e.to_string()),
+    );
+    d.expect(
+        "directory, truncate, rename, delete and capacity errors propagate",
+        mark,
+        "storage-test operations PASS create read write truncate rename delete capacity errors",
+    );
+    d.expect(
+        "every byte of the six MiB file is read and checked",
+        mark,
+        "storage-test six MiB integrity PASS bytes=6291456 hash=0xb18c45c6ce6a0685",
+    );
     let capacity_log = d.guest.log();
     if capacity_log.contains("storage-test exhausted disk PASS") {
-        d.report.check("actual disk exhaustion preserves existing documents", true, "standalone probe reached ENOSPC and removed its fixture");
+        d.report.check(
+            "actual disk exhaustion preserves existing documents",
+            true,
+            "standalone probe reached ENOSPC and removed its fixture",
+        );
     }
-    let mark = d.mark(); d.type_line("echo ipc-storage-survived")?;
+    // ---- capabilities, file-write policy and crash notification ----
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/cap-test.elf")?;
+    let caps = d.guest.wait_after(mark, "cap-test PASS capabilities, file-write policy and parent/child control", Duration::from_secs(60));
+    d.report.check(
+        "an unprivileged process is denied kill, power, launch, settings, input and system-file writes",
+        caps.is_ok(),
+        caps.err().map_or(String::new(), |e| e.to_string()),
+    );
+    d.expect(
+        "abnormal exit of a graphical process raises a desktop notification",
+        mark,
+        "desktop: notice: Application stopped: Tiger Processes exited with status 134",
+    );
+    let toast = d.shot("02-07-crash-notice")?;
+    let (card_right, card_bottom) = (d.layout.screen_w - 14, d.layout.taskbar_y - 14);
+    d.report.check(
+        "the notification card with the accent bar is drawn above the taskbar",
+        toast.contains_color(
+            (card_right - 344 + 6) as usize,
+            (card_bottom - 74 + 14) as usize,
+            (card_right - 344 + 10) as usize,
+            (card_bottom - 14) as usize,
+            [245, 165, 36],
+            24,
+        ),
+        "02-07-crash-notice.png",
+    );
+    let closed = wait_until(&mut d, mark, "the crashed process's surface is destroyed", |tail| {
+        crash_window_reclaimed(tail, "cap-test crashing with an open window")
+    });
+    d.report.check("the crashed process's window is reclaimed", closed.is_ok(), closed.err().map_or(String::new(), |e| e.to_string()));
+
+    // ---- input-queue overflow and resource exhaustion ----
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/gui-flood.elf")?;
+    d.expect("a client that never reads events creates its window", mark, "gui-flood ready");
+    d.expect("the non-reading client's window attaches to the compositor", mark, "gui: attached");
+    std::thread::sleep(Duration::from_millis(300));
+    // 40 key taps are 80 press/release events, well beyond the 64-event queue.
+    for _ in 0..40 {
+        d.qmp.send_key(&["a"], 20)?;
+    }
+    let flood = d.guest.wait_after(
+        mark,
+        "gui-flood PASS queue bounded, overflow reported, newest events kept, window still serviced",
+        Duration::from_secs(60),
+    );
+    d.report.check(
+        "a stalled client's event queue stays bounded, reports overflow and keeps its newest events",
+        flood.is_ok(),
+        flood.err().map_or(String::new(), |e| e.to_string()),
+    );
+    let closed = wait_for_probe_windows_closed(&mut d, mark, "GUI flood probe");
+    d.report.check("the flood client's window is reclaimed", closed.is_ok(), closed.err().map_or(String::new(), |e| e.to_string()));
+
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/exhaust-test.elf")?;
+    let exhausted = d.guest.wait_after(
+        mark,
+        "exhaust-test PASS memory, process table and window surfaces recover after exhaustion",
+        Duration::from_secs(120),
+    );
+    d.report.check(
+        "memory, process-table and surface exhaustion fail with errors and recover without leaking frames",
+        exhausted.is_ok(),
+        exhausted.err().map_or(String::new(), |e| e.to_string()),
+    );
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("echo after-exhaustion")?;
+    d.expect("the desktop and Terminal keep working after resource exhaustion", mark, "terminal: exec: echo after-exhaustion");
+
+    // ---- Tiger About, Settings and Processes as isolated processes ----
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("open about")?;
+    d.expect("Tiger About window is created by a userspace process", mark, "gui: attached");
+    let about = latest_window(&d.guest.log(), "Tiger About").ok_or("About window missing")?;
+    app_identity(&mut d, about, "Tiger About")?;
+    let about_shot = d.shot("02-08-about")?;
+    d.report.check(
+        "Tiger About renders system information from Ring 3",
+        about_shot.distinct_colors() > 300 && about_shot.lit_fraction() > 0.9,
+        "02-08-about.png",
+    );
+
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("open settings")?;
+    d.expect("Tiger Settings window is created by a userspace process", mark, "gui: attached");
+    let settings = latest_window(&d.guest.log(), "Tiger Settings").ok_or("Settings window missing")?;
+    app_identity(&mut d, settings, "Tiger Settings")?;
+    let (frame_x, frame_y, _, _) = d.frame(settings)?;
+    // Client origin is inside the 1-pixel border and below the title bar; the
+    // sixth accent swatch ("Sky") is the app's own layout constant.
+    let swatch = (frame_x + 1 + 28 + 5 * 46 + 19, frame_y + d.layout.title_h + 84 + 19);
+    let mark = d.mark();
+    d.click_at(swatch)?;
+    d.expect("an isolated Settings process changes the desktop accent", mark, "desktop: appearance changed: accent Sky");
+    d.expect("other isolated applications adopt the broadcast settings", mark, "adopted desktop settings revision");
+    d.expect("changed settings are stored on the persistent disk", mark, "desktop: settings stored in /home/tiger/tiger-desktop.conf");
+    d.shot("02-09-settings")?;
+
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("open processes")?;
+    d.expect("Tiger Processes window is created by a userspace process", mark, "gui: attached");
+    let processes = latest_window(&d.guest.log(), "Tiger Processes").ok_or("Processes window missing")?;
+    let processes_pid = app_identity(&mut d, processes, "Tiger Processes")?;
+    focus(&mut d, processes)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "r"], 40)?;
+    let started = d.guest.wait_after(mark, &format!("parent={processes_pid} tiger-status"), Duration::from_secs(30));
+    d.report.check(
+        "Processes starts a child process of its own",
+        started.is_ok(),
+        started.as_ref().err().map_or(String::new(), |e| e.to_string()),
+    );
+    let worker = started.ok().and_then(|tail| {
+        tail.lines()
+            .find(|line| line.contains(&format!("parent={processes_pid} tiger-status")))
+            .and_then(|line| value(line, "pid")?.parse::<u64>().ok())
+    });
+    if let Some(worker) = worker {
+        let mark = d.mark();
+        d.qmp.send_key(&["delete"], 40)?;
+        d.expect(
+            "Processes ends the selected child through the kill syscall",
+            mark,
+            &format!("process: exit pid={worker} tiger-status status=137"),
+        );
+    } else {
+        d.report.check("Processes reports the PID of the child it started", false, "no spawn line found");
+    }
+    d.shot("02-10-processes")?;
+
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("echo ipc-storage-survived")?;
     d.expect("desktop remains responsive after hostile GUI and disk probes", mark, "terminal: exec: echo ipc-storage-survived");
     let log = d.guest.log();
-    d.report.check("no kernel panic or exception during graphical application session", !log.contains("KERNEL PANIC") && !log.contains("KERNEL EXCEPTION"), "");
+    d.report.check(
+        "no kernel panic or exception during graphical application session",
+        !log.contains("KERNEL PANIC") && !log.contains("KERNEL EXCEPTION"),
+        "",
+    );
     power_off(&mut d, terminal, reboot)
 }
 
@@ -281,6 +515,11 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     verify_userspace(guest, report)?;
     guest.wait_for("gui: attached", Duration::from_secs(60))?;
     let log = guest.log();
+    report.check(
+        "the accent chosen in the isolated Settings app survives a complete reboot",
+        log.contains("desktop: settings in force: accent Sky"),
+        "",
+    );
     let terminal = find_window(&log, "Terminal").ok_or("second boot Terminal missing")?;
     let layout = parse_layout(&log)?;
     let qmp = Qmp::from_child(&mut guest.child)?;
@@ -293,12 +532,26 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let notes = latest_window(&d.guest.log(), "Tiger Notes").ok_or("second-boot Notes missing")?;
     app_identity(&mut d, notes, "second-boot Tiger Notes")?;
     let shot = d.shot("02-06-persisted-after-reboot")?;
-    d.report.check("persistent document renders through graphical IPC after reboot", shot.distinct_colors() > 300 && shot.lit_fraction() > 0.9, "");
+    d.report.check(
+        "persistent document renders through graphical IPC after reboot",
+        shot.distinct_colors() > 300 && shot.lit_fraction() > 0.9,
+        "",
+    );
     focus(&mut d, terminal)?;
-    let mark = d.mark(); d.type_line("run /bin/storage-test.elf")?;
-    let storage = d.guest.wait_after(mark, "storage-test reboot recovery PASS existing six MiB document was not recreated", Duration::from_secs(180));
-    d.report.check("six MiB data survives reboot without recreating the file", storage.is_ok(), storage.err().map_or(String::new(), |e| e.to_string()));
-    d.expect("reboot verifies all large-file bytes and content fingerprint", mark, "storage-test six MiB integrity PASS bytes=6291456 hash=0xb18c45c6ce6a0685");
+    let mark = d.mark();
+    d.type_line("run /bin/storage-test.elf")?;
+    let storage =
+        d.guest.wait_after(mark, "storage-test reboot recovery PASS existing six MiB document was not recreated", Duration::from_secs(180));
+    d.report.check(
+        "six MiB data survives reboot without recreating the file",
+        storage.is_ok(),
+        storage.err().map_or(String::new(), |e| e.to_string()),
+    );
+    d.expect(
+        "reboot verifies all large-file bytes and content fingerprint",
+        mark,
+        "storage-test six MiB integrity PASS bytes=6291456 hash=0xb18c45c6ce6a0685",
+    );
     power_off(&mut d, terminal, false)
 }
 
@@ -306,22 +559,33 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
 mod tests {
     use super::*;
     #[test]
-    fn probe_focus_return_requires_close_before_focus() {
-        let early = "wm: focus window 1
-wm: open window 7 \"GUI probe deliberate crash\" at (1, 2)
-";
-        assert!(!focus_restored_after_probe(early, 1));
-        let closing = "wm: close window 6 \"GUI isolation probe\"
-wm: close window 7 \"GUI probe deliberate crash\"
-";
-        assert!(!focus_restored_after_probe(closing, 1));
-        let done = format!("{closing}wm: focus window 1
-");
-        assert!(focus_restored_after_probe(&done, 1));
-        assert!(!focus_restored_after_probe(&done, 2));
-        assert!(!focus_restored_after_probe(&format!("{closing}wm: focus window 10
-"), 1));
+    fn probe_windows_are_closed_only_when_every_opened_window_is_gone() {
+        let open6 = "wm: open window 6 \"GUI isolation probe\" at (1, 2) 64x64\nwm: focus window 6\n";
+        assert!(!probe_windows_closed(open6, "GUI "), "window still open");
+        let closed6 = format!("{open6}wm: close window 6 \"GUI isolation probe: validated\"\n");
+        assert!(probe_windows_closed(&closed6, "GUI "));
+        // The crashing child's window may or may not have attached.
+        let child = format!("{open6}wm: open window 7 \"GUI probe deliberate crash\" at (3, 4) 64x64\nwm: close window 6 \"x\"\n");
+        assert!(!probe_windows_closed(&child, "GUI "), "child window still open");
+        let child_closed = format!("{child}wm: close window 7 \"GUI probe deliberate crash\"\n");
+        assert!(probe_windows_closed(&child_closed, "GUI "));
+        // Other windows never count, and window 10 is not window 1.
+        assert!(!probe_windows_closed("wm: close window 1 \"Terminal\"\n", "GUI "), "no probe window ever opened");
+        let ten = "wm: open window 10 \"GUI probe\" at (0, 0) 64x64\nwm: close window 1 \"Terminal\"\n";
+        assert!(!probe_windows_closed(ten, "GUI "), "closing window 1 must not close window 10");
+        assert!(probe_windows_closed(
+            "wm: open window 3 \"Crash notice probe\" at (0, 0) 1x1\nwm: close window 3 \"Crash notice probe\"\n",
+            "Crash notice probe"
+        ));
     }
+    #[test]
+    fn crash_cleanup_is_the_destroy_after_the_announcement() {
+        let announce = "cap-test crashing with an open window";
+        assert!(!crash_window_reclaimed("gui: destroy pid=3 handle=1\n", announce), "unrelated destroy");
+        assert!(!crash_window_reclaimed(&format!("{announce}\nprocess: exit pid=9\n"), announce), "not destroyed yet");
+        assert!(crash_window_reclaimed(&format!("gui: destroy pid=3\n{announce}\ngui: destroy pid=9 handle=4\n"), announce));
+    }
+
     #[test]
     fn graphical_identity_requires_real_ring3_entry() {
         let log = "process: spawn pid=41 parent=0 tiger-notes entry=0x400000 cr3=0x123000\nprocess: ring3: entered pid=41 tiger-notes cs=0x23\ngui: attached pid=41 handle=9 window=3 kind=2\n";
