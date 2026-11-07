@@ -3,6 +3,7 @@
 //! Works on Windows, Linux and macOS hosts with Rust, QEMU and curl installed.
 //! See `cargo xtask help` for the commands.
 
+mod gui_fault;
 mod image;
 mod limine;
 mod qemu;
@@ -36,6 +37,7 @@ COMMANDS:
     run         Build the image and boot it in QEMU
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
+    gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
     test        Run the host-side unit tests of all portable crates and xtask
     clean       Remove generated output and target/ (preserves writable disks)
     help        Show this text
@@ -140,6 +142,11 @@ fn real_main() -> Result<()> {
         "run" => run(&opts),
         "smoke" => smoke::run(&opts_for_smoke(&opts, false)),
         "smoke02" => smoke::run(&opts_for_smoke(&opts, true)),
+        "gui-fault" => {
+            let mut options = opts_for_smoke(&opts, true);
+            options.gui_fault = true;
+            smoke::run(&options)
+        }
         "test" => test(),
         "clean" => clean(),
         other => err(format!("unknown command {other:?}; try `cargo xtask help`")),
@@ -157,6 +164,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         existing_image: o.existing_image.clone(),
         resolution: o.resolution,
         graphical_apps,
+        gui_fault: false,
         data_mib: o.data_mib.unwrap_or(128),
         absolute_pointer: o.abs_pointer,
     }
@@ -335,6 +343,10 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "dir-page-test",
         "cap-test",
         "gui-flood",
+        "gui-attach-fault",
+        "gui-destroy-probe",
+        "gui-stress",
+        "gui-stress-child",
         "exhaust-test",
     ] {
         let path = target.join(KERNEL_TARGET).join(profile).join(name);

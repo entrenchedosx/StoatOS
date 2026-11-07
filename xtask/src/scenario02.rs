@@ -86,7 +86,7 @@ fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
 /// a window first varies with scheduling, so this tracks whichever windows
 /// actually opened rather than assuming a fixed pair. Typing earlier would
 /// deliver the first key to a window that is about to disappear.
-fn probe_windows_closed(tail: &str, title_prefix: &str) -> bool {
+pub(crate) fn probe_windows_closed(tail: &str, title_prefix: &str) -> bool {
     let marked = format!("\"{title_prefix}");
     let id_of = |line: &str, marker: &str| line.split(marker).nth(1)?.split_whitespace().next()?.parse::<u32>().ok();
     let mut open = Vec::new();

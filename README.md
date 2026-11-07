@@ -77,6 +77,7 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask image [--release]` | build the bootable GPT/FAT32 disk image `build/tigeros-<profile>.img` |
 | `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
 | `cargo xtask smoke [--release] [--tcg] [--mem MiB] [--reboot] [--fault pagefault\|stack-overflow\|oom]` | automated end-to-end test (below) |
+| `cargo xtask gui-fault [--tcg]` | GUI attach-failure, handle-destroy and window-stress suite on a fault-injection kernel |
 | `cargo xtask test` | host-side unit tests of all portable crates and the tooling |
 | `cargo xtask fetch` | download and verify the pinned Limine bootloader |
 | `cargo xtask clean` | remove `build/` and `target/` |
@@ -124,6 +125,13 @@ TigerOS is tested at three levels; none of them is simulated:
    after shutdown and a second complete QEMU boot on the same data disk, plus
    (with `--fault`) that deliberate kernel page faults, stack overflows and memory exhaustion produce
    the right diagnostics and fatal-error screen. Screenshots land in `build/screenshots/`.
+
+A fourth, focused layer exercises the graphical failure paths: `cargo xtask
+gui-fault` boots a kernel built with the test-only `fault-test-gui-attach`
+feature, refuses the next native window attachment, and checks from guest state
+that the surface, handle, focus target, taskbar entry and quotas are released —
+including handle destroys that do not end the process, create/destroy churn, the
+destroyed-handle ring's overflow fallback and a client killed during IPC.
 
 ## Repository layout
 

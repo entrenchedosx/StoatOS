@@ -67,6 +67,26 @@ path = "src/gui_probe_child.rs"
 test = false
 bench = false
 [[bin]]
+name = "gui-attach-fault"
+path = "src/gui_attach_fault.rs"
+test = false
+bench = false
+[[bin]]
+name = "gui-destroy-probe"
+path = "src/gui_destroy_probe.rs"
+test = false
+bench = false
+[[bin]]
+name = "gui-stress"
+path = "src/gui_stress.rs"
+test = false
+bench = false
+[[bin]]
+name = "gui-stress-child"
+path = "src/gui_stress_child.rs"
+test = false
+bench = false
+[[bin]]
 name = "storage-test"
 path = "src/storage_test.rs"
 test = false

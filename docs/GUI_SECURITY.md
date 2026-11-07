@@ -53,6 +53,49 @@ the child's contained exception/exit, the GUI destruction log for its window and
 subsequent desktop activity. Source code or a successful build alone is not
 evidence that these integration assertions passed.
 
+## Injected native-window attach failure (test-only)
+
+A window request and its native frame are two different lifetimes. A client can
+create a validated surface and die, or the compositor can fail to build the
+frame, after which the surface would otherwise sit in the server forever while
+the client waits for input that can never arrive. `cargo xtask gui-fault`
+exercises exactly that path in QEMU.
+
+The failure is only reachable in a kernel built with the `fault-test-gui-attach`
+feature, which is not part of any default or shipped configuration:
+
+* The arm is `Ctrl+Alt+Shift+F10`, handled by the kernel desktop's key path
+  before input is routed to any window. Input arrives from the PS/2 driver; no
+  syscall, file, window message or environment setting can arm, disarm or
+  observe it, so an ordinary application cannot reach the mechanism.
+* Arming is one-shot. `WindowManager::open_instance` refuses the next
+  attachment exactly as a failed window/surface allocation does, so the real
+  cleanup code runs rather than a test-specific shortcut.
+* `WindowManager::open_remote` releases the client's surface once when the
+  native frame cannot be created. The adapter's `Drop` performs the same
+  release, so the explicit path checks ownership first: a handle is never
+  destroyed twice.
+* The test build also shrinks the destroyed-handle ring from 16 to 2 entries and
+  reports `closed_evicted` in `/sys/gui`, making the ring's eviction fallback
+  reachable inside one process's four-window quota. Production builds keep the
+  larger ring and do not publish the counter.
+
+Three Ring 3 probes run under `cargo xtask gui-fault`:
+
+| Probe | What it establishes |
+| --- | --- |
+| `/bin/gui-attach-fault.elf` | With the fault armed, the client's next presentation fails with `-9` instead of blocking; the handle leaves `/sys/gui`; the global window count and surface budget return to the pre-request baseline; the one-shot fault is consumed, so a second window from the same process attaches and paints. |
+| `/bin/gui-destroy-probe.elf` | A client destroys its handle and keeps executing: the native window closes, focus returns to the remaining window, the taskbar redraws without its entry, and the process then opens and uses another window. The close record precedes the process-exit record. |
+| `/bin/gui-stress.elf` (+ `gui-stress-child.elf`) | Create/destroy churn and attach/destroy churn return the quota to baseline every iteration; a four-handle burst overflows the two-entry ring (evictions reported), yet every native window still closes; a child killed while painting is reclaimed; the process opens one more window afterwards. |
+
+All synchronisation is on observable guest state: the probes read `/sys/gui`
+counters and wait for their own compositor events, and the host waits for
+kernel log records. No check depends on a fixed sleep.
+
+```text
+cargo xtask gui-fault            # 47 checks in the recorded run
+```
+
 ## Bounds and lock audit
 
 Create and present use the shared wire validators. The kernel then validates the
@@ -99,6 +142,10 @@ smoke02`, TCG, QEMU 11.1, OVMF; evidence in [VALIDATION.md](VALIDATION.md)).
 | Hostile GUI descriptors, pointers, titles, geometry, quotas | WORKING | `gui-probe` passes every assertion above in the smoke02 run |
 | Cross-process handle denial | WORKING | the probe's child is a separate address space; all foreign calls return `-1` |
 | Crash cleanup (probe child, `cap-test`) | WORKING | surfaces destroyed, stale handles `-9`, desktop keeps running; checked by log and by later input working |
+| Native-window attach failure | WORKING | `gui-fault`: a test-only kernel build refuses the next attachment; the surface is released once, the client sees `-9`, quotas return to baseline and the next window attaches |
+| Handle destroy without process exit | WORKING | `gui-fault`: window, focus target and taskbar entry disappear while the client keeps running and opens another window |
+| Destroyed-handle ring overflow | WORKING | `gui-fault`: 94 evictions in the recorded run; the client-tick fallback closed every native window and no quota leaked |
+| Terminate a graphical client during IPC | WORKING | `gui-fault`: child killed while painting; surface reclaimed, no stale window, quotas at baseline |
 | Event overflow under input | WORKING | `gui-flood` stops reading, the harness types 80 real events through the PS/2 path; the client sees at most 65 events, an overflow event with a drop count, and its newest keys |
 | Capability denial (kill, power, launch, settings, input) | WORKING | `cap-test` from Ring 3; positive paths (own files, own child) also checked |
 | System-file write protection incl. `..` spellings | WORKING | `cap-test`; policy function also has host tests |
