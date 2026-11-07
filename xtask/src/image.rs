@@ -49,12 +49,15 @@ pub fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Packs every file below `dir` into a ustar archive (sorted, so deterministic).
-pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)], extra_files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut builder = tar::Builder::new();
     walk(dir, dir, &mut builder)?;
     builder.add_dir("/bin", 0o755).map_err(|e| format!("/bin: {e}"))?;
     for (path, data) in apps {
         builder.add_file(path, 0o755, data).map_err(|e| format!("{path}: {e}"))?;
+    }
+    for (path, data) in extra_files {
+        builder.add_file(path, 0o644, data).map_err(|e| format!("{path}: {e}"))?;
     }
     Ok(builder.finish())
 }
@@ -247,7 +250,7 @@ mod tests {
     fn initramfs_contains_standalone_executable_bytes() {
         let dir = crate::util::repo_root().join("assets/initramfs");
         let elf = b"\x7fELFstandalone userspace program".to_vec();
-        let archive = build_initramfs(&dir, &[("/bin/test.elf".into(), elf.clone())]).unwrap();
+        let archive = build_initramfs(&dir, &[("/bin/test.elf".into(), elf.clone())], &[]).unwrap();
         let mut fs = tiger_vfs::ramfs::RamFs::with_capacity(4 * 1024 * 1024);
         tiger_vfs::tar::unpack(&archive, &mut fs).unwrap();
         use tiger_vfs::FileSystem;

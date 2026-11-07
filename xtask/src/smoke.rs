@@ -438,6 +438,68 @@ pub fn run(opts: &Options) -> Result<()> {
     Ok(())
 }
 
+/// Boots a deployed external application and checks its own serial markers.
+/// The app is expected to log `<name> WINDOW ...` while its window is painted,
+/// then `<name> PASS ...` before exiting. The screenshot is captured between
+/// those markers, so this is evidence of a rendered window and not just a
+/// successful ELF load.
+pub(crate) fn run_native_demo(image: PathBuf, app: &str, tcg: bool, memory_mib: u32, data_mib: u32) -> Result<()> {
+    let evidence = util::build_dir().join("native");
+    std::fs::create_dir_all(&evidence)?;
+    let serial = evidence.join(format!("{app}-serial.log"));
+    let _ = std::fs::remove_file(&serial);
+    let data_image = evidence.join("data.img");
+    crate::image::ensure_data_image_mib(&data_image, data_mib)?;
+    let screenshot = evidence.join(format!("{app}.png"));
+    let config = qemu::Config {
+        image,
+        data_image,
+        memory_mib,
+        headless: true,
+        accel: if tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
+        serial: qemu::Serial::File(serial.clone()),
+        qmp_stdio: true,
+        absolute_pointer: true,
+    };
+    println!("booting the external-app image in QEMU (headless)...");
+    let mut child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
+    let mut qmp = qemu::Qmp::from_child(&mut child)?;
+    let mut guest = Guest { child, serial: serial.clone(), absolute_pointer: true };
+    let outcome = (|| -> Result<()> {
+        guest.wait_for(&format!("{app} WINDOW"), Duration::from_secs(120))?;
+        qmp.screendump(&screenshot, "png")?;
+        guest.wait_for(&format!("{app} PASS"), Duration::from_secs(60))?;
+        let log = guest.log();
+        if log.contains("KERNEL EXCEPTION") {
+            return err("the kernel reported an exception during the external-app run");
+        }
+        Ok(())
+    })();
+    qmp.quit();
+    std::thread::sleep(Duration::from_millis(300));
+    let log = guest.log();
+    drop(guest);
+    let result = match &outcome {
+        Ok(()) => "PASS",
+        Err(_) => "FAIL",
+    };
+    let evidence_text = format!(
+        "TigerOS external app: {result}\napp={app}\nmemory={memory_mib} MiB\nserial={}\nscreenshot={}\n",
+        serial.display(),
+        screenshot.display()
+    );
+    std::fs::write(evidence.join(format!("{app}-result.txt")), evidence_text)?;
+    if let Err(error) = outcome {
+        for line in log.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev() {
+            println!("{line}");
+        }
+        return err(format!("external app verification failed: {error}"));
+    }
+    println!("external app PASS: screenshot {}", screenshot.display());
+    println!("external app evidence: {}", evidence.display());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::tail_from;
