@@ -24,7 +24,7 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Fatal-error screen + serial report + backtrace | WORKING | screenshot-verified in all three `--fault` runs; framebuffer must be 32 bpp XRGB, else serial only |
 | Panic and allocation-failure handlers | WORKING | `--fault oom` exhausts memory: the allocator logs the request, `alloc` panics, the fatal screen is drawn without allocating |
 | Serial logging, in-memory log ring (`dmesg`) | WORKING | |
-| Timer: PIT 1 kHz tick, uptime | WORKING | self-test and wall-clock comparison |
+| Timer: PIT 1 kHz tick, uptime | WORKING | QEMU/TCG on Windows delivered only ~10 % of the ticks while the VM idled (measured: 6,724 after 69 s). The PIT stays the clock while it keeps up; if it lags by more than 10 % + 100 ms the TSC (calibrated against PIT channel 2) becomes the clock. Host-tested selection logic; effect seen in the serial log; accuracy of the calibration on real hardware is untested |
 | RTC wall clock (UTC) | WORKING | read once at boot, advanced by uptime; shown in the taskbar |
 | Local APIC virtual wire for PIC interrupts | WORKING | required for any legacy IRQ on Limine base revision 5+ |
 | IOAPIC / LAPIC timer / MSI | NOT IMPLEMENTED | legacy PIC + PIT only |
@@ -43,7 +43,7 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Stack guard pages | WORKING | self-test + overflow fault test |
 | Kernel heap with growth | WORKING | self-test grows 16 → 36 MiB and checks for leaks |
 | Memory below 1 MiB, reclaiming bootloader memory | NOT IMPLEMENTED | withheld / never reclaimed |
-| Operation with little RAM | PARTIAL | smoke test passes with 128 MiB; smaller sizes not tried |
+| Operation with little RAM | PARTIAL | the kernel-hosted desktop passes its whole scenario at 128 MiB. With six isolated apps each window costs several copies of its pixels, and the full smoke02 scenario fails at 128 MiB (clean `-12`, the app shows an "could not start" notification). 256 MiB passes it. Smaller sizes not tried |
 
 ## Userspace and process lifecycle
 
@@ -59,8 +59,11 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Memory allocation/free and cleanup | WORKING | private zeroed pages, first-fit reuse, 128 reuse cycles; exact free-frame accounting on inactive-space destruction |
 | Native Rust runtime | PARTIAL | tiger-rt wrappers, entry/panic and Pages type; not std/libc or a general heap allocator |
 | Standard input/output | PARTIAL | stdout serial/dmesg; 256-byte nonblocking stdin routed by terminal/process adapter, tested end-to-end; no tty |
-| Graphical IPC | PARTIAL | bounded GUI_TEXT from standalone tiger-status ELF to trusted compositor; no general user window server |
-| Fault containment | PARTIAL | tested supervisor/null/text/NX/SYSCALL/CLI faults; kernel app faults and kernel allocation exhaustion remain fatal |
+| Graphical IPC (surface protocol v1) | WORKING | all six desktop apps are Ring 3 clients: process-owned windows, validated copied tiles, 64-event bounded queues, focus/resize/close/overflow events, handle ownership; smoke02 (110 checks) and the hostile `gui-probe`/`gui-flood` clients. Copied tiles, not shared memory |
+| Process capabilities | WORKING | kill/power/launch/settings refused with `-1` for unprivileged processes; input only to own children; `cap-test` from Ring 3 |
+| Filesystem write policy | WORKING | userspace can only modify `/home` and `/tmp` (`-13` elsewhere, `..` resolved first); `cap-test` and host tests. No users or per-file permissions |
+| Resource exhaustion | WORKING | memory window, 32-slot process table and window/surface budget fail with errors and recover, frames return (`exhaust-test`, TCG 512 MiB; also run at 128 MiB, see VALIDATION.md) |
+| Fault containment | PARTIAL | tested supervisor/null/text/NX/SYSCALL/CLI faults and a crash with an open window; faults in the kernel-hosted desktop, compositor or drivers, and kernel allocation exhaustion, remain fatal |
 | Extended CPU state | NOT IMPLEMENTED | AVX/XSAVE and FSGSBASE disabled; no user TLS |
 
 ## Input
@@ -81,7 +84,7 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Framebuffer discovery and pixel formats (32/24/16 bpp, any channel order) | PARTIAL | conversion unit-tested; only 32 bpp XRGB seen on a device (QEMU) |
 | Back buffer, dirty-rectangle presentation, clipping, alpha | WORKING | unit tests + screenshots |
 | Anti-aliased shapes, gradients, shadows, bitmap text | WORKING | unit tests + screenshots |
-| Resolution | PARTIAL | 1280x800 requested in `limine.conf`; any resolution the firmware offers should work but only 1280x800 was run |
+| Resolution | PARTIAL | 1280x800 by default; `--resolution 1024x768` also passes the complete smoke02 scenario (geometry comes from the shell's own log, not constants). Other modes, scaling and runtime mode changes are untested |
 | Wallpaper, branding, taskbar, launcher, shortcuts, cursor | WORKING | screenshots; clicks on all of them verified |
 | Clock and uptime labelled in the taskbar | WORKING | UTC from the RTC |
 | Window manager: focus, z-order, drag, resize, minimise, maximise, close | WORKING | each verified by the smoke test through the log |
@@ -89,16 +92,21 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Multiple monitors, HiDPI scaling, GPU acceleration | NOT IMPLEMENTED | |
 | Window animations, translucency of windows | NOT IMPLEMENTED | |
 
-## Desktop applications (trusted kernel components and userspace adapter)
+## Desktop applications
+
+All six run as isolated Ring 3 processes by default. `--legacy` builds the original
+kernel-hosted versions as a compatibility mode, regression-tested separately
+(`cargo xtask smoke`, 94 checks); that mode is not isolated and is labelled so in
+Tiger About.
 
 | App | Status | Notes |
 | --- | --- | --- |
 | Tiger Terminal | WORKING | existing commands/history/completion/redirection/scrollback preserved; ps/run/kill/send add native process control and stdin, verified end to end; no pipes/scripting or tty stdout routing |
 | Tiger Files | PARTIAL | original browse/preview/create/delete/open preserved; Ctrl+L path editing, Alt back/forward and ELF launch implemented; these new navigation controls need dedicated end-to-end coverage |
 | Tiger Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, undo/redo and exact reopen after complete VM restart tested; mouse selection/double-click remain UNTESTED |
-| Tiger Settings | WORKING | accent, wallpaper, desktop shortcuts, clock format, pointer speed; accent change verified; the other controls are UNTESTED end to end |
-| Tiger About | WORKING | all values read from the live kernel |
-| Tiger Processes | PARTIAL | scheduler table, user-generated GUI_TEXT/stdin tested; monitor-launched processes have close cleanup, but full window protocol is future work |
+| Tiger Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path but have no end-to-end check |
+| Tiger About | WORKING | Ring 3; every value parsed from `/sys` text (host-tested parsers); renders with real data in smoke02 |
+| Tiger Processes | WORKING | Ring 3 TigerUI app: table with selection, End Process (Delete), status worker (Ctrl+R), send-input; keyboard start and end of a child verified in smoke02. Pointer clicks on its buttons and rows are covered only by host tests of the control models |
 
 ## File systems and storage
 
@@ -108,10 +116,10 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | RAM file system | WORKING | volatile root and /tmp; persistent /home mounted separately; 32 MiB RAM fs cap |
 | initramfs (Limine module, ustar) | WORKING | original assets plus ten independently compiled ELF executables |
 | `/sys` generated file system | WORKING | `cat /sys/...` verified |
-| virtio-blk | PARTIAL | transitional PCI I/O transport, bounded sector reads/writes and FLUSH; polled under IRQ-disabled VFS lock; QEMU only |
-| Persistent home | WORKING | Tiger Snapshot FS v1 mounted at /home; Notes exact contents survive shutdown/new VM boot on same disk; settings also stored there |
+| virtio-blk | PARTIAL | transitional PCI I/O transport, bounded 4 KiB requests and FLUSH; completion is polled with interrupts disabled under the VFS lock, bounded by a calibrated-TSC 10 s deadline; per-request latency in `/sys/storage`; QEMU only |
+| Persistent home | WORKING | Tiger COW FS v2 mounted at /home on a blank data disk (v1 snapshot images still mount, unconverted); a Notes document, a six MiB file (byte-for-byte hash) and desktop settings survive a complete shutdown/new VM boot on the same disk (smoke02) |
 | Persistent filesystem errors | PARTIAL | host tests: write/flush failure rollback, poisoning, corruption fallback, unknown media refusal, full volume and remount/deletion; no hardware failure injection |
-| Host-compatible filesystem | NOT IMPLEMENTED | data format is explicitly documented native snapshot v1, not FAT32; archive limit 4 MiB |
+| Host-compatible filesystem | NOT IMPLEMENTED | the data format is a documented native COW format (v2), not FAT32; the 4 MiB limit applies only to legacy v1 snapshot images |
 | Crash/power-loss consistency | NOT IMPLEMENTED | normal reboot persistence proven; torn-sector/arbitrary power-loss guarantees not claimed |
 
 ## Power
@@ -124,6 +132,8 @@ session; current changes are **not verified on WHPX or physical hardware**.
 ## Not implemented (by design, for now)
 
 USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
-general blocking kernel threads, TLS/dynamic linking, full userspace GUI migration,
+general blocking kernel threads (so disk I/O still blocks the whole machine, with
+interrupts off, while it runs), TLS/dynamic linking, shared-memory surfaces, a
+cursor-shape protocol, application and desktop context menus, per-user
 permissions, a host-compatible data filesystem and crash-consistency guarantees.
 See [ROADMAP.md](ROADMAP.md).

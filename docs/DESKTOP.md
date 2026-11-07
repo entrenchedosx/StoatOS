@@ -1,30 +1,45 @@
 # Desktop and userspace integration
 
-The original five desktop applications and compositor remain kernel components.
-They run in the kernel task while isolated ELF processes run in ring 3. Their
-appearance, window controls, launcher, taskbar, shortcuts and PS/2 input paths are
-preserved. Tiger Processes adds the first desktop adapter for a userspace app.
+The compositor, window manager, launcher, taskbar, shortcuts, cursor and input
+paths are kernel components running in the desktop task. All six applications
+(Terminal, Files, Notes, Settings, About, Processes) run as isolated Ring 3
+processes by default; the original kernel-hosted versions are kept behind the
+`legacy-desktop` build (`--legacy`) as a compatibility mode and are never
+presented as isolated. The shell paints each process's window from a validated
+copy of its private surface and forwards input and focus to it.
 
 ## Tiger Processes
 
-Open it from the launcher or enter `open processes` in Tiger Terminal. Its upper
-pane displays scheduler metadata; its lower pane displays bounded text received
-through the versioned `GUI_TEXT` syscall. `/bin/tiger-status.elf` supplies the
-userspace status logic. The kernel copies and validates the message before the
-desktop sees it; the desktop never follows a user pointer.
+Open it from the launcher or enter `open processes` in Tiger Terminal. It is a
+Ring 3 TigerUI application; see [USER_APPS.md](USER_APPS.md) for its behaviour.
+`/bin/tiger-status.elf` is the small worker it can start; the worker publishes text
+with `GUI_TEXT` and reads its stdin queue, which is limited to 255 bytes plus a
+newline.
 
-The process table refreshes every 250 ms, invalidating the window when the
-snapshot changes. Up/Down and the wheel scroll the table. Ctrl+R launches another
-status process. Type a line and press Enter to send it to the first process shown
-in the message pane. Input is limited to 255 bytes plus a newline and goes through
-the process's bounded stdin queue. Ctrl+A clears the pending line. Closing this
-window terminates the processes launched by this window; independently launched
-processes retain their own lifetime.
+## Notifications
 
-This is a text IPC adapter, not a complete userspace window system. Notes, Files,
-Terminal and Settings remain trusted kernel code. Shared pixel surfaces, a general
-event protocol, app-owned compositor windows and untrusted GUI rendering are
-future work.
+Events the user should know about are shown as cards above the taskbar, newest
+nearest the taskbar: a graphical process that exits abnormally, an application that
+ignores a close request for a second and is stopped, an application that cannot be
+launched. Four cards are visible at most, each stays six seconds or until clicked,
+and an identical message is folded into one card with a repeat count. Queue policy
+is the host-tested `tiger_util::notices` model; the painter is
+`kernel/src/desktop/toast.rs`.
+
+## Not yet done
+
+Shared pixel surfaces, a general cursor-shape protocol, desktop and application
+context menus (the `ContextMenu` control exists and is tested, but nothing opens it
+yet) and drag and drop.
+
+## File associations
+
+Opening a file from Tiger Files (Enter or double-click) uses
+`tiger_util::assoc` (host-tested): `.elf` runs as a process, known text types
+(`txt md log conf toml json rs py ...`) open in Notes, known binary types (`png zip
+img ...`) report that no application is associated, and anything else is decided
+from the first 512 bytes (text opens in Notes, binary is declined). smoke02 checks
+the declined case through the real Files window.
 
 ## Terminal and Files
 

@@ -125,7 +125,8 @@ initramfs; unknown/corrupt nonblank media is refused. Mount failure visibly
 falls back to volatile home.
 
 This is not a FAT32 kernel driver: the boot partition's FAT builder runs on
-the host. The snapshot archive cap is 4 MiB with whole-tree write amplification.
+the host. Legacy v1 snapshot images keep their 4 MiB archive cap and whole-tree write
+amplification; new disks use the copy-on-write v2 format described in STORAGE.md.
 VFS locking masks interrupts during polled I/O, so long operations delay input.
 Normal reboot persistence is tested; power-loss/crash consistency is not
 claimed. [STORAGE.md](STORAGE.md) specifies the format and error behaviour.

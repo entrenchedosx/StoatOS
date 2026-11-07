@@ -1,148 +1,147 @@
-# Executed validation - 6 November 2026
+# Executed validation - 7 November 2026
 
-These are actual local runs, not proposed tests. QEMU 11.1 with bundled OVMF
-executed the built x86-64 images on Windows. Automated keyboard/mouse input
-entered through emulated PS/2 devices; QMP used anonymous child pipes.
+These are actual local runs on the committed source, not proposed tests. QEMU
+11.1.0 with OVMF executed the built x86-64 images on Windows 11. Keyboard and mouse
+input entered through emulated PS/2 devices over QMP. **The hardware accelerator
+(WHPX) was not available, so every run is software emulation (TCG)**; nothing here
+validates acceleration or physical hardware.
 
-## Completed matrix
+## State at the start of this session
 
-| Command | Actual backend | Boots | Checks | Result |
-| --- | --- | --- | --- | --- |
-| cargo xtask smoke --tcg | TCG, debug, 512 MiB | 2 | 94 | all pass |
-| cargo xtask smoke --release --tcg --mem 128 | TCG, release, 128 MiB | 2 | 94 | all pass |
-| cargo xtask smoke | TCG fallback, debug, 512 MiB | 2 | 94 | all pass |
-| cargo xtask smoke --tcg --reboot | TCG, debug, 512 MiB | 2 | 94 | all pass |
-| cargo xtask smoke --tcg --fault pagefault | TCG, debug, 512 MiB | 1 | 8 | all pass |
-| cargo xtask smoke --tcg --fault stack-overflow | TCG, debug, 512 MiB | 1 | 8 | all pass |
-| cargo xtask smoke --tcg --fault oom | TCG, debug, 512 MiB | 1 | 8 | all pass |
+The 0.2 work of the previous agent was imported unchanged as a checkpoint
+(commits `4e58920`, `d782f1f`). Its own historical counts (205 host tests, 494 checks)
+were not relied on. Measured on that exact tree:
 
-This matrix totals **400 checks across 11 complete QEMU boots**, with no
-failed checks. The auto-accelerator command attempted WHPX, which was denied
-with 0x80070005, then successfully used TCG. This is not current WHPX validation.
+* `cargo xtask test`: 234 host tests passed.
+* `cargo xtask smoke02`: **62 of 65 checks passed** and the persistence boot never ran.
+  All three failures were one test-harness race (typing began while the GUI probe's
+  windows were still closing, so the first key was lost: `run` reached the Terminal
+  as `un`). Fixing that exposed a real defect behind it (below).
+* `cargo fmt --check` and `cargo clippy -D warnings` did not pass.
 
-A final post-lint normal debug TCG smoke repeated all **94 checks over two more
-complete boots**, again passing. Total executed matrix plus final verification:
-**494 checks across 13 QEMU boots**. Both final normal boot images were rebuilt;
-neither has a fault-injection feature enabled. Each is 69,206,016 bytes.
+## Defects found and fixed by running the tests
 
-Host cargo test completed **205 tests**: ELF 8, graphics 60, input 28, utility
-68, VFS 33, xtask 8. All passed. Strict Clippy also passed for host default
-members/all targets and for the freestanding kernel:
+| Found by | Defect | Fix |
+| --- | --- | --- |
+| smoke02 storage phase | virtio-blk completion wait was a 2,000,000-iteration spin, which expires in tens of milliseconds under emulation. The first slow host flush poisoned the disk permanently (`mkdir` failed) | wall-clock deadline from a TSC calibrated against PIT channel 2 (10 s hang bound); per-request latency counters in `/sys/storage` |
+| 128 MiB runs | trivial userspace ELFs carried ~760 KiB of debug info each; the initramfs reached ~30 MiB (release) and 128 MiB images stopped booting | userspace is built without debug info (initramfs ~4.9 MiB) |
+| intermittent flood-check timeout | the serial log showed no new line for 60 s real time while the guest slept 6 s. The PIT delivered about 10 % of its ticks while the VM idled (`only 5 of ~51 due ticks arrived`; 6,724 ticks after 69 s), so guest uptime, sleeps and timeouts ran ~10x slow | the calibrated TSC becomes the clock once the PIT is seen lagging more than 10 % + 100 ms; the flood client waits on observable kernel state instead of a sleep |
+| first TSC correction | stepwise catch-up produced clock jumps of seconds; a jump between the two presses of a double-click made the legacy scenario fail about one run in four | replaced by a latch to the TSC (smooth), host-tested for monotonicity and step size |
+| smoke02 / exhaust-test | a process slot is reusable only after the desktop's housekeeping reaps the killed child; the test assumed instantly | the test waits for the slot |
+| 128 MiB, six apps | window creation failed with `-12` and the app exited silently | an app that dies before creating a window now raises an "Application could not start" notification |
+
+## Quality gates (final tree)
 
 ```text
-cargo clippy --all-targets -- -D warnings
-cargo clippy --package tiger-kernel --target x86_64-unknown-none -- -D warnings
+cargo fmt --all -- --check                                        passes
+cargo clippy --workspace --exclude tiger-userspace --all-targets -- -D warnings   passes
+cargo clippy -p tiger-kernel --target x86_64-unknown-none -- -D warnings           passes
+cargo clippy -p tiger-userspace --target x86_64-unknown-none -- -D warnings        passes
+cargo xtask test                                                  279 tests pass, 0 fail
 ```
 
-The host filesystem produces benign Cargo incremental-cache hardlink warnings;
-no Rust source lint is suppressed to obtain these results.
+## QEMU matrix (final tree)
+
+Each row is one invocation of `cargo xtask <command>`; "Boots" counts complete QEMU
+boots (the persistence scenarios boot twice).
+
+| Command | Backend | Boots | Checks | Result |
+| --- | --- | --- | --- | --- |
+| `cargo xtask smoke` (kernel-hosted desktop), 6 consecutive runs | TCG, debug, 512 MiB | 2 each | 94 each | all pass |
+| `cargo xtask smoke --reboot` | TCG, debug, 512 MiB | 2 | 94 | all pass |
+| `cargo xtask smoke --release --mem 128` | TCG, release, 128 MiB | 2 | 94 | all pass |
+| `cargo xtask smoke02` (isolated apps), 3 consecutive runs | TCG, debug, 512 MiB | 2 each | 113 each | all pass |
+| `cargo xtask smoke02 --release --mem 256` | TCG, release, 256 MiB | 2 | 113 | all pass |
+| `cargo xtask smoke02 --resolution 1024x768` | TCG, debug, 512 MiB | 2 | 113 | all pass |
+| `cargo xtask smoke --fault pagefault` / `stack-overflow` / `oom` | TCG, debug, 512 MiB | 1 each | 8 each | all pass |
+| `cargo xtask smoke02 --mem 128` | TCG, debug, 128 MiB | 1 | 80 | **2 fail** (see below) |
+
+Excluding the 128 MiB limit run, that is **21 invocations, 29 complete QEMU boots and
+1,341 checks with no failure** (8 legacy runs x 94, 5 smoke02 runs x 113, 3 fault
+runs x 8). The 128 MiB run stopped at the Settings window; its two failed checks are
+"window created" and the dependent "scenario completed"; the serial log shows
+`Application could not start: Tiger Settings exited with status 101` (a userspace
+allocation failure) with the desktop still running.
+
+Reading the results:
+
+* **128 MiB with the full six-application scenario is a documented limit, not a
+  pass.** With Terminal, Files, Notes, About and Settings open, the kernel heap and
+  free frames run out (a failed 3.4 MB surface allocation with 1,728 free frames was
+  logged) and a later application cannot create its window. The failure is clean (an
+  error, a notification, the desktop keeps running), but 256 MiB is the smallest size
+  at which the whole scenario was shown to pass. The kernel-hosted legacy desktop
+  does pass at 128 MiB.
+* Every run is software emulation on one host. The intermittent failures found
+  earlier (above) were ones where timing mattered; the final matrix repeats the
+  scenarios to show they are stable, not to prove they cannot flake.
 
 ## What the integration checks establish
 
-* Separate low-address Rust ELF programs execute at CS 0x23 with distinct CR3s.
-* Two workers busy-loop for 350 ms without requesting yield/sleep, each receiving
-  29 timer preemptions in the representative debug run. Both preserve distinct
-  x87 and XMM15 sentinels, finish, sleep, wake and exit successfully.
-* The assertion ELF exercises ABI calls, PID, stdout, invalid/null/supervisor/
-  noncanonical/overflow/cross-page pointers, read-only output, allocation/free,
-  128 reuse/zeroing cycles, filesystem write/read/delete, sleep and child wait.
-  A delayed WAIT still obtains status after its child's memory was reaped.
-* Null read, supervisor read, text write and NX heap execution cause contained
-  page faults. Disabled SYSCALL causes #UD; CLI at CPL3 causes #GP. Their parent
-  receives the expected exit statuses while the desktop continues.
-* Reaping returns exactly the recorded number of user/page-table frames.
-* Original desktop typing, completion, redirection, mouse wheel, launcher,
-  dragging/resizing/minimise/maximise/close, Files operations, Notes and Settings
-  continue working. Notes undo/redo is checked through injected shortcuts.
-* Terminal launches a new status ELF, sends stdin, the ELF publishes its echoed
-  text through GUI_TEXT, the Processes window renders it, and kill terminates it.
-* Notes writes a 71-byte document to persistent /home, the complete VM shuts
-  down, a separate QEMU instance mounts the same disk and reopens the document.
-  Both byte count and expected content fingerprint match. The second boot
-  receives no instruction to recreate the saved document.
-* Existing deliberate kernel page-fault, guard-stack overflow and OOM tests
-  still render the real fatal screen with the expected report/backtrace.
+Everything in the original list (preemption with distinct x87/XMM state, hostile ELF
+probes, contained faults, reaped frames, desktop interaction, Notes persistence over
+a complete reboot, fatal-error screens) still holds in the legacy `smoke` runs, and
+`smoke02` additionally establishes, with all six applications as Ring 3 ELFs:
 
-Representative actual serial lines:
+* Terminal, Files, Notes, Settings, About and Processes each render from a
+  separate ELF with its own CR3; Notes and Terminal run at the same time; killing
+  Notes does not disturb the others and relaunching it reopens the saved document.
+* Typing, saving, selection, clipboard transfer between processes (Notes to Terminal
+  through a real file), drag/resize/minimise/restore of process-owned windows.
+* A six MiB file is written through the real virtio path, synced, read back
+  byte-for-byte, then verified again after a complete VM restart on the same disk.
+* A real mouse click in the isolated Settings app changes the accent, the desktop
+  repaints, the change reaches already-open applications, and the accent is still
+  in force after a complete reboot.
+* Capability denial, system-file write protection, hostile and malformed window
+  requests, queue overflow, memory/process-table/surface exhaustion and recovery,
+  crash notification (log and pixel check), and Files declining to open a known
+  binary type in the text editor. Details in [GUI_SECURITY.md](GUI_SECURITY.md).
+
+Representative serial evidence from the final tree:
 
 ```text
-process: ring3: entered pid=1 worker-a cs=0x23
-process: ring3: entered pid=2 worker-b cs=0x23
-user: pid=3 syscall-test: isolation probes PASS null write NX syscall privileged
-selftest: preemption fairness: worker-a=29 worker-b=29
-notes: saved /home/tiger/scratch.txt (71 bytes) hash=0x339978b64231ffe
+selftest: timer: ok, but only 5 of ~51 due ticks arrived (host timer coalescing); uptime is corrected from the TSC
+user: pid=22 cap-test: cap-test PASS capabilities, file-write policy and parent/child control
+desktop: notice: Application stopped: Tiger Processes exited with status 134.
+user: pid=25 exhaust-test: exhaust-test PASS memory, process table and window surfaces recover after exhaustion
+desktop: appearance changed: accent Sky
+user: pid=21 storage-test: storage-test six MiB integrity PASS bytes=6291456 hash=0xb18c45c6ce6a0685
 ```
 
-After the complete second boot:
+## Not established
 
-```text
-notes: opened /home/tiger/scratch.txt (71 bytes) hash=0x339978b64231ffe
-```
-
-The screenshot also shows the reopened text beginning with TIGER. The
-fingerprint is test evidence, not a claim of cryptographic collision resistance.
-
-![Userspace process IPC in the desktop](images/processes.png)
-![Notes document reopened after a complete reboot](images/persisted-notes.png)
+* Anything on WHPX/KVM/HVF or physical hardware, USB, GPUs or real PS/2 devices.
+* Crash consistency of the filesystem. The fault tests inject failures only at
+  simulated write-request boundaries.
+* Tiger Processes and Tiger Settings controls other than the ones named above are
+  covered by host tests of the control models, not by pointer-driven QEMU checks.
+* The `ContextMenu` control has host tests but no application uses it yet.
+* Behaviour under sustained load or long uptime; the longest run is minutes.
 
 ## Reproducing and locating evidence
 
 ```text
 cargo xtask doctor
 cargo xtask test
-cargo xtask users
-cargo xtask image
-cargo xtask image --release
-cargo xtask data-image
-cargo xtask run --tcg
-cargo xtask smoke --tcg
+cargo xtask smoke02            # isolated applications, two boots
+cargo xtask smoke              # kernel-hosted compatibility desktop, two boots
+cargo xtask smoke --fault pagefault|stack-overflow|oom
+cargo xtask smoke02 --release --mem 256
+cargo xtask smoke02 --resolution 1024x768
 ```
 
-Boot images are build/tigeros-debug.img and build/tigeros-release.img. Normal
-run uses build/data.img, created only if absent. A different persistent disk
-can be supplied with --data-image PATH. Smoke always uses its own test disk.
+Each run writes `results.txt`, `serial.log`, screenshots and its own data disk under
+`build/validation/<configuration>[-runN]/` (ignored by git). `build/claude/` holds the
+raw transcripts of the runs listed above, including the failing ones. A timed-out
+wait now reports how long it waited and the last log lines it saw.
 
-The full host transcript is build/validation/host-tests.log. Each matrix
-configuration has results.txt, serial.log, applicable reboot-serial.log,
-screenshots and the data image under build/validation/CONFIGURATION/. The
-convenient build/screenshots and smoke logs are the latest run; archived
-configuration evidence preserves earlier results. Only the named screenshots
-in a result row are evidence for that scenario.
+To debug a userspace fault with symbols, build with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` and resolve the reported `rip` with
+`addr2line` against `target/userspace/x86_64-unknown-none/debug/<program>`.
 
-Final build transcript: build/validation/final-build.log. Image and ELF
-fingerprints: build/validation/final-SHA256SUMS.txt. Final boot image SHA-256:
+## Repository state
 
-| Image | SHA-256 |
-| --- | --- |
-| tigeros-debug.img | 0b1d1ee6d31ef0e0c11789a891de9d54af20300d2b1c37d133bc86cf2de92326 |
-| tigeros-release.img | 357c4b361498fe57110466ba6584be14aad856e85cd8770341ef364a8227a2db |
-
-Userspace ELFs are under target/userspace/x86_64-unknown-none/debug/ and release/.
-xtask packages all ten under /bin/*.elf inside each boot image's initramfs.
-Release apps use ordinary optimized linking with LTO disabled to avoid a
-precompiled-core code-model mismatch; kernel release fat LTO remains enabled.
-
-## Checkpoint and limitations
-
-The repository started clean at 0fc31b5. Source changes remain in the working
-tree: the environment denies writing .git/index.lock, so staging/committing was
-attempted but could not succeed. No commit or remote publication is claimed.
-scripts/commit-verified.ps1 creates two logical commits from a normal shell
-with Git write access. Exported source/documentation patches preserve the
-checkpoint without changing repository metadata.
-
-python scripts/package.py creates build/TigerOS-development.zip containing
-the complete source snapshot, normal debug/release images, all ten native ELFs
-in both profiles, the known smoke fixture's persistent disk, real evidence and
-SHA-256 checksums. It includes new untracked source files in the patches and
-reverse-checks the patches against the current tree. It does not package an
-arbitrary normal-run user disk or modify Git metadata.
-
-This remains an early single-CPU system: the original apps/compositor are
-kernel components; graphical IPC is bounded text, not full window-server IPC.
-stdin is nonblocking and stdout is logged. No permissions/TLS/dynamic linking,
-arbitrary blocking kernel threads, general kernel-OOM containment, SMP or
-physical hardware verification. Data format is native snapshot v1 with a
-4 MiB archive cap. Interrupt-disabled synchronous I/O can delay responsiveness.
-Normal reboot persistence is proven; arbitrary power-loss/crash consistency is
-not claimed. See STATUS.md for more per-feature limits.
+Work is committed in logical steps on `main` with the code matching what was
+tested; see `git log`. `scripts/package.py` and `scripts/commit-verified.ps1` are the
+previous agent's helpers; the commit script is superseded by these commits.
