@@ -62,6 +62,40 @@ fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
     Ok(())
 }
 
+/// True once the probe's crashing window has closed and `window` regained
+/// focus afterwards. The probe reports success before the compositor reaps its
+/// windows, so typing straight away would deliver the first key to a window
+/// that is about to disappear.
+fn focus_restored_after_probe(tail: &str, window: u32) -> bool {
+    let mut closed = false;
+    for line in tail.lines() {
+        if line.contains("wm: close window ") && line.contains("GUI probe deliberate crash") {
+            closed = true;
+        } else if closed
+            && let Some(id) = line.split("wm: focus window ").nth(1).and_then(|rest| rest.trim().parse::<u32>().ok())
+        {
+            return id == window;
+        }
+    }
+    false
+}
+
+fn wait_for_probe_windows_closed(d: &mut Driver<'_>, mark: usize, window: u32) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let log = d.guest.log();
+        if log.get(mark..).is_some_and(|tail| focus_restored_after_probe(tail, window)) {
+            // Cross-process key events travel asynchronously to the owner.
+            std::thread::sleep(Duration::from_millis(150));
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return util::err("probe windows never closed and returned focus to the Terminal");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn app_identity(d: &mut Driver<'_>, window: u32, name: &str) -> Result<u64> {
     let log = d.guest.log();
     let pid = owner(&log, window).ok_or_else(|| format!("{name} window {window} has no userspace owner"))?;
@@ -224,6 +258,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let probes = d.guest.wait_after(mark, "gui isolation probes PASS ownership dimensions pointers crash cleanup", Duration::from_secs(90));
     d.report.check("malformed graphical IPC, ownership and GUI-crash cleanup probes", probes.is_ok(), probes.err().map_or(String::new(), |e| e.to_string()));
     d.expect("foreign window handles are denied before child crashes", mark, "gui child PASS foreign handles denied; deliberate UD2 follows");
+    let closed = wait_for_probe_windows_closed(&mut d, mark, terminal);
+    d.report.check("probe windows close and the Terminal regains focus", closed.is_ok(), closed.err().map_or(String::new(), |e| e.to_string()));
     let mark = d.mark(); d.type_line("run /bin/storage-test.elf")?;
     let storage = d.guest.wait_after(mark, "storage-test create PASS six MiB document synced", Duration::from_secs(180));
     d.report.check("real userspace creates and syncs a file larger than four MiB", storage.is_ok(), storage.err().map_or(String::new(), |e| e.to_string()));
@@ -269,6 +305,23 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn probe_focus_return_requires_close_before_focus() {
+        let early = "wm: focus window 1
+wm: open window 7 \"GUI probe deliberate crash\" at (1, 2)
+";
+        assert!(!focus_restored_after_probe(early, 1));
+        let closing = "wm: close window 6 \"GUI isolation probe\"
+wm: close window 7 \"GUI probe deliberate crash\"
+";
+        assert!(!focus_restored_after_probe(closing, 1));
+        let done = format!("{closing}wm: focus window 1
+");
+        assert!(focus_restored_after_probe(&done, 1));
+        assert!(!focus_restored_after_probe(&done, 2));
+        assert!(!focus_restored_after_probe(&format!("{closing}wm: focus window 10
+"), 1));
+    }
     #[test]
     fn graphical_identity_requires_real_ring3_entry() {
         let log = "process: spawn pid=41 parent=0 tiger-notes entry=0x400000 cr3=0x123000\nprocess: ring3: entered pid=41 tiger-notes cs=0x23\ngui: attached pid=41 handle=9 window=3 kind=2\n";
