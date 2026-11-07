@@ -36,6 +36,11 @@ const ENOMEM: i64 = -12;
 const EBADF: i64 = -9;
 const EPERM: i64 = -1;
 const EBUSY: i64 = -16;
+/// Rows copied per compositor lock hold. Keeps one window's composition from
+/// masking interrupts for a whole frame. Copying presents are tiled in v1 and
+/// do not promise a whole-frame snapshot, so bands need no restart state; the
+/// shared path has its own flip detection.
+const PAINT_BAND_ROWS: i32 = 32;
 
 struct UserWindow {
     handle: u64,
@@ -256,14 +261,22 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
                 return Err(EBUSY);
             }
             present.validate(w.surface.width() as u32, w.surface.height() as u32).map_err(|_| EINVAL)?;
+            // Convert whole rows so the inner loop does not re-index the
+            // surface (and bounds-check it) once per pixel. The geometry was
+            // validated above; `get` still turns a malformed transfer into an
+            // error instead of a panic.
             let dst_stride = w.surface.width() as usize;
+            let surface = w.surface.pixels_mut();
             for row in 0..height as usize {
-                let src = row * stride as usize * 4;
-                let dst = (y as usize + row) * dst_stride + x as usize;
-                for col in 0..width as usize {
+                let src_start = row * stride as usize * 4;
+                let src_end = src_start + width as usize * 4;
+                let Some(src) = data.get(src_start..src_end) else { return Err(EINVAL) };
+                let dst_start = (y as usize + row) * dst_stride + x as usize;
+                let Some(dst) = surface.get_mut(dst_start..dst_start + width as usize) else { return Err(EINVAL) };
+                for (pixel, bytes) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
                     // Client surfaces are opaque. User alpha cannot reveal
                     // stale compositor contents beneath a window.
-                    w.surface.pixels_mut()[dst + col] = u32_at(&data, src + col * 4) | 0xff00_0000;
+                    *pixel = u32::from_le_bytes(*bytes) | 0xff00_0000;
                 }
             }
             w.revision = w.revision.wrapping_add(1);
@@ -618,11 +631,35 @@ pub fn paint(handle: u64, canvas: &mut Canvas) {
         return;
     }
     let started = crate::time::tsc_now();
-    let mut server = SERVER.lock();
-    let Some(w) = server.windows.iter().find(|w| w.handle == handle) else { return };
-    canvas.blit_opaque(&w.surface, w.surface.bounds(), Point::new(0, 0));
-    let bytes = canvas.visible_local().intersection(&w.surface.bounds()).area().max(0) as u64 * 4;
-    server.paints = server.paints.saturating_add(1);
-    server.paint_micros = server.paint_micros.saturating_add(crate::time::tsc_micros_since(started));
-    server.paint_bytes = server.paint_bytes.saturating_add(bytes);
+    let (mut row, mut painted, mut found) = (0, 0u64, false);
+    // Copy a band, drop the lock, repeat. A copying present always takes the
+    // lock, so one present can never be interleaved with a band; it can only
+    // land between bands. v1 copy presents are already tile-visible, so there
+    // is no whole-frame atomicity to preserve here.
+    loop {
+        let server = SERVER.lock();
+        let Some(w) = server.windows.iter().find(|w| w.handle == handle) else { break };
+        found = true;
+        if w.shared.is_some() {
+            // The client switched to a shared surface; the next composition
+            // uses shared::paint. Do not read the now-empty private surface.
+            break;
+        }
+        let height = w.size.h;
+        if row >= height {
+            break;
+        }
+        let rows = PAINT_BAND_ROWS.min(height - row);
+        let band = Rect::new(0, row, w.size.w, rows);
+        canvas.blit_opaque(&w.surface, band, Point::new(0, row));
+        painted += canvas.visible_local().intersection(&band).area().max(0) as u64 * 4;
+        row += rows;
+        drop(server);
+    }
+    if found {
+        let mut server = SERVER.lock();
+        server.paints = server.paints.saturating_add(1);
+        server.paint_micros = server.paint_micros.saturating_add(crate::time::tsc_micros_since(started));
+        server.paint_bytes = server.paint_bytes.saturating_add(painted);
+    }
 }

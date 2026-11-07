@@ -603,6 +603,18 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
                 get("io_timeouts")
             ),
         );
+        let suppressed = number("io_suppressed_with_sleepers");
+        d.report.check(
+            "interrupt suppression never hides a sleeping waiter's completion",
+            suppressed == Some(0),
+            format!("suppressions_requested_while_sleeping={}", get("io_suppressed_with_sleepers")),
+        );
+        let sleepers = number("io_sleepers");
+        d.report.check(
+            "the sleeping-waiter suppression hold is released after I/O completes",
+            sleepers == Some(0),
+            format!("sleepers={}", get("io_sleepers")),
+        );
     }
     focus(&mut d, terminal)?;
     let mark = d.mark();

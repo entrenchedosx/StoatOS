@@ -91,6 +91,10 @@ static PEAK_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static SLEEPS: AtomicU64 = AtomicU64::new(0);
 static POLLED_WAITS: AtomicU64 = AtomicU64::new(0);
+/// Times a submit wanted to suppress interrupts while another waiter slept.
+/// The invariant is that this never happens; the counter makes a violation
+/// visible in `/sys/storage` instead of hiding a completion for a poll interval.
+static SUPPRESSED_WITH_SLEEPERS: AtomicU64 = AtomicU64::new(0);
 static IRQ_LINE: AtomicU64 = AtomicU64::new(u64::MAX);
 /// How completions reach the driver: nothing arrives (polling), the PCI INTx
 /// line through the PIC, or a message-signalled interrupt.
@@ -136,9 +140,11 @@ pub fn io_stats_text() -> alloc::string::String {
     let requests = REQUESTS.load(Ordering::Relaxed);
     let total = TOTAL_MICROS.load(Ordering::Relaxed);
     let line = IRQ_LINE.load(Ordering::Relaxed);
+    let sleepers = QUEUE.lock().as_ref().map_or(0, |queue| queue.sleepers);
     alloc::format!(
         "io_requests={requests}\nio_total_us={total}\nio_mean_us={}\nio_slowest_us={}\nio_irq_mode={}\nio_irq_line={}\nio_interrupts={}\n\
-         io_completed_in_irq={}\nio_completed_by_poll={}\nio_completed_by_spin={}\nio_sleeps={}\nio_polled_waits={}\nio_in_flight={}\nio_peak_in_flight={}\nio_timeouts={}\nio_recoveries={}\n",
+         io_completed_in_irq={}\nio_completed_by_poll={}\nio_completed_by_spin={}\n         io_sleeps={}\nio_polled_waits={}\nio_in_flight={}\nio_peak_in_flight={}\nio_timeouts={}\nio_recoveries={}\n\
+         io_suppressed_with_sleepers={}\nio_sleepers={}\n",
         total.checked_div(requests).unwrap_or(0),
         SLOWEST_MICROS.load(Ordering::Relaxed),
         match IRQ_MODE.load(Ordering::Relaxed) {
@@ -157,6 +163,8 @@ pub fn io_stats_text() -> alloc::string::String {
         PEAK_IN_FLIGHT.load(Ordering::Relaxed),
         TIMEOUTS.load(Ordering::Relaxed),
         RECOVERIES.load(Ordering::Relaxed),
+        SUPPRESSED_WITH_SLEEPERS.load(Ordering::Relaxed),
+        sleepers,
     )
 }
 
@@ -269,6 +277,9 @@ struct Queue {
     msix: bool,
     /// The available ring currently asks the device not to interrupt.
     suppressed: bool,
+    /// Waiters that have marked themselves asleep. Suppression is only legal
+    /// while this is zero: a device completion must interrupt a sleeper.
+    sleepers: usize,
 }
 
 /// The device queue, shared by the submitting threads and the interrupt handler.
@@ -327,6 +338,7 @@ impl Queue {
         self.slots = [Slot { state: SlotState::Free, started: 0, waiter: None }; SLOTS];
         self.in_flight = 0;
         self.suppressed = false;
+        self.sleepers = 0;
         IN_FLIGHT.store(0, Ordering::Relaxed);
         self.w8(REG_STATUS, 1); // ACKNOWLEDGE
         self.w8(REG_STATUS, 3); // DRIVER
@@ -396,6 +408,7 @@ impl Queue {
             dead: false,
             msix: false,
             suppressed: false,
+            sleepers: 0,
         };
         queue.handshake()?;
         // Capacity is a little-endian 64-bit field; no MSI-X vector is enabled,
@@ -438,6 +451,14 @@ impl Queue {
     /// caller holds the queue lock, so no completion can slip between the flag
     /// write and the ring check that follows it.
     fn set_interrupt_suppressed(&mut self, suppress: bool) {
+        if suppress && self.sleepers != 0 {
+            // A completion for the sleeper must still raise an interrupt. Do
+            // not let a concurrent submitter hide it behind the shared
+            // available-ring flag; make sure the device is interrupting.
+            SUPPRESSED_WITH_SLEEPERS.fetch_add(1, Ordering::Relaxed);
+            self.set_interrupt_suppressed(false);
+            return;
+        }
         if self.suppressed == suppress {
             return;
         }
@@ -610,6 +631,16 @@ fn interrupt() {
     wake.wake_all();
 }
 
+/// Releases a sleeping waiter's suppression hold. Every return path from
+/// [`wait`] must call this once after a sleep, or `sleepers` would stay above
+/// zero and permanently disable interrupt suppression.
+fn leave_sleep(queue: &mut Queue, slept: &mut bool) {
+    if *slept {
+        queue.sleepers = queue.sleepers.saturating_sub(1);
+        *slept = false;
+    }
+}
+
 /// Waits for `slot` to finish, sleeping when the caller may sleep and polling
 /// otherwise, and returns the device's status byte. A request that outlives
 /// [`REQUEST_TIMEOUT_MS`] resets the device and fails.
@@ -624,10 +655,14 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
     // Whether the last pass was a spin (not a sleep): a completion found then
     // was caught by the brief spin rather than by an interrupt or a timed wake.
     let mut spun = false;
+    let mut slept = false;
     loop {
         let mut wake = Wakeups::new();
         let mut guard = QUEUE.lock();
         let Some(queue) = guard.as_mut() else { return Err(VfsError::Io) };
+        // Back from a sleep: this waiter no longer requires interrupts to stay
+        // unsuppressed, so a submitter may suppress them again.
+        leave_sleep(queue, &mut slept);
         let reaped = queue.reap(&mut wake);
         if reaped > 0 && sleepable {
             let counter = if spun { &COMPLETED_BY_SPIN } else { &COMPLETED_BY_POLL };
@@ -641,19 +676,25 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
                     queue.take_data(slot, buffer);
                 }
                 queue.slots[slot].state = SlotState::Free;
+                leave_sleep(queue, &mut slept);
                 drop(guard);
                 if !wake.is_empty() {
                     wake.wake_all();
                 }
                 return if status == 0 { Ok(()) } else { Err(status_error(status)) };
             }
-            SlotState::Free => return Err(VfsError::Io),
+            SlotState::Free => {
+                leave_sleep(queue, &mut slept);
+                return Err(VfsError::Io);
+            }
             SlotState::Pending => {}
         }
         if queue.dead {
+            leave_sleep(queue, &mut slept);
             return Err(VfsError::Io);
         }
         if deadline.expired() {
+            leave_sleep(queue, &mut slept);
             queue.recover(&mut wake);
             drop(guard);
             if !wake.is_empty() {
@@ -688,6 +729,9 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
             queue.slots[slot].waiter = Some(crate::process::current_task());
             // Marked asleep while the queue lock (and so the interrupt handler)
             // is excluded: a completion after this point finds a sleeper to wake.
+            // While any waiter sleeps, no submitter may suppress interrupts.
+            queue.sleepers += 1;
+            slept = true;
             // Without a working completion interrupt the thread polls often.
             let interval = if IRQ_MODE.load(Ordering::Relaxed) == MODE_POLLED { POLLED_INTERVAL_MS } else { POLL_INTERVAL_MS };
             crate::process::prepare_kernel_sleep(crate::time::uptime_ms() + interval);
