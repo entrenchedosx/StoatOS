@@ -1,5 +1,8 @@
 //! The launcher (start menu): application list and power actions.
 
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use tiger_gfx::canvas::{Canvas, Paint};
 use tiger_gfx::color::Color;
 use tiger_gfx::geom::{Point, Rect};
@@ -46,6 +49,8 @@ pub struct Launcher {
     hover: Option<Item>,
     selected: usize,
     shadow: BoxShadow,
+    query: String,
+    matches: Vec<AppKind>,
 }
 
 impl Launcher {
@@ -53,7 +58,7 @@ impl Launcher {
     pub fn new(anchor_top: i32) -> Self {
         let height = PADDING + HEADER_H + AppKind::ALL.len() as i32 * ROW_H + FOOTER_H + PADDING;
         let panel = Rect::new(8, anchor_top - height - 10, WIDTH, height);
-        Self { open: false, panel, hover: None, selected: 0, shadow: BoxShadow::new(WIDTH, height, SHADOW_BLUR) }
+        Self { open: false, panel, hover: None, selected: 0, shadow: BoxShadow::new(WIDTH, height, SHADOW_BLUR), query: String::new(), matches: AppKind::ALL.to_vec() }
     }
 
     pub fn is_open(&self) -> bool {
@@ -72,6 +77,8 @@ impl Launcher {
 
     pub fn open(&mut self) {
         self.open = true;
+        self.query.clear();
+        self.matches = AppKind::ALL.to_vec();
         self.selected = 0;
         // The keyboard selection is shown as the highlighted row.
         self.hover = Some(Item::App(0));
@@ -103,7 +110,7 @@ impl Launcher {
     }
 
     fn item_at(&self, p: Point) -> Option<Item> {
-        (0..AppKind::ALL.len())
+        (0..self.matches.len())
             .find(|&i| self.row_rect(i).contains(p))
             .map(Item::App)
             .or_else(|| self.restart_rect().contains(p).then_some(Item::Restart))
@@ -121,7 +128,7 @@ impl Launcher {
     fn activate(&mut self, item: Item) -> Outcome {
         self.close();
         match item {
-            Item::App(i) => Outcome::Launch(AppKind::ALL[i]),
+            Item::App(i) => self.matches.get(i).copied().map_or(Outcome::Consumed, Outcome::Launch),
             Item::Restart => Outcome::Restart,
             Item::Shutdown => Outcome::Shutdown,
         }
@@ -165,29 +172,52 @@ impl Launcher {
         if !ev.pressed {
             return Outcome::Consumed;
         }
-        let count = AppKind::ALL.len();
+        let count = self.matches.len();
         match ev.key {
             Key::Escape | Key::LeftMeta | Key::RightMeta => {
                 damage(self.extent());
                 self.close();
             }
             Key::Down => {
+                if count == 0 { return Outcome::Consumed; }
                 self.selected = (self.selected + 1) % count;
                 self.hover = Some(Item::App(self.selected));
                 damage(self.panel);
             }
             Key::Up => {
+                if count == 0 { return Outcome::Consumed; }
                 self.selected = (self.selected + count - 1) % count;
                 self.hover = Some(Item::App(self.selected));
                 damage(self.panel);
             }
             Key::Enter | Key::KeypadEnter => {
+                if count == 0 { return Outcome::Consumed; }
                 damage(self.extent());
                 return self.activate(Item::App(self.selected));
             }
-            _ => {}
+            Key::Backspace => {
+                if ev.modifiers.ctrl() { self.query.clear(); } else { self.query.pop(); }
+                self.filter();
+                damage(self.panel);
+            }
+            _ => {
+                if let Some(ch) = ev.character && !ch.is_control() && self.query.len() + ch.len_utf8() <= 48 {
+                    self.query.push(ch);
+                    self.filter();
+                    damage(self.panel);
+                }
+            }
         }
         Outcome::Consumed
+    }
+
+    fn filter(&mut self) {
+        let query = self.query.to_ascii_lowercase();
+        self.matches = AppKind::ALL.into_iter().filter(|kind| kind.name().to_ascii_lowercase().contains(&query)
+            || kind.description().to_ascii_lowercase().contains(&query)).collect();
+        self.selected = 0;
+        self.hover = (!self.matches.is_empty()).then_some(Item::App(0));
+        crate::log::info!("desktop", "launcher search \"{}\" matches={}", self.query, self.matches.len());
     }
 
     pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
@@ -203,11 +233,12 @@ impl Launcher {
         let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
         icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
         c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "Tiger Desktop", palette::TEXT);
-        c.draw_text(Fonts::SMALL, Point::new(header.x + 56, header.y + 32), "TigerOS · kernel-hosted applications", palette::TEXT_DIM);
+        let hint = if self.query.is_empty() { "Type to search applications" } else { &self.query };
+        c.draw_text(Fonts::SMALL, Point::new(header.x + 56, header.y + 32), hint, if self.query.is_empty() { palette::TEXT_DIM } else { theme.accent });
         separator(&mut c, header.x, header.bottom() + 2, header.w);
 
         // Application rows.
-        for (i, kind) in AppKind::ALL.into_iter().enumerate() {
+        for (i, kind) in self.matches.iter().copied().enumerate() {
             let row = self.row_rect(i);
             if self.hover == Some(Item::App(i)) {
                 c.fill_rounded_rect(row, 8, palette::SURFACE_HOVER);
@@ -216,6 +247,10 @@ impl Launcher {
             icons::draw_app_icon(&mut c, kind.icon(), Rect::new(row.x + 10, row.y + (row.h - 36) / 2, 36, 36), theme);
             c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 58, row.y + 8), kind.name(), palette::TEXT);
             c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 26), kind.description(), palette::TEXT_DIM);
+        }
+        if self.matches.is_empty() {
+            let row = self.row_rect(0);
+            c.draw_text(Fonts::BODY, Point::new(row.x + 12, row.y + 16), "No matching applications", palette::TEXT_DIM);
         }
 
         // Power actions.

@@ -1,2 +1,2 @@
 TigerOS - a Rust-native operating system.
-Applications run inside the kernel; there is no user space yet.
+Ring 3 ELF programs run alongside Tiger Desktop. Try ps or open processes.

@@ -1,0 +1,16 @@
+[package]
+name = "tiger-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tiger-gfx = { path = "../tiger-gfx" }
+tiger-input = { path = "../tiger-input" }
+tiger-protocol = { path = "../tiger-protocol" }
+tiger-rt = { path = "../tiger-rt" }
+
+[lints]
+workspace = true

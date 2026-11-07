@@ -11,6 +11,7 @@ pub mod heap;
 pub mod layout;
 pub mod paging;
 pub mod selftest;
+pub mod user;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

@@ -16,6 +16,7 @@ bench = false
 
 [features]
 default = []
+legacy-desktop = []
 # Deliberately trigger a kernel page fault after boot (fault-handler smoke test).
 fault-test-pagefault = []
 # Deliberately overflow the kernel stack (guard page + double-fault smoke test).
@@ -24,6 +25,8 @@ fault-test-stack-overflow = []
 fault-test-oom = []
 
 [dependencies]
+tiger-protocol = { path = "../crates/tiger-protocol" }
+tiger-elf = { path = "../crates/tiger-elf" }
 tiger-gfx = { path = "../crates/tiger-gfx" }
 tiger-input = { path = "../crates/tiger-input" }
 tiger-vfs = { path = "../crates/tiger-vfs" }

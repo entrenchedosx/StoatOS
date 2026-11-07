@@ -2,8 +2,8 @@
 //!
 //! A small, modular monolithic x86-64 kernel written in Rust. It is booted by
 //! Limine, owns its page tables and heap, drives PS/2 input and the boot
-//! framebuffer directly, and hosts the Tiger Desktop and its applications as
-//! kernel-resident components (there is no ring-3 userspace yet).
+//! framebuffer directly, and schedules isolated Ring 3 ELF programs alongside
+//! the kernel-resident Tiger Desktop and its original applications.
 
 #![no_std]
 #![no_main]
@@ -21,12 +21,14 @@ mod drivers;
 mod fatal;
 mod faults;
 mod fs;
+mod gui;
 mod input;
 mod log;
 mod memory;
 mod panic;
 mod panic_screen;
 mod power;
+mod process;
 mod sync;
 mod sysinfo;
 mod time;
@@ -113,6 +115,7 @@ pub extern "C" fn kernel_main() -> ! {
         .map(|text| desktop::settings::Settings::from_config_text(&text))
         .unwrap_or_default();
     let mut desktop = desktop::Desktop::new(display.size(), settings);
+    process::init();
     desktop.open_app(apps::AppKind::Terminal, None, time::uptime_ms());
 
     log::info!("kernel", "boot complete");
@@ -121,13 +124,15 @@ pub extern "C" fn kernel_main() -> ! {
 
 /// The kernel event loop: input → update → repaint → sleep.
 ///
-/// This is a cooperative loop on the boot CPU, not a preemptive scheduler:
-/// applications run inside event callbacks and must return promptly.
+/// This runs as scheduler task 0 and is preemptible by userspace processes.
+/// Trusted desktop app callbacks still share this task and must return promptly.
 fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     let mut last_second = u64::MAX;
     let mut wall_clock = None;
     let mut first_frame = true;
     loop {
+        process::desktop_idle(false);
+        process::housekeeping();
         let now_ms = time::uptime_ms();
         while let Some(event) = input::pop() {
             desktop.handle_input(event, time::uptime_ms());
@@ -172,6 +177,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
         if input::has_pending() || desktop.has_damage() {
             arch::enable_interrupts();
         } else {
+            process::desktop_idle(true);
             arch::wait_for_interrupt();
         }
     }

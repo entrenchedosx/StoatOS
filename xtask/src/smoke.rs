@@ -22,6 +22,11 @@ pub struct Options {
     pub fault: Option<String>,
     /// End the scenario with a restart (verifies the reset path) instead of a shutdown.
     pub reboot: bool,
+    /// Run a preserved image without rebuilding the changing source tree.
+    pub existing_image: Option<PathBuf>,
+    pub resolution: Option<(u32, u32)>,
+    pub graphical_apps: bool,
+    pub data_mib: u32,
 }
 
 /// Accumulates named checks so one failure does not hide the others.
@@ -202,11 +207,6 @@ impl Drop for Guest {
     }
 }
 
-fn free_port() -> Result<u16> {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-    Ok(listener.local_addr()?.port())
-}
-
 pub fn run(opts: &Options) -> Result<()> {
     let fault_feature = match opts.fault.as_deref() {
         None => None,
@@ -215,22 +215,54 @@ pub fn run(opts: &Options) -> Result<()> {
         Some("oom") => Some("fault-test-oom"),
         Some(other) => return err(format!("unknown --fault {other:?}; use pagefault, stack-overflow or oom")),
     };
-    let features: Vec<&str> = fault_feature.into_iter().collect();
-    let image = crate::build_image(opts.release, &features)?;
+    let mut features: Vec<&str> = fault_feature.into_iter().collect();
+    if !opts.graphical_apps { features.push("legacy-desktop"); }
+    let image = match &opts.existing_image {
+        Some(path) if path.is_file() => path.canonicalize()?,
+        Some(path) => return err(format!("boot image does not exist: {}", path.display())),
+        None => crate::build_image_at_resolution(opts.release, &features, opts.resolution)?,
+    };
     let build = util::build_dir();
-    let shots = build.join("screenshots");
+    let boot_hash = util::sha256_hex(&std::fs::read(&image)?);
+    let label = format!(
+        "{}-{}-{}m-{}{}",
+        if opts.release { "release" } else { "debug" },
+        if opts.tcg { "tcg" } else { "auto" },
+        opts.memory_mib,
+        opts.fault.as_deref().unwrap_or(if opts.existing_image.is_some() { "baseline-v01" } else if opts.graphical_apps { "desktop02" } else { "legacy-desktop" }),
+        if opts.reboot { "-reboot" } else { "" }
+    );
+    let label = format!("{label}-disk{}m", opts.data_mib);
+    let label = if let Some((w, h)) = opts.resolution { format!("{label}-{w}x{h}") } else { label };
+    let mut evidence_dir = build.join("validation").join(&label);
+    let mut run = 1;
+    while evidence_dir.exists() {
+        run += 1;
+        evidence_dir = build.join("validation").join(format!("{label}-run{run}"));
+    }
+    std::fs::create_dir_all(&evidence_dir)?;
+    let shots = evidence_dir.join("screenshots");
     std::fs::create_dir_all(&shots)?;
     let serial = build.join("smoke-serial.log");
     let _ = std::fs::remove_file(&serial);
+    // Every smoke scenario starts with a new, isolated writable disk. A second
+    // VM below must reuse this exact image to prove persistence across reboot.
+    let mut data_image = evidence_dir.join("data.img");
+    let mut attempt = 1;
+    while data_image.exists() {
+        attempt += 1;
+        data_image = evidence_dir.join(format!("data-{attempt}.img"));
+    }
+    crate::image::ensure_data_image_mib(&data_image, opts.data_mib)?;
 
-    let port = free_port()?;
     let config = qemu::Config {
-        image,
+        image: image.clone(),
+        data_image: data_image.clone(),
         memory_mib: opts.memory_mib,
         headless: true,
         accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
         serial: qemu::Serial::File(serial.clone()),
-        qmp_port: Some(port),
+        qmp_stdio: true,
     };
     println!("booting TigerOS in QEMU (headless)...");
     let child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
@@ -238,8 +270,9 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut report = Report { rows: Vec::new() };
 
     let outcome = match opts.fault.as_deref() {
-        Some(kind) => crate::scenario::run_fault(&mut guest, port, &shots, &mut report, kind),
-        None => crate::scenario::run(&mut guest, port, &shots, &mut report, opts.reboot),
+        Some(kind) => crate::scenario::run_fault(&mut guest, &shots, &mut report, kind),
+        None if opts.graphical_apps => crate::scenario02::run(&mut guest, &shots, &mut report, opts.reboot),
+        None => crate::scenario::run(&mut guest, &shots, &mut report, opts.reboot),
     };
     if let Err(e) = &outcome {
         report.check("scenario completed", false, e.to_string());
@@ -253,8 +286,71 @@ pub fn run(opts: &Options) -> Result<()> {
         println!("--no-selftest-exit: leaving QEMU running; press Enter to stop it");
         let _ = std::io::stdin().read_line(&mut String::new());
     }
+    drop(guest); // release all handles to the disk before starting another VM
+    let mut second_boot_run = false;
+    if opts.fault.is_none() && report.failures() == 0 {
+        let serial = build.join("smoke-reboot-serial.log");
+        let _ = std::fs::remove_file(&serial);
+        let config = qemu::Config {
+            image,
+            data_image,
+            memory_mib: opts.memory_mib,
+            headless: true,
+            accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
+            serial: qemu::Serial::File(serial.clone()),
+            qmp_stdio: true,
+        };
+        println!("booting a second TigerOS VM with the same writable disk...");
+        let child = qemu::command(&config)?.spawn()?;
+        second_boot_run = true;
+        let mut guest = Guest { child, serial };
+        let outcome = if opts.graphical_apps {
+            crate::scenario02::run_persistence(&mut guest, &shots, &mut report)
+        } else {
+            crate::scenario::run_persistence(&mut guest, &shots, &mut report)
+        };
+        if let Err(e) = outcome {
+            report.check("persistence reboot scenario completed", false, e.to_string());
+            for line in guest.log().lines().rev().take(25).collect::<Vec<_>>().into_iter().rev() {
+                println!("{line}");
+            }
+        }
+    }
     println!("\n{} checks, {} failed", report.rows.len(), report.failures());
     println!("screenshots: {}", shots.display());
+    let mut evidence = format!(
+        "TigerOS QEMU integration: {} checks, {} failed\nprofile={} tcg={} memory={} MiB fault={:?} reboot={}\nuserspace_graphics={} resolution={:?} data_size={} MiB second_boot={}\nboot_image_sha256={}\n",
+        report.rows.len(),
+        report.failures(),
+        if opts.release { "release" } else { "debug" },
+        opts.tcg,
+        opts.memory_mib,
+        opts.fault,
+        opts.reboot,
+        opts.graphical_apps, opts.resolution, opts.data_mib, second_boot_run, boot_hash
+    );
+    for (name, ok, detail) in &report.rows {
+        evidence.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
+    }
+    std::fs::write(build.join(format!("test-results-{}.txt", opts.fault.as_deref().unwrap_or("desktop"))), &evidence)?;
+    // Retain each configuration's real logs/screenshots when subsequent debug,
+    // release, low-memory and fault runs update the convenient latest paths.
+    std::fs::write(evidence_dir.join("results.txt"), evidence)?;
+    std::fs::copy(build.join("smoke-serial.log"), evidence_dir.join("serial.log"))?;
+    if second_boot_run && build.join("smoke-reboot-serial.log").is_file() {
+        std::fs::copy(build.join("smoke-reboot-serial.log"), evidence_dir.join("reboot-serial.log"))?;
+    }
+    let latest_shots = build.join("screenshots");
+    std::fs::create_dir_all(&latest_shots)?;
+    for entry in std::fs::read_dir(&shots)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let belongs_to_scenario = opts.fault.as_deref().map_or(!name.starts_with("fault-"), |kind| name == format!("fault-{kind}.png"));
+        if belongs_to_scenario && entry.path().extension().is_some_and(|e| e == "png") {
+            std::fs::copy(entry.path(), latest_shots.join(entry.file_name()))?;
+        }
+    }
+    println!("test evidence: {}", evidence_dir.display());
     if report.failures() > 0 {
         return err("smoke test failed");
     }

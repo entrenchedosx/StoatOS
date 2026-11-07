@@ -9,7 +9,7 @@ use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 use tiger_util::scroll;
-use tiger_util::textbuf::{Pos, TextBuffer};
+use tiger_util::textbuf::{Pos, TextBuffer, TextHistory};
 use tiger_vfs::path;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
@@ -86,6 +86,7 @@ impl Layout {
 
 pub struct Notes {
     buffer: TextBuffer,
+    history: TextHistory,
     /// Text of the path field.
     path_text: String,
     /// Caret in the path field, as a character index.
@@ -105,17 +106,20 @@ pub struct Notes {
     pressed: Option<Target>,
     last_click: Option<(u64, Pos)>,
     discard_armed: bool,
+    close_dialog: bool,
+    close_discard: bool,
 }
 
 impl Notes {
     pub fn new(arg: Option<&str>) -> Self {
         let mut notes = Self {
             buffer: TextBuffer::new(),
+            history: TextHistory::new(&TextBuffer::new()),
             path_text: format!("{HOME}/"),
             path_caret: HOME.len() + 1,
             file: None,
             focus: Focus::Editor,
-            status: String::from("Type to edit. Ctrl+S saves to the path above (RAM filesystem)."),
+            status: String::from("Ctrl+S saves to the path above. Ctrl+Z undoes; Ctrl+Y redoes."),
             tone: Tone::Info,
             scroll_line: 0,
             scroll_col: 0,
@@ -127,6 +131,8 @@ impl Notes {
             pressed: None,
             last_click: None,
             discard_armed: false,
+            close_dialog: false,
+            close_discard: false,
         };
         if let Some(arg) = arg {
             notes.path_text = String::from(arg);
@@ -164,6 +170,7 @@ impl Notes {
             Ok(bytes) if bytes.contains(&0) => self.set_status(Tone::Error, format!("{full} looks like a binary file; not opened")),
             Ok(bytes) => {
                 self.buffer = TextBuffer::from_text(&String::from_utf8_lossy(&bytes));
+                self.history = TextHistory::new(&self.buffer);
                 self.file = Some(full.clone());
                 self.path_text = full.clone();
                 self.path_caret = self.path_text.chars().count();
@@ -172,7 +179,7 @@ impl Notes {
                 self.focus = Focus::Editor;
                 self.discard_armed = false;
                 self.set_status(Tone::Ok, format!("Opened {full} ({} bytes)", bytes.len()));
-                crate::log::info!("notes", "opened {full} ({} bytes)", bytes.len());
+                crate::log::info!("notes", "opened {full} ({} bytes) hash={:#x}", bytes.len(), content_hash(&bytes));
             }
             Err(e) => self.set_status(Tone::Error, format!("Cannot open {full}: {e}")),
         }
@@ -185,12 +192,12 @@ impl Notes {
         let text = self.buffer.to_text();
         match crate::fs::with(|vfs| vfs.write_file(&full, text.as_bytes())) {
             Ok(()) => {
-                self.buffer.mark_saved();
+                self.history.mark_saved(&mut self.buffer);
                 self.file = Some(full.clone());
                 self.path_text = full.clone();
                 self.path_caret = self.path_text.chars().count();
                 self.set_status(Tone::Ok, format!("Saved {full} ({} bytes)", text.len()));
-                crate::log::info!("notes", "saved {full} ({} bytes)", text.len());
+                crate::log::info!("notes", "saved {full} ({} bytes) hash={:#x}", text.len(), content_hash(text.as_bytes()));
             }
             Err(e) => self.set_status(Tone::Error, format!("Cannot save {full}: {e}")),
         }
@@ -202,12 +209,46 @@ impl Notes {
             return self.set_status(Tone::Error, "Unsaved changes. Press New again to discard them, or Save first.");
         }
         self.buffer = TextBuffer::new();
+        self.history = TextHistory::new(&self.buffer);
         self.file = None;
         self.scroll_line = 0;
         self.scroll_col = 0;
         self.discard_armed = false;
         self.focus = Focus::Editor;
         self.set_status(Tone::Info, "New document");
+    }
+
+    fn close_dialog_rects(&self) -> (Rect, [Rect; 3]) {
+        let rect = Rect::new((self.size.w - 340) / 2, (self.size.h - 156) / 2, 340, 156);
+        let buttons = [
+            Rect::new(rect.x + 18, rect.y + 106, 92, 32),
+            Rect::new(rect.x + 124, rect.y + 106, 92, 32),
+            Rect::new(rect.x + 230, rect.y + 106, 92, 32),
+        ];
+        (rect, buttons)
+    }
+
+    fn close_action(&mut self, action: usize, ctx: &mut AppCtx) {
+        match action {
+            0 => {
+                self.save();
+                if !self.buffer.is_modified() {
+                    self.close_dialog = false;
+                    ctx.request(super::Request::CloseWindow);
+                } else {
+                    self.close_dialog = false;
+                }
+            }
+            1 => {
+                self.close_discard = true;
+                self.close_dialog = false;
+                ctx.request(super::Request::CloseWindow);
+            }
+            _ => {
+                self.close_dialog = false;
+                self.set_status(Tone::Info, "Close cancelled; document remains open");
+            }
+        }
     }
 
     /* ----------------------------------------------------------- geometry */
@@ -316,6 +357,31 @@ impl Notes {
         let m = ev.modifiers;
         let extend = m.shift();
         let rows = self.visible_rows() as isize;
+        if m.ctrl() && matches!(ev.key, Key::Z | Key::Y) {
+            let redo = ev.key == Key::Y || extend;
+            let changed = if redo { self.history.redo(&mut self.buffer) } else { self.history.undo(&mut self.buffer) };
+            let action = if redo { "redo" } else { "undo" };
+            self.set_status(Tone::Info, if changed { format!("{action}: restored document") } else { format!("Nothing to {action}") });
+            if changed {
+                crate::log::info!(
+                    "notes",
+                    "{action}: {} bytes hash={:#x}",
+                    self.buffer.to_text().len(),
+                    content_hash(self.buffer.to_text().as_bytes())
+                );
+            }
+            self.discard_armed = false;
+            return self.ensure_cursor_visible();
+        }
+        // Keep a snapshot only for keys which can edit. One key action (such
+        // as indentation or replacing a selection) becomes one undo step.
+        let editing = if m.ctrl() {
+            matches!(ev.key, Key::X | Key::V)
+        } else {
+            matches!(ev.key, Key::Backspace | Key::Delete | Key::Enter | Key::KeypadEnter | Key::Tab)
+                || ev.character.is_some_and(|c| !c.is_control())
+        };
+        let before = editing.then(|| self.buffer.clone());
         if m.ctrl() {
             match ev.key {
                 Key::A => self.buffer.select_all(),
@@ -323,6 +389,9 @@ impl Notes {
                     if let Some(text) = self.buffer.selected_text() {
                         clipboard::set(&text);
                         self.set_status(Tone::Info, format!("Copied {} characters", text.chars().count()));
+                    } else {
+                        let pos = self.buffer.cursor();
+                        crate::log::info!("notes", "copy ignored: no selection at line={} col={}", pos.line, pos.col);
                     }
                 }
                 Key::X => {
@@ -340,6 +409,9 @@ impl Notes {
                 Key::Home => self.buffer.buffer_start(extend),
                 Key::End => self.buffer.buffer_end(extend),
                 _ => {}
+            }
+            if let Some(before) = before {
+                self.history.record(before, &mut self.buffer);
             }
             self.discard_armed = false;
             return self.ensure_cursor_visible();
@@ -375,6 +447,9 @@ impl Notes {
                     self.buffer.insert_char(c);
                 }
             }
+        }
+        if let Some(before) = before {
+            self.history.record(before, &mut self.buffer);
         }
         self.discard_armed = false;
         self.ensure_cursor_visible();
@@ -457,6 +532,10 @@ impl Notes {
     }
 }
 
+fn content_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(14_695_981_039_346_656_037u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(1_099_511_628_211))
+}
+
 impl App for Notes {
     fn kind(&self) -> AppKind {
         AppKind::Notes
@@ -471,12 +550,52 @@ impl App for Notes {
         Some(530)
     }
 
+    fn request_close(&mut self, _now_ms: u64) -> bool {
+        if self.buffer.is_modified() && !self.close_discard {
+            self.close_dialog = true;
+            self.selecting = false;
+            self.set_status(Tone::Error, "Unsaved document: choose Save, Discard or Cancel");
+            false
+        } else {
+            true
+        }
+    }
+
     fn cursor_at(&self, p: Point) -> CursorKind {
+        if self.close_dialog {
+            return CursorKind::Arrow;
+        }
         let layout = Layout::new(self.size);
         if layout.editor.contains(p) || layout.path.contains(p) { CursorKind::IBeam } else { CursorKind::Arrow }
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
+        if self.close_dialog {
+            match *event {
+                AppEvent::Key(ev) => {
+                    if ev.pressed {
+                        match ev.key {
+                            Key::S | Key::Enter | Key::KeypadEnter => self.close_action(0, ctx),
+                            Key::D => self.close_action(1, ctx),
+                            Key::C | Key::Escape => self.close_action(2, ctx),
+                            _ => {}
+                        }
+                    }
+                    ctx.invalidate();
+                    return;
+                }
+                AppEvent::Pointer(ev) => {
+                    if ev.kind == PointerKind::ButtonUp(Button::Left) {
+                        if let Some(action) = self.close_dialog_rects().1.iter().position(|rect| rect.contains(Point::new(ev.x, ev.y))) {
+                            self.close_action(action, ctx);
+                        }
+                    }
+                    ctx.invalidate();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match *event {
             AppEvent::Key(ev) => self.key(ev, ctx),
             AppEvent::Pointer(ev) => return self.pointer(ev, ctx),
@@ -624,5 +743,35 @@ impl App for Notes {
             &position,
             palette::TEXT_FAINT,
         );
+        if self.close_dialog {
+            canvas.fill_rect(canvas.bounds(), Color::BLACK.with_alpha(150));
+            let (dialog, buttons) = self.close_dialog_rects();
+            canvas.fill_rect(dialog, palette::SURFACE_RAISED);
+            canvas.stroke_rect(dialog, 1, palette::BORDER_STRONG);
+            canvas.draw_text_in(
+                Fonts::BODY,
+                Rect::new(dialog.x + 18, dialog.y + 14, 304, 28),
+                Align::Left,
+                "Save changes before closing?",
+                palette::TEXT,
+            );
+            canvas.draw_text_in(
+                Fonts::SMALL,
+                Rect::new(dialog.x + 18, dialog.y + 48, 304, 40),
+                Align::Left,
+                "S: Save   D: Discard   Esc: Cancel",
+                palette::TEXT_DIM,
+            );
+            for (i, label) in ["Save", "Discard", "Cancel"].into_iter().enumerate() {
+                widgets::button(
+                    canvas,
+                    buttons[i],
+                    label,
+                    if i == 0 { ButtonKind::Primary } else { ButtonKind::Normal },
+                    Interaction::new(false, false),
+                    theme,
+                );
+            }
+        }
     }
 }

@@ -41,6 +41,19 @@ fn profile(len: i32, blur: i32) -> Vec<u8> {
 }
 
 impl BoxShadow {
+    /// Fallible allocation for shadows of windows created by untrusted clients.
+    pub fn try_new(width: i32, height: i32, blur: i32) -> Result<Self, alloc::collections::TryReserveError> {
+        let (width, height, blur) = (width.max(0), height.max(0), blur.max(0));
+        let make_profile = |len: i32| {
+            let total = len + 2 * blur;
+            let mut values = Vec::new();
+            values.try_reserve_exact(total as usize)?;
+            values.extend((0..total).map(|k| div255(edge(k, 2 * blur) * edge(total - 1 - k, 2 * blur)) as u8));
+            Ok::<_, alloc::collections::TryReserveError>(values)
+        };
+        Ok(Self { width, height, blur, profile_x: make_profile(width)?, profile_y: make_profile(height)? })
+    }
+
     /// Shadow for a `width` x `height` box blurred by `blur` pixels on every side.
     pub fn new(width: i32, height: i32, blur: i32) -> Self {
         let (width, height, blur) = (width.max(0), height.max(0), blur.max(0));
@@ -96,6 +109,15 @@ impl Canvas<'_> {
 mod tests {
     use super::*;
     use crate::canvas::Surface;
+
+    #[test]
+    fn fallible_shadow_preserves_profile() {
+        let fallible = BoxShadow::try_new(71, 45, 12).unwrap();
+        let original = BoxShadow::new(71, 45, 12);
+        for y in -14..60 {
+            for x in -14..86 { assert_eq!(fallible.strength_at(x, y), original.strength_at(x, y)); }
+        }
+    }
 
     #[test]
     fn profile_is_symmetric_and_monotone_towards_the_middle() {

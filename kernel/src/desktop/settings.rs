@@ -1,4 +1,4 @@
-//! User-configurable desktop settings and their on-disk (RAM-filesystem) form.
+//! User-configurable desktop settings and their persistent home-file form.
 
 use alloc::string::String;
 
@@ -7,8 +7,8 @@ use tiger_util::kv::Config;
 use crate::ui::theme::{ACCENT_PRESETS, Theme};
 use crate::ui::wallpaper::WallpaperStyle;
 
-/// Where settings are stored in the (volatile) root filesystem.
-pub const CONFIG_PATH: &str = "/etc/tiger-desktop.conf";
+/// Stored alongside the user's documents on the persistent `/home` mount.
+pub const CONFIG_PATH: &str = "/home/tiger/tiger-desktop.conf";
 
 /// Lowest and highest pointer speed, in sixteenths of a pixel per mouse count.
 pub const POINTER_SPEED_RANGE: (i32, i32) = (8, 40);
@@ -62,7 +62,7 @@ impl Settings {
         config.set("pointer_speed", self.pointer_speed);
         config.set("clock_24h", self.clock_24h);
         config.set("desktop_icons", self.show_desktop_icons);
-        let mut text = String::from("# Tiger Desktop settings (stored in the RAM filesystem; lost at shutdown)\n");
+        let mut text = String::from("# Tiger Desktop settings\n");
         text.push_str(&config.render());
         text
     }

@@ -8,12 +8,14 @@
 pub mod window;
 
 use alloc::vec::Vec;
+use alloc::boxed::Box;
+use alloc::format;
 
 use tiger_gfx::canvas::Canvas;
 use tiger_gfx::geom::{Point, Rect, Region, Size};
 use tiger_input::{Button, KeyEvent, PointerEvent, PointerKind};
 
-use crate::apps::{AppEvent, AppKind, Request};
+use crate::apps::{App, AppEvent, AppKind, Request};
 use crate::desktop::settings::Settings;
 use crate::ui::cursor::CursorKind;
 use crate::ui::theme::Theme;
@@ -122,9 +124,43 @@ impl WindowManager {
 
     /// Creates and focuses a window for `kind`.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>, env: &mut Env) -> WindowId {
+        if !cfg!(feature = "legacy-desktop") && matches!(kind, AppKind::Terminal | AppKind::Files | AppKind::Notes) {
+            match crate::process::spawn_app(kind, arg) {
+                Ok(pid) => crate::log::info!("gui", "launch {} pid={pid}; waiting for user window", kind.name()),
+                Err(error) => {
+                    crate::log::warn!("gui", "cannot launch {}: {error}", kind.name());
+                    crate::gui::notify("Cannot open application", &format!("{}: {error}", kind.name()));
+                }
+            }
+            // Window attachment is asynchronous: the process creates its own
+            // surface through validated graphical IPC after reaching Ring 3.
+            return 0;
+        }
+        self.open_instance(kind, kind.create(arg), kind.default_size(), env)
+    }
+
+    pub fn open_remote(&mut self, pending: crate::gui::PendingWindow, env: &mut Env) -> WindowId {
+        let handle = pending.handle;
+        let owner = pending.owner;
+        let kind = pending.kind;
+        let app = Box::new(crate::apps::remote::RemoteApp::new(&pending));
+        let id = self.open_instance(kind, app, pending.size, env);
+        if id == 0 { return 0; }
+        if let Some(index) = self.index_of(id) {
+            let client = self.windows[index].client_rect().size();
+            self.deliver_to(id, &AppEvent::Resized(client), env, &mut Vec::new());
+        }
+        crate::log::info!("gui", "attached pid={owner} handle={handle} window={id} kind={}", kind as u32);
+        id
+    }
+
+    fn open_instance(&mut self, kind: AppKind, app: Box<dyn App>, client: Size, env: &mut Env) -> WindowId {
+        if self.windows.try_reserve(1).is_err() {
+            crate::log::warn!("wm", "open refused: window list allocation failed");
+            return 0;
+        }
         let id = self.next_id;
         self.next_id += 1;
-        let client = kind.default_size();
         let mut frame_size = Size::new(client.w + 2, client.h + TITLE_HEIGHT + 1);
         frame_size.w = frame_size.w.min(self.work_area.w - 24);
         frame_size.h = frame_size.h.min(self.work_area.h - 24);
@@ -135,8 +171,10 @@ impl WindowManager {
         let y = (self.work_area.y + 40 + step * 30).min(self.work_area.bottom() - frame_size.h - 12).max(self.work_area.y + 6);
         self.opened += 1;
 
-        let app = kind.create(arg);
-        let window = Window::new(id, kind, app, Rect::new(x, y, frame_size.w, frame_size.h));
+        let Ok(window) = Window::new(id, kind, app, Rect::new(x, y, frame_size.w, frame_size.h)) else {
+            crate::log::warn!("wm", "open refused: backing surface allocation failed");
+            return 0;
+        };
         crate::log::info!("wm", "open window {id} \"{}\" at ({x}, {y}) {}x{}", window.title, frame_size.w, frame_size.h);
         self.windows.push(window);
         self.tasks_changed = true;
@@ -162,6 +200,17 @@ impl WindowManager {
             if let Some(top) = self.windows.iter().rev().find(|w| !w.is_minimized()).map(|w| w.id) {
                 self.focus_window(top, env);
             }
+        }
+    }
+
+    /// Userspace clients receive a close event and have a bounded grace period
+    /// to finish. Actual process exit or WINDOW_DESTROY removes the native view.
+    fn request_close(&mut self, id: WindowId, env: &mut Env) {
+        let Some(index) = self.index_of(id) else { return };
+        if self.windows[index].app.request_close(env.now_ms) {
+            self.close(id, env);
+        } else {
+            self.windows[index].invalidate_all();
         }
     }
 
@@ -192,15 +241,22 @@ impl WindowManager {
         let work = self.work_area;
         let window = &mut self.windows[index];
         let old_extent = window.paint_extent();
+        let old_state = window.state;
+        let old_restore = window.restore;
         let (new_frame, new_state) = match window.state {
             WindowState::Maximized => (window.restore.take().unwrap_or(window.frame), WindowState::Normal),
             _ => {
                 window.restore = Some(window.frame);
-                (work, WindowState::Maximized)
+                (Rect::new(work.x, work.y, work.w.min(1922), work.h.min(1117)), WindowState::Maximized)
             }
         };
-        window.state = new_state;
         let resized = window.set_frame(new_frame);
+        if window.frame != new_frame {
+            window.state = old_state;
+            window.restore = old_restore;
+            return;
+        }
+        window.state = new_state;
         window.invalidate_all();
         let new_extent = window.paint_extent();
         let client = window.client_rect().size();
@@ -270,7 +326,7 @@ impl WindowManager {
     /// Closes the focused window (Alt+F4).
     pub fn close_focused(&mut self, env: &mut Env) {
         if let Some(id) = self.focus {
-            self.close(id, env);
+            self.request_close(id, env);
         }
     }
 
@@ -492,7 +548,7 @@ impl WindowManager {
                     self.grab = None;
                     if over {
                         match button {
-                            TitleButton::Close => self.close(window, env),
+                            TitleButton::Close => self.request_close(window, env),
                             TitleButton::Minimize => self.minimize(window, env),
                             TitleButton::Maximize => self.toggle_maximize(window, env),
                         }
@@ -529,12 +585,13 @@ impl WindowManager {
         let mut bottom = start.bottom();
         if edges.left {
             left = (start.x + dx).min(start.right() - min.w).max(work.x - start.w / 2);
+            left = left.max(right - 1922);
         }
         if edges.right {
-            right = (start.right() + dx).max(start.x + min.w);
+            right = (start.right() + dx).max(start.x + min.w).min(left + 1922).min(work.right());
         }
         if edges.bottom {
-            bottom = (start.bottom() + dy).max(start.y + min.h).min(work.bottom());
+            bottom = (start.bottom() + dy).max(start.y + min.h).min(work.bottom()).min(start.y + 1117);
         }
         let new = Rect::from_ltrb(left, start.y, right, bottom);
         if new == self.windows[i].frame {
@@ -559,7 +616,7 @@ impl WindowManager {
         let due: Vec<WindowId> = self
             .windows
             .iter_mut()
-            .filter(|w| !w.is_minimized())
+            .filter(|w| !w.is_minimized() || w.app.background_ticks())
             .filter_map(|w| {
                 let interval = w.app.tick_interval_ms()?;
                 if w.next_tick_ms.is_none_or(|t| now >= t) {

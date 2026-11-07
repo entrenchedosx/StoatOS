@@ -1,0 +1,133 @@
+//! One private graphical application, event queue and surface per executable.
+use crate::{
+    apps::{App, AppCtx, AppEvent, AppKind, PaintCtx, Request},
+    desktop::settings::{CONFIG_PATH, Settings},
+};
+use alloc::{format, string::String};
+use tiger_ui::{UiEvent, Window};
+
+fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings) -> bool {
+    let mut ctx = AppCtx::new(tiger_rt::time_ms() as u64, settings);
+    app.on_event(&event, &mut ctx);
+    let (requests, redraw) = ctx.finish();
+    for request in requests {
+        let result = match request {
+            Request::Open { kind, arg } => tiger_rt::launch_app(kind as usize, arg.as_deref()),
+            Request::CloseWindow => tiger_rt::exit(0),
+            Request::Shutdown => tiger_rt::power(false).map(|_| 0),
+            Request::Reboot => tiger_rt::power(true).map(|_| 0),
+        };
+        if let Err(error) = result {
+            crate::log::info!("app", "desktop request failed: {}", error.0);
+        }
+    }
+    redraw
+}
+
+/// Executes the existing application implementation entirely in Ring 3.
+pub fn run(kind: AppKind) -> ! {
+    let argument = launch_argument();
+    let mut settings = crate::fs::with(|v| v.read_file(CONFIG_PATH))
+        .ok()
+        .map(|bytes| Settings::from_config_text(&String::from_utf8_lossy(&bytes)))
+        .unwrap_or_default();
+    let mut app = kind.create(argument.as_deref());
+    let size = kind.default_size();
+    let mut window = match Window::create(&app.title(), size.w as u32, size.h as u32, kind as u32) {
+        Ok(window) => window,
+        Err(error) => {
+            tiger_rt::print(&format!("{}: window creation failed ({})\n", kind.name(), error.0));
+            tiger_rt::exit(1);
+        }
+    };
+    crate::log::info!("app", "{} running in Ring 3 PID {} handle {}", kind.name(), tiger_rt::pid(), window.handle());
+    let mut focused = true;
+    let mut redraw = true;
+    let mut last_title = String::new();
+    let mut next_tick = tiger_rt::time_ms() as u64 + app.tick_interval_ms().unwrap_or(1000);
+    loop {
+        // Bound one drain so clients with a full event queue still present.
+        for _ in 0..128 {
+            let event = match window.poll_event() {
+                Ok(Some(event)) => event,
+                Ok(None) => break,
+                Err(error) => {
+                    crate::log::info!("app", "event queue failed: {}", error.0);
+                    tiger_rt::exit(2);
+                }
+            };
+            let event = match event {
+                UiEvent::Key(key) => AppEvent::Key(key),
+                UiEvent::Pointer(pointer) => AppEvent::Pointer(pointer),
+                UiEvent::PointerLeft => AppEvent::PointerLeft,
+                UiEvent::FocusChanged(value) => {
+                    focused = value;
+                    AppEvent::FocusChanged(value)
+                }
+                UiEvent::Resized(size) => {
+                    if let Err(error) = window.resize_surface(size) {
+                        crate::log::info!("app", "surface allocation failed: {}", error.0);
+                        tiger_rt::exit(3);
+                    }
+                    redraw = true;
+                    AppEvent::Resized(size)
+                }
+                UiEvent::Close => {
+                    if app.request_close(tiger_rt::time_ms() as u64) {
+                        crate::log::info!("app", "{} closed", kind.name());
+                        tiger_rt::exit(0);
+                    }
+                    if let Err(error) = tiger_rt::window_cancel_close(window.handle()) {
+                        crate::log::info!("app", "cancel close failed: {}", error.0);
+                    }
+                    redraw = true;
+                    continue;
+                }
+                UiEvent::Overflow(_) => {
+                    crate::log::info!("app", "input queue overflow; cancelling pointer interaction");
+                    redraw = true;
+                    AppEvent::PointerLeft
+                }
+            };
+            redraw |= dispatch(app.as_mut(), event, &mut settings);
+        }
+        let now = tiger_rt::time_ms() as u64;
+        if let Some(interval) = app.tick_interval_ms() {
+            if now >= next_tick {
+                redraw |= dispatch(app.as_mut(), AppEvent::Tick, &mut settings);
+                next_tick = now.saturating_add(interval.max(1));
+            }
+        }
+        let title = app.title();
+        if title != last_title {
+            if let Err(error) = window.set_title(&title) {
+                crate::log::info!("app", "title update failed: {}", error.0);
+            }
+            last_title = title;
+        }
+        if redraw {
+            let theme = settings.theme();
+            let paint_ctx = PaintCtx { theme: &theme, settings: &settings, focused };
+            app.paint(&mut window.surface_mut().canvas(), &paint_ctx);
+            if let Err(error) = window.present() {
+                crate::log::info!("app", "surface presentation failed: {}", error.0);
+                tiger_rt::exit(4);
+            }
+            redraw = false;
+        }
+        let timeout = if app.tick_interval_ms().is_some() { next_tick.saturating_sub(tiger_rt::time_ms() as u64).min(1000) } else { 1000 };
+        if let Err(error) = window.wait(timeout) {
+            crate::log::info!("app", "event wait failed: {}", error.0);
+            tiger_rt::exit(5);
+        }
+    }
+}
+
+fn launch_argument() -> Option<String> {
+    let mut buffer = [0u8; 1024];
+    let length = tiger_rt::launch_arg(&mut buffer).ok()?;
+    if length == 0 || length > buffer.len() {
+        return None;
+    }
+    core::str::from_utf8(&buffer[..length]).ok().map(String::from)
+}

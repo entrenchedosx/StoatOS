@@ -54,9 +54,22 @@ pub fn spurious_count() -> u64 {
 /// Common Rust entry for every vector; called from the assembly stubs.
 pub extern "C" fn dispatch(frame: &mut TrapFrame) {
     let vector = frame.vector();
+    if vector == 0x80 {
+        crate::process::syscall(frame);
+        return;
+    }
+    if frame.is_user() && vector < 32 && !matches!(vector, 2 | 18) {
+        crate::process::fault(frame);
+        return;
+    }
     match vector {
         0..=31 => handle_exception(frame),
-        v if (pic::IRQ_BASE..pic::IRQ_BASE + 16).contains(&v) => handle_irq(v - pic::IRQ_BASE),
+        v if (pic::IRQ_BASE..pic::IRQ_BASE + 16).contains(&v) => {
+            handle_irq(v - pic::IRQ_BASE);
+            if v == pic::IRQ_BASE {
+                crate::process::on_timer(frame);
+            }
+        }
         VECTOR_APIC_SPURIOUS => {
             // Local APIC spurious interrupts must not be acknowledged.
             SPURIOUS_IRQS.fetch_add(1, Ordering::Relaxed);

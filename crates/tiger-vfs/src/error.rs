@@ -26,6 +26,8 @@ pub enum VfsError {
     Unsupported,
     /// The root directory or a mount point cannot be removed.
     Busy,
+    /// The backing device failed or the persistent data is corrupt.
+    Io,
 }
 
 impl fmt::Display for VfsError {
@@ -41,6 +43,7 @@ impl fmt::Display for VfsError {
             Self::NoSpace => "no space left on device",
             Self::Unsupported => "operation not supported",
             Self::Busy => "resource busy",
+            Self::Io => "storage I/O or integrity error",
         })
     }
 }

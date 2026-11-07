@@ -1,0 +1,34 @@
+//! Tiger Desktop applications compiled into isolated userspace executables.
+//!
+//! The editor, browser and shell sources are shared with the compatibility
+//! kernel applications. Only this service layer can invoke kernel interfaces.
+#![no_std]
+
+extern crate alloc;
+
+pub mod apps;
+pub mod clipboard;
+pub mod desktop;
+pub mod fs;
+pub mod process;
+pub mod runner;
+pub mod sysinfo;
+pub mod time;
+pub use tiger_ui::ui;
+
+pub mod log {
+    pub use crate::client_info as info;
+}
+
+#[macro_export]
+macro_rules! client_info {
+    ($tag:expr, $($args:tt)*) => {{
+        $crate::log_message($tag, core::format_args!($($args)*));
+    }};
+}
+
+#[doc(hidden)]
+pub fn log_message(tag: &str, args: core::fmt::Arguments<'_>) {
+    use alloc::format;
+    tiger_rt::print(&format!("{tag}: {args}\n"));
+}

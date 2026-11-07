@@ -1,7 +1,7 @@
 //! Tiger Settings: accent colour, wallpaper, desktop options and pointer speed.
 //!
 //! Every control changes the live [`Settings`]; the desktop notices the change,
-//! re-renders what depends on it and stores the result in the RAM filesystem.
+//! re-renders what depends on it and stores the result in the user's home.
 
 use alloc::format;
 use alloc::string::String;

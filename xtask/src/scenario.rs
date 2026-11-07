@@ -10,21 +10,21 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::smoke::{Guest, Report, Screenshot};
-use crate::util::Result;
+use crate::util::{self, Result};
 
 /// Geometry of the shell, as logged by the kernel.
 #[derive(Debug, Clone)]
-struct Layout {
-    screen_w: i32,
-    taskbar_y: i32,
-    launcher_button: (i32, i32),
-    launcher_row0: (i32, i32),
-    launcher_row_pitch: i32,
-    launcher_shutdown: (i32, i32),
-    title_h: i32,
-    button_w: i32,
-    button_margin: i32,
-    button_gap: i32,
+pub(crate) struct Layout {
+    pub(crate) screen_w: i32,
+    pub(crate) taskbar_y: i32,
+    pub(crate) launcher_button: (i32, i32),
+    pub(crate) launcher_row0: (i32, i32),
+    pub(crate) launcher_row_pitch: i32,
+    pub(crate) launcher_shutdown: (i32, i32),
+    pub(crate) title_h: i32,
+    pub(crate) button_w: i32,
+    pub(crate) button_margin: i32,
+    pub(crate) button_gap: i32,
 }
 
 fn token<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -36,7 +36,7 @@ fn pair(text: &str) -> Option<(i32, i32)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
-fn parse_layout(log: &str) -> Result<Layout> {
+pub(crate) fn parse_layout(log: &str) -> Result<Layout> {
     let line = log.lines().find(|l| l.contains("desktop: layout:")).ok_or("kernel never logged its layout")?;
     let get = |key: &str| token(line, key).ok_or_else(|| format!("layout line lacks {key}"));
     let num = |key: &str| -> Result<i32> { Ok(get(key)?.parse()?) };
@@ -60,7 +60,7 @@ fn parse_layout(log: &str) -> Result<Layout> {
 type Frame = (i32, i32, i32, i32);
 
 /// Id of the first window whose title contains `needle`.
-fn find_window(log: &str, needle: &str) -> Option<u32> {
+pub(crate) fn find_window(log: &str, needle: &str) -> Option<u32> {
     log.lines().find_map(|line| {
         let rest = line.split("wm: open window ").nth(1)?;
         let (id, title) = rest.split_once(' ')?;
@@ -112,24 +112,24 @@ fn window_frame(log: &str, id: u32, layout: &Layout) -> Option<Frame> {
     frame
 }
 
-struct Driver<'a> {
-    guest: &'a mut Guest,
-    qmp: Qmp,
-    layout: Layout,
-    shots: PathBuf,
-    report: &'a mut Report,
+pub(crate) struct Driver<'a> {
+    pub(crate) guest: &'a mut Guest,
+    pub(crate) qmp: Qmp,
+    pub(crate) layout: Layout,
+    pub(crate) shots: PathBuf,
+    pub(crate) report: &'a mut Report,
 }
 
 const WAIT: Duration = Duration::from_secs(20);
 
 impl Driver<'_> {
     /// Current end of the serial log: later `expect`s only look past this.
-    fn mark(&self) -> usize {
+    pub(crate) fn mark(&self) -> usize {
         self.guest.log().len()
     }
 
     /// Records whether `needle` appeared in the log after `from`.
-    fn expect(&mut self, name: &str, from: usize, needle: &str) -> bool {
+    pub(crate) fn expect(&mut self, name: &str, from: usize, needle: &str) -> bool {
         match self.guest.wait_after(from, needle, WAIT) {
             Ok(_) => {
                 self.report.check(name, true, "");
@@ -142,7 +142,7 @@ impl Driver<'_> {
         }
     }
 
-    fn shot(&mut self, name: &str) -> Result<Screenshot> {
+    pub(crate) fn shot(&mut self, name: &str) -> Result<Screenshot> {
         std::thread::sleep(Duration::from_millis(400));
         let ppm = self.shots.join(format!("{name}.ppm"));
         self.qmp.screendump(&ppm, "ppm")?;
@@ -153,23 +153,23 @@ impl Driver<'_> {
 
     /// Moves the pointer to an absolute position: pin it in the top-left
     /// corner (the kernel clamps to the screen) and travel from there.
-    fn goto(&mut self, (x, y): (i32, i32)) -> Result<()> {
+    pub(crate) fn goto(&mut self, (x, y): (i32, i32)) -> Result<()> {
         self.qmp.mouse_move(-4000, -4000)?;
         self.qmp.mouse_move(x, y)
     }
 
-    fn click_at(&mut self, p: (i32, i32)) -> Result<()> {
+    pub(crate) fn click_at(&mut self, p: (i32, i32)) -> Result<()> {
         self.goto(p)?;
         self.qmp.click("left")
     }
 
-    fn double_click_at(&mut self, p: (i32, i32)) -> Result<()> {
+    pub(crate) fn double_click_at(&mut self, p: (i32, i32)) -> Result<()> {
         self.goto(p)?;
         self.qmp.click("left")?;
         self.qmp.click("left")
     }
 
-    fn drag(&mut self, from: (i32, i32), delta: (i32, i32)) -> Result<()> {
+    pub(crate) fn drag(&mut self, from: (i32, i32), delta: (i32, i32)) -> Result<()> {
         self.goto(from)?;
         self.qmp.mouse_button("left", true)?;
         std::thread::sleep(Duration::from_millis(80));
@@ -180,19 +180,19 @@ impl Driver<'_> {
         Ok(())
     }
 
-    fn type_line(&mut self, text: &str) -> Result<()> {
+    pub(crate) fn type_line(&mut self, text: &str) -> Result<()> {
         self.qmp.type_text(text)?;
         self.qmp.send_key(&["ret"], 20)?;
         std::thread::sleep(Duration::from_millis(100));
         Ok(())
     }
 
-    fn frame(&self, id: u32) -> Result<Frame> {
+    pub(crate) fn frame(&self, id: u32) -> Result<Frame> {
         window_frame(&self.guest.log(), id, &self.layout).ok_or_else(|| format!("no frame logged for window {id}").into())
     }
 
     /// Centre of title-bar button `slot` (0 = close, 1 = maximise, 2 = minimise).
-    fn title_button(&self, id: u32, slot: i32) -> Result<(i32, i32)> {
+    pub(crate) fn title_button(&self, id: u32, slot: i32) -> Result<(i32, i32)> {
         let (x, y, w, _) = self.frame(id)?;
         let l = &self.layout;
         let left = w - l.button_margin - l.button_w * (slot + 1) - l.button_gap * slot;
@@ -200,16 +200,17 @@ impl Driver<'_> {
     }
 
     /// A point on a window's title bar clear of its icon and buttons.
-    fn title_point(&self, id: u32) -> Result<(i32, i32)> {
+    pub(crate) fn title_point(&self, id: u32) -> Result<(i32, i32)> {
         let (x, y, _, _) = self.frame(id)?;
         Ok((x + 130, y + self.layout.title_h / 2))
     }
 }
 
 /// Runs the whole scenario.
-pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, reboot: bool) -> Result<()> {
+pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -> Result<()> {
     // ---- boot ----
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    verify_userspace(guest, report)?;
     let log = guest.log();
     for (name, needle) in [
         ("exceptions: GDT/TSS/IDT + breakpoint handled", "exceptions: ok"),
@@ -226,7 +227,7 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, rebo
     report.check("no kernel panic during boot", !log.contains("KERNEL PANIC") && !log.contains("KERNEL EXCEPTION"), "");
 
     let layout = parse_layout(&log)?;
-    let qmp = Qmp::connect(port, Duration::from_secs(10))?;
+    let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
 
     let boot = d.shot("01-boot")?;
@@ -302,6 +303,10 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, rebo
     let original = std::fs::metadata(crate::util::repo_root().join("assets/initramfs/home/tiger/scratch.txt"))?.len() as usize;
     let mark = d.mark();
     d.qmp.type_text("TIGER ")?;
+    d.qmp.send_key(&["ctrl", "z"], 40)?;
+    d.expect("Notes: Ctrl+Z undoes an edit", mark, "notes: undo:");
+    d.qmp.send_key(&["ctrl", "y"], 40)?;
+    d.expect("Notes: Ctrl+Y restores the edit", mark, "notes: redo:");
     d.qmp.send_key(&["ctrl", "s"], 40)?;
     d.expect(
         "Notes: typed text is saved to the file system",
@@ -420,6 +425,35 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, rebo
     let sysfs = d.shot("09-sysfs")?;
     d.report.check("terminal shows /sys output", about.diff_pixels(&sysfs) > 10_000, "");
 
+    // ---- native application launch, graphical IPC and process lifecycle ----
+    let mark = d.mark();
+    d.type_line("ps")?;
+    d.expect("terminal lists real process metadata", mark, "terminal: exec: ps");
+    let mark = d.mark();
+    d.type_line("run /bin/tiger-status.elf")?;
+    d.expect("terminal launches an external Rust ELF", mark, "terminal: started PID ");
+    let launched = d
+        .guest
+        .log()
+        .get(mark..)
+        .and_then(|tail| tail.lines().find_map(|line| line.split("terminal: started PID ").nth(1)?.split(':').next()?.parse::<u32>().ok()))
+        .ok_or("launched native application PID missing from log")?;
+    let mark = d.mark();
+    d.type_line(&format!("send {launched} Hello from Tiger Terminal"))?;
+    d.expect("terminal routes standard input to a userspace process", mark, &format!("terminal: queued input PID {launched}"));
+    d.expect("userspace runtime consumes actual standard input", mark, "tiger-status stdin received");
+    let mark = d.mark();
+    d.type_line("open processes")?;
+    d.expect("desktop opens the native application monitor", mark, "Tiger Processes");
+    let processes = find_window(&d.guest.log(), "Tiger Processes").ok_or("process monitor window missing")?;
+    let process_shot = d.shot("09b-processes")?;
+    d.report.check("process monitor and userspace text IPC rendered", sysfs.diff_pixels(&process_shot) > 10_000, "09b-processes.png");
+    d.click_at(d.title_button(processes, 0)?)?;
+    d.click_at(d.title_point(top)?)?;
+    let mark = d.mark();
+    d.type_line(&format!("kill {launched}"))?;
+    d.expect("terminal terminates the launched userspace process", mark, &format!("terminal: terminated PID {launched}"));
+
     if reboot {
         // ---- restart through the terminal: real 8042 reset ----
         let top = find_window(&d.guest.log(), "Terminal").ok_or("terminal window missing")?;
@@ -458,9 +492,95 @@ pub fn run(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, rebo
     Ok(())
 }
 
+/// The kernel summary is emitted only after real Ring 3 workers, syscall and
+/// page-fault tests complete and their address spaces have been reclaimed.
+pub(crate) fn verify_userspace(guest: &mut Guest, report: &mut Report) -> Result<()> {
+    guest.wait_for("userspace: verified", Duration::from_secs(60))?;
+    let log = guest.log();
+    for (name, needle) in [
+        ("standalone ELF applications enter Ring 3", "ring3: entered"),
+        ("first independently scheduled userspace worker completes", "worker-a status=0 preemptions="),
+        ("second independently scheduled userspace worker completes", "worker-b status=0 preemptions="),
+        ("userspace syscall and pointer validation tests", "syscall-test PASS pointers filesystem allocation sleep ABI"),
+        ("hostile ELF isolation (null, readonly, NX, SYSCALL, CLI)", "isolation probes PASS null write NX syscall privileged"),
+        ("userspace page fault contained", "fault contained: pid="),
+        ("terminated processes release address-space frames", "reaped pid="),
+        ("preemption, sleep, IPC and lifecycle boot checks", "userspace: verified"),
+        ("separate writable disk mounted", "persistent /home mounted"),
+    ] {
+        report.check(name, log.contains(needle), "");
+    }
+    report.check("x87 and XMM15 state isolated between both workers", log.matches("worker FPU isolation PASS x87 XMM15").count() >= 2, "");
+    let preemptions = |name: &str| {
+        log.lines()
+            .find_map(|line| line.split(&format!("{name} status=0 preemptions=")).nth(1)?.split_whitespace().next()?.parse::<u64>().ok())
+    };
+    let (a, b) = (preemptions("worker-a").unwrap_or(0), preemptions("worker-b").unwrap_or(0));
+    report.check(
+        "both workers receive fair timer preemption",
+        a >= 2 && b >= 2 && a.min(b) * 2 >= a.max(b),
+        format!("worker-a={a}, worker-b={b}"),
+    );
+    Ok(())
+}
+
+pub(crate) fn note_fingerprint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// A complete second boot, after the first emulator has powered off. Open the
+/// document saved by Notes and verify its content fingerprint, not merely its
+/// filename or length. This boot receives no command to recreate that content.
+pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
+    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    verify_userspace(guest, report)?;
+    let log = guest.log();
+    report.check("second boot remains free of kernel exceptions", !log.contains("KERNEL PANIC") && !log.contains("KERNEL EXCEPTION"), "");
+    let layout = parse_layout(&log)?;
+    let qmp = Qmp::from_child(&mut guest.child)?;
+    let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
+    let original = std::fs::read_to_string(util::repo_root().join("assets/initramfs/home/tiger/scratch.txt"))?;
+    let expected = format!("TIGER {}", original.replace("\r\n", "\n").replace('\r', "\n"));
+    let mark = d.mark();
+    d.type_line("open notes /home/tiger/scratch.txt")?;
+    d.expect(
+        "Notes reopens the document after a complete reboot",
+        mark,
+        &format!("notes: opened /home/tiger/scratch.txt ({} bytes)", expected.len()),
+    );
+    d.expect("reopened document has exactly the saved content", mark, &format!("hash={:#x}", note_fingerprint(expected.as_bytes())));
+    let screenshot = d.shot("10-persisted-notes")?;
+    d.report.check(
+        "persisted Notes document painted after reboot",
+        screenshot.distinct_colors() > 300 && screenshot.lit_fraction() > 0.9,
+        "10-persisted-notes.png",
+    );
+    // Finish with a real power-off again, leaving the data image intact.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "alt", "t"], 40)?;
+    std::thread::sleep(Duration::from_millis(200));
+    d.type_line("shutdown")?;
+    d.expect("second boot performs ACPI shutdown", mark, "ACPI S5");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let exited = loop {
+        if d.guest.child.try_wait()?.is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    d.report.check("second VM powers off cleanly", exited, "");
+    if !exited {
+        d.qmp.quit();
+    }
+    Ok(())
+}
+
 /// Smoke scenario for a kernel built with a deliberate fault: verifies the
 /// diagnostics, the on-screen report and (for stack overflow) the guard page.
-pub fn run_fault(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report, kind: &str) -> Result<()> {
+pub fn run_fault(guest: &mut Guest, shots: &Path, report: &mut Report, kind: &str) -> Result<()> {
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
     guest.wait_for("*** system halted ***", Duration::from_secs(180))?;
     let log = guest.log();
@@ -482,7 +602,7 @@ pub fn run_fault(guest: &mut Guest, port: u16, shots: &Path, report: &mut Report
     }
     report.check("kernel halted instead of continuing", log.contains("*** system halted ***"), "");
 
-    let mut qmp = Qmp::connect(port, Duration::from_secs(10))?;
+    let mut qmp = Qmp::from_child(&mut guest.child)?;
     std::thread::sleep(Duration::from_millis(500));
     let ppm = shots.join(format!("fault-{kind}.ppm"));
     qmp.screendump(&ppm, "ppm")?;

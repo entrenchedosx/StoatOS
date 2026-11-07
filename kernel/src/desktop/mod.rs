@@ -18,7 +18,7 @@ use tiger_gfx::geom::{Point, Rect, Region, Size};
 use tiger_input::{Button, InputEvent, Key, KeyEvent, PointerEvent, PointerKind};
 use tiger_util::datetime::DateTime;
 
-use crate::apps::AppKind;
+use crate::apps::{AppKind, Request};
 use crate::drivers::ps2;
 use crate::ui::cursor::{CursorKind, Cursors};
 use crate::ui::theme::Theme;
@@ -334,6 +334,21 @@ impl Desktop {
 
     /// Advances timers, repaints dirty windows and applies changed settings.
     pub fn update(&mut self, now_ms: u64, uptime_secs: u64, wall_clock: Option<DateTime>) {
+        for request in crate::process::take_shell_requests() {
+            match request {
+                Request::Open { kind, arg } => self.open_app(kind, arg.as_deref(), now_ms),
+                Request::Shutdown => self.actions.push(SystemAction::Shutdown),
+                Request::Reboot => self.actions.push(SystemAction::Reboot),
+                Request::CloseWindow => {},
+            }
+        }
+        for pending in crate::gui::take_pending() {
+            if crate::process::is_alive(pending.owner) {
+                self.wm.open_remote(pending, &mut env!(self, now_ms));
+            } else {
+                crate::gui::destroy_local(pending.handle);
+            }
+        }
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
         if self.settings != self.applied {
             self.apply_settings();
@@ -344,6 +359,9 @@ impl Desktop {
         if self.wm.take_tasks_changed() {
             let bar = self.taskbar.rect();
             self.damage(bar);
+            for (id, rect) in self.taskbar.task_rects(self.wm.windows()) {
+                crate::log::info!("desktop", "task window={id} rect={},{},{},{}", rect.x, rect.y, rect.w, rect.h);
+            }
         }
         // Keep the labelled uptime and clock in the tray current.
         let minute = wall_clock.map(|t| t.minute);
