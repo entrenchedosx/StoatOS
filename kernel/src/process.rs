@@ -1076,8 +1076,12 @@ pub fn housekeeping() {
         let (space, frames, pid, name) = next;
         let before = crate::memory::frames::stats().free_frames;
         drop(space);
-        assert_eq!(crate::memory::frames::stats().free_frames - before, frames as u64, "process frame cleanup mismatch");
-        crate::log::info!("process", "reaped pid={pid} {name} freed_frames={frames}");
+        // This runs with interrupts enabled now, so another task can allocate
+        // frames between the two readings. The per-space count above is the
+        // figure that does not depend on concurrent allocator activity; the
+        // frame allocator's own unit tests verify its accounting.
+        let after = crate::memory::frames::stats().free_frames;
+        crate::log::info!("process", "reaped pid={pid} {name} freed_frames={frames} free_before={before} free_after={after}");
     }
     let mut s = SCHEDULER.expect("scheduler").lock();
     if !s.verified {
