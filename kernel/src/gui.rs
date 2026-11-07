@@ -1,0 +1,413 @@
+//! Bounded graphical IPC. Users own private pixels; the compositor only sees
+//! validated copies. No user pointer survives a syscall and no kernel surface
+//! is mapped into an application's address space.
+
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use tiger_gfx::canvas::{Canvas, Surface};
+use tiger_gfx::geom::{Point, Rect, Size};
+use tiger_protocol::{CreateSpec, Event, PresentSpec};
+
+use crate::apps::AppKind;
+use crate::memory::user::AddressSpace;
+use crate::sync::SpinLock;
+
+const MAX_WINDOWS: usize = 8;
+const MAX_OWNER_WINDOWS: usize = 4;
+const MAX_SURFACE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CLIPBOARD: usize = 64 * 1024;
+const EVENT_CAPACITY: usize = 64;
+const EINVAL: i64 = -22;
+const EFAULT: i64 = -14;
+const ENOMEM: i64 = -12;
+const EBADF: i64 = -9;
+const EPERM: i64 = -1;
+
+struct UserWindow {
+    handle: u64,
+    owner: u64,
+    kind: AppKind,
+    title: String,
+    surface: Surface,
+    revision: u64,
+    pending: bool,
+    events: VecDeque<Event>,
+    overflows: u32,
+    close_cancel_epoch: u64,
+    damage: Rect,
+}
+
+struct Server {
+    windows: Vec<UserWindow>,
+    next_handle: u64,
+    surface_bytes: usize,
+    notices: Vec<Notification>,
+    presents: u64,
+    copied_pixels: u64,
+}
+
+static SERVER: SpinLock<Server> = SpinLock::new("gui", Server { windows: Vec::new(), next_handle: 1, surface_bytes: 0, notices: Vec::new(), presents: 0, copied_pixels: 0 });
+
+pub struct Notification {
+    pub title: String,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stats {
+    pub windows: usize,
+    pub surface_bytes: usize,
+    pub presents: u64,
+    pub copied_pixels: u64,
+}
+
+/// Window awaiting attachment to the native window manager.
+pub struct PendingWindow {
+    pub handle: u64,
+    pub owner: u64,
+    pub kind: AppKind,
+    pub size: Size,
+}
+
+fn dimensions(width: u32, height: u32) -> Result<usize, i64> {
+    if !(64..=1920).contains(&width) || !(64..=1080).contains(&height) {
+        return Err(EINVAL);
+    }
+    Ok(width as usize * height as usize * 4)
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+fn u64_at(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
+}
+fn bytes_in(space: &AddressSpace, address: u64, length: usize) -> Result<Vec<u8>, i64> {
+    if !space.validate(address, length, false) {
+        return Err(EFAULT);
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(length).map_err(|_| ENOMEM)?;
+    data.resize(length, 0);
+    space.copy_in(address, &mut data).map_err(|_| EFAULT)?;
+    Ok(data)
+}
+
+fn owned(server: &mut Server, pid: u64, handle: u64) -> Result<&mut UserWindow, i64> {
+    let window = server.windows.iter_mut().find(|w| w.handle == handle).ok_or(EBADF)?;
+    if window.owner != pid {
+        return Err(EPERM);
+    }
+    Ok(window)
+}
+
+/// Called with the scheduler lock held. This function never acquires it, blocks,
+/// calls back into process management, or trusts a raw user address.
+pub fn syscall(pid: u64, space: &AddressSpace, number: u64, a: u64, b: u64, c: u64, _d: u64) -> Result<i64, i64> {
+    match number {
+        16 => {
+            if b != 112 {
+                return Err(EINVAL);
+            }
+            let mut spec = [0u8; 112];
+            space.copy_in(a, &mut spec).map_err(|_| EFAULT)?;
+            let mut title_bytes = [0u8; 96];
+            title_bytes.copy_from_slice(&spec[16..]);
+            let create = CreateSpec { width: u32_at(&spec, 0), height: u32_at(&spec, 4), kind: u32_at(&spec, 8), flags: u32_at(&spec, 12), title: title_bytes };
+            create.validate().map_err(|_| EINVAL)?;
+            let (width, height) = (create.width, create.height);
+            let bytes = dimensions(width, height)?;
+            let kind = *AppKind::ALL.get(create.kind as usize).ok_or(EINVAL)?;
+            let title = create.title().map_err(|_| EINVAL)?;
+            let title = String::from(if title.is_empty() { kind.name() } else { title });
+            let mut server = SERVER.lock();
+            if server.windows.len() >= MAX_WINDOWS
+                || server.windows.iter().filter(|w| w.owner == pid).count() >= MAX_OWNER_WINDOWS
+                || bytes > MAX_SURFACE_BYTES.saturating_sub(server.surface_bytes)
+            {
+                return Err(-28);
+            }
+            // Reserve before publishing a handle; malformed/OOM clients cannot
+            // trigger the global allocation-failure handler through surfaces.
+            server.windows.try_reserve(1).map_err(|_| ENOMEM)?;
+            let mut events = VecDeque::new();
+            events.try_reserve_exact(EVENT_CAPACITY).map_err(|_| ENOMEM)?;
+            let surface = Surface::try_new(width as i32, height as i32).map_err(|_| ENOMEM)?;
+            let handle = server.next_handle;
+            server.next_handle = server.next_handle.checked_add(1).ok_or(-28)?;
+            server.surface_bytes += bytes;
+            server.windows.push(UserWindow { handle, owner: pid, kind, title, surface, revision: 1, pending: true, events, overflows: 0, close_cancel_epoch: 0, damage: Rect::new(0, 0, width as i32, height as i32) });
+            crate::log::info!("gui", "create pid={pid} handle={handle} client={width}x{height} kind={}", kind as u32);
+            Ok(handle as i64)
+        }
+        17 => {
+            let mut server = SERVER.lock();
+            owned(&mut server, pid, a)?;
+            remove(&mut server, a);
+            Ok(0)
+        }
+        18 => {
+            if c != 40 {
+                return Err(EINVAL);
+            }
+            let mut spec = [0u8; 40];
+            space.copy_in(b, &mut spec).map_err(|_| EFAULT)?;
+            let (x, y, width, height, stride, format) =
+                (u32_at(&spec, 0), u32_at(&spec, 4), u32_at(&spec, 8), u32_at(&spec, 12), u32_at(&spec, 16), u32_at(&spec, 20));
+            let (pixels, byte_len) = (u64_at(&spec, 24), u64_at(&spec, 32));
+            let present = PresentSpec { x, y, w: width, h: height, stride, format, pixels, byte_len };
+            {
+                let mut server = SERVER.lock();
+                let w = owned(&mut server, pid, a)?;
+                present.validate(w.surface.width() as u32, w.surface.height() as u32).map_err(|_| EINVAL)?;
+            }
+            // Validate the entire transfer before modifying compositor pixels.
+            let data = bytes_in(space, pixels, byte_len as usize)?;
+            let mut server = SERVER.lock();
+            let w = owned(&mut server, pid, a)?;
+            let dst_stride = w.surface.width() as usize;
+            for row in 0..height as usize {
+                let src = row * stride as usize * 4;
+                let dst = (y as usize + row) * dst_stride + x as usize;
+                for col in 0..width as usize {
+                    // Client surfaces are opaque. User alpha cannot reveal
+                    // stale compositor contents beneath a window.
+                    w.surface.pixels_mut()[dst + col] = u32_at(&data, src + col * 4) | 0xff00_0000;
+                }
+            }
+            w.revision = w.revision.wrapping_add(1);
+            w.damage = w.damage.union(&Rect::new(x as i32, y as i32, width as i32, height as i32));
+            server.presents = server.presents.saturating_add(1);
+            server.copied_pixels = server.copied_pixels.saturating_add(width as u64 * height as u64);
+            Ok(0)
+        }
+        19 => {
+            if c != 32 {
+                return Err(EINVAL);
+            }
+            if !space.validate(b, 32, true) {
+                return Err(EFAULT);
+            }
+            let mut server = SERVER.lock();
+            let w = owned(&mut server, pid, a)?;
+            let Some(event) = w.events.front() else { return Ok(0) };
+            let words =
+                [event.kind, event.flags, event.a as u32, event.b as u32, event.c as u32, event.d as u32, event.text, event.reserved];
+            let mut bytes = [0u8; 32];
+            for (n, value) in words.into_iter().enumerate() {
+                bytes[n * 4..n * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            space.copy_out(b, &bytes).map_err(|_| EFAULT)?;
+            w.events.pop_front();
+            Ok(1)
+        }
+        20 => {
+            if c >= 96 {
+                return Err(EINVAL);
+            }
+            let data = bytes_in(space, b, c as usize)?;
+            let title = core::str::from_utf8(&data).map_err(|_| EINVAL)?;
+            if title.contains('\0') {
+                return Err(EINVAL);
+            }
+            let mut server = SERVER.lock();
+            let w = owned(&mut server, pid, a)?;
+            w.title.clear();
+            w.title.push_str(title);
+            w.revision = w.revision.wrapping_add(1);
+            Ok(0)
+        }
+        21 => {
+            if b > MAX_CLIPBOARD as u64 {
+                return Err(EINVAL);
+            }
+            let data = bytes_in(space, a, b as usize)?;
+            let text = core::str::from_utf8(&data).map_err(|_| EINVAL)?;
+            crate::clipboard::set(text);
+            Ok(0)
+        }
+        22 => {
+            if b > MAX_CLIPBOARD as u64 {
+                return Err(EINVAL);
+            }
+            if !space.validate(a, b as usize, true) {
+                return Err(EFAULT);
+            }
+            let text = crate::clipboard::get();
+            if text.len() > b as usize {
+                return Err(-28);
+            }
+            space.copy_out(a, text.as_bytes()).map_err(|_| EFAULT)?;
+            Ok(text.len() as i64)
+        }
+        39 => {
+            let mut server = SERVER.lock();
+            let w = owned(&mut server, pid, a)?;
+            w.close_cancel_epoch = w.close_cancel_epoch.wrapping_add(1);
+            Ok(0)
+        }
+        _ => Err(-38),
+    }
+}
+
+fn remove(server: &mut Server, handle: u64) {
+    if let Some(index) = server.windows.iter().position(|w| w.handle == handle) {
+        let w = server.windows.remove(index);
+        server.surface_bytes -= w.surface.pixels().len() * 4;
+        crate::log::info!("gui", "destroy pid={} handle={handle} bytes_remaining={}", w.owner, server.surface_bytes);
+    }
+}
+
+/// Safe to call under the process lock: cleanup never wakes a task.
+pub fn owner_exit(pid: u64) {
+    let mut server = SERVER.lock();
+    while let Some(handle) = server.windows.iter().find(|w| w.owner == pid).map(|w| w.handle) {
+        remove(&mut server, handle);
+    }
+}
+
+/// Nonzero graphical-client exits surface as native notifications. Identity is
+/// captured before reclaiming the surface; this function never calls process
+/// management and is safe under the scheduler lock.
+pub fn owner_exit_with_status(pid: u64, status: i64) {
+    let mut server = SERVER.lock();
+    if status != 0 && status != 137 {
+        let name = server.windows.iter().find(|w| w.owner == pid).map(|w| w.kind.name());
+        if let Some(name) = name {
+            push_notice(&mut server, "Application stopped", &format!("{name} exited with status {status}."));
+        }
+    }
+    while let Some(handle) = server.windows.iter().find(|w| w.owner == pid).map(|w| w.handle) { remove(&mut server, handle); }
+}
+
+fn push_notice(server: &mut Server, title: &str, message: &str) {
+    if server.notices.len() == 8 { server.notices.remove(0); }
+    if server.notices.try_reserve(1).is_err() { return; }
+    let bounded = |text: &str, max: usize| {
+        let mut end = text.len().min(max);
+        while !text.is_char_boundary(end) { end -= 1; }
+        String::from(&text[..end])
+    };
+    server.notices.push(Notification { title: bounded(title, 64), message: bounded(message, 180) });
+}
+
+pub fn notify(title: &str, message: &str) { push_notice(&mut SERVER.lock(), title, message); }
+pub fn take_notifications() -> Vec<Notification> { core::mem::take(&mut SERVER.lock().notices) }
+pub fn stats() -> Stats {
+    let server = SERVER.lock();
+    Stats { windows: server.windows.len(), surface_bytes: server.surface_bytes, presents: server.presents, copied_pixels: server.copied_pixels }
+}
+
+pub fn broadcast_settings_changed() {
+    let handles: Vec<u64> = SERVER.lock().windows.iter().map(|w| w.handle).collect();
+    for handle in handles { enqueue_event(handle, Event { kind: 8, ..Event::default() }); }
+}
+
+pub fn destroy_local(handle: u64) {
+    remove(&mut SERVER.lock(), handle);
+}
+pub fn exists(handle: u64) -> bool {
+    SERVER.lock().windows.iter().any(|w| w.handle == handle)
+}
+
+/// Scheduler uses this before sleeping with interrupts masked. Checking under
+/// its existing lock makes the subsequent blocked-state transition atomic.
+pub fn has_events(pid: u64, handle: u64) -> Result<bool, i64> {
+    Ok(!owned(&mut SERVER.lock(), pid, handle)?.events.is_empty())
+}
+
+pub fn take_pending() -> Vec<PendingWindow> {
+    let mut server = SERVER.lock();
+    server
+        .windows
+        .iter_mut()
+        .filter(|w| w.pending)
+        .map(|w| {
+            w.pending = false;
+            PendingWindow { handle: w.handle, owner: w.owner, kind: w.kind, size: w.surface.size() }
+        })
+        .collect()
+}
+
+/// Focus, input, close and resize producers are desktop code. Always drop the
+/// GUI lock before waking a scheduler task (opposite syscall acquisition order).
+pub fn enqueue_event(handle: u64, event: Event) {
+    let pid = {
+        let mut server = SERVER.lock();
+        let Some(w) = server.windows.iter_mut().find(|w| w.handle == handle) else { return };
+        // Consecutive motion/resize messages are replaceable; keys and buttons
+        // remain ordered. On overflow notify clients to reset capture/modifiers.
+        if matches!(event.kind, 2 | 4)
+            && (event.kind != 2 || event.c == 0)
+            && let Some(last) = w.events.back_mut()
+            && last.kind == event.kind
+            && (event.kind != 2 || last.c == 0)
+        {
+            *last = event;
+        } else {
+            if w.events.len() >= EVENT_CAPACITY {
+                w.overflows = w.overflows.saturating_add(w.events.len() as u32);
+                w.events.clear();
+                w.events.push_back(Event::overflow(w.overflows));
+            }
+            w.events.push_back(event);
+        }
+        w.owner
+    };
+    crate::process::wake_gui(pid);
+}
+
+/// Reallocation remains subject to the same global quota as initial creation.
+/// Failed resize keeps the previous pixels and reports the usable size back.
+pub fn resize(handle: u64, requested: Size) {
+    let actual = {
+        let mut server = SERVER.lock();
+        let Some(index) = server.windows.iter().position(|w| w.handle == handle) else { return };
+        let old = server.windows[index].surface.size();
+        if old == requested {
+            return;
+        }
+        let old_bytes = server.windows[index].surface.pixels().len() * 4;
+        let replacement = dimensions(requested.w as u32, requested.h as u32)
+            .ok()
+            .filter(|&bytes| bytes <= MAX_SURFACE_BYTES - server.surface_bytes + old_bytes)
+            .and_then(|bytes| Surface::try_new(requested.w, requested.h).ok().map(|surface| (bytes, surface)));
+        if let Some((bytes, surface)) = replacement {
+            server.surface_bytes = server.surface_bytes - old_bytes + bytes;
+            let w = &mut server.windows[index];
+            w.surface = surface;
+            w.revision = w.revision.wrapping_add(1);
+            w.damage = Rect::new(0, 0, requested.w, requested.h);
+            requested
+        } else {
+            old
+        }
+    };
+    enqueue_event(handle, Event::resize(actual.w as u32, actual.h as u32));
+}
+
+pub fn revision(handle: u64) -> Option<u64> {
+    SERVER.lock().windows.iter().find(|w| w.handle == handle).map(|w| w.revision)
+}
+pub fn title(handle: u64) -> Option<String> {
+    SERVER.lock().windows.iter().find(|w| w.handle == handle).map(|w| w.title.clone())
+}
+
+pub fn close_cancel_epoch(handle: u64) -> Option<u64> {
+    SERVER.lock().windows.iter().find(|w| w.handle == handle).map(|w| w.close_cancel_epoch)
+}
+
+pub fn take_damage(handle: u64) -> Option<Rect> {
+    let mut server = SERVER.lock();
+    let w = server.windows.iter_mut().find(|w| w.handle == handle)?;
+    if w.damage.is_empty() { None } else { Some(core::mem::replace(&mut w.damage, Rect::new(0, 0, 0, 0))) }
+}
+
+pub fn paint(handle: u64, canvas: &mut Canvas) {
+    let server = SERVER.lock();
+    if let Some(w) = server.windows.iter().find(|w| w.handle == handle) {
+        canvas.blit_opaque(&w.surface, w.surface.bounds(), Point::new(0, 0));
+    }
+}

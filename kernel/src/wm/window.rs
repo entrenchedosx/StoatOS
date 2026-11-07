@@ -88,6 +88,7 @@ pub struct Window {
     surface: Surface,
     shadow: BoxShadow,
     pub(super) dirty_client: bool,
+    full_client: bool,
     pub(super) dirty_frame: bool,
     pub(super) next_tick_ms: Option<u64>,
     /// Set when the title changed; the manager clears it and refreshes the taskbar.
@@ -95,10 +96,10 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(id: WindowId, kind: AppKind, app: Box<dyn App>, frame: Rect) -> Self {
+    pub fn new(id: WindowId, kind: AppKind, app: Box<dyn App>, frame: Rect) -> Result<Self, alloc::collections::TryReserveError> {
         let min = kind.min_size();
         let title = app.title();
-        Self {
+        Ok(Self {
             id,
             kind,
             title,
@@ -111,13 +112,14 @@ impl Window {
             hover_button: None,
             pressed_button: None,
             min_frame: Size::new(min.w + 2, min.h + TITLE_HEIGHT + 1),
-            surface: Surface::new(frame.w, frame.h),
-            shadow: BoxShadow::new(frame.w, frame.h, SHADOW_BLUR),
+            surface: Surface::try_new(frame.w, frame.h)?,
+            shadow: BoxShadow::try_new(frame.w, frame.h, SHADOW_BLUR)?,
             dirty_client: true,
+            full_client: true,
             dirty_frame: true,
             next_tick_ms: None,
             title_changed: false,
-        }
+        })
     }
 
     /// Client area in window-local coordinates.
@@ -185,13 +187,22 @@ impl Window {
     /// Returns whether the size changed.
     pub fn set_frame(&mut self, frame: Rect) -> bool {
         let resized = frame.size() != self.frame.size();
-        self.frame = frame;
         if resized {
-            self.surface = Surface::new(frame.w, frame.h);
-            self.shadow = BoxShadow::new(frame.w, frame.h, SHADOW_BLUR);
+            let Ok(surface) = Surface::try_new(frame.w, frame.h) else {
+                crate::log::warn!("wm", "resize window {} refused: surface allocation failed", self.id);
+                return false;
+            };
+            let Ok(shadow) = BoxShadow::try_new(frame.w, frame.h, SHADOW_BLUR) else {
+                crate::log::warn!("wm", "resize window {} refused: shadow allocation failed", self.id);
+                return false;
+            };
+            self.surface = surface;
+            self.shadow = shadow;
             self.dirty_client = true;
+            self.full_client = true;
             self.dirty_frame = true;
         }
+        self.frame = frame;
         resized
     }
 
@@ -201,6 +212,7 @@ impl Window {
 
     pub fn invalidate_all(&mut self) {
         self.dirty_client = true;
+        self.full_client = true;
         self.dirty_frame = true;
     }
 
@@ -233,12 +245,15 @@ impl Window {
         let bounds = Rect::new(0, 0, self.frame.w, self.frame.h);
         let maximized = self.is_maximized();
         let focused = self.focused;
+        let supplied_damage = if paint_client { self.app.take_paint_damage() } else { None };
+        let client_damage = if self.full_client { Rect::new(0, 0, client.w, client.h) }
+            else { supplied_damage.unwrap_or(Rect::new(0, 0, client.w, client.h)).intersection(&Rect::new(0, 0, client.w, client.h)) };
 
         if paint_client {
             let mut canvas = self.surface.canvas();
-            canvas.fill_rect(client, palette::SURFACE);
+            canvas.fill_rect(client_damage.translate(client.x, client.y), palette::SURFACE);
             let mut view = canvas.sub(client);
-            self.app.paint(&mut view, &PaintCtx { theme, settings, focused });
+            self.app.paint(&mut view.clipped(client_damage), &PaintCtx { theme, settings, focused });
         }
         if paint_frame {
             let chrome = ChromeState {
@@ -257,9 +272,10 @@ impl Window {
             }
         }
 
-        let client_rect = paint_client.then(|| self.client_screen_rect());
+        let client_rect = paint_client.then(|| client_damage.translate(self.frame.x + client.x, self.frame.y + client.y));
         let frame_rect = (self.dirty_frame).then_some(self.frame);
         self.dirty_client = false;
+        self.full_client = false;
         self.dirty_frame = false;
         (client_rect, frame_rect)
     }

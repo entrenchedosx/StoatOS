@@ -1,19 +1,24 @@
 //! The kernel's virtual file system.
 //!
 //! * `/` is a RAM filesystem populated at boot from the Limine `initramfs.tar`
-//!   module. **It is volatile**: nothing is ever written to disk.
+//!   module. `/home` is shadowed by a persistent data-disk mount when available.
 //! * `/sys` is a read-only filesystem whose files are generated from live kernel state.
 
 use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
 
+use tiger_vfs::cowfs;
 use tiger_vfs::genfs::GeneratedFs;
 use tiger_vfs::ramfs::RamFs;
-use tiger_vfs::{Vfs, tar};
+use tiger_vfs::{FileSystem, NodeKind, Vfs, tar};
 
 use crate::sync::{Once, SpinLock};
 use crate::sysinfo;
 
 static VFS: Once<SpinLock<Vfs>> = Once::new();
+static MOUNT_TEXT: Once<String> = Once::new();
+static STORAGE_TEXT: Once<String> = Once::new();
 
 /// Directories every system has, whether or not the initramfs provides them.
 const STANDARD_DIRS: [&str; 5] = ["/tmp", "/etc", "/home", "/home/tiger", "/usr"];
@@ -46,7 +51,41 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         vfs.create_dir_all(dir).expect("creating standard directories");
     }
 
+    if let Some(device) = crate::drivers::virtio_blk::discover_data() {
+        let mut seed = RamFs::new();
+        match copy_seed(&vfs, "/home", "/", &mut seed).and_then(|()| cowfs::mount(device, seed)) {
+            Ok(diskfs) => {
+                let kind = String::from(diskfs.name());
+                let capacity = diskfs.space().expect("mounted disk capacity").total_bytes;
+                vfs.mount("/home", diskfs).expect("mounting persistent /home");
+                crate::log::info!("storage", "persistent /home mounted ({kind}, {capacity} bytes); synchronous flush on mutation");
+            }
+            Err(e) => crate::log::error!("storage", "persistent /home mount failed: {e}; home is VOLATILE this boot"),
+        }
+    } else {
+        crate::log::warn!("storage", "TIGERDATA disk unavailable; home is VOLATILE this boot");
+    }
+
+    // These mount snapshots avoid recursively acquiring VFS from a generated
+    // file callback. The mount table is fixed after boot.
+    let mut mounts = String::new();
+    for (point, kind) in vfs.mounts() {
+        mounts.push_str(&format!("{kind} on {point}\n"));
+    }
+    mounts.push_str("sysfs on /sys\n");
+    let initial_space = vfs.space("/home").expect("home mount capacity");
+    let storage = format!(
+        "total_bytes={}\nused_bytes_at_mount={}\npersistent={}\n",
+        initial_space.total_bytes, initial_space.used_bytes, initial_space.persistent
+    );
+    assert!(MOUNT_TEXT.set(mounts).is_ok());
+    assert!(STORAGE_TEXT.set(storage).is_ok());
     let sysfs = GeneratedFs::new("sysfs")
+        .with_file("mounts", || MOUNT_TEXT.expect("mount text").clone())
+        .with_file("storage", || STORAGE_TEXT.expect("storage text").clone())
+        .with_file("clock", || {
+            crate::time::wall_clock().map(|t| format!("{}\n", t.unix_timestamp())).unwrap_or_else(|| String::from("unavailable\n"))
+        })
         .with_file("version", || sysinfo::version_line() + "\n")
         .with_file("os-release", sysinfo::os_release)
         .with_file("uptime", sysinfo::uptime_text)
@@ -73,4 +112,30 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
 /// code that needs the filesystem.
 pub fn with<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
     f(&mut VFS.expect("virtual filesystem").lock())
+}
+
+fn copy_seed(vfs: &Vfs, source: &str, target: &str, seed: &mut RamFs) -> tiger_vfs::Result<()> {
+    for entry in vfs.read_dir(source)? {
+        let from = format!("{source}/{}", entry.name);
+        let to = if target == "/" { format!("/{}", entry.name) } else { format!("{target}/{}", entry.name) };
+        match entry.kind {
+            NodeKind::Directory => {
+                seed.create_dir(&to)?;
+                copy_seed(vfs, &from, &to, seed)?;
+            }
+            NodeKind::File => seed.write_file(&to, &vfs.read_file(&from)?)?,
+        }
+    }
+    Ok(())
+}
+
+/// Human-readable current mount state for the terminal and About window.
+pub fn storage_description() -> String {
+    with(|vfs| {
+        if vfs.space("/home").is_ok_and(|space| space.persistent) {
+            String::from("Persistent /home on virtio disk; /etc and /tmp are volatile")
+        } else {
+            String::from("Volatile RAM filesystems; persistent data disk unavailable")
+        }
+    })
 }

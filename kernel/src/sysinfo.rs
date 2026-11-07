@@ -145,7 +145,7 @@ pub fn memmap_text() -> String {
 /// Compositor statistics.
 pub fn render_text() -> String {
     let s = crate::display::stats();
-    format!(
+    let mut text = format!(
         "Frames presented:  {}\nPixels presented:  {}\nTime composing:    {} ms total\nAverage frame:     {} ms\nSlowest frame:     {} ms\nLast frame:        {} ms\nTimer resolution:  1 ms\n",
         s.frames,
         s.pixels_presented,
@@ -153,7 +153,9 @@ pub fn render_text() -> String {
         s.total_ms.checked_div(s.frames).unwrap_or(0),
         s.max_ms,
         s.last_ms,
-    )
+    );
+    text.push_str(&crate::process::scheduling_samples());
+    text
 }
 
 /// Interrupt and input statistics.

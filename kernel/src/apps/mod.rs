@@ -1,16 +1,16 @@
 //! Applications.
 //!
-//! TigerOS applications are currently **kernel-resident components**: they run
-//! in ring 0 inside the kernel image and talk to the window manager through the
-//! [`App`] trait below. The trait is deliberately shaped like a future
-//! userspace windowing protocol — events in, a canvas to paint on, requests
-//! out — so applications can later move to isolated processes without
-//! rewriting their logic.
+//! Files, Notes and Terminal execute as separate Ring 3 programs by default.
+//! [`remote::RemoteApp`] forwards input and composites validated copies of user
+//! pixels. The [`App`] interface also supports the explicit legacy desktop and
+//! trusted secondary applications awaiting migration.
 
 pub mod about;
 pub mod files;
 pub mod notes;
+pub mod remote;
 pub mod settings;
+pub mod status;
 pub mod terminal;
 
 use alloc::boxed::Box;
@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use tiger_gfx::canvas::Canvas;
-use tiger_gfx::geom::{Point, Size};
+use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{KeyEvent, PointerEvent};
 
 use crate::desktop::settings::Settings;
@@ -34,10 +34,11 @@ pub enum AppKind {
     Notes,
     Settings,
     About,
+    Status,
 }
 
 impl AppKind {
-    pub const ALL: [AppKind; 5] = [AppKind::Terminal, AppKind::Files, AppKind::Notes, AppKind::Settings, AppKind::About];
+    pub const ALL: [AppKind; 6] = [AppKind::Terminal, AppKind::Files, AppKind::Notes, AppKind::Settings, AppKind::About, AppKind::Status];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -46,6 +47,7 @@ impl AppKind {
             Self::Notes => "Tiger Notes",
             Self::Settings => "Tiger Settings",
             Self::About => "Tiger About",
+            Self::Status => "Tiger Processes",
         }
     }
 
@@ -57,6 +59,7 @@ impl AppKind {
             Self::Notes => "Plain-text editor",
             Self::Settings => "Appearance and input",
             Self::About => "System information",
+            Self::Status => "Processes and userspace messages",
         }
     }
 
@@ -67,6 +70,7 @@ impl AppKind {
             Self::Notes => AppIcon::Notes,
             Self::Settings => AppIcon::Settings,
             Self::About => AppIcon::About,
+            Self::Status => AppIcon::Terminal,
         }
     }
 
@@ -78,6 +82,7 @@ impl AppKind {
             Self::Notes => Size::new(640, 440),
             Self::Settings => Size::new(700, 500),
             Self::About => Size::new(560, 440),
+            Self::Status => Size::new(800, 470),
         }
     }
 
@@ -89,6 +94,7 @@ impl AppKind {
             Self::Notes => Size::new(360, 220),
             Self::Settings => Size::new(560, 470),
             Self::About => Size::new(480, 380),
+            Self::Status => Size::new(460, 260),
         }
     }
 
@@ -100,6 +106,7 @@ impl AppKind {
             Self::Notes => Box::new(notes::Notes::new(arg)),
             Self::Settings => Box::new(settings::SettingsApp::new()),
             Self::About => Box::new(about::About::new()),
+            Self::Status => Box::new(status::Status::new()),
         }
     }
 }
@@ -177,6 +184,18 @@ pub trait App {
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx);
+
+    /// Request an orderly close. Returning false keeps the native window alive
+    /// while an isolated client handles CLOSE or reaches its bounded deadline.
+    fn request_close(&mut self, _now_ms: u64) -> bool { true }
+
+    /// Background service ticks are needed for remote-client exit cleanup even
+    /// while its window is minimized. Trusted applications retain idle behavior.
+    fn background_ticks(&self) -> bool { false }
+
+    /// Isolated clients can supply the union of their copied surface damage.
+    /// None means a full client repaint for ordinary trusted applications.
+    fn take_paint_damage(&mut self) -> Option<Rect> { None }
 
     /// Paints the client area. `canvas` is local to the client area.
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx);

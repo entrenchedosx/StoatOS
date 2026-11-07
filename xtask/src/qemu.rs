@@ -1,10 +1,10 @@
 //! QEMU discovery, command-line construction and the QMP control client.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 use crate::util::{self, Result, err};
 
@@ -35,12 +35,14 @@ pub enum Serial {
 
 pub struct Config {
     pub image: PathBuf,
+    /// Separate writable filesystem image; boot image rebuilds never overwrite it.
+    pub data_image: PathBuf,
     pub memory_mib: u32,
     pub headless: bool,
     pub accel: Accel,
     pub serial: Serial,
-    /// TCP port for the QMP control socket, if wanted.
-    pub qmp_port: Option<u16>,
+    /// Use private child pipes for QMP; requires no host network permission.
+    pub qmp_stdio: bool,
 }
 
 /// Locates the QEMU system emulator.
@@ -130,6 +132,9 @@ pub fn command(config: &Config) -> Result<Command> {
     cmd.arg("-drive").arg(format!("if=pflash,format=raw,unit=1,file={}", vars.display()));
     cmd.arg("-drive").arg(format!("if=none,id=boot,format=raw,file={}", config.image.display()));
     cmd.args(["-device", "virtio-blk-pci,drive=boot,bootindex=0"]);
+    crate::image::ensure_data_image(&config.data_image)?;
+    cmd.arg("-drive").arg(format!("if=none,id=data,format=raw,cache=writeback,file={}", config.data_image.display()));
+    cmd.args(["-device", "virtio-blk-pci,drive=data,disable-modern=on,serial=TIGERDATA"]);
     cmd.args(["-device", "VGA"]);
 
     match &config.serial {
@@ -140,8 +145,8 @@ pub fn command(config: &Config) -> Result<Command> {
             cmd.args(["-serial", "stdio"]);
         }
     }
-    if let Some(port) = config.qmp_port {
-        cmd.arg("-qmp").arg(format!("tcp:127.0.0.1:{port},server=on,wait=off"));
+    if config.qmp_stdio {
+        cmd.args(["-qmp", "stdio", "-monitor", "none"]).stdin(Stdio::piped()).stdout(Stdio::piped());
     }
     if config.headless {
         cmd.args(["-display", "none"]);
@@ -154,25 +159,29 @@ pub fn command(config: &Config) -> Result<Command> {
 
 /// Minimal QMP (QEMU Machine Protocol) client.
 pub struct Qmp {
-    writer: TcpStream,
-    reader: BufReader<TcpStream>,
+    writer: ChildStdin,
+    lines: Receiver<std::result::Result<String, String>>,
 }
 
 impl Qmp {
-    /// Connects, retrying until `timeout`, and negotiates capabilities.
-    pub fn connect(port: u16, timeout: Duration) -> Result<Self> {
-        let deadline = Instant::now() + timeout;
-        let stream = loop {
-            match TcpStream::connect(("127.0.0.1", port)) {
-                Ok(s) => break s,
-                Err(e) if Instant::now() >= deadline => return err(format!("cannot connect to QMP on port {port}: {e}")),
-                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+    /// Claims QEMU's private stdin/stdout pipes and negotiates capabilities.
+    /// A reader thread gives every command a bounded deadline even though
+    /// Windows anonymous pipes do not support socket-style read timeouts.
+    pub fn from_child(child: &mut Child) -> Result<Self> {
+        let writer = child.stdin.take().ok_or("QEMU stdin pipe missing")?;
+        let stdout = child.stdout.take().ok_or("QEMU stdout pipe missing")?;
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let line = line.map_err(|e| e.to_string());
+                let failed = line.is_err();
+                if sender.send(line).is_err() || failed {
+                    return;
+                }
             }
-        };
-        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-        let mut qmp = Self { reader: BufReader::new(stream.try_clone()?), writer: stream };
-        let mut greeting = String::new();
-        qmp.reader.read_line(&mut greeting)?;
+        });
+        let mut qmp = Self { writer, lines };
+        let greeting = qmp.read_line()?;
         if !greeting.contains("QMP") {
             return err(format!("unexpected QMP greeting: {greeting}"));
         }
@@ -180,15 +189,21 @@ impl Qmp {
         Ok(qmp)
     }
 
+    fn read_line(&self) -> Result<String> {
+        match self.lines.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(line)) => Ok(line),
+            Ok(Err(error)) => err(format!("QMP pipe read failed: {error}")),
+            Err(mpsc::RecvTimeoutError::Timeout) => err("QMP pipe response timed out"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => err("QMP pipe closed"),
+        }
+    }
+
     /// Sends one command and returns its raw JSON reply, skipping async events.
     pub fn execute(&mut self, json: &str) -> Result<String> {
         writeln!(self.writer, "{json}")?;
         self.writer.flush()?;
         loop {
-            let mut line = String::new();
-            if self.reader.read_line(&mut line)? == 0 {
-                return err("QMP connection closed");
-            }
+            let line = self.read_line()?;
             if line.contains("\"event\"") {
                 continue;
             }
@@ -203,6 +218,10 @@ impl Qmp {
     pub fn send_key(&mut self, qcodes: &[&str], hold_ms: u32) -> Result<()> {
         let keys: Vec<String> = qcodes.iter().map(|k| format!(r#"{{"type":"qcode","data":"{k}"}}"#)).collect();
         self.execute(&format!(r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{hold_ms}}}}}"#, keys.join(",")))?;
+        // QMP acknowledges before the timed key releases occur. Waiting for
+        // those releases prevents the following chord inheriting Ctrl/Shift
+        // from its predecessor (for example Ctrl+Home then Shift+Right).
+        std::thread::sleep(Duration::from_millis(u64::from(hold_ms) + 10));
         Ok(())
     }
 
@@ -215,7 +234,6 @@ impl Qmp {
             } else {
                 self.send_key(&[code], 20)?;
             }
-            std::thread::sleep(Duration::from_millis(30));
         }
         Ok(())
     }

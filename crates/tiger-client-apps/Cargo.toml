@@ -1,0 +1,18 @@
+[package]
+name = "tiger-client-apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tiger-rt = { path = "../tiger-rt" }
+tiger-ui = { path = "../tiger-ui" }
+tiger-gfx = { path = "../tiger-gfx" }
+tiger-input = { path = "../tiger-input" }
+tiger-util = { path = "../tiger-util" }
+tiger-vfs = { path = "../tiger-vfs" }
+
+[lints]
+workspace = true

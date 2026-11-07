@@ -65,6 +65,7 @@ pub fn static_guard_pages() -> ([u64; MAX_GUARDS], usize) {
         super::gdt::double_fault_stack().guard_base(),
         super::gdt::nmi_stack().guard_base(),
         super::gdt::machine_check_stack().guard_base(),
+        super::gdt::user_entry_stack().guard_base(),
     ] {
         out[n] = guard;
         n += 1;

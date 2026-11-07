@@ -14,14 +14,16 @@
 
 extern crate alloc;
 
+pub mod cowfs;
 pub mod error;
 pub mod fs;
 pub mod genfs;
 pub mod path;
 pub mod ramfs;
+pub mod snapshot;
 pub mod tar;
 pub mod vfs;
 
 pub use error::{Result, VfsError};
-pub use fs::{DirEntry, FileSystem, Metadata, NodeKind};
+pub use fs::{DirEntry, FileSystem, Metadata, NodeKind, SpaceInfo};
 pub use vfs::Vfs;

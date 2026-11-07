@@ -29,6 +29,14 @@ pub struct DirEntry {
     pub size: u64,
 }
 
+/// Capacity of the owning mount; RAM mounts explicitly report volatile storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpaceInfo {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub persistent: bool,
+}
+
 /// Creates `path` and any missing parent directories (like `mkdir -p`).
 pub fn create_dir_all(fs: &mut dyn FileSystem, path: &str) -> Result<()> {
     let mut current = String::new();
@@ -74,6 +82,58 @@ pub trait FileSystem: Send {
 
     /// Removes a file or an empty directory.
     fn remove(&mut self, path: &str) -> Result<()>;
+
+    /// Reads at an offset. Returns zero at EOF. Disk filesystems override this
+    /// fallback so a small read does not allocate a whole file.
+    fn read_at(&self, path: &str, output: &mut [u8], offset: u64) -> Result<usize> {
+        let contents = self.read_file(path)?;
+        let start = usize::try_from(offset).unwrap_or(usize::MAX).min(contents.len());
+        let count = output.len().min(contents.len() - start);
+        output[..count].copy_from_slice(&contents[start..start + count]);
+        Ok(count)
+    }
+
+    /// Writes at an offset, zero-filling a gap and creating a missing file.
+    fn write_at(&mut self, path: &str, data: &[u8], offset: u64) -> Result<usize> {
+        let mut contents = match self.read_file(path) {
+            Ok(contents) => contents,
+            Err(VfsError::NotFound) => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let start = usize::try_from(offset).map_err(|_| VfsError::NoSpace)?;
+        let end = start.checked_add(data.len()).ok_or(VfsError::NoSpace)?;
+        // Bound the allocation before asking alloc to grow the temporary file.
+        if end as u64 > self.space()?.total_bytes {
+            return Err(VfsError::NoSpace);
+        }
+        contents.resize(contents.len().max(end), 0);
+        contents[start..end].copy_from_slice(data);
+        self.write_file(path, &contents)?;
+        Ok(data.len())
+    }
+
+    fn truncate(&mut self, path: &str, size: u64) -> Result<()> {
+        if size > self.space()?.total_bytes {
+            return Err(VfsError::NoSpace);
+        }
+        let mut contents = self.read_file(path)?;
+        let size = usize::try_from(size).map_err(|_| VfsError::NoSpace)?;
+        contents.resize(size, 0);
+        self.write_file(path, &contents)
+    }
+
+    /// Filesystems implement rename atomically, or explicitly decline it.
+    fn rename(&mut self, _old: &str, _new: &str) -> Result<()> {
+        Err(VfsError::Unsupported)
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn space(&self) -> Result<SpaceInfo> {
+        Ok(SpaceInfo { total_bytes: crate::ramfs::DEFAULT_CAPACITY as u64, used_bytes: 0, persistent: false })
+    }
 
     /// Appends to a file, creating it if necessary.
     fn append_file(&mut self, path: &str, data: &[u8]) -> Result<()> {

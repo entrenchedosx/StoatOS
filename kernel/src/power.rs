@@ -14,6 +14,9 @@ const SLP_TYP_SHIFT: u16 = 10;
 /// traditional PC method); if the machine is still running afterwards it forces
 /// a triple fault by loading an empty IDT and raising an exception.
 pub fn reboot() -> ! {
+    if let Err(error) = crate::fs::with(|vfs| vfs.sync()) {
+        crate::log::error!("power", "filesystem sync before reboot failed: {error}");
+    }
     arch::disable_interrupts();
     crate::log::info!("power", "restarting");
     // SAFETY: 0xFE on the 8042 command port pulses the reset line; this is the
@@ -36,6 +39,9 @@ pub fn reboot() -> ! {
 /// Powers the machine off via ACPI (S5). If that is impossible, halts and says
 /// it is safe to switch the machine off.
 pub fn shutdown() -> ! {
+    if let Err(error) = crate::fs::with(|vfs| vfs.sync()) {
+        crate::log::error!("power", "filesystem sync before shutdown failed: {error}");
+    }
     arch::disable_interrupts();
     crate::log::info!("power", "powering off");
     match acpi::power_off_info() {

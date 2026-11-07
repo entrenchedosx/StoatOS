@@ -5,12 +5,13 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::error::{Result, VfsError};
-use crate::fs::{DirEntry, FileSystem, Metadata, NodeKind};
+use crate::fs::{DirEntry, FileSystem, Metadata, NodeKind, SpaceInfo};
 use crate::path;
 
 /// Default capacity for file contents.
 pub const DEFAULT_CAPACITY: usize = 32 * 1024 * 1024;
 
+#[derive(Clone)]
 enum Node {
     File(Vec<u8>),
     Dir(BTreeMap<String, Node>),
@@ -34,6 +35,7 @@ impl Node {
 
 /// A RAM-backed filesystem. Contents are lost when it is dropped; nothing is
 /// ever written to disk.
+#[derive(Clone)]
 pub struct RamFs {
     root: Node,
     used: usize,
@@ -159,6 +161,38 @@ impl FileSystem for RamFs {
                 Ok(())
             }
         }
+    }
+
+    fn rename(&mut self, old: &str, new: &str) -> Result<()> {
+        if old == "/" || new == "/" {
+            return Err(VfsError::Busy);
+        }
+        self.lookup(old)?;
+        if old == new {
+            return Ok(());
+        }
+        if new.starts_with(old) && new.as_bytes().get(old.len()) == Some(&b'/') {
+            return Err(VfsError::InvalidPath);
+        }
+        match self.lookup(new) {
+            Ok(Node::Dir(_)) => return Err(VfsError::AlreadyExists),
+            Ok(Node::File(_)) if matches!(self.lookup(old)?, Node::Dir(_)) => return Err(VfsError::IsADirectory),
+            Ok(_) | Err(VfsError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+        let (old_parent, old_name) = path::split_parent(old).ok_or(VfsError::InvalidPath)?;
+        let (new_parent, new_name) = path::split_parent(new).ok_or(VfsError::InvalidPath)?;
+        self.dir_mut(new_parent)?;
+        let node = self.dir_mut(old_parent)?.remove(old_name).ok_or(VfsError::NotFound)?;
+        let replaced = self.dir_mut(new_parent)?.insert(new_name.to_string(), node);
+        if let Some(Node::File(contents)) = replaced {
+            self.used -= contents.len();
+        }
+        Ok(())
+    }
+
+    fn space(&self) -> Result<SpaceInfo> {
+        Ok(SpaceInfo { total_bytes: self.capacity as u64, used_bytes: self.used as u64, persistent: false })
     }
 }
 

@@ -330,6 +330,82 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// Bounded edit history for an editor. A caller records one whole editing
+/// action, so replacing a selection or inserting indentation undoes as a unit.
+/// Cursor and selection are restored together with text. Navigation is ignored.
+#[derive(Clone, Debug)]
+pub struct TextHistory {
+    undo: Vec<TextBuffer>,
+    redo: Vec<TextBuffer>,
+    saved: String,
+    byte_budget: usize,
+    entry_limit: usize,
+}
+
+impl TextHistory {
+    pub fn new(buffer: &TextBuffer) -> Self {
+        Self::with_limits(buffer, 2 * 1024 * 1024, 64)
+    }
+
+    pub fn with_limits(buffer: &TextBuffer, byte_budget: usize, entry_limit: usize) -> Self {
+        Self { undo: Vec::new(), redo: Vec::new(), saved: buffer.to_text(), byte_budget, entry_limit }
+    }
+
+    /// Call after a successful file save. An undo across the save boundary
+    /// becomes modified; redoing back to the saved content clears that flag.
+    pub fn mark_saved(&mut self, buffer: &mut TextBuffer) {
+        self.saved = buffer.to_text();
+        buffer.mark_saved();
+    }
+
+    /// Records the state before an action if that action changed any text.
+    /// No-op edits and cursor movement preserve the redo branch.
+    pub fn record(&mut self, before: TextBuffer, after: &mut TextBuffer) {
+        if before.lines == after.lines {
+            return;
+        }
+        self.redo.clear();
+        self.undo.push(before);
+        self.trim();
+        after.modified = after.to_text() != self.saved;
+    }
+
+    pub fn undo(&mut self, buffer: &mut TextBuffer) -> bool {
+        let Some(previous) = self.undo.pop() else { return false };
+        self.redo.push(core::mem::replace(buffer, previous));
+        buffer.modified = buffer.to_text() != self.saved;
+        self.trim();
+        true
+    }
+
+    pub fn redo(&mut self, buffer: &mut TextBuffer) -> bool {
+        let Some(next) = self.redo.pop() else { return false };
+        self.undo.push(core::mem::replace(buffer, next));
+        buffer.modified = buffer.to_text() != self.saved;
+        self.trim();
+        true
+    }
+
+    fn footprint(buffer: &TextBuffer) -> usize {
+        core::mem::size_of::<TextBuffer>()
+            + buffer.lines.capacity() * core::mem::size_of::<Vec<char>>()
+            + buffer.lines.iter().map(|line| line.capacity() * core::mem::size_of::<char>()).sum::<usize>()
+    }
+
+    fn trim(&mut self) {
+        let mut bytes = self.undo.iter().chain(&self.redo).map(Self::footprint).sum::<usize>();
+        while bytes > self.byte_budget || self.undo.len() + self.redo.len() > self.entry_limit {
+            // Oldest undo entry is furthest in the past; redo entries at the
+            // front are furthest in the future. Keep the nearest actions.
+            let entries = if self.undo.len() >= self.redo.len() { &mut self.undo } else { &mut self.redo };
+            if entries.is_empty() {
+                break;
+            }
+            bytes -= Self::footprint(&entries.remove(0));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,5 +560,66 @@ mod tests {
         b.backspace();
         assert_eq!(b.to_text(), "h\u{00e9}llo \u{4e16}");
         assert_eq!(b.char_count(), 7);
+    }
+
+    #[test]
+    fn history_restores_multiline_selection_as_one_action() {
+        let mut b = TextBuffer::from_text("one\ntwo\nthree");
+        let mut history = TextHistory::new(&b);
+        b.set_cursor(Pos::new(2, 2), false);
+        b.set_cursor(Pos::new(0, 1), true);
+        let before = b.clone();
+        b.insert_str("new\ntext");
+        history.record(before, &mut b);
+        assert_eq!(b.to_text(), "onew\ntextree");
+        assert!(history.undo(&mut b));
+        assert_eq!(b.to_text(), "one\ntwo\nthree");
+        assert_eq!(b.selected_text().as_deref(), Some("ne\ntwo\nth"));
+        assert!(!b.is_modified());
+        assert!(history.redo(&mut b));
+        assert_eq!(b.to_text(), "onew\ntextree");
+        assert!(b.is_modified());
+    }
+
+    #[test]
+    fn history_tracks_save_boundary_and_new_edit_branch() {
+        let mut b = TextBuffer::new();
+        let mut h = TextHistory::new(&b);
+        let before = b.clone();
+        b.insert_str("saved");
+        h.record(before, &mut b);
+        h.mark_saved(&mut b);
+        assert!(h.undo(&mut b));
+        assert!(b.is_modified());
+        assert!(h.redo(&mut b));
+        assert!(!b.is_modified());
+        assert!(h.undo(&mut b));
+        let before = b.clone();
+        b.insert_char('x');
+        h.record(before, &mut b);
+        assert!(!h.redo(&mut b), "editing after undo discards the abandoned future");
+    }
+
+    #[test]
+    fn history_noops_preserve_redo_and_memory_is_bounded() {
+        let mut b = TextBuffer::new();
+        let mut h = TextHistory::with_limits(&b, 1024, 2);
+        for ch in ['a', 'b', 'c', 'd'] {
+            let before = b.clone();
+            b.insert_char(ch);
+            h.record(before, &mut b);
+        }
+        assert_eq!(h.undo.len(), 2);
+        assert!(h.undo(&mut b));
+        let before = b.clone();
+        b.move_left(false);
+        h.record(before, &mut b);
+        assert!(h.redo(&mut b));
+        assert_eq!(b.to_text(), "abcd");
+        let mut tiny = TextHistory::with_limits(&b, 1, 64);
+        let before = b.clone();
+        b.insert_char('x');
+        tiny.record(before, &mut b);
+        assert!(tiny.undo.is_empty());
     }
 }

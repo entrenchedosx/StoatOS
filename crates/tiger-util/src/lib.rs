@@ -18,3 +18,4 @@ pub mod lineedit;
 pub mod ringlog;
 pub mod scroll;
 pub mod textbuf;
+pub mod waitqueue;

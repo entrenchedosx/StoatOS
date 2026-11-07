@@ -13,6 +13,9 @@ use tiger_vfs::tar;
 use crate::util::{Result, err};
 
 const SECTOR: usize = 512;
+/// New volumes have enough room for large user documents. Existing volumes
+/// remain their original size and are never reformatted or extended here.
+const DATA_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// Partition starts at 1 MiB, the conventional alignment.
 const PARTITION_START_LBA: u64 = 2048;
 const GPT_ENTRY_COUNT: usize = 128;
@@ -46,10 +49,44 @@ pub fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Packs every file below `dir` into a ustar archive (sorted, so deterministic).
-pub fn build_initramfs(dir: &Path) -> Result<Vec<u8>> {
+pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut builder = tar::Builder::new();
     walk(dir, dir, &mut builder)?;
+    builder.add_dir("/bin", 0o755).map_err(|e| format!("/bin: {e}"))?;
+    for (path, data) in apps {
+        builder.add_file(path, 0o755, data).map_err(|e| format!("{path}: {e}"))?;
+    }
     Ok(builder.finish())
+}
+
+/// Creates an empty writable disk once. Existing content is never truncated,
+/// even when rebuilding the boot image or changing between debug and release.
+pub fn ensure_data_image(path: &Path) -> Result<()> {
+    ensure_data_image_mib(path, (DATA_IMAGE_BYTES / (1024 * 1024)) as u32)
+}
+
+pub fn ensure_data_image_mib(path: &Path, size_mib: u32) -> Result<()> {
+    if !(4..=1024).contains(&size_mib) {
+        return err("new data disk size must be between 4 and 1024 MiB");
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => {
+            file.set_len(u64::from(size_mib) * 1024 * 1024)?;
+            file.sync_all()?;
+            println!("created {size_mib} MiB writable disk {}", path.display());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let len = std::fs::metadata(path)?.len();
+            if len < 4 * 1024 * 1024 || !len.is_multiple_of(512) {
+                return err(format!("data disk {} must be >=4 MiB and sector aligned", path.display()));
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
 }
 
 fn walk(root: &Path, dir: &Path, builder: &mut tar::Builder) -> Result<()> {
@@ -184,6 +221,38 @@ pub fn wrap_gpt(esp: &[u8]) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn data_disk_creation_preserves_existing_user_bytes() {
+        let path = std::env::temp_dir().join(format!(
+            "tigeros-data-test-{}-{}.img",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        ensure_data_image(&path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), DATA_IMAGE_BYTES);
+        {
+            let mut disk = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            disk.write_all(b"user document survives image rebuild").unwrap();
+            disk.sync_all().unwrap();
+        }
+        ensure_data_image(&path).unwrap();
+        let mut marker = [0; 36];
+        std::fs::File::open(&path).unwrap().read_exact(&mut marker).unwrap();
+        assert_eq!(&marker, b"user document survives image rebuild");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn initramfs_contains_standalone_executable_bytes() {
+        let dir = crate::util::repo_root().join("assets/initramfs");
+        let elf = b"\x7fELFstandalone userspace program".to_vec();
+        let archive = build_initramfs(&dir, &[("/bin/test.elf".into(), elf.clone())]).unwrap();
+        let mut fs = tiger_vfs::ramfs::RamFs::with_capacity(4 * 1024 * 1024);
+        tiger_vfs::tar::unpack(&archive, &mut fs).unwrap();
+        use tiger_vfs::FileSystem;
+        assert_eq!(fs.read_file("/bin/test.elf").unwrap(), elf);
+    }
 
     #[test]
     fn crc32_matches_reference_vector() {

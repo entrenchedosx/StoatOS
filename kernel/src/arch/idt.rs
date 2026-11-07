@@ -7,7 +7,8 @@
 //! in [`super::interrupts`]. A uniform full-register frame is what a future
 //! preemptive scheduler needs for context switching.
 //!
-//! Ring-3 entry is not supported yet: the common stub does not `swapgs`.
+//! The DPL3 int 0x80 gate is the v1 syscall entry. No kernel code uses GS;
+//! therefore entry requires no swapgs or user-controlled GS dereference.
 
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
@@ -97,6 +98,38 @@ pub struct TrapFrame {
 }
 
 impl TrapFrame {
+    pub fn user(entry: u64, stack: u64) -> Self {
+        // All-zero general registers, reserved RFLAGS bit plus IF; IOPL=0.
+        let (cs, ss) = gdt::user_selectors();
+        Self {
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rdi: 0,
+            rsi: 0,
+            rbp: 0,
+            rbx: 0,
+            rdx: 0,
+            rcx: 0,
+            rax: 0,
+            vector: 0,
+            error_code: 0,
+            rip: entry,
+            cs: u64::from(cs),
+            rflags: 0x202,
+            rsp: stack,
+            ss: u64::from(ss),
+        }
+    }
+
+    pub fn is_user(&self) -> bool {
+        self.cs & 3 == 3
+    }
     /// The interrupt vector that produced this frame.
     pub fn vector(&self) -> u8 {
         self.vector as u8
@@ -123,6 +156,9 @@ pub fn init() {
             _ => 0,
         };
         *entry = IdtEntry::interrupt_gate(stubs + vector as u64 * STUB_SIZE, selector, ist);
+        if vector == 0x80 {
+            entry.flags = 0xEE; // present, DPL3, interrupt gate: IF cleared
+        }
     }
     let pointer =
         DescriptorTablePointer { limit: (size_of::<[IdtEntry; VECTORS]>() - 1) as u16, base: VirtAddr::new(table.as_ptr() as u64) };

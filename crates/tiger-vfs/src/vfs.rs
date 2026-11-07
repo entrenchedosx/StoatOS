@@ -5,7 +5,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::error::{Result, VfsError};
-use crate::fs::{DirEntry, FileSystem, Metadata, NodeKind};
+use crate::fs::{DirEntry, FileSystem, Metadata, NodeKind, SpaceInfo};
 use crate::path;
 
 struct Mount {
@@ -120,6 +120,52 @@ impl Vfs {
     pub fn read_file(&self, path: &str) -> Result<Vec<u8>> {
         let (i, inner) = self.find_mount(path)?;
         self.mounts[i].fs.read_file(&inner)
+    }
+
+    pub fn read_at(&self, path: &str, output: &mut [u8], offset: u64) -> Result<usize> {
+        let (i, inner) = self.find_mount(path)?;
+        self.mounts[i].fs.read_at(&inner, output, offset)
+    }
+
+    pub fn write_at(&mut self, path: &str, data: &[u8], offset: u64) -> Result<usize> {
+        if self.is_mount_point(path) {
+            return Err(VfsError::IsADirectory);
+        }
+        let (i, inner) = self.find_mount(path)?;
+        self.mounts[i].fs.write_at(&inner, data, offset)
+    }
+
+    pub fn truncate(&mut self, path: &str, size: u64) -> Result<()> {
+        if self.is_mount_point(path) {
+            return Err(VfsError::IsADirectory);
+        }
+        let (i, inner) = self.find_mount(path)?;
+        self.mounts[i].fs.truncate(&inner, size)
+    }
+
+    /// Renames within a mount. Cross-mount moves require an explicit copy.
+    pub fn rename(&mut self, old: &str, new: &str) -> Result<()> {
+        if self.is_mount_point(old) || self.is_mount_point(new) {
+            return Err(VfsError::Busy);
+        }
+        let (i, old) = self.find_mount(old)?;
+        let (j, new) = self.find_mount(new)?;
+        if i != j {
+            return Err(VfsError::Unsupported);
+        }
+        self.mounts[i].fs.rename(&old, &new)
+    }
+
+    pub fn sync(&mut self) -> Result<()> {
+        for mount in &mut self.mounts {
+            mount.fs.sync()?;
+        }
+        Ok(())
+    }
+
+    pub fn space(&self, path: &str) -> Result<SpaceInfo> {
+        let (i, _) = self.find_mount(path)?;
+        self.mounts[i].fs.space()
     }
 
     /// Reads a file as UTF-8 text, replacing invalid sequences.
@@ -241,5 +287,25 @@ mod tests {
         assert!(vfs.is_dir("/a/b/c"));
         vfs.create_dir_all("/a/b/c").unwrap();
         assert!(!vfs.exists("/a/b/c/d"));
+    }
+
+    #[test]
+    fn partial_io_truncate_atomic_replace_and_capacity_route_to_mount() {
+        let mut vfs = setup();
+        vfs.write_at("/home/note.txt", b"hello", 6).unwrap();
+        let mut output = [0; 8];
+        assert_eq!(vfs.read_at("/home/note.txt", &mut output, 3).unwrap(), 8);
+        assert_eq!(&output, b"e\0\0hello");
+        vfs.truncate("/home/note.txt", 7).unwrap();
+        assert_eq!(vfs.read_file("/home/note.txt").unwrap(), b"note\0\0h");
+        vfs.write_file("/home/staged", b"replacement").unwrap();
+        vfs.rename("/home/staged", "/home/note.txt").unwrap();
+        assert_eq!(vfs.read_file("/home/note.txt").unwrap(), b"replacement");
+        assert_eq!(vfs.space("/home").unwrap().used_bytes, 11);
+        assert!(!vfs.space("/home").unwrap().persistent);
+        assert_eq!(vfs.rename("/home/note.txt", "/sys/answer"), Err(VfsError::Unsupported));
+        assert_eq!(vfs.rename("/sys", "/home/new"), Err(VfsError::Busy));
+        assert_eq!(vfs.write_at("/sys/answer", b"x", 0), Err(VfsError::ReadOnly));
+        vfs.sync().unwrap();
     }
 }

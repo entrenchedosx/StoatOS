@@ -15,6 +15,17 @@ pub struct Surface {
 }
 
 impl Surface {
+    /// Allocates a surface without invoking the allocation-failure handler.
+    /// Callers accepting untrusted dimensions must check their own size quota.
+    pub fn try_new(width: i32, height: i32) -> Result<Self, alloc::collections::TryReserveError> {
+        let (width, height) = (width.max(0), height.max(0));
+        let mut pixels = Vec::new();
+        let length = (width as usize).checked_mul(height as usize).unwrap_or(usize::MAX);
+        pixels.try_reserve_exact(length)?;
+        pixels.resize(length, 0);
+        Ok(Self { width, height, pixels })
+    }
+
     /// Creates a fully transparent surface. Negative sizes become zero.
     pub fn new(width: i32, height: i32) -> Self {
         Self::filled(width, height, Color::TRANSPARENT)
@@ -384,6 +395,15 @@ impl<'a> Canvas<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallible_surface_checks_capacity_and_zero_initializes() {
+        let surface = Surface::try_new(17, 11).unwrap();
+        assert_eq!(surface.size(), Size::new(17, 11));
+        assert_eq!(surface.pixels(), &[0; 187]);
+        assert!(Surface::try_new(i32::MAX, i32::MAX).is_err());
+        assert!(Surface::try_new(-1, 4).unwrap().pixels().is_empty());
+    }
 
     const RED: Color = Color::rgb(255, 0, 0);
     const BLUE: Color = Color::rgb(0, 0, 255);

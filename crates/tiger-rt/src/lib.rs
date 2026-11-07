@@ -1,0 +1,306 @@
+//! Minimal safe Rust wrappers for TigerOS userspace ABI v1 (`int 0x80`).
+#![no_std]
+
+use protocol::{CreateSpec, DirRecord, Event, FileInfo, FileIo, PresentSpec};
+pub use tiger_protocol as protocol;
+#[cfg(all(target_os = "none", not(test)))]
+mod allocator;
+
+pub const ABI_VERSION: usize = 1;
+pub mod number {
+    pub const VERSION: usize = 0;
+    pub const WRITE: usize = 1;
+    pub const EXIT: usize = 2;
+    pub const SLEEP: usize = 3;
+    pub const TIME: usize = 4;
+    pub const GETPID: usize = 5;
+    pub const READ_FILE: usize = 6;
+    pub const WRITE_FILE: usize = 7;
+    pub const REMOVE: usize = 8;
+    pub const SPAWN: usize = 9;
+    pub const ALLOC: usize = 10;
+    pub const GUI_TEXT: usize = 11;
+    pub const YIELD: usize = 12;
+    pub const WAIT: usize = 13;
+    pub const READ_INPUT: usize = 14;
+    pub const FREE: usize = 15;
+    pub const WINDOW_CREATE: usize = 16;
+    pub const WINDOW_DESTROY: usize = 17;
+    pub const WINDOW_PRESENT: usize = 18;
+    pub const WINDOW_EVENT: usize = 19;
+    pub const WINDOW_TITLE: usize = 20;
+    pub const CLIP_SET: usize = 21;
+    pub const CLIP_GET: usize = 22;
+    pub const GUI_WAIT: usize = 23;
+    pub const READ_DIR: usize = 24;
+    pub const STAT: usize = 25;
+    pub const MKDIR: usize = 26;
+    pub const PROCESS_INFO: usize = 27;
+    pub const KILL: usize = 28;
+    pub const SEND_INPUT: usize = 29;
+    pub const LAUNCH_APP: usize = 30;
+    pub const LAUNCH_ARG: usize = 31;
+    pub const POWER: usize = 32;
+    pub const SYSTEM_INFO: usize = 33;
+    pub const READ_AT: usize = 34;
+    pub const WRITE_AT: usize = 35;
+    pub const TRUNCATE: usize = 36;
+    pub const RENAME: usize = 37;
+    pub const SYNC: usize = 38;
+    pub const WINDOW_CANCEL_CLOSE: usize = 39;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error(pub i64);
+pub type Result<T> = core::result::Result<T, Error>;
+
+/// Invoke the ABI directly. Prefer the typed wrappers below.
+///
+/// # Safety
+/// All passed user buffers must remain valid for the complete call and obey
+/// the operation's read/write aliasing requirements. Invalid-pointer tests may
+/// deliberately pass unmapped addresses, which the kernel must reject.
+#[inline(always)]
+pub unsafe fn syscall(number: usize, a: usize, b: usize, c: usize, d: usize) -> i64 {
+    let result: i64;
+    // SAFETY: caller provides the operation-specific pointer/aliasing contract.
+    // int80 preserves GPRs other than rax; flags and memory may change.
+    unsafe {
+        core::arch::asm!("int 0x80", inlateout("rax") number as i64 => result,
+            in("rdi") a, in("rsi") b, in("rdx") c, in("r10") d);
+    }
+    result
+}
+
+fn call(n: usize, a: usize, b: usize, c: usize, d: usize) -> Result<usize> {
+    // SAFETY: the safe wrappers supply valid slices or scalar-only arguments.
+    let value = unsafe { syscall(n, a, b, c, d) };
+    if value < 0 { Err(Error(value)) } else { Ok(value as usize) }
+}
+
+pub fn version() -> Result<usize> {
+    call(number::VERSION, 0, 0, 0, 0)
+}
+pub fn write(bytes: &[u8]) -> Result<usize> {
+    call(number::WRITE, bytes.as_ptr() as usize, bytes.len(), 0, 0)
+}
+pub fn print(text: &str) {
+    let _ = write(text.as_bytes());
+}
+pub fn sleep(ms: usize) -> Result<()> {
+    call(number::SLEEP, ms, 0, 0, 0).map(|_| ())
+}
+pub fn time_ms() -> usize {
+    call(number::TIME, 0, 0, 0, 0).unwrap_or(0)
+}
+pub fn pid() -> usize {
+    call(number::GETPID, 0, 0, 0, 0).unwrap_or(0)
+}
+pub fn yield_now() {
+    let _ = call(number::YIELD, 0, 0, 0, 0);
+}
+pub fn wait(pid: usize) -> Result<usize> {
+    call(number::WAIT, pid, 0, 0, 0)
+}
+pub fn read_file(path: &str, output: &mut [u8]) -> Result<usize> {
+    call(number::READ_FILE, path.as_ptr() as usize, path.len(), output.as_mut_ptr() as usize, output.len())
+}
+pub fn write_file(path: &str, contents: &[u8]) -> Result<usize> {
+    call(number::WRITE_FILE, path.as_ptr() as usize, path.len(), contents.as_ptr() as usize, contents.len())
+}
+pub fn remove(path: &str) -> Result<()> {
+    call(number::REMOVE, path.as_ptr() as usize, path.len(), 0, 0).map(|_| ())
+}
+pub fn spawn(path: &str) -> Result<usize> {
+    call(number::SPAWN, path.as_ptr() as usize, path.len(), 0, 0)
+}
+pub fn gui_text(text: &str) -> Result<()> {
+    call(number::GUI_TEXT, text.as_ptr() as usize, text.len(), 0, 0).map(|_| ())
+}
+pub fn read_input(output: &mut [u8]) -> Result<usize> {
+    call(number::READ_INPUT, output.as_mut_ptr() as usize, output.len(), 0, 0)
+}
+
+pub fn window_create(spec: &CreateSpec) -> Result<usize> {
+    spec.validate().map_err(|_| Error(-22))?;
+    call(number::WINDOW_CREATE, spec as *const _ as usize, core::mem::size_of::<CreateSpec>(), 0, 0)
+}
+pub fn window_destroy(handle: usize) -> Result<()> {
+    call(number::WINDOW_DESTROY, handle, 0, 0, 0).map(|_| ())
+}
+/// Cancel the shell's pending close deadline while presenting a save dialog.
+pub fn window_cancel_close(handle: usize) -> Result<()> {
+    call(number::WINDOW_CANCEL_CLOSE, handle, 0, 0, 0).map(|_| ())
+}
+/// The source slice is borrowed for the complete copy; it is never mapped into the kernel compositor.
+pub fn window_present(handle: usize, x: u32, y: u32, width: u32, height: u32, stride: u32, pixels: &[u32]) -> Result<()> {
+    let byte_len = pixels.len().checked_mul(4).ok_or(Error(-22))?;
+    let spec = PresentSpec {
+        x,
+        y,
+        w: width,
+        h: height,
+        stride,
+        format: protocol::ARGB8888,
+        pixels: pixels.as_ptr() as u64,
+        byte_len: byte_len as u64,
+    };
+    spec.validate(protocol::MAX_WIDTH, protocol::MAX_HEIGHT).map_err(|_| Error(-22))?;
+    call(number::WINDOW_PRESENT, handle, &spec as *const _ as usize, core::mem::size_of::<PresentSpec>(), 0).map(|_| ())
+}
+pub fn window_event(handle: usize) -> Result<Option<Event>> {
+    let mut event = Event::default();
+    match call(number::WINDOW_EVENT, handle, &mut event as *mut _ as usize, core::mem::size_of::<Event>(), 0)? {
+        0 => Ok(None),
+        1 => Ok(Some(event)),
+        _ => Err(Error(-5)),
+    }
+}
+pub fn window_title(handle: usize, title: &str) -> Result<()> {
+    if title.len() >= protocol::TITLE_CAPACITY || title.as_bytes().contains(&0) {
+        return Err(Error(-22));
+    }
+    call(number::WINDOW_TITLE, handle, title.as_ptr() as usize, title.len(), 0).map(|_| ())
+}
+pub fn gui_wait(handle: usize, timeout_ms: usize) -> Result<()> {
+    call(number::GUI_WAIT, handle, timeout_ms, 0, 0).map(|_| ())
+}
+pub fn clipboard_set(text: &str) -> Result<()> {
+    call(number::CLIP_SET, text.as_ptr() as usize, text.len(), 0, 0).map(|_| ())
+}
+pub fn clipboard_get(output: &mut [u8]) -> Result<usize> {
+    call(number::CLIP_GET, output.as_mut_ptr() as usize, output.len(), 0, 0)
+}
+pub fn read_dir(path: &str, output: &mut [DirRecord]) -> Result<usize> {
+    let capacity = core::mem::size_of_val(output);
+    if capacity > protocol::MAX_FILE_IO {
+        return Err(Error(-22));
+    }
+    let bytes = call(number::READ_DIR, path.as_ptr() as usize, path.len(), output.as_mut_ptr() as usize, capacity)?;
+    if bytes > capacity || bytes % core::mem::size_of::<DirRecord>() != 0 {
+        return Err(Error(-5));
+    }
+    Ok(bytes / core::mem::size_of::<DirRecord>())
+}
+pub fn stat(path: &str) -> Result<FileInfo> {
+    let mut info = FileInfo::default();
+    call(number::STAT, path.as_ptr() as usize, path.len(), &mut info as *mut _ as usize, core::mem::size_of::<FileInfo>())?;
+    Ok(info)
+}
+pub fn mkdir(path: &str) -> Result<()> {
+    call(number::MKDIR, path.as_ptr() as usize, path.len(), 0, 0).map(|_| ())
+}
+pub fn process_info(output: &mut [u8]) -> Result<usize> {
+    call(number::PROCESS_INFO, output.as_mut_ptr() as usize, output.len(), 0, 0)
+}
+pub fn system_info(output: &mut [u8]) -> Result<usize> {
+    call(number::SYSTEM_INFO, output.as_mut_ptr() as usize, output.len(), 0, 0)
+}
+pub fn kill(pid: usize) -> Result<()> {
+    call(number::KILL, pid, 0, 0, 0).map(|_| ())
+}
+pub fn send_input(pid: usize, bytes: &[u8]) -> Result<usize> {
+    call(number::SEND_INPUT, pid, bytes.as_ptr() as usize, bytes.len(), 0)
+}
+pub fn launch_app(kind: usize, arg: Option<&str>) -> Result<usize> {
+    let arg = arg.unwrap_or("");
+    call(number::LAUNCH_APP, kind, arg.as_ptr() as usize, arg.len(), 0)
+}
+pub fn launch_arg(output: &mut [u8]) -> Result<usize> {
+    call(number::LAUNCH_ARG, output.as_mut_ptr() as usize, output.len(), 0, 0)
+}
+pub fn power(reboot: bool) -> Result<()> {
+    call(number::POWER, usize::from(reboot), 0, 0, 0).map(|_| ())
+}
+pub fn read_at(path: &str, offset: u64, output: &mut [u8]) -> Result<usize> {
+    if output.len() > protocol::MAX_FILE_IO {
+        return Err(Error(-22));
+    }
+    let request = FileIo {
+        path: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        offset,
+        buffer: output.as_mut_ptr() as u64,
+        length: output.len() as u64,
+        flags: 0,
+    };
+    call(number::READ_AT, &request as *const _ as usize, core::mem::size_of::<FileIo>(), 0, 0)
+}
+pub fn write_at(path: &str, offset: u64, bytes: &[u8]) -> Result<usize> {
+    if bytes.len() > protocol::MAX_FILE_IO {
+        return Err(Error(-22));
+    }
+    let request = FileIo {
+        path: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        offset,
+        buffer: bytes.as_ptr() as u64,
+        length: bytes.len() as u64,
+        flags: 0,
+    };
+    call(number::WRITE_AT, &request as *const _ as usize, core::mem::size_of::<FileIo>(), 0, 0)
+}
+pub fn truncate(path: &str, length: u64) -> Result<()> {
+    call(number::TRUNCATE, path.as_ptr() as usize, path.len(), length as usize, 0).map(|_| ())
+}
+pub fn rename(from: &str, to: &str) -> Result<()> {
+    call(number::RENAME, from.as_ptr() as usize, from.len(), to.as_ptr() as usize, to.len()).map(|_| ())
+}
+pub fn sync() -> Result<()> {
+    call(number::SYNC, 0, 0, 0, 0).map(|_| ())
+}
+
+/// An owned page allocation. Dropping it releases its physical memory.
+pub struct Pages {
+    address: usize,
+    pages: usize,
+}
+impl Pages {
+    pub fn allocate(pages: usize) -> Result<Self> {
+        if pages == 0 || pages > 4096 {
+            return Err(Error(-22));
+        }
+        let address = call(number::ALLOC, pages, 0, 0, 0)?;
+        Ok(Self { address, pages })
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: ALLOC supplied these private mapped pages until Drop.
+        unsafe { core::slice::from_raw_parts(self.address as *const u8, self.pages * 4096) }
+    }
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: exclusive borrow of the owned allocation; no shared aliases.
+        unsafe { core::slice::from_raw_parts_mut(self.address as *mut u8, self.pages * 4096) }
+    }
+}
+impl Drop for Pages {
+    fn drop(&mut self) {
+        let _ = call(number::FREE, self.address, self.pages, 0, 0);
+    }
+}
+
+pub fn exit(code: usize) -> ! {
+    let _ = call(number::EXIT, code, 0, 0, 0);
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Declare a freestanding process entry. The kernel supplies a user stack;
+/// assembly establishes the SysV call alignment before entering Rust.
+#[macro_export]
+macro_rules! entry {
+    ($main:path) => {
+        core::arch::global_asm!(
+            ".global _start", ".type _start,@function", "_start:",
+            "and rsp, -16", "xor ebp, ebp", "call {main}", "ud2",
+            main = sym $main,
+        );
+    };
+}
+
+#[cfg(all(target_os = "none", not(test)))]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    print("userspace panic\n");
+    exit(101)
+}

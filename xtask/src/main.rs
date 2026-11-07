@@ -7,6 +7,7 @@ mod image;
 mod limine;
 mod qemu;
 mod scenario;
+mod scenario02;
 mod smoke;
 mod util;
 
@@ -29,11 +30,14 @@ COMMANDS:
     doctor      Report which required host tools were found
     fetch       Download and verify the pinned Limine bootloader
     build       Build the kernel ELF
+    users       Build standalone Rust userspace ELF applications
     image       Build the bootable disk image (build/tigeros-<profile>.img)
+    data-image  Create the writable data disk if it does not already exist
     run         Build the image and boot it in QEMU
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
+    smoke02     Verify isolated graphical apps, clipboard and reboot persistence
     test        Run the host-side unit tests of all portable crates and xtask
-    clean       Remove build/ and cargo's target/
+    clean       Remove generated output and target/ (preserves writable disks)
     help        Show this text
 
 OPTIONS:
@@ -42,6 +46,11 @@ OPTIONS:
     --mem <MiB>      Guest memory (default 512)
     --tcg            Force software emulation instead of WHPX/KVM/HVF
     --serial-stdio   Attach the guest serial console to this terminal (run)
+    --data-image <path>  Use this writable disk (run); default build/data.img
+    --data-mib <MiB>  Size of newly created data disks (default 128; never resizes existing)
+    --existing-image <path>  smoke: test a previously built boot image
+    --resolution <WxH>  Request a framebuffer mode (default 1280x800)
+    --legacy         image/run: use kernel-hosted desktop compatibility apps
     --reboot         smoke: end the scenario by restarting instead of shutting down
     --fault <kind>   smoke: boot a kernel that deliberately faults (pagefault | stack-overflow | oom)
     --no-selftest-exit  smoke: leave QEMU running for inspection on failure
@@ -61,6 +70,11 @@ struct Options {
     memory_mib: Option<u32>,
     fault: Option<String>,
     reboot: bool,
+    data_image: Option<PathBuf>,
+    existing_image: Option<PathBuf>,
+    resolution: Option<(u32, u32)>,
+    legacy: bool,
+    data_mib: Option<u32>,
 }
 
 fn main() {
@@ -82,6 +96,11 @@ fn real_main() -> Result<()> {
             "--serial-stdio" => opts.serial_stdio = true,
             "--no-selftest-exit" => opts.keep_running = true,
             "--reboot" => opts.reboot = true,
+            "--legacy" => opts.legacy = true,
+            "--data-image" => opts.data_image = Some(args.next().ok_or("--data-image needs a path")?.into()),
+            "--existing-image" => opts.existing_image = Some(args.next().ok_or("--existing-image needs a path")?.into()),
+            "--resolution" => opts.resolution = Some(parse_resolution(&args.next().ok_or("--resolution needs WxH")?)?),
+            "--data-mib" => opts.data_mib = Some(args.next().ok_or("--data-mib needs a size")?.parse()?),
             "--fault" => opts.fault = Some(args.next().ok_or("--fault needs pagefault, stack-overflow or oom")?),
             "--mem" => {
                 let value = args.next().ok_or("--mem needs a value in MiB")?;
@@ -99,16 +118,28 @@ fn real_main() -> Result<()> {
         "doctor" => doctor(),
         "fetch" => limine::fetch(),
         "build" => build_kernel(opts.release, &[]).map(|p| println!("kernel: {}", p.display())),
-        "image" => build_image(opts.release, &[]).map(|p| println!("image: {}", p.display())),
+        "users" => build_userspace(opts.release).map(|apps| {
+            for (name, path) in apps {
+                println!("{name}: {}", path.display());
+            }
+        }),
+        "data-image" => {
+            let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
+            image::ensure_data_image_mib(&path, opts.data_mib.unwrap_or(128))?;
+            println!("writable data disk: {}", path.display());
+            Ok(())
+        }
+        "image" => build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution).map(|p| println!("image: {}", p.display())),
         "run" => run(&opts),
-        "smoke" => smoke::run(&opts_for_smoke(&opts)),
+        "smoke" => smoke::run(&opts_for_smoke(&opts, false)),
+        "smoke02" => smoke::run(&opts_for_smoke(&opts, true)),
         "test" => test(),
         "clean" => clean(),
         other => err(format!("unknown command {other:?}; try `cargo xtask help`")),
     }
 }
 
-fn opts_for_smoke(o: &Options) -> smoke::Options {
+fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
     smoke::Options {
         release: o.release,
         tcg: o.tcg,
@@ -116,6 +147,51 @@ fn opts_for_smoke(o: &Options) -> smoke::Options {
         keep_running: o.keep_running,
         fault: o.fault.clone(),
         reboot: o.reboot,
+        existing_image: o.existing_image.clone(),
+        resolution: o.resolution,
+        graphical_apps,
+        data_mib: o.data_mib.unwrap_or(128),
+    }
+}
+
+fn parse_resolution(value: &str) -> Result<(u32, u32)> {
+    let (width, height) = value.split_once('x').ok_or("resolution must be WxH")?;
+    let (width, height): (u32, u32) = (width.parse()?, height.parse()?);
+    if !(640..=3840).contains(&width) || !(480..=2160).contains(&height) {
+        return err("resolution must be between 640x480 and 3840x2160");
+    }
+    Ok((width, height))
+}
+
+fn framebuffer_config(source: &str, resolution: Option<(u32, u32)>) -> Result<String> {
+    let Some((width, height)) = resolution else { return Ok(source.to_string()); };
+    parse_resolution(&format!("{width}x{height}"))?;
+    let mut found = false;
+    let mut output = String::new();
+    for line in source.lines() {
+        if line.trim_start().starts_with("resolution:") {
+            found = true;
+            output.push_str(&format!("    resolution: {width}x{height}x32\n"));
+        } else {
+            output.push_str(line);
+            output.push('\n');
+        }
+    }
+    if !found { return err("Limine configuration has no resolution entry"); }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod option_tests {
+    #[test]
+    fn resolution_override_is_bounded_and_does_not_mutate_source() {
+        let source = "/TigerOS\n    resolution: 1280x800x32\n    protocol: limine\n";
+        assert!(super::framebuffer_config(source, Some((1024, 768))).unwrap().contains("resolution: 1024x768x32"));
+        assert!(source.contains("1280x800"));
+        assert!(super::parse_resolution("1600x900").is_ok());
+        for bad in ["0x0", "639x480", "3841x2160", "1280", "1280x800x32"] {
+            assert!(super::parse_resolution(bad).is_err(), "{bad}");
+        }
     }
 }
 
@@ -175,19 +251,26 @@ pub fn build_kernel(release: bool, features: &[&str]) -> Result<PathBuf> {
 
 /// Builds everything and returns the path of the disk image.
 pub fn build_image(release: bool, features: &[&str]) -> Result<PathBuf> {
+    build_image_at_resolution(release, features, None)
+}
+
+pub fn build_image_at_resolution(release: bool, features: &[&str], resolution: Option<(u32, u32)>) -> Result<PathBuf> {
+    let apps = build_userspace(release)?;
     let elf = build_kernel(release, features)?;
     let efi = limine::bootx64_efi()?;
 
     let root = util::repo_root();
-    let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"))?;
-    let conf = std::fs::read(root.join("boot").join("limine.conf"))?;
+    let app_bytes: Vec<_> =
+        apps.iter().map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?))).collect::<Result<_>>()?;
+    let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes)?;
+    let conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
     let kernel = std::fs::read(&elf)?;
     let efi_bytes = std::fs::read(&efi)?;
 
     let esp = image::build_esp(
         &[
             image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
-            image::EspFile { path: "/EFI/BOOT/limine.conf", data: &conf },
+            image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
             image::EspFile { path: "/boot/tigeros.elf", data: &kernel },
             image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
         ],
@@ -205,17 +288,66 @@ pub fn build_image(release: bool, features: &[&str]) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Userspace uses the same freestanding core but a low-address ELF linker script.
+/// Keep artifacts separate so changing kernel code-model flags cannot reuse them.
+pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
+    let root = util::repo_root();
+    let target = root.join("target").join("userspace");
+    let mut cmd = Command::new(util::cargo());
+    cmd.current_dir(&root)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_ENCODED_RUSTFLAGS", "-C\x1fforce-frame-pointers=yes\x1f-C\x1frelocation-model=static\x1f-C\x1fcode-model=small")
+        // The distributed target's core bitcode uses the kernel code model.
+        // Keep native object linking for low-address userspace: LLVM fat LTO
+        // rejects merging core's kernel model with the application's small one.
+        .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        .args(["build", "--package", "tiger-userspace", "--target", KERNEL_TARGET, "--bins"]);
+    if release {
+        cmd.arg("--release");
+    }
+    util::run(&mut cmd)?;
+    let profile = if release { "release" } else { "debug" };
+    let mut apps = Vec::new();
+    for name in [
+        "worker-a",
+        "worker-b",
+        "syscall-test",
+        "fault-test",
+        "tiger-status",
+        "fault-null",
+        "fault-write",
+        "fault-nx",
+        "fault-syscall",
+        "fault-privileged",
+        "tiger-terminal",
+        "tiger-files",
+        "tiger-notes",
+        "gui-probe",
+        "gui-probe-child",
+        "storage-test",
+    ] {
+        let path = target.join(KERNEL_TARGET).join(profile).join(name);
+        if !path.is_file() {
+            return err(format!("userspace ELF missing: {}", path.display()));
+        }
+        apps.push((name, path));
+    }
+    Ok(apps)
+}
+
 fn run(opts: &Options) -> Result<()> {
-    let image = build_image(opts.release, &[])?;
+    let image = build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)?;
     let serial = if opts.serial_stdio { qemu::Serial::Stdio } else { qemu::Serial::File(util::build_dir().join("serial.log")) };
     let config = qemu::Config {
         image,
+        data_image: opts.data_image.clone().unwrap_or_else(|| util::build_dir().join("data.img")),
         memory_mib: opts.memory_mib.unwrap_or(512),
         headless: opts.headless,
         accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
         serial,
-        qmp_port: None,
+        qmp_stdio: false,
     };
+    image::ensure_data_image_mib(&config.data_image, opts.data_mib.unwrap_or(128))?;
     let mut cmd = qemu::command(&config)?;
     println!("starting QEMU (mouse is captured on click; release with Ctrl+Alt+G)");
     if !opts.serial_stdio {
@@ -237,7 +369,29 @@ fn test() -> Result<()> {
 fn clean() -> Result<()> {
     let build = util::build_dir();
     if build.exists() {
-        std::fs::remove_dir_all(&build)?;
+        let root = util::repo_root().canonicalize()?;
+        let resolved = build.canonicalize()?;
+        if !resolved.starts_with(&root) || resolved == root {
+            return err("refusing to clean a build directory outside this repository");
+        }
+        for entry in std::fs::read_dir(&resolved)? {
+            let entry = entry?;
+            let path = entry.path();
+            // Only boot disk images are reproducible build output. All other
+            // image files may contain user data and survive `xtask clean`.
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "validation" || name == "baseline-v01" {
+                continue; // retained test disks and their real evidence
+            }
+            if path.extension().is_some_and(|e| e == "img") && !name.starts_with("tigeros-") {
+                continue;
+            }
+            if path.is_dir() {
+                std::fs::remove_dir_all(path)?;
+            } else {
+                std::fs::remove_file(path)?;
+            }
+        }
     }
     util::run(Command::new(util::cargo()).current_dir(util::repo_root()).arg("clean"))
 }

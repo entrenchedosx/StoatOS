@@ -112,8 +112,14 @@ const COMMANDS: &[Command] = &[
     Command { name: "display", usage: "display", help: "framebuffer information", run: cmd_display },
     Command { name: "dmesg", usage: "dmesg [-n lines]", help: "kernel log", run: cmd_dmesg },
     Command { name: "mounts", usage: "mounts", help: "list mounted file systems", run: cmd_mounts },
+    Command { name: "df", usage: "df [path]", help: "storage capacity, usage and persistence", run: cmd_df },
+    Command { name: "sync", usage: "sync", help: "flush filesystem and device buffers", run: cmd_sync },
     Command { name: "ver", usage: "ver", help: "TigerOS version and build", run: cmd_ver },
-    Command { name: "open", usage: "open app [file]", help: "launch terminal, files, notes, settings or about", run: cmd_open },
+    Command { name: "open", usage: "open app [file]", help: "open terminal, files, notes, settings, about or processes", run: cmd_open },
+    Command { name: "ps", usage: "ps", help: "show scheduler tasks, process state and CPU slices", run: cmd_ps },
+    Command { name: "run", usage: "run path.elf", help: "launch a standalone ring-3 ELF executable", run: cmd_run },
+    Command { name: "kill", usage: "kill PID", help: "terminate a userspace process", run: cmd_kill },
+    Command { name: "send", usage: "send PID text...", help: "send a line to a process's bounded stdin queue", run: cmd_send },
     Command { name: "history", usage: "history", help: "commands entered in this terminal", run: cmd_history },
     Command { name: "reboot", usage: "reboot", help: "restart the machine", run: cmd_reboot },
     Command { name: "shutdown", usage: "shutdown", help: "power off", run: cmd_shutdown },
@@ -225,9 +231,6 @@ fn cmd_echo(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
 }
 
 fn cmd_about(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
-    let b = crate::boot::info();
-    let m = crate::memory::stats();
-    let cpu = crate::arch::cpu::info();
     let label = |k: &str, v: String, out: &mut Out| {
         out.spans(alloc::vec![Span::new(format!("  {k:<13}"), palette::TERM_DIR), Span::new(v, palette::TERM_TEXT)]);
     };
@@ -235,13 +238,16 @@ fn cmd_about(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
         Span::new("TigerOS ", palette::TERM_OK),
         Span::new(format!("{} — Tiger Desktop", sysinfo::Build::VERSION), palette::TERM_TEXT)
     ]);
-    label("Kernel", format!("x86-64 monolithic, Rust no_std, build {}", sysinfo::Build::revision()), out);
-    label("Boot", format!("{} {} via {}", b.bootloader_name, b.bootloader_version, b.firmware.name()), out);
-    label("CPU", String::from(cpu.brand()), out);
-    label("Memory", format!("{} used / {} usable", human::bytes(m.used_bytes()), human::bytes(m.usable_bytes)), out);
+    label("Kernel", sysinfo::version_line(), out);
+    let cpu_text = sysinfo::cpuinfo_text();
+    let cpu = cpu_text.lines().find_map(|line| line.strip_prefix("Model name:")).unwrap_or("unavailable").trim();
+    label("CPU", String::from(cpu), out);
+    let mem_text = sysinfo::meminfo_text();
+    let memory = mem_text.lines().find_map(|line| line.strip_prefix("Usable RAM:")).unwrap_or("unavailable").trim();
+    label("Usable RAM", String::from(memory), out);
     label("Uptime", human::duration(time::uptime_ms() / 1000), out);
-    label("Programs", String::from("kernel-resident (no userspace processes yet)"), out);
-    label("Storage", String::from("RAM filesystem only; nothing persists"), out);
+    label("Programs", String::from("isolated ring-3 ELF processes; graphical applications use TigerUI IPC"), out);
+    label("Storage", fs::storage_description(), out);
     Flow::Continue
 }
 
@@ -315,6 +321,31 @@ fn cmd_mounts(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     Flow::Continue
 }
 
+fn cmd_df(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let target = args.first().map_or(shell.cwd.as_str(), String::as_str);
+    match resolve(shell.cwd, target).and_then(|full| fs::with(|v| v.space(&full)).map(|space| (full, space))) {
+        Ok((full, space)) => {
+            out.line(format!("{full}: {} storage", if space.persistent { "persistent disk" } else { "volatile RAM" }));
+            out.line(format!(
+                "{} used / {} capacity / {} free",
+                human::bytes(space.used_bytes),
+                human::bytes(space.total_bytes),
+                human::bytes(space.total_bytes.saturating_sub(space.used_bytes))
+            ));
+        }
+        Err(e) => fail(out, target, e),
+    }
+    Flow::Continue
+}
+
+fn cmd_sync(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    match fs::with(|v| v.sync()) {
+        Ok(()) => out.ok("Filesystem buffers flushed"),
+        Err(e) => fail(out, "sync", e),
+    }
+    Flow::Continue
+}
+
 fn cmd_history(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     for (i, entry) in shell.history.iter().enumerate() {
         out.line(format!("{:>4}  {entry}", i + 1));
@@ -322,9 +353,67 @@ fn cmd_history(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     Flow::Continue
 }
 
+fn cmd_ps(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    for line in crate::process::snapshot().lines() {
+        out.line(line);
+    }
+    Flow::Continue
+}
+
+fn cmd_run(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if args.len() != 1 {
+        out.error("usage: run path.elf");
+        return Flow::Continue;
+    }
+    match resolve(shell.cwd, &args[0]) {
+        Ok(path) => match crate::process::spawn_path(&path) {
+            Ok(pid) => {
+                out.ok(format!("started PID {pid}: {path}"));
+                crate::log::info!("terminal", "started PID {pid}: {path}");
+            }
+            Err(error) => out.error(format!("run: {error}")),
+        },
+        Err(error) => fail(out, &args[0], error),
+    }
+    Flow::Continue
+}
+
+fn cmd_kill(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let pid = if args.len() == 1 { args[0].parse::<u64>().ok() } else { None };
+    let Some(pid) = pid else {
+        out.error("usage: kill PID");
+        return Flow::Continue;
+    };
+    match crate::process::kill(pid) {
+        Ok(()) => {
+            out.ok(format!("terminated PID {pid}"));
+            crate::log::info!("terminal", "terminated PID {pid}");
+        }
+        Err(error) => out.error(format!("kill: {error}")),
+    }
+    Flow::Continue
+}
+
+fn cmd_send(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let Some(pid) = args.first().and_then(|arg| arg.parse::<u64>().ok()).filter(|_| args.len() >= 2) else {
+        out.error("usage: send PID text...");
+        return Flow::Continue;
+    };
+    let mut text = args[1..].join(" ");
+    text.push('\n');
+    match crate::process::send_input(pid, text.as_bytes()) {
+        Ok(()) => {
+            out.ok(format!("sent {} bytes to PID {pid}", text.len()));
+            crate::log::info!("terminal", "queued input PID {pid} ({} bytes)", text.len());
+        }
+        Err(error) => out.error(format!("send: {error}")),
+    }
+    Flow::Continue
+}
+
 fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     let Some(name) = args.first() else {
-        out.error("usage: open terminal|files|notes|settings|about [path]");
+        out.error("usage: open terminal|files|notes|settings|about|processes [path]");
         return Flow::Continue;
     };
     let lowered = name.to_lowercase();
@@ -518,13 +607,13 @@ fn cmd_touch(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     Flow::Continue
 }
 
-fn remove_recursive(vfs: &mut tiger_vfs::Vfs, full: &str) -> Result<(), VfsError> {
-    if vfs.is_dir(full) {
-        for entry in vfs.read_dir(full)? {
-            remove_recursive(vfs, &path::join(full, &entry.name))?;
+fn remove_recursive(full: &str) -> Result<(), VfsError> {
+    if fs::with(|vfs| vfs.is_dir(full)) {
+        for entry in fs::with(|vfs| vfs.read_dir(full))? {
+            remove_recursive(&path::join(full, &entry.name))?;
         }
     }
-    vfs.remove(full)
+    fs::with(|vfs| vfs.remove(full))
 }
 
 fn cmd_rm(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
@@ -539,7 +628,7 @@ fn cmd_rm(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
                     out.error("rm: refusing to remove the root directory");
                     continue;
                 }
-                let result = fs::with(|v| if flags.contains(&'r') { remove_recursive(v, &full) } else { v.remove(&full) });
+                let result = if flags.contains(&'r') { remove_recursive(&full) } else { fs::with(|v| v.remove(&full)) };
                 if let Err(e) = result {
                     fail(out, name, e);
                 }
@@ -590,11 +679,16 @@ fn cmd_cp(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
 }
 
 fn cmd_mv(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
-    if let Some((src, dst)) = copy_file(shell, args, "mv", out)
-        && src != dst
-        && let Err(e) = fs::with(|v| v.remove(&src))
-    {
-        fail(out, &src, e);
+    let [source, dest] = args else {
+        out.error("usage: mv source dest");
+        return Flow::Continue;
+    };
+    let result = resolve(shell.cwd, source).and_then(|src| {
+        let dst = destination(shell.cwd, source, dest)?;
+        fs::with(|v| v.rename(&src, &dst))
+    });
+    if let Err(e) = result {
+        fail(out, source, e);
     }
     Flow::Continue
 }

@@ -31,6 +31,13 @@ static NMI_STACK: KernelStack<IST_STACK_SIZE> = KernelStack::new();
 #[unsafe(link_section = ".bss.ist_stacks")]
 static MACHINE_CHECK_STACK: KernelStack<IST_STACK_SIZE> = KernelStack::new();
 
+#[unsafe(link_section = ".bss.ist_stacks")]
+static USER_ENTRY_STACK: KernelStack<{ 256 * 1024 }> = KernelStack::new();
+
+pub fn user_entry_stack() -> &'static KernelStack<{ 256 * 1024 }> {
+    &USER_ENTRY_STACK
+}
+
 /// Stack used while handling double faults.
 pub fn double_fault_stack() -> &'static KernelStack<IST_STACK_SIZE> {
     &DOUBLE_FAULT_STACK
@@ -48,8 +55,8 @@ pub fn machine_check_stack() -> &'static KernelStack<IST_STACK_SIZE> {
 
 /// Segment selectors handed out by the GDT.
 ///
-/// The user-mode descriptors are installed so the layout is final, but nothing
-/// enters ring 3 yet; they are kept for the future user-space entry code.
+/// Ring 3 contexts use the user code/data selectors; int80 uses the kernel
+/// selector and the TSS privilege stack to enter the kernel safely.
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
 pub struct Selectors {
@@ -70,6 +77,9 @@ static GDT: Once<(GlobalDescriptorTable, Selectors)> = Once::new();
 pub fn init() {
     let tss = TSS.call_once(|| {
         let mut tss = TaskStateSegment::new();
+        // Every userspace interrupt/syscall enters a supervisor-only, guarded
+        // stack. Kernel continuations never block on this stack (single CPU).
+        tss.privilege_stack_table[0] = VirtAddr::new(USER_ENTRY_STACK.top());
         tss.interrupt_stack_table[usize::from(IST_DOUBLE_FAULT - 1)] = VirtAddr::new(DOUBLE_FAULT_STACK.top());
         tss.interrupt_stack_table[usize::from(IST_NMI - 1)] = VirtAddr::new(NMI_STACK.top());
         tss.interrupt_stack_table[usize::from(IST_MACHINE_CHECK - 1)] = VirtAddr::new(MACHINE_CHECK_STACK.top());
@@ -103,4 +113,9 @@ pub fn init() {
 /// The kernel code segment selector (valid after [`init`]).
 pub fn kernel_code_selector() -> SegmentSelector {
     GDT.expect("GDT").1.kernel_code
+}
+
+pub fn user_selectors() -> (u16, u16) {
+    let selectors = &GDT.expect("GDT").1;
+    (selectors.user_code.0, selectors.user_data.0)
 }

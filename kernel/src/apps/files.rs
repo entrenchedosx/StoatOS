@@ -9,6 +9,7 @@ use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use tiger_util::lineedit::LineEditor;
 use tiger_util::{human, scroll};
 use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
 
@@ -41,6 +42,7 @@ enum Target {
     NewFolder,
     NewFile,
     Delete,
+    Location,
     Place(usize),
     Row(usize),
     Scrollbar,
@@ -55,10 +57,15 @@ enum Tone {
 
 enum Mode {
     Browse,
+    Location {
+        editor: LineEditor,
+        selected: bool,
+    },
     /// Typing a name for a new folder (`true`) or file (`false`).
     Naming {
         folder: bool,
         text: String,
+        rename_from: Option<String>,
     },
 }
 
@@ -128,12 +135,14 @@ pub struct Files {
     selected: Option<usize>,
     scroll: usize,
     back_stack: Vec<String>,
+    forward_stack: Vec<String>,
     size: Size,
     hover: Option<Target>,
     pressed: Option<Target>,
     last_click: Option<(u64, usize)>,
     mode: Mode,
     status: String,
+    storage_label: String,
     tone: Tone,
     preview: Preview,
     dragging_scrollbar: Option<i32>,
@@ -149,12 +158,14 @@ impl Files {
             selected: None,
             scroll: 0,
             back_stack: Vec::new(),
+            forward_stack: Vec::new(),
             size: AppKind::Files.default_size(),
             hover: None,
             pressed: None,
             last_click: None,
             mode: Mode::Browse,
             status: String::new(),
+            storage_label: String::new(),
             tone: Tone::Info,
             preview: Preview::None,
             dragging_scrollbar: None,
@@ -178,6 +189,14 @@ impl Files {
                 None => break,
             }
         }
+        self.storage_label = match crate::fs::with(|v| v.space(&self.cwd)) {
+            Ok(space) => format!(
+                "{} · {} free",
+                if space.persistent { "Persistent disk" } else { "Volatile RAM" },
+                human::bytes(space.total_bytes.saturating_sub(space.used_bytes))
+            ),
+            Err(error) => format!("Storage: {error}"),
+        };
         match crate::fs::with(|v| v.read_dir(&self.cwd)) {
             Ok(mut entries) => {
                 entries.sort_by(|a, b| {
@@ -206,7 +225,11 @@ impl Files {
             return self.set_status(Tone::Error, format!("{target} is not a directory"));
         }
         if record && target != self.cwd {
+            if self.back_stack.len() >= 64 {
+                self.back_stack.remove(0);
+            }
             self.back_stack.push(self.cwd.clone());
+            self.forward_stack.clear();
         }
         self.cwd = target.to_string();
         self.selected = None;
@@ -227,8 +250,24 @@ impl Files {
 
     fn go_back(&mut self) {
         if let Some(previous) = self.back_stack.pop() {
+            self.forward_stack.push(self.cwd.clone());
             self.navigate(&previous, false);
         }
+    }
+
+    fn go_forward(&mut self) {
+        if let Some(next) = self.forward_stack.pop() {
+            self.back_stack.push(self.cwd.clone());
+            self.navigate(&next, false);
+        }
+    }
+
+    fn edit_location(&mut self) {
+        let mut editor = LineEditor::new();
+        editor.insert_str(&self.cwd);
+        self.mode = Mode::Location { editor, selected: true };
+        self.blink = true;
+        self.set_status(Tone::Info, "Enter a folder path, then press Enter (Esc cancels)");
     }
 
     fn selected_path(&self) -> Option<String> {
@@ -241,6 +280,13 @@ impl Files {
         let full = path::join(&self.cwd, &entry.name);
         match entry.kind {
             NodeKind::Directory => self.navigate(&full, true),
+            NodeKind::File if entry.name.ends_with(".elf") => match crate::process::spawn_path(&full) {
+                Ok(pid) => {
+                    self.set_status(Tone::Ok, format!("Started {} as PID {pid}", entry.name));
+                    crate::log::info!("files", "started PID {pid}: {full}");
+                }
+                Err(error) => self.set_status(Tone::Error, format!("Cannot launch {}: {error}", entry.name)),
+            },
             NodeKind::File => {
                 crate::log::info!("files", "open {full} in Tiger Notes");
                 ctx.open(AppKind::Notes, Some(&full));
@@ -298,6 +344,46 @@ impl Files {
         }
     }
 
+    fn rename_named(&mut self, old: &str, name: &str) {
+        let name = name.trim();
+        if path::validate_name(name).is_err() {
+            return self.set_status(Tone::Error, "That name is not valid");
+        }
+        let new = path::join(&self.cwd, name);
+        let result = crate::fs::with(|v| {
+            if old != new && v.exists(&new) {
+                return Err(VfsError::AlreadyExists);
+            }
+            v.rename(old, &new)
+        });
+        match result {
+            Ok(()) => {
+                crate::log::info!("files", "renamed {old} to {new}");
+                self.mode = Mode::Browse;
+                self.refresh();
+                self.selected = self.entries.iter().position(|entry| entry.name == name);
+                self.ensure_selection_visible();
+                self.update_preview();
+                self.set_status(Tone::Ok, format!("Renamed to {name}"));
+            }
+            Err(error) => self.set_status(Tone::Error, format!("Cannot rename: {error}")),
+        }
+    }
+
+    fn begin_rename(&mut self) {
+        let Some(index) = self.selected else {
+            return self.set_status(Tone::Info, "Select a file or folder to rename first");
+        };
+        let entry = &self.entries[index];
+        self.mode = Mode::Naming {
+            folder: entry.kind == NodeKind::Directory,
+            text: entry.name.clone(),
+            rename_from: Some(path::join(&self.cwd, &entry.name)),
+        };
+        self.scroll = 0;
+        self.set_status(Tone::Info, "Rename: Ctrl+A replaces the name; Enter commits, Esc cancels");
+    }
+
     fn update_preview(&mut self) {
         let Some(index) = self.selected else {
             self.preview = Preview::None;
@@ -310,7 +396,12 @@ impl Files {
                 Ok(items) => Preview::Directory(items.len()),
                 Err(e) => Preview::Error(e.to_string()),
             },
-            NodeKind::File => match crate::fs::with(|v| v.read_file(&full)) {
+            NodeKind::File => match crate::fs::with(|v| {
+                let mut head = alloc::vec![0u8; (entry.size as usize).min(PREVIEW_BYTES)];
+                let count = v.read_at(&full, &mut head, 0)?;
+                head.truncate(count);
+                Ok::<_, VfsError>(head)
+            }) {
                 Ok(bytes) => {
                     let head = &bytes[..bytes.len().min(PREVIEW_BYTES)];
                     if head.contains(&0) {
@@ -323,7 +414,7 @@ impl Files {
                     } else {
                         let text = String::from_utf8_lossy(head);
                         let lines: Vec<String> = text.lines().take(PREVIEW_LINES).map(|l| l.replace('\t', "    ")).collect();
-                        Preview::Text(lines, bytes.len() > PREVIEW_BYTES || text.lines().count() > PREVIEW_LINES)
+                        Preview::Text(lines, entry.size > bytes.len() as u64 || text.lines().count() > PREVIEW_LINES)
                     }
                 }
                 Err(e) => Preview::Error(e.to_string()),
@@ -365,6 +456,7 @@ impl Files {
             (layout.new_folder, Target::NewFolder),
             (layout.new_file, Target::NewFile),
             (layout.delete, Target::Delete),
+            (layout.path, Target::Location),
         ];
         if let Some((_, t)) = buttons.iter().find(|(r, _)| r.contains(p)) {
             return Some(*t);
@@ -401,16 +493,107 @@ impl Files {
         if !ev.pressed {
             return;
         }
-        if let Mode::Naming { folder, text } = &mut self.mode {
+        if ev.modifiers.ctrl() && ev.key == Key::L {
+            return self.edit_location();
+        }
+        if ev.modifiers.alt() {
+            match ev.key {
+                Key::Left => return self.go_back(),
+                Key::Right => return self.go_forward(),
+                Key::Up => return self.go_up(),
+                _ => {}
+            }
+        }
+        if matches!(self.mode, Mode::Location { .. }) {
+            let mut target = None;
+            let mut cancel = false;
+            if let Mode::Location { editor, selected } = &mut self.mode {
+                if ev.modifiers.ctrl() {
+                    match ev.key {
+                        Key::A => *selected = true,
+                        Key::C => {
+                            if *selected {
+                                crate::clipboard::set(&editor.text());
+                            }
+                        }
+                        Key::V => {
+                            if *selected {
+                                editor.cancel();
+                                *selected = false;
+                            }
+                            let paste = crate::clipboard::get();
+                            if editor.chars().len() + paste.chars().count() <= 1024 {
+                                editor.insert_str(&paste);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match ev.key {
+                        Key::Enter | Key::KeypadEnter => target = Some(editor.text()),
+                        Key::Escape | Key::Tab => cancel = true,
+                        Key::Backspace | Key::Delete if *selected => {
+                            editor.cancel();
+                            *selected = false;
+                        }
+                        Key::Backspace => editor.backspace(),
+                        Key::Delete => editor.delete(),
+                        Key::Left => {
+                            editor.left();
+                            *selected = false;
+                        }
+                        Key::Right => {
+                            editor.right();
+                            *selected = false;
+                        }
+                        Key::Home => {
+                            editor.home();
+                            *selected = false;
+                        }
+                        Key::End => {
+                            editor.end();
+                            *selected = false;
+                        }
+                        _ => {
+                            if let Some(c) = ev.character.filter(|c| !c.is_control()) {
+                                if *selected {
+                                    editor.cancel();
+                                    *selected = false;
+                                }
+                                if editor.chars().len() < 1024 {
+                                    editor.insert(c);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if cancel {
+                self.mode = Mode::Browse;
+            } else if let Some(target) = target {
+                match path::normalize(&self.cwd, &target) {
+                    Ok(full) => self.navigate(&full, true),
+                    Err(error) => self.set_status(Tone::Error, format!("Invalid path: {error}")),
+                }
+            }
+            self.blink = true;
+            return;
+        }
+        if let Mode::Naming { folder, text, rename_from } = &mut self.mode {
             match ev.key {
                 Key::Escape => self.mode = Mode::Browse,
                 Key::Enter | Key::KeypadEnter => {
-                    let (folder, name) = (*folder, text.clone());
-                    self.create_named(folder, &name);
+                    let (folder, name, rename_from) = (*folder, text.clone(), rename_from.clone());
+                    if let Some(old) = rename_from {
+                        self.rename_named(&old, &name);
+                    } else {
+                        self.create_named(folder, &name);
+                    }
                 }
                 Key::Backspace => {
                     text.pop();
                 }
+                Key::A if ev.modifiers.ctrl() => text.clear(),
                 _ => {
                     if let Some(c) = ev.character.filter(|c| !c.is_control()) {
                         text.push(c);
@@ -439,13 +622,14 @@ impl Files {
             Key::F5 => self.refresh(),
             Key::Delete => self.delete_selected(),
             Key::F2 => self.begin_naming(true),
+            Key::R if ev.modifiers.ctrl() => self.begin_rename(),
             Key::N if ev.modifiers.ctrl() => self.begin_naming(false),
             _ => {}
         }
     }
 
     fn begin_naming(&mut self, folder: bool) {
-        self.mode = Mode::Naming { folder, text: String::new() };
+        self.mode = Mode::Naming { folder, text: String::new(), rename_from: None };
         self.scroll = 0;
         self.set_status(
             Tone::Info,
@@ -469,6 +653,7 @@ impl Files {
             Target::NewFolder => self.begin_naming(true),
             Target::NewFile => self.begin_naming(false),
             Target::Delete => self.delete_selected(),
+            Target::Location => self.edit_location(),
             Target::Place(i) => self.navigate(PLACES[i].1, true),
             Target::Row(_) | Target::Scrollbar => {}
         }
@@ -541,6 +726,7 @@ fn tooltip(target: Target) -> Option<&'static str> {
         Target::NewFolder => "New folder",
         Target::NewFile => "New file",
         Target::Delete => "Delete the selected item",
+        Target::Location => "Go to a folder (Ctrl+L); Alt+Left/Right moves through history",
         _ => return None,
     })
 }
@@ -556,7 +742,7 @@ impl App for Files {
     }
 
     fn tick_interval_ms(&self) -> Option<u64> {
-        matches!(self.mode, Mode::Naming { .. }).then_some(530)
+        (!matches!(self.mode, Mode::Browse)).then_some(530)
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
@@ -603,9 +789,19 @@ impl App for Files {
             }
         }
         // Path bar.
-        widgets::sunken(canvas, layout.path, 6);
-        let crumb = Rect::new(layout.path.x + 12, layout.path.y, layout.path.w - 24, layout.path.h);
-        canvas.draw_text_in(Fonts::BODY, crumb, Align::Left, &self.cwd, palette::TEXT);
+        if let Mode::Location { editor, selected } = &self.mode {
+            let text = editor.text();
+            let caret = text.char_indices().nth(editor.cursor()).map_or(text.len(), |(index, _)| index);
+            widgets::text_input(canvas, layout.path, &text, "Folder path", Some(caret), ctx.focused && self.blink, theme);
+            if *selected {
+                let inner = layout.path.inset_xy(8, 5);
+                canvas.fill_rounded_rect(inner, 3, theme.accent.with_alpha(65));
+            }
+        } else {
+            widgets::sunken(canvas, layout.path, 6);
+            let crumb = Rect::new(layout.path.x + 12, layout.path.y, layout.path.w - 24, layout.path.h);
+            canvas.draw_text_in(Fonts::BODY, crumb, Align::Left, &self.cwd, palette::TEXT);
+        }
 
         // Sidebar.
         canvas.fill_rect(layout.sidebar, palette::SURFACE.darken(18));
@@ -641,7 +837,7 @@ impl App for Files {
         let (text, color) = match self.hover.and_then(tooltip) {
             Some(tip) => (String::from(tip), palette::TEXT_DIM),
             None => (
-                self.status.clone(),
+                format!("{}  ·  {}", self.storage_label, self.status),
                 match self.tone {
                     Tone::Info => palette::TEXT_DIM,
                     Tone::Ok => palette::SUCCESS,
@@ -671,7 +867,7 @@ impl Files {
         let rows = layout.visible_rows() + 1;
         let mut y = layout.rows_area.y;
         let mut skipped_naming = false;
-        if let Mode::Naming { folder, text } = &self.mode {
+        if let Mode::Naming { folder, text, .. } = &self.mode {
             let row = Rect::new(list.x + 6, y + 2, list.w - 24, ROW_H - 4);
             icons::draw_glyph(
                 &mut view,

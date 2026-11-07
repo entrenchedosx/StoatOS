@@ -48,8 +48,8 @@ impl About {
             ),
             ("Display", display),
             ("Uptime", human::duration(time::uptime_ms() / 1000)),
-            ("Applications", String::from("kernel-resident components (no ring-3 userspace yet)")),
-            ("File system", String::from("RAM only · volatile · no disk persistence")),
+            ("Applications", String::from("ring-3 ELF processes and kernel desktop components")),
+            ("File system", crate::fs::storage_description()),
         ]
     }
 }
@@ -83,7 +83,7 @@ impl App for About {
         icons::draw_logo(canvas, logo, ctx.theme);
         canvas.draw_text(Fonts::DISPLAY, Point::new(128, 20), "TigerOS", palette::TEXT);
         canvas.draw_text(Fonts::LARGE, Point::new(130, 70), "Tiger Desktop · Rust-native operating system", palette::TEXT_DIM);
-        widgets::chip(canvas, Point::new(130, 98), "KERNEL-HOSTED APPS", ctx.theme.accent);
+        widgets::chip(canvas, Point::new(130, 98), "ISOLATED USERSPACE", ctx.theme.accent);
         canvas.hline(0, header.bottom(), area.w, palette::BORDER);
 
         // Information table.
