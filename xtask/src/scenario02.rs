@@ -574,6 +574,20 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     app_identity(&mut d, settings, "Tiger Settings")?;
     probe_memory(&mut d, terminal, "plus Settings")?;
     let (frame_x, frame_y, _, _) = d.frame(settings)?;
+        let number = |key: &str| get(key).parse::<u64>().ok();
+        let (requests, interrupts, polled, timeouts) = (number("io_requests"), number("io_interrupts"), number("io_by_poll"), number("io_timeouts"));
+        d.report.check(
+            "disk requests complete through the completion interrupt, not by polling or timeout",
+            matches!((requests, interrupts, polled, timeouts), (Some(r), Some(i), Some(p), Some(0)) if r > 0 && i > 0 && p * 10 <= r),
+            format!(
+                "requests={} interrupts={} completed_by_poll={} in_irq={} timeouts={}",
+                get("io_requests"),
+                get("io_interrupts"),
+                get("io_by_poll"),
+                get("io_in_irq"),
+                get("io_timeouts")
+            ),
+        );
     // Client origin is inside the 1-pixel border and below the title bar; the
     // sixth accent swatch ("Sky") is the app's own layout constant.
     let swatch = (frame_x + 1 + 28 + 5 * 46 + 19, frame_y + d.layout.title_h + 84 + 19);

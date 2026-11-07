@@ -82,6 +82,10 @@ pub extern "C" fn kernel_main() -> ! {
     time::init();
     let apic = arch::apic::init_virtual_wire();
     log::info!("apic", "local APIC {:?}, id {}, version {:#x}", apic.mode, apic.id, apic.version);
+    // The PIC masks every line when it is initialised and the local APIC is
+    // needed for message-signalled interrupts, so the disk's completion
+    // interrupt can only be set up now, not when the disk was mounted above.
+    drivers::virtio_blk::enable_interrupt();
 
     let Some(fb) = boot.framebuffer else {
         log::error!("display", "the bootloader provided no framebuffer; nothing to draw on");
@@ -125,6 +129,7 @@ pub extern "C" fn kernel_main() -> ! {
     } else {
         log::info!("selftest", "timer: ok ({elapsed} ticks in ~{real_ms} ms)");
     }
+    drivers::virtio_blk::verify_interrupt();
 
     // Everything needed from the bootloader has been copied: give its memory
     // back. At 128 MiB this is roughly a third of the machine.

@@ -7,6 +7,8 @@
 //! the classic *virtual wire* setup — or no legacy interrupt would ever reach
 //! the CPU.
 
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+
 use x86_64::registers::model_specific::Msr;
 
 use crate::memory::paging;
@@ -20,10 +22,46 @@ const APIC_BASE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const REG_ID: usize = 0x20;
 const REG_VERSION: usize = 0x30;
 const REG_LVT_LINT0: usize = 0x350;
+const REG_EOI: usize = 0xB0;
+const REG_SVR: usize = 0xF0;
+/// Spurious-vector register: software enable bit and the spurious vector.
+const SVR_SOFTWARE_ENABLE: u32 = 1 << 8;
+const SVR_SPURIOUS_VECTOR: u32 = 0xFF;
 const MSR_X2APIC_BASE: u32 = 0x800;
 
 /// ExtINT delivery mode (bits 8-10 = 0b111), unmasked (bit 16 clear).
 const LVT_EXTINT_UNMASKED: u32 = 0b111 << 8;
+
+static LAPIC_MODE: AtomicU8 = AtomicU8::new(0);
+static LAPIC_MMIO: AtomicU64 = AtomicU64::new(0);
+static LAPIC_ID: AtomicU32 = AtomicU32::new(0);
+
+/// Whether a local APIC is enabled, so message-signalled interrupts can be delivered.
+pub fn is_enabled() -> bool {
+    LAPIC_MODE.load(Ordering::Relaxed) != 0
+}
+
+/// The boot CPU's local APIC id (the destination of device interrupt messages).
+pub fn id() -> u32 {
+    LAPIC_ID.load(Ordering::Relaxed)
+}
+
+/// Signals the end of an interrupt that arrived through the local APIC
+/// (as opposed to the legacy PIC, which has its own EOI).
+pub fn eoi() {
+    match LAPIC_MODE.load(Ordering::Relaxed) {
+        2 => {
+            // SAFETY: x2APIC mode is active (recorded at setup), so the EOI MSR exists.
+            unsafe { Msr::new(MSR_X2APIC_BASE + (REG_EOI as u32 >> 4)).write(0) }
+        }
+        1 => {
+            let mmio = LAPIC_MMIO.load(Ordering::Relaxed);
+            // SAFETY: `mmio` is the mapped local APIC page recorded at setup; EOI is a write-only register.
+            unsafe { core::ptr::write_volatile((mmio + REG_EOI as u64) as *mut u32, 0) }
+        }
+        _ => {}
+    }
+}
 
 /// How the local APIC is accessed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +101,15 @@ pub fn init_virtual_wire() -> ApicStatus {
         // register modified and it is set to the documented virtual-wire value.
         let (id, version) = unsafe {
             msr(REG_LVT_LINT0).write(u64::from(LVT_EXTINT_UNMASKED));
+            // Fixed-vector interrupts (device messages) need the software enable bit.
+            let svr = msr(REG_SVR).read() as u32;
+            if svr & SVR_SOFTWARE_ENABLE == 0 {
+                msr(REG_SVR).write(u64::from(svr | SVR_SOFTWARE_ENABLE | SVR_SPURIOUS_VECTOR));
+            }
             (msr(REG_ID).read() as u32, msr(REG_VERSION).read() as u32)
         };
+        LAPIC_ID.store(id, Ordering::Relaxed);
+        LAPIC_MODE.store(2, Ordering::Relaxed);
         return ApicStatus { mode: Mode::X2Apic, id, version };
     }
 
@@ -75,7 +120,15 @@ pub fn init_virtual_wire() -> ApicStatus {
     // the offsets are architecturally defined, 16-byte aligned registers.
     let (id, version) = unsafe {
         core::ptr::write_volatile(reg(REG_LVT_LINT0), LVT_EXTINT_UNMASKED);
+        // Fixed-vector interrupts (device messages) need the software enable bit.
+        let svr = core::ptr::read_volatile(reg(REG_SVR));
+        if svr & SVR_SOFTWARE_ENABLE == 0 {
+            core::ptr::write_volatile(reg(REG_SVR), svr | SVR_SOFTWARE_ENABLE | SVR_SPURIOUS_VECTOR);
+        }
         (core::ptr::read_volatile(reg(REG_ID)) >> 24, core::ptr::read_volatile(reg(REG_VERSION)))
     };
+    LAPIC_ID.store(id, Ordering::Relaxed);
+    LAPIC_MMIO.store(mmio.as_u64(), Ordering::Relaxed);
+    LAPIC_MODE.store(1, Ordering::Relaxed);
     ApicStatus { mode: Mode::XApic, id, version }
 }

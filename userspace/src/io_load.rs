@@ -97,7 +97,15 @@ fn main() -> ! {
         if check != hash {
             fail("file contents differ from what was written");
         }
-        rt::print(&format!("io-load pass {} verified bytes={TOTAL} hash={hash:#x}\n", pass + 1));
+        let storage = read_sys("/sys/storage");
+        rt::print(&format!(
+            "io-load pass {} verified bytes={TOTAL} hash={hash:#x} elapsed_ms={} io_requests={} io_interrupts={} io_by_poll={}\n",
+            pass + 1,
+            rt::time_ms().saturating_sub(started),
+            field(&storage, "io_requests"),
+            field(&storage, "io_interrupts"),
+            field(&storage, "io_completed_by_poll"),
+        ));
     }
 
     let latency = read_sys("/sys/latency");
@@ -109,7 +117,7 @@ fn main() -> ! {
     rt::print(&format!(
         "io-load PASS bytes={TOTAL} hash={hash:#x} write_ms={write_ms} read_ms={read_ms} slowest_call_ms={slowest_call} \
          irq_off_max_us={} irq_off_syscall_max_us={} irq_off_lock_max_us={} irq_off_over_1ms={} input_events={} input_latency_max_us={} \
-         io_requests={} io_interrupts={}\n",
+         io_requests={} io_interrupts={} io_by_poll={} io_in_irq={} io_timeouts={}\n",
         field(&latency, "irq_off_max_us"),
         field(&latency, "irq_off_syscall_max_us"),
         field(&latency, "irq_off_lock_max_us"),
@@ -118,6 +126,9 @@ fn main() -> ! {
         field(&latency, "input_latency_max_us"),
         field(&storage, "io_requests"),
         field(&storage, "io_interrupts"),
+        field(&storage, "io_completed_by_poll"),
+        field(&storage, "io_completed_in_irq"),
+        field(&storage, "io_timeouts"),
     ));
     rt::exit(0)
 }

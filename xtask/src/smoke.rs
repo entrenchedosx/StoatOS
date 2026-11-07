@@ -28,6 +28,8 @@ pub struct Options {
     pub graphical_apps: bool,
     /// Boot the GUI attach-fault build and run the focused failure scenario.
     pub gui_fault: bool,
+    /// Boot the disk-stall build: the driver must time out, reset and retry.
+    pub disk_fault: bool,
     pub data_mib: u32,
     /// Attach the absolute pointer and drive the mouse with absolute events.
     pub absolute_pointer: bool,
@@ -246,6 +248,9 @@ pub fn run(opts: &Options) -> Result<()> {
         Some(other) => return err(format!("unknown --fault {other:?}; use pagefault, stack-overflow or oom")),
     };
     let mut features: Vec<&str> = fault_feature.into_iter().collect();
+    if opts.disk_fault {
+        features.push("fault-test-disk");
+    }
     if opts.gui_fault {
         features.push("fault-test-gui-attach");
     } else if !opts.graphical_apps {
@@ -267,6 +272,8 @@ pub fn run(opts: &Options) -> Result<()> {
             "baseline-v01"
         } else if opts.gui_fault {
             "gui-fault"
+        } else if opts.disk_fault {
+            "disk-fault"
         } else if opts.graphical_apps {
             "desktop02"
         } else {
@@ -325,6 +332,16 @@ pub fn run(opts: &Options) -> Result<()> {
         for line in log.lines().rev().take(40).collect::<Vec<_>>().into_iter().rev() {
             println!("{line}");
         }
+    }
+    if opts.disk_fault && outcome.is_ok() {
+        let log = guest.log();
+        let stalled = log.contains("fault-test-disk: stalling the device");
+        let recovered = log.contains("request timed out; device reset and queue rebuilt");
+        report.check(
+            "the stalled disk was detected, reset and retried while the scenario kept passing",
+            stalled && recovered,
+            format!("stall injected={stalled} device reset={recovered}"),
+        );
     }
     if opts.keep_running && report.failures() > 0 {
         println!("--no-selftest-exit: leaving QEMU running; press Enter to stop it");

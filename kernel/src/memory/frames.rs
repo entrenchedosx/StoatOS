@@ -163,7 +163,16 @@ pub unsafe fn reclaim(base: u64, length: u64) -> u64 {
     if last <= first {
         return 0;
     }
-    match allocator().lock().free_frames(first, last - first) {
+    let mut a = allocator().lock();
+    // The allocator tracks memory only up to the highest usable address, so
+    // bootloader memory above that (top of RAM on larger machines) cannot be
+    // added to the pool; it is simply left alone.
+    let tracked = a.total_frames();
+    if first >= tracked {
+        return 0;
+    }
+    let last = last.min(tracked);
+    match a.free_frames(first, last - first) {
         Ok(()) => (last - first) as u64 * PAGE_SIZE,
         Err(error) => {
             crate::log::error!("frames", "cannot reclaim {base:#x}+{length:#x}: {error:?}");

@@ -110,6 +110,98 @@ impl<T> Drop for SpinLockGuard<'_, T> {
     }
 }
 
+/// Bookkeeping for a [`KMutex`]: whether it is held, and which tasks sleep on it.
+struct KMutexState {
+    held: bool,
+    /// Bit `n` is set while task `n` waits for the lock.
+    waiters: u64,
+}
+
+/// A mutex a kernel thread can hold across operations that sleep (such as disk
+/// I/O). A thread that finds it taken goes to sleep and is woken by the release,
+/// so unlike [`SpinLock`] it never keeps interrupts masked while held and a
+/// waiter costs no CPU.
+///
+/// It can only be contended by threads that may sleep. Taking it with interrupts
+/// masked, or before the scheduler runs, works while it is free; finding it held
+/// in such a context panics rather than hanging, because on one CPU the holder
+/// could never run to release it.
+pub struct KMutex<T> {
+    name: &'static str,
+    state: SpinLock<KMutexState>,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: access to `value` is serialised by the `held` flag.
+unsafe impl<T: Send> Sync for KMutex<T> {}
+// SAFETY: the mutex owns its value.
+unsafe impl<T: Send> Send for KMutex<T> {}
+
+/// RAII guard for [`KMutex`]; releasing it wakes the threads waiting.
+pub struct KMutexGuard<'a, T> {
+    lock: &'a KMutex<T>,
+}
+
+impl<T> KMutex<T> {
+    pub const fn new(name: &'static str, value: T) -> Self {
+        Self { name, state: SpinLock::new("kmutex-state", KMutexState { held: false, waiters: 0 }), value: UnsafeCell::new(value) }
+    }
+
+    pub fn lock(&self) -> KMutexGuard<'_, T> {
+        loop {
+            let may_sleep = crate::process::can_sleep();
+            {
+                let mut state = self.state.lock();
+                if !state.held {
+                    state.held = true;
+                    return KMutexGuard { lock: self };
+                }
+                if !may_sleep {
+                    drop(state);
+                    panic!("kernel mutex `{}` is held and the caller cannot sleep", self.name);
+                }
+                let me = crate::process::current_task();
+                assert!(me < 64, "task index does not fit the waiter mask");
+                state.waiters |= 1 << me;
+                // Marked asleep before the state lock is released: the unlock
+                // that wakes this thread finds it asleep, never half-way there.
+                crate::process::prepare_kernel_sleep(u64::MAX);
+            }
+            crate::process::kernel_yield();
+        }
+    }
+}
+
+impl<T> Deref for KMutexGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the guard proves exclusive access to the protected value.
+        unsafe { &*self.lock.value.get() }
+    }
+}
+
+impl<T> DerefMut for KMutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the guard proves exclusive access to the protected value.
+        unsafe { &mut *self.lock.value.get() }
+    }
+}
+
+impl<T> Drop for KMutexGuard<'_, T> {
+    fn drop(&mut self) {
+        let mut waiters = {
+            let mut state = self.lock.state.lock();
+            state.held = false;
+            core::mem::take(&mut state.waiters)
+        };
+        while waiters != 0 {
+            let task = waiters.trailing_zeros() as usize;
+            waiters &= waiters - 1;
+            crate::process::wake_kernel(task);
+        }
+    }
+}
+
 const ONCE_UNINIT: u8 = 0;
 const ONCE_RUNNING: u8 = 1;
 const ONCE_READY: u8 = 2;

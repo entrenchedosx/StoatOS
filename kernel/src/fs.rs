@@ -13,10 +13,12 @@ use tiger_vfs::genfs::GeneratedFs;
 use tiger_vfs::ramfs::RamFs;
 use tiger_vfs::{FileSystem, NodeKind, Vfs, tar};
 
-use crate::sync::{Once, SpinLock};
+use crate::sync::{KMutex, Once};
 use crate::sysinfo;
 
-static VFS: Once<SpinLock<Vfs>> = Once::new();
+/// A sleeping mutex, not a spin lock: a file operation can wait on the disk, and
+/// other threads must keep running (and queue behind it) while it does.
+static VFS: Once<KMutex<Vfs>> = Once::new();
 static MOUNT_TEXT: Once<String> = Once::new();
 static STORAGE_TEXT: Once<String> = Once::new();
 
@@ -119,14 +121,15 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         crate::log::info!("vfs", "mounted {name} at {point}");
     }
 
-    assert!(VFS.set(SpinLock::new("vfs", vfs)).is_ok(), "filesystem initialised twice");
+    assert!(VFS.set(KMutex::new("vfs", vfs)).is_ok(), "filesystem initialised twice");
     files
 }
 
 /// Runs `f` with exclusive access to the filesystem.
 ///
-/// The lock disables interrupts, so keep `f` short and never call back into
-/// code that needs the filesystem.
+/// The lock is held while `f` runs, including across disk waits, with
+/// interrupts enabled. Never call back into code that needs the filesystem, and
+/// call this only where sleeping is allowed (or the lock is known to be free).
 pub fn with<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
     f(&mut VFS.expect("virtual filesystem").lock())
 }

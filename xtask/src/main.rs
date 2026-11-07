@@ -38,6 +38,7 @@ COMMANDS:
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
     gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
+    disk-fault  Boot a kernel whose disk stalls and verify timeout, reset and retry
     test        Run the host-side unit tests of all portable crates and xtask
     clean       Remove generated output and target/ (preserves writable disks)
     help        Show this text
@@ -147,6 +148,11 @@ fn real_main() -> Result<()> {
             options.gui_fault = true;
             smoke::run(&options)
         }
+        "disk-fault" => {
+            let mut options = opts_for_smoke(&opts, true);
+            options.disk_fault = true;
+            smoke::run(&options)
+        }
         "test" => test(),
         "clean" => clean(),
         other => err(format!("unknown command {other:?}; try `cargo xtask help`")),
@@ -165,6 +171,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         resolution: o.resolution,
         graphical_apps,
         gui_fault: false,
+        disk_fault: false,
         data_mib: o.data_mib.unwrap_or(128),
         absolute_pointer: o.abs_pointer,
     }
