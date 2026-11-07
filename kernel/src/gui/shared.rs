@@ -332,7 +332,7 @@ pub(super) fn resize(server: &mut Server, index: usize, requested: Size) -> Opti
 /// window is not shared (the caller then uses the kernel's private surface).
 pub(super) fn paint(handle: u64, canvas: &mut Canvas) -> bool {
     let started = crate::time::tsc_now();
-    let (run, mut flips) = {
+    let (run, mut flips, base, pages) = {
         let server = SERVER.lock();
         let Some(window) = server.windows.iter().find(|w| w.handle == handle) else { return true };
         let Some(surface) = window.shared.as_ref() else { return false };
@@ -340,8 +340,17 @@ pub(super) fn paint(handle: u64, canvas: &mut Canvas) -> bool {
         if !shared::retain(surface.run) {
             return true;
         }
-        (surface.run, surface.flips)
+        let Some((base, pages)) = shared::extent(surface.run) else {
+            shared::release(surface.run);
+            return true;
+        };
+        (surface.run, surface.flips, base, pages)
     };
+    // A live run's base and size never change, so look them up once instead of
+    // taking the shared-frame table lock for every band. SAFETY: the reference
+    // taken above keeps every page allocated and mapped by the direct map.
+    let pixels =
+        unsafe { core::slice::from_raw_parts(crate::memory::phys_to_virt(x86_64::PhysAddr::new(base)).as_ptr::<u32>(), pages * 4096 / 4) };
     let (mut row, mut restarts, mut painted) = (0, 0, 0u64);
     loop {
         let server = SERVER.lock();
@@ -362,11 +371,15 @@ pub(super) fn paint(handle: u64, canvas: &mut Canvas) -> bool {
             }
             flips = surface.flips;
         }
-        // SAFETY: this function holds a reference to the run; the client cannot
-        // run on the one CPU while the window-server lock is held.
-        let Some(pixels) = (unsafe { shared::pixels(run) }) else { break };
         let rows = BAND_ROWS.min(height - row);
-        canvas.blit_pixels_opaque(&pixels[surface.front_range()], width, height, Rect::new(0, row, width, rows), Point::new(0, row));
+        let start = surface.front as usize * surface.buffer_stride;
+        canvas.blit_pixels_opaque(
+            &pixels[start..start + surface.buffer_pixels],
+            width,
+            height,
+            Rect::new(0, row, width, rows),
+            Point::new(0, row),
+        );
         painted += rows as u64 * width as u64 * 4;
         row += rows;
     }
