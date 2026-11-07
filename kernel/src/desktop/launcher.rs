@@ -39,8 +39,43 @@ pub enum Outcome {
     /// still reaches whatever is underneath (except the launcher button).
     Dismissed,
     Launch(AppKind),
+    TigerMc,
     Restart,
     Shutdown,
+}
+
+/// Optional independent userspace applications do not acquire a built-in app's
+/// capabilities or kernel-hosted implementation merely by appearing here.
+#[derive(Clone, Copy)]
+enum Entry {
+    Builtin(AppKind),
+    TigerMc,
+}
+impl Entry {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Builtin(kind) => kind.name(),
+            Self::TigerMc => "TigerMC",
+        }
+    }
+    fn description(self) -> &'static str {
+        match self {
+            Self::Builtin(kind) => kind.description(),
+            Self::TigerMc => "Native world viewer (partial port)",
+        }
+    }
+    fn icon(self) -> crate::ui::icons::AppIcon {
+        match self {
+            Self::Builtin(kind) => kind.icon(),
+            Self::TigerMc => crate::ui::icons::AppIcon::Files,
+        }
+    }
+    fn outcome(self) -> Outcome {
+        match self {
+            Self::Builtin(kind) => Outcome::Launch(kind),
+            Self::TigerMc => Outcome::TigerMc,
+        }
+    }
 }
 
 pub struct Launcher {
@@ -50,13 +85,18 @@ pub struct Launcher {
     selected: usize,
     shadow: BoxShadow,
     query: String,
-    matches: Vec<AppKind>,
+    apps: Vec<Entry>,
+    matches: Vec<Entry>,
 }
 
 impl Launcher {
     /// `anchor_top` is the y coordinate of the taskbar's top edge.
-    pub fn new(anchor_top: i32) -> Self {
-        let height = PADDING + HEADER_H + AppKind::ALL.len() as i32 * ROW_H + FOOTER_H + PADDING;
+    pub fn new(anchor_top: i32, tigermc_installed: bool) -> Self {
+        let mut apps: Vec<_> = AppKind::ALL.into_iter().map(Entry::Builtin).collect();
+        if tigermc_installed {
+            apps.push(Entry::TigerMc);
+        }
+        let height = PADDING + HEADER_H + apps.len() as i32 * ROW_H + FOOTER_H + PADDING;
         let panel = Rect::new(8, anchor_top - height - 10, WIDTH, height);
         Self {
             open: false,
@@ -65,7 +105,8 @@ impl Launcher {
             selected: 0,
             shadow: BoxShadow::new(WIDTH, height, SHADOW_BLUR),
             query: String::new(),
-            matches: AppKind::ALL.to_vec(),
+            matches: apps.clone(),
+            apps,
         }
     }
 
@@ -86,7 +127,7 @@ impl Launcher {
     pub fn open(&mut self) {
         self.open = true;
         self.query.clear();
-        self.matches = AppKind::ALL.to_vec();
+        self.matches = self.apps.clone();
         self.selected = 0;
         // The keyboard selection is shown as the highlighted row.
         self.hover = Some(Item::App(0));
@@ -136,7 +177,7 @@ impl Launcher {
     fn activate(&mut self, item: Item) -> Outcome {
         self.close();
         match item {
-            Item::App(i) => self.matches.get(i).copied().map_or(Outcome::Consumed, Outcome::Launch),
+            Item::App(i) => self.matches.get(i).copied().map_or(Outcome::Consumed, Entry::outcome),
             Item::Restart => Outcome::Restart,
             Item::Shutdown => Outcome::Shutdown,
         }
@@ -234,8 +275,10 @@ impl Launcher {
 
     fn filter(&mut self) {
         let query = self.query.to_ascii_lowercase();
-        self.matches = AppKind::ALL
-            .into_iter()
+        self.matches = self
+            .apps
+            .iter()
+            .copied()
             .filter(|kind| kind.name().to_ascii_lowercase().contains(&query) || kind.description().to_ascii_lowercase().contains(&query))
             .collect();
         self.selected = 0;

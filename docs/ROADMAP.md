@@ -32,7 +32,9 @@ future work and must not be presented as existing capabilities.
 ## Graphical protocol and toolkit
 
 * **Done in 0.3:** shared double-buffered surfaces with reference-counted lifetime
-  and a flip protocol (see [GUI.md](GUI.md)). Next: damage-only compositing that skips
+  and a flip protocol (see [GUI.md](GUI.md)). The game extension adds a bounded
+  native game window/input/frame API on the same protocol. Next: damage-only
+  compositing that skips
   the window-manager backing copy, shared surfaces between processes (clipboard
   images, thumbnails), a test that provokes a resize racing a present and a flip
   during a banded compose, and GPU-style buffer import.
@@ -54,6 +56,14 @@ future work and must not be presented as existing capabilities.
 * **Done in 0.4:** standalone Cargo package build, `/etc/startup-apps` deployment
   into a boot image, and an end-to-end external GUI/filesystem demo
   (`cargo xtask native --run`). See [NATIVE_APPS.md](NATIVE_APPS.md).
+* **Done in the 0.4 game extension:** `tiger-game` shared-buffer windows, frame
+  pacing, fixed-step updates, input edges, bounded assets/saves; selectable
+  `/share/<name>` resource packing; a freestanding `horizon-core` port, exported
+  world/texture data, and a Ring 3 TigerMC scene viewer verified over two QEMU boots
+  ([TIGERMC_SOURCE.md](TIGERMC_SOURCE.md)). This remains a partial component.
+* Complete TigerMC gameplay needs the client/server loop, full world generation and
+  meshing, wgpu or another renderer, audio, networking, and Rust `std`/adapter work.
+  Pointer lock and raw relative mouse input are also still missing.
 * Package signing, an on-device installer/updater, a stable external SDK versioning
   policy and a larger public runtime (std subset, networking, allocator guarantees).
 * More external examples: a CPU-bound simulation, a multi-window app, and a

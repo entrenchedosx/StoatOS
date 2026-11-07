@@ -11,12 +11,14 @@ members = [
     "crates/tiger-rt",
     "crates/tiger-protocol",
     "crates/tiger-ui",
+    "crates/tiger-game",
     "crates/tiger-client-apps",
     "userspace",
 ]
 # Everything that builds for the host. The kernel is a freestanding binary for
 # `x86_64-unknown-none` and is always built through `cargo xtask build`.
 default-members = [
+    "crates/tiger-game",
     "crates/tiger-protocol",
     "crates/tiger-ui",
     "crates/tiger-client-apps",

@@ -36,7 +36,8 @@ queue. IOAPIC, SMP, LAPIC timer, MSI and USB remain unimplemented.
 | Window | Purpose |
 | --- | --- |
 | 0x00400000..0x40000000 | static user image, at most 16 MiB total rounded segments |
-| 0x60000000..0x61000000 | private page allocations, first-fit reuse |
+| 0x40000000..0x48000000 | eight 16-MiB shared-surface mapping slots |
+| 0x60000000..0x64000000 | private page allocations, first-fit reuse; 64 MiB per process |
 | 0x68000000..0x68100000 | per-thread TLS: 16 KiB used per 64 KiB slot |
 | below 0x7ff00000 | per-thread 64 KiB stack, 128 KiB slot stride |
 | HHDM, typically 0xffff800000000000 | supervisor direct map |
@@ -61,9 +62,14 @@ copying through owned physical pages' HHDM aliases. They never form Rust
 references to unchecked user addresses. Null, unmapped, supervisor,
 noncanonical, overflowing and cross-page buffers are rejected. IF remains
 clear and no sibling user thread can change mappings during the copy.
+Private mapping records are sorted after a successful map; per-page validation,
+copying and executable-entry checks use binary lookup. Unmapping compacts the
+records once without allocating, preserving that order. Failed map rollback
+returns only the newly appended frames, leaving the prior sorted records intact.
 
-The desktop reaper frees only inactive user spaces and asserts the physical
-free-frame count increases by exactly the recorded ownership count. Shared
+The desktop reaper frees only inactive user spaces and records their exact
+owned-frame count before teardown. Global free counts are diagnostic because
+other tasks can allocate while reaping runs with interrupts enabled. Shared
 kernel tables are never freed. Exit metadata survives memory reaping until
 WAIT collects it. Orphans are recyclable after boot validation. PIDs increase
 monotonically independently of reusable slots.
@@ -78,7 +84,7 @@ share CR3, heap, windows, capabilities and stdin, while each task carries its ow
 TrapFrame, stack, TLS mapping, FS base and FPU state. Four PIT ticks form a
 round-robin quantum. TrapFrame, CR3, FS base and aligned FXSAVE64/FXRSTOR64
 x87/MMX/XMM state are switched together. The freestanding Rust target uses no red
-zone or compiler FP/vector instructions; AVX/XSAVE remain unavailable.
+zone; floating-point/SSE state is isolated, while AVX/XSAVE remain unavailable.
 
 The timer path neither allocates nor frees. Sleep and futex deadlines are checked
 at scheduling points; a timed-out futex returns `-110`. A fixed-capacity
@@ -115,6 +121,21 @@ threads, futexes, TLS-aware startup, `Mutex`/`Condvar`, time and filesystem
 helpers. userspace/linker.ld separates low-address RX/R/RW segments and emits
 PT_TLS from `.tdata`/`.tbss`. xtask uses a private userspace target directory and
 small code model instead of kernel linker flags.
+
+The 0.4 game-platform extension adds a calibrated microsecond monotonic clock
+(syscall 52) for frame deltas/profiling and a process-local committed-memory
+snapshot (53).
+Scheduler deadlines retain the existing millisecond uptime path. ALLOC supports
+4096 pages/16 MiB per range within the 64-MiB private heap window. Large Rust
+allocations return their pages directly; small-object arenas retain at most one
+fully empty arena. The futex mutex keeps its contended state when a woken waiter
+acquires the lock so unlock passes the wake to remaining sleepers; condvar
+relocking uses the same acquisition path. `platform-demo` contains native probes
+for these changes. The optional `tiger-game` crate builds game-facing services on
+this ABI: shared-buffer windows with full/damage presentation, decoded input edges,
+fixed-step frame timing, and bounded asset/save I/O. `examples/tigermc-native` sits
+on that layer. None of these interfaces is `std`, libc or POSIX compatibility, and
+pointer lock/raw relative input remain absent.
 
 Two independent workers busy-loop without yielding while preserving different
 x87/XMM15 sentinels. Kernel verification requires successful exits, repeated

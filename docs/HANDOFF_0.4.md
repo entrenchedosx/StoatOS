@@ -12,6 +12,12 @@ Starting commit for this run: `749c432` (`Fix frame-cleanup race in housekeeping
 Ending code commit: `cba7497` (`Bound compositor lock holds and protect sleeping
 virtio waiters`); the handoff itself is committed immediately afterwards.
 
+A later 0.4 game-platform extension is recorded in [VALIDATION.md](VALIDATION.md):
+`tiger-game` services, microsecond/memory diagnostics, selectable asset packs, and a
+partial native TigerMC component built from the preserved Horizon core. It does not
+change the claims below about the complete game, Rust `std`, GPU support or
+physical hardware.
+
 ## 0.4 delta (implemented)
 
 * Scheduler: up to 16 user threads per process, 160 task slots, a separate
@@ -27,9 +33,12 @@ virtio waiters`); the handoff itself is committed immediately afterwards.
 * External apps: standalone Cargo packages outside the workspace,
   `cargo xtask native`, `/etc/startup-apps` packaging and an end-to-end GUI/
   filesystem demo. See [NATIVE_APPS.md](NATIVE_APPS.md).
+* Game extension (later, separate validated work): `tiger-game` window/input/time/
+  asset services and a partial native TigerMC component executing real
+  `horizon-core` terrain code and exported assets in Ring 3. QEMU passes 13/13 over
+  two boots; the complete TigerMC client is still not a TigerOS application.
 * Still absent: Rust `std`/libc/pthreads, signals, dynamic linking, networking,
-  audio, SMP and hardware validation. `TigerMC/` remains an external std/wgpu
-  project and is not a TigerOS application.
+  audio, SMP and hardware validation.
 
 ## 1. Kernel and userspace architecture
 

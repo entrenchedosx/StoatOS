@@ -56,6 +56,75 @@ physical hardware, long-duration soak, or crash/power-loss consistency. The
 128 MiB result is a debug TCG result. Do not infer Rust `std` or dynamic-linking
 support from the external app: it is a `no_std` TigerOS ELF using the v1 ABI.
 
+## TigerOS 0.4 game-platform extension
+
+Run on 7 November 2026 on the working tree containing the external app runtime,
+`tiger-game`, and the TigerMC component. QEMU 11.1/OVMF, one vCPU, TCG, debug
+builds; no WHPX, release or physical-hardware inference is made.
+
+Gates: `cargo fmt --all -- --check`, the native example/tool formatting checks,
+the workspace/kernel/userspace/native-example/tool Clippy configurations,
+`cargo xtask test` (**318 passed, 0 failed**), the freestanding Horizon core suite
+(**123 passed, 3 ignored**), native-target Horizon Clippy, and both source
+preservation scopes (**76 core files / 5569 all files, 0 failures**).
+
+| Command | Result |
+| --- | --- |
+| `cargo xtask smoke02 --tcg --mem 512` (six apps; two boots) | **140/140** |
+| `cargo xtask smoke02 --tcg --mem 128` (six apps; two boots) | **140/140** |
+| `cargo xtask smoke --tcg` (legacy desktop; two boots) | **94/94** |
+| `cargo xtask smoke --fault pagefault` / `stack-overflow` / `oom` | **8/8 each** |
+| `cargo xtask gui-fault --tcg` | **47/47** |
+| `cargo xtask disk-fault --tcg` (stall, reset, retry; two boots) | **141/141** |
+| `cargo xtask native --path examples/native-gallery --name native-gallery --run --tcg` | **PASS**, screenshot and exit/reap evidence |
+| `cargo xtask tigermc --run --tcg --mem 1024` (two boots) | **13/13** |
+
+The new `platform-demo` probes recorded:
+
+```text
+platform-demo clock PASS samples=1024 elapsed_us=650 minimum_delta_us=1
+platform-demo memory PASS arenas before=1048576 peak=5242880 after=2097152 large=4194304 reclaimed
+platform-demo mutex-wake-chain PASS waiters=4
+platform-demo PASS threads=8 tls=8 mutex condvar futex-timeout join-reuse fs
+```
+
+The TigerMC evidence is retained in
+`build/validation/tigermc-tcg-1024m-run4/` (serial logs, results and screenshots),
+with the image SHA-256
+`ff28026a373f34444865d6ab73e34041b83711a60ab225e3f131cb3cf0ac6b17`. The
+current component run recorded `tigermc CORE`, `MEMORY`, `SCENE`, `WINDOW`,
+`INPUT`/`INPUT-FRAME`, `PASS`, exit status 0, address-space reaping, a launcher
+click that restored saved camera state, and a second VM boot with `tigermc RELOAD`.
+The before/after screenshots differ by 121,478 pixels on the first boot and
+170,258 after reboot; the final run sampled 3,908 and 3,521 distinct colours; the captured scene is [this real QEMU screen](images/tigermc-native.png),
+and [the relaunched viewer](images/tigermc-relaunched.png) is the same run after a
+launcher click.
+
+Two independent host exports of seed 1337, chunks `(0,0)..(1,1)`, are byte-identical
+1,573,352-byte files with SHA-256
+`a06db909a2b4345854ec0a5829fc6d04c6b739b3482c51ff8c88c3ceca76827f`; the texture
+pack SHA-256 is `fa2c7eff67198e228071e491ba2ca0552036daf8d994e2f0047f4ce9cdc81869`.
+These are component evidence, not a complete-client or Minecraft-parity claim.
+
+New evidence paths for the suites are
+`build/validation/debug-tcg-512m-desktop02-disk128m-run22/`,
+`build/validation/debug-tcg-128m-desktop02-disk128m-run6/`,
+`build/validation/debug-tcg-512m-legacy-desktop-disk128m-run17/`,
+`build/validation/debug-tcg-512m-pagefault-disk128m-run8/`,
+`build/validation/debug-tcg-512m-stack-overflow-disk128m-run8/`,
+`build/validation/debug-tcg-512m-oom-disk128m-run8/`,
+`build/validation/debug-tcg-512m-gui-fault-disk128m-run10/`,
+`build/validation/debug-tcg-512m-disk-fault-disk128m-run7/`,
+`build/native/`, and `build/validation/tigermc-tcg-1024m-run4/`. Raw transcript
+copies are in `build/audit/*-new.log` and `build/audit/tigermc-current.log`.
+
+The current tree still does not implement Rust `std`, libc, dynamic linking,
+networking, audio, GPU acceleration, pointer lock, complete TigerMC gameplay or
+physical-hardware support. The 128 MiB result is a debug TCG result. An earlier
+TigerMC attempt (`tigermc-tcg-1024m-run2`) used a binary that predated the
+`INPUT-FRAME` marker and correctly failed the pixel-difference check; it is not
+used as passing evidence.
+
 ## TigerOS 0.3 verification (interrupt-driven storage, memory floor, shared surfaces)
 
 Run from the tree that carries this file; logs are in `build/claude/f03/` and

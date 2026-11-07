@@ -171,8 +171,12 @@ impl Guest {
     pub(crate) fn wait_for(&mut self, needle: &str, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
-            if self.log().contains(needle) {
+            let log = self.log();
+            if log.contains(needle) {
                 return Ok(());
+            }
+            if needle.starts_with("tigermc ") && log.contains("tigermc FAILED") {
+                return err(format!("native TigerMC reported failure before {needle:?}"));
             }
             if let Some(status) = self.child.try_wait()? {
                 return err(format!("QEMU exited ({status}) before {needle:?} appeared in the serial log"));
@@ -194,6 +198,9 @@ impl Guest {
         loop {
             let log = self.log();
             let tail = tail_from(&log, from);
+            if needle.starts_with("tigermc ") && tail.contains("tigermc FAILED") {
+                return err(format!("native TigerMC reported failure before {needle:?}"));
+            }
             if let Some(position) = tail.find(needle) {
                 // The serial file is read while the guest is still writing it, so
                 // the match can be a line's first half. Callers parse the rest
@@ -469,6 +476,9 @@ pub(crate) fn run_native_demo(image: PathBuf, app: &str, tcg: bool, memory_mib: 
         guest.wait_for(&format!("{app} WINDOW"), Duration::from_secs(120))?;
         qmp.screendump(&screenshot, "png")?;
         guest.wait_for(&format!("{app} PASS"), Duration::from_secs(60))?;
+        let pid = native_pid(&guest.log(), app).ok_or("external app spawn missing")?;
+        guest.wait_for(&format!("process: exit pid={pid} {app} status=0"), Duration::from_secs(30))?;
+        guest.wait_for(&format!("process: reaped pid={pid} {app} freed_frames="), Duration::from_secs(30))?;
         let log = guest.log();
         if log.contains("KERNEL EXCEPTION") {
             return err("the kernel reported an exception during the external-app run");
@@ -497,6 +507,139 @@ pub(crate) fn run_native_demo(image: PathBuf, app: &str, tcg: bool, memory_mib: 
     }
     println!("external app PASS: screenshot {}", screenshot.display());
     println!("external app evidence: {}", evidence.display());
+    Ok(())
+}
+
+/// Exercises the real native game component, input hardware, launcher and
+/// persistent viewer state across process exit and a complete second VM boot.
+pub(crate) fn run_native_game(image: PathBuf, tcg: bool, memory_mib: u32, data_mib: u32) -> Result<()> {
+    let label = format!("tigermc-{}-{memory_mib}m", if tcg { "tcg" } else { "auto" });
+    let base = util::build_dir().join("validation");
+    let mut evidence = base.join(&label);
+    let mut attempt = 1;
+    while evidence.exists() {
+        attempt += 1;
+        evidence = base.join(format!("{label}-run{attempt}"));
+    }
+    let shots = evidence.join("screenshots");
+    std::fs::create_dir_all(&shots)?;
+    let data_image = evidence.join("data.img");
+    crate::image::ensure_data_image_mib(&data_image, data_mib)?;
+    let boot_hash = util::sha256_hex(&std::fs::read(&image)?);
+    let mut report = Report { rows: Vec::new() };
+    for boot in 0..2 {
+        let serial = evidence.join(if boot == 0 { "serial.log" } else { "reboot-serial.log" });
+        let config = qemu::Config {
+            image: image.clone(),
+            data_image: data_image.clone(),
+            memory_mib,
+            headless: true,
+            accel: if tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
+            serial: qemu::Serial::File(serial.clone()),
+            qmp_stdio: true,
+            absolute_pointer: true,
+        };
+        println!("booting TigerMC validation VM {}...", boot + 1);
+        let child = qemu::command(&config)?.spawn()?;
+        let mut guest = Guest { child, serial, absolute_pointer: true };
+        if let Err(error) = validate_game_boot(&mut guest, &shots, &mut report, boot != 0) {
+            report.check("native game scenario completed", false, error.to_string());
+            for line in guest.log().lines().rev().take(30).collect::<Vec<_>>().into_iter().rev() {
+                println!("{line}");
+            }
+        }
+        // Guest::drop kills and waits, releasing every writable disk handle
+        // before the second emulator opens the same persistent volume.
+        drop(guest);
+        if report.failures() != 0 {
+            break;
+        }
+    }
+    let mut result = format!(
+        "TigerOS TigerMC: {} checks, {} failed\nmemory={memory_mib} MiB\nboot_image_sha256={boot_hash}\n",
+        report.rows.len(),
+        report.failures()
+    );
+    for (name, ok, detail) in &report.rows {
+        result.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
+    }
+    std::fs::write(evidence.join("results.txt"), result)?;
+    println!("TigerMC evidence: {}", evidence.display());
+    if report.failures() != 0 {
+        return err("TigerMC native validation failed");
+    }
+    Ok(())
+}
+
+fn validate_game_boot(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -> Result<()> {
+    use crate::scenario::{Driver, find_window, parse_layout};
+    guest.wait_for("tigermc WINDOW", Duration::from_secs(180))?;
+    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    if reboot {
+        guest.wait_for("tigermc RELOAD", Duration::from_secs(30))?;
+    }
+    let layout = parse_layout(&guest.log())?;
+    let qmp = qemu::Qmp::from_child(&mut guest.child)?;
+    let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
+    d.report.check(if reboot { "native state reloaded after VM reboot" } else { "external TigerMC ELF painted a shared window" }, true, "");
+    let pid = native_pid(&d.guest.log(), "tigermc").ok_or("no native TigerMC process recorded")?;
+    let window = find_window(&d.guest.log(), "TigerMC").ok_or("no TigerMC window recorded")?;
+    let (x, y, w, h) = d.frame(window)?;
+    let centre = (x + w / 2, y + (h + d.layout.title_h) / 2);
+    d.click_at(centre)?;
+    let before = d.shot(if reboot { "tigermc-reboot-before-input" } else { "tigermc-before-input" })?;
+    let mark = d.mark();
+    d.qmp.send_key(&["w"], 3000)?;
+    d.guest.wait_after(mark, "tigermc INPUT key W down", Duration::from_secs(30))?;
+    d.guest.wait_after(mark, "tigermc INPUT key W up", Duration::from_secs(30))?;
+    d.guest.wait_after(mark, "tigermc INPUT-FRAME", Duration::from_secs(30))?;
+    d.guest.wait_for("tigermc INPUT pointer", Duration::from_secs(30))?;
+    let shot = d.shot(if reboot { "tigermc-reboot" } else { "tigermc-world" })?;
+    d.report.check("native keyboard and pointer input", true, "QMP hardware events acknowledged by game");
+    let changed = before.diff_pixels(&shot);
+    d.report.check("world view responds to camera input", changed > 500, format!("{changed} changed pixels"));
+    d.report.check("rendered frame has varied pixels", shot.distinct_colors() > 200, format!("{} sampled colors", shot.distinct_colors()));
+    d.qmp.send_key(&["esc"], 40)?;
+    d.guest.wait_for("tigermc PASS", Duration::from_secs(90))?;
+    wait_native_exit(d.guest, pid)?;
+    d.report.check("native game saved and exited; address space reaped", true, format!("pid={pid}"));
+    if !reboot {
+        // Search then click the visible launcher row. This executes the exact
+        // desktop launch path a user takes rather than a direct spawn syscall.
+        let mark = d.mark();
+        d.qmp.send_key(&["meta_l"], 30)?;
+        d.qmp.type_text("tigermc")?;
+        d.guest.wait_after(mark, "launcher search \"tigermc\" matches=1", Duration::from_secs(30))?;
+        d.shot("tigermc-launcher")?;
+        d.click_at(d.layout.launcher_row0)?;
+        d.guest.wait_after(mark, "tigermc WINDOW", Duration::from_secs(120))?;
+        d.guest.wait_after(mark, "tigermc RELOAD", Duration::from_secs(30))?;
+        let pid = native_pid(&d.guest.log(), "tigermc").ok_or("launcher did not spawn TigerMC")?;
+        d.report.check("launcher click ran TigerMC and restored its saved state", true, format!("pid={pid}"));
+        d.shot("tigermc-relaunched")?;
+        d.qmp.send_key(&["esc"], 40)?;
+        d.guest.wait_after(mark, "tigermc PASS", Duration::from_secs(90))?;
+        wait_native_exit(d.guest, pid)?;
+    }
+    let log = d.guest.log();
+    d.report.check("kernel remains healthy after game termination", !log.contains("KERNEL EXCEPTION") && !log.contains("KERNEL PANIC"), "");
+    d.qmp.quit();
+    Ok(())
+}
+
+fn native_pid(log: &str, name: &str) -> Option<u64> {
+    log.lines().rev().find_map(|line| {
+        let rest = line.split("process: spawn pid=").nth(1)?;
+        if !rest.split_whitespace().any(|word| word == name) {
+            return None;
+        }
+        rest.split_whitespace().next()?.parse().ok()
+    })
+}
+
+fn wait_native_exit(guest: &mut Guest, pid: u64) -> Result<()> {
+    guest.wait_for(&format!("process: exit pid={pid} tigermc status=0"), Duration::from_secs(30))?;
+    guest.wait_for(&format!("process: reaped pid={pid} tigermc freed_frames="), Duration::from_secs(30))?;
     Ok(())
 }
 
