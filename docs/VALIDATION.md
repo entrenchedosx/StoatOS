@@ -56,6 +56,12 @@ boots (the persistence scenarios boot twice).
 | `cargo xtask smoke --fault pagefault` / `stack-overflow` / `oom` | TCG, debug, 512 MiB | 1 each | 8 each | all pass |
 | `cargo xtask smoke02 --mem 128` | TCG, debug, 128 MiB | 1 | 80 | **2 fail** (see below) |
 
+The matrix above ran on commit `6a85625`. The last commit (`f640b0c`) changed only
+text in Tiger Settings and Tiger About and the About window's default height; after
+it `smoke02` (113/113), `smoke` (94/94), the fmt/clippy gates and the 279 host tests
+were run again and pass, but the release, resolution, reboot, 128 MiB and fault rows
+were not repeated on that exact commit.
+
 Excluding the 128 MiB limit run, that is **21 invocations, 29 complete QEMU boots and
 1,341 checks with no failure** (8 legacy runs x 94, 5 smoke02 runs x 113, 3 fault
 runs x 8). The 128 MiB run stopped at the Settings window; its two failed checks are
