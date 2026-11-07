@@ -115,7 +115,9 @@ mod tests {
         let fallible = BoxShadow::try_new(71, 45, 12).unwrap();
         let original = BoxShadow::new(71, 45, 12);
         for y in -14..60 {
-            for x in -14..86 { assert_eq!(fallible.strength_at(x, y), original.strength_at(x, y)); }
+            for x in -14..86 {
+                assert_eq!(fallible.strength_at(x, y), original.strength_at(x, y));
+            }
         }
     }
 

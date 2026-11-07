@@ -585,10 +585,10 @@ impl App for Notes {
                     return;
                 }
                 AppEvent::Pointer(ev) => {
-                    if ev.kind == PointerKind::ButtonUp(Button::Left) {
-                        if let Some(action) = self.close_dialog_rects().1.iter().position(|rect| rect.contains(Point::new(ev.x, ev.y))) {
-                            self.close_action(action, ctx);
-                        }
+                    if ev.kind == PointerKind::ButtonUp(Button::Left)
+                        && let Some(action) = self.close_dialog_rects().1.iter().position(|rect| rect.contains(Point::new(ev.x, ev.y)))
+                    {
+                        self.close_action(action, ctx);
                     }
                     ctx.invalidate();
                     return;

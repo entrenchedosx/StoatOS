@@ -246,8 +246,11 @@ impl Window {
         let maximized = self.is_maximized();
         let focused = self.focused;
         let supplied_damage = if paint_client { self.app.take_paint_damage() } else { None };
-        let client_damage = if self.full_client { Rect::new(0, 0, client.w, client.h) }
-            else { supplied_damage.unwrap_or(Rect::new(0, 0, client.w, client.h)).intersection(&Rect::new(0, 0, client.w, client.h)) };
+        let client_damage = if self.full_client {
+            Rect::new(0, 0, client.w, client.h)
+        } else {
+            supplied_damage.unwrap_or(Rect::new(0, 0, client.w, client.h)).intersection(&Rect::new(0, 0, client.w, client.h))
+        };
 
         if paint_client {
             let mut canvas = self.surface.canvas();
