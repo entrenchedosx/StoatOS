@@ -10,6 +10,8 @@ build = "build.rs"
 [dependencies]
 tiger-rt = { path = "../crates/tiger-rt" }
 tiger-client-apps = { path = "../crates/tiger-client-apps" }
+tiger-ui = { path = "../crates/tiger-ui" }
+tiger-gfx = { path = "../crates/tiger-gfx" }
 
 [[bin]]
 name = "tiger-terminal"
@@ -69,6 +71,21 @@ bench = false
 [[bin]]
 name = "tick-probe"
 path = "src/tick_probe.rs"
+test = false
+bench = false
+[[bin]]
+name = "surface-probe"
+path = "src/surface_probe.rs"
+test = false
+bench = false
+[[bin]]
+name = "surface-probe-child"
+path = "src/surface_probe_child.rs"
+test = false
+bench = false
+[[bin]]
+name = "gui-bench"
+path = "src/gui_bench.rs"
 test = false
 bench = false
 [[bin]]

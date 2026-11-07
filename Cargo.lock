@@ -349,7 +349,9 @@ name = "tiger-userspace"
 version = "0.2.0"
 dependencies = [
  "tiger-client-apps",
+ "tiger-gfx",
  "tiger-rt",
+ "tiger-ui",
 ]
 
 [[package]]

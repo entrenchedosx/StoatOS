@@ -51,6 +51,9 @@ pub mod number {
     pub const SETTINGS_GET: usize = 40;
     pub const SETTINGS_SET: usize = 41;
     pub const PROCESS_MESSAGES: usize = 42;
+    pub const SURFACE_MAP: usize = 43;
+    pub const SURFACE_PRESENT: usize = 44;
+    pub const SURFACE_UNMAP: usize = 45;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +153,30 @@ pub fn window_present(handle: usize, x: u32, y: u32, width: u32, height: u32, st
     };
     spec.validate(protocol::MAX_WIDTH, protocol::MAX_HEIGHT).map_err(|_| Error(-22))?;
     call(number::WINDOW_PRESENT, handle, &spec as *const _ as usize, core::mem::size_of::<PresentSpec>(), 0).map(|_| ())
+}
+/// Asks the kernel to back `handle`'s window with shared-memory buffers and
+/// maps them into this process (or, if already mapped, returns the current
+/// mapping, picking up a new one after a resize). The reply is checked for
+/// consistency before it is returned, so a caller can index the buffers it
+/// describes.
+pub fn surface_map(handle: usize) -> Result<protocol::SurfaceInfo> {
+    let mut raw = [0u8; protocol::SURFACE_INFO_BYTES];
+    call(number::SURFACE_MAP, handle, raw.as_mut_ptr() as usize, raw.len(), 0)?;
+    let info = protocol::SurfaceInfo::from_bytes(&raw);
+    if info.is_consistent() { Ok(info) } else { Err(Error(-5)) }
+}
+/// Finishes the buffer named in `request` and makes it the one on screen.
+/// Returns the buffer to draw into next (0 or 1), or [`protocol::SURFACE_STALE`]
+/// when the mapping predates a resize and nothing was presented.
+pub fn surface_present(handle: usize, request: &protocol::SurfacePresent) -> Result<i64> {
+    let raw = request.to_bytes();
+    // SAFETY: `raw` is a live local array of the size the call is told.
+    let value = unsafe { syscall(number::SURFACE_PRESENT, handle, raw.as_ptr() as usize, raw.len(), 0) };
+    if value < 0 { Err(Error(value)) } else { Ok(value) }
+}
+/// Returns the window to the copying path and unmaps the shared buffers.
+pub fn surface_unmap(handle: usize) -> Result<()> {
+    call(number::SURFACE_UNMAP, handle, 0, 0, 0).map(|_| ())
 }
 pub fn window_event(handle: usize) -> Result<Option<Event>> {
     let mut event = Event::default();
