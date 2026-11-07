@@ -470,6 +470,21 @@ fn user_output(s: &Scheduler, addr: u64, cap: u64, bytes: &[u8]) -> Result<i64, 
     Ok(bytes.len() as i64)
 }
 
+/// Serialises one directory entry into the 272-byte wire record shared by
+/// READ_DIR and the paged READ_AT directory path.
+fn encode_dir_record(record: &mut [u8], entry: &tiger_vfs::DirEntry) -> Result<(), i64> {
+    if record.len() < 272 || entry.name.len() > 256 {
+        return Err(-22);
+    }
+    record[..272].fill(0);
+    let kind: u32 = if entry.kind == tiger_vfs::NodeKind::Directory { 1 } else { 0 };
+    record[..4].copy_from_slice(&kind.to_le_bytes());
+    record[4..8].copy_from_slice(&(entry.name.len() as u32).to_le_bytes());
+    record[8..16].copy_from_slice(&entry.size.to_le_bytes());
+    record[16..16 + entry.name.len()].copy_from_slice(entry.name.as_bytes());
+    Ok(())
+}
+
 pub fn syscall(frame: &mut TrapFrame) {
     if !frame.is_user() || !ENABLED.load(Ordering::Acquire) {
         frame.rax = (-38i64) as u64;
@@ -797,7 +812,30 @@ pub fn syscall(frame: &mut TrapFrame) {
                         return Err(-14);
                     }
                     let mut bytes = vec![0u8; length as usize];
-                    let count = crate::fs::with(|vfs| vfs.read_at(&path, &mut bytes, offset)).map_err(fs_error)?;
+                    // Directories are read as a bounded, offset-addressed
+                    // sequence of 272-byte records. The offset is a byte offset
+                    // and must land on a record boundary. Each page re-lists the
+                    // directory, so concurrent changes can shift later pages;
+                    // this is a best-effort walk, not a stable snapshot.
+                    let count = crate::fs::with(|vfs| {
+                        if !vfs.is_dir(&path) {
+                            return vfs.read_at(&path, &mut bytes, offset).map_err(fs_error);
+                        }
+                        let entries = vfs.read_dir(&path).map_err(fs_error)?;
+                        let total = entries.len().checked_mul(272).ok_or(-28i64)?;
+                        let start = usize::try_from(offset).map_err(|_| -22i64)?;
+                        if start % 272 != 0 {
+                            return Err(-22);
+                        }
+                        if start >= total {
+                            return Ok(0usize);
+                        }
+                        let want = (length as usize / 272).min((total - start) / 272);
+                        for (index, entry) in entries.iter().skip(start / 272).take(want).enumerate() {
+                            encode_dir_record(&mut bytes[index * 272..(index + 1) * 272], entry)?;
+                        }
+                        Ok(want * 272)
+                    })?;
                     s.tasks[i].space.as_ref().unwrap().copy_out(buffer, &bytes[..count]).map_err(|_| -14i64)?;
                     Ok(count as i64)
                 } else {
