@@ -26,6 +26,8 @@ pub struct Options {
     pub existing_image: Option<PathBuf>,
     pub resolution: Option<(u32, u32)>,
     pub graphical_apps: bool,
+    /// Boot the GUI attach-fault build and run the focused failure scenario.
+    pub gui_fault: bool,
     pub data_mib: u32,
     /// Attach the absolute pointer and drive the mouse with absolute events.
     pub absolute_pointer: bool,
@@ -244,7 +246,9 @@ pub fn run(opts: &Options) -> Result<()> {
         Some(other) => return err(format!("unknown --fault {other:?}; use pagefault, stack-overflow or oom")),
     };
     let mut features: Vec<&str> = fault_feature.into_iter().collect();
-    if !opts.graphical_apps {
+    if opts.gui_fault {
+        features.push("fault-test-gui-attach");
+    } else if !opts.graphical_apps {
         features.push("legacy-desktop");
     }
     let image = match &opts.existing_image {
@@ -261,6 +265,8 @@ pub fn run(opts: &Options) -> Result<()> {
         opts.memory_mib,
         opts.fault.as_deref().unwrap_or(if opts.existing_image.is_some() {
             "baseline-v01"
+        } else if opts.gui_fault {
+            "gui-fault"
         } else if opts.graphical_apps {
             "desktop02"
         } else {
@@ -308,6 +314,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let outcome = match opts.fault.as_deref() {
         Some(kind) => crate::scenario::run_fault(&mut guest, &shots, &mut report, kind),
+        None if opts.gui_fault => crate::gui_fault::run(&mut guest, &shots, &mut report),
         None if opts.graphical_apps => crate::scenario02::run(&mut guest, &shots, &mut report, opts.reboot),
         None => crate::scenario::run(&mut guest, &shots, &mut report, opts.reboot),
     };
@@ -325,7 +332,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     drop(guest); // release all handles to the disk before starting another VM
     let mut second_boot_run = false;
-    if opts.fault.is_none() && report.failures() == 0 {
+    if opts.fault.is_none() && !opts.gui_fault && report.failures() == 0 {
         let serial = build.join("smoke-reboot-serial.log");
         let _ = std::fs::remove_file(&serial);
         let config = qemu::Config {
@@ -374,7 +381,8 @@ pub fn run(opts: &Options) -> Result<()> {
     for (name, ok, detail) in &report.rows {
         evidence.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
     }
-    std::fs::write(build.join(format!("test-results-{}.txt", opts.fault.as_deref().unwrap_or("desktop"))), &evidence)?;
+    let scenario_name = opts.fault.as_deref().or(opts.gui_fault.then_some("gui-fault")).unwrap_or("desktop");
+    std::fs::write(build.join(format!("test-results-{scenario_name}.txt")), &evidence)?;
     // Retain each configuration's real logs/screenshots when subsequent debug,
     // release, low-memory and fault runs update the convenient latest paths.
     std::fs::write(evidence_dir.join("results.txt"), evidence)?;

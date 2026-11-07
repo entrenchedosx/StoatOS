@@ -37,7 +37,9 @@ cargo fmt --all -- --check                                        passes
 cargo clippy --workspace --exclude tiger-userspace --all-targets -- -D warnings   passes
 cargo clippy -p tiger-kernel --target x86_64-unknown-none -- -D warnings           passes
 cargo clippy -p tiger-userspace --target x86_64-unknown-none -- -D warnings        passes
-cargo xtask test                                                  279 tests pass, 0 fail
+cargo clippy -p tiger-kernel --target x86_64-unknown-none \
+  --features fault-test-gui-attach -- -D warnings                                 passes
+cargo xtask test                                                  298 tests pass, 0 fail
 ```
 
 ## QEMU matrix (final tree)
@@ -54,6 +56,7 @@ boots (the persistence scenarios boot twice).
 | `cargo xtask smoke02 --release --mem 256` | TCG, release, 256 MiB | 2 | 113 | all pass |
 | `cargo xtask smoke02 --resolution 1024x768` | TCG, debug, 512 MiB | 2 | 113 | all pass |
 | `cargo xtask smoke --fault pagefault` / `stack-overflow` / `oom` | TCG, debug, 512 MiB | 1 each | 8 each | all pass |
+| `cargo xtask gui-fault` (GUI failure injection), 2 runs | TCG, debug, 512 MiB | 1 each | 47 each | all pass |
 | `cargo xtask smoke02 --mem 128` | TCG, debug, 128 MiB | 1 | 80 | **2 fail** (see below) |
 
 The matrix above ran on commit `6a85625`. The last commit (`f640b0c`) changed only
@@ -81,6 +84,39 @@ Reading the results:
 * Every run is software emulation on one host. The intermittent failures found
   earlier (above) were ones where timing mattered; the final matrix repeats the
   scenarios to show they are stable, not to prove they cannot flake.
+
+## GUI failure-injection suite
+
+`cargo xtask gui-fault` builds the test-only `fault-test-gui-attach` kernel (it
+is not part of a normal image), arms the one-shot native-window attach fault
+through the kernel-side chord, and runs three Ring 3 probes. The recorded run
+had **47 checks, 0 failed** in one boot; raw evidence is in
+`build/validation/debug-tcg-512m-gui-fault-disk128m-run3/`.
+
+```text
+WARN  wm: test-only window attach fault armed; the next attachment will fail
+WARN  wm: test-only injected failure: native window attachment refused
+INFO  gui: destroy pid=14 handle=2 bytes_remaining=1337600
+WARN  gui: attach failed pid=14 handle=2; released the client surface
+user: pid=14 gui-attach-fault: presentation rejected with EBADF after attach failure
+user: pid=14 gui-attach-fault: surface reclaimed, quotas at baseline
+INFO  gui: attached pid=14 handle=3 window=2 kind=5
+user: pid=14 gui-attach-fault PASS request failed surface released quota baseline recovery attached
+```
+
+The refused handle is destroyed exactly once and never appears in a
+`gui: attached` record. Destroying a live handle produced
+`gui: destroy pid=15 handle=4`, `wm: close window 3 "GUI destroy probe"` and
+`wm: focus window 1` while `pid=15` was still running; the same process then
+attached `window=4` and exited with status 0. The stress probe reported
+`gui-stress PASS churn attach-churn overflow evicted=94 kill-during-ipc
+quotas-baseline`; every `GUI stress` window was closed again and the child
+killed during painting exited with status 137. The run contains no kernel panic
+or exception.
+
+Both existing suites were rerun on this tree: `cargo xtask smoke` 94/94 and
+`cargo xtask smoke02` 114/114 checks passed, each with its second persistence
+boot.
 
 ## What the integration checks establish
 
@@ -133,6 +169,7 @@ cargo xtask test
 cargo xtask smoke02            # isolated applications, two boots
 cargo xtask smoke              # kernel-hosted compatibility desktop, two boots
 cargo xtask smoke --fault pagefault|stack-overflow|oom
+cargo xtask gui-fault            # GUI failure injection, one boot
 cargo xtask smoke02 --release --mem 256
 cargo xtask smoke02 --resolution 1024x768
 ```
