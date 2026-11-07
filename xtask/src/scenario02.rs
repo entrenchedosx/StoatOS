@@ -53,6 +53,9 @@ fn task_point(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
 }
 
 fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
+    // Let queued close/focus events settle before deciding whether the
+    // taskbar entry would toggle the window into a minimized state.
+    std::thread::sleep(Duration::from_millis(200));
     let log = d.guest.log();
     let focused = log.lines().rev().find_map(|line| line.split("wm: focus window ").nth(1)?.trim().parse::<u32>().ok());
     let minimized = log
@@ -371,6 +374,16 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
             "standalone probe reached ENOSPC and removed its fixture",
         );
     }
+    // ---- paged directory reads above the 240-record transfer bound ----
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/dir-page-test.elf")?;
+    let paged = d.guest.wait_after(mark, "dir-page-test PASS 241 entries across 2 pages", Duration::from_secs(120));
+    d.report.check(
+        "a 241-entry directory is retrieved completely through paged reads",
+        paged.is_ok(),
+        paged.err().map_or(String::new(), |e| e.to_string()),
+    );
     // ---- capabilities, file-write policy and crash notification ----
     focus(&mut d, terminal)?;
     let mark = d.mark();
