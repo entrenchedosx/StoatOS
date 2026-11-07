@@ -123,5 +123,11 @@ path = "src/fault_privileged.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "dir-page-test"
+path = "src/dir_page_test.rs"
+test = false
+bench = false
+
 [lints]
 workspace = true
