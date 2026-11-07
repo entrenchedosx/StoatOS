@@ -21,6 +21,12 @@ const MAX_CLIPBOARD: usize = 64 * 1024;
 const EVENT_CAPACITY: usize = 64;
 /// Destroyed handles reported to the desktop so it can close their native
 /// windows immediately. Fixed size: `remove` also runs under the scheduler lock.
+///
+/// A fault-injection build shrinks the ring so the eviction path runs within a
+/// single owner's quota; the Tick fallback must still close evicted windows.
+#[cfg(feature = "fault-test-gui-attach")]
+const CLOSED_CAPACITY: usize = 2;
+#[cfg(not(feature = "fault-test-gui-attach"))]
 const CLOSED_CAPACITY: usize = 16;
 const EINVAL: i64 = -22;
 const EFAULT: i64 = -14;
@@ -51,6 +57,11 @@ struct Server {
     copied_pixels: u64,
     closed: [u64; CLOSED_CAPACITY],
     closed_len: usize,
+    /// Test-only: handles evicted from `closed` before the desktop drained it.
+    /// Their native windows are closed by the client-tick fallback; counting
+    /// the evictions proves that path ran.
+    #[cfg(feature = "fault-test-gui-attach")]
+    closed_evicted: u64,
 }
 
 static SERVER: SpinLock<Server> = SpinLock::new(
@@ -64,6 +75,8 @@ static SERVER: SpinLock<Server> = SpinLock::new(
         copied_pixels: 0,
         closed: [0; CLOSED_CAPACITY],
         closed_len: 0,
+        #[cfg(feature = "fault-test-gui-attach")]
+        closed_evicted: 0,
     },
 );
 
@@ -292,6 +305,10 @@ fn remove(server: &mut Server, handle: u64) {
         if server.closed_len == CLOSED_CAPACITY {
             server.closed.copy_within(1.., 0);
             server.closed_len -= 1;
+            #[cfg(feature = "fault-test-gui-attach")]
+            {
+                server.closed_evicted += 1;
+            }
         }
         server.closed[server.closed_len] = handle;
         server.closed_len += 1;
@@ -360,6 +377,10 @@ pub fn status_text() -> String {
         server.copied_pixels,
         server.notices.len()
     );
+    #[cfg(feature = "fault-test-gui-attach")]
+    {
+        text += &format!("closed_evicted={}\n", server.closed_evicted);
+    }
     for w in &server.windows {
         text += &format!(
             "handle={} owner={} kind={} size={}x{} queued_events={} dropped_events={}\n",

@@ -63,6 +63,12 @@ pub struct WindowManager {
     cursor: CursorKind,
     /// Set when anything the taskbar shows (window list, focus, titles) changed.
     tasks_changed: bool,
+    /// Test-only one-shot: the next native window attachment is refused. Only a
+    /// `fault-test-gui-attach` build contains this, and only the desktop's
+    /// kernel-side key handler can arm it; no syscall, file or window message
+    /// reaches this state.
+    #[cfg(feature = "fault-test-gui-attach")]
+    attach_fault_armed: bool,
 }
 
 impl WindowManager {
@@ -81,6 +87,8 @@ impl WindowManager {
             opened: 0,
             cursor: CursorKind::Arrow,
             tasks_changed: false,
+            #[cfg(feature = "fault-test-gui-attach")]
+            attach_fault_armed: false,
         }
     }
 
@@ -120,6 +128,14 @@ impl WindowManager {
         self.damage.add(rect.intersection(&self.screen));
     }
 
+    /// Test-only: makes the next native window attachment fail exactly as a
+    /// refused window or surface allocation would.
+    #[cfg(feature = "fault-test-gui-attach")]
+    pub fn arm_attach_fault(&mut self) {
+        self.attach_fault_armed = true;
+        crate::log::warn!("wm", "test-only window attach fault armed; the next attachment will fail");
+    }
+
     /* ----------------------------------------------------------- lifecycle */
 
     /// Creates and focuses a window for `kind`.
@@ -149,8 +165,12 @@ impl WindowManager {
             // The client already owns a validated GUI surface. Without a native
             // window it would wait for input forever while holding surface
             // quota, so release the surface: its next GUI call fails and the
-            // application exits instead of hanging invisibly.
-            crate::gui::destroy_local(handle);
+            // application exits instead of hanging invisibly. `open_instance`
+            // drops the adapter, whose Drop already released the surface, so
+            // destroy only what is still owned here: never twice.
+            if crate::gui::exists(handle) {
+                crate::gui::destroy_local(handle);
+            }
             crate::log::warn!("gui", "attach failed pid={owner} handle={handle}; released the client surface");
             return 0;
         }
@@ -163,6 +183,11 @@ impl WindowManager {
     }
 
     fn open_instance(&mut self, kind: AppKind, app: Box<dyn App>, client: Size, env: &mut Env) -> WindowId {
+        #[cfg(feature = "fault-test-gui-attach")]
+        if core::mem::take(&mut self.attach_fault_armed) {
+            crate::log::warn!("wm", "test-only injected failure: native window attachment refused");
+            return 0;
+        }
         if self.windows.try_reserve(1).is_err() {
             crate::log::warn!("wm", "open refused: window list allocation failed");
             return 0;
@@ -326,6 +351,10 @@ impl WindowManager {
             }
             crate::log::info!("wm", "focus window {new}");
             self.deliver_to(new, &AppEvent::FocusChanged(true), env, &mut Vec::new());
+        }
+        #[cfg(feature = "fault-test-gui-attach")]
+        if id.is_none() {
+            crate::log::info!("wm", "test-only focus cleared: no window holds focus");
         }
     }
 
