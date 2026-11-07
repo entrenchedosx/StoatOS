@@ -150,6 +150,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "platform-demo"
+path = "src/platform_demo.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "fault-null"
 path = "src/fault_null.rs"
 test = false

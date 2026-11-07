@@ -54,6 +54,12 @@ pub mod number {
     pub const SURFACE_MAP: usize = 43;
     pub const SURFACE_PRESENT: usize = 44;
     pub const SURFACE_UNMAP: usize = 45;
+    pub const THREAD_CREATE: usize = 46;
+    pub const THREAD_EXIT: usize = 47;
+    pub const THREAD_JOIN: usize = 48;
+    pub const GETTID: usize = 49;
+    pub const FUTEX_WAIT: usize = 50;
+    pub const FUTEX_WAKE: usize = 51;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,6 +350,232 @@ pub fn exit(code: usize) -> ! {
     loop {
         core::hint::spin_loop();
     }
+}
+
+/// Native threads, TLS and ordinary process-wide exit. A process's threads
+/// share one address space, heap and window set; each has a private user stack
+/// and an FS-relative initial-exec TLS image supplied by the ELF loader.
+pub mod thread {
+    use super::{Result, call, number};
+
+    /// Creates a thread starting at `entry(arg)`. The entry function must not
+    /// return; [`super::thread::exit`] unwinds it through the kernel.
+    pub fn spawn(entry: extern "C" fn(usize) -> !, arg: usize) -> Result<usize> {
+        call(number::THREAD_CREATE, entry as usize, arg, 0, 0)
+    }
+
+    /// Ends only the calling thread. The last thread ends the process with
+    /// `status`; use [`super::exit`] to end every thread immediately.
+    pub fn exit(status: usize) -> ! {
+        // SAFETY: the kernel validates no pointers for THREAD_EXIT and never
+        // returns from it while the thread remains live.
+        let _ = unsafe { super::syscall(number::THREAD_EXIT, status & 255, 0, 0, 0) };
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Waits for a sibling thread and returns its exit status. The target's
+    /// stack and TLS mappings are released before this call returns.
+    pub fn join(tid: usize) -> Result<usize> {
+        call(number::THREAD_JOIN, tid, 0, 0, 0)
+    }
+
+    pub fn current() -> usize {
+        call(number::GETTID, 0, 0, 0, 0).unwrap_or(0)
+    }
+
+    pub fn yield_now() {
+        super::yield_now();
+    }
+}
+
+pub mod futex {
+    use super::{Error, Result, call, number};
+    use core::sync::atomic::AtomicU32;
+
+    /// Sleeps while `word == expected`. `timeout_ms == 0` means no timeout.
+    /// Returns `-11` if the value changed before the kernel checked it and
+    /// `-110` on timeout.
+    pub fn wait(word: &AtomicU32, expected: u32, timeout_ms: usize) -> Result<()> {
+        call(number::FUTEX_WAIT, word as *const _ as usize, expected as usize, timeout_ms, 0).map(|_| ())
+    }
+
+    /// Wakes at most `count` waiters (`0` = all) on `word`.
+    pub fn wake(word: &AtomicU32, count: usize) -> Result<usize> {
+        call(number::FUTEX_WAKE, word as *const _ as usize, count, 0, 0)
+    }
+
+    pub fn wait_forever(word: &AtomicU32, expected: u32) -> Result<()> {
+        wait(word, expected, 0)
+    }
+
+    pub fn wake_all(word: &AtomicU32) -> Result<usize> {
+        wake(word, 0)
+    }
+
+    pub const TIMED_OUT: i64 = -110;
+    pub fn timed_out(error: Error) -> bool {
+        error.0 == TIMED_OUT
+    }
+}
+
+pub mod sync {
+    use crate::{Error, futex, thread};
+    use core::cell::UnsafeCell;
+    use core::hint::spin_loop;
+    use core::ops::{Deref, DerefMut};
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    /// A futex-backed mutex. State 1 is held without waiters and state 2 is
+    /// held with waiters, so an unlock wakes exactly the sleepers it must.
+    pub struct Mutex<T> {
+        state: AtomicU32,
+        value: UnsafeCell<T>,
+    }
+    // SAFETY: the futex state serialises all access to `value`.
+    unsafe impl<T: Send> Sync for Mutex<T> {}
+    // SAFETY: ownership of T moves with the mutex.
+    unsafe impl<T: Send> Send for Mutex<T> {}
+
+    impl<T> Mutex<T> {
+        pub const fn new(value: T) -> Self {
+            Self { state: AtomicU32::new(0), value: UnsafeCell::new(value) }
+        }
+
+        pub fn lock(&self) -> MutexGuard<'_, T> {
+            loop {
+                if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                    return MutexGuard { mutex: self };
+                }
+                if self.state.swap(2, Ordering::Acquire) != 0 {
+                    let _ = futex::wait_forever(&self.state, 2);
+                }
+                while self.state.load(Ordering::Relaxed) == 2 {
+                    thread::yield_now();
+                }
+            }
+        }
+
+        pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
+            self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok().then_some(MutexGuard { mutex: self })
+        }
+
+        fn unlock_raw(&self) {
+            if self.state.swap(0, Ordering::Release) == 2 {
+                let _ = futex::wake(&self.state, 1);
+            }
+        }
+
+        fn relock_raw(&self) {
+            loop {
+                if self.state.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                    return;
+                }
+                let _ = futex::wait_forever(&self.state, 1);
+            }
+        }
+    }
+
+    pub struct MutexGuard<'a, T> {
+        mutex: &'a Mutex<T>,
+    }
+    impl<T> Deref for MutexGuard<'_, T> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            // SAFETY: the guard proves exclusive access.
+            unsafe { &*self.mutex.value.get() }
+        }
+    }
+    impl<T> DerefMut for MutexGuard<'_, T> {
+        fn deref_mut(&mut self) -> &mut T {
+            // SAFETY: the guard proves exclusive access.
+            unsafe { &mut *self.mutex.value.get() }
+        }
+    }
+    impl<T> Drop for MutexGuard<'_, T> {
+        fn drop(&mut self) {
+            self.mutex.unlock_raw();
+        }
+    }
+
+    /// A condition variable whose sequence word is also its futex key. A
+    /// waiter observes the sequence before unlocking, so a notification that
+    /// races the unlock still changes the word and prevents a lost wake-up.
+    pub struct Condvar {
+        sequence: AtomicU32,
+    }
+    impl Condvar {
+        pub const fn new() -> Self {
+            Self { sequence: AtomicU32::new(0) }
+        }
+
+        pub fn wait<T>(&self, guard: &mut MutexGuard<'_, T>) {
+            let observed = self.sequence.load(Ordering::Acquire);
+            guard.mutex.unlock_raw();
+            let _ = futex::wait_forever(&self.sequence, observed);
+            guard.mutex.relock_raw();
+        }
+
+        /// Waits until notified or `timeout_ms` elapses. The guard is locked
+        /// again on every path. Returns false on timeout.
+        pub fn wait_timeout<T>(&self, guard: &mut MutexGuard<'_, T>, timeout_ms: usize) -> bool {
+            let observed = self.sequence.load(Ordering::Acquire);
+            guard.mutex.unlock_raw();
+            let result = futex::wait(&self.sequence, observed, timeout_ms);
+            guard.mutex.relock_raw();
+            !matches!(result, Err(Error(-110)))
+        }
+
+        pub fn notify_one(&self) {
+            self.sequence.fetch_add(1, Ordering::Release);
+            let _ = futex::wake(&self.sequence, 1);
+        }
+
+        pub fn notify_all(&self) {
+            self.sequence.fetch_add(1, Ordering::Release);
+            let _ = futex::wake_all(&self.sequence);
+        }
+    }
+    impl Default for Condvar {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    pub fn spin_hint() {
+        spin_loop();
+    }
+}
+
+pub mod time {
+    pub use core::time::Duration;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct Instant(u64);
+    impl Instant {
+        pub fn now() -> Self {
+            Self(super::time_ms() as u64)
+        }
+        pub fn elapsed(&self) -> Duration {
+            Duration::from_millis((super::time_ms() as u64).saturating_sub(self.0))
+        }
+        pub fn duration_since(&self, earlier: Instant) -> Duration {
+            Duration::from_millis(self.0.saturating_sub(earlier.0))
+        }
+    }
+    pub fn sleep(duration: Duration) {
+        let ms = duration.as_millis().min(86_400_000) as usize;
+        let _ = super::sleep(ms);
+    }
+}
+
+pub mod process {
+    pub use super::{exit, pid, spawn, wait};
+}
+
+pub mod fs {
+    pub use super::{mkdir, read_at, read_dir, read_file, remove, rename, stat, sync, truncate, write_at, write_file};
 }
 
 /// Declare a freestanding process entry. The kernel supplies a user stack;

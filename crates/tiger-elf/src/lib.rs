@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 pub const USER_IMAGE_START: u64 = 0x0040_0000;
 pub const USER_IMAGE_END: u64 = 0x4000_0000;
 pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_TLS_BYTES: u64 = 1024 * 1024;
 const PAGE: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +49,19 @@ impl Segment<'_> {
 pub struct Executable<'a> {
     pub entry: u64,
     pub segments: Vec<Segment<'a>>,
+    /// Initial-exec TLS template (`PT_TLS`), if the image has one.
+    pub tls: Option<TlsSegment<'a>>,
+}
+
+/// A static TLS image. The kernel copies this template for every thread and
+/// points that thread's FS base immediately after the aligned image (the
+/// x86-64 variant-II layout used by `R_X86_64_TPOFF64`).
+#[derive(Clone, Copy, Debug)]
+pub struct TlsSegment<'a> {
+    pub vaddr: u64,
+    pub memory_size: u64,
+    pub align: u64,
+    pub data: &'a [u8],
 }
 
 fn bytes(data: &[u8], offset: usize, count: usize) -> Result<&[u8], Error> {
@@ -82,6 +96,7 @@ pub fn parse(data: &[u8]) -> Result<Executable<'_>, Error> {
     let table = usize::try_from(u64_at(data, 32)?).map_err(|_| Error::Truncated)?;
     bytes(data, table, count * 56)?;
     let mut segments: Vec<Segment<'_>> = Vec::new();
+    let mut tls = None;
     let mut total = 0u64;
     for i in 0..count {
         let ph = table + i * 56;
@@ -91,6 +106,25 @@ pub fn parse(data: &[u8]) -> Result<Executable<'_>, Error> {
         }
         if kind == 0x6474_e551 && u32_at(data, ph + 4)? & 1 != 0 {
             return Err(Error::Permissions);
+        }
+        if kind == 7 {
+            if tls.is_some() {
+                return Err(Error::Unsupported);
+            }
+            let offset = usize::try_from(u64_at(data, ph + 8)?).map_err(|_| Error::Truncated)?;
+            let vaddr = u64_at(data, ph + 16)?;
+            let filesz = u64_at(data, ph + 32)?;
+            let memsz = u64_at(data, ph + 40)?;
+            let align = u64_at(data, ph + 48)?;
+            if filesz > memsz || memsz > MAX_TLS_BYTES {
+                return Err(Error::TooLarge);
+            }
+            if align != 0 && (!align.is_power_of_two() || align > PAGE) {
+                return Err(Error::Address);
+            }
+            let size = usize::try_from(filesz).map_err(|_| Error::Truncated)?;
+            tls = Some(TlsSegment { vaddr, memory_size: memsz, align: align.max(1), data: bytes(data, offset, size)? });
+            continue;
         }
         if kind != 1 {
             continue;
@@ -139,7 +173,7 @@ pub fn parse(data: &[u8]) -> Result<Executable<'_>, Error> {
     if !segments.iter().any(|s| s.executable() && entry >= s.vaddr && entry < s.vaddr + s.memory_size) {
         return Err(Error::Entry);
     }
-    Ok(Executable { entry, segments })
+    Ok(Executable { entry, segments, tls })
 }
 
 #[cfg(test)]
@@ -239,5 +273,37 @@ mod tests {
                 let _ = parse(&sample);
             }
         }
+    }
+
+    #[test]
+    fn parses_a_bounded_initial_exec_tls_image() {
+        let mut b = image();
+        b[56..58].copy_from_slice(&2u16.to_le_bytes());
+        let ph = 120;
+        b[ph..ph + 4].copy_from_slice(&7u32.to_le_bytes());
+        b[ph + 8..ph + 16].copy_from_slice(&8192u64.to_le_bytes());
+        b[ph + 16..ph + 24].copy_from_slice(&0x0060_0000u64.to_le_bytes());
+        b[ph + 32..ph + 40].copy_from_slice(&8u64.to_le_bytes());
+        b[ph + 40..ph + 48].copy_from_slice(&24u64.to_le_bytes());
+        b[ph + 48..ph + 56].copy_from_slice(&16u64.to_le_bytes());
+        b.extend_from_slice(&[0u8; 8]);
+        let e = parse(&b).unwrap();
+        let tls = e.tls.unwrap();
+        assert_eq!((tls.vaddr, tls.memory_size, tls.align), (0x60_0000, 24, 16));
+        assert_eq!(tls.data, &[0u8; 8]);
+    }
+
+    #[test]
+    fn rejects_oversized_or_malformed_tls() {
+        let mut b = image();
+        b[56..58].copy_from_slice(&2u16.to_le_bytes());
+        let ph = 120;
+        b[ph..ph + 4].copy_from_slice(&7u32.to_le_bytes());
+        b[ph + 32..ph + 40].copy_from_slice(&16u64.to_le_bytes());
+        b[ph + 40..ph + 48].copy_from_slice(&8u64.to_le_bytes());
+        assert_eq!(parse(&b).unwrap_err(), Error::TooLarge);
+        b[ph + 32..ph + 40].copy_from_slice(&0u64.to_le_bytes());
+        b[ph + 40..ph + 48].copy_from_slice(&(MAX_TLS_BYTES + 1).to_le_bytes());
+        assert_eq!(parse(&b).unwrap_err(), Error::TooLarge);
     }
 }

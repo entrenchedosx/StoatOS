@@ -5,7 +5,7 @@
 //! or carry a lock into another process. The desktop is scheduler task 0.
 
 use crate::{
-    arch::idt::TrapFrame,
+    arch::{gdt, idt::TrapFrame},
     memory::user::{AddressSpace, STACK_TOP},
     sync::{Once, SpinLock},
     time,
@@ -20,8 +20,10 @@ use alloc::{
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tiger_protocol::caps;
 use x86_64::{
-    PhysAddr,
+    PhysAddr, PrivilegeLevel,
     registers::control::{Cr3, Cr3Flags},
+    registers::model_specific::Msr,
+    registers::segmentation::{FS, Segment, SegmentSelector},
     structures::paging::PhysFrame,
 };
 
@@ -29,19 +31,77 @@ mod ksched;
 use ksched::{DEFERRED, FsOutcome, IN_IDLE};
 pub use ksched::{can_sleep, current_task, irq_tail, kernel_yield, prepare_kernel_sleep, sleep_kernel_ms, wake_kernel, yield_trap};
 
-/// Two slots hold the kernel's idle and filesystem threads.
-const MAX_TASKS: usize = 34;
+/// The task table holds processes, their threads and the two kernel threads.
+/// Process slots are limited separately so threads cannot starve process launch.
+const MAX_TASKS: usize = 160;
+const MAX_PROCESSES: usize = 31;
+const MAX_THREADS_PER_PROCESS: usize = 16;
 const MAX_IO: usize = 64 * 1024;
 const HEAP_START: u64 = 0x6000_0000;
 const HEAP_END: u64 = 0x6400_0000;
+const TLS_WINDOW: u64 = 0x6800_0000;
+const TLS_STRIDE: u64 = 0x1_0000;
+const TLS_PAGES: u64 = 4;
+const THREAD_STACK_TOP: u64 = 0x7ff0_0000;
+const THREAD_STACK_STRIDE: u64 = 0x2_0000;
+const THREAD_STACK_PAGES: u64 = 16;
 const EPERM: i64 = -1;
 const EACCES: i64 = -13;
+const IA32_FS_BASE: u32 = 0xc000_0100;
 static SCHEDULER: Once<SpinLock<Scheduler>> = Once::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static DESKTOP_IDLE: AtomicBool = AtomicBool::new(false);
 static IDLE_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static BUSY_SAMPLES: AtomicU64 = AtomicU64::new(0);
 static SHELL_REQUESTS: SpinLock<Vec<crate::apps::Request>> = SpinLock::new("shell-requests", Vec::new());
+
+/// Loads a Ring 3 data selector and publishes the thread pointer through
+/// IA32_FS_BASE. FSGSBASE remains disabled, so user code can read but not
+/// replace it.
+fn set_user_fs(base: u64) {
+    let (_, user_data) = gdt::user_selectors();
+    // SAFETY: the GDT contains this Ring 3 data descriptor for the lifetime of
+    // the kernel; changing FS is part of the scheduler's context switch.
+    // `SegmentSelector::new` takes a descriptor-table index, while the GDT
+    // helper returns the encoded selector byte (index << 3 | RPL).
+    unsafe { FS::set_reg(SegmentSelector::new(user_data >> 3, PrivilegeLevel::Ring3)) };
+    // SAFETY: the privileged MSR is written by the kernel on the boot CPU;
+    // interrupts are disabled and every user thread has its own saved base.
+    unsafe { Msr::new(IA32_FS_BASE).write(base) };
+}
+
+fn clear_user_fs() {
+    // SAFETY: loading the null selector into FS is valid in 64-bit mode and
+    // prevents a kernel context from inheriting a user-controlled base.
+    unsafe { FS::set_reg(SegmentSelector::new(0, PrivilegeLevel::Ring0)) };
+    // SAFETY: see `set_user_fs`; kernel contexts have no FS-relative state.
+    unsafe { Msr::new(IA32_FS_BASE).write(0) };
+}
+
+fn option_align_up(value: u64, align: u64) -> Option<u64> {
+    let mask = align.checked_sub(1)?;
+    value.checked_add(mask).map(|v| v & !mask)
+}
+
+/// Maps one thread's private TLS block and returns its mapping and thread
+/// pointer. x86-64 variant II places the aligned TLS image immediately below
+/// the pointer, which is what `R_X86_64_TPOFF64` addresses expect.
+fn setup_tls(space: &mut AddressSpace, template: Option<&TlsTemplate>, slot: usize) -> Result<((u64, u64), u64), &'static str> {
+    if slot >= MAX_THREADS_PER_PROCESS {
+        return Err("thread slot exhausted");
+    }
+    let base = TLS_WINDOW + slot as u64 * TLS_STRIDE;
+    let (memory_size, align) = template.map_or((0, 16), |tls| (tls.memory_size, tls.align.max(16)));
+    if memory_size > TLS_PAGES * 4096 - 64 {
+        return Err("TLS image too large");
+    }
+    space.map(base, TLS_PAGES, true, false)?;
+    if let Some(tls) = template {
+        space.copy_out(base, &tls.data).map_err(|_| "load TLS image")?;
+    }
+    let pointer = base + option_align_up(memory_size.max(1), align).ok_or("TLS alignment overflow")?;
+    Ok(((base, TLS_PAGES), pointer))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -53,6 +113,10 @@ enum State {
     KernelSleep(u64),
     /// A process waiting for the filesystem worker to finish this job.
     FsWait(u64),
+    /// A thread waiting for another thread's exit status.
+    Joining(u64),
+    /// A thread blocked on a user futex word. The pair is (address, deadline).
+    FutexWait(u64, u64),
     Terminated(i64),
 }
 
@@ -78,8 +142,14 @@ impl FxState {
 
 struct Task {
     pid: u64,
+    tid: u64,
     parent: u64,
     name: String,
+    /// Ring 3 task (process leader or sibling thread).
+    user: bool,
+    /// The one task that owns the address space, allocation list and process
+    /// metadata. Sibling threads leave those fields empty.
+    leader: bool,
     state: State,
     frame: Option<TrapFrame>,
     fx: FxState,
@@ -101,6 +171,23 @@ struct Task {
     /// Whether the process ever created a window (its launch did not fail early).
     had_window: bool,
     launch_arg: String,
+    /// x86-64 variant-II thread pointer (the address loaded into FS base).
+    fs_base: u64,
+    /// Thread stack and TLS mappings, released by THREAD_JOIN.
+    stack: Option<(u64, u64)>,
+    tls: Option<(u64, u64)>,
+    thread_slot: u8,
+    /// Leader-only thread accounting. Bit zero is the main thread.
+    thread_slots: u32,
+    live_threads: u32,
+    tls_template: Option<TlsTemplate>,
+}
+
+#[derive(Clone)]
+struct TlsTemplate {
+    data: Vec<u8>,
+    memory_size: u64,
+    align: u64,
 }
 
 impl Task {
@@ -108,8 +195,11 @@ impl Task {
     fn blank() -> Task {
         Task {
             pid: 0,
+            tid: 0,
             parent: 0,
             name: String::new(),
+            user: false,
+            leader: false,
             state: State::Runnable,
             frame: None,
             fx: FxState::clean(),
@@ -129,6 +219,13 @@ impl Task {
             caps: 0,
             had_window: false,
             launch_arg: String::new(),
+            fs_base: 0,
+            stack: None,
+            tls: None,
+            thread_slot: 0,
+            thread_slots: 0,
+            live_threads: 0,
+            tls_template: None,
         }
     }
 }
@@ -138,6 +235,7 @@ struct Scheduler {
     tasks: Vec<Task>,
     current: usize,
     next_pid: u64,
+    next_tid: u64,
     verified: bool,
     waiters: tiger_util::waitqueue::WaitQueue<MAX_TASKS>,
     /// Kernel idle thread: runs only when nothing else can.
@@ -152,9 +250,14 @@ struct Scheduler {
 impl Scheduler {
     fn spawn(&mut self, name: &str, bytes: &[u8], parent: u64, identity: Option<(u32, u32)>) -> Result<u64, &'static str> {
         let slot = self.tasks.iter().position(|t| {
-            t.pid != 0 && matches!(t.state, State::Terminated(_)) && t.space.is_none() && (t.waited || t.parent == 0 && self.verified)
+            t.leader
+                && t.pid != 0
+                && matches!(t.state, State::Terminated(_))
+                && t.space.is_none()
+                && (t.waited || t.parent == 0 && self.verified)
         });
-        if slot.is_none() && self.tasks.len() == MAX_TASKS {
+        let active = self.tasks.iter().filter(|t| t.leader && t.space.is_some()).count();
+        if slot.is_none() && (active >= MAX_PROCESSES || self.tasks.len() >= MAX_TASKS) {
             return Err("process table full");
         }
         let elf = tiger_elf::parse(bytes).map_err(|_| "invalid ELF64 executable")?;
@@ -173,12 +276,23 @@ impl Scheduler {
         }
         // 64 KiB stack with unmapped pages above and below it.
         space.map(STACK_TOP - 65536, 16, true, false)?;
+        let tls_template = elf.tls.map(|tls| TlsTemplate { data: tls.data.to_vec(), memory_size: tls.memory_size, align: tls.align });
+        let (tls, fs_base) = setup_tls(&mut space, tls_template.as_ref(), 0)?;
         let pid = self.next_pid;
         self.next_pid = self.next_pid.checked_add(1).ok_or("PID exhausted")?;
+        // PID and TID are separate namespaces. A leader keeps tid == pid when
+        // possible, but must never reuse a TID already issued to a sibling
+        // thread (the second platform-demo wave used to collide with its own
+        // leader after enough spawns).
+        let tid = self.next_tid.max(pid);
+        self.next_tid = tid.checked_add(1).ok_or("thread ID exhausted")?;
         let task = Task {
             pid,
+            tid,
             parent,
             name: name.to_string(),
+            user: true,
+            leader: true,
             state: State::Runnable,
             frame: Some(TrapFrame::user(elf.entry, STACK_TOP - 8)),
             fx: FxState::clean(),
@@ -200,12 +314,20 @@ impl Scheduler {
             caps: identity.map_or(0, |(_, caps)| caps),
             had_window: false,
             launch_arg: String::new(),
+            fs_base,
+            stack: None,
+            tls: Some(tls),
+            thread_slot: 0,
+            thread_slots: 1,
+            live_threads: 1,
+            tls_template,
         };
         crate::log::info!(
             "process",
-            "spawn pid={pid} parent={parent} {name} entry={:#x} cr3={:#x}",
+            "spawn pid={pid} parent={parent} {name} entry={:#x} cr3={:#x} tp={:#x}",
             elf.entry,
-            task.space.as_ref().unwrap().root()
+            task.space.as_ref().unwrap().root(),
+            fs_base
         );
         if let Some(i) = slot {
             self.tasks[i] = task;
@@ -220,9 +342,15 @@ impl Scheduler {
         for i in 0..self.tasks.len() {
             let wake = match self.tasks[i].state {
                 State::Sleeping(deadline) | State::GuiWait(deadline) | State::KernelSleep(deadline) => now >= deadline,
+                State::FutexWait(_, deadline) if deadline != u64::MAX => now >= deadline,
                 _ => false,
             };
             if wake {
+                if matches!(self.tasks[i].state, State::FutexWait(_, _))
+                    && let Some(frame) = self.tasks[i].frame.as_mut()
+                {
+                    frame.rax = (-110i64) as u64;
+                }
                 self.tasks[i].state = State::Runnable;
             }
         }
@@ -234,15 +362,21 @@ impl Scheduler {
             return;
         }
         self.tasks[old].fx.save();
-        if timer && self.tasks[old].space.is_some() {
+        if timer && self.tasks[old].user {
             self.tasks[old].preemptions += 1;
         }
         self.current = next;
         self.tasks[next].switches += 1;
-        let root = self.tasks[next].space.as_ref().map_or(self.kernel_root, AddressSpace::root);
+        let root =
+            self.leader_index(next).and_then(|leader| self.tasks[leader].space.as_ref()).map_or(self.kernel_root, AddressSpace::root);
         // SAFETY: every space shares the mapped kernel image, heap, interrupt
         // stack and supervisor-only direct map. User half belongs to next task.
         unsafe { Cr3::write(PhysFrame::containing_address(PhysAddr::new(root)), Cr3Flags::empty()) };
+        if self.tasks[next].user {
+            set_user_fs(self.tasks[next].fs_base);
+        } else {
+            clear_user_fs();
+        }
         *frame = self.tasks[next].frame.expect("runnable context");
         self.tasks[next].fx.restore();
     }
@@ -263,21 +397,59 @@ impl Scheduler {
     }
 
     fn terminate(&mut self, status: i64) {
-        self.end_task(self.current, status);
+        self.end_group(self.current, status);
     }
 
-    fn end_task(&mut self, index: usize, status: i64) {
-        let task = &mut self.tasks[index];
-        task.state = State::Terminated(status);
-        crate::log::info!("process", "exit pid={} {} status={status} preemptions={}", task.pid, task.name, task.preemptions);
-        let pid = task.pid;
-        // Shared surfaces this process had mapped go back first, so their
-        // frames are freed as soon as the window server lets go too.
-        if let Some(space) = task.space.as_mut() {
+    /// Returns the leader task (the one that owns the address space) for any
+    /// task in a Ring 3 process.
+    fn leader_index(&self, index: usize) -> Option<usize> {
+        let task = self.tasks.get(index)?;
+        if !task.user {
+            return None;
+        }
+        if task.leader {
+            return Some(index);
+        }
+        self.tasks.iter().position(|t| t.leader && t.user && t.pid == task.pid && t.space.is_some())
+    }
+
+    fn group_alive(&self, pid: u64) -> bool {
+        self.tasks.iter().any(|t| t.user && t.pid == pid && !matches!(t.state, State::Terminated(_)))
+    }
+
+    /// Ends every thread in a process. The leader keeps its address space in a
+    /// terminated placeholder until the desktop reaps it, so a joiner can never
+    /// observe a live task whose CR3 has been freed.
+    fn end_group(&mut self, index: usize, status: i64) {
+        let pid = self.tasks[index].pid;
+        let Some(leader) = self.leader_index(index) else { return };
+        if self.tasks[leader].space.is_none() {
+            return;
+        }
+        self.tasks[leader].state = State::Terminated(status);
+        crate::log::info!(
+            "process",
+            "exit pid={} {} status={status} preemptions={} threads={}",
+            pid,
+            self.tasks[leader].name,
+            self.tasks[leader].preemptions,
+            self.tasks[leader].live_threads
+        );
+        for t in self.tasks.iter_mut().filter(|t| t.user && t.pid == pid) {
+            t.state = State::Terminated(status);
+        }
+        self.tasks[leader].live_threads = 0;
+        self.tasks[leader].thread_slots = 0;
+        if let Some(space) = self.tasks[leader].space.as_mut() {
             space.release_all_shared();
         }
-        crate::gui::owner_exit_with_status(pid, status, task.app_kind.filter(|_| !task.had_window));
-        self.waiters.cancel(index as u64);
+        let kind = self.tasks[leader].app_kind.filter(|_| !self.tasks[leader].had_window);
+        crate::gui::owner_exit_with_status(pid, status, kind);
+        for i in 0..self.tasks.len() {
+            if self.tasks[i].user && self.tasks[i].pid == pid {
+                self.waiters.cancel(i as u64);
+            }
+        }
         let tasks = &mut self.tasks;
         self.waiters.wake_all(pid, |waiter| {
             let waiter = &mut tasks[waiter as usize];
@@ -286,8 +458,112 @@ impl Scheduler {
             waiter.state = State::Runnable;
         });
         for child in &mut self.tasks {
-            if child.parent == pid {
+            if child.leader && child.parent == pid {
                 child.parent = 0;
+            }
+        }
+    }
+
+    /// Ends one thread. The last thread finalizes the process; a non-leader can
+    /// exit while the process's other threads continue using the same CR3.
+    fn end_thread(&mut self, index: usize, status: i64) {
+        let pid = self.tasks[index].pid;
+        let tid = self.tasks[index].tid;
+        self.tasks[index].state = State::Terminated(status);
+        let Some(leader) = self.leader_index(index) else { return };
+        self.tasks[leader].live_threads = self.tasks[leader].live_threads.saturating_sub(1);
+        crate::log::info!(
+            "process",
+            "thread exit tid={tid} pid={pid} {} status={status} live={}",
+            self.tasks[index].name,
+            self.tasks[leader].live_threads
+        );
+        let tasks = &mut self.tasks;
+        let mut preferred = None;
+        for (i, waiter) in tasks.iter_mut().enumerate().filter(|(_, t)| t.user && t.pid == pid) {
+            if waiter.state == State::Joining(tid) {
+                waiter.frame.as_mut().expect("joining frame").rax = status as u64;
+                waiter.state = State::Runnable;
+                preferred = Some(i);
+            }
+        }
+        if preferred.is_some() {
+            self.prefer = preferred;
+        }
+        if self.tasks[leader].live_threads == 0 {
+            self.end_group(leader, status);
+        }
+    }
+
+    /// Creates a sibling thread in `leader`'s address space. Stack and TLS are
+    /// mapped before the task becomes runnable, so another CPU or a timer
+    /// switch can never observe a thread with a partial context.
+    fn spawn_thread(&mut self, leader: usize, entry: u64, arg: u64) -> Result<u64, i64> {
+        if self.tasks.len() >= MAX_TASKS {
+            return Err(-12);
+        }
+        let t = &self.tasks[leader];
+        if t.live_threads as usize >= MAX_THREADS_PER_PROCESS {
+            return Err(-12);
+        }
+        let Some(slot) = (1..MAX_THREADS_PER_PROCESS).find(|slot| t.thread_slots & (1 << slot) == 0) else {
+            return Err(-12);
+        };
+        if !t.space.as_ref().is_some_and(|space| space.is_executable(entry)) {
+            return Err(-13);
+        }
+        let stack_end = THREAD_STACK_TOP - slot as u64 * THREAD_STACK_STRIDE;
+        let stack_base = stack_end - THREAD_STACK_PAGES * 4096;
+        let template = t.tls_template.clone();
+        let tid = self.next_tid;
+        self.next_tid = self.next_tid.checked_add(1).ok_or(-12i64)?;
+        let (tls, fs_base) = {
+            let space = self.tasks[leader].space.as_mut().ok_or(-14i64)?;
+            space.map(stack_base, THREAD_STACK_PAGES, true, false).map_err(|_| -12i64)?;
+            match setup_tls(space, template.as_ref(), slot) {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = space.unmap(stack_base, THREAD_STACK_PAGES);
+                    return Err(-12);
+                }
+            }
+        };
+        self.tasks[leader].thread_slots |= 1 << slot;
+        self.tasks[leader].live_threads += 1;
+        let pid = self.tasks[leader].pid;
+        self.tasks.push(Task {
+            pid,
+            tid,
+            parent: self.tasks[leader].parent,
+            name: format!("{}-thread-{slot}", self.tasks[leader].name),
+            user: true,
+            leader: false,
+            state: State::Runnable,
+            frame: Some(TrapFrame::user_thread(entry, stack_end, arg)),
+            fs_base,
+            stack: Some((stack_base, THREAD_STACK_PAGES)),
+            tls: Some(tls),
+            thread_slot: slot as u8,
+            entered: false,
+            ..Task::blank()
+        });
+        crate::log::info!("process", "thread pid={pid} tid={tid} entry={entry:#x} stack={stack_base:#x} tp={fs_base:#x}");
+        Ok(tid)
+    }
+
+    fn release_thread_resources(&mut self, target: usize, leader: usize) {
+        let slot = self.tasks[target].thread_slot as usize;
+        let stack = self.tasks[target].stack.take();
+        let tls = self.tasks[target].tls.take();
+        if slot > 0 {
+            self.tasks[leader].thread_slots &= !(1 << slot);
+        }
+        if let Some(space) = self.tasks[leader].space.as_mut() {
+            if let Some((base, pages)) = stack {
+                let _ = space.unmap(base, pages);
+            }
+            if let Some((base, pages)) = tls {
+                let _ = space.unmap(base, pages);
             }
         }
     }
@@ -321,33 +597,21 @@ pub fn init() {
     }
     let desktop = Task {
         pid: 0,
+        tid: 0,
         parent: 0,
         name: "Tiger Desktop".to_string(),
         state: State::Runnable,
         frame: None,
-        fx: FxState::clean(),
-        space: None,
-        allocations: Vec::new(),
         entered: true,
-        preemptions: 0,
-        switches: 0,
-        fault_vector: None,
-        gui: String::new(),
-        gui_updates: 0,
-        freed_frames: 0,
-        stdin: [0; 256],
-        stdin_len: 0,
-        waited: false,
-        app_kind: None,
         caps: tiger_protocol::caps::ALL,
-        had_window: false,
-        launch_arg: String::new(),
+        ..Task::blank()
     };
     let mut scheduler = Scheduler {
         kernel_root: Cr3::read().0.start_address().as_u64(),
         tasks: vec![desktop],
         current: 0,
         next_pid: 1,
+        next_tid: 1,
         verified: false,
         waiters: tiger_util::waitqueue::WaitQueue::new(),
         idle: 0,
@@ -358,11 +622,23 @@ pub fn init() {
     ksched::start_threads(&mut scheduler);
     assert!(SCHEDULER.set(SpinLock::new("scheduler", scheduler)).is_ok());
     // Spawn before enabling scheduling; no intermediate partial boot is visible.
-    for name in ["worker-a", "worker-b", "syscall-test", "fault-test", "tiger-status"] {
+    for name in ["worker-a", "worker-b", "syscall-test", "fault-test", "tiger-status", "platform-demo"] {
         spawn_path(&format!("/bin/{name}.elf")).expect("loading bundled userspace ELF");
     }
+    // A boot image may carry explicitly deployed native applications. The list
+    // is part of the trusted initramfs, not writable user data.
+    if let Ok(bytes) = crate::fs::with(|vfs| vfs.read_file("/etc/startup-apps")) {
+        let list = core::str::from_utf8(&bytes).expect("startup-apps is not UTF-8");
+        for name in list.lines().map(str::trim).filter(|name| !name.is_empty()) {
+            assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "invalid startup app name");
+            spawn_path(&format!("/bin/{name}.elf")).unwrap_or_else(|_| panic!("loading startup app {name}"));
+        }
+    }
     ENABLED.store(true, Ordering::Release);
-    crate::log::info!("process", "scheduler active: 4-tick quantum, desktop plus standalone ELF64 processes");
+    crate::log::info!(
+        "process",
+        "scheduler active: 4-tick quantum, {MAX_PROCESSES} process slots, {MAX_THREADS_PER_PROCESS} threads per process"
+    );
 }
 
 pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
@@ -378,20 +654,20 @@ pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &
     let mut s = SCHEDULER.expect("scheduler").lock();
     let kind_id = kind as u32;
     let pid = s.spawn(name, &bytes, 0, Some((kind_id, tiger_protocol::caps::for_app(kind_id))))?;
-    let task = s.tasks.iter_mut().find(|t| t.pid == pid).unwrap();
+    let task = s.tasks.iter_mut().find(|t| t.leader && t.pid == pid).unwrap();
     task.launch_arg = arg.unwrap_or("").to_string();
     crate::log::info!("gui", "launched {name} as isolated pid={pid} arg={}", task.launch_arg);
     Ok(pid)
 }
 
 pub fn is_alive(pid: u64) -> bool {
-    SCHEDULER.get().is_some_and(|s| s.lock().tasks.iter().any(|t| t.pid == pid && !matches!(t.state, State::Terminated(_))))
+    SCHEDULER.get().is_some_and(|s| s.lock().tasks.iter().any(|t| t.user && t.pid == pid && !matches!(t.state, State::Terminated(_))))
 }
 
 pub fn wake_gui(pid: u64) {
     if let Some(scheduler) = SCHEDULER.get() {
         let mut s = scheduler.lock();
-        if let Some(index) = s.tasks.iter().position(|t| t.pid == pid && matches!(t.state, State::GuiWait(_))) {
+        if let Some(index) = s.tasks.iter().position(|t| t.user && t.pid == pid && matches!(t.state, State::GuiWait(_))) {
             s.tasks[index].state = State::Runnable;
             // GUI work is interactive: run the client at the next interrupt
             // instead of waiting out the four-tick scheduling quantum.
@@ -406,7 +682,7 @@ pub fn wake_gui(pid: u64) {
 pub fn release_surface_mapping(pid: u64, run: crate::memory::shared::RunId) {
     if let Some(scheduler) = SCHEDULER.get() {
         let mut s = scheduler.lock();
-        if let Some(space) = s.tasks.iter_mut().find(|t| t.pid == pid).and_then(|t| t.space.as_mut()) {
+        if let Some(space) = s.tasks.iter_mut().find(|t| t.leader && t.pid == pid).and_then(|t| t.space.as_mut()) {
             space.unmap_shared(run);
         }
     }
@@ -430,20 +706,24 @@ pub fn kill(pid: u64) -> Result<(), &'static str> {
         return Err("cannot terminate desktop");
     }
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let index = s.tasks.iter().position(|t| t.pid == pid).ok_or("process not found")?;
+    let index = s.tasks.iter().position(|t| t.leader && t.pid == pid).ok_or("process not found")?;
     if s.tasks[index].space.is_none() {
         return Err("cannot terminate a kernel thread");
     }
     if matches!(s.tasks[index].state, State::Terminated(_)) {
         return Err("process already terminated");
     }
-    s.end_task(index, 137);
+    s.end_group(index, 137);
     Ok(())
 }
 
 pub fn send_input(pid: u64, bytes: &[u8]) -> Result<(), &'static str> {
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let t = s.tasks.iter_mut().find(|t| t.pid == pid && pid != 0 && !matches!(t.state, State::Terminated(_))).ok_or("process not found")?;
+    let t = s
+        .tasks
+        .iter_mut()
+        .find(|t| t.leader && t.pid == pid && pid != 0 && !matches!(t.state, State::Terminated(_)))
+        .ok_or("process not found")?;
     if bytes.len() > t.stdin.len() - t.stdin_len {
         return Err("stdin queue full");
     }
@@ -485,14 +765,20 @@ pub fn fault(frame: &mut TrapFrame) {
     s.tasks[i].fault_vector = Some(frame.vector());
     crate::log::warn!(
         "process",
-        "fault contained: pid={} {} vector={} rip={:#x} error={:#x}",
+        "fault contained: pid={} {} vector={} rip={:#x} error={:#x} cr2={:#x} rax={:#x} rsp={:#x} fsbase={:#x}",
         s.tasks[i].pid,
         s.tasks[i].name,
         frame.vector(),
         frame.rip,
-        frame.error_code
+        frame.error_code,
+        x86_64::registers::control::Cr2::read_raw(),
+        frame.rax,
+        frame.rsp,
+        // SAFETY: Ring 0 may read the FS-base MSR on the boot CPU; the value is
+        // diagnostic only and no user pointer is dereferenced.
+        unsafe { Msr::new(IA32_FS_BASE).read() }
     );
-    s.terminate(128 + i64::from(frame.vector()));
+    s.end_group(i, 128 + i64::from(frame.vector()));
     s.switch(frame, false);
 }
 
@@ -500,7 +786,8 @@ fn user_bytes(s: &Scheduler, addr: u64, len: u64) -> Result<Vec<u8>, i64> {
     if len > MAX_IO as u64 {
         return Err(-22);
     }
-    let space = s.tasks[s.current].space.as_ref().ok_or(-14i64)?;
+    let leader = s.leader_index(s.current).ok_or(-14i64)?;
+    let space = s.tasks[leader].space.as_ref().ok_or(-14i64)?;
     if !space.validate(addr, len as usize, false) {
         return Err(-14);
     }
@@ -529,7 +816,8 @@ fn user_mutable_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
 
 /// Fails with `EPERM` unless the running process holds `capability`.
 fn require(s: &Scheduler, capability: u32) -> Result<(), i64> {
-    if s.tasks[s.current].caps & capability == capability { Ok(()) } else { Err(EPERM) }
+    let leader = s.leader_index(s.current).ok_or(EPERM)?;
+    if s.tasks[leader].caps & capability == capability { Ok(()) } else { Err(EPERM) }
 }
 
 fn fs_error(error: tiger_vfs::VfsError) -> i64 {
@@ -553,7 +841,8 @@ fn user_output(s: &Scheduler, addr: u64, cap: u64, bytes: &[u8]) -> Result<i64, 
     if cap > MAX_IO as u64 {
         return Err(-22);
     }
-    let space = s.tasks[s.current].space.as_ref().ok_or(-14i64)?;
+    let leader = s.leader_index(s.current).ok_or(-14i64)?;
+    let space = s.tasks[leader].space.as_ref().ok_or(-14i64)?;
     if !space.validate(addr, cap as usize, true) {
         return Err(-14);
     }
@@ -587,9 +876,23 @@ pub fn syscall(frame: &mut TrapFrame) {
     let mut s = SCHEDULER.expect("scheduler").lock();
     let i = s.current;
     assert!(i != 0);
+    let Some(leader) = s.leader_index(i) else {
+        frame.rax = (-38i64) as u64;
+        return;
+    };
     if !s.tasks[i].entered {
         s.tasks[i].entered = true;
-        crate::log::info!("process", "ring3: entered pid={} {} cs={:#x}", s.tasks[i].pid, s.tasks[i].name, frame.cs);
+        crate::log::info!(
+            "process",
+            "ring3: entered pid={} tid={} {} cs={:#x} fsbase={:#x}",
+            s.tasks[i].pid,
+            s.tasks[i].tid,
+            s.tasks[i].name,
+            frame.cs,
+            // SAFETY: this is a privileged Ring 0 read of the FS-base MSR for
+            // the first-entry diagnostic; it does not follow the user address.
+            unsafe { Msr::new(IA32_FS_BASE).read() }
+        );
     }
     let (a, b, c, d) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
     let mut reschedule = false;
@@ -599,7 +902,7 @@ pub fn syscall(frame: &mut TrapFrame) {
             1 => {
                 let bytes = user_bytes(&s, a, b)?;
                 let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
-                crate::log::info!("user", "pid={} {}: {}", s.tasks[i].pid, s.tasks[i].name, text.trim_end());
+                crate::log::info!("user", "pid={} tid={} {}: {}", s.tasks[i].pid, s.tasks[i].tid, s.tasks[i].name, text.trim_end());
                 Ok(b as i64)
             }
             2 => {
@@ -616,13 +919,13 @@ pub fn syscall(frame: &mut TrapFrame) {
                 Ok(0)
             }
             4 => Ok(time::uptime_ms() as i64),
-            5 => Ok(s.tasks[i].pid as i64),
+            5 => Ok(s.tasks[leader].pid as i64),
             6 => {
                 let path = user_path(&s, a, b)?;
                 if d > MAX_IO as u64 {
                     return Err(-22);
                 }
-                if !s.tasks[i].space.as_ref().unwrap().validate(c, d as usize, true) {
+                if !s.tasks[leader].space.as_ref().unwrap().validate(c, d as usize, true) {
                     return Err(-14);
                 }
                 let (destination, capacity) = (c, d);
@@ -677,7 +980,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 if a == 0 || a > 4096 {
                     return Err(-22);
                 }
-                let t = &mut s.tasks[i];
+                let t = &mut s.tasks[leader];
                 // First-fit allocation reuses released ranges. The fixed heap
                 // window bounds per-process memory and pointer validation work.
                 let mut addr = HEAP_START;
@@ -704,8 +1007,8 @@ pub fn syscall(frame: &mut TrapFrame) {
                 }
                 let bytes = user_bytes(&s, a, b)?;
                 let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
-                s.tasks[i].gui = text.to_string();
-                s.tasks[i].gui_updates += 1;
+                s.tasks[leader].gui = text.to_string();
+                s.tasks[leader].gui_updates += 1;
                 Ok(b as i64)
             }
             12 => {
@@ -713,10 +1016,16 @@ pub fn syscall(frame: &mut TrapFrame) {
                 Ok(0)
             }
             13 => {
-                let child_index = s.tasks.iter().position(|t| t.pid == a && t.parent == s.tasks[i].pid && !t.waited).ok_or(-2i64)?;
+                let child_index = s.tasks.iter().position(|t| t.leader && t.pid == a && t.parent == s.tasks[leader].pid).ok_or(-2i64)?;
+                if s.tasks[child_index].waited {
+                    return Err(-2);
+                }
                 s.tasks[child_index].waited = true;
-                if let State::Terminated(status) = s.tasks[child_index].state {
-                    Ok(status)
+                if !s.group_alive(a) {
+                    match s.tasks[child_index].state {
+                        State::Terminated(status) => Ok(status),
+                        _ => Err(-2),
+                    }
                 } else {
                     s.waiters.wait(i as u64, a).expect("one wait per blocked task; queue sized to process table");
                     s.tasks[i].state = State::Waiting(a);
@@ -728,7 +1037,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 if b > 256 {
                     return Err(-22);
                 }
-                let t = &mut s.tasks[i];
+                let t = &mut s.tasks[leader];
                 if !t.space.as_ref().unwrap().validate(a, b as usize, true) {
                     return Err(-14);
                 }
@@ -745,33 +1054,33 @@ pub fn syscall(frame: &mut TrapFrame) {
                 Ok(n as i64)
             }
             15 => {
-                let t = &mut s.tasks[i];
+                let t = &mut s.tasks[leader];
                 let index = t.allocations.iter().position(|&(addr, count)| addr == a && count == b).ok_or(-22i64)?;
                 t.space.as_mut().unwrap().unmap(a, b).map_err(|_| -22i64)?;
                 t.allocations.swap_remove(index);
                 Ok(0)
             }
             16..=22 | 39 | 43..=45 => {
-                let pid = s.tasks[i].pid;
+                let pid = s.tasks[leader].pid;
                 let mut new_identity = None;
                 if frame.rax == 16 {
                     if b != 112 {
                         return Err(-22);
                     }
                     let mut header = [0u8; 12];
-                    s.tasks[i].space.as_ref().unwrap().copy_in(a, &mut header).map_err(|_| -14i64)?;
+                    s.tasks[leader].space.as_ref().unwrap().copy_in(a, &mut header).map_err(|_| -14i64)?;
                     let kind = u32::from_le_bytes(header[8..12].try_into().unwrap());
-                    if kind >= 6 || s.tasks[i].app_kind.is_some_and(|identity| identity != kind) {
+                    if kind >= 6 || s.tasks[leader].app_kind.is_some_and(|identity| identity != kind) {
                         return Err(-13);
                     }
                     new_identity = Some(kind);
                 }
-                let result = crate::gui::syscall(pid, s.tasks[i].space.as_mut().unwrap(), frame.rax, a, b, c, d);
+                let result = crate::gui::syscall(pid, s.tasks[leader].space.as_mut().unwrap(), frame.rax, a, b, c, d);
                 if result.is_ok()
                     && let Some(kind) = new_identity
                 {
-                    s.tasks[i].app_kind = Some(kind);
-                    s.tasks[i].had_window = true;
+                    s.tasks[leader].app_kind = Some(kind);
+                    s.tasks[leader].had_window = true;
                 }
                 result
             }
@@ -779,7 +1088,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 if b > 60_000 {
                     return Err(-22);
                 }
-                if !crate::gui::has_events(s.tasks[i].pid, a)? {
+                if !crate::gui::has_events(s.tasks[leader].pid, a)? {
                     s.tasks[i].state = State::GuiWait(time::uptime_ms().saturating_add(b));
                     reschedule = true;
                 }
@@ -790,7 +1099,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 if d > MAX_IO as u64 {
                     return Err(-22);
                 }
-                if !s.tasks[i].space.as_ref().unwrap().validate(c, d as usize, true) {
+                if !s.tasks[leader].space.as_ref().unwrap().validate(c, d as usize, true) {
                     return Err(-14);
                 }
                 let (destination, capacity) = (c, d as usize);
@@ -830,7 +1139,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 if d != 40 {
                     return Err(-22);
                 }
-                if !s.tasks[i].space.as_ref().unwrap().validate(c, 40, true) {
+                if !s.tasks[leader].space.as_ref().unwrap().validate(c, 40, true) {
                     return Err(-14);
                 }
                 let destination = c;
@@ -862,7 +1171,7 @@ pub fn syscall(frame: &mut TrapFrame) {
             }
             27 => {
                 let mut text = "PID PPID STATE SWITCH PREEMPT FRAMES NAME\n".to_string();
-                for task in &s.tasks {
+                for task in s.tasks.iter().filter(|t| t.leader) {
                     text += &format!(
                         "{} {} {:?} {} {} {} {}\n",
                         task.pid,
@@ -880,26 +1189,32 @@ pub fn syscall(frame: &mut TrapFrame) {
                 if a == 0 {
                     return Err(-13);
                 }
-                let target = s.tasks.iter().position(|t| t.pid == a && !matches!(t.state, State::Terminated(_))).ok_or(-2i64)?;
+                let target = s.tasks.iter().position(|t| t.leader && t.pid == a).ok_or(-2i64)?;
+                if matches!(s.tasks[target].state, State::Terminated(_)) {
+                    // A terminated leader remains as a status holder until its
+                    // parent collects it. Killing it again is not a successful
+                    // signal; it is a request for a process that no longer runs.
+                    return Err(-2);
+                }
                 // A process may end itself and the processes it started; ending
                 // anyone else's takes the KILL_ANY capability.
-                if s.tasks[target].space.is_none() {
-                    return Err(EPERM);
-                }
-                if target != i && s.tasks[target].parent != s.tasks[i].pid {
+                if s.tasks[target].parent != s.tasks[leader].pid {
                     require(&s, caps::KILL_ANY)?;
                 }
-                s.end_task(target, 137);
-                if target == i {
+                s.end_group(target, 137);
+                if target == leader {
                     reschedule = true;
                 }
                 Ok(0)
             }
             29 => {
                 let bytes = user_bytes(&s, b, c)?;
-                let sender = s.tasks[i].pid;
-                let task =
-                    s.tasks.iter_mut().find(|t| t.pid == a && t.pid != 0 && !matches!(t.state, State::Terminated(_))).ok_or(-2i64)?;
+                let sender = s.tasks[leader].pid;
+                let task = s
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.leader && t.pid == a && t.pid != 0 && !matches!(t.state, State::Terminated(_)))
+                    .ok_or(-2i64)?;
                 // Input is only ever delivered to a process the sender started.
                 if task.parent != sender {
                     return Err(EPERM);
@@ -917,7 +1232,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 let arg = if c == 0 { None } else { Some(user_path(&s, b, c)?) };
                 shell_request(crate::apps::Request::Open { kind, arg })
             }
-            31 => user_output(&s, a, b, s.tasks[i].launch_arg.as_bytes()),
+            31 => user_output(&s, a, b, s.tasks[leader].launch_arg.as_bytes()),
             32 => {
                 require(&s, caps::POWER)?;
                 let request = match a {
@@ -942,7 +1257,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                     return Err(-22);
                 }
                 let mut request = [0u8; 48];
-                s.tasks[i].space.as_ref().unwrap().copy_in(a, &mut request).map_err(|_| -14i64)?;
+                s.tasks[leader].space.as_ref().unwrap().copy_in(a, &mut request).map_err(|_| -14i64)?;
                 let field = |n: usize| u64::from_le_bytes(request[n * 8..n * 8 + 8].try_into().unwrap());
                 let path = if frame.rax == 35 { user_mutable_path(&s, field(0), field(1))? } else { user_path(&s, field(0), field(1))? };
                 let (offset, buffer, length, flags) = (field(2), field(3), field(4), field(5));
@@ -950,7 +1265,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                     return Err(-22);
                 }
                 if frame.rax == 34 {
-                    if !s.tasks[i].space.as_ref().unwrap().validate(buffer, length as usize, true) {
+                    if !s.tasks[leader].space.as_ref().unwrap().validate(buffer, length as usize, true) {
                         return Err(-14);
                     }
                     s.defer_fs(
@@ -1021,7 +1336,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 // Status lines published by graphical processes with GUI_TEXT:
                 // each record is the PID, a newline, the message, then 0x1E.
                 let mut text = String::new();
-                for task in s.tasks.iter().filter(|t| !t.gui.is_empty() && !matches!(t.state, State::Terminated(_))) {
+                for task in s.tasks.iter().filter(|t| t.leader && !t.gui.is_empty() && !matches!(t.state, State::Terminated(_))) {
                     text += &format!("{}\n{}\u{1e}", task.pid, task.gui);
                 }
                 user_output(&s, a, b, text.as_bytes())
@@ -1029,6 +1344,81 @@ pub fn syscall(frame: &mut TrapFrame) {
             40 => {
                 let text = crate::desktop::settings_channel::applied_text();
                 user_output(&s, a, b, text.as_bytes())
+            }
+            46 => {
+                if c != 0 || d != 0 {
+                    return Err(-22);
+                }
+                s.spawn_thread(leader, a, b).map(|tid| tid as i64)
+            }
+            47 => {
+                s.end_thread(i, (a & 255) as i64);
+                reschedule = true;
+                Ok(0)
+            }
+            48 => {
+                if a == s.tasks[i].tid {
+                    return Err(-22);
+                }
+                let target = s.tasks.iter().position(|t| t.user && t.pid == s.tasks[leader].pid && t.tid == a).ok_or(-2i64)?;
+                if let State::Terminated(status) = s.tasks[target].state {
+                    s.release_thread_resources(target, leader);
+                    Ok(status)
+                } else if matches!(s.tasks[target].state, State::Joining(_)) {
+                    Err(-16)
+                } else {
+                    s.tasks[i].state = State::Joining(a);
+                    reschedule = true;
+                    Ok(0)
+                }
+            }
+            49 => Ok(s.tasks[i].tid as i64),
+            50 => {
+                if a & 3 != 0 {
+                    return Err(-22);
+                }
+                let space = s.tasks[leader].space.as_ref().ok_or(-14i64)?;
+                if !space.validate(a, 4, false) {
+                    return Err(-14);
+                }
+                let mut raw = [0u8; 4];
+                space.copy_in(a, &mut raw).map_err(|_| -14i64)?;
+                if u32::from_le_bytes(raw) != b as u32 {
+                    return Err(-11);
+                }
+                let deadline = if c == 0 { u64::MAX } else { time::uptime_ms().saturating_add(c) };
+                if s.tasks.iter().filter(|t| t.user && t.pid == s.tasks[leader].pid && matches!(t.state, State::FutexWait(_, _))).count()
+                    >= 64
+                {
+                    return Err(-12);
+                }
+                s.tasks[i].state = State::FutexWait(a, deadline);
+                reschedule = true;
+                Ok(0)
+            }
+            51 => {
+                if a & 3 != 0 {
+                    return Err(-22);
+                }
+                let pid = s.tasks[leader].pid;
+                let limit = if b == 0 { usize::MAX } else { b as usize };
+                let mut woken = 0usize;
+                let mut first = None;
+                for (index, task) in s.tasks.iter_mut().enumerate() {
+                    if task.user && task.pid == pid && woken < limit && matches!(task.state, State::FutexWait(addr, _) if addr == a) {
+                        task.state = State::Runnable;
+                        if let Some(frame) = task.frame.as_mut() {
+                            frame.rax = 0;
+                        }
+                        first.get_or_insert(index);
+                        woken += 1;
+                    }
+                }
+                if let Some(index) = first {
+                    s.prefer = Some(index);
+                    ksched::request_switch();
+                }
+                Ok(woken as i64)
             }
             41 => {
                 require(&s, caps::SETTINGS)?;
@@ -1064,14 +1454,28 @@ pub fn housekeeping() {
         let next = {
             let mut s = SCHEDULER.expect("scheduler").lock();
             assert_eq!(s.current, 0);
-            let Some(t) = s.tasks.iter_mut().find(|t| matches!(t.state, State::Terminated(_)) && t.space.is_some()) else {
+            let Some(pid) = s
+                .tasks
+                .iter()
+                .filter(|t| t.leader && matches!(t.state, State::Terminated(_)) && t.space.is_some())
+                .map(|t| t.pid)
+                .find(|&pid| !s.group_alive(pid))
+            else {
                 break;
             };
+            let Some(t) = s.tasks.iter_mut().find(|t| t.leader && t.pid == pid) else { break };
             let space = t.space.take().expect("space checked above");
             let frames = space.frame_count();
             t.freed_frames = frames;
             t.allocations.clear();
-            (space, frames, t.pid, t.name.clone())
+            let pid = t.pid;
+            let name = t.name.clone();
+            for thread in s.tasks.iter_mut().filter(|thread| thread.user && thread.pid == pid) {
+                thread.stack = None;
+                thread.tls = None;
+                thread.thread_slots = 0;
+            }
+            (space, frames, pid, name)
         };
         let (space, frames, pid, name) = next;
         let before = crate::memory::frames::stats().free_frames;
@@ -1095,14 +1499,15 @@ pub fn housekeeping() {
         });
         let contained = s.tasks.iter().any(|t| t.name == "fault-test" && t.fault_vector == Some(14) && t.freed_frames > 0);
         let gui = s.tasks.iter().any(|t| t.name == "tiger-status" && t.gui_updates > 0);
+        let platform = s.tasks.iter().any(|t| t.name == "platform-demo" && t.state == State::Terminated(0) && t.freed_frames > 0);
         let a = s.tasks.iter().find(|t| t.name == "worker-a").map_or(0, |t| t.preemptions);
         let b = s.tasks.iter().find(|t| t.name == "worker-b").map_or(0, |t| t.preemptions);
-        if passed && contained && gui && a.min(b) * 2 >= a.max(b) {
+        if passed && contained && gui && platform && a.min(b) * 2 >= a.max(b) {
             s.verified = true;
             crate::log::info!("selftest", "preemption fairness: worker-a={a} worker-b={b}");
             crate::log::info!(
                 "selftest",
-                "userspace: verified (Ring3, syscall validation, timer preemption, fault containment, frame cleanup, graphical IPC)"
+                "userspace: verified (Ring3, syscall validation, timer preemption, fault containment, frame cleanup, graphical IPC, threads/TLS)"
             );
         }
     }
@@ -1115,7 +1520,7 @@ pub fn gui_snapshot() -> Vec<(u64, String)> {
             s.lock()
                 .tasks
                 .iter()
-                .filter(|t| !t.gui.is_empty() && !matches!(t.state, State::Terminated(_)))
+                .filter(|t| t.leader && !t.gui.is_empty() && !matches!(t.state, State::Terminated(_)))
                 .map(|t| (t.pid, t.gui.clone()))
                 .collect()
         })
@@ -1130,7 +1535,13 @@ pub fn frames_by_task() -> Vec<(u64, String, usize)> {
     SCHEDULER
         .get()
         .and_then(|s| s.try_lock())
-        .map(|s| s.tasks.iter().filter_map(|t| t.space.as_ref().map(|space| (t.pid, t.name.clone(), space.frame_count()))).collect())
+        .map(|s| {
+            s.tasks
+                .iter()
+                .filter(|t| t.leader)
+                .filter_map(|t| t.space.as_ref().map(|space| (t.pid, t.name.clone(), space.frame_count())))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -1139,11 +1550,15 @@ pub fn snapshot() -> String {
         return "scheduler starting\n".to_string();
     };
     let s = s.lock();
-    let mut text = "PID PPID STATE       SWITCH PREEMPT FRAMES NAME\n".to_string();
+    let mut text = "PID TID PPID STATE       SWITCH PREEMPT FRAMES NAME\n".to_string();
     for t in &s.tasks {
+        if !t.user {
+            continue;
+        }
         text += &format!(
-            "{} {} {:?} {} {} {} {}\n",
+            "{} {} {} {:?} {} {} {} {}\n",
             t.pid,
+            t.tid,
             t.parent,
             t.state,
             t.switches,

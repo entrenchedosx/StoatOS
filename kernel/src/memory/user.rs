@@ -22,6 +22,7 @@ struct Mapping {
     virt: u64,
     phys: u64,
     writable: bool,
+    executable: bool,
 }
 
 /// Frames owned by every Ring 3 address space (data pages and page tables).
@@ -115,7 +116,7 @@ impl AddressSpace {
                 let phys = frame.start_address().as_u64();
                 // SAFETY: owned entry, non-overlapping page, W^X enforced above.
                 unsafe { entry.write(phys | PRESENT | USER | if writable { WRITE } else { 0 } | if executable { 0 } else { NX }) };
-                self.pages.push(Mapping { virt, phys, writable });
+                self.pages.push(Mapping { virt, phys, writable, executable });
                 USER_FRAMES.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             });
@@ -232,6 +233,13 @@ impl AddressSpace {
         true
     }
 
+    /// Whether a single user instruction page is mapped executable. Used to
+    /// validate thread entry points; it is intentionally page-granular because
+    /// an entry address may point at any instruction in its text page.
+    pub fn is_executable(&self, addr: u64) -> bool {
+        addr < USER_END && self.pages.iter().any(|p| p.virt == addr & !(PAGE - 1) && p.executable)
+    }
+
     pub fn copy_in(&self, addr: u64, out: &mut [u8]) -> Result<(), &'static str> {
         if !self.validate(addr, out.len(), false) {
             return Err("invalid user buffer");
@@ -257,7 +265,8 @@ impl AddressSpace {
             let n = len.min((PAGE - offset) as usize);
             let phys = phys_to_virt(PhysAddr::new(mapping.phys + offset)).as_mut_ptr::<u8>();
             // SAFETY: complete range validated before copying; owned physical
-            // pages do not alias the kernel buffer. No concurrent user threads.
+            // pages do not alias the kernel buffer. The single-CPU scheduler
+            // lock keeps sibling threads from changing mappings during a copy.
             unsafe {
                 if to_user {
                     core::ptr::copy_nonoverlapping(buffer, phys, n);

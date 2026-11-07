@@ -127,6 +127,15 @@ impl TrapFrame {
         }
     }
 
+    /// A new user thread context. `arg` is passed in the SysV first-argument
+    /// register and the stack contains a zero return slot, so a thread entry
+    /// that accidentally returns faults instead of reading attacker data.
+    pub fn user_thread(entry: u64, stack: u64, arg: u64) -> Self {
+        let mut frame = Self::user(entry, stack.saturating_sub(8));
+        frame.rdi = arg;
+        frame
+    }
+
     /// A context that starts in the kernel at `entry` on the stack ending at
     /// `stack`, with interrupts enabled. Used for kernel threads.
     pub fn kernel(entry: u64, stack: u64) -> Self {

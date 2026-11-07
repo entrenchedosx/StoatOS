@@ -68,7 +68,7 @@ pub fn sleeping_allowed(irqs_were_enabled: bool) -> bool {
     }
     SCHEDULER.get().is_some_and(|s| {
         let s = s.lock();
-        s.tasks[s.current].space.is_none()
+        !s.tasks[s.current].user
     })
 }
 
@@ -251,7 +251,7 @@ fn complete_fs_job(pid: u64, id: u64, outcome: FsOutcome) {
     let Some(i) = s.tasks.iter().position(|t| t.pid == pid && t.state == State::FsWait(id)) else { return };
     let result: i64 = match outcome {
         FsOutcome::Done(result) => result.unwrap_or_else(|error| error),
-        FsOutcome::Output { addr, bytes, value } => match s.tasks[i].space.as_ref() {
+        FsOutcome::Output { addr, bytes, value } => match s.leader_index(i).and_then(|leader| s.tasks[leader].space.as_ref()) {
             Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok() => value,
             _ => -14,
         },

@@ -24,8 +24,9 @@ struct Allocator {
     locked: AtomicBool,
     arenas: UnsafeCell<[Arena; ARENAS]>,
 }
-// SAFETY: every access to the arena array is protected by locked. The ABI has
-// one userspace thread per process; preemption runs a different address space.
+// SAFETY: every access to the arena array is protected by locked. Sibling
+// threads share this allocator, so contention yields through the kernel rather
+// than spinning out a full preemption quantum.
 unsafe impl Sync for Allocator {}
 
 #[global_allocator]
@@ -35,6 +36,7 @@ impl Allocator {
     fn lock(&self) {
         while self.locked.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             core::hint::spin_loop();
+            super::yield_now();
         }
     }
     fn unlock(&self) {
