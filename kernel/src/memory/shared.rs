@@ -55,15 +55,30 @@ pub fn create(pages: usize) -> Option<RunId> {
     if pages == 0 {
         return None;
     }
-    let mut table = TABLE.lock();
-    let slot = table.iter().position(|s| s.refs == 0)?;
+    // Reserve the slot before allocating, so a full table fails cheaply.
+    let slot = TABLE.lock().iter().position(|s| s.refs == 0)?;
     let first = frames::alloc_contiguous(pages, 1)?;
     let base = first.start_address().as_u64();
-    // A fresh run must never expose what the frames held before.
+    // A fresh run must never expose what the frames held before. Clearing them
+    // is the most expensive part of creating a full-screen surface, so it runs
+    // with no lock held: the id does not exist yet, so nothing can reach these
+    // frames, and the table lock does not cover a multi-megabyte zeroing pass.
     // SAFETY: the frames were just allocated, so nothing else references them.
     unsafe { core::ptr::write_bytes(phys_to_virt(PhysAddr::new(base)).as_mut_ptr::<u8>(), 0, pages * PAGE) };
+    let mut table = TABLE.lock();
+    // Only one task runs at a time and creation is not reentrant, so the slot is
+    // still free. Check anyway: on several cores it must free, not alias.
+    if table[slot].refs != 0 {
+        drop(table);
+        for page in 0..pages {
+            // SAFETY: these frames are still private to this call.
+            unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(base + (page * PAGE) as u64))) };
+        }
+        return None;
+    }
     let generation = table[slot].generation.wrapping_add(1);
     table[slot] = Slot { generation, refs: 1, base, pages };
+    drop(table);
     let live = LIVE_FRAMES.fetch_add(pages as u64, Ordering::Relaxed) + pages as u64;
     PEAK_FRAMES.fetch_max(live, Ordering::Relaxed);
     CREATED.fetch_add(1, Ordering::Relaxed);

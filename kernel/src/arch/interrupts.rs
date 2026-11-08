@@ -60,8 +60,10 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
     let vector = frame.vector();
     if vector == 0x80 {
         let started = crate::latency::now();
+        // Read the number first: the call overwrites it with the result.
+        let number = frame.rax;
         crate::process::syscall(frame);
-        crate::latency::note(crate::latency::Section::Syscall, started);
+        crate::latency::note_syscall(number, started);
         return;
     }
     if vector == VECTOR_YIELD {
