@@ -344,6 +344,15 @@ Each run writes `results.txt`, `serial.log`, screenshots and its own data disk u
 raw transcripts of the runs listed above, including the failing ones. A timed-out
 wait now reports how long it waited and the last log lines it saw.
 
+Validation output is retained with `cargo xtask prune`. It is a dry run by
+default; `--apply` removes only disposable validation artifacts. The newest two
+successful and newest failed run for each configuration keep their test disk;
+older runs keep `results.txt`, serial logs and PNG screenshots while their
+`data*.img` and raw `.ppm` files are removed. A `.prune-pin` file protects a run
+from all pruning. The command refuses to run while QEMU is running or the
+harness lock `build/.validation-running` exists, and it never follows a symlink
+or junction outside a recognized `build/validation` run directory.
+
 To debug a userspace fault with symbols, build with
 `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and resolve the reported `rip` with
 `addr2line` against `target/userspace/x86_64-unknown-none/debug/<program>`.

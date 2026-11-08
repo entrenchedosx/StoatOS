@@ -263,6 +263,7 @@ impl Drop for Guest {
 }
 
 pub fn run(opts: &Options) -> Result<()> {
+    let _lock = util::ValidationLock::acquire()?;
     let fault_feature = match opts.fault.as_deref() {
         None => None,
         Some("pagefault") => Some("fault-test-pagefault"),
@@ -526,6 +527,7 @@ pub(crate) fn run_native_demo(image: PathBuf, app: &str, tcg: bool, memory_mib: 
 /// Exercises the real native game component, input hardware, launcher and
 /// persistent viewer state across process exit and a complete second VM boot.
 pub(crate) fn run_native_game(image: PathBuf, tcg: bool, memory_mib: u32, data_mib: u32) -> Result<()> {
+    let _lock = util::ValidationLock::acquire()?;
     let label = format!("tigermc-{}-{memory_mib}m", if tcg { "tcg" } else { "auto" });
     let base = util::build_dir().join("validation");
     let mut evidence = base.join(&label);

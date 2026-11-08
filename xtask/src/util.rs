@@ -1,6 +1,7 @@
 //! Shared helpers: repository paths, process execution, hashing.
 
 use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -26,6 +27,37 @@ pub fn build_dir() -> PathBuf {
 /// The cargo executable that invoked us (or `cargo` from `PATH`).
 pub fn cargo() -> std::ffi::OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
+}
+
+/// A process-wide validation lock shared by QEMU scenarios and pruning.
+///
+/// The file is deliberately fail-closed: a stale lock after a host crash must
+/// be inspected by a person instead of being silently removed while a QEMU
+/// process might still be writing a disk image.
+pub struct ValidationLock {
+    path: PathBuf,
+}
+
+impl ValidationLock {
+    pub fn acquire() -> Result<Self> {
+        let build = build_dir();
+        fs::create_dir_all(&build)?;
+        let path = build.join(".validation-running");
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => Ok(Self { path }),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => err(format!(
+                "another validation or prune process holds {}; remove it only after confirming no QEMU or cargo process is running",
+                path.display()
+            )),
+            Err(error) => err(format!("cannot create validation lock {}: {error}", path.display())),
+        }
+    }
+}
+
+impl Drop for ValidationLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// Runs a command to completion with inherited output, failing on non-zero exit.

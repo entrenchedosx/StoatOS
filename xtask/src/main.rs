@@ -7,6 +7,7 @@ mod gui_fault;
 mod image;
 mod limine;
 mod native;
+mod prune;
 mod qemu;
 mod scenario;
 mod scenario02;
@@ -46,6 +47,7 @@ COMMANDS:
     disk-fault  Boot a kernel whose disk stalls and verify timeout, reset and retry
     test        Run the host-side unit tests of all portable crates and xtask
     clean       Remove generated output and target/ (preserves writable disks)
+    prune       Remove old validation test disks and raw screenshots (dry-run by default)
     help        Show this text
 
 OPTIONS:
@@ -68,6 +70,7 @@ OPTIONS:
     --name <name>       native: executable name (defaults to the directory name)
     --assets <dir>      native: read-only files installed under /share/<name>
     --run               native: boot the generated image and verify the app
+    --apply             prune: actually delete the displayed cleanup plan
 
 ENVIRONMENT:
     QEMU_SYSTEM_X86_64          path to qemu-system-x86_64
@@ -95,6 +98,7 @@ struct Options {
     native_name: Option<String>,
     native_assets: Option<PathBuf>,
     native_run: bool,
+    prune_apply: bool,
 }
 
 fn main() {
@@ -120,6 +124,7 @@ fn real_main() -> Result<()> {
             "--rel-pointer" => opts.rel_pointer = true,
             "--abs-pointer" => opts.abs_pointer = true,
             "--run" => opts.native_run = true,
+            "--apply" => opts.prune_apply = true,
             "--path" => opts.native_path = Some(args.next().ok_or("--path needs a directory")?.into()),
             "--name" => opts.native_name = Some(args.next().ok_or("--name needs a value")?),
             "--assets" => opts.native_assets = Some(args.next().ok_or("--assets needs a directory")?.into()),
@@ -179,6 +184,7 @@ fn real_main() -> Result<()> {
         }
         "test" => test(),
         "clean" => clean(),
+        "prune" => prune::run(opts.prune_apply),
         other => err(format!("unknown command {other:?}; try `cargo xtask help`")),
     }
 }
