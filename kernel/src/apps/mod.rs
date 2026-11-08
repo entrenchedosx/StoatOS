@@ -123,6 +123,16 @@ impl AppKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragPhase {
+    Enter,
+    Over,
+    Leave,
+    Drop,
+    End,
+    Cancel,
+}
+
 /// An event delivered to an application.
 #[derive(Clone, Copy, Debug)]
 pub enum AppEvent {
@@ -136,6 +146,14 @@ pub enum AppEvent {
     Tick,
     /// The client area changed size.
     Resized(Size),
+    /// Cross-window drag lifecycle. Coordinates are local to the destination
+    /// client; the kernel-owned payload is read through [`AppCtx::drag_payload`].
+    Drag {
+        phase: DragPhase,
+        x: i32,
+        y: i32,
+        copy: bool,
+    },
 }
 
 /// Something an application asks the desktop to do on its behalf.
@@ -158,6 +176,15 @@ pub struct AppCtx<'a> {
 impl<'a> AppCtx<'a> {
     pub fn new(now_ms: u64, settings: &'a mut Settings) -> Self {
         Self { now_ms, settings, requests: Vec::new(), redraw: false }
+    }
+
+    /// The compatibility desktop has no isolated GUI handle; these operations
+    /// fall back to the in-process file manager clipboard and drag code.
+    pub fn begin_file_drag(&mut self, _paths: &[String], _copy: bool) -> bool {
+        false
+    }
+    pub fn drag_payload(&self) -> Option<(bool, Vec<String>)> {
+        crate::clipboard::get_files().map(|(cut, paths)| (!cut, paths))
     }
 
     /// Asks for the client area to be repainted.
@@ -184,6 +211,8 @@ pub struct PaintCtx<'a> {
     pub theme: &'a Theme,
     pub settings: &'a Settings,
     pub focused: bool,
+    /// Monotonic timestamp for time-based paint effects (tooltip delays).
+    pub now_ms: u64,
 }
 
 /// A window's application.

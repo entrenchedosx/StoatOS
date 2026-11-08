@@ -343,7 +343,7 @@ impl App for Processes {
                 }
                 ctx.invalidate();
             }
-            AppEvent::Key(_) => {}
+            AppEvent::Key(_) | AppEvent::Drag { .. } => {}
         }
     }
 

@@ -374,6 +374,7 @@ impl App for Terminal {
                     self.blink = true;
                 }
             }
+            AppEvent::Drag { .. } => {}
         }
         ctx.invalidate();
     }

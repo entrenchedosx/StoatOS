@@ -68,6 +68,14 @@ impl App for RemoteApp {
             AppEvent::Key(key) => Some(Event::key(key)),
             AppEvent::Pointer(pointer) => Some(Event::pointer(pointer)),
             AppEvent::PointerLeft => Some(Event::pointer_left()),
+            AppEvent::Drag { phase, x, y, copy } => Some(match phase {
+                crate::apps::DragPhase::Enter => Event::drag_enter(x, y, u32::from(copy)),
+                crate::apps::DragPhase::Over => Event::drag_over(x, y, u32::from(copy)),
+                crate::apps::DragPhase::Leave => Event::drag_leave(x, y, u32::from(copy)),
+                crate::apps::DragPhase::Drop => Event::drop(x, y, u32::from(copy)),
+                crate::apps::DragPhase::End => Event::drag_end(),
+                crate::apps::DragPhase::Cancel => Event::drag_cancel(),
+            }),
             AppEvent::FocusChanged(focused) => Some(Event::focus(focused)),
             AppEvent::Resized(size) => {
                 crate::gui::resize(self.handle, size);

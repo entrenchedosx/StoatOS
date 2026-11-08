@@ -61,6 +61,13 @@ pub struct WindowManager {
     last_title_press: Option<(WindowId, u64)>,
     opened: u32,
     cursor: CursorKind,
+    /// Destination of the kernel-coordinated cross-window drag, if any.
+    drag_target: Option<WindowId>,
+    /// Source native window, retained after the payload reaches `Dropped`.
+    drag_source: Option<WindowId>,
+    /// Set when the primary button was released over the desktop: the shell
+    /// takes the payload and completes the operation.
+    desktop_drop: Option<Point>,
     /// Set when anything the taskbar shows (window list, focus, titles) changed.
     tasks_changed: bool,
     /// Test-only one-shot: the next native window attachment is refused. Only a
@@ -86,6 +93,9 @@ impl WindowManager {
             last_title_press: None,
             opened: 0,
             cursor: CursorKind::Arrow,
+            drag_target: None,
+            drag_source: None,
+            desktop_drop: None,
             tasks_changed: false,
             #[cfg(feature = "fault-test-gui-attach")]
             attach_fault_armed: false,
@@ -108,6 +118,36 @@ impl WindowManager {
 
     pub fn cursor(&self) -> CursorKind {
         self.cursor
+    }
+
+    /// Computes the cursor for a screen point from the window hit-test and the
+    /// application's own control map. Called on move, not on paint, so cursor
+    /// changes damage only the old and new cursor rectangles.
+    pub fn cursor_for(&self, p: Point) -> CursorKind {
+        if crate::drag::is_dragging() {
+            return if crate::drag::copy_operation() {
+                CursorKind::Copy
+            } else if self.drag_target.is_some() {
+                CursorKind::Drag
+            } else {
+                CursorKind::No
+            };
+        }
+        let Some((index, hit)) = self.topmost_at(p) else {
+            return CursorKind::Arrow;
+        };
+        match hit {
+            Hit::Title => CursorKind::Move,
+            Hit::Button(_) => CursorKind::Hand,
+            Hit::Edge(edges) => match (edges.left || edges.right, edges.bottom) {
+                (true, true) if edges.left => CursorKind::ResizeNeSw,
+                (true, true) => CursorKind::ResizeNwSe,
+                (true, false) => CursorKind::ResizeH,
+                (false, true) => CursorKind::ResizeV,
+                (false, false) => CursorKind::Arrow,
+            },
+            Hit::Client(local) => self.windows[index].app.cursor_at(local),
+        }
     }
 
     /// Whether a drag, resize or button press currently owns the pointer.
@@ -223,6 +263,13 @@ impl WindowManager {
     /// Closes a window.
     pub fn close(&mut self, id: WindowId, env: &mut Env) {
         let Some(index) = self.index_of(id) else { return };
+        // A window disappearing must not leave the desktop with a live drag or
+        // a destination highlight pointing at freed application state.
+        let closes_source = self.windows[index].app.gui_handle().is_some_and(|handle| crate::drag::source_handle() == Some(handle));
+        let closes_target = self.drag_target == Some(id);
+        if closes_source || closes_target {
+            self.cancel_external_drag(env);
+        }
         let window = self.windows.remove(index);
         self.tasks_changed = true;
         crate::log::info!("wm", "close window {id} \"{}\"", window.title);
@@ -433,6 +480,14 @@ impl WindowManager {
     pub fn handle_pointer(&mut self, ev: PointerEvent, env: &mut Env, actions: &mut Vec<SystemAction>) -> bool {
         let p = Point::new(ev.x, ev.y);
 
+        // A kernel-owned cross-window drag takes precedence over the source's
+        // original client grab. The pointer is captured until release, even
+        // when it travels outside every window.
+        if crate::drag::is_dragging() {
+            self.handle_drag_pointer(ev, env, actions);
+            return true;
+        }
+
         if let Some(grab) = self.grab {
             self.handle_grab(grab, ev, env, actions);
             return true;
@@ -442,6 +497,7 @@ impl WindowManager {
         match ev.kind {
             PointerKind::Move => {
                 self.update_hover(hit, env, actions);
+                self.cursor = self.cursor_for(p);
                 hit.is_some()
             }
             PointerKind::ButtonDown(button) => {
@@ -480,6 +536,156 @@ impl WindowManager {
                 true
             }
         }
+    }
+
+    fn handle_drag_pointer(&mut self, ev: PointerEvent, env: &mut Env, actions: &mut Vec<SystemAction>) {
+        let p = Point::new(ev.x, ev.y);
+        let copy = crate::drag::copy_operation();
+        if self.drag_source.is_none() {
+            self.drag_source = crate::drag::source_handle()
+                .and_then(|handle| self.windows.iter().find(|w| w.app.gui_handle() == Some(handle)).map(|w| w.id));
+        }
+        // A file dragged back over its own window is the legacy in-window
+        // gesture. Deliver the pointer to the source application so its parent
+        // column and local drop logic keep working; never turn this into a
+        // desktop drop or a self-targeted external drag.
+        if let Some(source) = self.drag_source
+            && let Some((index, hit)) = self.topmost_at(p)
+            && self.windows[index].id == source
+        {
+            let Hit::Client(local) = hit else {
+                self.cancel_external_drag(env);
+                return;
+            };
+            if let Some(old) = self.drag_target.take() {
+                self.deliver_to(old, &AppEvent::Drag { phase: crate::apps::DragPhase::Leave, x: 0, y: 0, copy }, env, actions);
+            }
+            crate::drag::set_destination(None);
+            let event = PointerEvent { kind: ev.kind, x: local.x, y: local.y, buttons: ev.buttons };
+            self.deliver_to(source, &AppEvent::Pointer(event), env, actions);
+            if let Some(i) = self.index_of(source) {
+                self.cursor = self.windows[i].app.cursor_at(local);
+            }
+            if matches!(ev.kind, PointerKind::ButtonUp(Button::Left)) {
+                crate::drag::clear();
+                self.drag_source = None;
+                self.grab = None;
+            }
+            return;
+        }
+        match ev.kind {
+            PointerKind::Move => {
+                let target = self.topmost_at(p).and_then(|(index, hit)| {
+                    let Hit::Client(local) = hit else { return None };
+                    let window = &self.windows[index];
+                    let handle = window.app.gui_handle();
+                    (handle.is_some() && handle != crate::drag::source_handle()).then_some((window.id, handle, local))
+                });
+                let target_id = target.map(|(id, _, _)| id);
+                if self.drag_target != target_id {
+                    if let Some(old) = self.drag_target {
+                        self.deliver_to(old, &AppEvent::Drag { phase: crate::apps::DragPhase::Leave, x: 0, y: 0, copy }, env, actions);
+                    }
+                    if let Some((id, _, _)) = target {
+                        let local = target.map(|(_, _, local)| local).unwrap_or_else(|| Point::new(0, 0));
+                        self.deliver_to(
+                            id,
+                            &AppEvent::Drag { phase: crate::apps::DragPhase::Enter, x: local.x, y: local.y, copy },
+                            env,
+                            actions,
+                        );
+                        crate::log::info!("wm", "drag entered window {id}");
+                    }
+                    self.drag_target = target_id;
+                }
+                crate::drag::set_destination(target.and_then(|(_, handle, _)| handle));
+                if let Some((id, _, local)) = target {
+                    self.deliver_to(
+                        id,
+                        &AppEvent::Drag { phase: crate::apps::DragPhase::Over, x: local.x, y: local.y, copy },
+                        env,
+                        actions,
+                    );
+                    self.cursor = if copy { CursorKind::Copy } else { CursorKind::Drag };
+                } else {
+                    self.cursor = CursorKind::No;
+                }
+            }
+            PointerKind::ButtonUp(Button::Left) => {
+                if let Some(target) = self.drag_target.take() {
+                    let Some(index) = self.index_of(target) else {
+                        self.cancel_external_drag(env);
+                        return;
+                    };
+                    let local = self.windows[index].client_screen_rect();
+                    let point = Point::new(p.x - local.x, p.y - local.y);
+                    let handle = self.windows[index].app.gui_handle();
+                    let source = self.drag_source.take();
+                    if let Some(handle) = handle {
+                        crate::drag::finish_drop(handle);
+                    }
+                    self.deliver_to(
+                        target,
+                        &AppEvent::Drag { phase: crate::apps::DragPhase::Drop, x: point.x, y: point.y, copy },
+                        env,
+                        actions,
+                    );
+                    if let Some(source) = source {
+                        self.deliver_to(source, &AppEvent::Drag { phase: crate::apps::DragPhase::End, x: 0, y: 0, copy }, env, actions);
+                    }
+                    self.grab = None;
+                    // The destination is a separate Ring 3 process; keep the
+                    // busy cursor until the next pointer movement has a new
+                    // hit-test result.
+                    self.cursor = CursorKind::Busy;
+                    crate::log::info!("wm", "drag dropped on window {target}");
+                } else {
+                    // The desktop (or the taskbar's cancel path) completes this
+                    // after this call. Keep the grab until it does so no stale
+                    // button release is delivered to a window underneath.
+                    self.desktop_drop = Some(p);
+                    self.cursor = CursorKind::No;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Cancels the kernel drag, notifies both ends and releases pointer capture.
+    pub fn cancel_external_drag(&mut self, env: &mut Env) {
+        let copy = crate::drag::copy_operation();
+        if let Some(target) = self.drag_target.take() {
+            self.deliver_to(target, &AppEvent::Drag { phase: crate::apps::DragPhase::Leave, x: 0, y: 0, copy }, env, &mut Vec::new());
+        }
+        if let Some(source) = self.drag_source.take() {
+            self.deliver_to(source, &AppEvent::Drag { phase: crate::apps::DragPhase::Cancel, x: 0, y: 0, copy }, env, &mut Vec::new());
+        }
+        crate::drag::clear();
+        self.grab = None;
+        self.desktop_drop = None;
+        self.cursor = CursorKind::Arrow;
+    }
+
+    pub fn take_desktop_drop(&mut self) -> Option<Point> {
+        self.desktop_drop.take()
+    }
+
+    /// Called after the shell has consumed a desktop drop.
+    pub fn complete_desktop_drop(&mut self, env: &mut Env) {
+        let copy = crate::drag::copy_operation();
+        if let Some(source) = self.drag_source.take() {
+            self.deliver_to(source, &AppEvent::Drag { phase: crate::apps::DragPhase::End, x: 0, y: 0, copy }, env, &mut Vec::new());
+        }
+        crate::drag::clear();
+        self.grab = None;
+        self.desktop_drop = None;
+        self.cursor = CursorKind::Arrow;
+    }
+
+    pub fn drag_highlight(&self) -> Option<Rect> {
+        let id = self.drag_target?;
+        let index = self.index_of(id)?;
+        Some(self.windows[index].client_screen_rect())
     }
 
     fn press_title(&mut self, id: WindowId, p: Point, env: &mut Env) {
@@ -553,6 +759,7 @@ impl WindowManager {
                 }
             }
             Grab::Move { window, offset, start } => {
+                self.cursor = CursorKind::Move;
                 if matches!(ev.kind, PointerKind::Move) {
                     self.move_window(window, Point::new(p.x - offset.x, p.y - offset.y));
                 }
@@ -567,6 +774,13 @@ impl WindowManager {
                 }
             }
             Grab::Resize { window, edges, start_pointer, start_frame } => {
+                self.cursor = match (edges.left || edges.right, edges.bottom) {
+                    (true, true) if edges.left => CursorKind::ResizeNeSw,
+                    (true, true) => CursorKind::ResizeNwSe,
+                    (true, false) => CursorKind::ResizeH,
+                    (false, true) => CursorKind::ResizeV,
+                    (false, false) => CursorKind::Arrow,
+                };
                 if matches!(ev.kind, PointerKind::Move) {
                     self.resize_window(window, edges, start_pointer, start_frame, p, env);
                 }
@@ -687,7 +901,7 @@ impl WindowManager {
             if w.is_minimized() {
                 continue;
             }
-            let (client, frame) = w.render(env.theme, env.settings);
+            let (client, frame) = w.render(env.theme, env.settings, env.now_ms);
             rects.extend(client);
             rects.extend(frame);
         }

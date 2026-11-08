@@ -160,7 +160,7 @@ fn owned(server: &mut Server, pid: u64, handle: u64) -> Result<&mut UserWindow, 
 
 /// Called with the scheduler lock held. This function never acquires it, blocks,
 /// calls back into process management, or trusts a raw user address.
-pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, c: u64, _d: u64) -> Result<i64, i64> {
+pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, c: u64, d: u64) -> Result<i64, i64> {
     match number {
         16 => {
             if b != 112 {
@@ -350,6 +350,43 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
             let mut server = SERVER.lock();
             let w = owned(&mut server, pid, a)?;
             w.close_cancel_epoch = w.close_cancel_epoch.wrapping_add(1);
+            Ok(0)
+        }
+        54 => {
+            if c > MAX_CLIPBOARD as u64 || d > 1 {
+                return Err(EINVAL);
+            }
+            {
+                let mut server = SERVER.lock();
+                owned(&mut server, pid, a)?;
+            }
+            let data = bytes_in(space, b, c as usize)?;
+            let payload = core::str::from_utf8(&data).map_err(|_| EINVAL)?;
+            crate::drag::begin(pid, a, payload, d == 1).map(|()| 0)
+        }
+        55 => {
+            if c > MAX_CLIPBOARD as u64 || !space.validate(b, c as usize, true) {
+                return Err(EFAULT);
+            }
+            {
+                let mut server = SERVER.lock();
+                owned(&mut server, pid, a)?;
+            }
+            let Some(payload) = crate::drag::get(a) else { return Err(-11) };
+            if payload.len() > c as usize {
+                return Err(-28);
+            }
+            space.copy_out(b, payload.as_bytes()).map_err(|_| EFAULT)?;
+            Ok(payload.len() as i64)
+        }
+        56 => {
+            {
+                let mut server = SERVER.lock();
+                owned(&mut server, pid, a)?;
+            }
+            if !crate::drag::cancel_source(a) {
+                return Err(EBUSY);
+            }
             Ok(0)
         }
         43 => shared::map(pid, space, a, b, c),

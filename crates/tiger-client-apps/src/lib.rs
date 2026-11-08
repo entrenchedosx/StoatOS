@@ -9,6 +9,7 @@ extern crate alloc;
 pub mod apps;
 pub mod clipboard;
 pub mod desktop;
+pub mod drag;
 pub mod fs;
 pub mod process;
 pub mod runner;

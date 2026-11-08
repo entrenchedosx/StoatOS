@@ -116,6 +116,35 @@ pub fn scrollbar(c: &mut Canvas, track: Rect, thumb: Rect, hover: bool, theme: &
     }
 }
 
+/// Computes the clipped screen rectangle of a tooltip. Kept separate from
+/// painting so the owning shell can damage exactly the old and new card.
+pub fn tooltip_rect(anchor: Rect, text: &str, bounds: Rect) -> Rect {
+    let width = (Fonts::SMALL.text_width(text) + 20).clamp(44, (bounds.w - 12).max(44));
+    let height = 26;
+    let mut x = anchor.x + (anchor.w - width) / 2;
+    let mut y = anchor.y - height - 7;
+    if y < bounds.y + 6 {
+        y = anchor.bottom() + 7;
+    }
+    x = x.clamp(bounds.x + 6, (bounds.right() - width - 6).max(bounds.x + 6));
+    y = y.clamp(bounds.y + 6, (bounds.bottom() - height - 6).max(bounds.y + 6));
+    Rect::new(x, y, width, height)
+}
+
+/// Draws a delayed tooltip anchored to `anchor`, kept inside `bounds`.
+///
+/// Callers own the delay and pass the anchor of the control they are hovering;
+/// this function performs only clipping, placement and painting. It never
+/// changes focus or app state, so it is safe to call from any paint path.
+pub fn tooltip(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, theme: &Theme) -> Rect {
+    let card = tooltip_rect(anchor, text, bounds);
+    c.fill_rounded_rect(card.translate(0, 2), 6, Color::BLACK.with_alpha(80));
+    c.fill_rounded_rect(card, 6, palette::SURFACE_RAISED);
+    c.stroke_rounded_rect(card, 6, 1, theme.accent.with_alpha(150));
+    c.draw_text_in(Fonts::SMALL, card.inset_xy(9, 0), Align::Left, text, palette::TEXT);
+    card
+}
+
 /// Draws a sunken (inset) panel, e.g. a list or editor background.
 pub fn sunken(c: &mut Canvas, rect: Rect, radius: i32) {
     c.fill_rounded_rect(rect, radius, palette::SURFACE_SUNKEN);

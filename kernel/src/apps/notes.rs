@@ -617,6 +617,7 @@ impl App for Notes {
                     return;
                 }
             }
+            AppEvent::Drag { .. } => {}
         }
         ctx.invalidate();
     }
