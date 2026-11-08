@@ -114,7 +114,7 @@ fn run(mode: Mode) {
     rt::print(&format!(
         "gui-bench mode={} frames={FRAMES} size={WIDTH}x{HEIGHT} client_ms_per_frame_x10={} kernel_copy_kib_per_frame={} sync_kib_per_frame={} \
          compose_paints={} compose_us_per_paint={} compose_kib_per_paint={} irq_off_max_us={} irq_off_syscall_max_us={} \
-         irq_off_lock_max_us={} irq_off_over_1ms={} irq_off_sections={} kernel_window_kib={} client_private_kib={}\n",
+         irq_off_lock_max_us={} irq_off_over_1ms={} irq_off_sections={} kernel_window_kib={} client_private_kib={} {}\n",
         mode.name(),
         elapsed_ms as u64 * 10 / FRAMES as u64,
         (after.copy_bytes - before.copy_bytes) / 1024 / FRAMES as u64,
@@ -129,6 +129,9 @@ fn run(mode: Mode) {
         field(&latency, "irq_off_sections"),
         window_bytes / 1024,
         if mode == Mode::Copy { u64::from(WIDTH) * u64::from(HEIGHT) * 4 / 1024 } else { 0 },
+        // Printed verbatim: which system call spent the longest interrupt-off
+        // section, not only how long it was.
+        latency.lines().find(|line| line.starts_with("slowest_syscalls_us=")).unwrap_or("slowest_syscalls_us=none"),
     ));
     drop(window);
     let _ = rt::sleep(200);

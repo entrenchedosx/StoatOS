@@ -251,40 +251,51 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
                 }
                 present.validate(w.surface.width() as u32, w.surface.height() as u32).map_err(|_| EINVAL)?;
             }
-            // Validate the entire transfer before modifying compositor pixels.
-            let data = bytes_in(space, pixels, byte_len as usize)?;
+            // Validate the entire transfer before modifying compositor pixels: a
+            // rejected pointer must leave the surface as it was, not half drawn.
+            if !space.validate(pixels, byte_len as usize, false) {
+                return Err(EFAULT);
+            }
             let mut server = SERVER.lock();
             let w = owned(&mut server, pid, a)?;
             // The surface may have been replaced while the lock was released to
-            // copy the user's pixels; never index with geometry checked earlier.
+            // validate the user's pixels; never index with geometry checked earlier.
             if w.shared.is_some() {
                 return Err(EBUSY);
             }
             present.validate(w.surface.width() as u32, w.surface.height() as u32).map_err(|_| EINVAL)?;
-            // Convert whole rows so the inner loop does not re-index the
-            // surface (and bounds-check it) once per pixel. The geometry was
-            // validated above; `get` still turns a malformed transfer into an
-            // error instead of a panic.
+            // Copy each source row straight into the surface. Staging the whole
+            // rectangle in a kernel buffer first cost one heap allocation and a
+            // second full pass over it, and a whole-system-call duration is time
+            // the CPU spends with interrupts masked.
             let dst_stride = w.surface.width() as usize;
             let surface = w.surface.pixels_mut();
             for row in 0..height as usize {
-                let src_start = row * stride as usize * 4;
-                let src_end = src_start + width as usize * 4;
-                let Some(src) = data.get(src_start..src_end) else { return Err(EINVAL) };
+                let src = pixels + (row * stride as usize * 4) as u64;
                 let dst_start = (y as usize + row) * dst_stride + x as usize;
-                let Some(dst) = surface.get_mut(dst_start..dst_start + width as usize) else { return Err(EINVAL) };
-                for (pixel, bytes) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
-                    // Client surfaces are opaque. User alpha cannot reveal
-                    // stale compositor contents beneath a window.
-                    *pixel = u32::from_le_bytes(*bytes) | 0xff00_0000;
+                // Take the raw pointer so the borrow ends here: the byte slice
+                // handed to `copy_in` must be the only live reference.
+                let (dst_ptr, dst_len) = surface
+                    .get_mut(dst_start..dst_start + width as usize)
+                    .map(|pixels| (pixels.as_mut_ptr(), pixels.len()))
+                    .ok_or(EINVAL)?;
+                // SAFETY: the range was bounds-checked above and is `dst_len`
+                // pixels long; nothing else references the surface here.
+                let bytes = unsafe { core::slice::from_raw_parts_mut(dst_ptr.cast::<u8>(), dst_len * 4) };
+                space.copy_in(src, bytes).map_err(|_| EFAULT)?;
+                // SAFETY: as above; the byte view is no longer used, and client
+                // surfaces are opaque, so user alpha cannot reveal stale
+                // compositor contents beneath a window.
+                for pixel in unsafe { core::slice::from_raw_parts_mut(dst_ptr, dst_len) } {
+                    *pixel |= 0xff00_0000;
                 }
             }
             w.revision = w.revision.wrapping_add(1);
             w.damage = w.damage.union(&Rect::new(x as i32, y as i32, width as i32, height as i32));
             server.presents = server.presents.saturating_add(1);
             server.copied_pixels = server.copied_pixels.saturating_add(width as u64 * height as u64);
-            // Two copies: the user's bytes into `data`, then `data` into the surface.
-            server.copy_bytes = server.copy_bytes.saturating_add(byte_len + width as u64 * height as u64 * 4);
+            // One pass: the user's rows are read and the surface is written.
+            server.copy_bytes = server.copy_bytes.saturating_add(byte_len);
             Ok(0)
         }
         19 => {

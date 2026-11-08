@@ -10,6 +10,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 /// TSC cycles per microsecond once calibrated; zero disables measurement.
@@ -26,6 +27,9 @@ pub enum Section {
 
 static MAX_CYCLES: AtomicU64 = AtomicU64::new(0);
 static MAX_SYSCALL: AtomicU64 = AtomicU64::new(0);
+/// Slowest duration of each system call number, in microseconds. The maximum
+/// alone says how long interrupts were masked, not which call spent it.
+static SYSCALL_US: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 static MAX_IRQ: AtomicU64 = AtomicU64::new(0);
 static MAX_LOCK: AtomicU64 = AtomicU64::new(0);
 static MAX_LOCK_NAME: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
@@ -98,6 +102,19 @@ pub fn note(section: Section, started: u64) {
     }
 }
 
+/// Records a system call that began at `started`, attributing it to `number`.
+/// The number is captured before the call, which overwrites the return register.
+pub fn note_syscall(number: u64, started: u64) {
+    if started == 0 {
+        return;
+    }
+    let us = cycles_to_us(now().wrapping_sub(started));
+    if let Some(slot) = SYSCALL_US.get(number as usize) {
+        slot.fetch_max(us, Ordering::Relaxed);
+    }
+    note(Section::Syscall, started);
+}
+
 /// Records how long an input event waited between the interrupt that produced
 /// it and the desktop picking it up.
 pub fn note_input(queued_at: u64) {
@@ -118,6 +135,9 @@ pub fn reset() {
     for bucket in &BUCKETS {
         bucket.store(0, Ordering::Relaxed);
     }
+    for slot in &SYSCALL_US {
+        slot.store(0, Ordering::Relaxed);
+    }
 }
 
 /// Text for `/sys/latency`.
@@ -136,10 +156,33 @@ pub fn report() -> String {
         }
     };
     let events = INPUT_EVENTS.load(Ordering::Relaxed);
+    // The four slowest system calls by number, found without allocating.
+    let mut slowest = [(0u64, 0u64); 4];
+    let top = slowest.len();
+    for (number, slot) in SYSCALL_US.iter().enumerate() {
+        let us = slot.load(Ordering::Relaxed);
+        if us == 0 {
+            continue;
+        }
+        let mut at = 0;
+        while at < top && slowest[at].1 >= us {
+            at += 1;
+        }
+        if at < top {
+            slowest.copy_within(at..top - 1, at + 1);
+            slowest[at] = (number as u64, us);
+        }
+    }
+    let mut slowest_text = String::new();
+    for &(number, us) in &slowest {
+        if us != 0 {
+            let _ = write!(slowest_text, "{}{number}:{us}", if slowest_text.is_empty() { "" } else { "," });
+        }
+    }
     format!(
         "irq_off_max_us={}\nirq_off_syscall_max_us={}\nirq_off_interrupt_max_us={}\nirq_off_lock_max_us={} lock={lock_name}\n\
          irq_off_sections={}\nirq_off_under_10us={}\nirq_off_under_100us={}\nirq_off_under_1ms={}\nirq_off_under_10ms={}\nirq_off_under_100ms={}\nirq_off_over_100ms={}\n\
-         input_events={events}\ninput_latency_mean_us={}\ninput_latency_max_us={}\n",
+         input_events={events}\ninput_latency_mean_us={}\ninput_latency_max_us={}\nslowest_syscalls_us={slowest_text}\n",
         cycles_to_us(MAX_CYCLES.load(Ordering::Relaxed)),
         cycles_to_us(MAX_SYSCALL.load(Ordering::Relaxed)),
         cycles_to_us(MAX_IRQ.load(Ordering::Relaxed)),
