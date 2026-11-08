@@ -47,6 +47,8 @@ impl MemoryInfo {
     }
 }
 
+pub mod abi;
+
 pub mod app_kind {
     pub const TERMINAL: u32 = 0;
     pub const FILES: u32 = 1;

@@ -28,6 +28,7 @@ use x86_64::{
 };
 
 mod ksched;
+mod posix;
 use ksched::{DEFERRED, FsOutcome, IN_IDLE};
 pub use ksched::{can_sleep, current_task, irq_tail, kernel_yield, prepare_kernel_sleep, sleep_kernel_ms, wake_kernel, yield_trap};
 
@@ -100,6 +101,12 @@ fn setup_tls(space: &mut AddressSpace, template: Option<&TlsTemplate>, slot: usi
         space.copy_out(base, &tls.data).map_err(|_| "load TLS image")?;
     }
     let pointer = base + option_align_up(memory_size.max(1), align).ok_or("TLS alignment overflow")?;
+    // The System V TLS ABI keeps the thread pointer itself at `fs:0`, which is
+    // what compilers read to take the address of a thread-local variable.
+    if pointer + 8 > base + TLS_PAGES * 4096 {
+        return Err("TLS image too large");
+    }
+    space.copy_out(pointer, &pointer.to_le_bytes()).map_err(|_| "write thread pointer")?;
     Ok(((base, TLS_PAGES), pointer))
 }
 
@@ -117,6 +124,10 @@ enum State {
     Joining(u64),
     /// A thread blocked on a user futex word. The pair is (address, deadline).
     FutexWait(u64, u64),
+    /// A thread blocked in a descriptor operation (empty pipe, full pipe, no
+    /// console input). Any change to a pipe or input queue makes it runnable
+    /// again and the system call restarts, so it always re-checks the state.
+    IoWait,
     Terminated(i64),
 }
 
@@ -181,6 +192,10 @@ struct Task {
     thread_slots: u32,
     live_threads: u32,
     tls_template: Option<TlsTemplate>,
+    /// Leader-only: descriptor numbers and the working directory shared by all
+    /// threads of the process.
+    fds: Option<Box<tiger_fd::FdTable>>,
+    cwd: String,
 }
 
 #[derive(Clone)]
@@ -226,6 +241,8 @@ impl Task {
             thread_slots: 0,
             live_threads: 0,
             tls_template: None,
+            fds: None,
+            cwd: String::new(),
         }
     }
 }
@@ -245,10 +262,62 @@ struct Scheduler {
     /// Task to run next if it is runnable (set by wake-ups so they are prompt).
     prefer: Option<usize>,
     next_job: u64,
+    /// Open-file descriptions and pipes shared by every process.
+    files: tiger_fd::OpenFiles,
+}
+
+/// What a new process starts with besides its executable image.
+pub(crate) struct SpawnOptions {
+    pub argv: Vec<Vec<u8>>,
+    pub env: Vec<Vec<u8>>,
+    pub cwd: String,
+    /// `(child descriptor, description)`; `None` leaves that descriptor closed.
+    pub fds: Vec<(usize, Option<tiger_fd::DescId>)>,
+    /// Give descriptors 0-2 that `fds` does not mention their own console files.
+    pub console_defaults: bool,
+}
+
+pub(crate) const DEFAULT_CWD: &str = "/home/tiger";
+
+impl SpawnOptions {
+    /// The options of a program started without arguments: `argv[0]` is its
+    /// path, the environment is empty, and 0-2 are console descriptors.
+    pub(crate) fn plain(program: &str) -> Self {
+        Self {
+            argv: vec![program.as_bytes().to_vec()],
+            env: Vec::new(),
+            cwd: DEFAULT_CWD.to_string(),
+            fds: Vec::new(),
+            console_defaults: true,
+        }
+    }
 }
 
 impl Scheduler {
-    fn spawn(&mut self, name: &str, bytes: &[u8], parent: u64, identity: Option<(u32, u32)>) -> Result<u64, &'static str> {
+    /// Makes every task blocked in a descriptor operation runnable so its
+    /// restarted system call can look at the new state.
+    fn wake_io(&mut self) {
+        let mut first = None;
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            if task.state == State::IoWait {
+                task.state = State::Runnable;
+                first.get_or_insert(index);
+            }
+        }
+        if let Some(index) = first {
+            self.prefer = Some(index);
+            ksched::request_switch();
+        }
+    }
+
+    fn spawn(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        parent: u64,
+        identity: Option<(u32, u32)>,
+        options: SpawnOptions,
+    ) -> Result<u64, &'static str> {
         let slot = self.tasks.iter().position(|t| {
             t.leader
                 && t.pid != 0
@@ -274,10 +343,19 @@ impl Scheduler {
             }
             space.load_segment(seg.vaddr, seg.data);
         }
-        // 64 KiB stack with unmapped pages above and below it.
-        space.map(STACK_TOP - 65536, 16, true, false)?;
+        // The main stack (64 KiB unless the image asks for another size with
+        // PT_GNU_STACK) has unmapped pages above and below it. The arguments
+        // and environment sit at its top in the System V layout.
+        let stack_bytes = elf.stack_bytes.unwrap_or(tiger_protocol::abi::DEFAULT_STACK_BYTES);
+        space.map(STACK_TOP - stack_bytes, stack_bytes / 4096, true, false)?;
+        let arguments: Vec<&[u8]> = options.argv.iter().map(Vec::as_slice).collect();
+        let environment: Vec<&[u8]> = options.env.iter().map(Vec::as_slice).collect();
+        let initial = tiger_fd::stack::build(STACK_TOP, &arguments, &environment, (stack_bytes / 2) as usize)
+            .map_err(|_| "arguments too large for the stack")?;
+        space.copy_out(initial.rsp, &initial.bytes).map_err(|_| "write the initial stack")?;
         let tls_template = elf.tls.map(|tls| TlsTemplate { data: tls.data.to_vec(), memory_size: tls.memory_size, align: tls.align });
         let (tls, fs_base) = setup_tls(&mut space, tls_template.as_ref(), 0)?;
+        let table = self.build_fd_table(&options)?;
         let pid = self.next_pid;
         self.next_pid = self.next_pid.checked_add(1).ok_or("PID exhausted")?;
         // PID and TID are separate namespaces. A leader keeps tid == pid when
@@ -294,7 +372,7 @@ impl Scheduler {
             user: true,
             leader: true,
             state: State::Runnable,
-            frame: Some(TrapFrame::user(elf.entry, STACK_TOP - 8)),
+            frame: Some(TrapFrame::user(elf.entry, initial.rsp)),
             fx: FxState::clean(),
             space: Some(space),
             allocations: Vec::new(),
@@ -321,6 +399,8 @@ impl Scheduler {
             thread_slots: 1,
             live_threads: 1,
             tls_template,
+            fds: Some(table),
+            cwd: options.cwd,
         };
         crate::log::info!(
             "process",
@@ -335,6 +415,51 @@ impl Scheduler {
             self.tasks.push(task);
         }
         Ok(pid)
+    }
+
+    /// Builds the new process's descriptor table. Every inherited description
+    /// is checked before any reference is taken, so a failure leaves no
+    /// reference behind.
+    fn build_fd_table(&mut self, options: &SpawnOptions) -> Result<Box<tiger_fd::FdTable>, &'static str> {
+        use tiger_fd::{FdEntry, Object};
+        use tiger_protocol::abi::open::{O_RDONLY, O_WRONLY};
+        let mut table = Box::new(tiger_fd::FdTable::new());
+        for (fd, desc) in &options.fds {
+            if *fd >= tiger_fd::MAX_FDS || options.fds.iter().filter(|(other, _)| other == fd).count() != 1 {
+                return Err("invalid descriptor map");
+            }
+            if desc.is_some_and(|desc| self.files.get(desc).is_none()) {
+                return Err("inherited descriptor is closed");
+            }
+        }
+        for (fd, desc) in &options.fds {
+            if let Some(desc) = *desc {
+                assert!(self.files.retain(desc), "checked above");
+                table.set(*fd, FdEntry { desc, cloexec: false });
+            }
+        }
+        if options.console_defaults {
+            let consoles = [
+                (0usize, Object::ConsoleIn, O_RDONLY),
+                (1, Object::ConsoleOut { error: false }, O_WRONLY),
+                (2, Object::ConsoleOut { error: true }, O_WRONLY),
+            ];
+            for (fd, object, flags) in consoles {
+                if options.fds.iter().any(|(listed, _)| *listed == fd) {
+                    continue;
+                }
+                match self.files.create(object, flags) {
+                    Ok(desc) => {
+                        table.set(fd, FdEntry { desc, cloexec: false });
+                    }
+                    Err(_) => {
+                        tiger_fd::close_all(&mut self.files, &mut table);
+                        return Err("too many open files");
+                    }
+                }
+            }
+        }
+        Ok(table)
     }
 
     fn switch(&mut self, frame: &mut TrapFrame, timer: bool) {
@@ -443,6 +568,13 @@ impl Scheduler {
         self.tasks[leader].thread_slots = 0;
         if let Some(space) = self.tasks[leader].space.as_mut() {
             space.release_all_shared();
+        }
+        // Every descriptor closes with the process. A pipe end it held may be
+        // the last one, so tasks blocked on that pipe must look again.
+        if let Some(mut table) = self.tasks[leader].fds.take()
+            && tiger_fd::close_all(&mut self.files, &mut table)
+        {
+            self.wake_io();
         }
         let kind = self.tasks[leader].app_kind.filter(|_| !self.tasks[leader].had_window);
         crate::gui::owner_exit_with_status(pid, status, kind);
@@ -619,6 +751,7 @@ pub fn init() {
         worker: 0,
         prefer: None,
         next_job: 1,
+        files: tiger_fd::OpenFiles::new(),
     };
     ksched::start_threads(&mut scheduler);
     assert!(SCHEDULER.set(SpinLock::new("scheduler", scheduler)).is_ok());
@@ -646,7 +779,7 @@ pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
     let bytes = crate::fs::with(|vfs| vfs.read_file(path)).map_err(|_| "executable not found")?;
     let mut s = SCHEDULER.expect("scheduler").lock();
     let parent = s.tasks[s.current].pid;
-    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None)
+    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, SpawnOptions::plain(path))
 }
 
 pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &'static str> {
@@ -654,7 +787,13 @@ pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &
     let bytes = crate::fs::with(|vfs| vfs.read_file(&format!("/bin/{name}.elf"))).map_err(|_| "application executable missing")?;
     let mut s = SCHEDULER.expect("scheduler").lock();
     let kind_id = kind as u32;
-    let pid = s.spawn(name, &bytes, 0, Some((kind_id, tiger_protocol::caps::for_app(kind_id))))?;
+    let pid = s.spawn(
+        name,
+        &bytes,
+        0,
+        Some((kind_id, tiger_protocol::caps::for_app(kind_id))),
+        SpawnOptions::plain(&format!("/bin/{name}.elf")),
+    )?;
     let task = s.tasks.iter_mut().find(|t| t.leader && t.pid == pid).unwrap();
     task.launch_arg = arg.unwrap_or("").to_string();
     crate::log::info!("gui", "launched {name} as isolated pid={pid} arg={}", task.launch_arg);
@@ -730,6 +869,7 @@ pub fn send_input(pid: u64, bytes: &[u8]) -> Result<(), &'static str> {
     }
     t.stdin[t.stdin_len..t.stdin_len + bytes.len()].copy_from_slice(bytes);
     t.stdin_len += bytes.len();
+    s.wake_io();
     Ok(())
 }
 
@@ -792,7 +932,11 @@ fn user_bytes(s: &Scheduler, addr: u64, len: u64) -> Result<Vec<u8>, i64> {
     if !space.validate(addr, len as usize, false) {
         return Err(-14);
     }
-    let mut bytes = vec![0; len as usize];
+    // A hostile caller can make the kernel heap run dry; that is a refusal
+    // (ENOMEM), not a kernel panic.
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len as usize).map_err(|_| -12i64)?;
+    bytes.resize(len as usize, 0);
     space.copy_in(addr, &mut bytes).map_err(|_| -14i64)?;
     Ok(bytes)
 }
@@ -803,8 +947,10 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     }
     let b = user_bytes(s, ptr, len)?;
     let text = core::str::from_utf8(&b).map_err(|_| -22i64)?;
-    // Normalize before VFS dispatch; relative paths use a fixed home cwd.
-    tiger_vfs::path::normalize("/home/tiger", text).map_err(|_| -22)
+    // Normalize before VFS dispatch. Relative paths resolve from the process's
+    // working directory, which starts as /home/tiger and changes with CHDIR.
+    let cwd = s.leader_index(s.current).map_or(DEFAULT_CWD, |leader| s.tasks[leader].cwd.as_str());
+    tiger_vfs::path::normalize(cwd, text).map_err(|_| -22)
 }
 
 /// A path the caller wants to create, change or delete. Unprivileged
@@ -897,9 +1043,11 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     }
     let (a, b, c, d) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
     let mut reschedule = false;
+    let mut flow = posix::Flow::default();
     let result: Result<i64, i64> = (|| {
         match frame.rax {
             0 => Ok(1),
+            57..=71 => posix::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             1 => {
                 let bytes = user_bytes(&s, a, b)?;
                 let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
@@ -1239,6 +1387,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 }
                 task.stdin[task.stdin_len..task.stdin_len + bytes.len()].copy_from_slice(&bytes);
                 task.stdin_len += bytes.len();
+                s.wake_io();
                 Ok(bytes.len() as i64)
             }
             30 => {
@@ -1451,7 +1600,16 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
         // The call went to the filesystem worker; this process sleeps until it answers.
         reschedule = true;
     }
-    frame.rax = result.unwrap_or_else(|error| error) as u64;
+    if flow.restart {
+        // The call could not finish (an empty pipe, a busy description). The
+        // task is already marked, so run the `int 0x80` again from the start
+        // when it is next scheduled: the registers still hold the arguments.
+        frame.rip -= 2;
+        frame.rax = number;
+        reschedule = true;
+    } else {
+        frame.rax = result.unwrap_or_else(|error| error) as u64;
+    }
     // Timed before any switch: the section covers the kernel work this call
     // did, not the time the task then waited for the CPU or for the disk.
     // The fourth argument is still intact: only the return register is set.
@@ -1571,6 +1729,30 @@ pub fn frames_by_task() -> Vec<(u64, String, usize)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Open descriptions and pipes, for `/sys/files`. Best effort like
+/// [`frames_by_task`]: a caller that already holds the scheduler lock gets a
+/// placeholder instead of a deadlock.
+pub fn files_text() -> String {
+    let Some(s) = SCHEDULER.get().and_then(|s| s.try_lock()) else {
+        return "unavailable
+"
+        .to_string();
+    };
+    format!(
+        "descriptions={}
+description_limit={}
+pipes={}
+pipe_limit={}
+process_descriptor_limit={}
+",
+        s.files.live(),
+        tiger_fd::MAX_DESCRIPTIONS,
+        s.files.pipes_live(),
+        tiger_fd::MAX_PIPES,
+        tiger_fd::MAX_FDS
+    )
 }
 
 pub fn snapshot() -> String {

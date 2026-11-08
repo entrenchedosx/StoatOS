@@ -1,0 +1,340 @@
+//! TigerOS ABI 1.1: the POSIX-style process and file-descriptor extension.
+//!
+//! ABI major version 1 (syscall 0 returns `1`) is unchanged. Minor version 1
+//! adds the calls 57-71 below and a System V initial process stack. Existing
+//! calls keep their numbers, arguments and results, so every program built
+//! for ABI 1.0 keeps running. The same numbers are exported to C by
+//! `userland/libc/include/tiger/syscall.h`; a host test keeps both lists equal.
+//!
+//! Error values are negative Linux-compatible `errno` numbers, so a C library
+//! translates a failure by negating it. Open flags and `lseek` origins also
+//! use the Linux x86-64 values, which keeps ported source code unchanged.
+
+pub const ABI_MAJOR: u32 = 1;
+pub const ABI_MINOR: u32 = 1;
+
+/// Syscall numbers added by ABI 1.1.
+pub mod syscall {
+    pub const ABI_INFO: u64 = 57;
+    pub const OPEN: u64 = 58;
+    pub const CLOSE: u64 = 59;
+    pub const READ: u64 = 60;
+    pub const WRITE: u64 = 61;
+    pub const LSEEK: u64 = 62;
+    pub const FSTAT: u64 = 63;
+    pub const DUP: u64 = 64;
+    pub const DUP2: u64 = 65;
+    pub const READDIR: u64 = 66;
+    pub const SPAWNV: u64 = 67;
+    pub const CHDIR: u64 = 68;
+    pub const GETCWD: u64 = 69;
+    pub const PIPE: u64 = 70;
+    pub const CLOCK_GETTIME: u64 = 71;
+
+    /// Every ABI 1.1 call with its C-header name, for the consistency test.
+    pub const ALL: [(&str, u64); 15] = [
+        ("ABI_INFO", ABI_INFO),
+        ("OPEN", OPEN),
+        ("CLOSE", CLOSE),
+        ("READ", READ),
+        ("WRITE", WRITE),
+        ("LSEEK", LSEEK),
+        ("FSTAT", FSTAT),
+        ("DUP", DUP),
+        ("DUP2", DUP2),
+        ("READDIR", READDIR),
+        ("SPAWNV", SPAWNV),
+        ("CHDIR", CHDIR),
+        ("GETCWD", GETCWD),
+        ("PIPE", PIPE),
+        ("CLOCK_GETTIME", CLOCK_GETTIME),
+    ];
+}
+
+/// Negative error numbers, identical to the Linux values.
+pub mod errno {
+    pub const EPERM: i64 = -1;
+    pub const ENOENT: i64 = -2;
+    pub const EIO: i64 = -5;
+    pub const E2BIG: i64 = -7;
+    pub const EBADF: i64 = -9;
+    pub const ECHILD: i64 = -10;
+    pub const EAGAIN: i64 = -11;
+    pub const ENOMEM: i64 = -12;
+    pub const EACCES: i64 = -13;
+    pub const EFAULT: i64 = -14;
+    pub const EBUSY: i64 = -16;
+    pub const EEXIST: i64 = -17;
+    pub const ENOTDIR: i64 = -20;
+    pub const EISDIR: i64 = -21;
+    pub const EINVAL: i64 = -22;
+    pub const ENFILE: i64 = -23;
+    pub const EMFILE: i64 = -24;
+    pub const ENOTTY: i64 = -25;
+    pub const EFBIG: i64 = -27;
+    pub const ENOSPC: i64 = -28;
+    pub const ESPIPE: i64 = -29;
+    pub const EROFS: i64 = -30;
+    pub const EPIPE: i64 = -32;
+    pub const ENAMETOOLONG: i64 = -36;
+    pub const ENOSYS: i64 = -38;
+    pub const ENOTEMPTY: i64 = -39;
+    pub const EOPNOTSUPP: i64 = -95;
+}
+
+/// `open` flags (Linux x86-64 values).
+pub mod open {
+    pub const O_RDONLY: u32 = 0;
+    pub const O_WRONLY: u32 = 1;
+    pub const O_RDWR: u32 = 2;
+    pub const O_ACCMODE: u32 = 3;
+    pub const O_CREAT: u32 = 0o100;
+    pub const O_EXCL: u32 = 0o200;
+    pub const O_TRUNC: u32 = 0o1000;
+    pub const O_APPEND: u32 = 0o2000;
+    pub const O_NONBLOCK: u32 = 0o4000;
+    pub const O_DIRECTORY: u32 = 0o200000;
+    pub const O_CLOEXEC: u32 = 0o2000000;
+    /// Every flag the kernel understands; anything else is `EINVAL`.
+    pub const KNOWN: u32 = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC;
+}
+
+pub mod seek {
+    pub const SET: u64 = 0;
+    pub const CUR: u64 = 1;
+    pub const END: u64 = 2;
+}
+
+/// Values of the `kind` field of `FileInfo` (offset 8). `FILE` and `DIRECTORY`
+/// are the ABI 1.0 values; descriptors can also refer to the other two.
+pub mod kind {
+    pub const FILE: u32 = 0;
+    pub const DIRECTORY: u32 = 1;
+    pub const CHAR_DEVICE: u32 = 2;
+    pub const FIFO: u32 = 3;
+}
+
+/// Bits of `AbiInfo::features`.
+pub mod feature {
+    pub const FILE_DESCRIPTORS: u64 = 1 << 0;
+    pub const SPAWNV: u64 = 1 << 1;
+    pub const PIPES: u64 = 1 << 2;
+    pub const WORKING_DIRECTORY: u64 = 1 << 3;
+    pub const CLOCK_GETTIME: u64 = 1 << 4;
+    /// The initial stack holds `argc`, `argv`, `envp` and auxv (System V layout).
+    pub const STACK_ARGUMENTS: u64 = 1 << 5;
+    /// `fs:0` holds the thread pointer, as the System V TLS ABI requires.
+    pub const TLS_SELF_POINTER: u64 = 1 << 6;
+    /// `PT_GNU_STACK` `p_memsz` selects the main stack size.
+    pub const ELF_STACK_SIZE: u64 = 1 << 7;
+    pub const ALL: u64 =
+        FILE_DESCRIPTORS | SPAWNV | PIPES | WORKING_DIRECTORY | CLOCK_GETTIME | STACK_ARGUMENTS | TLS_SELF_POINTER | ELF_STACK_SIZE;
+}
+
+pub const MAX_FDS: usize = 64;
+pub const MAX_DESCRIPTIONS: usize = 512;
+pub const MAX_PIPES: usize = 32;
+pub const PIPE_CAPACITY: usize = 4096;
+pub const MAX_PATH: usize = 255;
+pub const MAX_ARGS: usize = 256;
+pub const MAX_ENV: usize = 128;
+/// Bytes of argument and environment strings, terminators included.
+pub const MAX_ARG_BYTES: usize = 32 * 1024;
+pub const MAX_FD_MAP: usize = 16;
+pub const DEFAULT_STACK_BYTES: u64 = 64 * 1024;
+pub const MIN_STACK_BYTES: u64 = 16 * 1024;
+pub const MAX_STACK_BYTES: u64 = 512 * 1024;
+
+pub const ABI_INFO_BYTES: usize = 64;
+
+/// Result of ABI_INFO: eight little-endian `u64`s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AbiInfo {
+    pub major: u64,
+    pub minor: u64,
+    pub features: u64,
+    pub max_fds: u64,
+    pub max_path: u64,
+    pub max_arg_bytes: u64,
+    pub max_args: u64,
+    pub pipe_capacity: u64,
+}
+
+impl AbiInfo {
+    pub const fn current() -> Self {
+        Self {
+            major: ABI_MAJOR as u64,
+            minor: ABI_MINOR as u64,
+            features: feature::ALL,
+            max_fds: MAX_FDS as u64,
+            max_path: MAX_PATH as u64,
+            max_arg_bytes: MAX_ARG_BYTES as u64,
+            max_args: MAX_ARGS as u64,
+            pipe_capacity: PIPE_CAPACITY as u64,
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; ABI_INFO_BYTES] {
+        let mut bytes = [0; ABI_INFO_BYTES];
+        let words =
+            [self.major, self.minor, self.features, self.max_fds, self.max_path, self.max_arg_bytes, self.max_args, self.pipe_capacity];
+        for (index, word) in words.into_iter().enumerate() {
+            bytes[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8; ABI_INFO_BYTES]) -> Self {
+        let word = |index: usize| u64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap());
+        Self {
+            major: word(0),
+            minor: word(1),
+            features: word(2),
+            max_fds: word(3),
+            max_path: word(4),
+            max_arg_bytes: word(5),
+            max_args: word(6),
+            pipe_capacity: word(7),
+        }
+    }
+}
+
+pub const SPAWN_SPEC_BYTES: usize = 104;
+pub const FD_MAP_ENTRY_BYTES: usize = 8;
+
+/// Argument block of SPAWNV. Every field is a little-endian `u64`.
+///
+/// `argv` and `env` are blocks of NUL-terminated strings with `argc`/`envc`
+/// entries; `cwd_len == 0` inherits the caller's directory. `map` points at
+/// `map_count` pairs of `i32` (child descriptor, caller descriptor): the child
+/// receives its own reference to the caller's open file at that number. A
+/// caller descriptor of `-1` leaves the child descriptor closed. Without a
+/// pair for 0, 1 or 2 the child inherits the caller's descriptor of that number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpawnSpec {
+    pub path_ptr: u64,
+    pub path_len: u64,
+    pub argv_ptr: u64,
+    pub argv_len: u64,
+    pub argc: u64,
+    pub env_ptr: u64,
+    pub env_len: u64,
+    pub envc: u64,
+    pub cwd_ptr: u64,
+    pub cwd_len: u64,
+    pub map_ptr: u64,
+    pub map_count: u64,
+    /// Reserved: must be zero.
+    pub flags: u64,
+}
+
+impl SpawnSpec {
+    pub fn to_bytes(&self) -> [u8; SPAWN_SPEC_BYTES] {
+        let mut bytes = [0; SPAWN_SPEC_BYTES];
+        for (index, word) in self.words().into_iter().enumerate() {
+            bytes[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8; SPAWN_SPEC_BYTES]) -> Self {
+        let word = |index: usize| u64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap());
+        Self {
+            path_ptr: word(0),
+            path_len: word(1),
+            argv_ptr: word(2),
+            argv_len: word(3),
+            argc: word(4),
+            env_ptr: word(5),
+            env_len: word(6),
+            envc: word(7),
+            cwd_ptr: word(8),
+            cwd_len: word(9),
+            map_ptr: word(10),
+            map_count: word(11),
+            flags: word(12),
+        }
+    }
+
+    fn words(&self) -> [u64; 13] {
+        [
+            self.path_ptr,
+            self.path_len,
+            self.argv_ptr,
+            self.argv_len,
+            self.argc,
+            self.env_ptr,
+            self.env_len,
+            self.envc,
+            self.cwd_ptr,
+            self.cwd_len,
+            self.map_ptr,
+            self.map_count,
+            self.flags,
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+
+    #[test]
+    fn spawn_spec_round_trips_every_field() {
+        let spec = SpawnSpec {
+            path_ptr: 1,
+            path_len: 2,
+            argv_ptr: 3,
+            argv_len: 4,
+            argc: 5,
+            env_ptr: 6,
+            env_len: 7,
+            envc: 8,
+            cwd_ptr: 9,
+            cwd_len: 10,
+            map_ptr: 11,
+            map_count: 12,
+            flags: 13,
+        };
+        assert_eq!(SpawnSpec::from_bytes(&spec.to_bytes()), spec);
+        assert_eq!(spec.to_bytes().len(), SPAWN_SPEC_BYTES);
+    }
+
+    #[test]
+    fn abi_info_round_trips_and_advertises_every_feature() {
+        let info = AbiInfo::current();
+        assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
+        assert_eq!((info.major, info.minor), (1, 1));
+        assert_eq!(info.features.count_ones(), 8);
+    }
+
+    #[test]
+    fn syscall_numbers_are_dense_and_follow_the_abi_1_0_range() {
+        for (index, &(_, number)) in syscall::ALL.iter().enumerate() {
+            assert_eq!(number, 57 + index as u64);
+        }
+    }
+
+    /// The C header is the other half of the ABI. A drift between the two
+    /// number lists would send a C program to the wrong kernel handler.
+    #[test]
+    fn c_header_numbers_match_the_rust_list() {
+        let header = include_str!("../../../userland/libc/include/tiger/syscall.h");
+        for (name, number) in syscall::ALL {
+            let wanted = std::format!("#define TIGER_SYS_{name} {number}");
+            assert!(header.lines().any(|line| line.trim() == wanted), "tiger/syscall.h must contain `{wanted}`");
+        }
+    }
+
+    #[test]
+    fn open_flag_values_match_linux() {
+        assert_eq!(open::O_CREAT, 64);
+        assert_eq!(open::O_EXCL, 128);
+        assert_eq!(open::O_TRUNC, 512);
+        assert_eq!(open::O_APPEND, 1024);
+        assert_eq!(open::O_NONBLOCK, 2048);
+        assert_eq!(open::O_DIRECTORY, 65536);
+        assert_eq!(open::O_CLOEXEC, 524288);
+    }
+}

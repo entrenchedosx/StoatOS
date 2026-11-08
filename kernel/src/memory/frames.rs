@@ -112,6 +112,32 @@ pub fn alloc() -> Option<PhysFrame<Size4KiB>> {
     frame
 }
 
+/// Frames kept back from user address spaces. The kernel heap grows by taking
+/// frames, so a process that took every last one would make the next kernel
+/// allocation (a system call buffer, a log record) fatal. User mappings fail
+/// with an ordinary out-of-memory error while this many frames remain.
+pub const USER_RESERVE_FRAMES: usize = 512;
+
+/// Allocates one zeroed frame for a user address space, refusing to dip into
+/// the kernel's reserve.
+pub fn alloc_user_zeroed() -> Option<PhysFrame<Size4KiB>> {
+    let frame = {
+        let mut a = allocator().lock();
+        if a.free_count() <= USER_RESERVE_FRAMES {
+            return None;
+        }
+        let frame = a.alloc().map(frame_at);
+        note_free_count(a.free_count());
+        frame
+    }?;
+    // SAFETY: the frame was just allocated, so nothing else references it; it
+    // lies in usable RAM covered by the direct map.
+    unsafe {
+        core::ptr::write_bytes(phys_to_virt(frame.start_address()).as_mut_ptr::<u8>(), 0, PAGE_SIZE as usize);
+    }
+    Some(frame)
+}
+
 /// Allocates one frame and zero-fills it.
 pub fn alloc_zeroed() -> Option<PhysFrame<Size4KiB>> {
     let frame = alloc()?;

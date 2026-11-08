@@ -1,0 +1,14 @@
+[package]
+name = "tiger-fd"
+description = "TigerOS open-file descriptions, per-process descriptor tables, pipes and the initial process stack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tiger-protocol = { path = "../tiger-protocol" }
+
+[lints]
+workspace = true

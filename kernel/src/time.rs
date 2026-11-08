@@ -199,6 +199,15 @@ pub fn wall_clock() -> Option<DateTime> {
     Some(DateTime::from_unix(base.unix_timestamp() + elapsed_s))
 }
 
+/// Wall-clock time as Unix seconds plus nanoseconds, if the RTC was valid at
+/// boot. The RTC is read once, so this is the boot-time wall clock advanced by
+/// the monotonic uptime; it has microsecond resolution and is not NTP-disciplined.
+pub fn wall_clock_unix() -> Option<(i64, u32)> {
+    let (base, base_uptime_us) = (*BOOT_WALL_CLOCK.lock())?;
+    let elapsed_us = uptime_us().saturating_sub(base_uptime_us);
+    Some((base.unix_timestamp() + (elapsed_us / 1_000_000) as i64, ((elapsed_us % 1_000_000) * 1000) as u32))
+}
+
 /// Blocks until `ms` milliseconds have elapsed, halting between ticks.
 ///
 /// Only for use outside interrupt context after [`init`].

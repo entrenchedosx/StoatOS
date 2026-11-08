@@ -63,7 +63,7 @@ pub struct AddressSpace {
 
 impl AddressSpace {
     pub fn new(kernel_root: u64) -> Result<Self, &'static str> {
-        let root = frames::alloc_zeroed().ok_or("out of frames")?;
+        let root = frames::alloc_user_zeroed().ok_or("out of frames")?;
         // SAFETY: new exclusively owned table, shared kernel-half entries stay
         // supervisor-only and live for the entire kernel lifetime.
         unsafe {
@@ -91,7 +91,7 @@ impl AddressSpace {
             // SAFETY: exclusive access to this address space, interrupts masked.
             let mut value = unsafe { entry.read() };
             if value & PRESENT == 0 {
-                let frame = frames::alloc_zeroed().ok_or("out of page-table frames")?;
+                let frame = frames::alloc_user_zeroed().ok_or("out of page-table frames")?;
                 self.tables.push(frame);
                 USER_FRAMES.fetch_add(1, Ordering::Relaxed);
                 value = frame.start_address().as_u64() | PRESENT | WRITE | USER;
@@ -137,7 +137,7 @@ impl AddressSpace {
         let before = self.pages.len();
         for virt in (start..end).step_by(PAGE as usize) {
             let result = self.leaf(virt).and_then(|entry| {
-                let frame = frames::alloc_zeroed().ok_or("out of user frames")?;
+                let frame = frames::alloc_user_zeroed().ok_or("out of user frames")?;
                 let phys = frame.start_address().as_u64();
                 // SAFETY: owned entry, non-overlapping page, W^X enforced above.
                 unsafe { entry.write(phys | PRESENT | USER | if writable { WRITE } else { 0 } | if executable { 0 } else { NX }) };

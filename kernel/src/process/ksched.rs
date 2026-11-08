@@ -19,7 +19,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::{ENABLED, SCHEDULER, Scheduler, State, Task};
+use super::{ENABLED, SCHEDULER, Scheduler, SpawnOptions, State, Task};
 use crate::arch::idt::TrapFrame;
 use crate::sync::SpinLock;
 
@@ -47,6 +47,17 @@ pub(super) enum FsOutcome {
     Output { addr: u64, bytes: Vec<u8>, value: i64 },
     /// Start a process from `image`; return its PID.
     Spawn { name: String, image: Vec<u8> },
+    /// Start a process with arguments, environment, working directory and
+    /// descriptors (SPAWNV); return its PID.
+    SpawnV { name: String, image: Vec<u8>, options: SpawnOptions },
+    /// Bind a freshly opened object to the lowest free descriptor (OPEN).
+    Open { object: tiger_fd::Object, flags: u32, cloexec: bool },
+    /// A transfer on an open description finished. The description stops being
+    /// busy, its position moves to `new_offset`, `output` is copied out and
+    /// `value` is returned (a negative `value` is an error and changes nothing).
+    Io { desc: tiger_fd::DescId, output: Option<(u64, Vec<u8>)>, value: i64, new_offset: Option<u64> },
+    /// Change the working directory (CHDIR).
+    Chdir(String),
 }
 
 pub(super) type FsRun = Box<dyn FnOnce() -> FsOutcome + Send>;
@@ -54,6 +65,8 @@ pub(super) type FsRun = Box<dyn FnOnce() -> FsOutcome + Send>;
 struct FsJob {
     pid: u64,
     id: u64,
+    /// The description this job holds busy, released even if the caller dies.
+    desc: Option<tiger_fd::DescId>,
     run: FsRun,
 }
 
@@ -187,10 +200,19 @@ impl Scheduler {
     /// Queues `run` for the filesystem worker and puts the current task to sleep
     /// until the worker finishes it. The caller returns [`DEFERRED`].
     pub(super) fn defer_fs(&mut self, task: usize, run: FsRun) -> Result<i64, i64> {
+        self.defer_fs_for(task, None, run)
+    }
+
+    /// Like [`Scheduler::defer_fs`], for an operation on an open description:
+    /// the description is marked busy until the job finishes or is abandoned.
+    pub(super) fn defer_fs_for(&mut self, task: usize, desc: Option<tiger_fd::DescId>, run: FsRun) -> Result<i64, i64> {
         let id = self.next_job;
         self.next_job += 1;
         self.tasks[task].state = State::FsWait(id);
-        FS_QUEUE.lock().push_back(FsJob { pid: self.tasks[task].pid, id, run });
+        if let Some(busy) = desc.and_then(|desc| self.files.get_mut(desc)) {
+            busy.busy = true;
+        }
+        FS_QUEUE.lock().push_back(FsJob { pid: self.tasks[task].pid, id, desc, run });
         let worker = self.worker;
         // Wake the worker only if it is idle waiting for work; one that is in
         // the middle of a disk request is woken by the disk, not by this.
@@ -238,16 +260,30 @@ fn fs_worker() -> ! {
         // A process killed while its request waited needs no answer.
         let waiting = SCHEDULER.expect("scheduler").lock().tasks.iter().any(|t| t.pid == job.pid && t.state == State::FsWait(job.id));
         if !waiting {
+            // The caller died first. Its description may be shared with a
+            // live process, so it must not stay busy.
+            if let Some(desc) = job.desc {
+                let mut s = SCHEDULER.expect("scheduler").lock();
+                if let Some(description) = s.files.get_mut(desc) {
+                    description.busy = false;
+                }
+                s.wake_io();
+            }
             continue;
         }
         let outcome = (job.run)();
-        complete_fs_job(job.pid, job.id, outcome);
+        complete_fs_job(job.pid, job.id, job.desc, outcome);
     }
 }
 
 /// Delivers a finished job's result to the process that is waiting for it.
-fn complete_fs_job(pid: u64, id: u64, outcome: FsOutcome) {
+fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: FsOutcome) {
     let mut s = SCHEDULER.expect("scheduler").lock();
+    // The operation is over whether or not anyone still waits for its answer.
+    if let Some(description) = desc.and_then(|desc| s.files.get_mut(desc)) {
+        description.busy = false;
+        s.wake_io();
+    }
     let Some(i) = s.tasks.iter().position(|t| t.pid == pid && t.state == State::FsWait(id)) else { return };
     let result: i64 = match outcome {
         FsOutcome::Done(result) => result.unwrap_or_else(|error| error),
@@ -255,12 +291,55 @@ fn complete_fs_job(pid: u64, id: u64, outcome: FsOutcome) {
             Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok() => value,
             _ => -14,
         },
-        FsOutcome::Spawn { name, image } => match s.spawn(&name, &image, pid, None) {
+        FsOutcome::Spawn { name, image } => match s.spawn(&name, &image, pid, None, SpawnOptions::plain(&name)) {
             Ok(child) => child as i64,
             Err(error) => {
                 crate::log::warn!("process", "cannot start {name}: {error}");
                 -12
             }
+        },
+        FsOutcome::SpawnV { name, image, options } => match s.spawn(&name, &image, pid, None, options) {
+            Ok(child) => child as i64,
+            Err(error) => {
+                crate::log::warn!("process", "cannot start {name}: {error}");
+                super::posix::spawn_error_code(error)
+            }
+        },
+        FsOutcome::Open { object, flags, cloexec } => {
+            let leader = s.leader_index(i);
+            let scheduler = &mut *s;
+            match leader.and_then(|leader| scheduler.tasks[leader].fds.as_deref_mut()) {
+                Some(table) => match tiger_fd::open(&mut scheduler.files, table, object, flags, cloexec) {
+                    Ok(fd) => fd as i64,
+                    Err(error) => error,
+                },
+                None => -9,
+            }
+        }
+        FsOutcome::Io { desc, output, value, new_offset } => {
+            if value >= 0 {
+                if let Some(offset) = new_offset
+                    && let Some(description) = s.files.get_mut(desc)
+                {
+                    description.offset = offset;
+                }
+                match output {
+                    Some((addr, bytes)) => match s.leader_index(i).and_then(|leader| s.tasks[leader].space.as_ref()) {
+                        Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok() => value,
+                        _ => -14,
+                    },
+                    None => value,
+                }
+            } else {
+                value
+            }
+        }
+        FsOutcome::Chdir(path) => match s.leader_index(i) {
+            Some(leader) => {
+                s.tasks[leader].cwd = path;
+                0
+            }
+            None => -9,
         },
     };
     if let Some(frame) = s.tasks[i].frame.as_mut() {

@@ -295,6 +295,13 @@ name = "tiger-elf"
 version = "0.4.0"
 
 [[package]]
+name = "tiger-fd"
+version = "0.4.0"
+dependencies = [
+ "tiger-protocol",
+]
+
+[[package]]
 name = "tiger-game"
 version = "0.4.0"
 dependencies = [
@@ -322,6 +329,7 @@ version = "0.4.0"
 dependencies = [
  "linked_list_allocator",
  "tiger-elf",
+ "tiger-fd",
  "tiger-gfx",
  "tiger-input",
  "tiger-protocol",

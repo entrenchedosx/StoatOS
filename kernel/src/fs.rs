@@ -108,6 +108,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("gui", crate::gui::status_text)
         .with_file("memory", sysinfo::memory_report_text)
         .with_file("latency", crate::latency::report)
+        .with_file("files", crate::process::files_text)
         // Reading this file returns the report and starts a new measurement
         // interval, so a test can time one operation.
         .with_file("latency-reset", || {
