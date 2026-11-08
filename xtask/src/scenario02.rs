@@ -245,7 +245,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("Tiger Files creates a user graphical window", mark, "gui: attached");
     let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Files window missing")?;
     let files_pid = app_identity(&mut d, files, "Tiger Files")?;
+    // The compositor has attached the window, but the app's event loop may not
+    // yet own the keyboard; let the focus handoff settle before typing.
+    std::thread::sleep(Duration::from_millis(250));
     let mark = d.mark();
+    // Home contains Desktop and Documents directories first, then files.
+    // Third row is scratch.txt.
+    d.qmp.send_key(&["down"], 40)?;
     d.qmp.send_key(&["down"], 40)?;
     d.qmp.send_key(&["down"], 40)?;
     d.qmp.send_key(&["ret"], 40)?;
@@ -344,6 +350,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.type_text("smoke02-dir")?;
     d.qmp.send_key(&["ret"], 40)?;
     d.expect("userspace Files creates a persistent directory", mark, "files: created /home/tiger/smoke02-dir");
+    // Delete is two-step: the first press arms confirmation, the second
+    // press performs the removal.
+    d.qmp.send_key(&["delete"], 40)?;
     d.qmp.send_key(&["delete"], 40)?;
     d.expect("userspace Files deletes the selected directory", mark, "files: deleted /home/tiger/smoke02-dir");
 
@@ -358,6 +367,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ret"], 40)?;
     d.expect("Files declines to open a known binary type in the text editor", mark, "files: no application is associated with assoc.png");
     let mark = d.mark();
+    d.qmp.send_key(&["delete"], 40)?;
     d.qmp.send_key(&["delete"], 40)?;
     d.expect("userspace Files deletes the test file", mark, "files: deleted /home/tiger/assoc.png");
 
