@@ -13,6 +13,7 @@ mod scenario;
 mod scenario02;
 mod scenario03;
 mod smoke;
+mod stress;
 mod util;
 
 use std::path::PathBuf;
@@ -46,6 +47,7 @@ COMMANDS:
     interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
     gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
     disk-fault  Boot a kernel whose disk stalls and verify timeout, reset and retry
+    stress      Soak the desktop: graphical suite at --mem, then full-HD surfaces
     test        Run the host-side unit tests of all portable crates and xtask
     clean       Remove generated output and target/ (preserves writable disks)
     prune       Remove old validation test disks and raw screenshots (dry-run by default)
@@ -188,6 +190,7 @@ fn real_main() -> Result<()> {
             options.disk_fault = true;
             smoke::run(&options)
         }
+        "stress" => stress::run(&opts),
         "test" => test(),
         "clean" => clean(),
         "prune" => prune::run(opts.prune_apply),

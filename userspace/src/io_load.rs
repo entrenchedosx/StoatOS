@@ -42,6 +42,12 @@ fn field(report: &str, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// Text after `key=` on the first line carrying it, so the system-call
+/// attribution and the name of the slowest lock reach the harness intact.
+fn text_field<'a>(report: &'a str, key: &str) -> &'a str {
+    report.lines().find_map(|line| line.split_whitespace().find_map(|word| word.strip_prefix(key)?.strip_prefix('='))).unwrap_or("?")
+}
+
 fn read_sys(path: &str) -> String {
     let mut buffer = [0u8; 2048];
     match rt::read_file(path, &mut buffer) {
@@ -117,7 +123,8 @@ fn main() -> ! {
     rt::print(&format!(
         "io-load PASS bytes={TOTAL} hash={hash:#x} write_ms={write_ms} read_ms={read_ms} slowest_call_ms={slowest_call} \
          irq_off_max_us={} irq_off_syscall_max_us={} irq_off_lock_max_us={} irq_off_over_1ms={} input_events={} input_latency_max_us={} \
-         io_requests={} io_interrupts={} io_by_poll={} io_in_irq={} io_timeouts={} io_suppressed_with_sleepers={} io_sleepers={}\n",
+         io_requests={} io_interrupts={} io_by_poll={} io_in_irq={} io_timeouts={} io_suppressed_with_sleepers={} io_sleepers={} \
+         slow_syscalls_total={} slowest_syscalls_us={} lock={}\n",
         field(&latency, "irq_off_max_us"),
         field(&latency, "irq_off_syscall_max_us"),
         field(&latency, "irq_off_lock_max_us"),
@@ -131,6 +138,9 @@ fn main() -> ! {
         field(&storage, "io_timeouts"),
         field(&storage, "io_suppressed_with_sleepers"),
         field(&storage, "io_sleepers"),
+        field(&latency, "slow_syscalls_over_250us_total"),
+        text_field(&latency, "slowest_syscalls_us"),
+        text_field(&latency, "lock"),
     ));
     rt::exit(0)
 }

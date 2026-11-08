@@ -595,7 +595,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
             format!(
                 "{during}/5 typed commands ran before the write finished; write_ms={} read_ms={} slowest_call_ms={} \
                  tick_probe: wakeups={} max_gap_ms={} mean_gap_ms_x10={}; kernel: irq_off_max_us={} (syscall {} / lock {}) \
-                 sections_over_1ms={} input_events={} input_latency_max_us={} io_requests={} io_interrupts={}",
+                 sections_over_1ms={} input_events={} input_latency_max_us={} io_requests={} io_interrupts={} \
+                 slow_calls={} slowest={} lock={}",
                 get("write_ms"),
                 get("read_ms"),
                 get("slowest_call_ms"),
@@ -610,6 +611,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
                 get("input_latency_max_us"),
                 get("io_requests"),
                 get("io_interrupts"),
+                get("slow_syscalls_total"),
+                get("slowest_syscalls_us"),
+                get("lock"),
             ),
         );
         let number = |key: &str| get(key).parse::<u64>().ok();

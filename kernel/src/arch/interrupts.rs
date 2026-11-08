@@ -62,8 +62,7 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         let started = crate::latency::now();
         // Read the number first: the call overwrites it with the result.
         let number = frame.rax;
-        crate::process::syscall(frame);
-        crate::latency::note_syscall(number, started);
+        crate::process::syscall(frame, started, number);
         return;
     }
     if vector == VECTOR_YIELD {

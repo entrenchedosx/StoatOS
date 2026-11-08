@@ -182,6 +182,10 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
         let damage: Vec<Rect> = desktop.take_damage();
         if !damage.is_empty() {
             let frame_start = time::uptime_ms();
+            // Microsecond resolution for the frame-time distribution: whole
+            // milliseconds cannot tell a 0 ms frame from a 0.9 ms one.
+            let frame_started = time::tsc_now();
+            let switches_before = process::context_switches();
             {
                 let mut canvas = display.canvas();
                 for &rect in &damage {
@@ -190,6 +194,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             }
             display.present(&damage);
             display::record_frame(time::uptime_ms() - frame_start, damage.iter().map(|r| r.area() as u64).sum());
+            latency::note_frame(time::tsc_micros_since(frame_started), process::context_switches() != switches_before);
             if first_frame {
                 first_frame = false;
                 log::info!("desktop", "first frame presented; desktop ready");
