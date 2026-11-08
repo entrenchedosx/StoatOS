@@ -105,8 +105,10 @@ fn run(mode: Mode) {
     }
     let elapsed_ms = rt::time_ms().saturating_sub(started);
     let latency = read_sys("/sys/latency");
-    // Give the compositor time to draw the window a few times.
+    // Give the compositor time to draw the window a few times, then read the
+    // frame distribution: the frames are composed during this wait.
     let _ = rt::sleep(600);
+    let timing = read_sys("/sys/latency");
     let after = gui();
     let status = read_sys("/sys/gui");
     let handle_line = status.lines().find(|line| line.contains(&format!("owner={}", rt::pid()))).unwrap_or("");
@@ -114,7 +116,8 @@ fn run(mode: Mode) {
     rt::print(&format!(
         "gui-bench mode={} frames={FRAMES} size={WIDTH}x{HEIGHT} client_ms_per_frame_x10={} kernel_copy_kib_per_frame={} sync_kib_per_frame={} \
          compose_paints={} compose_us_per_paint={} compose_kib_per_paint={} irq_off_max_us={} irq_off_syscall_max_us={} \
-         irq_off_lock_max_us={} irq_off_over_1ms={} irq_off_sections={} kernel_window_kib={} client_private_kib={} {}\n",
+         irq_off_lock_max_us={} irq_off_over_1ms={} irq_off_sections={} kernel_window_kib={} client_private_kib={} \
+         frames={} frame_p50_us={} frame_p95_us={} frame_p99_us={} frame_max_us={} {}\n",
         mode.name(),
         elapsed_ms as u64 * 10 / FRAMES as u64,
         (after.copy_bytes - before.copy_bytes) / 1024 / FRAMES as u64,
@@ -129,6 +132,11 @@ fn run(mode: Mode) {
         field(&latency, "irq_off_sections"),
         window_bytes / 1024,
         if mode == Mode::Copy { u64::from(WIDTH) * u64::from(HEIGHT) * 4 / 1024 } else { 0 },
+        field(&timing, "frames"),
+        field(&timing, "frame_p50_us"),
+        field(&timing, "frame_p95_us"),
+        field(&timing, "frame_p99_us"),
+        field(&timing, "frame_max_us"),
         // Printed verbatim: which system call spent the longest interrupt-off
         // section, not only how long it was.
         latency.lines().find(|line| line.starts_with("slowest_syscalls_us=")).unwrap_or("slowest_syscalls_us=none"),

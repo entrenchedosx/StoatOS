@@ -338,6 +338,7 @@ impl Scheduler {
     }
 
     fn switch(&mut self, frame: &mut TrapFrame, timer: bool) {
+        CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
         let now = time::uptime_ms();
         for i in 0..self.tasks.len() {
             let wake = match self.tasks[i].state {
@@ -868,7 +869,7 @@ fn encode_dir_record(record: &mut [u8], entry: &tiger_vfs::DirEntry) -> Result<(
     Ok(())
 }
 
-pub fn syscall(frame: &mut TrapFrame) {
+pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     if !frame.is_user() || !ENABLED.load(Ordering::Acquire) {
         frame.rax = (-38i64) as u64;
         return;
@@ -1451,6 +1452,11 @@ pub fn syscall(frame: &mut TrapFrame) {
         reschedule = true;
     }
     frame.rax = result.unwrap_or_else(|error| error) as u64;
+    // Timed before any switch: the section covers the kernel work this call
+    // did, not the time the task then waited for the CPU or for the disk.
+    // The fourth argument is still intact: only the return register is set.
+    let ended = crate::latency::now();
+    crate::latency::note_syscall(number, started, ended, s.tasks[i].pid, frame.r10);
     if reschedule {
         s.switch(frame, false);
     }
@@ -1525,6 +1531,14 @@ pub fn housekeeping() {
             );
         }
     }
+}
+
+/// Monotonic count of context switches. A measurement that spans a frame or a
+/// system call compares two readings to tell its own work from another task's.
+static CONTEXT_SWITCHES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn context_switches() -> u64 {
+    CONTEXT_SWITCHES.load(Ordering::Relaxed)
 }
 
 pub fn gui_snapshot() -> Vec<(u64, String)> {
