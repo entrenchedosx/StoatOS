@@ -1,0 +1,57 @@
+#ifndef _UNISTD_H
+#define _UNISTD_H
+
+#include <stddef.h>
+#include <sys/types.h>
+
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#define F_OK 0
+#define X_OK 1
+#define W_OK 2
+#define R_OK 4
+#define _SC_ARG_MAX 0
+#define _SC_CLK_TCK 2
+#define _SC_OPEN_MAX 4
+#define _SC_PAGESIZE 30
+
+extern char **environ;
+
+ssize_t read(int fd, void *buffer, size_t count);
+ssize_t write(int fd, const void *buffer, size_t count);
+int close(int fd);
+off_t lseek(int fd, off_t offset, int whence);
+int dup(int fd);
+int dup2(int old, int new);
+int pipe(int fds[2]);
+int isatty(int fd);
+int unlink(const char *path);
+int rmdir(const char *path);
+int access(const char *path, int mode);
+int chdir(const char *path);
+char *getcwd(char *buffer, size_t size);
+int truncate(const char *path, off_t length);
+int fsync(int fd);
+void sync(void);
+pid_t getpid(void);
+unsigned int sleep(unsigned int seconds);
+int usleep(useconds_t microseconds);
+_Noreturn void _exit(int status);
+long sysconf(int name);
+
+/* TigerOS has no fork or exec: a process is created by spawning one (see
+ * tiger/tiger.h and spawn.h). These report ENOSYS instead of pretending. */
+pid_t fork(void);
+int execv(const char *path, char *const argv[]);
+int execve(const char *path, char *const argv[], char *const envp[]);
+int execvp(const char *file, char *const argv[]);
+
+int getopt(int argc, char *const argv[], const char *options);
+extern char *optarg;
+extern int optind, opterr, optopt;
+
+#endif
