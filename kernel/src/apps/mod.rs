@@ -82,7 +82,7 @@ impl AppKind {
             Self::Notes => AppIcon::Notes,
             Self::Settings => AppIcon::Settings,
             Self::About => AppIcon::About,
-            Self::Status => AppIcon::Terminal,
+            Self::Status => AppIcon::Processes,
         }
     }
 

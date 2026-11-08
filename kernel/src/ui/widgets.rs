@@ -9,7 +9,7 @@ use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
 
 use super::icons::{self, Glyph};
-use super::theme::{Fonts, Theme, palette};
+use super::theme::{Fonts, Theme, metrics, palette};
 
 /// Pointer and focus state of a widget.
 #[derive(Clone, Copy, Debug, Default)]
@@ -63,9 +63,9 @@ pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Int
             (Paint::Solid(base), border, palette::TEXT)
         }
     };
-    c.fill_rounded_rect(rect, 6, fill);
+    c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, fill);
     if border.a() != 0 {
-        c.stroke_rounded_rect(rect, 6, 1, border);
+        c.stroke_rounded_rect(rect, metrics::CONTROL_RADIUS, 1, border);
     }
     if st.focused {
         c.stroke_rounded_rect(rect.outset(2), 8, 1, theme.accent.with_alpha(160));
@@ -77,7 +77,7 @@ pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Int
 pub fn icon_button(c: &mut Canvas, rect: Rect, glyph: Glyph, st: Interaction, theme: &Theme) {
     if st.hover || st.pressed {
         let fill = if st.pressed { palette::SURFACE_PRESSED } else { palette::SURFACE_HOVER };
-        c.fill_rounded_rect(rect, 6, fill);
+        c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, fill);
     }
     let size = rect.w.min(rect.h) * 5 / 9;
     let target = rect.centered(size, size);
@@ -86,8 +86,8 @@ pub fn icon_button(c: &mut Canvas, rect: Rect, glyph: Glyph, st: Interaction, th
 
 /// Draws a single-line text input. `caret` is a byte offset into `text`.
 pub fn text_input(c: &mut Canvas, rect: Rect, text: &str, placeholder: &str, caret: Option<usize>, focused: bool, theme: &Theme) {
-    c.fill_rounded_rect(rect, 6, palette::SURFACE_SUNKEN);
-    c.stroke_rounded_rect(rect, 6, 1, if focused { theme.accent } else { palette::BORDER_STRONG });
+    c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, palette::SURFACE_SUNKEN);
+    c.stroke_rounded_rect(rect, metrics::CONTROL_RADIUS, 1, if focused { theme.accent } else { palette::BORDER_STRONG });
     let inner = rect.inset_xy(10, 0);
     let face = Fonts::BODY;
     if text.is_empty() {

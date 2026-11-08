@@ -97,7 +97,7 @@ impl Launcher {
             apps.push(Entry::TigerMc);
         }
         let height = PADDING + HEADER_H + apps.len() as i32 * ROW_H + FOOTER_H + PADDING;
-        let panel = Rect::new(8, anchor_top - height - 10, WIDTH, height);
+        let panel = Rect::new(8, 38.min((anchor_top - height - 10).max(0)), WIDTH, height);
         Self {
             open: false,
             panel,

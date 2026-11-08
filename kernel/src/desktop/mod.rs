@@ -100,7 +100,7 @@ impl Desktop {
         let theme = settings.theme();
         let taskbar = Taskbar::new(screen);
         let anchor_top = taskbar.rect().y;
-        let work_area = Rect::new(0, 0, screen.w, anchor_top);
+        let work_area = Rect::new(0, taskbar::PANEL_HEIGHT, screen.w, anchor_top - taskbar::PANEL_HEIGHT);
         let started = crate::time::uptime_ms();
         let wallpaper = wallpaper::render(screen, settings.wallpaper, &theme, taskbar::HEIGHT);
         // The display's back buffer is the same size as the wallpaper.
@@ -159,7 +159,7 @@ impl Desktop {
         let shortcut0 = c(Shortcuts::cell(0));
         crate::log::info!(
             "desktop",
-            "layout: screen={}x{} taskbar_y={} launcher_button={},{} launcher_panel={},{},{},{} launcher_row0={},{} launcher_row_pitch={} launcher_restart={},{} launcher_shutdown={},{} shortcut0={},{} shortcut_pitch={} title_h={} button_w={} button_h={} button_margin={} button_gap={}",
+            "layout: screen={}x{} panel_h=30 taskbar_y={} launcher_button={},{} launcher_panel={},{},{},{} launcher_row0={},{} launcher_row_pitch={} launcher_restart={},{} launcher_shutdown={},{} shortcut0={},{} shortcut_pitch={} title_h={} button_w={} button_h={} button_margin={} button_gap={}",
             self.screen.w,
             self.screen.h,
             self.taskbar.rect().y,
@@ -227,11 +227,12 @@ impl Desktop {
         if self.menu.is_open() || self.launcher.is_open() || self.wm.is_grabbing() || crate::drag::is_dragging() {
             return None;
         }
-        if self.taskbar.rect().contains(p) {
+        if self.taskbar.contains(p) {
             let hit = self.taskbar.hit_test(p, self.wm.windows())?;
             let anchor = self.taskbar.rect_of(hit, self.wm.windows());
             let label = match hit {
                 TaskbarHit::Launcher => String::from("Open the launcher"),
+                TaskbarHit::App(app) => format!("Launch {}", app.name()),
                 TaskbarHit::Window(id) => {
                     let window = self.wm.windows().iter().find(|w| w.id == id)?;
                     if self.wm.focused() == Some(id) && !window.is_minimized() {
@@ -240,7 +241,7 @@ impl Desktop {
                         format!("Focus {}", window.title)
                     }
                 }
-                TaskbarHit::Tray => String::from("Uptime and UTC clock"),
+                TaskbarHit::Tray => String::from("UTC clock · Open Settings"),
             };
             return Some((label, anchor));
         }
@@ -401,6 +402,7 @@ impl Desktop {
         }
         let button = self.taskbar.launcher_button();
         self.damage(button);
+        self.damage(self.taskbar.rect());
     }
 
     fn run_outcome(&mut self, outcome: Outcome, now_ms: u64) {
@@ -410,6 +412,7 @@ impl Desktop {
                 self.open_app(kind, None, now_ms);
                 let button = self.taskbar.launcher_button();
                 self.damage(button);
+                self.damage(self.taskbar.rect());
             }
             Outcome::TigerMc => {
                 crate::log::info!("desktop", "launcher: open TigerMC");
@@ -517,6 +520,7 @@ impl Desktop {
             if outcome == Outcome::Dismissed {
                 let button = self.taskbar.launcher_button();
                 self.damage(button);
+                self.damage(self.taskbar.rect());
                 if on_button {
                     return; // the press that closed it was on its own button: don't reopen
                 }
@@ -529,7 +533,7 @@ impl Desktop {
         // 3. The taskbar.
         let taskbar_hit = self.taskbar.hit_test(p, self.wm.windows());
         self.set_task_hover(taskbar_hit);
-        if self.taskbar.rect().contains(p) {
+        if self.taskbar.contains(p) {
             if ev.kind == PointerKind::ButtonDown(Button::Left) {
                 self.taskbar_click(taskbar_hit, now_ms);
             } else if ev.kind == PointerKind::ButtonDown(Button::Right)
@@ -574,7 +578,7 @@ impl Desktop {
     }
 
     fn finish_desktop_drop(&mut self, p: Point, now_ms: u64) {
-        if self.taskbar.rect().contains(p) || !self.screen.contains(p) {
+        if self.taskbar.contains(p) || !self.screen.contains(p) {
             crate::log::info!("desktop", "external drop rejected over the taskbar");
             self.wm.cancel_external_drag(&mut env!(self, now_ms));
             return;
@@ -642,6 +646,7 @@ impl Desktop {
     fn taskbar_click(&mut self, hit: Option<TaskbarHit>, now_ms: u64) {
         match hit {
             Some(TaskbarHit::Launcher) => self.toggle_launcher(),
+            Some(TaskbarHit::App(app)) => self.open_app(app, None, now_ms),
             Some(TaskbarHit::Window(id)) => {
                 let (focused, minimized) = self
                     .wm
@@ -655,7 +660,8 @@ impl Desktop {
                     self.wm.focus_window(id, &mut env!(self, now_ms));
                 }
             }
-            Some(TaskbarHit::Tray) | None => {}
+            Some(TaskbarHit::Tray) => self.open_app(AppKind::Settings, None, now_ms),
+            None => {}
         }
     }
 
@@ -813,6 +819,8 @@ impl Desktop {
             self.damage(rect);
         }
         self.task_hover = hit;
+        self.damage(self.taskbar.rect());
+        self.damage(self.taskbar.panel());
         crate::log::info!("desktop", "taskbar hover {hit:?}");
     }
 
@@ -820,7 +828,7 @@ impl Desktop {
     fn sync_cursor(&mut self, over_window: bool) {
         let want = if crate::drag::is_dragging() || over_window || self.wm.is_grabbing() {
             self.wm.cursor()
-        } else if self.taskbar.rect().contains(self.pointer) || self.settings.show_desktop_icons && self.shortcuts.icon_at(self.pointer) {
+        } else if self.taskbar.contains(self.pointer) || self.settings.show_desktop_icons && self.shortcuts.icon_at(self.pointer) {
             CursorKind::Hand
         } else {
             CursorKind::Arrow

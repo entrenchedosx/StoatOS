@@ -15,7 +15,8 @@ test = false
 bench = false
 
 [features]
-default = []
+default = ["desktop-wallpaper"]
+desktop-wallpaper = []
 legacy-desktop = []
 # Deliberately trigger a kernel page fault after boot (fault-handler smoke test).
 fault-test-pagefault = []

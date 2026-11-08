@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::{Canvas, Paint};
+use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
@@ -15,12 +15,13 @@ use crate::ui::icons;
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::wm::window::{Window, WindowId};
 
-pub const HEIGHT: i32 = 46;
-const LAUNCHER_W: i32 = 112;
-const BUTTON_H: i32 = 34;
+pub const HEIGHT: i32 = 66;
+pub const PANEL_HEIGHT: i32 = crate::ui::theme::metrics::PANEL_HEIGHT;
+
+const BUTTON_H: i32 = 44;
 const BUTTON_GAP: i32 = 6;
-const MAX_TASK_W: i32 = 176;
-const MIN_TASK_W: i32 = 52;
+const MAX_TASK_W: i32 = 48;
+const MIN_TASK_W: i32 = 20;
 const TRAY_UPTIME_W: i32 = 100;
 const TRAY_CLOCK_W: i32 = 104;
 
@@ -28,6 +29,7 @@ const TRAY_CLOCK_W: i32 = 104;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskbarHit {
     Launcher,
+    App(crate::apps::AppKind),
     Window(WindowId),
     Tray,
 }
@@ -57,50 +59,66 @@ impl Taskbar {
     }
 
     pub fn launcher_button(&self) -> Rect {
-        Rect::new(self.bar.x + 8, self.bar.y + (HEIGHT - BUTTON_H) / 2, LAUNCHER_W, BUTTON_H)
+        Rect::new(8, 0, 104, PANEL_HEIGHT)
     }
 
     /// The tray area (uptime + clock), flush right.
     pub fn tray(&self) -> Rect {
         let w = TRAY_UPTIME_W + TRAY_CLOCK_W + 24;
-        Rect::new(self.bar.right() - w, self.bar.y, w, HEIGHT)
-    }
-
-    fn uptime_rect(&self) -> Rect {
-        let tray = self.tray();
-        Rect::new(tray.x + 8, tray.y, TRAY_UPTIME_W, HEIGHT)
-    }
-
-    fn clock_rect(&self) -> Rect {
-        let tray = self.tray();
-        Rect::new(tray.right() - 8 - TRAY_CLOCK_W, tray.y, TRAY_CLOCK_W, HEIGHT)
+        Rect::new(self.bar.right() - w, 0, w, PANEL_HEIGHT)
     }
 
     /// Rectangles of the per-window buttons. Buttons stay in creation order
     /// (window id), not stacking order, so they do not jump around when the
     /// focused window changes.
     pub fn task_rects(&self, windows: &[Window]) -> Vec<(WindowId, Rect)> {
-        let start = self.launcher_button().right() + 18;
-        let end = self.tray().x - 12;
+        let start = 12;
+        let end = self.bar.w - 12;
         let n = windows.len() as i32;
         if n == 0 {
             return Vec::new();
         }
-        let width = ((end - start + BUTTON_GAP) / n - BUTTON_GAP).clamp(MIN_TASK_W, MAX_TASK_W);
+        let width = ((end - start - 164 + BUTTON_GAP) / n - BUTTON_GAP).clamp(MIN_TASK_W, MAX_TASK_W);
         let mut ids: Vec<WindowId> = windows.iter().map(|w| w.id).collect();
         ids.sort_unstable();
+        let start = (self.bar.w - n * (width + BUTTON_GAP) - 164) / 2 + 164;
         ids.into_iter()
             .enumerate()
-            .map(|(i, id)| (id, Rect::new(start + i as i32 * (width + BUTTON_GAP), self.bar.y + (HEIGHT - BUTTON_H) / 2, width, BUTTON_H)))
+            .map(|(i, id)| {
+                (id, Rect::new(start + i as i32 * (width + BUTTON_GAP), self.bar.y + crate::ui::theme::metrics::SPACE, width, BUTTON_H))
+            })
             .collect()
     }
 
+    fn dock_launcher(&self, windows: &[Window]) -> Rect {
+        let tasks = self.task_rects(windows);
+        let total = tasks.last().map_or(164, |(_, r)| r.right() - tasks[0].1.x + 164);
+        Rect::new((self.bar.w - total) / 2, self.bar.y + crate::ui::theme::metrics::SPACE, 44, 44)
+    }
+
+    fn pin_rect(&self, windows: &[Window], i: usize) -> Rect {
+        self.dock_launcher(windows).translate(54 * (i as i32 + 1), 0)
+    }
+
+    pub fn panel(&self) -> Rect {
+        Rect::new(0, 0, self.bar.w, PANEL_HEIGHT)
+    }
+
+    pub fn contains(&self, p: Point) -> bool {
+        self.bar.contains(p) || self.panel().contains(p)
+    }
+
     pub fn hit_test(&self, p: Point, windows: &[Window]) -> Option<TaskbarHit> {
-        if !self.bar.contains(p) {
+        if !self.contains(p) {
             return None;
         }
-        if self.launcher_button().contains(p) {
+        if self.dock_launcher(windows).contains(p) || Rect::new(0, 0, 120, PANEL_HEIGHT).contains(p) {
             return Some(TaskbarHit::Launcher);
+        }
+        for (i, app) in [crate::apps::AppKind::Files, crate::apps::AppKind::Terminal].into_iter().enumerate() {
+            if self.pin_rect(windows, i).contains(p) {
+                return Some(TaskbarHit::App(app));
+            }
         }
         if let Some((id, _)) = self.task_rects(windows).into_iter().find(|(_, r)| r.contains(p)) {
             return Some(TaskbarHit::Window(id));
@@ -113,35 +131,58 @@ impl Taskbar {
         match hit {
             TaskbarHit::Launcher => self.launcher_button(),
             TaskbarHit::Tray => self.tray(),
+            TaskbarHit::App(app) => self.pin_rect(windows, usize::from(app == crate::apps::AppKind::Terminal)),
             TaskbarHit::Window(id) => self.task_rects(windows).into_iter().find(|(w, _)| *w == id).map_or(Rect::default(), |(_, r)| r),
         }
     }
 
     pub fn paint(&self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
+        // Top panel is independently clipped so normal window damage cannot erase it.
+        {
+            let mut c = canvas.clipped(clip.intersection(&self.panel()));
+            c.fill_rect(self.panel(), Color::rgba(20, 24, 31, 225));
+            c.hline(0, PANEL_HEIGHT - 1, self.bar.w, Color::WHITE.with_alpha(24));
+            if state.hover == Some(TaskbarHit::Launcher) {
+                c.fill_rounded_rect(self.launcher_button().inset(2), 5, Color::WHITE.with_alpha(14));
+            }
+            if state.hover == Some(TaskbarHit::Tray) {
+                c.fill_rounded_rect(self.tray().inset(2), 5, Color::WHITE.with_alpha(14));
+            }
+            icons::draw_logo(&mut c, Rect::new(12, 5, 20, 20), theme);
+            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "TigerOS", palette::TEXT);
+            c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, "Desktop", palette::TEXT_DIM);
+            let text = match state.wall_clock {
+                Some(now) => {
+                    let (time, date) = format_clock(&now, state.clock_24h);
+                    format!("{}   {}", date, time)
+                }
+                None => format!("Uptime {}", format_uptime(state.uptime_secs)),
+            };
+            c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 285, 0, 265, PANEL_HEIGHT), Align::Right, &text, palette::TEXT);
+        }
         let area = clip.intersection(&self.bar);
         if area.is_empty() {
             return;
         }
         let mut c = canvas.clipped(area);
-        c.fill_rect_paint(self.bar, Paint::Vertical(Color::rgba(26, 28, 34, 246), Color::rgba(14, 15, 18, 250)));
-        c.hline(self.bar.x, self.bar.y, self.bar.w, palette::BORDER_STRONG.with_alpha(200));
-
-        // Launcher button.
-        let lb = self.launcher_button();
-        let lb_state = if state.launcher_open {
-            palette::SURFACE_PRESSED
-        } else if state.hover == Some(TaskbarHit::Launcher) {
-            palette::SURFACE_HOVER
-        } else {
-            palette::SURFACE_RAISED
-        };
-        c.fill_rounded_rect(lb, 8, lb_state);
-        c.stroke_rounded_rect(lb, 8, 1, if state.launcher_open { theme.accent } else { palette::BORDER });
-        icons::draw_logo(&mut c, Rect::new(lb.x + 6, lb.y + 5, 24, 24), theme);
-        c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(lb.x + 38, lb.y, lb.w - 44, lb.h), Align::Left, "TigerOS", palette::TEXT);
-
-        c.vline(lb.right() + 9, self.bar.y + 11, HEIGHT - 22, palette::BORDER);
-
+        let tasks = self.task_rects(state.windows);
+        let total = tasks.last().map_or(164, |(_, r)| r.right() - tasks[0].1.x + 164);
+        let dock = Rect::new((self.bar.w - total) / 2 - 8, self.bar.y + 2, total + 16, 58);
+        c.fill_rounded_rect(dock.translate(0, 3), 16, Color::BLACK.with_alpha(70));
+        c.fill_rounded_rect(dock, 14, Color::rgba(24, 29, 38, 224));
+        c.stroke_rounded_rect(dock, 14, 1, Color::WHITE.with_alpha(38));
+        let lb = Rect::new(dock.x + 8, self.bar.y + crate::ui::theme::metrics::SPACE, 44, 44);
+        if state.launcher_open || state.hover == Some(TaskbarHit::Launcher) {
+            c.fill_rounded_rect(lb, 9, palette::SURFACE_HOVER);
+        }
+        icons::draw_logo(&mut c, lb.inset(6), theme);
+        for (i, app) in [crate::apps::AppKind::Files, crate::apps::AppKind::Terminal].into_iter().enumerate() {
+            let r = self.pin_rect(state.windows, i);
+            if state.hover == Some(TaskbarHit::App(app)) {
+                c.fill_rounded_rect(r, 8, palette::SURFACE_HOVER);
+            }
+            icons::draw_app_icon(&mut c, app.icon(), r.centered(32, 32), theme);
+        }
         // Window buttons.
         for (id, rect) in self.task_rects(state.windows) {
             let Some(w) = state.windows.iter().find(|w| w.id == id) else { continue };
@@ -158,7 +199,12 @@ impl Taskbar {
             if active {
                 c.fill_rounded_rect(Rect::new(rect.x + 10, rect.bottom() - 3, rect.w - 20, 3), 1, theme.accent);
             }
-            icons::draw_app_icon(&mut c, w.kind.icon(), Rect::new(rect.x + 8, rect.y + (rect.h - 20) / 2, 20, 20), theme);
+            icons::draw_app_icon(
+                &mut c,
+                w.kind.icon(),
+                rect.centered(crate::ui::theme::metrics::ICON_APP, crate::ui::theme::metrics::ICON_APP),
+                theme,
+            );
             let text_color = if w.is_minimized() {
                 palette::TEXT_FAINT
             } else if active {
@@ -168,38 +214,6 @@ impl Taskbar {
             };
             if rect.w > 70 {
                 c.draw_text_in(Fonts::BODY, Rect::new(rect.x + 34, rect.y, rect.w - 40, rect.h), Align::Left, &w.title, text_color);
-            }
-        }
-
-        // Tray: uptime and clock, each labelled.
-        let tray = self.tray();
-        c.vline(tray.x, self.bar.y + 11, HEIGHT - 22, palette::BORDER);
-        let up = self.uptime_rect();
-        c.draw_text_in(Fonts::CAPTION, Rect::new(up.x, up.y + 6, up.w, 14), Align::Left, "UPTIME", palette::TEXT_FAINT);
-        c.draw_text_in(
-            Fonts::BODY_MEDIUM,
-            Rect::new(up.x, up.y + 20, up.w, 18),
-            Align::Left,
-            &format_uptime(state.uptime_secs),
-            palette::TEXT_DIM,
-        );
-
-        let clock = self.clock_rect();
-        match state.wall_clock {
-            Some(now) => {
-                let (time, date) = format_clock(&now, state.clock_24h);
-                c.draw_text_in(Fonts::CAPTION, Rect::new(clock.x, clock.y + 6, clock.w, 14), Align::Right, &date, palette::TEXT_FAINT);
-                c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(clock.x, clock.y + 20, clock.w, 18), Align::Right, &time, palette::TEXT);
-            }
-            None => {
-                c.draw_text_in(Fonts::CAPTION, Rect::new(clock.x, clock.y + 6, clock.w, 14), Align::Right, "CLOCK", palette::TEXT_FAINT);
-                c.draw_text_in(
-                    Fonts::BODY_MEDIUM,
-                    Rect::new(clock.x, clock.y + 20, clock.w, 18),
-                    Align::Right,
-                    "not set",
-                    palette::TEXT_DIM,
-                );
             }
         }
     }

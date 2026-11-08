@@ -19,7 +19,7 @@ pub type WindowId = u32;
 /// Height of the title bar.
 pub const TITLE_HEIGHT: i32 = 36;
 /// Corner radius of normal windows.
-pub const RADIUS: i32 = 10;
+pub const RADIUS: i32 = crate::ui::theme::metrics::WINDOW_RADIUS;
 /// Shadow blur radius and vertical offset.
 pub const SHADOW_BLUR: i32 = 22;
 pub const SHADOW_OFFSET_Y: i32 = 9;
@@ -303,22 +303,14 @@ impl Window {
         if visible.is_empty() {
             return;
         }
-        // Rows within RADIUS of the top/bottom contain anti-aliased corner pixels
-        // and need blending; the middle band is fully opaque and can be copied.
-        let src_of = |r: Rect| r.translate(-self.frame.x, -self.frame.y);
-        let radius = if self.is_maximized() { 0 } else { RADIUS };
-        let top_band = Rect::new(self.frame.x, self.frame.y, self.frame.w, radius);
-        let bottom_band = Rect::new(self.frame.x, self.frame.bottom() - radius, self.frame.w, radius);
-        let middle = Rect::from_ltrb(self.frame.x, self.frame.y + radius, self.frame.right(), self.frame.bottom() - radius);
-        for band in [top_band, bottom_band] {
-            let part = band.intersection(&visible);
-            if !part.is_empty() {
-                view.blit_rect(&self.surface, src_of(part), part.origin());
-            }
-        }
-        let part = middle.intersection(&visible);
-        if !part.is_empty() {
-            view.blit_opaque(&self.surface, src_of(part), part.origin());
+        // Opacity is selected by the compositor, never by untrusted surface pixels.
+        // Maximal windows retain the fast opaque path and full reading contrast.
+        let src = visible.translate(-self.frame.x, -self.frame.y);
+        if self.is_maximized() {
+            view.blit_opaque(&self.surface, src, visible.origin());
+        } else {
+            let opacity = if self.kind == AppKind::Terminal { 232 } else { crate::ui::theme::metrics::GLASS_ALPHA };
+            view.blit_rect_opacity(&self.surface, src, visible.origin(), opacity);
         }
     }
 }
@@ -366,7 +358,7 @@ fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
     c.hline(1, TITLE_HEIGHT - 1, size.w - 2, palette::BORDER);
     if focused {
         // A thin accent line along the top marks the active window.
-        c.fill_rect(Rect::new(radius, 0, size.w - 2 * radius, 2), theme.accent.with_alpha(210));
+        c.hline(radius, 0, size.w - 2 * radius, Color::WHITE.with_alpha(65));
     }
 
     // Icon and title.
