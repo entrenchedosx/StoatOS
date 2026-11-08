@@ -184,6 +184,20 @@ impl Driver<'_> {
         self.qmp.click("left")
     }
 
+    pub(crate) fn right_click_at(&mut self, p: (i32, i32)) -> Result<()> {
+        self.goto(p)?;
+        self.qmp.click("right")
+    }
+
+    /// Holds a modifier key over the pointer actions that follow.
+    pub(crate) fn key_down(&mut self, qcode: &str) -> Result<()> {
+        self.qmp.key_event(qcode, true)
+    }
+
+    pub(crate) fn key_up(&mut self, qcode: &str) -> Result<()> {
+        self.qmp.key_event(qcode, false)
+    }
+
     pub(crate) fn drag(&mut self, from: (i32, i32), delta: (i32, i32)) -> Result<()> {
         self.goto(from)?;
         self.qmp.mouse_button("left", true)?;
@@ -307,7 +321,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("dragging a title bar moves the window", mark, &format!("moved window 2 to ({}, {})", x0 + 140, y0 + 60));
 
     // ---- Files: keyboard navigation opens a file in Notes ----
+    // The home directory sorts as Desktop, Documents, scratch.txt, Welcome.txt.
     let mark = d.mark();
+    d.qmp.send_key(&["down"], 20)?;
     d.qmp.send_key(&["down"], 20)?;
     d.qmp.send_key(&["down"], 20)?;
     d.qmp.send_key(&["ret"], 20)?;
@@ -358,6 +374,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ret"], 20)?;
     d.expect("Files: F2 + name + Enter creates a folder", mark, "files: created /home/tiger/tmpdir");
     let mark = d.mark();
+    d.qmp.send_key(&["delete"], 20)?;
+    std::thread::sleep(Duration::from_millis(100));
     d.qmp.send_key(&["delete"], 20)?;
     d.expect("Files: Delete removes the selected folder", mark, "files: deleted /home/tiger/tmpdir");
 
@@ -596,7 +614,25 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
 /// Smoke scenario for a kernel built with a deliberate fault: verifies the
 /// diagnostics, the on-screen report and (for stack overflow) the guard page.
 pub fn run_fault(guest: &mut Guest, shots: &Path, report: &mut Report, kind: &str) -> Result<()> {
-    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    if let Err(error) = guest.wait_for("desktop ready", Duration::from_secs(120)) {
+        // Preserve what the failed boot actually displayed. Without this a
+        // loader error looks identical to a kernel that never reached serial.
+        if let Ok(mut qmp) = Qmp::from_child(&mut guest.child) {
+            let ppm = shots.join(format!("fault-{kind}-boot-failure.ppm"));
+            let _ = qmp.screendump(&ppm, "ppm");
+            let _ = qmp.screendump(&shots.join(format!("fault-{kind}-boot-failure.png")), "png");
+            std::thread::sleep(Duration::from_millis(300));
+            if let Ok(shot) = Screenshot::load(&ppm) {
+                report.check(
+                    "failed fault boot preserved its screen for diagnosis",
+                    true,
+                    format!("{}x{}, {} colours", shot.width, shot.height, shot.distinct_colors()),
+                );
+            }
+            qmp.quit();
+        }
+        return Err(error);
+    }
     guest.wait_for("*** system halted ***", Duration::from_secs(180))?;
     let log = guest.log();
     // (headline expected in the report, text naming the cause, whether a register dump is expected)

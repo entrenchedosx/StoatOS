@@ -509,6 +509,7 @@ impl WindowManager {
             if w.hover_button != want {
                 w.hover_button = want;
                 w.invalidate_frame();
+                crate::log::info!("wm", "hover window {} button {want:?}", w.id);
             }
         }
 

@@ -29,14 +29,14 @@ fn ring3_address_space(log: &str, pid: u64) -> Option<&str> {
     log.lines().find(|line| line.contains(&format!("spawn pid={pid} "))).and_then(|line| value(line, "cr3"))
 }
 
-fn latest_window(log: &str, needle: &str) -> Option<u32> {
+pub(crate) fn latest_window(log: &str, needle: &str) -> Option<u32> {
     log.lines().rev().find_map(|line| {
         let (id, title) = line.split("wm: open window ").nth(1)?.split_once(' ')?;
         title.contains(needle).then(|| id.parse().ok()).flatten()
     })
 }
 
-fn task_point(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
+pub(crate) fn task_point(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
     let log = d.guest.log();
     // Authoritative desktop geometry handles shrinking task buttons at low
     // resolutions and removal of a terminated application's buttons.
@@ -52,7 +52,7 @@ fn task_point(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
     Err(format!("desktop never logged taskbar geometry for window {window}").into())
 }
 
-fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
+pub(crate) fn focus(d: &mut Driver<'_>, window: u32) -> Result<()> {
     // Let queued close/focus events settle before deciding whether the
     // taskbar entry would toggle the window into a minimized state.
     std::thread::sleep(Duration::from_millis(200));
@@ -130,7 +130,7 @@ fn crash_window_reclaimed(tail: &str, announcement: &str) -> bool {
     tail.split_once(announcement).is_some_and(|(_, after)| after.contains("gui: destroy pid="))
 }
 
-fn app_identity(d: &mut Driver<'_>, window: u32, name: &str) -> Result<u64> {
+pub(crate) fn app_identity(d: &mut Driver<'_>, window: u32, name: &str) -> Result<u64> {
     let log = d.guest.log();
     let pid = owner(&log, window).ok_or_else(|| format!("{name} window {window} has no userspace owner"))?;
     let cr3 = ring3_address_space(&log, pid);

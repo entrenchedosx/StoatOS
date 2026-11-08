@@ -71,6 +71,11 @@ impl ContextMenu {
         self.open
     }
 
+    /// Index currently highlighted by hover or keyboard navigation.
+    pub fn highlighted(&self) -> Option<usize> {
+        self.highlight
+    }
+
     /// Screen rectangle of the menu, valid while open (and immediately after
     /// closing, so the owner can damage the vacated area).
     pub fn rect(&self) -> Rect {
