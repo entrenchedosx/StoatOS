@@ -100,6 +100,13 @@ fn listing_now(d: &Driver<'_>, cwd: &str) -> Result<Vec<String>> {
     latest_listing(&d.guest.log(), cwd).ok_or_else(|| format!("Tiger Files never listed {cwd}").into())
 }
 
+fn focus_window(d: &mut Driver<'_>, window: u32) -> Result<()> {
+    // Click a blank part of the title bar. The taskbar has one Files button for
+    // both windows, so it cannot select a particular instance deterministically.
+    let (x, y, _, _) = d.frame(window)?;
+    d.click_at((x + 300, y + d.layout.title_h / 2)).map(|_| ())
+}
+
 fn terminal_command(d: &mut Driver<'_>, terminal: u32, command: &str) -> Result<()> {
     focus(d, terminal)?;
     let mark = d.mark();
@@ -435,13 +442,21 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
         format!("frame={x},{y},{w},{h}"),
     );
 
-    // ---- E. hover highlighting, focus transitions and menu selection ----
+    // ---- E. hover highlighting, delayed tooltips, focus transitions and menu selection ----
     let mark = d.mark();
     d.goto(d.title_button(files, 0)?)?;
     d.expect("hovering a title-bar button logs the hover target", mark, &format!("wm: hover window {files} button"));
+    d.expect("window-control tooltip appears after the hover delay", mark, "desktop: tooltip shown: Close");
     let mark = d.mark();
     d.goto(task_point(&d, files)?)?;
+    d.expect("moving away hides the window-control tooltip", mark, "desktop: tooltip hidden");
     d.expect("hovering a taskbar button logs the taskbar target", mark, "desktop: taskbar hover Some(Window(");
+    d.expect("taskbar tooltip appears with the window action", mark, "desktop: tooltip shown: Minimize");
+    let mark = d.mark();
+    d.goto((60, 60))?;
+    d.expect("taskbar tooltip disappears when the pointer leaves it", mark, "desktop: tooltip hidden");
+    d.expect("desktop-icon tooltip appears after the hover delay", mark, "desktop: tooltip shown: Tiger Terminal");
+    d.shot("03-04a-desktop-tooltip")?;
     let mark = d.mark();
     d.click_at(task_point(&d, terminal)?)?;
     d.expect("taskbar click focuses the Terminal", mark, &format!("wm: focus window {terminal}"));
@@ -518,6 +533,144 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.click_at(files_row(&d, files, cancel)?)?;
     std::thread::sleep(Duration::from_millis(150));
 
+    // ---- G. two Files windows: cross-window move, Ctrl-copy and clipboard ----
+    terminal_command(&mut d, terminal, "mkdir /home/tiger/xwin-target")?;
+    terminal_command(&mut d, terminal, "echo cross-move > /home/tiger/drop/xwin-move.txt")?;
+    terminal_command(&mut d, terminal, "echo cross-copy > /home/tiger/drop/xwin-copy.txt")?;
+    terminal_command(&mut d, terminal, "echo clipboard > /home/tiger/drop/xwin-clip.txt")?;
+    terminal_command(&mut d, terminal, "echo cut > /home/tiger/drop/xwin-cut.txt")?;
+    focus(&mut d, files)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["f5"], 40)?;
+    let dropped = wait_listing(&mut d, DROP, mark)?;
+
+    // Put the source at the top-left, then open a second Files window and put
+    // it at x=600. The source rows remain visible on the left while window B
+    // is the topmost target on the right.
+    let (ax, ay, _, _) = d.frame(files)?;
+    let from = d.title_point(files)?;
+    d.drag(from, (2 - ax, 2 - ay))?;
+    let mark = d.mark();
+    terminal_command(&mut d, terminal, "open files")?;
+    let second = latest_window(&d.guest.log(), "Tiger Files").ok_or("second Tiger Files window is missing")?;
+    app_identity(&mut d, second, "second Tiger Files")?;
+    let _ = wait_listing(&mut d, HOME, mark)?;
+    let (bx, by, _, _) = d.frame(second)?;
+    let from = d.title_point(second)?;
+    d.drag(from, (600 - bx, 2 - by))?;
+    focus(&mut d, second)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "l"], 40)?;
+    d.qmp.type_text("/home/tiger/xwin-target")?;
+    d.qmp.send_key(&["ret"], 40)?;
+    let target = format!("{HOME}/xwin-target");
+    let _ = wait_listing(&mut d, &target, mark)?;
+
+    let source_row = files_row(&d, files, row_of(&dropped, "xwin-move.txt")?)?;
+    let target_row = files_row(&d, second, 0)?;
+    d.click_at(source_row)?;
+    let mark = d.mark();
+    d.drag(source_row, (target_row.0 - source_row.0, target_row.1 - source_row.1))?;
+    d.expect("a Files window accepts a drag from another Files window", mark, "files: external drop moved 1/1 item(s) into this folder");
+    d.expect(
+        "cross-window drag performs the VFS move",
+        mark,
+        "files: moved /home/tiger/drop/xwin-move.txt to /home/tiger/xwin-target/xwin-move.txt",
+    );
+    let target_listing = wait_listing(&mut d, &target, mark)?;
+    d.report.check(
+        "the cross-window move reaches the destination directory",
+        target_listing.iter().any(|name| name == "xwin-move.txt"),
+        format!("{target_listing:?}"),
+    );
+    let source_listing = wait_listing(&mut d, DROP, mark)?;
+    d.report.check(
+        "the cross-window move removes the source file",
+        !source_listing.iter().any(|name| name == "xwin-move.txt"),
+        format!("{source_listing:?}"),
+    );
+    d.shot("03-07-cross-window-move")?;
+
+    // Ctrl-drag is a copy across windows, not a move.
+    let dropped = listing_now(&d, DROP)?;
+    let copy_row = files_row(&d, files, row_of(&dropped, "xwin-copy.txt")?)?;
+    d.click_at(copy_row)?;
+    d.key_down("ctrl")?;
+    let mark = d.mark();
+    d.drag(copy_row, (target_row.0 - copy_row.0, target_row.1 - copy_row.1))?;
+    d.key_up("ctrl")?;
+    d.expect("Ctrl-drag copies across Files windows", mark, "files: external drop copied 1/1 item(s) into this folder");
+    d.expect(
+        "cross-window Ctrl-drag copies the VFS file",
+        mark,
+        "files: copied /home/tiger/drop/xwin-copy.txt to /home/tiger/xwin-target/xwin-copy.txt",
+    );
+    let source_listing = listing_now(&d, DROP)?;
+    d.report.check(
+        "cross-window Ctrl-drag preserves the source",
+        source_listing.iter().any(|name| name == "xwin-copy.txt"),
+        format!("{source_listing:?}"),
+    );
+
+    // The central clipboard is shared by separate process windows.
+    focus_window(&mut d, files)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["f5"], 40)?;
+    let dropped = wait_listing(&mut d, DROP, mark)?;
+    let clip_row = files_row(&d, files, row_of(&dropped, "xwin-clip.txt")?)?;
+    d.click_at(clip_row)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "c"], 40)?;
+    d.expect("Files A copies a file into the system clipboard", mark, "files: clipboard copied item(s): /home/tiger/drop/xwin-clip.txt");
+    focus_window(&mut d, second)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "v"], 40)?;
+    d.expect(
+        "Files B pastes the central file clipboard",
+        mark,
+        "files: copied /home/tiger/drop/xwin-clip.txt to /home/tiger/xwin-target/xwin-clip.txt",
+    );
+
+    // A cut is consumed after a complete paste and must not linger.
+    focus_window(&mut d, files)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["f5"], 40)?;
+    let dropped = wait_listing(&mut d, DROP, mark)?;
+    let cut_row = files_row(&d, files, row_of(&dropped, "xwin-cut.txt")?)?;
+    d.click_at(cut_row)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "x"], 40)?;
+    d.expect("Files A cuts a file through the central clipboard", mark, "files: clipboard cut item(s): /home/tiger/drop/xwin-cut.txt");
+    focus_window(&mut d, second)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "v"], 40)?;
+    d.expect(
+        "Files B consumes the cut and moves the file",
+        mark,
+        "files: moved /home/tiger/drop/xwin-cut.txt to /home/tiger/xwin-target/xwin-cut.txt",
+    );
+    let target_listing = wait_listing(&mut d, &target, mark)?;
+    d.report.check(
+        "the system clipboard produced both copied and cut files",
+        ["xwin-clip.txt", "xwin-cut.txt"].into_iter().all(|name| target_listing.iter().any(|entry| entry == name)),
+        format!("{target_listing:?}"),
+    );
+    d.shot("03-08-cross-window-clipboard")?;
+
+    // The column headers are real controls: clicking Size sorts and clicking it
+    // again reverses the order without changing selection or the VFS.
+    let (bx, by, _, _) = d.frame(second)?;
+    // The 780 px client has a 236 px details column, so the list header ends
+    // 236 px before the client's right edge. Size text is right-aligned there.
+    let size_header = (bx + 1 + 780 - 236 - 150 + 30, by + d.layout.title_h + 48 + 14);
+    let mark = d.mark();
+    d.click_at(size_header)?;
+    d.expect("clicking the Size header sorts by size", mark, "files: sort size ascending");
+    let mark = d.mark();
+    d.click_at(size_header)?;
+    d.expect("clicking Size again reverses the sort", mark, "files: sort size descending");
+    d.shot("03-09-sort-size")?;
+
     let log = d.guest.log();
     d.report.check(
         "no kernel panic or exception during interaction coverage",
@@ -557,5 +710,22 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let listing = wait_listing(&mut d, &folder, mark)?;
     d.report.check("the persisted New Folder opens as an empty real directory after reboot", listing.is_empty(), format!("{listing:?}"));
     d.shot("03-06-persisted-new-folder")?;
+
+    // Cross-window destinations are ordinary persistent VFS directories. Open
+    // them after the reboot and verify the files rather than trusting the
+    // first boot's operation log.
+    let mark = d.mark();
+    terminal_command(&mut d, terminal, "open files /home/tiger/xwin-target")?;
+    let xfiles = latest_window(&d.guest.log(), "Tiger Files").ok_or("cross-window persistence Files window is missing")?;
+    app_identity(&mut d, xfiles, "cross-window persistence Files")?;
+    let xlisting = wait_listing(&mut d, "/home/tiger/xwin-target", mark)?;
+    d.report.check(
+        "cross-window moved and copied files survive a complete reboot",
+        ["xwin-move.txt", "xwin-copy.txt", "xwin-clip.txt", "xwin-cut.txt"]
+            .into_iter()
+            .all(|name| xlisting.iter().any(|entry| entry == name)),
+        format!("{xlisting:?}"),
+    );
+    d.shot("03-09-cross-window-persisted")?;
     power_off(&mut d, terminal)
 }

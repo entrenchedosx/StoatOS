@@ -108,6 +108,10 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Wallpaper, branding, taskbar, launcher, shortcuts, cursor | WORKING | screenshots; clicks on all of them verified |
 | Clock and uptime labelled in the taskbar | WORKING | UTC from the RTC |
 | Window manager: focus, z-order, drag, resize, minimise, maximise, close | WORKING | each verified by the smoke test through the log |
+| Cross-window file drag and drop | PARTIAL | two Files windows perform a real move and Ctrl-copy across overlapping frames; validation includes Escape, invalid targets and a destination window closing during the drag. One path at a time in QEMU; desktop-shortcut → Files is not implemented |
+| System-wide clipboard | WORKING | central 64 KiB kernel copy with typed file references; Notes→Terminal text transfer in smoke02 and copy/cut/paste across two Files windows in the 113-check interaction run; source exit cannot leave a dangling pointer |
+| Tooltips and hover feedback | PARTIAL | delayed, clipped, focus-neutral show/hide verified for taskbar buttons, desktop icons and window controls; Files toolbar tooltips exist but are not pointer-tested in QEMU |
+| Cursor shapes | PARTIAL | Arrow, Hand, IBeam, H/V/diagonal resize, Move, Drag, Copy, No and Busy sprites and hit-test routing; no QEMU assertion of the rendered cursor image |
 | Window clipping / repainting correctness | WORKING | damage tracking property-tested; overlapping windows verified visually |
 | Multiple monitors, HiDPI scaling, GPU acceleration | NOT IMPLEMENTED | |
 | Window animations, translucency of windows | NOT IMPLEMENTED | |
@@ -122,7 +126,7 @@ Tiger About.
 | App | Status | Notes |
 | --- | --- | --- |
 | Tiger Terminal | WORKING | existing commands/history/completion/redirection/scrollback preserved; ps/run/kill/send add native process control and stdin, verified end to end; no pipes/scripting or tty stdout routing |
-| Tiger Files | PARTIAL | original browse/preview/create/delete/open preserved; Ctrl+L path editing, Alt back/forward and ELF launch implemented; these new navigation controls need dedicated end-to-end coverage |
+| Tiger Files | WORKING | browse/preview/create/delete/open, Ctrl+L path editing, Alt back/forward and ELF launch; cross-window move/Ctrl-copy and copy/cut/paste; Name/Type/Size sorting ascending/descending verified with real header clicks. Desktop-shortcut drops into Files remain unsupported |
 | Tiger Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, undo/redo and exact reopen after complete VM restart tested; mouse selection/double-click remain UNTESTED |
 | Tiger Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path but have no end-to-end check |
 | Tiger About | WORKING | Ring 3; every value parsed from `/sys` text (host-tested parsers); renders with real data in smoke02 |
@@ -153,7 +157,7 @@ Tiger About.
 
 USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
 a general kernel-thread API (only the filesystem worker can block), IOAPIC routing,
-dynamic linking, Rust std/libc/POSIX threads, signals, `mmap`, shared surfaces between processes, a
-cursor-shape protocol, application and desktop context menus, per-user
+dynamic linking, Rust std/libc/POSIX threads, signals, `mmap`, shared surfaces between processes,
+desktop-shortcut-initiated file drags, modification-time sorting, per-user
 permissions, a host-compatible data filesystem and crash-consistency guarantees.
 See [ROADMAP.md](ROADMAP.md).

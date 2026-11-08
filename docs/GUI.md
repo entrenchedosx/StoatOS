@@ -39,6 +39,9 @@ a new protocol version or syscall; silently changing a v1 layout is prohibited.
 | 22 CLIP_GET | writable buffer, byte capacity | bytes copied |
 | 23 GUI_WAIT | handle, timeout in milliseconds | 0 after wake/timeout |
 | 39 WINDOW_CANCEL_CLOSE | handle | cancel the shell's pending close deadline |
+| 54 DRAG_BEGIN | handle, UTF-8 payload, byte length, copy flag | 0; kernel now owns the validated drag |
+| 55 DRAG_GET | handle, writable buffer, capacity | bytes copied; only the selected destination may read |
+| 56 DRAG_CANCEL | handle | 0; the source cancels its own drag |
 
 Window handles belong to the calling process. Every operation validates PID
 ownership in the kernel. A handle is neither a kernel pointer nor permission to
@@ -93,6 +96,12 @@ to the client area, and may be negative while dragging outside it.
 | 6 POINTER_LEFT | clear hover state |
 | 7 OVERFLOW | `a` dropped-event count; invalidate transient input state/repaint |
 | 8 SETTINGS | `a` revision of the desktop settings now in force; re-read them with SETTINGS_GET. Ignore it if this process has submitted a newer revision |
+| 9 DRAG_ENTER | validated drag entered this client; `a`,`b` are client-local; `copy` in flags bit 2 |
+| 10 DRAG_OVER | pointer moved inside the destination; coordinates are client-local |
+| 11 DRAG_LEAVE | pointer left the destination; drop target cleared |
+| 12 DROP | left button released over this window; read the payload with DRAG_GET |
+| 13 DRAG_END | source notification after a successful drop |
+| 14 DRAG_CANCEL | source notification for Escape, rejection, owner death or a closed target |
 
 Modifier bits are Shift=1, Ctrl=2, Alt=4, Meta=8, Caps Lock=16, Num Lock=32.
 Pointer button bits are Left=1, Right=2, Middle=4. For down/up, `flags` is the
@@ -105,8 +114,12 @@ Poll events until the queue is empty, handle close/focus/resize explicitly,
 then wait with a bounded timeout for the application's next tick. Waiting is
 a scheduling primitive, not a busy poll. Queue overflow is observable through
 the overflow event; v1 has no delivery guarantee for every pointer motion.
-The clipboard is a shared UTF-8 service, bounded to 64 KiB; it is not a file or
-a direct cross-process memory mapping.
+The clipboard is a shared, bounded 64 KiB service. Text is UTF-8. File selections
+use a versioned `TIGER-FILES/1` payload (`move` or `copy`, then absolute paths,
+one per line) with limits of 128 paths and 2048 bytes per path. `CLIP_SET` and
+`CLIP_GET` still carry text; the typed payload is interpreted by Files at paste
+time, never by the kernel as an implicit file operation. The store is copied into
+kernel memory, so it does not point into a client and survives source exit.
 
 A shell close request starts a bounded unresponsive-client deadline. A client
 that needs a Save/Discard/Cancel dialog calls `Window::cancel_close()` (call 39)
@@ -208,6 +221,40 @@ the runtime allocator and toolkit compile for the real userspace target.
 These host checks do not by themselves establish GUI isolation, focus,
 preemption, clipboard behavior or crash recovery. See `VALIDATION.md` and the
 captured QEMU integration results for the actually exercised end-to-end paths.
+
+## Drag protocol and lifetime
+
+A drag begins only after the source owns the named window. The kernel parses the
+payload and copies every path; it does not retain the caller's pointer. The
+window manager captures the left button, ignores the source window as a
+destination, and chooses the topmost non-source client under the pointer. Enter,
+over and leave events are sent to that destination. On release, `DROP` is
+delivered first, then the source receives `DRAG_END`; the destination can call
+`DRAG_GET` while handling `DROP`. A cancelled or rejected gesture sends
+`DRAG_CANCEL` to the source, clears the destination highlight and releases the
+grab. Owner termination, window destruction and focus changes use the same
+cleanup path.
+
+The destination revalidates every path with the ordinary VFS calls. The
+filesystem may therefore reject a stale source, a name collision, a
+self/descendant move, a path outside `/home` or `/tmp`, or a missing folder even
+though the drag payload was syntactically valid. Copy/move is a per-item loop;
+partial results are reported and are not described as atomic.
+
+## Tooltip and cursor APIs
+
+`tiger_ui::widgets::tooltip` and `tooltip_rect` provide a reusable card painter
+and clipping geometry. The shell tracks one hover target and a delay; switching
+targets restarts the delay, and the card is damaged independently from the
+window below it. Files uses the same painter inside its client surface. Tooltip
+labels are clipped and use the normal focus path, so they never take focus.
+
+`CursorKind` is shared by the shell and clients: Arrow, Hand, IBeam, ResizeH,
+ResizeV, ResizeNwSe, ResizeNeSw, Move, Drag, Copy, No and Busy. A client may
+return a cursor from its control hit-test; the window manager overrides it with
+Drag/Copy/No while a kernel drag is active and uses Busy while a completed drop
+is settling. Sprites are built once; switching is a lookup, and repaint damage
+is limited to the old and new cursor rectangles.
 
 ## Shared-memory surfaces (syscalls 43-45)
 

@@ -6,7 +6,7 @@ files. They execute in Ring 3 with a private lower-half address space. The
 threads, futexes and TLS-aware startup; applications do not link kernel code or
 receive kernel pointers. ABI version 1 is unchanged: 0.4 added calls 46-51;
 the 0.4 game extension adds the compatible clock and memory-query extensions
-52-53 below.
+52-53 below; the desktop interaction work adds compatible drag calls 54-56.
 
 ## Calling convention
 
@@ -83,6 +83,9 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 51 | FUTEX_WAKE | 4-byte-aligned address, count (`0` = all) | number of threads woken |
 | 52 | MONOTONIC_US | none | nondecreasing elapsed microseconds; calibrated TSC, or PIT resolution when unavailable |
 | 53 | MEMORY_INFO | writable output pointer, exact size 32, two reserved zero arguments | `0`; writes the calling process's committed-memory snapshot |
+| 54 | DRAG_BEGIN | window handle, `TIGER-FILES/1` payload pointer/length, copy flag (0 move, 1 copy) | `0`; the kernel validates and owns a copy of the payload |
+| 55 | DRAG_GET | window handle, writable buffer, capacity | payload bytes; only the window selected as the destination |
+| 56 | DRAG_CANCEL | window handle | `0`; cancels a drag owned by that window |
 
 Errors use negative conventional values: `-1` not permitted (missing
 capability, or a process that is not the caller's child), `-2` absent

@@ -99,6 +99,7 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask image [--release]` | build the bootable GPT/FAT32 disk image `build/tigeros-<profile>.img` |
 | `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
 | `cargo xtask smoke [--release] [--tcg] [--mem MiB] [--reboot] [--fault pagefault\|stack-overflow\|oom]` | automated end-to-end test (below) |
+| `cargo xtask interactions [--tcg]` | cross-window drag/drop, clipboard, tooltip and sorting interaction suite (two boots) |
 | `cargo xtask gui-fault [--tcg]` | GUI attach-failure, handle-destroy and window-stress suite on a fault-injection kernel |
 | `cargo xtask test` | host-side unit tests of all portable crates and the tooling |
 | `cargo xtask fetch` | download and verify the pinned Limine bootloader |
