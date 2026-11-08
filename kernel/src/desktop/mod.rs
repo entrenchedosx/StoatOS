@@ -111,7 +111,7 @@ impl Desktop {
             wm: WindowManager::new(screen, work_area),
             launcher: Launcher::new(taskbar.rect().y, tigermc_installed),
             taskbar,
-            shortcuts: Shortcuts::new(),
+            shortcuts: Shortcuts::new(work_area),
             toasts: Toasts::new(screen.w, anchor_top),
             menu: ContextMenu::default(),
             menu_owner: None,
@@ -314,10 +314,20 @@ impl Desktop {
             return self.sync_cursor(false);
         }
 
-        // 1. An active drag/resize owns the pointer wherever it goes.
+        // 1. An active drag/resize owns the pointer wherever it goes. Desktop
+        // icons capture it once the drag threshold is crossed.
         if self.wm.is_grabbing() {
             self.wm.handle_pointer(ev, &mut env!(self, now_ms), &mut self.actions);
             return self.sync_cursor(false);
+        }
+        if self.settings.show_desktop_icons {
+            let mut dirty = Vec::new();
+            if self.shortcuts.pointer(ev, &mut |rect| dirty.push(rect)) {
+                for rect in dirty {
+                    self.damage(rect);
+                }
+                return self.sync_cursor(false);
+            }
         }
 
         // 2a. A press on a notification dismisses it and goes no further.
@@ -430,7 +440,17 @@ impl Desktop {
         self.menu.open(items, anchor, bounds);
         self.menu_owner = Some(MenuOwner::Window(id));
         self.damage(self.menu.rect());
-        crate::log::info!("desktop", "context menu: window {id} at ({},{})", anchor.x, anchor.y);
+        let rect = self.menu.rect();
+        crate::log::info!(
+            "desktop",
+            "context menu: window {id} at ({},{}) rect={},{},{},{}",
+            anchor.x,
+            anchor.y,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h
+        );
     }
 
     /// Opens the context menu for the bare desktop.
@@ -447,7 +467,17 @@ impl Desktop {
         self.menu.open(items, anchor, bounds);
         self.menu_owner = Some(MenuOwner::Desktop);
         self.damage(self.menu.rect());
-        crate::log::info!("desktop", "context menu: desktop at ({},{})", anchor.x, anchor.y);
+        let rect = self.menu.rect();
+        crate::log::info!(
+            "desktop",
+            "context menu: desktop at ({},{}) rect={},{},{},{}",
+            anchor.x,
+            anchor.y,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h
+        );
     }
 
     /// Menus stay above the taskbar and inside the screen.
@@ -461,17 +491,22 @@ impl Desktop {
             self.menu.close();
             self.menu_owner = None;
             self.damage(rect);
+            crate::log::info!("desktop", "context menu dismissed");
         }
     }
 
     fn menu_event(&mut self, event: MenuEvent, now_ms: u64) {
         match event {
             MenuEvent::Ignored => {}
-            MenuEvent::Changed => self.damage(self.menu.rect()),
+            MenuEvent::Changed => {
+                crate::log::info!("desktop", "context menu highlight {:?}", self.menu.highlighted());
+                self.damage(self.menu.rect());
+            }
             MenuEvent::Dismissed => {
                 let rect = self.menu.rect();
                 self.menu_owner = None;
                 self.damage(rect);
+                crate::log::info!("desktop", "context menu dismissed");
             }
             MenuEvent::Chosen(index) => {
                 let rect = self.menu.rect();
@@ -543,6 +578,7 @@ impl Desktop {
             self.damage(rect);
         }
         self.task_hover = hit;
+        crate::log::info!("desktop", "taskbar hover {hit:?}");
     }
 
     /// Recomputes the cursor shape after an event.

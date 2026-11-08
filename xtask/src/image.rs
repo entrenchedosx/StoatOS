@@ -110,6 +110,53 @@ fn walk(root: &Path, dir: &Path, builder: &mut tar::Builder) -> Result<()> {
     Ok(())
 }
 
+/// Returns the bytes Limine must load, with debug/symbol sections removed.
+///
+/// ELF section headers and everything outside the `PT_LOAD` segments are not
+/// needed to execute the kernel. They are the majority of a debug build, and
+/// Limine's loader runs out of memory before the kernel starts on a 128 MiB
+/// machine when the unstripped file is large. Keeping the target ELF intact
+/// preserves symbolization; only the boot copy is trimmed.
+pub fn boot_elf(elf: &[u8]) -> Result<Vec<u8>> {
+    const EHDR: usize = 64;
+    if elf.len() < EHDR || &elf[..4] != b"\x7fELF" || elf[4] != 2 || elf[5] != 1 {
+        return err("kernel is not a little-endian ELF64 file");
+    }
+    let word = |at: usize| -> u64 { u64::from_le_bytes(elf[at..at + 8].try_into().expect("checked ELF header")) };
+    let half = |at: usize| -> u16 { u16::from_le_bytes(elf[at..at + 2].try_into().expect("checked ELF header")) };
+    let phoff = usize::try_from(word(32)).map_err(|_| "ELF program header offset is too large")?;
+    let phentsize = usize::from(half(54));
+    let phnum = usize::from(half(56));
+    if phnum == 0 || phentsize < 56 {
+        return err("kernel ELF has no loadable program headers");
+    }
+    let mut end = 0usize;
+    for index in 0..phnum {
+        let at = phoff.checked_add(index * phentsize).ok_or("ELF program header table overflows")?;
+        if at.checked_add(56).is_none_or(|last| last > elf.len()) {
+            return err("kernel ELF program header table is truncated");
+        }
+        if u32::from_le_bytes(elf[at..at + 4].try_into().expect("checked header")) != 1 {
+            continue; // PT_NULL or metadata, not loaded into memory
+        }
+        let offset = usize::try_from(word(at + 8)).map_err(|_| "ELF segment offset is too large")?;
+        let size = usize::try_from(word(at + 32)).map_err(|_| "ELF segment size is too large")?;
+        end = end.max(offset.checked_add(size).ok_or("ELF segment end overflows")?);
+    }
+    if end == 0 || end > elf.len() {
+        return err("kernel ELF loadable segments are outside the file");
+    }
+    let mut boot = elf[..end].to_vec();
+    // Section headers are optional for execution. A zeroed offset, count and
+    // string-table index make the omission explicit and keep tools from
+    // following a dangling table past the end of the trimmed file.
+    boot[40..48].fill(0);
+    boot[58..60].fill(0);
+    boot[60..62].fill(0);
+    boot[62..64].fill(0);
+    Ok(boot)
+}
+
 /// A file to place on the EFI system partition.
 pub struct EspFile<'a> {
     /// Absolute path on the partition, e.g. `/EFI/BOOT/BOOTX64.EFI`.

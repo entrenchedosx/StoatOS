@@ -10,6 +10,7 @@ mod native;
 mod qemu;
 mod scenario;
 mod scenario02;
+mod scenario03;
 mod smoke;
 mod util;
 
@@ -40,6 +41,7 @@ COMMANDS:
     run         Build the image and boot it in QEMU
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
+    interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
     gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
     disk-fault  Boot a kernel whose disk stalls and verify timeout, reset and retry
     test        Run the host-side unit tests of all portable crates and xtask
@@ -160,6 +162,11 @@ fn real_main() -> Result<()> {
         "run" => run(&opts),
         "smoke" => smoke::run(&opts_for_smoke(&opts, false)),
         "smoke02" => smoke::run(&opts_for_smoke(&opts, true)),
+        "interactions" => {
+            let mut options = opts_for_smoke(&opts, false);
+            options.interactions = true;
+            smoke::run(&options)
+        }
         "gui-fault" => {
             let mut options = opts_for_smoke(&opts, true);
             options.gui_fault = true;
@@ -187,6 +194,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         existing_image: o.existing_image.clone(),
         resolution: o.resolution,
         graphical_apps,
+        interactions: false,
         gui_fault: false,
         disk_fault: false,
         data_mib: o.data_mib.unwrap_or(128),
@@ -345,16 +353,17 @@ pub fn build_image_with_resources(
     let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &extra_files)?;
     let conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
     let kernel = std::fs::read(&elf)?;
+    let boot_kernel = image::boot_elf(&kernel)?;
     let efi_bytes = std::fs::read(&efi)?;
 
     let esp = image::build_esp(
         &[
             image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
             image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
-            image::EspFile { path: "/boot/tigeros.elf", data: &kernel },
+            image::EspFile { path: "/boot/tigeros.elf", data: &boot_kernel },
             image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
         ],
-        ESP_SIZE_MIB.max((kernel.len() + initramfs.len() + efi_bytes.len()).div_ceil(1024 * 1024) + 16),
+        ESP_SIZE_MIB.max((boot_kernel.len() + initramfs.len() + efi_bytes.len()).div_ceil(1024 * 1024) + 16),
     )?;
     let disk = image::wrap_gpt(&esp)?;
 
@@ -364,7 +373,15 @@ pub fn build_image_with_resources(
     let path = out_dir.join(output_name.map_or_else(|| format!("tigeros-{profile}.img"), str::to_string));
     std::fs::write(&path, &disk)?;
     std::fs::write(out_dir.join("initramfs.tar"), &initramfs)?;
-    println!("kernel {} KiB, initramfs {} KiB, image {} MiB", kernel.len() / 1024, initramfs.len() / 1024, disk.len() / (1024 * 1024));
+    println!(
+        "kernel {} KiB (boot ELF {} KiB, saved {} KiB), initramfs {} KiB, boot payload {} KiB, image {} MiB",
+        kernel.len() / 1024,
+        boot_kernel.len() / 1024,
+        kernel.len().saturating_sub(boot_kernel.len()) / 1024,
+        initramfs.len() / 1024,
+        (boot_kernel.len() + initramfs.len()) / 1024,
+        disk.len() / (1024 * 1024)
+    );
     Ok(path)
 }
 

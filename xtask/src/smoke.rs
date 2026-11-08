@@ -26,6 +26,8 @@ pub struct Options {
     pub existing_image: Option<PathBuf>,
     pub resolution: Option<(u32, u32)>,
     pub graphical_apps: bool,
+    /// Run the focused desktop/Tiger Files real-input interaction scenario.
+    pub interactions: bool,
     /// Boot the GUI attach-fault build and run the focused failure scenario.
     pub gui_fault: bool,
     /// Boot the disk-stall build: the driver must time out, reset and retry.
@@ -274,7 +276,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     if opts.gui_fault {
         features.push("fault-test-gui-attach");
-    } else if !opts.graphical_apps {
+    } else if !opts.graphical_apps && !opts.interactions {
         features.push("legacy-desktop");
     }
     let image = match &opts.existing_image {
@@ -297,6 +299,8 @@ pub fn run(opts: &Options) -> Result<()> {
             "disk-fault"
         } else if opts.graphical_apps {
             "desktop02"
+        } else if opts.interactions {
+            "interactions"
         } else {
             "legacy-desktop"
         }),
@@ -343,6 +347,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let outcome = match opts.fault.as_deref() {
         Some(kind) => crate::scenario::run_fault(&mut guest, &shots, &mut report, kind),
         None if opts.gui_fault => crate::gui_fault::run(&mut guest, &shots, &mut report),
+        None if opts.interactions => crate::scenario03::run(&mut guest, &shots, &mut report, opts.reboot),
         None if opts.graphical_apps => crate::scenario02::run(&mut guest, &shots, &mut report, opts.reboot),
         None => crate::scenario::run(&mut guest, &shots, &mut report, opts.reboot),
     };
@@ -387,7 +392,9 @@ pub fn run(opts: &Options) -> Result<()> {
         let child = qemu::command(&config)?.spawn()?;
         second_boot_run = true;
         let mut guest = Guest { child, serial, absolute_pointer: opts.absolute_pointer };
-        let outcome = if opts.graphical_apps {
+        let outcome = if opts.interactions {
+            crate::scenario03::run_persistence(&mut guest, &shots, &mut report)
+        } else if opts.graphical_apps {
             crate::scenario02::run_persistence(&mut guest, &shots, &mut report)
         } else {
             crate::scenario::run_persistence(&mut guest, &shots, &mut report)
@@ -402,7 +409,7 @@ pub fn run(opts: &Options) -> Result<()> {
     println!("\n{} checks, {} failed", report.rows.len(), report.failures());
     println!("screenshots: {}", shots.display());
     let mut evidence = format!(
-        "TigerOS QEMU integration: {} checks, {} failed\nprofile={} tcg={} memory={} MiB fault={:?} reboot={}\nuserspace_graphics={} resolution={:?} data_size={} MiB second_boot={}\nboot_image_sha256={}\n",
+        "TigerOS QEMU integration: {} checks, {} failed\nprofile={} tcg={} memory={} MiB fault={:?} reboot={}\n        userspace_graphics={} interactions={} resolution={:?} data_size={} MiB second_boot={}\nboot_image_sha256={}\n",
         report.rows.len(),
         report.failures(),
         if opts.release { "release" } else { "debug" },
@@ -411,6 +418,7 @@ pub fn run(opts: &Options) -> Result<()> {
         opts.fault,
         opts.reboot,
         opts.graphical_apps,
+        opts.interactions,
         opts.resolution,
         opts.data_mib,
         second_boot_run,
@@ -419,7 +427,12 @@ pub fn run(opts: &Options) -> Result<()> {
     for (name, ok, detail) in &report.rows {
         evidence.push_str(&format!("[{}] {name} {detail}\n", if *ok { "PASS" } else { "FAIL" }));
     }
-    let scenario_name = opts.fault.as_deref().or(opts.gui_fault.then_some("gui-fault")).unwrap_or("desktop");
+    let scenario_name = opts
+        .fault
+        .as_deref()
+        .or(opts.gui_fault.then_some("gui-fault"))
+        .or(opts.interactions.then_some("interactions"))
+        .unwrap_or("desktop");
     std::fs::write(build.join(format!("test-results-{scenario_name}.txt")), &evidence)?;
     // Retain each configuration's real logs/screenshots when subsequent debug,
     // release, low-memory and fault runs update the convenient latest paths.

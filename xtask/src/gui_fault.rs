@@ -237,7 +237,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     d.report.check("the closed-handle overflow path ran", evicted > 0, format!("evicted={evicted}"));
-    d.report.check("every stress window closed again", probe_windows_closed(&stress, "GUI stress"), "");
+    // The probe reports PASS as soon as it destroys its last handle; the
+    // compositor still has to drain the close and log it. Wait for those real
+    // close records instead of sampling one instant after the PASS line.
+    let closed = wait_until(&mut d, mark, "every GUI stress window has closed", |tail| probe_windows_closed(tail, "GUI stress"));
+    d.report.check("every stress window closed again", closed.is_ok(), closed.err().map_or(String::new(), |error| error.to_string()));
     d.expect("the terminated child reports the kill status", mark, "gui-stress-child status=137");
 
     let mark = d.mark();

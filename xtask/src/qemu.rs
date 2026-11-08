@@ -244,6 +244,15 @@ impl Qmp {
         Ok(())
     }
 
+    /// Presses or releases one key without the timed auto-release of
+    /// `send-key`, so a modifier can stay held across a pointer action.
+    pub fn key_event(&mut self, qcode: &str, down: bool) -> Result<()> {
+        self.execute(&format!(
+            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{qcode}"}}}}}}]}}}}"#
+        ))?;
+        Ok(())
+    }
+
     /// Types an ASCII string (letters, digits, space, a few punctuation marks).
     pub fn type_text(&mut self, text: &str) -> Result<()> {
         for ch in text.chars() {

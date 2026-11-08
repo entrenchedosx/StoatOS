@@ -18,7 +18,7 @@ use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::ui::icons::{self, Glyph};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, Theme, palette};
-use crate::ui::widgets::{self, Interaction};
+use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const TOOLBAR_H: i32 = 48;
 const STATUS_H: i32 = 26;
@@ -146,6 +146,13 @@ struct Drag {
     copy: bool,
 }
 
+/// A rubber-band selection started on empty list space.
+struct SelectionBox {
+    start: Point,
+    current: Point,
+    reported: bool,
+}
+
 pub struct Files {
     cwd: String,
     entries: Vec<DirEntry>,
@@ -172,8 +179,13 @@ pub struct Files {
     menu_row: Option<usize>,
     ctrl_down: bool,
     shift_down: bool,
+    /// A Ctrl-click on an already-selected row is resolved on release, so
+    /// starting a Ctrl-drag does not remove that row from the payload first.
+    pending_toggle: Option<usize>,
     drag_start: Option<(Point, usize)>,
     drag: Option<Drag>,
+    selection_box: Option<SelectionBox>,
+    properties: Option<usize>,
     clipboard: Option<FileClipboard>,
     confirm_delete: bool,
 }
@@ -204,8 +216,11 @@ impl Files {
             menu_row: None,
             ctrl_down: false,
             shift_down: false,
+            pending_toggle: None,
             drag_start: None,
             drag: None,
+            selection_box: None,
+            properties: None,
             clipboard: None,
             confirm_delete: false,
         };
@@ -227,6 +242,9 @@ impl Files {
                 None => break,
             }
         }
+        let previous_selected = self.selected.and_then(|i| self.entries.get(i)).map(|entry| entry.name.clone());
+        let previous_selection: Vec<String> =
+            self.selection.iter().filter_map(|&i| self.entries.get(i)).map(|entry| entry.name.clone()).collect();
         self.storage_label = match crate::fs::with(|v| v.space(&self.cwd)) {
             Ok(space) => format!(
                 "{} · {} free",
@@ -243,18 +261,31 @@ impl Files {
                         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 });
                 self.entries = entries;
+                let names: Vec<&str> = self.entries.iter().map(|entry| entry.name.as_str()).collect();
+                crate::log::info!("files", "listed {} ({} items): {}", self.cwd, names.len(), names.join(", "));
             }
             Err(e) => {
                 self.entries.clear();
                 self.set_status(Tone::Error, format!("Cannot read {}: {e}", self.cwd));
             }
         }
-        self.selection.retain(|&i| i < self.entries.len());
-        if self.selected.is_some_and(|i| i >= self.entries.len()) {
-            self.selected = self.selection.last().copied();
-        }
+        // Selections survive a refresh by path, not by row index: creating,
+        // sorting or moving a file must not silently select a different item.
+        self.selection = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| previous_selection.iter().any(|name| name == &entry.name))
+            .map(|(i, _)| i)
+            .collect();
+        self.selected = previous_selected.and_then(|name| self.entries.iter().position(|entry| entry.name == name));
         if self.selected.is_none() {
             self.selected = self.selection.last().copied();
+        }
+        if let Some(selected) = self.selected
+            && !self.selection.contains(&selected)
+        {
+            self.selection.push(selected);
         }
         self.clamp_scroll();
         self.update_preview();
@@ -266,6 +297,10 @@ impl Files {
 
     fn is_selected(&self, index: usize) -> bool {
         self.selection.contains(&index)
+    }
+
+    fn log_selection(&self) {
+        crate::log::info!("files", "selection {} item(s): {}", self.selection.len(), self.selected_paths().join(", "));
     }
 
     fn toggle_selection(&mut self, index: usize) {
@@ -280,6 +315,7 @@ impl Files {
         }
         self.ensure_selection_visible();
         self.update_preview();
+        self.log_selection();
     }
 
     fn range_selection(&mut self, index: usize) {
@@ -289,9 +325,11 @@ impl Files {
         self.selected = Some(index);
         self.ensure_selection_visible();
         self.update_preview();
+        self.log_selection();
     }
 
     fn navigate(&mut self, target: &str, record: bool) {
+        self.properties = None;
         if !crate::fs::with(|v| v.is_dir(target)) {
             return self.set_status(Tone::Error, format!("{target} is not a directory"));
         }
@@ -422,6 +460,7 @@ impl Files {
             return self.set_status(Tone::Info, "Select files first");
         }
         let count = paths.len();
+        crate::log::info!("files", "clipboard {} item(s): {}", if cut { "cut" } else { "copied" }, paths.join(", "));
         self.clipboard = Some(FileClipboard { cut, paths });
         self.set_status(Tone::Info, format!("{} {count} item(s)", if cut { "Cut" } else { "Copied" }));
     }
@@ -444,7 +483,10 @@ impl Files {
             }
             let result = if clip.cut { crate::fs::with(|v| v.rename(src, &destination)) } else { copy_path(src, &destination) };
             match result {
-                Ok(()) => done += 1,
+                Ok(()) => {
+                    done += 1;
+                    crate::log::info!("files", "{} {src} to {destination}", if clip.cut { "moved" } else { "copied" });
+                }
                 Err(error) => {
                     first_error.get_or_insert_with(|| format!("{name}: {error}"));
                 }
@@ -464,10 +506,12 @@ impl Files {
 
     fn finish_drag(&mut self, drag: Drag) {
         let Some(index) = drag.target else {
+            crate::log::info!("files", "drop ignored: no folder under pointer ({} item(s))", drag.paths.len());
             return self.set_status(Tone::Info, "Drop on a folder to move or copy");
         };
         let Some(entry) = self.entries.get(index) else { return };
         if entry.kind != NodeKind::Directory {
+            crate::log::info!("files", "drop ignored: destination is not a folder");
             return self.set_status(Tone::Error, "That is not a folder");
         }
         let folder = entry.name.clone();
@@ -486,13 +530,17 @@ impl Files {
             }
             let result = if drag.copy { copy_path(src, &target) } else { crate::fs::with(|v| v.rename(src, &target)) };
             match result {
-                Ok(()) => done += 1,
+                Ok(()) => {
+                    done += 1;
+                    crate::log::info!("files", "{} {src} to {target}", if drag.copy { "copied" } else { "moved" });
+                }
                 Err(error) => {
                     first_error.get_or_insert_with(|| format!("{name}: {error}"));
                 }
             }
         }
         self.refresh();
+        crate::log::info!("files", "drop {} {done}/{} item(s) into {folder}", if drag.copy { "copied" } else { "moved" }, drag.paths.len());
         if let Some(i) = self.entries.iter().position(|entry| entry.name == folder) {
             self.selected = Some(i);
             self.selection = alloc::vec![i];
@@ -633,6 +681,7 @@ impl Files {
         self.selection = index.into_iter().collect();
         if changed {
             self.update_preview();
+            self.log_selection();
         }
         self.ensure_selection_visible();
     }
@@ -681,6 +730,71 @@ impl Files {
         scroll::thumb(track.h, self.entries.len() as i32, layout.visible_rows() as i32, self.scroll as i32)
     }
 
+    fn selection_rect(selection: &SelectionBox) -> Rect {
+        Rect::from_ltrb(
+            selection.start.x.min(selection.current.x),
+            selection.start.y.min(selection.current.y),
+            selection.start.x.max(selection.current.x),
+            selection.start.y.max(selection.current.y),
+        )
+    }
+
+    /// Selects every visible row touched by the rubber band.
+    fn select_in_box(&mut self, layout: &Layout, selection: &SelectionBox) {
+        let rect = Self::selection_rect(selection).intersection(&layout.rows_area);
+        let offset = usize::from(matches!(self.mode, Mode::Naming { .. }));
+        let first = self.scroll;
+        let last = (first + layout.visible_rows()).min(self.entries.len());
+        let mut selected = Vec::new();
+        for index in first..last {
+            let row =
+                Rect::new(layout.rows_area.x, layout.rows_area.y + (index - first + offset) as i32 * ROW_H, layout.rows_area.w, ROW_H);
+            if row.intersects(&rect) {
+                selected.push(index);
+            }
+        }
+        if selected == self.selection {
+            return;
+        }
+        self.selection = selected;
+        self.selected = self.selection.last().copied();
+        self.update_preview();
+        self.log_selection();
+    }
+
+    fn property_rects(&self) -> (Rect, Rect) {
+        let dialog = Rect::new((self.size.w - 420) / 2, (self.size.h - 250) / 2, 420, 250);
+        (dialog, Rect::new(dialog.right() - 106, dialog.bottom() - 48, 88, 32))
+    }
+
+    fn open_properties(&mut self) {
+        let Some(index) = self.selected else {
+            return self.set_status(Tone::Info, "Select an item to inspect first");
+        };
+        self.properties = Some(index);
+        let (dialog, close) = self.property_rects();
+        let name = self.entries.get(index).map_or("", |entry| entry.name.as_str());
+        crate::log::info!(
+            "files",
+            "properties opened for {name} dialog={},{},{},{} close={},{},{},{}",
+            dialog.x,
+            dialog.y,
+            dialog.w,
+            dialog.h,
+            close.x,
+            close.y,
+            close.w,
+            close.h
+        );
+    }
+
+    fn close_properties(&mut self, reason: &str) {
+        if let Some(index) = self.properties.take() {
+            let name = self.entries.get(index).map_or("", |entry| entry.name.as_str());
+            crate::log::info!("files", "properties closed for {name} ({reason})");
+        }
+    }
+
     fn key(&mut self, ev: KeyEvent, ctx: &mut AppCtx) {
         self.ctrl_down = ev.modifiers.ctrl();
         self.shift_down = ev.modifiers.shift();
@@ -696,8 +810,15 @@ impl Files {
                 return;
             }
         }
+        if self.properties.is_some() && matches!(ev.key, Key::Escape | Key::Enter | Key::KeypadEnter) {
+            self.close_properties("dismissed");
+            ctx.invalidate();
+            return;
+        }
         if ev.key == Key::Escape {
-            if self.drag.take().is_some() {
+            if let Some(drag) = self.drag.take() {
+                self.drag_start = None;
+                crate::log::info!("files", "drag cancelled with {} item(s)", drag.paths.len());
                 self.set_status(Tone::Info, "Drag cancelled");
                 return;
             }
@@ -889,7 +1010,7 @@ impl Files {
             }
             Target::NewFolder => self.begin_naming(true),
             Target::NewFile => self.begin_naming(false),
-            Target::Delete => self.delete_selected(),
+            Target::Delete => self.request_delete(),
             Target::Location => self.edit_location(),
             Target::Place(i) => self.navigate(PLACES[i].1, true),
             Target::Row(_) | Target::Scrollbar => {}
@@ -911,19 +1032,35 @@ impl Files {
             entries(MenuItem::new("Delete", "Del")),
             MenuItem::new("New folder", "Ctrl+N").separated(),
             MenuItem::new("Refresh", "F5"),
+            entries(MenuItem::new("Properties", "")),
         ]);
         let bounds = Rect::new(0, 0, self.size.w, self.size.h);
         self.menu.open(items, anchor, bounds);
         self.menu_row = self.selected;
-        crate::log::info!("files", "context menu opened row={:?} at ({},{})", self.menu_row, anchor.x, anchor.y);
+        let rect = self.menu.rect();
+        crate::log::info!(
+            "files",
+            "context menu opened row={:?} at ({},{}) rect={},{},{},{}",
+            self.menu_row,
+            anchor.x,
+            anchor.y,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h
+        );
     }
 
     fn menu_event(&mut self, event: MenuEvent, ctx: &mut AppCtx) {
         match event {
             MenuEvent::Ignored => {}
-            MenuEvent::Changed => ctx.invalidate(),
+            MenuEvent::Changed => {
+                crate::log::info!("files", "context menu highlight {:?}", self.menu.highlighted());
+                ctx.invalidate();
+            }
             MenuEvent::Dismissed => {
                 self.menu_row = None;
+                crate::log::info!("files", "context menu dismissed");
                 ctx.invalidate();
             }
             MenuEvent::Chosen(index) => {
@@ -941,6 +1078,7 @@ impl Files {
                         self.refresh();
                         self.set_status(Tone::Info, "Refreshed");
                     }
+                    8 => self.open_properties(),
                     _ => {}
                 }
                 ctx.invalidate();
@@ -956,9 +1094,38 @@ impl Files {
             self.menu_event(outcome, ctx);
             return;
         }
+        if self.properties.is_some() {
+            if ev.kind == PointerKind::ButtonDown(Button::Left) {
+                let (dialog, close) = self.property_rects();
+                if close.contains(p) {
+                    self.close_properties("closed");
+                } else if !dialog.contains(p) {
+                    self.close_properties("dismissed");
+                }
+                ctx.invalidate();
+            }
+            return;
+        }
         match ev.kind {
             PointerKind::Move => {
-                if self.drag.is_some() {
+                if let Some(selection) = &mut self.selection_box {
+                    if !ev.buttons.left() {
+                        self.selection_box = None;
+                    } else {
+                        selection.current = p;
+                        let threshold = (p.x - selection.start.x).abs().max((p.y - selection.start.y).abs()) >= 4;
+                        if threshold {
+                            let first = !selection.reported;
+                            selection.reported = true;
+                            let selection = SelectionBox { start: selection.start, current: selection.current, reported: true };
+                            self.select_in_box(&layout, &selection);
+                            if first {
+                                let rect = Self::selection_rect(&selection).intersection(&layout.rows_area);
+                                crate::log::info!("files", "selection rectangle started {}x{}", rect.w, rect.h);
+                            }
+                        }
+                    }
+                } else if self.drag.is_some() {
                     let target = match self.target_at(&layout, p) {
                         Some(Target::Row(i)) if self.entries.get(i).is_some_and(|entry| entry.kind == NodeKind::Directory) => Some(i),
                         _ => None,
@@ -973,9 +1140,18 @@ impl Files {
                 {
                     let paths = self.selected_paths();
                     if !paths.is_empty() {
-                        self.drag = Some(Drag { pos: p, paths, target: None, copy: self.ctrl_down });
+                        // Resolve the target from this move, not only from a later
+                        // one: a fast flick can cross the threshold and release
+                        // over the folder without another mouse-move event. The
+                        // same applies when the button is released below.
+                        let target = match self.target_at(&layout, p) {
+                            Some(Target::Row(i)) if self.entries.get(i).is_some_and(|entry| entry.kind == NodeKind::Directory) => Some(i),
+                            _ => None,
+                        };
+                        self.drag = Some(Drag { pos: p, paths, target, copy: self.ctrl_down });
                         self.last_click = None;
-                        crate::log::info!("files", "drag started with {} item(s)", self.drag.as_ref().map_or(0, |drag| drag.paths.len()));
+                        let drag = self.drag.as_ref().expect("drag was just created");
+                        crate::log::info!("files", "drag started {} item(s): {}", drag.paths.len(), drag.paths.join(", "));
                     }
                 }
                 if self.dragging_scrollbar.is_none() && self.drag.is_none() {
@@ -984,10 +1160,15 @@ impl Files {
             }
             PointerKind::ButtonDown(Button::Left) => {
                 self.pressed = self.target_at(&layout, p);
+                self.pending_toggle = None;
                 match self.pressed {
                     Some(Target::Row(i)) => {
                         if self.ctrl_down {
-                            self.toggle_selection(i);
+                            if self.is_selected(i) {
+                                self.pending_toggle = Some(i);
+                            } else {
+                                self.toggle_selection(i);
+                            }
                         } else if self.shift_down {
                             self.range_selection(i);
                         } else if !self.is_selected(i) {
@@ -1016,7 +1197,10 @@ impl Files {
                             self.dragging_scrollbar = Some(p.y - track.y - start);
                         }
                     }
-                    None if layout.rows_area.contains(p) && !self.ctrl_down && !self.shift_down => self.select(None),
+                    None if layout.rows_area.contains(p) && !self.ctrl_down && !self.shift_down => {
+                        self.select(None);
+                        self.selection_box = Some(SelectionBox { start: p, current: p, reported: false });
+                    }
                     _ => {}
                 }
             }
@@ -1030,12 +1214,27 @@ impl Files {
             }
             PointerKind::ButtonUp(Button::Left) => {
                 self.drag_start = None;
-                if let Some(drag) = self.drag.take() {
+                self.selection_box = None;
+                if let Some(mut drag) = self.drag.take() {
+                    self.pending_toggle = None;
+                    // The release itself is authoritative: even if the guest's
+                    // input stream contained no move event after the pointer
+                    // reached the folder, the button-up coordinates decide the
+                    // drop target.
+                    drag.target = match self.target_at(&layout, p) {
+                        Some(Target::Row(i)) if self.entries.get(i).is_some_and(|entry| entry.kind == NodeKind::Directory) => Some(i),
+                        _ => None,
+                    };
                     self.finish_drag(drag);
                     ctx.invalidate();
                     return;
                 }
                 let released = self.target_at(&layout, p);
+                if let Some(index) = self.pending_toggle.take()
+                    && matches!(released, Some(Target::Row(i)) if i == index)
+                {
+                    self.toggle_selection(index);
+                }
                 if let (Some(pressed), Some(released)) = (self.pressed, released)
                     && pressed == released
                     && !matches!(pressed, Target::Row(_) | Target::Scrollbar)
@@ -1199,12 +1398,48 @@ impl App for Files {
         };
         canvas.draw_text_in(Fonts::SMALL, Rect::new(12, layout.status.y, self.size.w - 24, STATUS_H), Align::Left, &text, color);
         self.paint_drag(canvas, theme);
-        // The menu is an overlay above the whole window content.
+        // Menus and the properties dialog are overlays above window content.
         self.menu.paint(canvas, theme);
+        if let Some(index) = self.properties
+            && let Some(entry) = self.entries.get(index)
+        {
+            self.paint_properties(canvas, entry, theme);
+        }
     }
 }
 
 impl Files {
+    fn paint_properties(&self, canvas: &mut Canvas, entry: &DirEntry, theme: &Theme) {
+        canvas.fill_rect(canvas.bounds(), Color::BLACK.with_alpha(130));
+        let (dialog, close) = self.property_rects();
+        canvas.fill_rect(dialog.translate(0, 3), Color::BLACK.with_alpha(100));
+        canvas.fill_rect(dialog, palette::SURFACE_RAISED);
+        canvas.stroke_rect(dialog, 1, palette::BORDER_STRONG);
+        canvas.fill_rect(Rect::new(dialog.x, dialog.y, dialog.w, 38), palette::SURFACE);
+        canvas.draw_text_in(
+            Fonts::BODY_MEDIUM,
+            Rect::new(dialog.x + 16, dialog.y, dialog.w - 32, 38),
+            Align::Left,
+            "Properties",
+            palette::TEXT,
+        );
+        let full = path::join(&self.cwd, &entry.name);
+        let writable = !(self.cwd == "/sys" || self.cwd.starts_with("/sys/"));
+        let mut y = dialog.y + 54;
+        let mut row = |label: &str, value: &str, canvas: &mut Canvas| {
+            canvas.draw_text_in(Fonts::CAPTION, Rect::new(dialog.x + 18, y, 74, 16), Align::Left, label, palette::TEXT_FAINT);
+            canvas.draw_text_in(Fonts::SMALL, Rect::new(dialog.x + 98, y - 1, dialog.w - 116, 18), Align::Left, value, palette::TEXT);
+            y += 26;
+        };
+        row("NAME", &entry.name, canvas);
+        row("TYPE", file_type(entry), canvas);
+        row("SIZE", &if entry.kind == NodeKind::Directory { String::from("Folder") } else { human::bytes(entry.size) }, canvas);
+        row("LOCATION", &self.cwd, canvas);
+        row("ACCESS", if writable { "read / write" } else { "read-only" }, canvas);
+        row("PATH", &full, canvas);
+        widgets::button(canvas, close, "Close", ButtonKind::Primary, Interaction::new(false, false), theme);
+    }
+
     fn paint_list(&self, canvas: &mut Canvas, layout: &Layout, theme: &Theme, focused: bool) {
         let list = layout.list;
         canvas.fill_rect(list, palette::SURFACE_SUNKEN);
@@ -1292,6 +1527,13 @@ impl Files {
             let track = self.scroll_track(layout);
             let hover = matches!(self.hover, Some(Target::Scrollbar)) || self.dragging_scrollbar.is_some();
             widgets::scrollbar(&mut view, track, Rect::new(track.x, track.y + start, track.w, len), hover, theme);
+        }
+        if let Some(selection) = &self.selection_box
+            && selection.reported
+        {
+            let rect = Self::selection_rect(selection).intersection(&layout.rows_area);
+            view.fill_rect(rect, theme.accent.with_alpha(28));
+            view.stroke_rect(rect, 1, theme.accent.with_alpha(180));
         }
     }
 

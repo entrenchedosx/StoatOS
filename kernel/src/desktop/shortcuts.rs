@@ -10,13 +10,34 @@ use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
+use tiger_input::{Button, PointerEvent, PointerKind};
 use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
 
 use crate::apps::AppKind;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::theme::{Fonts, Theme};
 
+fn encode_name(name: &str) -> String {
+    let mut encoded = String::with_capacity(name.len() * 2);
+    for byte in name.as_bytes() {
+        encoded.push_str(&format!("{byte:02x}"));
+    }
+    encoded
+}
+
+fn decode_name(encoded: &str) -> Option<String> {
+    if !encoded.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes =
+        (0..encoded.len()).step_by(2).map(|index| u8::from_str_radix(&encoded[index..index + 2], 16).ok()).collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
 pub const DESKTOP_DIR: &str = "/home/tiger/Desktop";
+/// Icon positions chosen by dragging, stored separately from display settings
+/// so changing wallpaper/accent cannot overwrite them.
+pub const LAYOUT_PATH: &str = "/home/tiger/tiger-desktop-layout.conf";
 const CELL_W: i32 = 96;
 const CELL_H: i32 = 100;
 const ICON: i32 = 52;
@@ -24,8 +45,21 @@ const MARGIN: i32 = 18;
 /// Two clicks on the same icon within this many milliseconds launch it.
 const DOUBLE_CLICK_MS: u64 = 500;
 const FILE_COL_X: i32 = 140;
-const FILE_COLS: usize = 6;
 const FILE_ROWS: usize = 6;
+const DRAG_THRESHOLD: i32 = 5;
+
+#[derive(Clone, Copy)]
+enum Icon {
+    App(usize),
+    File(usize),
+}
+
+struct IconDrag {
+    icon: Icon,
+    start: Point,
+    origin: Point,
+    moved: bool,
+}
 
 /// What a double-clicked desktop item should open.
 #[derive(Clone, Debug)]
@@ -40,13 +74,40 @@ pub struct Shortcuts {
     files: Vec<DirEntry>,
     selected_file: Option<usize>,
     last_file_click: Option<(usize, u64)>,
+    /// Position overrides for application shortcuts and the current files.
+    app_positions: Vec<Option<Point>>,
+    file_positions: Vec<Option<Point>>,
+    /// Positions are keyed by file name so sorting and recreation preserve them.
+    saved_files: Vec<(String, Point)>,
+    work_area: Rect,
+    drag: Option<IconDrag>,
 }
 
 impl Shortcuts {
-    pub fn new() -> Self {
+    pub fn new(work_area: Rect) -> Self {
         let _ = crate::fs::with(|v| v.create_dir(DESKTOP_DIR));
-        let mut shortcuts = Self { selected: None, last_click: None, files: Vec::new(), selected_file: None, last_file_click: None };
+        let mut shortcuts = Self {
+            selected: None,
+            last_click: None,
+            files: Vec::new(),
+            selected_file: None,
+            last_file_click: None,
+            app_positions: alloc::vec![None; AppKind::ALL.len()],
+            file_positions: Vec::new(),
+            saved_files: Vec::new(),
+            work_area,
+            drag: None,
+        };
+        shortcuts.load_layout();
         shortcuts.refresh();
+        let names: Vec<&str> = shortcuts.files.iter().map(|entry| entry.name.as_str()).collect();
+        let placed = shortcuts.saved_files.iter().filter(|(name, _)| names.contains(&name.as_str())).count();
+        crate::log::info!(
+            "desktop",
+            "desktop folder has {} item(s): {}; restored {placed} icon position(s)",
+            names.len(),
+            names.join(", ")
+        );
         shortcuts
     }
 
@@ -60,12 +121,89 @@ impl Shortcuts {
         Rect::new(FILE_COL_X + column as i32 * (CELL_W + 4), MARGIN + row as i32 * (CELL_H + 6), CELL_W, CELL_H)
     }
 
-    fn file_at(p: Point) -> Option<usize> {
-        (0..FILE_COLS * FILE_ROWS).find(|&i| Self::file_cell(i).contains(p))
+    fn app_rect(&self, index: usize) -> Rect {
+        let default = Self::cell(index);
+        let position = self.app_positions.get(index).copied().flatten().unwrap_or(default.origin());
+        Rect::new(position.x, position.y, CELL_W, CELL_H)
     }
 
-    fn at(p: Point) -> Option<usize> {
-        (0..AppKind::ALL.len()).find(|&i| Self::cell(i).contains(p))
+    fn file_rect(&self, index: usize) -> Rect {
+        let default = Self::file_cell(index);
+        let position = self.file_positions.get(index).copied().flatten().unwrap_or(default.origin());
+        Rect::new(position.x, position.y, CELL_W, CELL_H)
+    }
+
+    fn clamp_position(&self, mut position: Point) -> Point {
+        position.x = position.x.clamp(0, (self.work_area.w - CELL_W).max(0));
+        position.y = position.y.clamp(0, (self.work_area.h - CELL_H).max(0));
+        position
+    }
+
+    fn file_at(&self, p: Point) -> Option<usize> {
+        // Empty grid cells remain part of the desktop background, not an icon,
+        // even when a custom layout leaves holes.
+        (0..self.files.len()).find(|&i| self.file_rect(i).contains(p))
+    }
+
+    fn at(&self, p: Point) -> Option<usize> {
+        (0..AppKind::ALL.len()).find(|&i| self.app_rect(i).contains(p))
+    }
+
+    fn load_layout(&mut self) {
+        let text = match crate::fs::with(|v| v.read_to_string(LAYOUT_PATH)) {
+            Ok(text) => text,
+            Err(_) => return,
+        };
+        for line in text.lines() {
+            let mut fields = line.split('\t');
+            match fields.next() {
+                Some("app") => {
+                    let (Some(index), Some(x), Some(y)) = (
+                        fields.next().and_then(|v| v.parse::<usize>().ok()),
+                        fields.next().and_then(|v| v.parse::<i32>().ok()),
+                        fields.next().and_then(|v| v.parse::<i32>().ok()),
+                    ) else {
+                        continue;
+                    };
+                    let position = self.clamp_position(Point::new(x, y));
+                    if let Some(slot) = self.app_positions.get_mut(index) {
+                        *slot = Some(position);
+                    }
+                }
+                Some("file") => {
+                    let (Some(name), Some(x), Some(y)) = (
+                        fields.next().and_then(decode_name),
+                        fields.next().and_then(|v| v.parse::<i32>().ok()),
+                        fields.next().and_then(|v| v.parse::<i32>().ok()),
+                    ) else {
+                        continue;
+                    };
+                    let position = self.clamp_position(Point::new(x, y));
+                    if let Some(entry) = self.saved_files.iter_mut().find(|(saved, _)| saved == &name) {
+                        entry.1 = position;
+                    } else {
+                        self.saved_files.push((name, position));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn save_layout(&self) {
+        let mut text = String::from("# Tiger desktop icon layout\n");
+        for (index, position) in self.app_positions.iter().enumerate() {
+            if let Some(position) = position {
+                text.push_str(&format!("app\t{index}\t{}\t{}\n", position.x, position.y));
+            }
+        }
+        for (name, position) in &self.saved_files {
+            text.push_str(&format!("file\t{}\t{}\t{}\n", encode_name(name), position.x, position.y));
+        }
+        match crate::fs::with(|v| v.write_file(LAYOUT_PATH, text.as_bytes())) {
+            Ok(()) => crate::log::info!("desktop", "icon layout stored in {LAYOUT_PATH}"),
+            Err(error) => crate::log::warn!("desktop", "could not store icon layout: {error}"),
+        }
     }
 
     /// Reloads the desktop folder. Returns true when the visible list changed.
@@ -79,6 +217,11 @@ impl Shortcuts {
         let changed =
             entries.len() != self.files.len() || entries.iter().zip(&self.files).any(|(a, b)| a.name != b.name || a.kind != b.kind);
         self.files = entries;
+        self.file_positions = self
+            .files
+            .iter()
+            .map(|entry| self.saved_files.iter().find(|(name, _)| name == &entry.name).map(|(_, position)| *position))
+            .collect();
         if self.selected_file.is_some_and(|i| i >= self.files.len()) {
             self.selected_file = None;
         }
@@ -103,37 +246,133 @@ impl Shortcuts {
     }
 
     pub fn file_at_icon(&self, p: Point) -> Option<usize> {
-        Self::file_at(p).filter(|&i| i < self.files.len())
+        self.file_at(p)
     }
+
+    /// Tracks a press that may become an icon drag. Returns true while the
+    /// pointer belongs to an icon drag and must not reach the windows below.
+    pub fn pointer(&mut self, ev: PointerEvent, damage: &mut impl FnMut(Rect)) -> bool {
+        let p = Point::new(ev.x, ev.y);
+        let Some(drag) = self.drag.as_ref() else { return false };
+        let (icon, start, origin, moved) = (drag.icon, drag.start, drag.origin, drag.moved);
+        match ev.kind {
+            PointerKind::Move => {
+                if !moved && (p.x - start.x).abs().max((p.y - start.y).abs()) < DRAG_THRESHOLD {
+                    return false;
+                }
+                let old = self.icon_rect(icon);
+                if !moved {
+                    if let Some(drag) = &mut self.drag {
+                        drag.moved = true;
+                    }
+                    match icon {
+                        Icon::App(index) => {
+                            crate::log::info!("desktop", "started dragging shortcut {} at {},{}", AppKind::ALL[index].name(), old.x, old.y)
+                        }
+                        Icon::File(index) => {
+                            crate::log::info!("desktop", "started dragging file icon {} at {},{}", self.files[index].name, old.x, old.y)
+                        }
+                    }
+                }
+                let position = self.clamp_position(Point::new(origin.x + p.x - start.x, origin.y + p.y - start.y));
+                self.set_icon_position(icon, position);
+                damage(old);
+                damage(self.icon_rect(icon));
+                true
+            }
+            PointerKind::ButtonUp(Button::Left) => {
+                self.drag = None;
+                if moved {
+                    self.last_click = None;
+                    self.last_file_click = None;
+                    let rect = self.icon_rect(icon);
+                    match icon {
+                        Icon::App(index) => {
+                            crate::log::info!("desktop", "moved shortcut {} to ({}, {})", AppKind::ALL[index].name(), rect.x, rect.y)
+                        }
+                        Icon::File(index) => {
+                            let name = self.files.get(index).map_or("", |entry| entry.name.as_str());
+                            crate::log::info!("desktop", "moved file icon {name} to ({}, {})", rect.x, rect.y);
+                        }
+                    }
+                    self.save_layout();
+                    damage(rect);
+                    return true;
+                }
+                false
+            }
+            PointerKind::ButtonDown(_) => true,
+            _ => false,
+        }
+    }
+
+    fn icon_rect(&self, icon: Icon) -> Rect {
+        match icon {
+            Icon::App(index) => self.app_rect(index),
+            Icon::File(index) => self.file_rect(index),
+        }
+    }
+
+    fn set_icon_position(&mut self, icon: Icon, position: Point) {
+        match icon {
+            Icon::App(index) => {
+                if let Some(slot) = self.app_positions.get_mut(index) {
+                    *slot = Some(position);
+                }
+            }
+            Icon::File(index) => {
+                if let Some(slot) = self.file_positions.get_mut(index) {
+                    *slot = Some(position);
+                }
+                let Some(name) = self.files.get(index).map(|entry| entry.name.clone()) else { return };
+                if let Some(entry) = self.saved_files.iter_mut().find(|(saved, _)| saved == &name) {
+                    entry.1 = position;
+                } else {
+                    self.saved_files.push((name, position));
+                }
+            }
+        }
+    }
+
     /// Handles a primary-button press on the desktop background. Returns the
     /// application to launch on a double click; `damage` receives changed areas.
     pub fn press(&mut self, p: Point, now_ms: u64, damage: &mut impl FnMut(Rect)) -> Option<AppKind> {
-        let hit = Self::at(p);
+        let hit = self.at(p);
         if hit != self.selected {
             for i in self.selected.into_iter().chain(hit) {
-                damage(Self::cell(i));
+                damage(self.app_rect(i));
             }
             self.selected = hit;
         }
         let index = hit?;
         let launch = matches!(self.last_click, Some((last, at)) if last == index && now_ms.saturating_sub(at) <= DOUBLE_CLICK_MS);
         self.last_click = if launch { None } else { Some((index, now_ms)) };
+        self.drag = if launch {
+            None
+        } else {
+            Some(IconDrag { icon: Icon::App(index), start: p, origin: self.app_rect(index).origin(), moved: false })
+        };
         launch.then_some(AppKind::ALL[index])
     }
 
     /// Selects a file icon and, on a second click within the double-click
     /// interval, returns what should open. `damage` receives changed cells.
     pub fn press_file(&mut self, p: Point, now_ms: u64, damage: &mut impl FnMut(Rect)) -> Option<DesktopOpen> {
-        let hit = Self::file_at(p).filter(|&i| i < self.files.len());
+        let hit = self.file_at(p);
         if hit != self.selected_file {
             for i in self.selected_file.into_iter().chain(hit) {
-                damage(Self::file_cell(i));
+                damage(self.file_rect(i));
             }
             self.selected_file = hit;
         }
         let index = hit?;
         let launch = matches!(self.last_file_click, Some((last, at)) if last == index && now_ms.saturating_sub(at) <= DOUBLE_CLICK_MS);
         self.last_file_click = if launch { None } else { Some((index, now_ms)) };
+        self.drag = if launch {
+            None
+        } else {
+            Some(IconDrag { icon: Icon::File(index), start: p, origin: self.file_rect(index).origin(), moved: false })
+        };
         if !launch {
             return None;
         }
@@ -143,18 +382,19 @@ impl Shortcuts {
 
     /// Clears all desktop selections when a window takes focus.
     pub fn deselect(&mut self, damage: &mut impl FnMut(Rect)) {
+        self.drag = None;
         if let Some(i) = self.selected.take() {
-            damage(Self::cell(i));
+            damage(self.app_rect(i));
         }
         if let Some(i) = self.selected_file.take() {
-            damage(Self::file_cell(i));
+            damage(self.file_rect(i));
         }
     }
 
     pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
         let mut c = canvas.clipped(clip);
         for (i, kind) in AppKind::ALL.into_iter().enumerate() {
-            let cell = Self::cell(i);
+            let cell = self.app_rect(i);
             if !cell.intersects(&clip) {
                 continue;
             }
@@ -172,7 +412,7 @@ impl Shortcuts {
         }
 
         for (i, entry) in self.files.iter().enumerate() {
-            let cell = Self::file_cell(i);
+            let cell = self.file_rect(i);
             if !cell.intersects(&clip) {
                 continue;
             }
