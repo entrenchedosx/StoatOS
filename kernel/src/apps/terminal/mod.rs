@@ -167,10 +167,21 @@ impl Terminal {
         crate::log::info!("terminal", "exec: {text}");
 
         let mut out = Out::new();
+        let mut status: Option<(String, bool)> = None;
         let history: Vec<String> = self.editor.history().to_vec();
         let flow = {
             let mut shell = Shell { cwd: &mut self.cwd, history: &history, ctx };
-            commands::run(&command.args, &mut shell, &mut out)
+            match commands::external_plan(&command, shell.cwd) {
+                Some(Ok(plan)) => {
+                    status = commands::run_external(&plan, &mut shell, &mut out);
+                    Flow::Continue
+                }
+                Some(Err(message)) => {
+                    out.error(message);
+                    Flow::Continue
+                }
+                None => commands::run(&command.args, &mut shell, &mut out),
+            }
         };
         if flow == Flow::ClearScreen {
             self.lines.clear();
@@ -194,6 +205,9 @@ impl Terminal {
                     self.push(line);
                 }
             }
+        }
+        if let Some((line, ok)) = status {
+            self.push(Line::plain(line, if ok { palette::TEXT_DIM } else { palette::TERM_ERROR }));
         }
     }
 

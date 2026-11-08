@@ -13,6 +13,7 @@ pub mod bitmap;
 pub mod clock;
 pub mod cmdline;
 pub mod datetime;
+pub mod exec;
 pub mod fixedstr;
 pub mod human;
 pub mod kv;

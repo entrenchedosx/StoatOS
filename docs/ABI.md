@@ -1,4 +1,14 @@
-# TigerOS userspace ABI v1 (TigerOS 0.4 game extension)
+# TigerOS userspace ABI 1.1
+
+ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
+and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 1** (TigerOS 0.7) adds calls 57-72, the System V initial process
+stack, `PT_GNU_STACK` sizing and the `fs:0` thread pointer, so that ordinary C
+programs can run. A program learns what the kernel offers with `ABI_INFO` (57).
+The sections below up to [ABI 1.1 additions](#abi-11-additions) describe ABI 1.0
+and are still accurate.
+
+## ABI 1.0 (TigerOS 0.4 game extension)
 
 TigerOS native programs are separate, statically linked x86-64 ELF64 `ET_EXEC`
 files. They execute in Ring 3 with a private lower-half address space. The
@@ -86,6 +96,22 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 54 | DRAG_BEGIN | window handle, `TIGER-FILES/1` payload pointer/length, copy flag (0 move, 1 copy) | `0`; the kernel validates and owns a copy of the payload |
 | 55 | DRAG_GET | window handle, writable buffer, capacity | payload bytes; only the window selected as the destination |
 | 56 | DRAG_CANCEL | window handle | `0`; cancels a drag owned by that window |
+| 57 | ABI_INFO | writable pointer, exact size 64 | `0`; eight `u64`: major, minor, feature bits, max descriptors, max path, max argument bytes, max arguments, pipe capacity |
+| 58 | OPEN | path pointer, path length, flags, mode (ignored) | descriptor number |
+| 59 | CLOSE | descriptor | `0` |
+| 60 | READ | descriptor, writable buffer, length | bytes read (`0` = end of file); may be fewer than asked |
+| 61 | WRITE (descriptor) | descriptor, buffer, length | bytes written; at most 64 KiB per call, so a larger write returns a short count |
+| 62 | LSEEK | descriptor, signed offset, origin (0 set, 1 current, 2 end) | the new position |
+| 63 | FSTAT | descriptor, writable 40-byte `FileInfo`, exact size 40 | `0`; `kind` 2 = console, 3 = pipe |
+| 64 | DUP | descriptor | the lowest free descriptor, sharing the open file |
+| 65 | DUP2 | old, new | `new`; closes what `new` held |
+| 66 | READDIR | directory descriptor, writable buffer, capacity (at least 272) | bytes of 272-byte `DirRecord`s; `0` at the end |
+| 67 | SPAWNV | 104-byte spawn request, exact size 104 | new PID; see below |
+| 68 | CHDIR | path pointer, path length | `0` |
+| 69 | GETCWD | writable buffer, capacity | bytes written including the terminating NUL; `-34` if it does not fit |
+| 70 | PIPE | writable pointer to two `i32` | `0`; read end then write end |
+| 71 | CLOCK_GETTIME | clock (0 wall clock, 1 monotonic), writable 16-byte `{i64 seconds, u64 nanoseconds}` | `0` |
+| 72 | FCNTL | descriptor, command, argument | per command; see below |
 
 Errors use negative conventional values: `-1` not permitted (missing
 capability, or a process that is not the caller's child), `-2` absent
@@ -238,6 +264,88 @@ overhead within the per-call limit. One fully empty arena stays warm; additional
 empty arenas now return their pages. It remains a bounded `core`/`alloc` runtime,
 not a Rust standard-library port.
 
+## ABI 1.1 additions
+
+All ABI 1.1 errors are the negated Linux `errno` numbers; `tiger_protocol::abi::errno`
+lists them and `userland/libc/include/errno.h` uses the same values. Open flags
+(`O_CREAT 0100`, `O_EXCL 0200`, `O_TRUNC 01000`, `O_APPEND 02000`, `O_NONBLOCK 04000`,
+`O_DIRECTORY 0200000`, `O_CLOEXEC 02000000`) and the `lseek` origins are the Linux x86-64
+values as well. A host test compares the call numbers here with the C header
+(`userland/libc/include/tiger/syscall.h`).
+
+### Descriptors
+
+A process has at most 64 descriptors; the system has at most 512 open files and 32 pipes. A
+*descriptor* is a small number; the *open file* behind it holds the flags and the position.
+`DUP`, `DUP2`, `FCNTL(F_DUPFD)` and spawn inheritance make several descriptors share one open
+file and therefore one position, as POSIX specifies. The lowest free number is always chosen.
+Descriptors 0, 1 and 2 start as the console (standard input is the process's own input queue;
+output goes to the system log) unless the creating process redirected them. Every descriptor is
+closed when its process exits, crashes or is killed, and a pipe end held by a dead process stops
+counting at once. `/sys/files` reports the open files and pipes in the system.
+
+Files are identified **by path**: the VFS has no inode handle, so renaming or deleting an open file
+affects the holder. There are no hard or symbolic links.
+
+`OPEN` accepts `O_RDONLY`, `O_WRONLY`, `O_RDWR` with `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_APPEND`,
+`O_NONBLOCK`, `O_DIRECTORY` and `O_CLOEXEC`; any other bit, or access mode 3, is `-22`. Anything that
+could change a file (a write mode, `O_CREAT`, `O_TRUNC`) is held to the `/home` + `/tmp` write policy
+and fails with `-13` elsewhere, with `..` resolved first. A directory opens read-only and is read with
+`READDIR`; `.` and `..` are not listed and `LSEEK(fd, 0, SEEK_SET)` rewinds it. Relative paths resolve
+from the process's working directory, which starts as `/home/tiger`.
+
+`READ` and `WRITE` on files run on the filesystem worker like `READ_AT` does, so the caller sleeps
+while every other task keeps running, and a second operation on the same open file waits for the first.
+Writes of more than 256 bytes to the console are also handed to that worker, so a slow serial port does
+not hold interrupts off for the length of a large write.
+
+A pipe holds 4096 bytes. A write of at most 4096 bytes is all-or-nothing; a longer one writes what fits.
+A read on an empty pipe and a write on a full one block, unless the open file is non-blocking (`-11`).
+When every write end is closed a read returns `0` once the data is drained; writing with no read end left
+returns `-32` (`EPIPE`; there are no signals). Reading standard input blocks until another process
+delivers input with `SEND_INPUT` (29); it never reports end of file.
+
+`FCNTL`: `F_DUPFD (0)` duplicates to a number of at least `argument`; `F_GETFD`/`F_SETFD (1, 2)` read and
+set `FD_CLOEXEC` (recorded and reported, but there is no exec for it to act on); `F_GETFL`/`F_SETFL (3, 4)`
+read the flags and change `O_APPEND` and `O_NONBLOCK`. Anything else is `-22`.
+
+### SPAWNV
+
+`SPAWNV` creates a process from a 104-byte request of thirteen little-endian `u64`: `path_ptr`,
+`path_len`, `argv_ptr`, `argv_len`, `argc`, `env_ptr`, `env_len`, `envc`, `cwd_ptr`, `cwd_len`,
+`map_ptr`, `map_count` and `flags` (reserved, must be zero). `argv` and `env` are blocks of
+NUL-terminated strings with exactly `argc`/`envc` entries; `argc` must be 1-256, `envc` at most 128, and
+the two blocks together at most 32 KiB (larger is `-7`; a block whose string count differs from its count
+is `-22`). `cwd_len == 0` inherits the caller's directory; otherwise it must name a directory (`-2` or
+`-20`). `map` holds `map_count` (at most 16) pairs of `i32`, (child descriptor, caller descriptor): the
+child gets its own reference to the caller's open file at that number, and a caller descriptor of `-1`
+leaves the child's descriptor closed. Descriptors 0-2 that the map does not mention are inherited from the
+caller; no other descriptor is. The child starts with no capabilities, whatever its parent holds.
+
+Failures: `-2` no such file, `-21` a directory, `-8` not a loadable executable, `-7` arguments too long,
+`-9` a mapping that names a closed descriptor, `-22` a malformed request or a repeated child number, `-12`
+out of memory or no free process slot. `WAIT` (13) collects the status as before. The old `SPAWN` (9) is
+unchanged: the child gets `argv[0] = path`, an empty environment and fresh console descriptors. There is
+no `fork`, `exec` or `waitpid(-1)`.
+
+### Initial stack
+
+The kernel builds the System V x86-64 stack for every process. At entry `rsp` is 16-byte aligned and
+points at `argc`; above it are the `argv` pointers and a null, the `envp` pointers and a null, and the
+auxiliary vector (`AT_PAGESZ` = 4096, then `AT_NULL`); the strings are at the top of the stack. `rsp` at
+entry is therefore no longer `STACK_TOP - 8`; programs built with `tiger_rt::entry!` realign the stack
+themselves and are unaffected. The main stack is 64 KiB unless the ELF's `PT_GNU_STACK` `p_memsz` asks for
+16-512 KiB (`ld.lld -z stack-size=`); an executable stack is still refused. `fs:0` holds the thread pointer
+(the System V TLS self-pointer), so the address of a thread-local variable can be taken.
+
+### Resources and failure behaviour
+
+User mappings keep 512 frames (2 MiB) back for the kernel heap, so a process cannot take physical memory to
+the point where a system call cannot allocate: its allocation fails with `-12` while the kernel keeps
+working. Kernel buffers for user data are allocated fallibly. A process that crashes is ended with status
+128 plus the CPU exception vector and everything it held is released; `c-fdleak`, `c-crash` and `c-lowmem`
+in `cargo xtask ctest` check this inside the guest.
+
 ## Executable and memory contract
 
 The loader accepts little-endian x86-64 ELF64 version 1, System V ABI,
@@ -307,16 +415,18 @@ fn main() -> ! {
 The entry macro establishes SysV stack alignment before calling Rust. Panics
 print a diagnostic and exit with code 101. `tiger_rt::Pages` owns an allocation
 and releases it on drop; it offers checked Rust slices over mapped user pages.
-This is a small native runtime, not the Rust standard library or libc. There is no
-`std`, libc, pthread, signal, `mmap`, socket or dynamic-loader layer. `tiger-rt`
+This is a small native runtime, not the Rust standard library. There is no Rust
+`std`, pthread, signal, `mmap`, socket or dynamic-loader layer. C programs use the separate
+C library of [C_PROGRAMS.md](C_PROGRAMS.md), whose limits are listed in
+[POSIX_COMPATIBILITY.md](POSIX_COMPATIBILITY.md). `tiger-rt`
 provides only its documented wrappers, `thread`, `futex`, `sync`, `time`,
 `process`, `fs` and the bounded arena allocator. The optional `tiger-game` crate
 adds game-facing services on top of those calls: shared-buffer windows with
 full/damage presentation, decoded input edges, fixed-step frame timing, and bounded
 asset/save transfers. It adds no separate graphics ABI. Pointer lock, raw relative
 motion, fullscreen, audio and GPU access remain absent. `platform-demo` contains
-native probes for the clock and memory extensions. None of these interfaces is
-`std`, libc or POSIX compatibility.
+native probes for the clock and memory extensions. None of these Rust interfaces is
+`std` or POSIX compatibility; `tiger_rt::posix` wraps the ABI 1.1 calls.
 
 ## Included programs and evidence
 

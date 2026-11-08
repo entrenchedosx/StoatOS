@@ -359,6 +359,14 @@ pub fn build_image_with_resources(
     let root = util::repo_root();
     let mut app_bytes: Vec<(String, Vec<u8>)> =
         apps.iter().map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?))).collect::<Result<_>>()?;
+    // C programs available from the Terminal in every image (those the caller
+    // supplies itself, as the test image does, are not added twice).
+    for (name, path) in cbuild::demo_programs()? {
+        if extra_apps.iter().any(|(supplied, _)| *supplied == name) {
+            continue;
+        }
+        app_bytes.push((format!("/bin/{name}.elf"), std::fs::read(path)?));
+    }
     for (name, path) in extra_apps {
         if apps.iter().any(|(built_in, _)| built_in == name) {
             return err(format!("external app {name:?} collides with a built-in executable"));

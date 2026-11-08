@@ -47,6 +47,7 @@ const FIRST_BOOT: &[&str] = &[
     "process-memory",
     "lowmem",
     "many-processes",
+    "benchmarks",
     "zlib-example",
     "minigzip-files",
     "minigzip-streams",

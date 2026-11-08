@@ -636,6 +636,21 @@ static void test_process_memory(void)
            frames_heap * 4);
 }
 
+static void test_benchmarks(void)
+{
+    Capture c;
+    int ran = run("bench", NULL, NULL, NULL, -1, &c) == 0;
+    int complete = contains(&c, "console: longest system call during those writes");
+    char why[300];
+    explain(&c, why, sizeof why);
+    report("benchmarks", ran && c.status == 0 && complete, "%s", why);
+    for (char *line = strtok(c.text, "\n"); line; line = strtok(NULL, "\n")) {
+        if (strncmp(line, "bench: ", 7) == 0) {
+            printf("ctest: MEASURE %s\n", line + 7);
+        }
+    }
+}
+
 static void test_many_processes(void)
 {
     /* Twenty processes one after another... */
@@ -850,6 +865,7 @@ int main(void)
         test_process_memory();
         test_program("lowmem", "lowmem PASS");
         test_many_processes();
+        test_benchmarks();
         test_zlib_example();
         test_minigzip_files();
         test_minigzip_streams();

@@ -60,36 +60,18 @@ int creat(const char *path, mode_t mode)
     return open(path, O_WRONLY | O_CREAT | O_TRUNC);
 }
 
+/* F_GETFD/F_SETFD record close-on-exec, but there is no exec for it to act on.
+ * F_SETFL changes only O_APPEND and O_NONBLOCK. */
 int fcntl(int fd, int command, ...)
 {
-    switch (command) {
-    case F_GETFD:
-    case F_SETFD:
-        /* There is no exec, so close-on-exec has nothing to act on. */
-        return 0;
-    case F_DUPFD: {
+    long argument = 0;
+    if (command == F_DUPFD || command == F_SETFD || command == F_SETFL) {
         va_list arguments;
         va_start(arguments, command);
-        int minimum = va_arg(arguments, int);
+        argument = va_arg(arguments, int);
         va_end(arguments);
-        int held[64], count = 0, result = -1;
-        for (;;) {
-            int next = dup(fd);
-            if (next < 0 || next >= minimum) {
-                result = next;
-                break;
-            }
-            held[count++] = next;
-        }
-        while (count > 0) {
-            close(held[--count]);
-        }
-        return result;
     }
-    default:
-        errno = ENOSYS;
-        return -1;
-    }
+    return (int)__tiger_result(SYS(TIGER_SYS_FCNTL, fd, command, argument, 0));
 }
 
 int isatty(int fd)

@@ -126,6 +126,128 @@ const COMMANDS: &[Command] = &[
     Command { name: "exit", usage: "exit", help: "close this terminal", run: cmd_exit },
 ];
 
+/// Whether `name` is one of the Terminal's own commands.
+pub fn is_builtin(name: &str) -> bool {
+    COMMANDS.iter().any(|c| c.name == name)
+}
+
+/// The executable a command name refers to: a path (with or without `.elf`),
+/// a file in the working directory, or a program installed in `/bin` (also
+/// under its `c-` prefix, which marks programs built from C).
+pub fn program_path(cwd: &str, name: &str) -> Option<String> {
+    let is_program = |p: &str| fs::with(|v| v.metadata(p)).is_ok_and(|m| m.kind == NodeKind::File);
+    let mut candidates: Vec<String> = Vec::new();
+    if name.contains('/') {
+        let full = path::normalize(cwd, name).ok()?;
+        candidates.push(format!("{full}.elf"));
+        candidates.insert(0, full);
+    } else {
+        if let Ok(full) = path::normalize(cwd, name) {
+            candidates.push(format!("{full}.elf"));
+            candidates.insert(0, full);
+        }
+        candidates.push(format!("/bin/{name}.elf"));
+        candidates.push(format!("/bin/c-{name}.elf"));
+    }
+    candidates.into_iter().find(|candidate| is_program(candidate))
+}
+
+/// A command line that runs programs: the optional builtin that feeds the
+/// first program's standard input, the programs themselves, and a file
+/// for standard input.
+pub struct ExternalPlan {
+    pub builtin_first: Option<Vec<String>>,
+    pub stages: Vec<tiger_util::exec::Stage>,
+    pub input: Option<String>,
+}
+
+/// Decides whether a parsed line runs external programs. `None` means it is an
+/// ordinary builtin command (or an unknown name, which the builtin dispatcher
+/// reports). A pipeline or `<` always runs programs; its first stage may be a
+/// builtin whose output becomes the pipeline's input.
+pub fn external_plan(command: &tiger_util::cmdline::Command, cwd: &str) -> Option<Result<ExternalPlan, String>> {
+    let first = command.args.first()?;
+    let piped = !command.pipe.is_empty() || command.input.is_some();
+    let first_program = program_path(cwd, first);
+    if !piped && (is_builtin(first) || first_program.is_none()) {
+        return None;
+    }
+    let mut stages = Vec::new();
+    let mut builtin_first = None;
+    let mut all: Vec<&Vec<String>> = alloc::vec![&command.args];
+    all.extend(command.pipe.iter());
+    for (index, args) in all.iter().enumerate() {
+        match program_path(cwd, &args[0]) {
+            Some(path) => stages.push(tiger_util::exec::Stage { path, args: (*args).clone() }),
+            None if index == 0 && is_builtin(&args[0]) && !command.pipe.is_empty() => builtin_first = Some((*args).clone()),
+            None => return Some(Err(format!("{}: command not found", args[0]))),
+        }
+    }
+    if builtin_first.is_some() && command.input.is_some() {
+        return Some(Err(String::from("a builtin command cannot also read from a file with <")));
+    }
+    let input = match &command.input {
+        Some(name) => match resolve(cwd, name) {
+            Ok(full) => Some(full),
+            Err(e) => return Some(Err(format!("{name}: {e}"))),
+        },
+        None => None,
+    };
+    Some(Ok(ExternalPlan { builtin_first, stages, input }))
+}
+
+/// Runs a plan. The programs' output goes into `out` (so `>` works on it) and the
+/// returned line describes how the last program ended.
+pub fn run_external(plan: &ExternalPlan, shell: &mut Shell, out: &mut Out) -> Option<(String, bool)> {
+    let mut input = plan.input.clone();
+    let mut staged_input = None;
+    if let Some(builtin) = &plan.builtin_first {
+        let mut produced = Out::new();
+        run(builtin, shell, &mut produced);
+        let temporary = format!("/tmp/.terminal-pipe-{}", shell.ctx.now_ms);
+        if let Err(e) = fs::with(|v| v.write_file(&temporary, produced.to_plain_text().as_bytes())) {
+            out.error(format!("{temporary}: {e}"));
+            return None;
+        }
+        input = Some(temporary.clone());
+        staged_input = Some(temporary);
+    }
+    let result = crate::process::exec(&plan.stages, shell.cwd, input.as_deref(), None);
+    if let Some(temporary) = staged_input {
+        let _ = fs::with(|v| v.remove(&temporary));
+    }
+    let result = match result {
+        Ok(result) => result,
+        Err(message) => {
+            out.error(message);
+            return None;
+        }
+    };
+    let text = String::from_utf8_lossy(&result.output).into_owned();
+    for line in text.lines() {
+        out.line(line.trim_end_matches('\r'));
+    }
+    if result.truncated {
+        out.dim(format!("(output truncated at {} KiB)", tiger_util::exec::MAX_OUTPUT / 1024));
+    }
+    if result.timed_out {
+        out.error("timed out: the program was ended");
+    }
+    if let Some(first) = text.lines().next() {
+        // Programs write to a pipe, not the log; this keeps the first line of their
+        // output in the system log for diagnostics and for automated checks.
+        crate::log::info!("terminal", "output: {}", first.chars().take(160).collect::<String>());
+    }
+    let mut line = tiger_util::exec::describe_status(result.status());
+    if result.statuses.len() > 1 {
+        let all: Vec<String> = result.statuses.iter().map(|s| s.to_string()).collect();
+        line.push_str(&format!(" [stages: {}]", all.join(" ")));
+    }
+    let ok = result.status() == 0 && !result.timed_out;
+    crate::log::info!("terminal", "ran {} program(s): {line}", plan.stages.len());
+    Some((line, ok))
+}
+
 /// All command names (for tab completion).
 pub fn command_names() -> impl Iterator<Item = &'static str> {
     COMMANDS.iter().map(|c| c.name)
@@ -207,7 +329,8 @@ fn cmd_help(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     for c in COMMANDS {
         out.spans(alloc::vec![Span::new(format!("  {:<9}", c.name), palette::TERM_DIR), Span::new(c.help, palette::TERM_TEXT),]);
     }
-    out.dim("Redirect output with > or >>, quote with '...' or \"...\". Tab completes commands and paths.");
+    out.dim("Type a program name or path to run it with arguments; | pipes programs, < reads a file, > and >> write output.");
+    out.dim("Quote with '...' or \"...\". Tab completes commands and paths. 'run' starts a program without waiting for it.");
     Flow::Continue
 }
 

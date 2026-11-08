@@ -69,6 +69,24 @@ pub mod number {
     pub const DRAG_GET: usize = 55;
     /// Cancel a drag the caller started.
     pub const DRAG_CANCEL: usize = 56;
+    // ABI 1.1 (see `protocol::abi` and docs/ABI.md).
+    pub const ABI_INFO: usize = 57;
+    pub const OPEN: usize = 58;
+    pub const CLOSE: usize = 59;
+    pub const READ: usize = 60;
+    /// WRITE (1) is the ABI 1.0 console write; this is the descriptor write.
+    pub const FD_WRITE: usize = 61;
+    pub const LSEEK: usize = 62;
+    pub const FSTAT: usize = 63;
+    pub const DUP: usize = 64;
+    pub const DUP2: usize = 65;
+    pub const READDIR: usize = 66;
+    pub const SPAWNV: usize = 67;
+    pub const CHDIR: usize = 68;
+    pub const GETCWD: usize = 69;
+    pub const PIPE: usize = 70;
+    pub const CLOCK_GETTIME: usize = 71;
+    pub const FCNTL: usize = 72;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -639,6 +657,98 @@ pub mod process {
 
 pub mod fs {
     pub use super::{mkdir, read_at, read_dir, read_file, remove, rename, stat, sync, truncate, write_at, write_file};
+}
+
+/// ABI 1.1: file descriptors, pipes, argument-carrying spawn, working
+/// directory and clocks. Descriptors are small integers owned by the process;
+/// descriptors 0, 1 and 2 start as the console unless the parent redirected them.
+pub mod posix {
+    pub use super::protocol::abi::{SpawnSpec, open};
+    use super::{Error, Result, call, number, protocol::abi};
+
+    pub const FD_MAP_ENTRY: usize = abi::FD_MAP_ENTRY_BYTES;
+
+    pub fn abi_info() -> Result<abi::AbiInfo> {
+        let mut bytes = [0u8; abi::ABI_INFO_BYTES];
+        call(number::ABI_INFO, bytes.as_mut_ptr() as usize, bytes.len(), 0, 0)?;
+        Ok(abi::AbiInfo::from_bytes(&bytes))
+    }
+
+    /// Opens `path` with `flags` (see [`open`]); returns the descriptor.
+    pub fn open_file(path: &str, flags: u32) -> Result<usize> {
+        call(number::OPEN, path.as_ptr() as usize, path.len(), flags as usize, 0)
+    }
+
+    pub fn close(fd: usize) -> Result<()> {
+        call(number::CLOSE, fd, 0, 0, 0).map(|_| ())
+    }
+
+    pub fn read(fd: usize, buffer: &mut [u8]) -> Result<usize> {
+        call(number::READ, fd, buffer.as_mut_ptr() as usize, buffer.len(), 0)
+    }
+
+    pub fn write(fd: usize, bytes: &[u8]) -> Result<usize> {
+        call(number::FD_WRITE, fd, bytes.as_ptr() as usize, bytes.len(), 0)
+    }
+
+    pub fn lseek(fd: usize, offset: i64, whence: u64) -> Result<u64> {
+        call(number::LSEEK, fd, offset as usize, whence as usize, 0).map(|position| position as u64)
+    }
+
+    pub fn dup(fd: usize) -> Result<usize> {
+        call(number::DUP, fd, 0, 0, 0)
+    }
+
+    pub fn dup2(old: usize, new: usize) -> Result<usize> {
+        call(number::DUP2, old, new, 0, 0)
+    }
+
+    /// Creates a pipe and returns `(read end, write end)`.
+    pub fn pipe() -> Result<(usize, usize)> {
+        let mut fds = [0i32; 2];
+        call(number::PIPE, fds.as_mut_ptr() as usize, 0, 0, 0)?;
+        Ok((fds[0] as usize, fds[1] as usize))
+    }
+
+    pub fn fcntl(fd: usize, command: u64, argument: usize) -> Result<usize> {
+        call(number::FCNTL, fd, command as usize, argument, 0)
+    }
+
+    /// Makes reads and writes on `fd` return `-11` instead of waiting.
+    pub fn set_nonblocking(fd: usize, nonblocking: bool) -> Result<()> {
+        let flags = fcntl(fd, abi::fcntl::F_GETFL, 0)? as u32;
+        let wanted = if nonblocking { flags | open::O_NONBLOCK } else { flags & !open::O_NONBLOCK };
+        fcntl(fd, abi::fcntl::F_SETFL, wanted as usize).map(|_| ())
+    }
+
+    pub fn chdir(path: &str) -> Result<()> {
+        call(number::CHDIR, path.as_ptr() as usize, path.len(), 0, 0).map(|_| ())
+    }
+
+    /// Copies the working directory (without the terminating NUL) into `buffer`.
+    pub fn getcwd(buffer: &mut [u8]) -> Result<usize> {
+        call(number::GETCWD, buffer.as_mut_ptr() as usize, buffer.len(), 0, 0).map(|length| length.saturating_sub(1))
+    }
+
+    /// Spawns a process from an already built request; see [`SpawnSpec`].
+    ///
+    /// # Safety
+    /// Every pointer in `spec` must stay valid for the call and describe the
+    /// lengths and counts it carries. The kernel validates them, so a mistake is
+    /// an error return, not memory unsafety, but the contract is the caller's.
+    pub unsafe fn spawnv_raw(spec: &SpawnSpec) -> Result<usize> {
+        let bytes = spec.to_bytes();
+        call(number::SPAWNV, bytes.as_ptr() as usize, bytes.len(), 0, 0)
+    }
+
+    /// Seconds and nanoseconds on clock 0 (wall clock) or 1 (monotonic).
+    pub fn clock_gettime(clock: u64) -> Result<(i64, u32)> {
+        let mut out = [0u8; 16];
+        call(number::CLOCK_GETTIME, clock as usize, out.as_mut_ptr() as usize, 0, 0)?;
+        let seconds = i64::from_le_bytes(out[..8].try_into().map_err(|_| Error(-22))?);
+        let nanos = u64::from_le_bytes(out[8..].try_into().map_err(|_| Error(-22))?);
+        Ok((seconds, nanos as u32))
+    }
 }
 
 /// Declare a freestanding process entry. The kernel supplies a user stack;

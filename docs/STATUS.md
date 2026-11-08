@@ -61,7 +61,7 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Exit, kill, PID and metadata | PARTIAL | 160 task slots (desktop, two kernel threads, 31 process leaders, up to 16 threads per process), monotonic PID/TID; thread join releases its stack and TLS; process status retained until collected; no credentials/job control |
 | Memory allocation/free and cleanup | WORKING | private zeroed pages, first-fit reuse, 128 reuse cycles; exact free-frame accounting on inactive-space destruction |
 | Native Rust runtime | PARTIAL | tiger-rt wrappers, entry/panic, Pages, threads, TLS startup, futex, Mutex/Condvar, time and filesystem helpers; not std/libc or a general heap allocator |
-| Standard input/output | PARTIAL | stdout serial/dmesg; 256-byte nonblocking stdin routed by terminal/process adapter, tested end-to-end; no tty |
+| Standard input/output | PARTIAL | ABI 1.0: stdout serial/dmesg; 256-byte nonblocking stdin routed by terminal/process adapter. ABI 1.1 adds descriptors 0-2 with redirection and pipes (below); no tty, no line discipline, console input never reports end of file |
 | Graphical IPC (surface protocol v1) | WORKING | all six desktop apps are Ring 3 clients: process-owned windows, 64-event bounded queues, focus/resize/close/overflow events, handle ownership; smoke02 (140 checks) and the hostile `gui-probe`/`gui-flood` clients. Pixels travel by validated copied tiles (the fallback) or through shared buffers (next row) |
 | Shared-memory window surfaces | WORKING | two buffers in one contiguous run mapped user RW+NX; flip protocol (compositor reads only the front buffer, client draws only the back one), banded compositor read with restart on flip, reference-counted frames freed after window destroy, process exit, kill or crash, kernel-copy-free present. `surface-probe` (hostile client: invalid/foreign/stale handles, malformed and overflowing requests, wrong-buffer presents, kernel calls given pointers into a surface, quota, 40-cycle churn, NX execute, use after destroy, crash and exit while mapped) passes in smoke02; all six apps use it by default. Measured effect in [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md). Limits: one CPU (the no-concurrent-access argument relies on it), memory per window is unchanged (two buffers either way), no shared surfaces between processes, resize shows the carried-over old pixels until the client redraws, no GPU or dmabuf-style import |
 | Process capabilities | WORKING | kill/power/launch/settings refused with `-1` for unprivileged processes; input only to own children; `cap-test` from Ring 3 |
@@ -69,6 +69,36 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Resource exhaustion | WORKING | memory window, 31-process-leader table and window/surface budget fail with errors and recover, frames return (`exhaust-test`, TCG 512 MiB; also run at 128 MiB, see VALIDATION.md) |
 | Fault containment | PARTIAL | tested supervisor/null/text/NX/SYSCALL/CLI faults and a crash with an open window; faults in the kernel-hosted desktop, compositor or drivers, and kernel allocation exhaustion, remain fatal |
 | Extended CPU state | PARTIAL | per-thread IA32_FS_BASE and FS-relative TLS work; FSGSBASE remains disabled for userspace and AVX/XSAVE are unavailable |
+
+## C programs and the POSIX-style runtime (0.7)
+
+Evidence: `cargo xtask ctest` (guest-side `ctest: PASS` lines, two boots on one data disk), host unit tests,
+and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.md),
+[POSIX_COMPATIBILITY.md](POSIX_COMPATIBILITY.md), [ABI.md](ABI.md#abi-11-additions).
+
+| Feature | Status | Evidence / limits |
+| --- | --- | --- |
+| ABI 1.1 (calls 57-72, `ABI_INFO`) | WORKING | all of 0-56 unchanged; `abi-info` guest check; C header and Rust numbers compared by a host test |
+| File descriptor table (open, close, read, write, lseek, fstat, dup, dup2, fcntl, readdir) | WORKING | 64 per process, 512 system-wide, shared positions across `dup`/inheritance, lowest-number reuse, `EBADF` on stale or out-of-range numbers (26 host tests in `tiger-fd`; `fdtest`, `fileio`, `badptr` in the guest). Files are identified by path (no inode handle) |
+| Descriptor cleanup on exit, crash and kill | WORKING | `descriptor-cleanup-exit/-crash/-kill`: `/sys/files` counts return to the starting values |
+| Pipes (blocking, non-blocking, EOF, `EPIPE`) | WORKING | 4 KiB buffer, 32 per system; 20,000 bytes between two processes, a 50,000-byte file through a pipe, redirection to a file. No `select`/`poll` |
+| `SPAWNV` with argv, environment, working directory and descriptor map | WORKING | `arguments-environment-cwd`, `cwd-inherited`, `spawn-failures`, `badptr` (malformed requests) |
+| System V initial stack, `PT_GNU_STACK` size, `fs:0` thread pointer | WORKING | `args`, `misc` (`&errno` needs `fs:0`), host tests of the layout builder and the ELF parser |
+| Per-process working directory | WORKING | `fileio`, `args` |
+| Wall-clock and monotonic `CLOCK_GETTIME` | WORKING | `misc`; wall time is the RTC read once at boot plus uptime |
+| C library (`userland/libc`) | PARTIAL | WORKING for what POSIX_COMPATIBILITY.md lists as such; not ISO C or POSIX conformant: no libm, wide characters, locales, signals, threads, sockets, `mmap` |
+| clang/lld build (`cargo xtask cbuild`) | WORKING | warning-free under `-Wall -Wextra -Werror`; every ELF is checked against the loader rules |
+| C programs in QEMU (hello, arguments, file I/O, heap, formatting, descriptors, hostile pointers, processes) | WORKING | `cargo xtask ctest`: see VALIDATION.md for the counts |
+| Crash containment for C programs (null, kernel address, divide, invalid opcode, text write, stack overflow, `abort`, privileged instruction) | WORKING | `crashes-contained`: statuses 142, 142, 128, 134, 142, 142, 134, 141; later processes start normally |
+| Malformed executables | WORKING | `malformed-executables`: 117 damaged copies of a real ELF; the kernel refused most and ended the rest, then kept running |
+| Process isolation | WORKING | `process-isolation`: two processes map their heap at the same virtual address and each keeps its own bytes while the other runs |
+| Low-memory behaviour | WORKING | `lowmem`: hog processes take all but the kernel's 512-frame reserve; allocation fails with `ENOMEM`, kernel services and the desktop keep working, spawn fails cleanly, everything is returned |
+| Persistence of C-written files across a hard stop | WORKING | `persistence-written` (boot 1) then `persistence-verified-after-restart` (boot 2): 300,018 bytes verified byte for byte |
+| Third-party C software (zlib 1.4 library, `example`, `minigzip`) | WORKING | unmodified source, SHA-256 verified; `zlib-example`, `minigzip-files`, `minigzip-streams` |
+| Terminal: run programs with arguments, wait, exit status, `|`, `<`, `>`, `>>`, builtin as first pipeline stage | WORKING | smoke02 steps drive the real Terminal with emulated keys. At most 10 s per command; no job control, `&&`, `;`, variables or globbing |
+| Terminal in the kernel-hosted `--legacy` desktop | NOT IMPLEMENTED | reports that external programs need the isolated desktop |
+| `fork`, `exec`, signals, C threads (`pthread`), sockets, `mmap`, dynamic linking | NOT IMPLEMENTED | |
+| Linux binary compatibility | NOT IMPLEMENTED | not a goal of this release |
 
 ## Native platform (0.4, including the game extension)
 
@@ -157,7 +187,7 @@ Tiger About.
 
 USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
 a general kernel-thread API (only the filesystem worker can block), IOAPIC routing,
-dynamic linking, Rust std/libc/POSIX threads, signals, `mmap`, shared surfaces between processes,
+dynamic linking, Rust std, POSIX threads, signals, `mmap`, `fork`/`exec`, shared surfaces between processes,
 desktop-shortcut-initiated file drags, modification-time sorting, per-user
 permissions, a host-compatible data filesystem and crash-consistency guarantees.
 See [ROADMAP.md](ROADMAP.md).

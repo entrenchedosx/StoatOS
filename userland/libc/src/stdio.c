@@ -223,6 +223,44 @@ char *fgets(char *buffer, int size, FILE *f)
     return buffer;
 }
 
+ssize_t getdelim(char **line, size_t *capacity, int delimiter, FILE *f)
+{
+    if (!line || !capacity) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t length = 0;
+    for (;;) {
+        int c = fgetc(f);
+        if (c == EOF) {
+            if (length == 0 || ferror(f)) {
+                return -1;
+            }
+            break;
+        }
+        if (length + 2 > *capacity) {
+            size_t wanted = *capacity ? *capacity * 2 : 128;
+            char *grown = realloc(*line, wanted);
+            if (!grown) {
+                return -1;
+            }
+            *line = grown;
+            *capacity = wanted;
+        }
+        (*line)[length++] = (char)c;
+        if (c == delimiter) {
+            break;
+        }
+    }
+    (*line)[length] = 0;
+    return (ssize_t)length;
+}
+
+ssize_t getline(char **line, size_t *capacity, FILE *f)
+{
+    return getdelim(line, capacity, '\n', f);
+}
+
 size_t fread(void *buffer, size_t size, size_t count, FILE *f)
 {
     size_t total;

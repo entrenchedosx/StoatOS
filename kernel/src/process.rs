@@ -841,6 +841,18 @@ fn shell_request(request: crate::apps::Request) -> Result<i64, i64> {
     Ok(0)
 }
 
+/// The Terminal runs external programs through this call. The kernel-hosted
+/// legacy desktop has no per-process descriptors of its own to hand to a child,
+/// so it reports that instead of pretending.
+pub fn exec(
+    _stages: &[tiger_util::exec::Stage],
+    _cwd: &str,
+    _stdin_path: Option<&str>,
+    _timeout_ms: Option<u64>,
+) -> Result<tiger_util::exec::ExecResult, String> {
+    Err(String::from("external programs need the isolated desktop (not available in --legacy mode)"))
+}
+
 pub fn kill(pid: u64) -> Result<(), &'static str> {
     if pid == 0 {
         return Err("cannot terminate desktop");
@@ -1047,7 +1059,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     let result: Result<i64, i64> = (|| {
         match frame.rax {
             0 => Ok(1),
-            57..=71 => posix::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            57..=72 => posix::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             1 => {
                 let bytes = user_bytes(&s, a, b)?;
                 let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;

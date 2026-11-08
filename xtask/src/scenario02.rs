@@ -395,6 +395,40 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.type_line("echo desktop-survived")?;
     d.expect("desktop and Terminal remain usable after process fault", mark, "terminal: exec: echo desktop-survived");
+
+    // C programs run from the Terminal: arguments, exit status, crashes, pipes and redirection.
+    for (command, label, expected) in [
+        ("c-hello", "the Terminal runs a C program by name and waits for it", "terminal: ran 1 program(s): exit status 0"),
+        ("c-exitcode 7", "the Terminal reports a C program's exit status", "terminal: ran 1 program(s): exit status 7"),
+        (
+            "c-crash null",
+            "the Terminal reports a crashed C program without disturbing the desktop",
+            "exit status 142 (crashed: page fault)",
+        ),
+        ("c-args one two", "the Terminal passes arguments to a C program", "terminal: output: argc=3"),
+        (
+            "c-gen 9000 | c-count > /tmp/terminal-pipe.txt",
+            "the Terminal connects two C programs with a pipe and redirects the result",
+            "terminal: output: bytes=9000 lines=0 pattern=ok",
+        ),
+        (
+            "echo piped through the terminal | c-upper",
+            "a Terminal builtin feeds a C program through a pipe",
+            "terminal: output: PIPED THROUGH THE TERMINAL",
+        ),
+        (
+            "c-wc < /etc/motd",
+            "the Terminal redirects a file into a C program's standard input",
+            "terminal: ran 1 program(s): exit status 0",
+        ),
+    ] {
+        let mark = d.mark();
+        d.type_line(command)?;
+        d.expect(label, mark, expected);
+    }
+    let mark = d.mark();
+    d.type_line("echo after-c-programs")?;
+    d.expect("the Terminal keeps working after running C programs", mark, "terminal: exec: echo after-c-programs");
     let mark = d.mark();
     d.type_line("run /bin/gui-probe.elf")?;
     let probes = d.guest.wait_after(mark, "gui isolation probes PASS ownership dimensions pointers crash cleanup", Duration::from_secs(90));

@@ -1,5 +1,5 @@
-//! Command-line parsing for the Tiger Terminal: quoting, escapes and output
-//! redirection (`>` / `>>`).
+//! Command-line parsing for the Tiger Terminal: quoting, escapes, output
+//! redirection (`>` / `>>`), input redirection (`<`) and pipelines (`|`).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,9 +15,13 @@ pub struct Redirect {
 /// A parsed command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Command {
-    /// Command name followed by its arguments.
+    /// Command name followed by its arguments (the first stage of a pipeline).
     pub args: Vec<String>,
     pub redirect: Option<Redirect>,
+    /// Standard input for the first stage (`< file`).
+    pub input: Option<String>,
+    /// The later stages of `a | b | c`, each a name followed by arguments.
+    pub pipe: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +29,8 @@ pub enum ParseError {
     UnterminatedQuote,
     MissingRedirectTarget,
     TrailingEscape,
+    /// A `|` with no command before or after it.
+    EmptyPipeStage,
 }
 
 impl fmt::Display for ParseError {
@@ -33,6 +39,7 @@ impl fmt::Display for ParseError {
             Self::UnterminatedQuote => "unterminated quote",
             Self::MissingRedirectTarget => "missing file name after redirection",
             Self::TrailingEscape => "line ends with a backslash",
+            Self::EmptyPipeStage => "missing command next to |",
         })
     }
 }
@@ -41,6 +48,8 @@ impl fmt::Display for ParseError {
 enum Token {
     Word(String),
     Redirect { append: bool },
+    Input,
+    Pipe,
 }
 
 fn tokenize(line: &str) -> Result<Vec<Token>, ParseError> {
@@ -101,6 +110,13 @@ fn tokenize(line: &str) -> Result<Vec<Token>, ParseError> {
                 }
                 tokens.push(Token::Redirect { append });
             }
+            '<' | '|' => {
+                if in_word {
+                    tokens.push(Token::Word(core::mem::take(&mut word)));
+                    in_word = false;
+                }
+                tokens.push(if c == '<' { Token::Input } else { Token::Pipe });
+            }
             c => {
                 in_word = true;
                 word.push(c);
@@ -117,14 +133,39 @@ fn tokenize(line: &str) -> Result<Vec<Token>, ParseError> {
 pub fn parse(line: &str) -> Result<Command, ParseError> {
     let mut command = Command::default();
     let mut tokens = tokenize(line)?.into_iter();
+    let mut stage: Vec<String> = Vec::new();
+    let mut piped = false;
     while let Some(token) = tokens.next() {
         match token {
-            Token::Word(w) => command.args.push(w),
+            Token::Word(w) => stage.push(w),
             Token::Redirect { append } => match tokens.next() {
                 Some(Token::Word(target)) => command.redirect = Some(Redirect { append, target }),
                 _ => return Err(ParseError::MissingRedirectTarget),
             },
+            Token::Input => match tokens.next() {
+                Some(Token::Word(target)) => command.input = Some(target),
+                _ => return Err(ParseError::MissingRedirectTarget),
+            },
+            Token::Pipe => {
+                if stage.is_empty() {
+                    return Err(ParseError::EmptyPipeStage);
+                }
+                if piped {
+                    command.pipe.push(core::mem::take(&mut stage));
+                } else {
+                    command.args = core::mem::take(&mut stage);
+                    piped = true;
+                }
+            }
         }
+    }
+    if piped {
+        if stage.is_empty() {
+            return Err(ParseError::EmptyPipeStage);
+        }
+        command.pipe.push(stage);
+    } else {
+        command.args = stage;
     }
     Ok(command)
 }
@@ -172,7 +213,27 @@ mod tests {
     }
 
     #[test]
+    fn pipelines_and_input_redirection() {
+        let c = parse("c-gen 100 | c-count").unwrap();
+        assert_eq!(c.args, ["c-gen", "100"]);
+        assert_eq!(c.pipe, [vec!["c-count".to_string()]]);
+        let c = parse("a x|b y | c > out.txt < in.txt").unwrap();
+        assert_eq!(c.args, ["a", "x"]);
+        assert_eq!(c.pipe, [vec!["b".to_string(), "y".to_string()], vec!["c".to_string()]]);
+        assert_eq!(c.redirect, Some(Redirect { append: false, target: "out.txt".into() }));
+        assert_eq!(c.input.as_deref(), Some("in.txt"));
+        let c = parse("cat < /etc/motd").unwrap();
+        assert_eq!((c.args.as_slice(), c.input.as_deref(), c.pipe.len()), (&["cat".to_string()][..], Some("/etc/motd"), 0));
+        assert!(parse("echo hi").unwrap().pipe.is_empty());
+        assert_eq!(args(r#"echo "a|b" 'c<d' e\|f"#), ["echo", "a|b", "c<d", "e|f"], "quoted and escaped metacharacters stay words");
+    }
+
+    #[test]
     fn errors() {
+        assert_eq!(parse("| b"), Err(ParseError::EmptyPipeStage));
+        assert_eq!(parse("a |"), Err(ParseError::EmptyPipeStage));
+        assert_eq!(parse("a | | b"), Err(ParseError::EmptyPipeStage));
+        assert_eq!(parse("a <"), Err(ParseError::MissingRedirectTarget));
         assert_eq!(parse("echo 'oops"), Err(ParseError::UnterminatedQuote));
         assert_eq!(parse("echo \"oops"), Err(ParseError::UnterminatedQuote));
         assert_eq!(parse("echo hi >"), Err(ParseError::MissingRedirectTarget));

@@ -108,6 +108,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
         }
         sys::PIPE => pipe(s, leader, a),
         sys::CLOCK_GETTIME => clock_gettime(s, a),
+        sys::FCNTL => fcntl(s, leader, a),
         _ => Err(ENOSYS),
     }
 }
@@ -560,6 +561,40 @@ fn pipe(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
         return Err(EFAULT);
     }
     Ok(0)
+}
+
+/// `fcntl`: duplicate with a minimum number, and read or change the descriptor
+/// and open-file flags. Close-on-exec is recorded and reported, but there is no
+/// exec for it to act on. Only `O_APPEND` and `O_NONBLOCK` can change.
+fn fcntl(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    use abi::fcntl::{F_DUPFD, F_GETFD, F_GETFL, F_SETFD, F_SETFL};
+    let (fd, command, argument) = (a[0], a[1], a[2]);
+    match command {
+        F_DUPFD => {
+            let minimum = usize::try_from(argument).ok().filter(|&m| m < tiger_fd::MAX_FDS).ok_or(EINVAL)?;
+            let (files, table) = parts(s, leader)?;
+            tiger_fd::dup(files, table, fd, minimum).map(|new| new as i64)
+        }
+        F_GETFD => {
+            let entry = s.tasks[leader].fds.as_deref().ok_or(EBADF)?.get(fd)?;
+            Ok(if entry.cloexec { abi::fcntl::FD_CLOEXEC as i64 } else { 0 })
+        }
+        F_SETFD => {
+            let table = s.tasks[leader].fds.as_deref_mut().ok_or(EBADF)?;
+            let entry = table.get(fd)?;
+            table.set(fd as usize, tiger_fd::FdEntry { cloexec: argument & abi::fcntl::FD_CLOEXEC != 0, ..entry });
+            Ok(0)
+        }
+        F_GETFL => Ok(i64::from(lookup(s, leader, fd)?.1.flags)),
+        F_SETFL => {
+            let (id, _) = lookup(s, leader, fd)?;
+            let changeable = O_APPEND | O_NONBLOCK;
+            let description = s.files.get_mut(id).ok_or(EBADF)?;
+            description.flags = (description.flags & !changeable) | (argument as u32 & changeable);
+            Ok(0)
+        }
+        _ => Err(EINVAL),
+    }
 }
 
 fn clock_gettime(s: &Scheduler, a: [u64; 4]) -> Result<i64, i64> {
