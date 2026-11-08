@@ -45,9 +45,10 @@ future work and must not be presented as existing capabilities.
   (multi-line field, selection, clipboard shortcuts) in TigerUI itself rather than
   only in Notes.
 * File-type associations beyond text-in-Notes and ELF-as-process.
-* Route stdout to the launching terminal and add proper tty semantics. Stdout is
-  logged; stdin is a nonblocking 256-byte queue.
-* Dynamic loading and a Rust `std`/libc port only with explicit ABI contracts and
+* **Done in 0.7 for programs the Terminal launches:** standard output reaches the terminal through a pipe and
+  standard input can be redirected. Still open: proper tty semantics (line discipline, echo, end of file on
+  the console, a pty), output from programs the launcher starts, and interactive programs in the Terminal.
+* Dynamic loading and a Rust `std` port (a C library now exists, see [C_PROGRAMS.md](C_PROGRAMS.md)) only with explicit ABI contracts and
   isolated-fault tests. Static initial-exec TLS and native threads now exist; do not
   confuse them with `std::thread` or a general TLS runtime.
 

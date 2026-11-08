@@ -1,7 +1,7 @@
 //! TigerOS ABI 1.1: the POSIX-style process and file-descriptor extension.
 //!
 //! ABI major version 1 (syscall 0 returns `1`) is unchanged. Minor version 1
-//! adds the calls 57-71 below and a System V initial process stack. Existing
+//! adds the calls 57-72 below and a System V initial process stack. Existing
 //! calls keep their numbers, arguments and results, so every program built
 //! for ABI 1.0 keeps running. The same numbers are exported to C by
 //! `userland/libc/include/tiger/syscall.h`; a host test keeps both lists equal.
@@ -30,9 +30,10 @@ pub mod syscall {
     pub const GETCWD: u64 = 69;
     pub const PIPE: u64 = 70;
     pub const CLOCK_GETTIME: u64 = 71;
+    pub const FCNTL: u64 = 72;
 
     /// Every ABI 1.1 call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 15] = [
+    pub const ALL: [(&str, u64); 16] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -48,6 +49,7 @@ pub mod syscall {
         ("GETCWD", GETCWD),
         ("PIPE", PIPE),
         ("CLOCK_GETTIME", CLOCK_GETTIME),
+        ("FCNTL", FCNTL),
     ];
 }
 
@@ -97,6 +99,16 @@ pub mod open {
     pub const O_CLOEXEC: u32 = 0o2000000;
     /// Every flag the kernel understands; anything else is `EINVAL`.
     pub const KNOWN: u32 = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC;
+}
+
+/// `fcntl` commands (Linux values).
+pub mod fcntl {
+    pub const F_DUPFD: u64 = 0;
+    pub const F_GETFD: u64 = 1;
+    pub const F_SETFD: u64 = 2;
+    pub const F_GETFL: u64 = 3;
+    pub const F_SETFL: u64 = 4;
+    pub const FD_CLOEXEC: u64 = 1;
 }
 
 pub mod seek {

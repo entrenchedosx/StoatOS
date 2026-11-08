@@ -111,6 +111,38 @@ static void descriptor_table_limit(void)
     CHECK(close(again) == 0);
 }
 
+static void flags_and_fcntl(void)
+{
+    int p[2];
+    CHECK(pipe(p) == 0);
+    CHECK(fcntl(p[0], F_GETFL) == O_RDONLY && fcntl(p[1], F_GETFL) == O_WRONLY);
+    char byte;
+    /* A non-blocking read end reports "try again" instead of waiting. */
+    CHECK(fcntl(p[0], F_SETFL, O_NONBLOCK) == 0);
+    CHECK((fcntl(p[0], F_GETFL) & O_NONBLOCK) != 0 && (fcntl(p[0], F_GETFL) & O_ACCMODE) == O_RDONLY);
+    CHECK_FAILS(read(p[0], &byte, 1), EAGAIN);
+    CHECK(write(p[1], "x", 1) == 1 && read(p[0], &byte, 1) == 1 && byte == 'x');
+    CHECK(fcntl(p[0], F_SETFL, 0) == 0 && (fcntl(p[0], F_GETFL) & O_NONBLOCK) == 0);
+    /* Flags belong to the description: the write end is unaffected, a duplicate shares them. */
+    CHECK((fcntl(p[1], F_GETFL) & O_NONBLOCK) == 0);
+    int d = dup(p[0]);
+    CHECK(fcntl(p[0], F_SETFL, O_NONBLOCK) == 0 && (fcntl(d, F_GETFL) & O_NONBLOCK) != 0);
+    CHECK(close(d) == 0);
+    /* A non-blocking write end is refused when the pipe is full. */
+    CHECK(fcntl(p[1], F_SETFL, O_NONBLOCK) == 0);
+    static char block[4096];
+    CHECK(write(p[1], block, sizeof block) == (ssize_t)sizeof block);
+    CHECK_FAILS(write(p[1], "y", 1), EAGAIN);
+    CHECK(fcntl(p[0], F_GETFD) == 0 && fcntl(p[0], F_SETFD, FD_CLOEXEC) == 0 && fcntl(p[0], F_GETFD) == FD_CLOEXEC);
+    int high = fcntl(p[0], F_DUPFD, 20);
+    CHECK(high == 20 && (fcntl(high, F_GETFD) == 0));
+    CHECK(close(high) == 0);
+    CHECK_FAILS(fcntl(p[0], F_DUPFD, 64), EINVAL);
+    CHECK_FAILS(fcntl(p[0], 99), EINVAL);
+    CHECK_FAILS(fcntl(77, F_GETFL), EBADF);
+    CHECK(close(p[0]) == 0 && close(p[1]) == 0);
+}
+
 static void pipes(void)
 {
     int p[2];
@@ -155,6 +187,7 @@ int main(void)
     standard_descriptors();
     access_modes_and_permissions();
     descriptor_table_limit();
+    flags_and_fcntl();
     pipes();
     PASS("fdtest");
 }

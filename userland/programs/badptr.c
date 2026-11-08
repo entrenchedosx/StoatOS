@@ -193,7 +193,7 @@ static void spawn_requests(void)
 
 static void unknown_and_misc(void)
 {
-    CHECK_RAW(SYS(72, 0, 0, 0, 0), -38);
+    CHECK_RAW(SYS(73, 0, 0, 0, 0), -38);
     CHECK_RAW(SYS(1000, 0, 0, 0, 0), -38);
     CHECK_RAW(SYS(-1L, 0, 0, 0, 0), -38);
     CHECK_RAW(SYS(TIGER_SYS_WAIT_13, 999999, 0, 0, 0), -2); /* not our child */

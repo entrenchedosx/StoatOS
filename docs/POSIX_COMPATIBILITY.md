@@ -1,0 +1,73 @@
+# POSIX and C compatibility table
+
+Source compatibility and binary compatibility are different goals. TigerOS 0.7 targets
+**source** compatibility for portable C programs that use a modest subset of C11 and POSIX:
+they are recompiled against `userland/libc` and run as native TigerOS processes. **Linux binary
+compatibility is not a goal of this release and does not exist**: a Linux executable uses other
+system call numbers and conventions, a dynamic loader and glibc, and cannot run unchanged.
+A working native C program says nothing about Linux binaries.
+
+Statuses: **WORKING** (implemented and exercised by a test that ran in the guest),
+**PARTIAL** (works within the stated limits), **UNVERIFIED** (written but not exercised),
+**NOT IMPLEMENTED**. "Guest test" names the program of `cargo xtask ctest` that covers it
+(`userland/programs/<name>.c`). Nothing here claims ISO C or POSIX conformance.
+
+## C library
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| `printf` family (`d i u o x X c s p n %`, flags, width, precision, `hh h l ll z j t L`) | WORKING | guest test `fmt` compares exact output |
+| `printf` floating point (`f F e E g G`) | PARTIAL | computed in `long double`: right to about 15 significant digits and normally 17, not guaranteed correctly rounded; no `%a`; precision above 400 is cut |
+| `scanf` family (`d i u o x c s [ f e g n p %`, `*`, width, `hh h l ll z j t L`) | PARTIAL | `fmt` covers the common conversions; `%a` and positional arguments are absent |
+| `stdio` streams (`fopen fclose fread fwrite fgets fputs fgetc fputc ungetc fseek ftell rewind fflush setvbuf freopen fdopen`) | WORKING | `fileio`; one buffer per stream, not thread-safe; stdout is line buffered on the console and fully buffered on a file or pipe; stderr is unbuffered |
+| `tmpfile`, `tmpnam`, `getline`, `getdelim`, `fmemopen`, `popen`, `ungetwc` and wide-character I/O | NOT IMPLEMENTED | |
+| `malloc calloc realloc free aligned_alloc posix_memalign` | WORKING | `heap`: patterns, coalescing, mapped blocks, arena release, alignment to 4096; not thread-safe; one request is limited to about 16 MiB by the kernel's per-call limit and each process to a 64 MiB heap window |
+| `strtol` family, `atoi` family, `abs`, `div`, `qsort` (heapsort, not stable), `bsearch`, `rand` (a 64-bit LCG), `getenv setenv unsetenv putenv` | WORKING | `fmt`, `misc` |
+| `strtod strtof atof` | PARTIAL | decimal and `inf`/`nan` only (no hexadecimal floats); `long double` arithmetic, so not guaranteed correctly rounded for every input |
+| `string.h`, `strings.h` | WORKING | `misc`; no locale (`strcoll` is `strcmp`) |
+| `ctype.h` | WORKING | "C" locale, ASCII |
+| `time.h` (`time clock_gettime gmtime mktime timegm strftime asctime ctime nanosleep`) | WORKING | `misc`; **no time zones**, local time is UTC; `strftime` has the common conversions only; `clock()` returns elapsed time since its first call, not CPU time; `strptime` is absent |
+| `setjmp.h` | WORKING | `misc`; no signal mask |
+| `assert.h`, `errno.h` (thread-local `errno`), `limits.h`, `inttypes.h`, `locale.h` ("C" only) | WORKING | `misc` |
+| `math.h` | PARTIAL | classification macros, constants, `fabs`, `sqrt`, `copysign` only: **there is no libm** |
+| `signal.h` | NOT IMPLEMENTED | `signal()` fails with `ENOSYS`; `raise()` ends the process (`SIGABRT` calls `abort`, status 134) |
+| `wchar.h`, `wctype.h`, `uchar.h`, `regex.h`, `iconv.h`, `langinfo.h`, `complex.h`, `fenv.h`, `threads.h` | NOT IMPLEMENTED | |
+| `getopt` | WORKING | `misc`; no `getopt_long` |
+
+## POSIX interfaces
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| `open creat close read write lseek dup dup2 pipe` | WORKING | `fileio`, `fdtest`, `badptr` and the runner; descriptors are path based (see ABI.md) |
+| `fcntl` (`F_DUPFD F_GETFD F_SETFD F_GETFL F_SETFL`) | PARTIAL | `O_APPEND` and `O_NONBLOCK` can change; close-on-exec is stored but there is no exec; no record locks |
+| `stat fstat lstat` | PARTIAL | type and size are real; `st_mode` permission bits are synthesised; owners and the three times are zero; `lstat` equals `stat` |
+| `mkdir rmdir unlink rename remove truncate access getcwd chdir` | WORKING | `fileio`, `fdtest`; the `/home` and `/tmp` write policy applies (`EACCES` elsewhere); `access(W_OK)` reflects only the file system's read-only flag |
+| `opendir readdir rewinddir closedir` | WORKING | `fileio`; `.` and `..` are not listed, entries are in name order, `d_type` is `DT_REG` or `DT_DIR`, `d_ino` is zero |
+| `chmod chown umask utime link symlink readlink ftruncate fchmod` | NOT IMPLEMENTED | `umask` returns 022 and changes nothing; `ftruncate` is absent (`truncate` by path works) |
+| `fsync sync` | PARTIAL | flush the whole file system to the device (`persist` verifies the data after a hard stop); no per-file flush |
+| `waitpid(pid > 0, &status, 0)` | WORKING | `crash`, `exitcode`, runner. The status is `exit_code << 8`; a process that crashed reports 128 + exception vector and one that was killed 137, as an ordinary exit code |
+| `waitpid(-1)`, `wait`, `WNOHANG`, process groups, sessions | NOT IMPLEMENTED | |
+| `fork`, `exec*`, `system`, `popen` | NOT IMPLEMENTED | return `ENOSYS`; processes are created with `tiger_spawnv` / `posix_spawn` |
+| `posix_spawn` (+ `adddup2`, `addclose` file actions) | WORKING | runner exercises `tiger_spawnv`, which it wraps; `posix_spawn` itself is PARTIAL (not called in a guest test) |
+| `getpid`, `sleep`, `usleep`, `isatty`, `sysconf` | WORKING | `sysconf` knows only a few names; there is no `getppid`, `getuid` or similar (no users) |
+| `select`, `poll`, `epoll`, signals, `alarm`, `kill` | NOT IMPLEMENTED | non-blocking descriptors plus polling stand in; `KILL` exists as a raw call |
+| pthreads | NOT IMPLEMENTED | the kernel has threads, futexes and TLS (ABI 1.0) used by the Rust runtime; there is no C `pthread` layer and `malloc` is not thread-safe |
+| sockets and any networking, `mmap`, shared memory, `ioctl`, terminals (`termios`), `dlopen` | NOT IMPLEMENTED | |
+| environment passing and `argv` | WORKING | `args` and the runner: up to 256 arguments, 128 variables, 32 KiB |
+| standard input on the console | PARTIAL | `readline` + runner: a read blocks until another process delivers input with `SEND_INPUT`; it never reports end of file, and there is no line discipline or echo |
+| redirection and pipes between processes | WORKING | runner and the Terminal: 20,000 bytes through a 4 KiB pipe between two processes; a 50,000-byte file as standard input; standard output to a file |
+
+## Processes and the Terminal
+
+| Capability | Status | Notes |
+| --- | --- | --- |
+| Launch a program by path with arguments, wait, report the exit status | WORKING | Tiger Terminal (`terminal: ran N program(s): exit status ...` in the smoke02 scenario) |
+| Working directory per process, inherited by children | WORKING | `fileio`, `args` |
+| `|`, `<`, `>`, `>>` in the Terminal | WORKING | pipelines of external programs, plus a builtin as the first stage; no `&&`, `;`, `$VAR`, globbing, job control or scripting |
+| Fork/exec, signals, job control, a shell language | NOT IMPLEMENTED | not claimed |
+
+## Linux binary compatibility
+
+NOT IMPLEMENTED, and not a goal of this release. See the roadmap in
+[ROADMAP.md](ROADMAP.md): a Linux system-call translation layer would be a separate project with its own
+test suite (glibc/musl startup, `clone`, `futex`, `mmap`, signals).

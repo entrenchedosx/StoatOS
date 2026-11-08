@@ -338,11 +338,33 @@ pub fn image_name(name: &str) -> String {
     format!("c-{name}")
 }
 
+/// The C programs every image carries so the Terminal can run C software out of
+/// the box. The test programs ship only in the `ctest` image.
+pub const DEMO_PROGRAMS: &[&str] = &["hello", "args", "cat", "wc", "upper", "gen", "count", "exitcode", "crash"];
+
+/// Builds the demo programs for the default image. A host without the LLVM
+/// tools still builds an image, just without them.
+pub fn demo_programs() -> Result<Vec<(String, PathBuf)>> {
+    let toolchain = match Toolchain::find() {
+        Ok(toolchain) => toolchain,
+        Err(e) => {
+            println!("note: C demo programs are not included ({e})");
+            return Ok(Vec::new());
+        }
+    };
+    let libc = build_libc(&toolchain)?;
+    build_programs_where(&toolchain, &libc, |name| DEMO_PROGRAMS.contains(&name))
+}
+
 /// Builds every program of this repository and returns `(image name, ELF)`.
 pub fn build_programs(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf)>> {
+    build_programs_where(toolchain, libc, |_| true)
+}
+
+fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str) -> bool) -> Result<Vec<(String, PathBuf)>> {
     let obj_dir = output_dir().join("obj");
     let mut built = Vec::new();
-    for program in programs()? {
+    for program in programs()?.into_iter().filter(|p| wanted(&p.name)) {
         let object = obj_dir.join(format!("{}.o", program.name));
         let include_dirs = [util::repo_root().join("userland/programs")];
         if modified(&object) < newest_input(std::slice::from_ref(&program.source))? {

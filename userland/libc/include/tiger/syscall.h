@@ -1,7 +1,7 @@
 /*
  * TigerOS system call numbers and wire structures (ABI 1.1).
  *
- * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-71 are the ABI 1.1
+ * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-72 are the ABI 1.1
  * POSIX-style extension. A host test (tiger-protocol) checks every
  * `#define TIGER_SYS_<NAME> <number>` line below against the Rust list, so the
  * two cannot drift. Docs: docs/ABI.md.
@@ -50,6 +50,7 @@
 #define TIGER_SYS_GETCWD 69
 #define TIGER_SYS_PIPE 70
 #define TIGER_SYS_CLOCK_GETTIME 71
+#define TIGER_SYS_FCNTL 72
 
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */

@@ -150,6 +150,24 @@ static void large_stdio(void)
     CHECK(fgetc(in) == (unsigned char)block[0]);
     CHECK(fclose(in) == 0);
 
+    /* getline reads lines of any length. */
+    FILE *lines = fopen(DIR_PATH "/lines.txt", "w");
+    CHECK(lines != NULL);
+    char long_line[5001];
+    memset(long_line, 'L', sizeof long_line - 1);
+    long_line[sizeof long_line - 1] = 0;
+    CHECK(fprintf(lines, "short\n%s\nlast without newline", long_line) > 0 && fclose(lines) == 0);
+    lines = fopen(DIR_PATH "/lines.txt", "r");
+    CHECK(lines != NULL);
+    char *text = NULL;
+    size_t capacity = 0;
+    CHECK(getline(&text, &capacity, lines) == 6 && strcmp(text, "short\n") == 0);
+    CHECK(getline(&text, &capacity, lines) == 5001 && strncmp(text, "LLLL", 4) == 0 && text[5000] == '\n' && capacity >= 5002);
+    CHECK(getline(&text, &capacity, lines) == 20 && strcmp(text, "last without newline") == 0);
+    CHECK(getline(&text, &capacity, lines) == -1 && feof(lines));
+    free(text);
+    CHECK(fclose(lines) == 0 && remove(DIR_PATH "/lines.txt") == 0);
+
     /* "r+" reads then writes at the right position. */
     FILE *rw = fopen(DIR_PATH "/large.bin", "r+b");
     CHECK(rw != NULL);
@@ -163,6 +181,44 @@ static void large_stdio(void)
     CHECK(app != NULL && fputs("++", app) >= 0 && fclose(app) == 0);
     CHECK(file_size(DIR_PATH "/large.bin") == (long)sizeof block + 14);
     CHECK(remove(DIR_PATH "/large.bin") == 0);
+}
+
+static void stream_variants(void)
+{
+    /* fdopen over a pipe: formatted output on one end, line input on the other. */
+    int p[2];
+    CHECK(pipe(p) == 0);
+    FILE *writer = fdopen(p[1], "w");
+    FILE *reader = fdopen(p[0], "r");
+    CHECK(writer && reader);
+    CHECK(fprintf(writer, "number %d\n", 99) == 10 && fflush(writer) == 0);
+    char line[32];
+    CHECK(fgets(line, sizeof line, reader) && strcmp(line, "number 99\n") == 0);
+    CHECK(fclose(writer) == 0);
+    CHECK(fgets(line, sizeof line, reader) == NULL && feof(reader));
+    CHECK(fclose(reader) == 0);
+
+    /* freopen replaces the file behind a stream. */
+    FILE *f = fopen(DIR_PATH "/first.txt", "w");
+    CHECK(f && fputs("one", f) >= 0);
+    f = freopen(DIR_PATH "/second.txt", "w", f);
+    CHECK(f && fputs("two", f) >= 0 && fclose(f) == 0);
+    CHECK(file_size(DIR_PATH "/first.txt") == 3 && file_size(DIR_PATH "/second.txt") == 3);
+    CHECK(remove(DIR_PATH "/first.txt") == 0 && remove(DIR_PATH "/second.txt") == 0);
+
+    /* A small user-supplied buffer forces many partial flushes. */
+    static char tiny[16];
+    f = fopen(DIR_PATH "/tiny.txt", "w");
+    CHECK(f && setvbuf(f, tiny, _IOFBF, sizeof tiny) == 0);
+    for (int i = 0; i < 200; i++) {
+        CHECK(fprintf(f, "%03d,", i) == 4);
+    }
+    CHECK(fclose(f) == 0 && file_size(DIR_PATH "/tiny.txt") == 800);
+    f = fopen(DIR_PATH "/tiny.txt", "r");
+    CHECK(f && setvbuf(f, NULL, _IONBF, 0) == 0); /* unbuffered input reads a byte at a time */
+    int a = fgetc(f), b = fgetc(f), c = fgetc(f), d = fgetc(f);
+    CHECK(a == '0' && b == '0' && c == '0' && d == ',' && fclose(f) == 0);
+    CHECK(remove(DIR_PATH "/tiny.txt") == 0);
 }
 
 static int compare_names(const void *a, const void *b)
@@ -260,6 +316,7 @@ int main(void)
     write_modes();
     shared_and_independent_offsets();
     large_stdio();
+    stream_variants();
     directories_and_cwd();
     truncate_and_remove();
     PASS("fileio");

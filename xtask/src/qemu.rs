@@ -353,6 +353,9 @@ pub fn qcode_for(ch: char) -> Option<(bool, &'static str)> {
         ';' => (false, "semicolon"),
         '\'' => (false, "apostrophe"),
         '>' => (true, "dot"),
+        '<' => (true, "comma"),
+        '|' => (true, "backslash"),
+        '"' => (true, "apostrophe"),
         '_' => (true, "minus"),
         ':' => (true, "semicolon"),
         '!' => (true, "1"),
@@ -389,6 +392,9 @@ mod tests {
         assert_eq!(qcode_for('Z'), Some((true, "z")));
         assert_eq!(qcode_for('7'), Some((false, "7")));
         assert_eq!(qcode_for('>'), Some((true, "dot")));
+        assert_eq!(qcode_for('|'), Some((true, "backslash")));
+        assert_eq!(qcode_for('<'), Some((true, "comma")));
+        assert_eq!(qcode_for('"'), Some((true, "apostrophe")));
         assert_eq!(qcode_for('\u{00e9}'), None);
     }
 }
