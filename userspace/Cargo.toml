@@ -69,6 +69,16 @@ path = "src/io_load.rs"
 test = false
 bench = false
 [[bin]]
+name = "io-stress"
+path = "src/io_stress.rs"
+test = false
+bench = false
+[[bin]]
+name = "io-stress-child"
+path = "src/io_stress_child.rs"
+test = false
+bench = false
+[[bin]]
 name = "tick-probe"
 path = "src/tick_probe.rs"
 test = false

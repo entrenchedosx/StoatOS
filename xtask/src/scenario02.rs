@@ -652,6 +652,25 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.type_line("echo after-io-load")?;
     d.expect("the Terminal still answers after the load", mark, "terminal: exec: echo after-io-load");
 
+    // ---- concurrent requests, out-of-order completions, a writer killed mid-stream ----
+    focus(&mut d, terminal)?;
+    let mark = d.mark();
+    d.type_line("run /bin/io-stress.elf")?;
+    let concurrent = d.guest.wait_after(mark, "io-stress PASS", Duration::from_secs(150));
+    d.report.check(
+        "four concurrent streams verify byte for byte and an unclean writer leaves no torn data",
+        concurrent.is_ok(),
+        concurrent.as_ref().err().map_or(String::new(), |e| e.to_string()),
+    );
+    if let Ok(tail) = &concurrent {
+        let line = tail.lines().find(|line| line.contains("io-stress PASS")).unwrap_or("");
+        d.report.check(
+            "the concurrent streams submitted real parallel storage traffic",
+            value(line, "requests").and_then(|requests| requests.parse::<u64>().ok()).is_some_and(|requests| requests > 0),
+            line.to_string(),
+        );
+    }
+
     // ---- Tiger About, Settings and Processes as isolated processes ----
     focus(&mut d, terminal)?;
     let mark = d.mark();

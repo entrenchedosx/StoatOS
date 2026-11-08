@@ -460,6 +460,8 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "cap-test",
         "memprobe",
         "io-load",
+        "io-stress",
+        "io-stress-child",
         "tick-probe",
         "gui-flood",
         "gui-attach-fault",
