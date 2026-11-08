@@ -74,6 +74,20 @@ impl RamFs {
         Ok(node)
     }
 
+    fn file_mut(&mut self, path: &str) -> Result<&mut Vec<u8>> {
+        let mut node = &mut self.root;
+        for component in path::components(path) {
+            match node {
+                Node::Dir(children) => node = children.get_mut(component).ok_or(VfsError::NotFound)?,
+                Node::File(_) => return Err(VfsError::NotADirectory),
+            }
+        }
+        match node {
+            Node::File(data) => Ok(data),
+            Node::Dir(_) => Err(VfsError::IsADirectory),
+        }
+    }
+
     fn dir_mut(&mut self, path: &str) -> Result<&mut BTreeMap<String, Node>> {
         let mut node = &mut self.root;
         for component in path::components(path) {
@@ -136,6 +150,87 @@ impl FileSystem for RamFs {
         self.dir_mut(parent)?.insert(name.to_string(), Node::File(data.to_vec()));
         self.used = new_used;
         Ok(())
+    }
+
+    /// Partial reads copy only the requested bytes. The trait's fallback would
+    /// clone the whole file for every call, which makes sequential I/O on a large
+    /// file quadratic.
+    fn read_at(&self, path: &str, output: &mut [u8], offset: u64) -> Result<usize> {
+        match self.lookup(path)? {
+            Node::File(data) => {
+                let start = usize::try_from(offset).unwrap_or(usize::MAX).min(data.len());
+                let count = output.len().min(data.len() - start);
+                output[..count].copy_from_slice(&data[start..start + count]);
+                Ok(count)
+            }
+            Node::Dir(_) => Err(VfsError::IsADirectory),
+        }
+    }
+
+    /// Writes in place, zero-filling a gap and creating a missing file, with the
+    /// same results as the trait's whole-file fallback but without copying the file.
+    fn write_at(&mut self, path: &str, data: &[u8], offset: u64) -> Result<usize> {
+        let start = usize::try_from(offset).map_err(|_| VfsError::NoSpace)?;
+        let end = start.checked_add(data.len()).ok_or(VfsError::NoSpace)?;
+        let old_len = match self.lookup(path) {
+            Ok(Node::File(existing)) => existing.len(),
+            Ok(Node::Dir(_)) => return Err(VfsError::IsADirectory),
+            Err(VfsError::NotFound) => {
+                // A new file: bound the allocation before asking for it.
+                if end > self.capacity.saturating_sub(self.used) {
+                    return Err(VfsError::NoSpace);
+                }
+                let mut contents = Vec::new();
+                contents.try_reserve_exact(end).map_err(|_| VfsError::NoSpace)?;
+                contents.resize(end, 0);
+                contents[start..end].copy_from_slice(data);
+                self.write_file(path, &contents)?;
+                return Ok(data.len());
+            }
+            Err(e) => return Err(e),
+        };
+        let new_len = old_len.max(end);
+        if new_len - old_len > self.capacity.saturating_sub(self.used) {
+            return Err(VfsError::NoSpace);
+        }
+        let file = self.file_mut(path)?;
+        if new_len > old_len {
+            file.try_reserve(new_len - old_len).map_err(|_| VfsError::NoSpace)?;
+            file.resize(new_len, 0);
+        }
+        file[start..end].copy_from_slice(data);
+        self.used += new_len - old_len;
+        Ok(data.len())
+    }
+
+    fn truncate(&mut self, path: &str, size: u64) -> Result<()> {
+        let size = usize::try_from(size).map_err(|_| VfsError::NoSpace)?;
+        let old_len = match self.lookup(path)? {
+            Node::File(existing) => existing.len(),
+            Node::Dir(_) => return Err(VfsError::IsADirectory),
+        };
+        if size > old_len && size - old_len > self.capacity.saturating_sub(self.used) {
+            return Err(VfsError::NoSpace);
+        }
+        let file = self.file_mut(path)?;
+        if size > old_len {
+            file.try_reserve(size - old_len).map_err(|_| VfsError::NoSpace)?;
+        }
+        file.resize(size, 0);
+        self.used = self.used - old_len + size;
+        Ok(())
+    }
+
+    fn append_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        match self.lookup(path) {
+            Ok(Node::File(existing)) => {
+                let end = existing.len();
+                self.write_at(path, data, end as u64).map(|_| ())
+            }
+            Ok(Node::Dir(_)) => Err(VfsError::IsADirectory),
+            Err(VfsError::NotFound) => self.write_file(path, data),
+            Err(e) => Err(e),
+        }
     }
 
     fn create_dir(&mut self, path: &str) -> Result<()> {
@@ -339,6 +434,104 @@ mod tests {
             let listing: Vec<String> = fs.read_dir("/a").unwrap().into_iter().map(|entry| entry.name).collect();
             assert_eq!(listing, expected, "directory listing matches the model");
         }
+    }
+
+    /// The in-place overrides must behave exactly like the trait's whole-file
+    /// fallback: a model built from `Vec<u8>` operations is the reference.
+    #[test]
+    fn in_place_partial_io_matches_a_vector_model() {
+        let mut fs = RamFs::with_capacity(1024 * 1024);
+        let mut model: Vec<u8> = Vec::new();
+        let mut exists = false;
+        let mut seed = 0xC0FF_EE11u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for round in 0..600 {
+            match next() % 4 {
+                0 | 1 => {
+                    let offset = (next() % 700) as usize;
+                    let data: Vec<u8> = (0..(next() % 200) as usize).map(|i| (i as u32 + next()) as u8).collect();
+                    assert_eq!(fs.write_at("/f", &data, offset as u64).unwrap(), data.len());
+                    // The fallback: create if missing, zero-fill to `end`, overwrite.
+                    let end = offset + data.len();
+                    if model.len() < end {
+                        model.resize(end, 0);
+                    }
+                    model[offset..end].copy_from_slice(&data);
+                    exists = true;
+                }
+                2 => {
+                    let size = (next() % 900) as usize;
+                    if exists {
+                        fs.truncate("/f", size as u64).unwrap();
+                        model.resize(size, 0);
+                    } else {
+                        assert_eq!(fs.truncate("/f", size as u64), Err(VfsError::NotFound));
+                    }
+                }
+                _ => {
+                    let offset = next() % 1000;
+                    let mut out = vec![0xAA; (next() % 300) as usize];
+                    if exists {
+                        let start = (offset as usize).min(model.len());
+                        let expected = out.len().min(model.len() - start);
+                        assert_eq!(fs.read_at("/f", &mut out, u64::from(offset)).unwrap(), expected, "round {round}");
+                        assert_eq!(&out[..expected], &model[start..start + expected]);
+                    } else {
+                        assert_eq!(fs.read_at("/f", &mut out, 0), Err(VfsError::NotFound));
+                    }
+                }
+            }
+            assert_eq!(fs.used_bytes(), if exists { model.len() } else { 0 }, "accounting after round {round}");
+            if exists {
+                assert_eq!(fs.read_file("/f").unwrap(), model);
+            }
+        }
+    }
+
+    #[test]
+    fn in_place_writes_respect_capacity_and_kind() {
+        let mut fs = RamFs::with_capacity(100);
+        fs.create_dir("/d").unwrap();
+        assert_eq!(fs.write_at("/d", b"x", 0), Err(VfsError::IsADirectory));
+        assert_eq!(fs.read_at("/d", &mut [0; 4], 0), Err(VfsError::IsADirectory));
+        assert_eq!(fs.truncate("/d", 0), Err(VfsError::IsADirectory));
+        assert_eq!(fs.write_at("/nodir/f", b"x", 0), Err(VfsError::NotFound), "the parent must exist");
+        assert_eq!(fs.write_at("/f", b"x", 100), Err(VfsError::NoSpace), "a gap counts against the capacity");
+        assert_eq!(fs.write_at("/f", b"x", u64::MAX), Err(VfsError::NoSpace));
+        assert_eq!(fs.used_bytes(), 0, "a refused write leaves nothing behind");
+        assert_eq!(fs.write_at("/f", b"abc", 90).unwrap(), 3);
+        assert_eq!(fs.used_bytes(), 93);
+        assert_eq!(fs.write_at("/f", b"123456789012", 90), Err(VfsError::NoSpace), "ends at 102, past the capacity of 100");
+        assert_eq!(fs.used_bytes(), 93);
+        assert_eq!(fs.write_at("/f", b"12345678", 90).unwrap(), 8, "ends at 98 and fits");
+        assert_eq!(fs.used_bytes(), 98);
+        fs.truncate("/f", 93).unwrap();
+        assert_eq!(fs.truncate("/f", 101), Err(VfsError::NoSpace));
+        assert_eq!(fs.append_file("/f", &[0; 8]), Err(VfsError::NoSpace));
+        assert_eq!(fs.read_file("/f").unwrap().len(), 93);
+        assert_eq!(fs.append_file("/d", b"x"), Err(VfsError::IsADirectory));
+        fs.truncate("/f", 3).unwrap();
+        assert_eq!(fs.used_bytes(), 3);
+    }
+
+    #[test]
+    fn a_large_file_is_filled_without_copying_it_each_time() {
+        // 2000 appends of 1 KiB: with whole-file copies this is about 2 GB of
+        // copying; in place it is 2 MB. The test only needs to finish quickly.
+        let mut fs = RamFs::with_capacity(8 * 1024 * 1024);
+        let block = [7u8; 1024];
+        for i in 0..2000u64 {
+            fs.write_at("/big", &block, i * 1024).unwrap();
+        }
+        let mut tail = [0u8; 1024];
+        assert_eq!(fs.read_at("/big", &mut tail, 1999 * 1024).unwrap(), 1024);
+        assert_eq!(tail, block);
+        assert_eq!(fs.used_bytes(), 2000 * 1024);
     }
 
     #[test]
