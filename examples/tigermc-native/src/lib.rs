@@ -9,6 +9,16 @@ extern crate std;
 use alloc::{string::String, vec, vec::Vec};
 use horizon_core::paletted::{PalettedContainer, Strategy};
 
+#[inline]
+fn floor_fast(x: f32) -> f32 {
+    let truncated = x as i32 as f32;
+    if x < truncated {
+        truncated - 1.0
+    } else {
+        truncated
+    }
+}
+
 pub const WORLD_MAGIC: &[u8; 8] = b"TMCWLD05";
 pub const TEXTURE_MAGIC: &[u8; 8] = b"TMCTEX05";
 
@@ -220,11 +230,17 @@ impl Scene {
     /// a bitmask test instead of a palette indirection, and rays that start
     /// above the highest solid voxel and do not descend are sky by construction.
     pub fn ray(&self, position: [f32; 3], direction: [f32; 3]) -> u32 {
+        self.ray_at(position, position.map(libm::floorf).map(|v| v as i32), direction)
+    }
+
+    /// Ray entry with the camera cell supplied by the caller. `Camera::render`
+    /// computes it once per frame instead of once per pixel.
+    #[inline]
+    pub fn ray_at(&self, position: [f32; 3], mut cell: [i32; 3], direction: [f32; 3]) -> u32 {
         let sky = |dy: f32| {
             let blue = ((dy + 0.7) * 28.0).clamp(0.0, 45.0) as u32;
             0xff000000 | (125 + blue) << 16 | (170 + blue) << 8 | 235
         };
-        let mut cell = position.map(libm::floorf).map(|v| v as i32);
         let step = direction.map(|d| if d < 0.0 { -1 } else { 1 });
         let delta = direction.map(|d| if d.abs() < 1e-8 { f32::INFINITY } else { (1.0 / d).abs() });
         let mut next = core::array::from_fn::<_, 3, _>(|i| {
@@ -287,8 +303,8 @@ impl Scene {
                     2 => (hit[0], -hit[1], 1, 0.84),
                     _ => (hit[0], hit[2], if step[1] < 0 { 0 } else { 2 }, if step[1] < 0 { 1.0 } else { 0.55 }),
                 };
-                let tx = ((u - libm::floorf(u)) * 16.0) as usize;
-                let ty = ((v - libm::floorf(v)) * 16.0) as usize;
+                let tx = ((u - floor_fast(u)) * 16.0) as usize;
+                let ty = ((v - floor_fast(v)) * 16.0) as usize;
                 let color = block.textures[face * 256 + ty.min(15) * 16 + tx.min(15)];
                 // Cutout texels continue the traversal. Water currently uses
                 // its first texture frame as an opaque surface, explicitly partial.
@@ -335,12 +351,13 @@ impl Camera {
         let right = [cy, 0.0, -sy];
         let up = [-sy * sp, cp, -cy * sp];
         let aspect = width as f32 / height as f32;
+        let cell = self.position.map(libm::floorf).map(|v| v as i32);
         for y in 0..height {
             let v = (1.0 - (y as f32 + 0.5) * 2.0 / height as f32) * 0.70;
             for x in 0..width {
                 let u = ((x as f32 + 0.5) * 2.0 / width as f32 - 1.0) * 0.70 * aspect;
                 let direction = core::array::from_fn(|i| forward[i] + right[i] * u + up[i] * v);
-                pixels[y * width + x] = scene.ray(self.position, direction);
+                pixels[y * width + x] = scene.ray_at(self.position, cell, direction);
             }
         }
     }

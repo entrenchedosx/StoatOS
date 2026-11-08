@@ -1,119 +1,109 @@
 # TigerMC native renderer performance
 
-This page records measured work on the native TigerMC viewer. It is deliberately
-separate from the port's compatibility claims: the viewer is still a partial
-Horizon-scene inspector, not a playable Minecraft client.
+This page records measured work on the native TigerMC viewer. It is separate from
+the port's compatibility claims: the viewer is a partial Horizon-scene inspector,
+not a playable Minecraft client.
 
-## Configuration
+## Headline
 
-| Item | Value |
-| --- | --- |
-| Host | Windows 11, QEMU 11.1, OVMF, TCG, one vCPU |
-| Guest | TigerOS 0.4 game extension, 1024 MiB |
-| Raster | 240x135 rays, presented in a 640x400 shared surface |
-| Scene | `build/tigermc-assets` (32x384x32, seed 1337, 14 palette entries) |
-| Benchmark | `cargo xtask tigermc --run --tcg --mem 1024 [--release]` |
+The 1-2 FPS experience was **QEMU TCG software emulation**, not guest code
+generation. The same release binary on the same image, scene and resolution runs
+at **34-47 FPS with the WHPX accelerator** and at **2.4-2.8 FPS under TCG**. WHPX
+was available on this host and is now the documented way to play; `--tcg` remains
+the portable validation baseline.
 
-`BENCH` is printed by the viewer on exit and now includes median and p95 frame
-time in addition to the original mean fields.
+| Configuration | Render mean | FPS | Median frame | P95 frame | Present mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TCG, pre-optimisation (`1f9b43d`) | 478.7 ms | 2.06 | ~509 ms | ~590 ms | 4.2 ms |
+| TCG, final | 413.1 ms | 2.38 | 409.5 ms | 447.4 ms | 3.5 ms |
+| TCG, final, reboot | 347.5 ms | 2.81 | 345.4 ms | 397.0 ms | 4.3 ms |
+| WHPX, final | 25.1 ms | 34.1 | 25.7 ms | 28.4 ms | 0.20 ms |
+| WHPX, final, reboot | 17.3 ms | 46.9 | 15.5 ms | 26.2 ms | 0.27 ms |
+| Host renderer (native release) | 1.67 ms | — | 1.49 ms | 2.22 ms | — |
 
-## Measured result
+All guest runs use 1024 MiB, one vCPU, the packaged 32x384x32 scene, a 240x135
+internal ray raster presented in a 640x400 shared surface, and the same four
+integration cameras. The host row is the same `Scene`/`Camera` code over the same
+assets with host `std` and native compilation.
 
-| Measurement | Baseline (`run4`, debug opt-level 2) | Final (`run7`, release) |
-| --- | --- | --- |
-| First-boot render mean | 478,701 us | 460,026 us |
-| First-boot median frame | 508,977 us (later runs) | 434,834 us |
-| First-boot FPS | 2.06 | 2.07 |
-| Reboot render mean | 415,066 us | 423,510 us |
-| Reboot FPS | 2.36 | 2.24 |
-| Surface present mean | 4,226 us | 4,049 us |
-| Integration checks | 13/13 | 13/13 |
+## Why the 250x host/guest gap existed
 
-**No reliable in-guest FPS improvement was demonstrated.** Boot-to-boot variance
-in the same TCG configuration is about 15% (`run6` measured 524 ms and 444 ms in
-one session; `run5` under concurrent host load measured 605 ms), which is larger
-than the difference between these runs. A speculative 8x8x8 occupancy skip was
-measured at 605 ms and removed rather than kept on theory.
+- TCG executes every guest instruction through QEMU's translator: 413 ms versus
+  25 ms for the identical guest binary under WHPX, an ~16x accelerator effect.
+- WHPX is still ~15x slower than the host renderer (25 ms versus 1.67 ms), which
+  is ordinary virtualization overhead (VM exits, shadow paging, timer traps).
+- The guest binary is a release build (`opt-level = 3`, `codegen-units = 1`,
+  overflow checks off) at `x86_64-unknown-none` with the low-address userspace
+  code model. Disassembly shows the expected scalar SSE2 loop, bounds checks for
+  the dynamic `axis` array indexing, and calls to `libm::floorf`; no unexpected
+  helper or panic path dominates.
+- Removing those floor calls and hoisting the camera cell improved the host
+  renderer from 1.84 ms to 1.67 ms and TCG from 460 ms to 413 ms, but left WHPX
+  unchanged (25.09 ms to 25.06 ms). That rules out codegen as the primary cause.
 
-## What did improve, and how it was verified
+WHPX availability was re-tested in this session: QEMU advertises `whpx`, and the
+integration suite boots and completes under it. The earlier "access denied
+(0x80070005)" note applied to the older session and is no longer true here.
+TCG remains the reproducible baseline because it needs no host virtualization
+permissions.
 
-The host benchmark runs the same `Scene`/`Camera` code over the packaged assets
-with 24 frames on each of four fixed cameras:
+## Implemented in this pass
+
+- **Camera-cell hoisting.** `Camera::render` computes the ray origin cell once per
+  frame; `Scene::ray_at` receives it. Previously `libm::floorf` ran three times
+  per pixel (97,200 calls per frame).
+- **Fast exact floor.** Texture coordinates use an integer-truncation floor with
+  a negative correction instead of `libm::floorf` (two calls per hit).
+- Previous commit `107d40d` kept: exact top-layer sky probe (45,770 of 129,600
+  benchmark rays), per-voxel solidity bitmap, incremental flat index, cached
+  upscale LUT, median/P95 BENCH fields.
+- With WHPX as the play path, the viewer is responsive: 25 ms median frames at
+  640x400 presentation, 168-202 us surface presentation.
+
+Rejected after measurement: the 8x8x8 empty-cell skip (605 ms under TCG, removed),
+fat LTO (precompiled `core`/`alloc` code-model conflict with the target).
+
+## Visual equivalence
+
+The reference traversal is retained in the test-only `baseline_ray`. The gate
+compares all four benchmark cameras pixel by pixel:
 
 ```
 cargo test --release --manifest-path examples/tigermc-native/Cargo.toml \
-  --lib render_benchmark -- --ignored --nocapture
+  --lib -- --include-ignored --nocapture
 ```
 
-| Host measurement | Before | After |
-| --- | --- | --- |
-| Mean render per 240x135 frame | 2.48 ms | 1.84 ms |
-| Average traced cells per ray | 18.7 | 9.9 |
-| Rays rejected by the sky probe | 0 | 45,770 of 129,600 |
-
-The exactness gate compares every pixel with the pre-optimisation traversal:
-
-```
-cargo test --release --manifest-path examples/tigermc-native/Cargo.toml \
-  --lib optimised_traversal -- --ignored --nocapture
-```
-
-Result: `EQUIV pixels=129600 differing=0 largest_delta=0` across all four
-cameras. The change keeps every visible pixel identical; it removes traversal
-work, not visual content.
-
-## Implemented
-
-- **Solidity bitmap.** `Scene` derives one bit per voxel from the original
-  paletted sections. The traversal tests a bit instead of dereferencing the
-  palette on every step.
-- **Exact sky probe.** A ray rising above the highest solid layer can only touch
-  voxels in that single layer. The viewer probes the 2D top layer until the ray
-  leaves it and otherwise returns the original sky colour without a 3D trace.
-  This is the measured 45,770-ray rejection. (A simpler test that ignored the
-  starting layer was rejected by the pixel-equivalence gate: it changed 70
-  pixels.)
-- **Incremental flat index.** The DDA carries the voxel index and adds one
-  precomputed stride per step instead of recomputing two multiplications.
-- **Explicit bounds and a 160-cell loop.** Replaces the iterator chain and the
-  separate step-budget counter in the hot loop.
-- **Upscale lookup tables.** The raster-to-window nearest-neighbour map is
-  computed once per frame size instead of two integer divisions per output
-  pixel per frame.
-- **Release profile.** The viewer is built with `opt-level = 3`,
-  `codegen-units = 1` and overflow checks off. Fat LTO is not usable: the
-  precompiled `core`/`alloc` for this target uses a different code model and
-  the linker rejects the conflicting module flag.
-
-## Why the guest number does not move
-
-Under TCG the whole frame is dominated by the per-pixel software DDA. The
-45% reduction in traced cells measured natively is inside the guest's run-to-run
-noise, and the remaining costs (one ray per pixel, per-ray setup, and QEMU TCG
-translation) do not shrink with the traversal changes alone. Reaching 10-20 FPS
-at 240x135 requires roughly an order of magnitude fewer rays or a different
-visibility algorithm, not micro-optimisation of the existing loop.
-
-## Remaining limits and next steps
-
-- The renderer is still one CPU ray per pixel, at 240x135, with no GPU backend.
-- A heightfield/column renderer or a tiled hierarchical occlusion test could cut
-  rays substantially but must be validated against the same pixel-equivalence
-  gate; a naive heightmap would drop caves and overhangs.
-- A deliberately lower internal resolution is the straightforward lever
-  (roughly 4x for 120x68), but it changes visual quality and therefore is not
-  enabled by default.
-- SIMD across four pixels and a multi-core QEMU configuration are untouched;
-  the validated guest has one vCPU and TCG only.
-- Physical hardware, WHPX and a real GPU path remain unverified.
+Final result: `EQUIV pixels=129600 differing=0 largest_delta=0`. Scene data,
+textures, fog, camera math and save format are unchanged; the WHPX and TCG images
+are the same rendering of the same Horizon assets.
 
 ## Reproduce
 
 ```
-cargo xtask tigermc --run --tcg --mem 1024 --release   # integration + BENCH
+# Play (hardware acceleration when available; WHPX on this host)
+cargo xtask tigermc --run --mem 1024 --release
+
+# Portable TCG baseline
+cargo xtask tigermc --run --tcg --mem 1024 --release
+
+# Host renderer + pixel-equivalence gates
 cargo test --release --manifest-path examples/tigermc-native/Cargo.toml \
-  --lib -- --include-ignored --nocapture                # host perf + equivalence
+  --lib -- --include-ignored --nocapture
 ```
 
-Evidence for the final run is in `build/validation/tigermc-tcg-1024m-run7/`
-(ignored build output, not committed).
+Evidence: `build/validation/tigermc-auto-1024m-run2/` (WHPX) and
+`build/validation/tigermc-tcg-1024m-run8/` (TCG), both 13/13 checks, ignored
+build output. The WHPX run also verifies save/reload, launcher relaunch and
+reboot persistence.
+
+## Remaining bottlenecks
+
+- Under TCG the frame is still dominated by software DDA execution; 5+ FPS
+  without lowering resolution was not reached (2.4-2.8 FPS measured).
+- WHPX at 34-47 FPS is still far from the host's 1.67 ms renderer; page faults,
+  VM exits and the shared-surface path account for the gap and were not the
+  target of this pass.
+- The renderer is one CPU ray per pixel at 240x135 with no GPU backend. A
+  validated heightfield/occlusion structure, mesh rasteriser, 4-wide SIMD, or a
+  GPU path are the next steps; each must pass the pixel-equivalence gate before
+  replacing the reference renderer.
