@@ -245,6 +245,23 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("Tiger Files creates a user graphical window", mark, "gui: attached");
     let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Files window missing")?;
     let files_pid = app_identity(&mut d, files, "Tiger Files")?;
+    // Capture the release composition using real pointer gestures, then restore
+    // both frames so the functional scenario retains its established geometry.
+    let original_files = d.frame(files)?;
+    let original_terminal = d.frame(terminal)?;
+    let move_to = |d: &mut Driver<'_>, id, x, y| -> Result<()> {
+        focus(d, id)?;
+        let (old_x, old_y, _, _) = d.frame(id)?;
+        d.drag((old_x + 90, old_y + 18), (x - old_x, y - old_y))
+    };
+    let sw = d.layout.screen_w;
+    let sh = d.layout.screen_h;
+    move_to(&mut d, terminal, 34, (sh / 4).max(100))?;
+    move_to(&mut d, files, (sw - original_files.2 - 36).max(160), 65)?;
+    d.shot("02-02b-premium-desktop")?;
+    move_to(&mut d, terminal, original_terminal.0, original_terminal.1)?;
+    move_to(&mut d, files, original_files.0, original_files.1)?;
+
     // The compositor has attached the window, but the app's event loop may not
     // yet own the keyboard; let the focus handoff settle before typing.
     std::thread::sleep(Duration::from_millis(250));
@@ -754,6 +771,43 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
         "storage-test six MiB integrity PASS bytes=6291456 hash=0xb18c45c6ce6a0685",
     );
     power_off(&mut d, terminal, false)
+}
+
+/// Short, independent visual check; the complete smoke02 suite is unchanged.
+pub fn run_visual(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
+    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    guest.wait_for("gui: attached", Duration::from_secs(60))?;
+    let layout = parse_layout(&guest.log())?;
+    let terminal = find_window(&guest.log(), "Terminal").ok_or("Terminal missing")?;
+    let qmp = Qmp::from_child(&mut guest.child)?;
+    let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
+    app_identity(&mut d, terminal, "Tiger Terminal")?;
+    let mark = d.mark();
+    d.click_at(d.layout.launcher_button)?;
+    d.expect("launcher responds", mark, "launcher opened");
+    d.click_at((d.layout.launcher_row0.0, d.layout.launcher_row0.1 + d.layout.launcher_row_pitch))?;
+    d.expect("Files launches", mark, "launcher: open Tiger Files");
+    d.guest.wait_after(mark, "gui: attached", Duration::from_secs(30))?;
+    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Files missing")?;
+    app_identity(&mut d, files, "Tiger Files")?;
+    focus(&mut d, terminal)?;
+    let (x, y, _, _) = d.frame(terminal)?;
+    d.drag((x + 90, y + 18), (34 - x, d.layout.screen_h / 4 - y))?;
+    focus(&mut d, files)?;
+    let (x, y, w, _) = d.frame(files)?;
+    d.drag((x + 90, y + 18), ((d.layout.screen_w - w - 36).max(160) - x, 65 - y))?;
+    let screenshot = d.shot("premium-desktop")?;
+    d.report.check(
+        "real composition fills requested framebuffer",
+        screenshot.width == d.layout.screen_w as usize
+            && screenshot.height == d.layout.screen_h as usize
+            && screenshot.distinct_colors() > 1000,
+        format!("{}x{}", screenshot.width, screenshot.height),
+    );
+    focus(&mut d, terminal)?;
+    d.type_line("shutdown")?;
+    d.guest.wait_for("power: powering off", Duration::from_secs(20))?;
+    Ok(())
 }
 
 #[cfg(test)]

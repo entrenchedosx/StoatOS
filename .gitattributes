@@ -5,3 +5,4 @@
 *.png binary
 *.img binary
 *.tar binary
+*.565 binary

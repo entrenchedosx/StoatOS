@@ -10,7 +10,12 @@ workspace, packaged into an image and launched as native apps. A native game
 foundation adds shared-buffer frames, fixed-step timing, bounded assets/saves and
 a partial Horizon/TigerMC component.
 
-![Tiger Desktop](docs/images/desktop.png)
+The 0.6 visual redesign is in progress: [implementation, limits and validation](docs/DESIGN_0.6.md).
+It adds the native coastline desktop, top panel, floating dock and translucent
+windows while preserving the existing isolated applications. This is a partial
+release implementation; see the record for unfinished requirements.
+
+![Tiger Desktop visual redesign running in QEMU](docs/images/premium-desktop-06.png)
 
 *Real screenshots captured from QEMU by the smoke test: [launcher](docs/images/launcher.png), [settings](docs/images/settings.png), [fatal-error screen](docs/images/fatal-error.png).*
 
