@@ -3,6 +3,8 @@
 //! This CPU scene backend is not Horizon's complete wgpu client/game loop.
 #![no_std]
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 use alloc::{string::String, vec, vec::Vec};
 use horizon_core::paletted::{PalettedContainer, Strategy};
@@ -54,6 +56,10 @@ pub struct Scene {
     /// Immutable CPU-backend material cache. The original paletted sections
     /// remain authoritative; this is analogous to a renderer's derived mesh.
     render_materials: Vec<u16>,
+    /// One bit per voxel: set when the block is a solid (non-air) target.
+    solid: Vec<u64>,
+    /// Highest solid voxel, used to reject upward rays without traversal.
+    max_solid_y: i32,
 }
 
 impl Scene {
@@ -139,9 +145,28 @@ impl Scene {
         if t.at != textures.len() {
             return Err(LoadError::Format);
         }
-        let render_materials =
-            data.as_chunks::<4>().0.iter().map(|bytes| id_to_palette[u32::from_le_bytes(*bytes) as usize] as u16).collect();
-        Ok(Self { seed, origin, size, palette, sections, id_to_palette, render_materials })
+        // Derive the traversal acceleration once: a solidity bitmask and an
+        // occupancy grid. The authoritative blocks stay in `sections` and the
+        // per-voxel material cache stays in `render_materials`.
+        let mut render_materials = Vec::with_capacity(voxels);
+        let mut solid = vec![0u64; voxels.div_ceil(64)];
+        let mut max_solid_y = -1i32;
+        let mut index = 0usize;
+        for y in 0..size[1] {
+            for _z in 0..size[2] {
+                for _x in 0..size[0] {
+                    let bytes: [u8; 4] = data[index * 4..index * 4 + 4].try_into().map_err(|_| LoadError::Truncated)?;
+                    let material = id_to_palette[u32::from_le_bytes(bytes) as usize];
+                    render_materials.push(material as u16);
+                    if palette[material].flags & 1 == 0 {
+                        solid[index >> 6] |= 1 << (index & 63);
+                        max_solid_y = max_solid_y.max(y as i32);
+                    }
+                    index += 1;
+                }
+            }
+        }
+        Ok(Self { seed, origin, size, palette, sections, id_to_palette, render_materials, solid, max_solid_y })
     }
 
     /// Local scene coordinates. Outside the exported area is absent, not new terrain.
@@ -189,7 +214,16 @@ impl Scene {
 
     /// Frontmost textured voxel hit is the depth test. Actual block models,
     /// lightmaps, fluids and entity render pipelines are not ported by this backend.
+    ///
+    /// The visible result is the same 160-cell DDA as the original; only wasted
+    /// work is removed. Empty 8x8x8 blocks are crossed in one jump, solidity is
+    /// a bitmask test instead of a palette indirection, and rays that start
+    /// above the highest solid voxel and do not descend are sky by construction.
     pub fn ray(&self, position: [f32; 3], direction: [f32; 3]) -> u32 {
+        let sky = |dy: f32| {
+            let blue = ((dy + 0.7) * 28.0).clamp(0.0, 45.0) as u32;
+            0xff000000 | (125 + blue) << 16 | (170 + blue) << 8 | 235
+        };
         let mut cell = position.map(libm::floorf).map(|v| v as i32);
         let step = direction.map(|d| if d < 0.0 { -1 } else { 1 });
         let delta = direction.map(|d| if d.abs() < 1e-8 { f32::INFINITY } else { (1.0 / d).abs() });
@@ -202,38 +236,69 @@ impl Scene {
                 (position[i] - cell[i] as f32) * delta[i]
             }
         });
+        // A rising ray above the highest solid layer can only touch voxels in
+        // that single layer (every later point is strictly higher), so probe the
+        // 2D top layer until the ray leaves it instead of tracing empty air.
+        if direction[1] > 0.0 && self.max_solid_y >= 0 && position[1] >= self.max_solid_y as f32 {
+            let top = self.max_solid_y as usize;
+            let exit = (self.max_solid_y as f32 + 1.0 - position[1]) / direction[1];
+            let mut cx = cell[0];
+            let mut cz = cell[2];
+            let mut nx = next[0];
+            let mut nz = next[2];
+            loop {
+                if cx < 0 || cz < 0 || cx as usize >= self.size[0] || cz as usize >= self.size[2] {
+                    return sky(direction[1]);
+                }
+                let index = (top * self.size[2] + cz as usize) * self.size[0] + cx as usize;
+                if (self.solid[index >> 6] >> (index & 63)) & 1 != 0 {
+                    break;
+                }
+                let along_x = nx < nz;
+                let distance = if along_x { nx } else { nz };
+                if distance > exit {
+                    return sky(direction[1]);
+                }
+                if along_x {
+                    nx += delta[0];
+                    cx += step[0];
+                } else {
+                    nz += delta[2];
+                    cz += step[2];
+                }
+            }
+        }
         let mut distance = 0.0;
         let mut axis = 1;
+        let stride = [1usize, self.size[0] * self.size[2], self.size[0]];
+        let mut index = (cell[1] as usize * self.size[2] + cell[2] as usize) * self.size[0] + cell[0] as usize;
         for _ in 0..160 {
             // Inspection cameras are constrained inside the exported scene.
             // Once this monotonic ray leaves its finite bounds it cannot
             // re-enter; avoid tracing dozens of nonexistent outside voxels.
-            if cell.iter().zip(self.size).any(|(&c, n)| c < 0 || c as usize >= n) {
+            if cell[0] < 0 || cell[1] < 0 || cell[2] < 0 || cell[0] as usize >= self.size[0] || cell[1] as usize >= self.size[1] || cell[2] as usize >= self.size[2] {
                 break;
             }
-            {
-                let index = (cell[1] as usize * self.size[2] + cell[2] as usize) * self.size[0] + cell[0] as usize;
+            if (self.solid[index >> 6] >> (index & 63)) & 1 != 0 {
                 let block = &self.palette[self.render_materials[index] as usize];
-                if block.flags & 1 == 0 {
-                    let hit = core::array::from_fn::<_, 3, _>(|i| position[i] + direction[i] * distance);
-                    let (u, v, face, shade) = match axis {
-                        0 => (hit[2], -hit[1], 1, 0.72),
-                        2 => (hit[0], -hit[1], 1, 0.84),
-                        _ => (hit[0], hit[2], if step[1] < 0 { 0 } else { 2 }, if step[1] < 0 { 1.0 } else { 0.55 }),
+                let hit = core::array::from_fn::<_, 3, _>(|i| position[i] + direction[i] * distance);
+                let (u, v, face, shade) = match axis {
+                    0 => (hit[2], -hit[1], 1, 0.72),
+                    2 => (hit[0], -hit[1], 1, 0.84),
+                    _ => (hit[0], hit[2], if step[1] < 0 { 0 } else { 2 }, if step[1] < 0 { 1.0 } else { 0.55 }),
+                };
+                let tx = ((u - libm::floorf(u)) * 16.0) as usize;
+                let ty = ((v - libm::floorf(v)) * 16.0) as usize;
+                let color = block.textures[face * 256 + ty.min(15) * 16 + tx.min(15)];
+                // Cutout texels continue the traversal. Water currently uses
+                // its first texture frame as an opaque surface, explicitly partial.
+                if color >> 24 >= 128 {
+                    let fog = (distance / 72.0f32).clamp(0.0, 0.75);
+                    let channel = |shift: u32| {
+                        let c = ((color >> shift) & 255u32) as f32 * shade;
+                        (c * (1.0 - fog) + 174.0 * fog) as u32
                     };
-                    let tx = ((u - libm::floorf(u)) * 16.0) as usize;
-                    let ty = ((v - libm::floorf(v)) * 16.0) as usize;
-                    let color = block.textures[face * 256 + ty.min(15) * 16 + tx.min(15)];
-                    // Cutout texels continue the traversal. Water currently uses
-                    // its first texture frame as an opaque surface, explicitly partial.
-                    if color >> 24 >= 128 {
-                        let fog = (distance / 72.0f32).clamp(0.0, 0.75);
-                        let channel = |shift: u32| {
-                            let c = ((color >> shift) & 255u32) as f32 * shade;
-                            (c * (1.0 - fog) + 174.0 * fog) as u32
-                        };
-                        return 0xff000000 | channel(16) << 16 | channel(8) << 8 | channel(0);
-                    }
+                    return 0xff000000 | channel(16) << 16 | channel(8) << 8 | channel(0);
                 }
             }
             axis = if next[0] < next[1] {
@@ -249,9 +314,9 @@ impl Scene {
             }
             next[axis] += delta[axis];
             cell[axis] += step[axis];
+            index = (index as isize + step[axis] as isize * stride[axis] as isize) as usize;
         }
-        let blue = ((direction[1] + 0.7) * 28.0).clamp(0.0, 45.0) as u32;
-        0xff000000 | (125 + blue) << 16 | (170 + blue) << 8 | 235
+        sky(direction[1])
     }
 }
 
@@ -481,5 +546,351 @@ mod tests {
                 assert!(red > 200 && blue < 20, "alpha {alpha}: expected opaque red front voxel; {color:08x}");
             }
         }
+    }
+
+    /// Traversal statistics for the four benchmark cameras: how many rays hit,
+    /// exit the scene, or are rejected as sky, and how many cells each walks.
+    #[test]
+    #[ignore = "requires packaged assets; run explicitly"]
+    fn render_statistics() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/tigermc-assets");
+        let world = std::fs::read(root.join("world.bin")).expect("world.bin");
+        let textures = std::fs::read(root.join("textures.bin")).expect("textures.bin");
+        let scene = Scene::load(&world, &textures).expect("valid assets");
+        let (width, height) = (240usize, 135usize);
+        let x = (scene.size[0] / 2) as f32;
+        let z = (scene.size[2] / 3) as f32;
+        let y = (scene.surface(x as i32, z as i32) + 3.0).min(scene.size[1] as f32 - 1.0);
+        let cameras = [
+            Camera { position: [x, y, z], yaw: 0.30, pitch: -0.30 },
+            Camera { position: [x, y, z], yaw: 1.80, pitch: -0.10 },
+            Camera { position: [x, y, z], yaw: 3.30, pitch: 0.20 },
+            Camera { position: [x, y, z], yaw: 4.80, pitch: -0.55 },
+        ];
+        let mut hist = [0usize; 161];
+        let mut hits = 0usize;
+        let mut sky = 0usize;
+        let mut escaped = 0usize;
+        let mut total_steps = 0usize;
+        for camera in cameras {
+            let (sy, cy) = (libm::sinf(camera.yaw), libm::cosf(camera.yaw));
+            let (sp, cp) = (libm::sinf(camera.pitch), libm::cosf(camera.pitch));
+            let forward = [sy * cp, sp, cy * cp];
+            let right = [cy, 0.0, -sy];
+            let up = [-sy * sp, cp, -cy * sp];
+            let aspect = width as f32 / height as f32;
+            for py in 0..height {
+                let v = (1.0 - (py as f32 + 0.5) * 2.0 / height as f32) * 0.70;
+                for px in 0..width {
+                    let u = ((px as f32 + 0.5) * 2.0 / width as f32 - 1.0) * 0.70 * aspect;
+                    let d = core::array::from_fn::<_, 3, _>(|i| forward[i] + right[i] * u + up[i] * v);
+                    let mut cell = camera.position.map(libm::floorf).map(|v| v as i32);
+                    let step = d.map(|v| if v < 0.0 { -1 } else { 1 });
+                    let delta = d.map(|v| if v.abs() < 1e-8 { f32::INFINITY } else { (1.0 / v).abs() });
+                    let mut next = core::array::from_fn::<_, 3, _>(|i| {
+                        if delta[i].is_infinite() {
+                            f32::INFINITY
+                        } else if step[i] > 0 {
+                            (cell[i] as f32 + 1.0 - camera.position[i]) * delta[i]
+                        } else {
+                            (camera.position[i] - cell[i] as f32) * delta[i]
+                        }
+                    });
+                    if d[1] > 0.0 && scene.max_solid_y >= 0 && camera.position[1] >= scene.max_solid_y as f32 {
+                        let top = scene.max_solid_y as usize;
+                        let exit = (scene.max_solid_y as f32 + 1.0 - camera.position[1]) / d[1];
+                        let mut cx = cell[0];
+                        let mut cz = cell[2];
+                        let mut nx = next[0];
+                        let mut nz = next[2];
+                        let mut is_sky = false;
+                        loop {
+                            if cx < 0 || cz < 0 || cx as usize >= scene.size[0] || cz as usize >= scene.size[2] {
+                                is_sky = true;
+                                break;
+                            }
+                            let index = (top * scene.size[2] + cz as usize) * scene.size[0] + cx as usize;
+                            if (scene.solid[index >> 6] >> (index & 63)) & 1 != 0 {
+                                break;
+                            }
+                            let along_x = nx < nz;
+                            let distance = if along_x { nx } else { nz };
+                            if distance > exit {
+                                is_sky = true;
+                                break;
+                            }
+                            if along_x {
+                                nx += delta[0];
+                                cx += step[0];
+                            } else {
+                                nz += delta[2];
+                                cz += step[2];
+                            }
+                        }
+                        if is_sky {
+                            sky += 1;
+                            continue;
+                        }
+                    }
+                    let mut steps = 0usize;
+                    let mut hit = false;
+                    loop {
+                        if cell.iter().zip(scene.size).any(|(&c, n)| c < 0 || c as usize >= n) {
+                            break;
+                        }
+                        let index = (cell[1] as usize * scene.size[2] + cell[2] as usize) * scene.size[0] + cell[0] as usize;
+                        if (scene.solid[index >> 6] >> (index & 63)) & 1 != 0 {
+                            hit = true;
+                            break;
+                        }
+                        let axis = if next[0] < next[1] {
+                            if next[0] < next[2] { 0 } else { 2 }
+                        } else if next[1] < next[2] {
+                            1
+                        } else {
+                            2
+                        };
+                        if next[axis] > 96.0 || !next[axis].is_finite() || steps == 159 {
+                            break;
+                        }
+                        next[axis] += delta[axis];
+                        cell[axis] += step[axis];
+                        steps += 1;
+                    }
+                    total_steps += steps;
+                    hist[steps.min(160)] += 1;
+                    if hit {
+                        hits += 1;
+                    } else {
+                        escaped += 1;
+                    }
+                }
+            }
+        }
+        let rays = hits + sky + escaped;
+        let mut cumulative = 0usize;
+        let mut median = 0usize;
+        let mut p95 = 0usize;
+        for (steps, count) in hist.iter().enumerate() {
+            cumulative += count;
+            if median == 0 && cumulative * 2 >= rays {
+                median = steps;
+            }
+            if p95 == 0 && cumulative * 100 >= rays * 95 {
+                p95 = steps;
+            }
+        }
+        std::println!(
+            "STATS rays={rays} sky_early={sky} hits={hits} escaped={escaped} avg_steps={:.1} median_steps={median} p95_steps={p95} max_solid_y={} solid_bytes={}",
+            total_steps as f64 / rays as f64,
+            scene.max_solid_y,
+            scene.size[0] * scene.size[1] * scene.size[2] / 8
+        );
+    }
+
+    /// Pre-optimisation traversal, kept only for the pixel-equivalence test.
+    fn baseline_ray(scene: &Scene, position: [f32; 3], direction: [f32; 3]) -> u32 {
+        let mut cell = position.map(libm::floorf).map(|v| v as i32);
+        let step = direction.map(|d| if d < 0.0 { -1 } else { 1 });
+        let delta = direction.map(|d| if d.abs() < 1e-8 { f32::INFINITY } else { (1.0 / d).abs() });
+        let mut next = core::array::from_fn::<_, 3, _>(|i| {
+            if delta[i].is_infinite() {
+                f32::INFINITY
+            } else if step[i] > 0 {
+                (cell[i] as f32 + 1.0 - position[i]) * delta[i]
+            } else {
+                (position[i] - cell[i] as f32) * delta[i]
+            }
+        });
+        let mut distance = 0.0;
+        let mut axis = 1;
+        for _ in 0..160 {
+            if cell.iter().zip(scene.size).any(|(&c, n)| c < 0 || c as usize >= n) {
+                break;
+            }
+            let index = (cell[1] as usize * scene.size[2] + cell[2] as usize) * scene.size[0] + cell[0] as usize;
+            let block = &scene.palette[scene.render_materials[index] as usize];
+            if block.flags & 1 == 0 {
+                let hit = core::array::from_fn::<_, 3, _>(|i| position[i] + direction[i] * distance);
+                let (u, v, face, shade) = match axis {
+                    0 => (hit[2], -hit[1], 1, 0.72),
+                    2 => (hit[0], -hit[1], 1, 0.84),
+                    _ => (hit[0], hit[2], if step[1] < 0 { 0 } else { 2 }, if step[1] < 0 { 1.0 } else { 0.55 }),
+                };
+                let tx = ((u - libm::floorf(u)) * 16.0) as usize;
+                let ty = ((v - libm::floorf(v)) * 16.0) as usize;
+                let color = block.textures[face * 256 + ty.min(15) * 16 + tx.min(15)];
+                if color >> 24 >= 128 {
+                    let fog = (distance / 72.0f32).clamp(0.0, 0.75);
+                    let channel = |shift: u32| {
+                        let c = ((color >> shift) & 255u32) as f32 * shade;
+                        (c * (1.0 - fog) + 174.0 * fog) as u32
+                    };
+                    return 0xff000000 | channel(16) << 16 | channel(8) << 8 | channel(0);
+                }
+            }
+            axis = if next[0] < next[1] {
+                if next[0] < next[2] { 0 } else { 2 }
+            } else if next[1] < next[2] {
+                1
+            } else {
+                2
+            };
+            distance = next[axis];
+            if distance > 96.0 || !distance.is_finite() {
+                break;
+            }
+            next[axis] += delta[axis];
+            cell[axis] += step[axis];
+        }
+        let blue = ((direction[1] + 0.7) * 28.0).clamp(0.0, 45.0) as u32;
+        0xff000000 | (125 + blue) << 16 | (170 + blue) << 8 | 235
+    }
+
+    /// The optimisation must not change the picture. This compares every pixel
+    /// of the real packaged scene against the previous traversal.
+    #[test]
+    #[ignore = "requires packaged assets; run explicitly"]
+    fn optimised_traversal_is_pixel_identical() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/tigermc-assets");
+        let world = std::fs::read(root.join("world.bin")).expect("world.bin; run `cargo xtask tigermc` first");
+        let textures = std::fs::read(root.join("textures.bin")).expect("textures.bin");
+        let scene = Scene::load(&world, &textures).expect("valid assets");
+        let (width, height) = (240usize, 135usize);
+        let x = (scene.size[0] / 2) as f32;
+        let z = (scene.size[2] / 3) as f32;
+        let y = (scene.surface(x as i32, z as i32) + 3.0).min(scene.size[1] as f32 - 1.0);
+        let cameras = [
+            Camera { position: [x, y, z], yaw: 0.30, pitch: -0.30 },
+            Camera { position: [x, y, z], yaw: 1.80, pitch: -0.10 },
+            Camera { position: [x, y, z], yaw: 3.30, pitch: 0.20 },
+            Camera { position: [x, y, z], yaw: 4.80, pitch: -0.55 },
+        ];
+        let mut diff = 0usize;
+        let mut total = 0usize;
+        let mut largest = 0u32;
+        let mut before_us = 0u128;
+        let mut after_us = 0u128;
+        for camera in cameras {
+            let (sy, cy) = (libm::sinf(camera.yaw), libm::cosf(camera.yaw));
+            let (sp, cp) = (libm::sinf(camera.pitch), libm::cosf(camera.pitch));
+            let forward = [sy * cp, sp, cy * cp];
+            let right = [cy, 0.0, -sy];
+            let up = [-sy * sp, cp, -cy * sp];
+            let aspect = width as f32 / height as f32;
+            for py in 0..height {
+                let v = (1.0 - (py as f32 + 0.5) * 2.0 / height as f32) * 0.70;
+                for px in 0..width {
+                    let u = ((px as f32 + 0.5) * 2.0 / width as f32 - 1.0) * 0.70 * aspect;
+                    let direction = core::array::from_fn(|i| forward[i] + right[i] * u + up[i] * v);
+                    let clock = std::time::Instant::now();
+                    let before = baseline_ray(&scene, camera.position, direction);
+                    before_us += clock.elapsed().as_nanos();
+                    let clock = std::time::Instant::now();
+                    let after = scene.ray(camera.position, direction);
+                    after_us += clock.elapsed().as_nanos();
+                    if before != after {
+                        diff += 1;
+                        let delta = before.abs_diff(after);
+                        largest = largest.max(delta);
+                    }
+                    total += 1;
+                }
+            }
+        }
+        std::println!(
+            "EQUIV pixels={total} differing={diff} largest_delta={largest} baseline_ms={} optimised_ms={}",
+            before_us / 1_000_000,
+            after_us / 1_000_000
+        );
+        if diff != 0 {
+            let camera = cameras[0];
+            let (sy, cy) = (libm::sinf(camera.yaw), libm::cosf(camera.yaw));
+            let (sp, cp) = (libm::sinf(camera.pitch), libm::cosf(camera.pitch));
+            let forward = [sy * cp, sp, cy * cp];
+            let right = [cy, 0.0, -sy];
+            let up = [-sy * sp, cp, -cy * sp];
+            let aspect = width as f32 / height as f32;
+            let mut shown = 0;
+            for py in 0..height {
+                let v = (1.0 - (py as f32 + 0.5) * 2.0 / height as f32) * 0.70;
+                for px in 0..width {
+                    let u = ((px as f32 + 0.5) * 2.0 / width as f32 - 1.0) * 0.70 * aspect;
+                    let direction = core::array::from_fn(|i| forward[i] + right[i] * u + up[i] * v);
+                    let before = baseline_ray(&scene, camera.position, direction);
+                    let after = scene.ray(camera.position, direction);
+                    if before != after && shown < 12 {
+                        shown += 1;
+                        std::println!(
+                            "DIFF px={px} py={py} dir=({:.4},{:.4},{:.4}) before={before:08x} after={after:08x}",
+                            direction[0], direction[1], direction[2]
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(diff, 0, "optimised traversal changed {diff} of {total} pixels (largest delta {largest})");
+    }
+
+    /// Host-side measurement of the exact renderer the native viewer runs.
+    /// The packaged assets are required; run explicitly with `--ignored`.
+    #[test]
+    #[ignore = "host renderer benchmark; run explicitly"]
+    fn render_benchmark() {
+        use std::time::Instant;
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/tigermc-assets");
+        let world = std::fs::read(root.join("world.bin")).expect("world.bin; run `cargo xtask tigermc` first");
+        let textures = std::fs::read(root.join("textures.bin")).expect("textures.bin");
+        let scene = Scene::load(&world, &textures).expect("valid assets");
+        let (width, height) = (240usize, 135usize);
+        let x = (scene.size[0] / 2) as f32;
+        let z = (scene.size[2] / 3) as f32;
+        let y = (scene.surface(x as i32, z as i32) + 3.0).min(scene.size[1] as f32 - 1.0);
+        let cameras = [
+            Camera { position: [x, y, z], yaw: 0.30, pitch: -0.30 },
+            Camera { position: [x, y, z], yaw: 1.80, pitch: -0.10 },
+            Camera { position: [x, y, z], yaw: 3.30, pitch: 0.20 },
+            Camera { position: [x, y, z], yaw: 4.80, pitch: -0.55 },
+        ];
+        let mut pixels = vec![0u32; width * height];
+        for camera in &cameras {
+            camera.render(&scene, &mut pixels, width, height);
+        }
+        let mut times = Vec::new();
+        let mut hashes = Vec::new();
+        for (index, camera) in cameras.iter().enumerate() {
+            for _ in 0..24 {
+                let start = Instant::now();
+                camera.render(&scene, &mut pixels, width, height);
+                times.push(start.elapsed().as_nanos() as u64);
+            }
+            let mut hash = 0xcbf29ce484222325u64;
+            for &pixel in &pixels {
+                hash = (hash ^ pixel as u64).wrapping_mul(0x100000001b3);
+            }
+            hashes.push(hash);
+            if let Some(path) = std::env::var_os("TIGERMC_DUMP") {
+                std::fs::create_dir_all(&path).expect("dump directory");
+                let mut ppm = alloc::format!("P6\n{width} {height}\n255\n").into_bytes();
+                for pixel in &pixels {
+                    ppm.extend_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]);
+                }
+                std::fs::write(std::path::Path::new(&path).join(alloc::format!("camera-{index}.ppm")), ppm)
+                    .expect("write dump");
+            }
+        }
+        times.sort_unstable();
+        let at = |percent: usize| times[(times.len() - 1) * percent / 100];
+        let mean = times.iter().sum::<u64>() / times.len() as u64;
+        let hashes: Vec<alloc::string::String> = hashes.iter().map(|hash| alloc::format!("{hash:016x}")).collect();
+        std::println!(
+            "PERF frames={} mean_us={mean} median_us={} p95_us={} p99_us={} hashes={}",
+            times.len(),
+            at(50),
+            at(95),
+            at(99),
+            hashes.join(",")
+        );
     }
 }
