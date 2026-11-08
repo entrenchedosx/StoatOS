@@ -83,9 +83,26 @@ identical.
 | Requests / timeouts | 42283 / 0 | 42283 / 0 | unchanged |
 | Checks | 140 | **140, 0 failed** | |
 
-The remaining 1346 us is `SYS_MEM_ALLOC` (frame allocation and zeroing) and
-`kernel-log` (serial output), not storage. Reaching the "no section over 1 ms"
-goal needs those two addressed.
+Repeated samples of the same workload show the storage driver is no longer the
+worst case in any run:
+
+| Run | Longest IRQ-disabled section | Lock holding it | Sections over 1 ms |
+| --- | --- | --- | --- |
+| before (`eafc406`) | 7051 us | `virtio-blk` | 6 |
+| after, sample 1 | 1346 us | `kernel-log`, 1048 us | 2 |
+| after, sample 2 | 2681 us | `scheduler`, 2681 us | 2 |
+| after, sample 3 | 763 us | `kernel-log`, 380 us | 0 |
+
+Sample 3 met the "no section over 1 ms" target outright. Samples 1 and 2 did
+not, and in both the offender was the scheduler or the serial log, never the
+disk. Sample 3 also ran while the host was busy (its 16 MiB write took 16.9 s
+against 5.7 s in the others), so its timing is quoted for the lock figures only
+and not for throughput. In all three the driver's own hold is below the reported
+maximum, which bounds it at the largest hold of that run.
+
+The median of the three post-fix samples is 1346 us against 7051 us before.
+The remaining time is `SYS_MEM_ALLOC` (frame allocation and zeroing under the
+scheduler lock) and `kernel-log` (serial output), not storage.
 
 ## 4. What this does not fix
 
