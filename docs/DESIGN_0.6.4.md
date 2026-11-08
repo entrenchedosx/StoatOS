@@ -107,7 +107,7 @@ docs/DESIGN_0.6.4.md               this record
 docs/images/premium-desktop-064-1920.png   full-HD capture from the stress pass
 ```
 
-## 6. Regression matrix — 854 checks, 0 failures
+## 6. Regression matrix — 856 checks, 0 failures
 
 All gates ran on the final tree, after the driver redesign:
 
@@ -115,7 +115,7 @@ All gates ran on the final tree, after the driver redesign:
 | --- | --- |
 | `fmt --check`, kernel build, kernel Clippy `-D warnings`, host tests, userspace build | pass |
 | Workspace Clippy `-D warnings`, userspace Clippy `-D warnings` | pass |
-| `smoke02 --tcg` (512 MiB) | **140 checks, 0 failed** |
+| `smoke02 --tcg` (512 MiB, with the concurrency test) | **142 checks, 0 failed** |
 | `smoke02 --tcg --mem 128` | **140 checks, 0 failed** |
 | `interactions --tcg` | **113 checks, 0 failed** |
 | `gui-fault` | **47 checks, 0 failed** |
@@ -129,6 +129,37 @@ All gates ran on the final tree, after the driver redesign:
 reset and retry path that the `Filling` deferral touches, and passed unchanged.
 File integrity was verified byte-for-byte in every storage run (`hash` over four
 16 MiB passes) and the writable disk survived a reboot in the persistence leg.
+
+## 6b. Concurrency tests added (Priority 5)
+
+New guest program `io-stress` plus helper `io-stress-child`, run inside the
+desktop suite on every `smoke02` pass:
+
+* **Four threads** each drive an independent 2 MiB write/flush/read/verify
+  stream to a different file at the same time, so submissions interleave and
+  completions arrive in an order unrelated to submission. The measured run moved
+  **8 MiB in 1044 requests**, every byte verified against a per-stream hash.
+* **A child process writes 640 KiB and exits without flushing.** The parent then
+  reads whatever survived and rejects any byte the child never wrote, which is
+  the observable symptom of premature DMA reuse or a stale descriptor; it then
+  writes, reads back and removes a probe file to prove the filesystem still
+  works after an abrupt writer.
+
+Coverage against the assignment's list:
+
+| Case | Status |
+| --- | --- |
+| A. Concurrent requests with different completion orders | **FIXED** — `io-stress`, 4 threads |
+| C. Completion while another request is submitted | **FIXED** — same run, 1044 interleaved requests |
+| F. Process termination during deferred I/O | **FIXED** — `io-stress-child` |
+| H. Integrity during sustained desktop input | **FIXED** — `io-load` under typed input, 5 rounds |
+| G. Repeated submission and descriptor reuse | **PARTIAL** — 42,283 sequential requests per pass, no dedicated reuse storm |
+| B. Interrupt immediately before a waiter sleeps | **PARTIAL** — exercised by every run and by `disk-fault`, no dedicated hook |
+| D. Timeout with multiple requests in flight | **PARTIAL** — `disk-fault` stalls the device, not several requests at once |
+| E. Reset with requests still pending | **PARTIAL** — `disk-fault` covers reset, not a full queue |
+| I. Allocation failure during disk I/O | **UNRESOLVED** — not written |
+| J. Request cancellation while supported | **UNRESOLVED** — no cancellation API exists |
+| Deterministic host-side state-machine tests | **UNRESOLVED** — slot logic is still welded to port I/O and DMA |
 
 ## 7. Visual regression
 
