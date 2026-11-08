@@ -4,6 +4,8 @@
 pub mod cursor;
 #[path = "../../../../kernel/src/ui/icons.rs"]
 pub mod icons;
+#[path = "../../../../kernel/src/ui/menu.rs"]
+pub mod menu;
 #[path = "../../../../kernel/src/ui/theme.rs"]
 pub mod theme;
 #[path = "../../../../kernel/src/ui/wallpaper.rs"]

@@ -16,6 +16,7 @@ use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::ui::icons::{self, Glyph};
+use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::widgets::{self, Interaction};
 
@@ -148,6 +149,9 @@ pub struct Files {
     preview: Preview,
     dragging_scrollbar: Option<i32>,
     blink: bool,
+    menu: ContextMenu,
+    /// Row the open menu was opened for; informational and cleared on close.
+    menu_row: Option<usize>,
 }
 
 impl Files {
@@ -171,6 +175,8 @@ impl Files {
             preview: Preview::None,
             dragging_scrollbar: None,
             blink: true,
+            menu: ContextMenu::default(),
+            menu_row: None,
         };
         files.refresh();
         files
@@ -508,6 +514,15 @@ impl Files {
         if !ev.pressed {
             return;
         }
+        if self.menu.is_open() {
+            let outcome = self.menu.on_key(ev);
+            if outcome == MenuEvent::Ignored {
+                self.menu.close();
+            } else {
+                self.menu_event(outcome, ctx);
+                return;
+            }
+        }
         if ev.modifiers.ctrl() && ev.key == Key::L {
             return self.edit_location();
         }
@@ -674,9 +689,58 @@ impl Files {
         }
     }
 
+    /// Opens the file context menu; actions are enabled only when they apply.
+    fn open_menu(&mut self, anchor: Point) {
+        let has_selection = self.selected.is_some();
+        let entries = |item: MenuItem| if has_selection { item } else { item.disabled() };
+        let items = Vec::from([
+            entries(MenuItem::new("Open", "Enter")),
+            entries(MenuItem::new("Rename", "F2")),
+            entries(MenuItem::new("Delete", "Del")),
+            MenuItem::new("New folder", "Ctrl+N").separated(),
+            MenuItem::new("Refresh", "F5"),
+        ]);
+        let bounds = Rect::new(0, 0, self.size.w, self.size.h);
+        self.menu.open(items, anchor, bounds);
+        self.menu_row = self.selected;
+        crate::log::info!("files", "context menu opened row={:?} at ({},{})", self.menu_row, anchor.x, anchor.y);
+    }
+
+    fn menu_event(&mut self, event: MenuEvent, ctx: &mut AppCtx) {
+        match event {
+            MenuEvent::Ignored => {}
+            MenuEvent::Changed => ctx.invalidate(),
+            MenuEvent::Dismissed => {
+                self.menu_row = None;
+                ctx.invalidate();
+            }
+            MenuEvent::Chosen(index) => {
+                self.menu_row = None;
+                crate::log::info!("files", "context menu chose entry {index}");
+                match index {
+                    0 => self.open_selected(ctx),
+                    1 => self.begin_rename(),
+                    2 => self.delete_selected(),
+                    3 => self.begin_naming(true),
+                    4 => {
+                        self.refresh();
+                        self.set_status(Tone::Info, "Refreshed");
+                    }
+                    _ => {}
+                }
+                ctx.invalidate();
+            }
+        }
+    }
+
     fn pointer(&mut self, ev: PointerEvent, ctx: &mut AppCtx) {
         let layout = Layout::new(self.size);
         let p = Point::new(ev.x, ev.y);
+        if self.menu.is_open() {
+            let outcome = self.menu.on_pointer(ev);
+            self.menu_event(outcome, ctx);
+            return;
+        }
         match ev.kind {
             PointerKind::Move => {
                 if let Some(grab) = self.dragging_scrollbar {
@@ -710,6 +774,12 @@ impl Files {
                     None if layout.rows_area.contains(p) => self.select(None),
                     _ => {}
                 }
+            }
+            PointerKind::ButtonDown(Button::Right) if layout.list.contains(p) => {
+                if let Some(Target::Row(i)) = self.target_at(&layout, p) {
+                    self.select(Some(i));
+                }
+                self.open_menu(p);
             }
             PointerKind::ButtonUp(Button::Left) => {
                 let released = self.target_at(&layout, p);
@@ -861,6 +931,8 @@ impl App for Files {
             ),
         };
         canvas.draw_text_in(Fonts::SMALL, Rect::new(12, layout.status.y, self.size.w - 24, STATUS_H), Align::Left, &text, color);
+        // The menu is an overlay above the whole window content.
+        self.menu.paint(canvas, theme);
     }
 }
 
