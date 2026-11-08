@@ -84,8 +84,18 @@ impl Grid {
     }
 
     fn polygon(&self, c: &mut Canvas, points: &[(i32, i32)], color: Color) {
-        let mapped: alloc::vec::Vec<(i32, i32)> = points.iter().map(|&(x, y)| self.p(x, y)).collect();
-        c.fill_polygon(&mapped, color);
+        // Title bars, the taskbar, the dock and the desktop redraw these icons
+        // on every frame, so the path must not touch the heap. Every icon shape
+        // is a triangle or a simple quad/hexagon; the array is slack, not tight.
+        const MAX_POINTS: usize = 16;
+        if points.len() > MAX_POINTS {
+            return;
+        }
+        let mut mapped = [(0i32, 0i32); MAX_POINTS];
+        for (slot, &(x, y)) in mapped.iter_mut().zip(points) {
+            *slot = self.p(x, y);
+        }
+        c.fill_polygon(&mapped[..points.len()], color);
     }
 
     fn center(&self, ux: i32, uy: i32) -> (i32, i32) {

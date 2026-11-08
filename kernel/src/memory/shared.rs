@@ -88,16 +88,15 @@ pub fn retain(id: RunId) -> bool {
 }
 
 /// Drops a reference; the frames are freed with the last one.
+///
+/// The run is detached from the table under its lock, but the frames are given
+/// back *after* that lock is released. A full-screen surface can be several
+/// thousand frames, and returning them one at a time while holding the table
+/// lock kept interrupts off for the whole teardown. Detaching first is safe:
+/// the slot is already empty, so no other holder can retain or map the run, and
+/// the frames cannot be handed to anyone else until they are freed.
 pub fn release(id: RunId) {
-    let mut table = TABLE.lock();
-    let Some(slot) = live(&mut table, id) else { return };
-    slot.refs -= 1;
-    if slot.refs != 0 {
-        return;
-    }
-    let (base, pages) = (slot.base, slot.pages);
-    slot.base = 0;
-    slot.pages = 0;
+    let Some((base, pages)) = detach(id) else { return };
     for page in 0..pages {
         // SAFETY: the last reference is gone, so no mapping or kernel view of
         // these frames remains, and each frame is returned exactly once.
@@ -105,6 +104,21 @@ pub fn release(id: RunId) {
     }
     LIVE_FRAMES.fetch_sub(pages as u64, Ordering::Relaxed);
     FREED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Drops one reference under the table lock and returns the frames that must be
+/// given back, if this was the last one.
+fn detach(id: RunId) -> Option<(u64, usize)> {
+    let mut table = TABLE.lock();
+    let slot = live(&mut table, id)?;
+    slot.refs -= 1;
+    if slot.refs != 0 {
+        return None;
+    }
+    let run = (slot.base, slot.pages);
+    slot.base = 0;
+    slot.pages = 0;
+    Some(run)
 }
 
 /// Physical base address and size in pages, if the run exists.

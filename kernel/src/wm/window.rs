@@ -245,7 +245,13 @@ impl Window {
             return (None, None);
         }
         let paint_client = self.dirty_client;
-        let paint_frame = self.dirty_frame || paint_client; // chrome is redrawn last to keep borders crisp
+        // The chrome is drawn after the client so borders stay crisp, but it
+        // only has to be *drawn* when it actually changed. A client repaint
+        // writes strictly inside `client_rect()`, which never reaches the title
+        // bar, the separator or the one-pixel border, so redrawing the whole
+        // title bar, its icons, its text and the frame outline for every client
+        // frame was pure compositor waste.
+        let paint_frame = self.dirty_frame;
         let client = self.client_rect();
         let bounds = Rect::new(0, 0, self.frame.w, self.frame.h);
         let maximized = self.is_maximized();
@@ -275,9 +281,13 @@ impl Window {
             };
             let mut canvas = self.surface.canvas();
             draw_chrome(&mut canvas, &chrome, theme);
-            if !maximized {
-                canvas.mask_rounded_corners(bounds, RADIUS);
-            }
+        }
+        if (paint_frame || paint_client) && !maximized {
+            // The client area reaches into the two bottom corner arcs, so a
+            // client repaint re-applies the corner mask. The mask only visits
+            // the four corner squares, so this stays cheap; the chrome above
+            // does not.
+            self.surface.canvas().mask_rounded_corners(bounds, RADIUS);
         }
 
         let client_rect = paint_client.then(|| client_damage.translate(self.frame.x + client.x, self.frame.y + client.y));

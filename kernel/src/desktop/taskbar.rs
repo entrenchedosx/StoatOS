@@ -3,7 +3,6 @@
 
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
@@ -32,6 +31,54 @@ pub enum TaskbarHit {
     App(crate::apps::AppKind),
     Window(WindowId),
     Tray,
+}
+
+/// Upper bound on taskbar buttons. The window server caps an isolated session
+/// at eight windows and the compatibility mode has six applications, so this is
+/// slack. A fixed array keeps the geometry free of heap traffic: it is
+/// recomputed on every hit test, every hover change and every paint (several
+/// times per frame), which used to allocate and sort two vectors each time.
+const MAX_TASK_BUTTONS: usize = 16;
+
+/// Geometry of the per-window taskbar buttons, computed without allocating.
+#[derive(Clone, Copy, Debug)]
+pub struct TaskRects {
+    items: [(WindowId, Rect); MAX_TASK_BUTTONS],
+    len: usize,
+}
+
+impl TaskRects {
+    const BLANK: (WindowId, Rect) = (0, Rect::new(0, 0, 0, 0));
+
+    fn new() -> Self {
+        Self { items: [Self::BLANK; MAX_TASK_BUTTONS], len: 0 }
+    }
+
+    pub fn first(&self) -> Option<(WindowId, Rect)> {
+        if self.len > 0 { Some(self.items[0]) } else { None }
+    }
+
+    pub fn last(&self) -> Option<(WindowId, Rect)> {
+        self.len.checked_sub(1).map(|index| self.items[index])
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (WindowId, Rect)> + '_ {
+        self.items[..self.len].iter().copied()
+    }
+
+    /// Screen rectangle of the button for window `id`, if it has one.
+    pub fn rect_of(&self, id: WindowId) -> Option<Rect> {
+        self.iter().find(|(window, _)| *window == id).map(|(_, rect)| rect)
+    }
+
+    /// Width of the dock's body: the buttons plus the space reserved for the
+    /// launcher and the two pinned applications on its left.
+    fn dock_total(&self) -> i32 {
+        match (self.first(), self.last()) {
+            (Some((_, first)), Some((_, last))) => last.right() - first.x + 164,
+            _ => 164,
+        }
+    }
 }
 
 /// What the taskbar needs to know to draw itself.
@@ -70,29 +117,37 @@ impl Taskbar {
 
     /// Rectangles of the per-window buttons. Buttons stay in creation order
     /// (window id), not stacking order, so they do not jump around when the
-    /// focused window changes.
-    pub fn task_rects(&self, windows: &[Window]) -> Vec<(WindowId, Rect)> {
+    /// focused window changes. Windows beyond [`MAX_TASK_BUTTONS`] get no button
+    /// (the window server's own limit is lower than this array).
+    pub fn task_rects(&self, windows: &[Window]) -> TaskRects {
+        let mut rects = TaskRects::new();
+        let count = windows.len().min(MAX_TASK_BUTTONS);
+        if count == 0 {
+            return rects;
+        }
+        let n = count as i32;
         let start = 12;
         let end = self.bar.w - 12;
-        let n = windows.len() as i32;
-        if n == 0 {
-            return Vec::new();
-        }
         let width = ((end - start - 164 + BUTTON_GAP) / n - BUTTON_GAP).clamp(MIN_TASK_W, MAX_TASK_W);
-        let mut ids: Vec<WindowId> = windows.iter().map(|w| w.id).collect();
-        ids.sort_unstable();
+        // Creation order is window id order; the windows themselves are in
+        // stacking order, which changes on every focus. Sorting the small stack
+        // array avoids the two heap allocations a collected vector needed.
+        let mut ids: [WindowId; MAX_TASK_BUTTONS] = [0; MAX_TASK_BUTTONS];
+        for (slot, window) in ids.iter_mut().zip(windows) {
+            *slot = window.id;
+        }
+        ids[..count].sort_unstable();
         let start = (self.bar.w - n * (width + BUTTON_GAP) - 164) / 2 + 164;
-        ids.into_iter()
-            .enumerate()
-            .map(|(i, id)| {
-                (id, Rect::new(start + i as i32 * (width + BUTTON_GAP), self.bar.y + crate::ui::theme::metrics::SPACE, width, BUTTON_H))
-            })
-            .collect()
+        let y = self.bar.y + crate::ui::theme::metrics::SPACE;
+        for (index, id) in ids[..count].iter().enumerate() {
+            rects.items[index] = (*id, Rect::new(start + index as i32 * (width + BUTTON_GAP), y, width, BUTTON_H));
+        }
+        rects.len = count;
+        rects
     }
 
     fn dock_launcher(&self, windows: &[Window]) -> Rect {
-        let tasks = self.task_rects(windows);
-        let total = tasks.last().map_or(164, |(_, r)| r.right() - tasks[0].1.x + 164);
+        let total = self.task_rects(windows).dock_total();
         Rect::new((self.bar.w - total) / 2, self.bar.y + crate::ui::theme::metrics::SPACE, 44, 44)
     }
 
@@ -120,7 +175,7 @@ impl Taskbar {
                 return Some(TaskbarHit::App(app));
             }
         }
-        if let Some((id, _)) = self.task_rects(windows).into_iter().find(|(_, r)| r.contains(p)) {
+        if let Some((id, _)) = self.task_rects(windows).iter().find(|(_, r)| r.contains(p)) {
             return Some(TaskbarHit::Window(id));
         }
         self.tray().contains(p).then_some(TaskbarHit::Tray)
@@ -132,7 +187,7 @@ impl Taskbar {
             TaskbarHit::Launcher => self.launcher_button(),
             TaskbarHit::Tray => self.tray(),
             TaskbarHit::App(app) => self.pin_rect(windows, usize::from(app == crate::apps::AppKind::Terminal)),
-            TaskbarHit::Window(id) => self.task_rects(windows).into_iter().find(|(w, _)| *w == id).map_or(Rect::default(), |(_, r)| r),
+            TaskbarHit::Window(id) => self.task_rects(windows).rect_of(id).unwrap_or_default(),
         }
     }
 
@@ -166,7 +221,7 @@ impl Taskbar {
         }
         let mut c = canvas.clipped(area);
         let tasks = self.task_rects(state.windows);
-        let total = tasks.last().map_or(164, |(_, r)| r.right() - tasks[0].1.x + 164);
+        let total = tasks.dock_total();
         let dock = Rect::new((self.bar.w - total) / 2 - 8, self.bar.y + 2, total + 16, 58);
         c.fill_rounded_rect(dock.translate(0, 3), 16, Color::BLACK.with_alpha(70));
         c.fill_rounded_rect(dock, 14, Color::rgba(24, 29, 38, 224));
@@ -184,7 +239,7 @@ impl Taskbar {
             icons::draw_app_icon(&mut c, app.icon(), r.centered(32, 32), theme);
         }
         // Window buttons.
-        for (id, rect) in self.task_rects(state.windows) {
+        for (id, rect) in tasks.iter() {
             let Some(w) = state.windows.iter().find(|w| w.id == id) else { continue };
             let active = state.focused == Some(w.id) && !w.is_minimized();
             let hovered = state.hover == Some(TaskbarHit::Window(w.id));

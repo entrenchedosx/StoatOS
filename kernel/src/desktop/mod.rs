@@ -876,13 +876,21 @@ impl Desktop {
             self.damage(extent);
         }
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
+        // A pending tooltip is the only thing here that the clock changes: it
+        // becomes visible after its delay. Re-resolving the target on every tick
+        // rebuilt its label and scanned the taskbar and both icon grids at the
+        // 1 kHz timer rate while the pointer was still. New candidates are
+        // found by pointer movement, and a tooltip that is already showing is
+        // refreshed here so it cannot outlive the control it describes.
+        if self.tooltip.is_some() {
+            self.refresh_tooltip(now_ms);
+        }
         // A menu owned by a window must not outlive it.
         if let Some(MenuOwner::Window(id)) = self.menu_owner
             && !self.wm.windows().iter().any(|w| w.id == id)
         {
             self.dismiss_menu();
         }
-        self.refresh_tooltip(now_ms);
         crate::accounting::WM_BACKING_BYTES.store(self.wm.backing_bytes(), core::sync::atomic::Ordering::Relaxed);
         if let Some((requested, generation)) = settings_channel::take_pending() {
             self.settings = requested;
@@ -906,7 +914,7 @@ impl Desktop {
         if self.wm.take_tasks_changed() {
             let bar = self.taskbar.rect();
             self.damage(bar);
-            for (id, rect) in self.taskbar.task_rects(self.wm.windows()) {
+            for (id, rect) in self.taskbar.task_rects(self.wm.windows()).iter() {
                 crate::log::info!("desktop", "task window={id} rect={},{},{},{}", rect.x, rect.y, rect.w, rect.h);
             }
         }
