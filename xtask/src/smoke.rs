@@ -26,6 +26,7 @@ pub struct Options {
     pub existing_image: Option<PathBuf>,
     pub resolution: Option<(u32, u32)>,
     pub graphical_apps: bool,
+    pub visual: bool,
     /// Run the focused desktop/Tiger Files real-input interaction scenario.
     pub interactions: bool,
     /// Boot the GUI attach-fault build and run the focused failure scenario.
@@ -298,6 +299,8 @@ pub fn run(opts: &Options) -> Result<()> {
             "gui-fault"
         } else if opts.disk_fault {
             "disk-fault"
+        } else if opts.visual {
+            "visual"
         } else if opts.graphical_apps {
             "desktop02"
         } else if opts.interactions {
@@ -349,6 +352,7 @@ pub fn run(opts: &Options) -> Result<()> {
         Some(kind) => crate::scenario::run_fault(&mut guest, &shots, &mut report, kind),
         None if opts.gui_fault => crate::gui_fault::run(&mut guest, &shots, &mut report),
         None if opts.interactions => crate::scenario03::run(&mut guest, &shots, &mut report, opts.reboot),
+        None if opts.visual => crate::scenario02::run_visual(&mut guest, &shots, &mut report),
         None if opts.graphical_apps => crate::scenario02::run(&mut guest, &shots, &mut report, opts.reboot),
         None => crate::scenario::run(&mut guest, &shots, &mut report, opts.reboot),
     };
@@ -376,7 +380,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     drop(guest); // release all handles to the disk before starting another VM
     let mut second_boot_run = false;
-    if opts.fault.is_none() && !opts.gui_fault && report.failures() == 0 {
+    if opts.fault.is_none() && !opts.gui_fault && !opts.visual && report.failures() == 0 {
         let serial = build.join("smoke-reboot-serial.log");
         let _ = std::fs::remove_file(&serial);
         let config = qemu::Config {

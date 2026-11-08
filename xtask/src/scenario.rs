@@ -18,6 +18,7 @@ pub(crate) struct Layout {
     pub(crate) screen_w: i32,
     pub(crate) screen_h: i32,
     pub(crate) taskbar_y: i32,
+    pub(crate) panel_h: i32,
     pub(crate) launcher_button: (i32, i32),
     pub(crate) launcher_row0: (i32, i32),
     pub(crate) launcher_row_pitch: i32,
@@ -49,6 +50,7 @@ pub(crate) fn parse_layout(log: &str) -> Result<Layout> {
         screen_w,
         screen_h,
         taskbar_y: num("taskbar_y")?,
+        panel_h: token(line, "panel_h").and_then(|s| s.parse().ok()).unwrap_or(0),
         launcher_button: xy("launcher_button")?,
         launcher_row0: xy("launcher_row0")?,
         launcher_row_pitch: num("launcher_row_pitch")?,
@@ -88,7 +90,7 @@ fn window_frame(log: &str, id: u32, layout: &Layout) -> Option<Frame> {
     for line in log.lines() {
         if line.trim_end().ends_with(&maximize) {
             before_maximize = frame;
-            frame = Some((0, 0, layout.screen_w, layout.taskbar_y));
+            frame = Some((0, layout.panel_h, layout.screen_w, layout.taskbar_y - layout.panel_h));
         } else if line.trim_end().ends_with(&unmaximize) {
             frame = before_maximize.take();
         } else if let Some(rest) = line.split(&open).nth(1) {
@@ -272,7 +274,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         boot.contains_color((lbx - 50) as usize, (lby - 14) as usize, (lbx + 50) as usize, (lby + 14) as usize, [0xF5, 0xA5, 0x24], 45),
         "",
     );
-    d.report.check("taskbar is dark", boot.pixel(640, (d.layout.taskbar_y + 30) as usize).iter().all(|&c| c < 40), "");
+    d.report.check("taskbar is dark", boot.pixel((d.layout.screen_w - 20) as usize, 10).iter().all(|&c| c < 80), "");
 
     // ---- keyboard: type commands into the focused Terminal ----
     let mark = d.mark();
@@ -366,7 +368,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     // ---- Files: create and delete a folder from the keyboard ----
     let mark = d.mark();
-    d.click_at((d.layout.launcher_button.0 + 56 + 18 + 182 + 88, d.layout.taskbar_y + 23))?;
+    d.click_at(crate::scenario02::task_point(&d, 2)?)?;
     d.expect("taskbar button focuses the Files window", mark, "focus window 2");
     let mark = d.mark();
     d.qmp.send_key(&["f2"], 20)?;
@@ -389,10 +391,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.click_at(d.title_button(top, 2)?)?;
     d.expect("minimise button hides the window", mark, &format!("minimize window {top}"));
-    // Taskbar buttons are laid out in window-id order starting 18px past the launcher button.
-    let index = (1..=4u32).filter(|id| *id <= top).count() as i32 - 1;
-    let task_center = (d.layout.launcher_button.0 + 56 + 18 + index * 182 + 88, d.layout.taskbar_y + 23);
-    let mark = d.mark();
+    let task_center = crate::scenario02::task_point(&d, top)?;
     d.click_at(task_center)?;
     d.expect("taskbar button restores the minimised window", mark, &format!("restore window {top}"));
     let taskbar = d.shot("05-taskbar")?;

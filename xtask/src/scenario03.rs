@@ -659,10 +659,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
 
     // The column headers are real controls: clicking Size sorts and clicking it
     // again reverses the order without changing selection or the VFS.
-    let (bx, by, _, _) = d.frame(second)?;
-    // The 780 px client has a 236 px details column, so the list header ends
-    // 236 px before the client's right edge. Size text is right-aligned there.
-    let size_header = (bx + 1 + 780 - 236 - 150 + 30, by + d.layout.title_h + 48 + 14);
+    let (bx, by, bw, _) = d.frame(second)?;
+    let client_width = bw - 2;
+    // The redesigned browser shows details only in wide windows. Keep the
+    // same real-click sorting assertions and target the visible Size control.
+    let details_width = if client_width >= 960 { 236 } else { 0 };
+    let size_header = (bx + 1 + client_width - details_width - 150 + 24, by + d.layout.title_h + 48 + 14);
     let mark = d.mark();
     d.click_at(size_header)?;
     d.expect("clicking the Size header sorts by size", mark, "files: sort size ascending");

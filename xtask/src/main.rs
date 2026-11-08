@@ -41,6 +41,7 @@ COMMANDS:
     data-image  Create the writable data disk if it does not already exist
     run         Build the image and boot it in QEMU
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
+    visual      Capture real Files/Terminal composition at the requested resolution
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
     interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
     gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
@@ -166,6 +167,11 @@ fn real_main() -> Result<()> {
             .map(|p| println!("image: {}", p.display())),
         "run" => run(&opts),
         "smoke" => smoke::run(&opts_for_smoke(&opts, false)),
+        "visual" => {
+            let mut options = opts_for_smoke(&opts, true);
+            options.visual = true;
+            smoke::run(&options)
+        }
         "smoke02" => smoke::run(&opts_for_smoke(&opts, true)),
         "interactions" => {
             let mut options = opts_for_smoke(&opts, false);
@@ -200,6 +206,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         existing_image: o.existing_image.clone(),
         resolution: o.resolution,
         graphical_apps,
+        visual: false,
         interactions: false,
         gui_fault: false,
         disk_fault: false,

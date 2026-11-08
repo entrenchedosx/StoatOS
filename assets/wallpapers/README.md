@@ -1,1 +1,5 @@
 Coast is original AI-generated artwork made for TigerOS using the built-in image generation tool. No KDE assets or screenshot pixels are included. Runtime asset: 800 x 450 RGB565 little endian, with a separate 160 x 90 Settings preview, generated from coast.png with Lanczos reduction. Prompt: photorealistic dramatic Atlantic coastline, sweeping green rugged cliffs, turquoise ocean bay, sea stacks, golden evening sunlight, cool blue sky; panoramic landscape with no text, branding or UI.
+
+Full generation prompt (built-in image tool):
+
+Create an original premium desktop wallpaper, photorealistic dramatic Atlantic coastline landscape, sweeping green rugged cliffs on the left and lower foreground, a quiet turquoise ocean bay on the right, distant sea stacks, soft golden evening sunlight and cool blue sky. Wide 16:9 panoramic composition, sophisticated natural colours, detailed photographic textures, tranquil atmosphere, no text, no logos, no borders, no UI, no windows. This is solely the landscape background asset for a native operating system.
