@@ -374,11 +374,18 @@ impl Desktop {
             let mut dirty = Vec::new();
             if used {
                 self.shortcuts.deselect(&mut |r| dirty.push(r));
-            } else if self.settings.show_desktop_icons
-                && let Some(kind) = self.shortcuts.press(p, now_ms, &mut |r| dirty.push(r))
-            {
-                crate::log::info!("desktop", "shortcut: open {}", kind.name());
-                self.open_app(kind, None, now_ms);
+            } else if self.settings.show_desktop_icons {
+                let file = self.shortcuts.press_file(p, now_ms, &mut |r| dirty.push(r));
+                if let Some(open) = file {
+                    let kind = if open.directory { AppKind::Files } else { AppKind::Notes };
+                    crate::log::info!("desktop", "open desktop item {}", open.path);
+                    self.open_app(kind, Some(&open.path), now_ms);
+                } else if self.shortcuts.file_at_icon(p).is_none()
+                    && let Some(kind) = self.shortcuts.press(p, now_ms, &mut |r| dirty.push(r))
+                {
+                    crate::log::info!("desktop", "shortcut: open {}", kind.name());
+                    self.open_app(kind, None, now_ms);
+                }
             }
             for r in dirty {
                 self.damage(r);
@@ -430,6 +437,7 @@ impl Desktop {
     fn open_desktop_menu(&mut self, anchor: Point) {
         let icons = MenuItem::new(if self.settings.show_desktop_icons { "Hide desktop icons" } else { "Show desktop icons" }, "");
         let items = Vec::from([
+            MenuItem::new("New folder", ""),
             MenuItem::new("Refresh", ""),
             icons,
             MenuItem::new("Change wallpaper", ""),
@@ -481,18 +489,25 @@ impl Desktop {
 
     fn activate_desktop_menu(&mut self, index: usize, now_ms: u64) {
         match index {
-            0 => self.refresh_desktop(),
-            1 => {
+            0 => match self.shortcuts.new_folder() {
+                Ok(path) => {
+                    crate::log::info!("desktop", "new folder {path}");
+                    self.damage(Rect::new(0, 0, self.screen.w, self.taskbar.rect().y));
+                }
+                Err(error) => crate::log::warn!("desktop", "cannot create desktop folder: {error}"),
+            },
+            1 => self.refresh_desktop(),
+            2 => {
                 self.settings.show_desktop_icons = !self.settings.show_desktop_icons;
                 self.apply_settings(now_ms);
             }
-            2 => {
+            3 => {
                 let styles = wallpaper::WallpaperStyle::ALL;
                 let current = styles.iter().position(|w| *w == self.settings.wallpaper).unwrap_or(0);
                 self.settings.wallpaper = styles[(current + 1) % styles.len()];
                 self.apply_settings(now_ms);
             }
-            3 => self.open_app(AppKind::Settings, None, now_ms),
+            4 => self.open_app(AppKind::Settings, None, now_ms),
             _ => {}
         }
     }
@@ -512,6 +527,7 @@ impl Desktop {
 
     /// Re-renders the wallpaper and repaints the whole desktop.
     fn refresh_desktop(&mut self) {
+        self.shortcuts.refresh();
         let size = Size::new(self.screen.w, self.screen.h);
         self.wallpaper = wallpaper::render(size, self.settings.wallpaper, &self.theme, taskbar::HEIGHT);
         self.damage(self.screen);
@@ -640,7 +656,7 @@ impl Desktop {
             crate::log::info!("desktop", "pointer speed set to {}/16", new.pointer_speed);
         }
         if new.show_desktop_icons != old.show_desktop_icons {
-            self.damage(Shortcuts::extent());
+            self.damage(Rect::new(0, 0, self.screen.w, self.taskbar.rect().y));
         }
         if new.clock_24h != old.clock_24h {
             let tray = self.taskbar.tray();

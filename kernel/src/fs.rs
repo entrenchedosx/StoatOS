@@ -23,7 +23,7 @@ static MOUNT_TEXT: Once<String> = Once::new();
 static STORAGE_TEXT: Once<String> = Once::new();
 
 /// Directories every system has, whether or not the initramfs provides them.
-const STANDARD_DIRS: [&str; 5] = ["/tmp", "/etc", "/home", "/home/tiger", "/usr"];
+const STANDARD_DIRS: [&str; 6] = ["/tmp", "/etc", "/home", "/home/tiger", "/home/tiger/Desktop", "/usr"];
 
 /// Builds the root filesystem and mounts `/sys`. Requires the heap.
 /// Returns the number of files unpacked from the initramfs.
