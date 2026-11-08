@@ -79,9 +79,9 @@ fn write_raw(byte: u8) {
     }
 }
 
-/// Writes a string to the serial port.
-pub fn write_str(s: &str) {
-    for b in s.bytes() {
-        write_byte(b);
+/// Writes raw bytes to the serial port, translating `\n` to `\r\n`.
+pub fn write_bytes(bytes: &[u8]) {
+    for &byte in bytes {
+        write_byte(byte);
     }
 }

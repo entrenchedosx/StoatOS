@@ -43,6 +43,17 @@ pub fn shutdown() -> ! {
         crate::log::error!("power", "filesystem sync before shutdown failed: {error}");
     }
     arch::disable_interrupts();
+    let log = crate::log::stats();
+    crate::log::info!(
+        "power",
+        "log: {} records, {} bytes, {} dropped, {} truncated; max holds ring {} us, wire {} us",
+        log.records,
+        log.bytes,
+        log.dropped,
+        log.truncated,
+        log.max_ring_us,
+        log.max_wire_us
+    );
     crate::log::info!("power", "powering off");
     match acpi::power_off_info() {
         Some(info) => {
