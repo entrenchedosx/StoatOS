@@ -164,6 +164,11 @@ fn run() -> rt::Result<()> {
     let mut window = GameWindow::create("TigerMC | Horizon native scene", 640, 400, rt::protocol::app_kind::ABOUT)?;
     let (rw, rh) = (240usize, 135usize);
     let mut raster = vec![0u32; rw * rh];
+    // The upscale is a fixed nearest-neighbour map; compute it once instead of
+    // dividing for every pixel of every frame.
+    let cols: Vec<usize> = (0..640).map(|x| x * rw / 640).collect();
+    let rows: Vec<usize> = (0..352).map(|y| y * rh / 352).collect();
+    let mut frame_us: Vec<u64> = Vec::with_capacity(4096);
     let mut input = InputState::default();
     let mut clock = FrameClock::new(50_000, 8).unwrap();
     let mut ticks = 0u64;
@@ -239,8 +244,10 @@ fn run() -> rt::Result<()> {
             let frame = window.frame();
             let draw_h = frame.height as usize - 48;
             for y in 0..draw_h {
-                for x in 0..frame.width as usize {
-                    frame.pixels[y * frame.stride + x] = raster[(y * rh / draw_h) * rw + x * rw / frame.width as usize];
+                let src = &raster[rows[y] * rw..rows[y] * rw + rw];
+                let dst = &mut frame.pixels[y * frame.stride..y * frame.stride + frame.width as usize];
+                for (x, pixel) in dst.iter_mut().enumerate() {
+                    *pixel = src[cols[x]];
                 }
             }
             let mut canvas = Canvas::new(frame.pixels, frame.width as i32, frame.height as i32, frame.stride);
@@ -268,7 +275,9 @@ fn run() -> rt::Result<()> {
             continue;
         }
         frames += 1;
-        max_frame_us = max_frame_us.max(rt::time_us() - frame_start);
+        let frame_elapsed = rt::time_us() - frame_start;
+        max_frame_us = max_frame_us.max(frame_elapsed);
+        frame_us.push(frame_elapsed);
         if first {
             first = false;
             rt::print(&format!("tigermc WINDOW 640x400 shared raster={rw}x{rh} startup_us={}\n", rt::time_us() - start));
@@ -287,11 +296,21 @@ fn run() -> rt::Result<()> {
         fail("save verification");
     }
     let memory = rt::memory_info()?;
+    frame_us.sort_unstable();
+    let at = |percent: usize| -> u64 {
+        if frame_us.is_empty() {
+            return 0;
+        }
+        frame_us[(frame_us.len() - 1) * percent / 100]
+    };
+    let frame_mean = frame_us.iter().sum::<u64>() / frame_us.len().max(1) as u64;
     rt::print(&format!(
-        "tigermc BENCH frames={frames} render_attempts={attempts} elapsed_us={elapsed} fps_milli={} render_mean_us={} present_mean_us={} max_frame_us={max_frame_us} fixed_updates={ticks} heap_bytes={} private_frames={} key_seen={saw_key} pointer_seen={saw_pointer}\n",
+        "tigermc BENCH frames={frames} render_attempts={attempts} elapsed_us={elapsed} fps_milli={} render_mean_us={} present_mean_us={} max_frame_us={max_frame_us} median_frame_us={} p95_frame_us={} mean_frame_us={frame_mean} fixed_updates={ticks} heap_bytes={} private_frames={} key_seen={saw_key} pointer_seen={saw_pointer}\n",
         frames * 1_000_000_000 / elapsed,
         render_total / attempts.max(1),
         present_total / attempts.max(1),
+        at(50),
+        at(95),
         memory.heap_bytes,
         memory.private_frames
     ));
