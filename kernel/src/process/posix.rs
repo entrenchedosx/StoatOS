@@ -1,0 +1,578 @@
+//! ABI 1.1: file descriptors, pipes, argument-carrying spawn, working
+//! directories and clocks (system calls 57-71).
+//!
+//! These calls are layered on mechanisms that already existed: path
+//! validation and the `/home` + `/tmp` write policy (`user_path`), the
+//! filesystem worker thread (a file operation sleeps its caller exactly like
+//! READ_AT does), the process table and WAIT. Nothing here introduces a second
+//! filesystem interface: a descriptor is a path plus a position, and every
+//! read, write and listing goes through the same VFS calls.
+//!
+//! Operations that cannot finish (an empty pipe, a description with a transfer
+//! in flight) mark the task and *restart* the trap: the user's `int 0x80` runs
+//! again from the top when the task is woken, with its arguments intact, so
+//! every wake-up re-examines the current state instead of trusting a result
+//! computed earlier.
+
+use super::{FsOutcome, MAX_IO, Scheduler, SpawnOptions, State, encode_dir_record, fs_error, user_bytes, user_output, user_path};
+use alloc::{boxed::Box, string::String, string::ToString, vec::Vec};
+use tiger_fd::{DescId, Description, Object, PipeIo};
+use tiger_protocol::abi::{
+    self, AbiInfo, SPAWN_SPEC_BYTES, SpawnSpec,
+    errno::{E2BIG, EACCES, EAGAIN, EBADF, EEXIST, EFAULT, EINVAL, EISDIR, EMFILE, ENOMEM, ENOSYS, ENOTDIR, EPIPE, EROFS, ESPIPE},
+    open::{O_ACCMODE, O_APPEND, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NONBLOCK, O_RDONLY, O_TRUNC},
+    seek, syscall as sys,
+};
+use tiger_vfs::{NodeKind, Vfs, VfsError};
+
+/// A write to the console this small is logged inside the trap. Larger ones
+/// are handed to the worker thread, which runs with interrupts enabled, so a
+/// slow serial port cannot hold interrupts off for the length of a big write.
+const INLINE_CONSOLE_BYTES: usize = 192;
+/// Executables larger than this are refused before they are read into memory.
+const MAX_EXECUTABLE_BYTES: u64 = 24 * 1024 * 1024;
+const DIR_RECORD: usize = 272;
+
+#[derive(Default)]
+pub(super) struct Flow {
+    /// Run the trap again when the task next runs; its state is already set.
+    pub restart: bool,
+}
+
+/// Maps the scheduler's spawn failure text to the number SPAWNV reports.
+pub(super) fn spawn_error_code(message: &str) -> i64 {
+    if message.contains("ELF") {
+        -8 // ENOEXEC
+    } else if message.contains("arguments") {
+        E2BIG
+    } else if message.contains("descriptor") || message.contains("open files") {
+        EBADF
+    } else {
+        ENOMEM
+    }
+}
+
+pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [u64; 4], flow: &mut Flow) -> Result<i64, i64> {
+    match number {
+        sys::ABI_INFO => {
+            if a[1] != abi::ABI_INFO_BYTES as u64 {
+                return Err(EINVAL);
+            }
+            user_output(s, a[0], a[1], &AbiInfo::current().to_bytes()).map(|_| 0)
+        }
+        sys::OPEN => open(s, i, leader, a),
+        sys::CLOSE => {
+            let (files, table) = parts(s, leader)?;
+            let changed = tiger_fd::close(files, table, a[0])?;
+            if changed {
+                s.wake_io();
+            }
+            Ok(0)
+        }
+        sys::READ => read(s, i, leader, flow, a),
+        sys::WRITE => write(s, i, leader, flow, a),
+        sys::LSEEK => lseek(s, i, leader, flow, a),
+        sys::FSTAT => fstat(s, i, leader, a),
+        sys::DUP => {
+            let (files, table) = parts(s, leader)?;
+            tiger_fd::dup(files, table, a[0], 0).map(|fd| fd as i64)
+        }
+        sys::DUP2 => {
+            let (files, table) = parts(s, leader)?;
+            let (fd, changed) = tiger_fd::dup2(files, table, a[0], a[1])?;
+            if changed {
+                s.wake_io();
+            }
+            Ok(fd as i64)
+        }
+        sys::READDIR => readdir(s, i, leader, flow, a),
+        sys::SPAWNV => spawnv(s, i, leader, a),
+        sys::CHDIR => {
+            let path = user_path(s, a[0], a[1])?;
+            s.defer_fs(
+                i,
+                Box::new(move || match crate::fs::with(|vfs| vfs.metadata(&path)) {
+                    Ok(meta) if meta.kind == NodeKind::Directory => FsOutcome::Chdir(path),
+                    Ok(_) => FsOutcome::Done(Err(ENOTDIR)),
+                    Err(error) => FsOutcome::Done(Err(fs_error(error))),
+                }),
+            )
+        }
+        sys::GETCWD => {
+            let mut text = s.tasks[leader].cwd.clone().into_bytes();
+            text.push(0);
+            if (text.len() as u64) > a[1] {
+                return Err(-34); // ERANGE
+            }
+            user_output(s, a[0], a[1], &text).map(|_| text.len() as i64)
+        }
+        sys::PIPE => pipe(s, leader, a),
+        sys::CLOCK_GETTIME => clock_gettime(s, a),
+        _ => Err(ENOSYS),
+    }
+}
+
+fn parts(s: &mut Scheduler, leader: usize) -> Result<(&mut tiger_fd::OpenFiles, &mut tiger_fd::FdTable), i64> {
+    let Scheduler { files, tasks, .. } = s;
+    let table = tasks[leader].fds.as_deref_mut().ok_or(EBADF)?;
+    Ok((files, table))
+}
+
+fn lookup(s: &Scheduler, leader: usize, fd: u64) -> Result<(DescId, Description), i64> {
+    let entry = s.tasks[leader].fds.as_deref().ok_or(EBADF)?.get(fd)?;
+    let description = s.files.get(entry.desc).ok_or(EBADF)?.clone();
+    Ok((entry.desc, description))
+}
+
+/// Sleeps the task until a pipe or input queue changes, then reruns the call.
+fn block(s: &mut Scheduler, i: usize, flow: &mut Flow) -> Result<i64, i64> {
+    s.tasks[i].state = State::IoWait;
+    flow.restart = true;
+    Ok(0)
+}
+
+/// Lets other tasks run (the worker is finishing a transfer), then reruns the call.
+fn retry(flow: &mut Flow) -> Result<i64, i64> {
+    flow.restart = true;
+    Ok(0)
+}
+
+fn zeroed(len: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).ok()?;
+    bytes.resize(len, 0);
+    Some(bytes)
+}
+
+fn writable_range(s: &Scheduler, leader: usize, addr: u64, len: usize) -> Result<(), i64> {
+    if s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(addr, len, true) { Ok(()) } else { Err(EFAULT) }
+}
+
+fn open_object(vfs: &mut Vfs, path: &str, flags: u32) -> Result<Object, i64> {
+    let wants_write = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
+    match vfs.metadata(path) {
+        Ok(meta) => {
+            if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+                return Err(EEXIST);
+            }
+            if meta.kind == NodeKind::Directory {
+                return if wants_write { Err(EISDIR) } else { Ok(Object::Dir { path: path.to_string() }) };
+            }
+            if flags & O_DIRECTORY != 0 {
+                return Err(ENOTDIR);
+            }
+            if wants_write && meta.read_only {
+                return Err(EROFS);
+            }
+            if flags & O_TRUNC != 0 {
+                vfs.truncate(path, 0).map_err(fs_error)?;
+            }
+            Ok(Object::File { path: path.to_string() })
+        }
+        Err(VfsError::NotFound) if flags & O_CREAT != 0 && flags & O_DIRECTORY == 0 => {
+            vfs.write_file(path, &[]).map_err(fs_error)?;
+            Ok(Object::File { path: path.to_string() })
+        }
+        Err(error) => Err(fs_error(error)),
+    }
+}
+
+fn open(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    let flags = tiger_fd::check_open_flags(a[2])?;
+    let path = user_path(s, a[0], a[1])?;
+    // Anything that could change a file is held to the write policy at open
+    // time: afterwards the descriptor's access mode is the only check needed.
+    if (flags & O_ACCMODE != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0) && !tiger_vfs::path::user_may_modify(&path) {
+        return Err(EACCES);
+    }
+    if s.tasks[leader].fds.as_deref().ok_or(EBADF)?.lowest_free(0).is_none() {
+        return Err(EMFILE);
+    }
+    let cloexec = flags & O_CLOEXEC != 0;
+    let kept = flags & (O_ACCMODE | O_APPEND | O_NONBLOCK);
+    s.defer_fs(
+        i,
+        Box::new(move || match crate::fs::with(|vfs| open_object(vfs, &path, flags)) {
+            Ok(object) => FsOutcome::Open { object, flags: kept, cloexec },
+            Err(code) => FsOutcome::Done(Err(code)),
+        }),
+    )
+}
+
+fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
+    let (id, desc) = lookup(s, leader, a[0])?;
+    if !desc.readable() {
+        return Err(EBADF);
+    }
+    // A read may return fewer bytes than asked; clamping keeps one call bounded.
+    let want = a[2].min(MAX_IO as u64) as usize;
+    let buffer = a[1];
+    writable_range(s, leader, buffer, want)?;
+    if want == 0 {
+        return Ok(0);
+    }
+    match desc.object {
+        Object::ConsoleIn => {
+            if s.tasks[leader].stdin_len == 0 {
+                return if desc.flags & O_NONBLOCK != 0 { Err(EAGAIN) } else { block(s, i, flow) };
+            }
+            let task = &mut s.tasks[leader];
+            let count = want.min(task.stdin_len);
+            task.space.as_ref().ok_or(EFAULT)?.copy_out(buffer, &task.stdin[..count]).map_err(|_| EFAULT)?;
+            task.stdin.copy_within(count..task.stdin_len, 0);
+            task.stdin_len -= count;
+            Ok(count as i64)
+        }
+        Object::File { path } => {
+            if desc.busy {
+                return retry(flow);
+            }
+            let offset = desc.offset;
+            s.defer_fs_for(
+                i,
+                Some(id),
+                Box::new(move || {
+                    let Some(mut bytes) = zeroed(want) else {
+                        return FsOutcome::Io { desc: id, output: None, value: ENOMEM, new_offset: None };
+                    };
+                    match crate::fs::with(|vfs| vfs.read_at(&path, &mut bytes, offset)) {
+                        Ok(count) => {
+                            bytes.truncate(count);
+                            FsOutcome::Io {
+                                desc: id,
+                                output: Some((buffer, bytes)),
+                                value: count as i64,
+                                new_offset: Some(offset + count as u64),
+                            }
+                        }
+                        Err(error) => FsOutcome::Io { desc: id, output: None, value: fs_error(error), new_offset: None },
+                    }
+                }),
+            )
+        }
+        Object::Dir { .. } => Err(EISDIR),
+        Object::PipeRead { pipe } => {
+            let Some(mut bytes) = zeroed(want.min(tiger_fd::PIPE_CAPACITY)) else { return Err(ENOMEM) };
+            match s.files.pipe_read(pipe, &mut bytes) {
+                PipeIo::Done(count) => {
+                    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(buffer, &bytes[..count]).map_err(|_| EFAULT)?;
+                    s.wake_io();
+                    Ok(count as i64)
+                }
+                PipeIo::Eof => Ok(0),
+                PipeIo::WouldBlock if desc.flags & O_NONBLOCK != 0 => Err(EAGAIN),
+                PipeIo::WouldBlock => block(s, i, flow),
+                PipeIo::Broken => Err(EPIPE),
+            }
+        }
+        Object::ConsoleOut { .. } | Object::PipeWrite { .. } => Err(EBADF),
+    }
+}
+
+fn log_console(pid: u64, tid: u64, name: &str, error: bool, bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    let target = if error { "user.err" } else { "user" };
+    for line in text.trim_end_matches('\n').split('\n') {
+        crate::log::info!(target, "pid={pid} tid={tid} {name}: {line}");
+    }
+}
+
+fn write(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
+    let (id, desc) = lookup(s, leader, a[0])?;
+    if !desc.writable() {
+        return Err(EBADF);
+    }
+    let count = a[2].min(MAX_IO as u64);
+    let bytes = user_bytes(s, a[1], count)?;
+    if bytes.is_empty() {
+        return Ok(0);
+    }
+    match desc.object {
+        Object::ConsoleOut { error } => {
+            let (pid, tid) = (s.tasks[leader].pid, s.tasks[i].tid);
+            let length = bytes.len() as i64;
+            if bytes.len() <= INLINE_CONSOLE_BYTES {
+                log_console(pid, tid, &s.tasks[leader].name, error, &bytes);
+                Ok(length)
+            } else {
+                let name = s.tasks[leader].name.clone();
+                s.defer_fs(
+                    i,
+                    Box::new(move || {
+                        log_console(pid, tid, &name, error, &bytes);
+                        FsOutcome::Done(Ok(length))
+                    }),
+                )
+            }
+        }
+        Object::File { path } => {
+            if desc.busy {
+                return retry(flow);
+            }
+            let (offset, append) = (desc.offset, desc.flags & O_APPEND != 0);
+            s.defer_fs_for(
+                i,
+                Some(id),
+                Box::new(move || {
+                    let result = crate::fs::with(|vfs| {
+                        let at = if append { vfs.metadata(&path)?.size } else { offset };
+                        vfs.write_at(&path, &bytes, at).map(|written| (at, written))
+                    });
+                    match result {
+                        Ok((at, written)) => {
+                            FsOutcome::Io { desc: id, output: None, value: written as i64, new_offset: Some(at + written as u64) }
+                        }
+                        Err(error) => FsOutcome::Io { desc: id, output: None, value: fs_error(error), new_offset: None },
+                    }
+                }),
+            )
+        }
+        Object::PipeWrite { pipe } => match s.files.pipe_write(pipe, &bytes) {
+            PipeIo::Done(written) => {
+                s.wake_io();
+                Ok(written as i64)
+            }
+            PipeIo::WouldBlock if desc.flags & O_NONBLOCK != 0 => Err(EAGAIN),
+            PipeIo::WouldBlock => block(s, i, flow),
+            PipeIo::Broken | PipeIo::Eof => Err(EPIPE),
+        },
+        Object::ConsoleIn | Object::Dir { .. } | Object::PipeRead { .. } => Err(EBADF),
+    }
+}
+
+fn lseek(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
+    let (id, desc) = lookup(s, leader, a[0])?;
+    let (offset, whence) = (a[1] as i64, a[2]);
+    match &desc.object {
+        Object::File { path } => {
+            if desc.busy {
+                return retry(flow);
+            }
+            if whence == seek::END {
+                let (path, current) = (path.clone(), desc.offset);
+                return s.defer_fs_for(
+                    i,
+                    Some(id),
+                    Box::new(move || {
+                        let target = crate::fs::with(|vfs| vfs.metadata(&path))
+                            .map_err(fs_error)
+                            .and_then(|meta| tiger_fd::seek_target(current, meta.size, offset, whence));
+                        match target {
+                            Ok(position) => FsOutcome::Io { desc: id, output: None, value: position as i64, new_offset: Some(position) },
+                            Err(code) => FsOutcome::Io { desc: id, output: None, value: code, new_offset: None },
+                        }
+                    }),
+                );
+            }
+            let position = tiger_fd::seek_target(desc.offset, 0, offset, whence)?;
+            s.files.get_mut(id).ok_or(EBADF)?.offset = position;
+            Ok(position as i64)
+        }
+        // A directory position counts whole records; rewinding is the common use.
+        Object::Dir { .. } => {
+            if whence == seek::END {
+                return Err(EINVAL);
+            }
+            let position = tiger_fd::seek_target(desc.offset, 0, offset, whence)?;
+            if position % DIR_RECORD as u64 != 0 {
+                return Err(EINVAL);
+            }
+            s.files.get_mut(id).ok_or(EBADF)?.offset = position;
+            Ok(position as i64)
+        }
+        _ => Err(ESPIPE),
+    }
+}
+
+fn file_info(meta: tiger_vfs::Metadata, space: tiger_vfs::SpaceInfo) -> [u8; 40] {
+    let mut out = [0u8; 40];
+    out[..8].copy_from_slice(&meta.size.to_le_bytes());
+    let kind = if meta.kind == NodeKind::File { abi::kind::FILE } else { abi::kind::DIRECTORY };
+    out[8..12].copy_from_slice(&kind.to_le_bytes());
+    out[12..16].copy_from_slice(&u32::from(meta.read_only).to_le_bytes());
+    out[16..20].copy_from_slice(&u32::from(space.persistent).to_le_bytes());
+    out[24..32].copy_from_slice(&space.total_bytes.to_le_bytes());
+    out[32..40].copy_from_slice(&space.used_bytes.to_le_bytes());
+    out
+}
+
+fn fstat(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    let (_, desc) = lookup(s, leader, a[0])?;
+    if a[2] != 40 {
+        return Err(EINVAL);
+    }
+    writable_range(s, leader, a[1], 40)?;
+    match desc.object {
+        Object::File { path } | Object::Dir { path } => {
+            let destination = a[1];
+            s.defer_fs(
+                i,
+                Box::new(move || {
+                    let info = crate::fs::with(|vfs| Ok::<_, VfsError>((vfs.metadata(&path)?, vfs.space(&path)?))).map_err(fs_error);
+                    match info {
+                        Ok((meta, space)) => FsOutcome::Output { addr: destination, bytes: file_info(meta, space).to_vec(), value: 0 },
+                        Err(code) => FsOutcome::Done(Err(code)),
+                    }
+                }),
+            )
+        }
+        other => {
+            let mut out = [0u8; 40];
+            out[8..12].copy_from_slice(&other.stat_kind().to_le_bytes());
+            user_output(s, a[1], 40, &out).map(|_| 0)
+        }
+    }
+}
+
+fn readdir(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
+    let (id, desc) = lookup(s, leader, a[0])?;
+    let Object::Dir { path } = desc.object else { return Err(ENOTDIR) };
+    if a[2] < DIR_RECORD as u64 {
+        return Err(EINVAL);
+    }
+    let capacity = (a[2].min(MAX_IO as u64) as usize / DIR_RECORD) * DIR_RECORD;
+    let buffer = a[1];
+    writable_range(s, leader, buffer, capacity)?;
+    if desc.busy {
+        return retry(flow);
+    }
+    let offset = desc.offset;
+    s.defer_fs_for(
+        i,
+        Some(id),
+        Box::new(move || {
+            let listing = crate::fs::with(|vfs| vfs.read_dir(&path)).map_err(fs_error).and_then(|entries| {
+                let skip = (offset / DIR_RECORD as u64) as usize;
+                let take = capacity / DIR_RECORD;
+                let mut out = zeroed(entries.len().saturating_sub(skip).min(take) * DIR_RECORD).ok_or(ENOMEM)?;
+                for (entry, record) in entries.iter().skip(skip).take(take).zip(out.as_chunks_mut::<DIR_RECORD>().0.iter_mut()) {
+                    encode_dir_record(record, entry)?;
+                }
+                Ok(out)
+            });
+            match listing {
+                Ok(bytes) => {
+                    let value = bytes.len() as i64;
+                    FsOutcome::Io { desc: id, output: Some((buffer, bytes)), value, new_offset: Some(offset + value as u64) }
+                }
+                Err(code) => FsOutcome::Io { desc: id, output: None, value: code, new_offset: None },
+            }
+        }),
+    )
+}
+
+fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    if a[1] != SPAWN_SPEC_BYTES as u64 {
+        return Err(EINVAL);
+    }
+    let mut raw = [0u8; SPAWN_SPEC_BYTES];
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_in(a[0], &mut raw).map_err(|_| EFAULT)?;
+    let spec = SpawnSpec::from_bytes(&raw);
+    if spec.flags != 0 {
+        return Err(EINVAL);
+    }
+    let path = user_path(s, spec.path_ptr, spec.path_len)?;
+    let argc = usize::try_from(spec.argc).map_err(|_| E2BIG)?;
+    let envc = usize::try_from(spec.envc).map_err(|_| E2BIG)?;
+    if argc == 0 {
+        return Err(EINVAL);
+    }
+    if argc > abi::MAX_ARGS || envc > abi::MAX_ENV || spec.argv_len.saturating_add(spec.env_len) > abi::MAX_ARG_BYTES as u64 {
+        return Err(E2BIG);
+    }
+    let argv_block = user_bytes(s, spec.argv_ptr, spec.argv_len)?;
+    let env_block = user_bytes(s, spec.env_ptr, spec.env_len)?;
+    let argv: Vec<Vec<u8>> = tiger_fd::split_block(&argv_block, argc)?.into_iter().map(<[u8]>::to_vec).collect();
+    let env: Vec<Vec<u8>> = tiger_fd::split_block(&env_block, envc)?.into_iter().map(<[u8]>::to_vec).collect();
+    let cwd = if spec.cwd_len == 0 { s.tasks[leader].cwd.clone() } else { user_path(s, spec.cwd_ptr, spec.cwd_len)? };
+
+    if spec.map_count > abi::MAX_FD_MAP as u64 {
+        return Err(EINVAL);
+    }
+    let map_bytes = user_bytes(s, spec.map_ptr, spec.map_count * abi::FD_MAP_ENTRY_BYTES as u64)?;
+    let table = s.tasks[leader].fds.as_deref().ok_or(EBADF)?;
+    let mut fds: Vec<(usize, Option<DescId>)> = Vec::new();
+    for pair in map_bytes.as_chunks::<{ abi::FD_MAP_ENTRY_BYTES }>().0 {
+        let child = i32::from_le_bytes(pair[..4].try_into().expect("four bytes"));
+        let parent = i32::from_le_bytes(pair[4..].try_into().expect("four bytes"));
+        let child = usize::try_from(child).ok().filter(|&fd| fd < tiger_fd::MAX_FDS).ok_or(EBADF)?;
+        if fds.iter().any(|(listed, _)| *listed == child) {
+            return Err(EINVAL);
+        }
+        let desc = match parent {
+            -1 => None,
+            fd if fd >= 0 => Some(table.get(fd as u64)?.desc),
+            _ => return Err(EBADF),
+        };
+        fds.push((child, desc));
+    }
+    // Descriptors 0-2 are inherited unless the map says otherwise.
+    for fd in 0..3usize {
+        if !fds.iter().any(|(listed, _)| *listed == fd) {
+            fds.push((fd, table.get(fd as u64).ok().map(|entry| entry.desc)));
+        }
+    }
+    let options = SpawnOptions { argv, env, cwd: cwd.clone(), fds, console_defaults: false };
+    let name = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string();
+    s.defer_fs(
+        i,
+        Box::new(move || {
+            let image = crate::fs::with(|vfs| {
+                match vfs.metadata(&cwd) {
+                    Ok(meta) if meta.kind == NodeKind::Directory => {}
+                    Ok(_) => return Err(ENOTDIR),
+                    Err(error) => return Err(fs_error(error)),
+                }
+                let meta = vfs.metadata(&path).map_err(fs_error)?;
+                if meta.kind != NodeKind::File {
+                    return Err(EISDIR);
+                }
+                if meta.size > MAX_EXECUTABLE_BYTES {
+                    return Err(-8);
+                }
+                vfs.read_file(&path).map_err(fs_error)
+            });
+            match image {
+                Ok(image) => FsOutcome::SpawnV { name, image, options },
+                Err(code) => FsOutcome::Done(Err(code)),
+            }
+        }),
+    )
+}
+
+fn pipe(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    writable_range(s, leader, a[0], 8)?;
+    let (files, table) = parts(s, leader)?;
+    let first = table.lowest_free(0).ok_or(EMFILE)?;
+    let second = table.lowest_free(first + 1).ok_or(EMFILE)?;
+    let (read, write) = files.create_pipe()?;
+    // `create_pipe` hands over one reference to each end; the table takes over
+    // those references instead of retaining new ones.
+    table.set(first, tiger_fd::FdEntry { desc: read, cloexec: false });
+    table.set(second, tiger_fd::FdEntry { desc: write, cloexec: false });
+    let mut out = [0u8; 8];
+    out[..4].copy_from_slice(&(first as i32).to_le_bytes());
+    out[4..].copy_from_slice(&(second as i32).to_le_bytes());
+    if s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(a[0], &out).is_err() {
+        let (files, table) = parts(s, leader)?;
+        tiger_fd::close(files, table, first as u64)?;
+        tiger_fd::close(files, table, second as u64)?;
+        return Err(EFAULT);
+    }
+    Ok(0)
+}
+
+fn clock_gettime(s: &Scheduler, a: [u64; 4]) -> Result<i64, i64> {
+    let (seconds, nanos) = match a[0] {
+        0 => crate::time::wall_clock_unix().ok_or(ENOSYS)?,
+        1 => {
+            let us = crate::time::monotonic_us();
+            ((us / 1_000_000) as i64, ((us % 1_000_000) * 1000) as u32)
+        }
+        _ => return Err(EINVAL),
+    };
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&seconds.to_le_bytes());
+    out[8..].copy_from_slice(&u64::from(nanos).to_le_bytes());
+    user_output(s, a[1], 16, &out).map(|_| 0)
+}

@@ -1,0 +1,106 @@
+/*
+ * TigerOS system call numbers and wire structures (ABI 1.1).
+ *
+ * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-71 are the ABI 1.1
+ * POSIX-style extension. A host test (tiger-protocol) checks every
+ * `#define TIGER_SYS_<NAME> <number>` line below against the Rust list, so the
+ * two cannot drift. Docs: docs/ABI.md.
+ */
+#ifndef TIGER_SYSCALL_H
+#define TIGER_SYSCALL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* ABI 1.0 */
+#define TIGER_SYS_VERSION_0 0
+#define TIGER_SYS_EXIT_2 2
+#define TIGER_SYS_SLEEP_3 3
+#define TIGER_SYS_TIME_4 4
+#define TIGER_SYS_GETPID_5 5
+#define TIGER_SYS_REMOVE_8 8
+#define TIGER_SYS_ALLOC_10 10
+#define TIGER_SYS_YIELD_12 12
+#define TIGER_SYS_WAIT_13 13
+#define TIGER_SYS_FREE_15 15
+#define TIGER_SYS_STAT_25 25
+#define TIGER_SYS_MKDIR_26 26
+#define TIGER_SYS_PROCESS_INFO_27 27
+#define TIGER_SYS_KILL_28 28
+#define TIGER_SYS_SEND_INPUT_29 29
+#define TIGER_SYS_TRUNCATE_36 36
+#define TIGER_SYS_RENAME_37 37
+#define TIGER_SYS_SYNC_38 38
+#define TIGER_SYS_MONOTONIC_US_52 52
+#define TIGER_SYS_MEMORY_INFO_53 53
+
+/* ABI 1.1 */
+#define TIGER_SYS_ABI_INFO 57
+#define TIGER_SYS_OPEN 58
+#define TIGER_SYS_CLOSE 59
+#define TIGER_SYS_READ 60
+#define TIGER_SYS_WRITE 61
+#define TIGER_SYS_LSEEK 62
+#define TIGER_SYS_FSTAT 63
+#define TIGER_SYS_DUP 64
+#define TIGER_SYS_DUP2 65
+#define TIGER_SYS_READDIR 66
+#define TIGER_SYS_SPAWNV 67
+#define TIGER_SYS_CHDIR 68
+#define TIGER_SYS_GETCWD 69
+#define TIGER_SYS_PIPE 70
+#define TIGER_SYS_CLOCK_GETTIME 71
+
+/* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
+ * (negative values are -errno). All other registers are preserved. */
+static inline long tiger_syscall(long number, long a, long b, long c, long d)
+{
+    long result;
+    register long r10 __asm__("r10") = d;
+    __asm__ volatile("int $0x80"
+                     : "=a"(result)
+                     : "0"(number), "D"(a), "S"(b), "d"(c), "r"(r10)
+                     : "memory", "cc");
+    return result;
+}
+
+/* FileInfo, the 40-byte result of STAT (25) and FSTAT (63). */
+struct tiger_file_info {
+    uint64_t size;
+    uint32_t kind;      /* 0 file, 1 directory, 2 character device, 3 fifo */
+    uint32_t read_only; /* 1 when the file system refuses writes */
+    uint32_t persistent;
+    uint32_t reserved;
+    uint64_t total_bytes; /* capacity of the containing file system */
+    uint64_t used_bytes;
+};
+
+/* One directory entry as returned by READDIR (66): 272 bytes. */
+struct tiger_dir_record {
+    uint32_t kind;
+    uint32_t name_len;
+    uint64_t size;
+    char name[256];
+};
+
+/* ABI_INFO (57) result: eight 64-bit words. */
+struct tiger_abi_info {
+    uint64_t major, minor, features, max_fds, max_path, max_arg_bytes, max_args, pipe_capacity;
+};
+
+/* SPAWNV (67) argument block. See docs/ABI.md. */
+struct tiger_spawn_spec {
+    uint64_t path, path_len;
+    uint64_t argv, argv_len, argc;
+    uint64_t env, env_len, envc;
+    uint64_t cwd, cwd_len;
+    uint64_t map, map_count;
+    uint64_t flags;
+};
+
+struct tiger_fd_map {
+    int32_t child;
+    int32_t parent;
+};
+
+#endif

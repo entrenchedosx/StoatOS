@@ -11,6 +11,10 @@ pub const USER_IMAGE_START: u64 = 0x0040_0000;
 pub const USER_IMAGE_END: u64 = 0x4000_0000;
 pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_TLS_BYTES: u64 = 1024 * 1024;
+/// Bounds of a `PT_GNU_STACK` size request. The upper limit keeps the main
+/// stack clear of the thread-stack slots below `0x7ff00000`.
+pub const MIN_STACK_BYTES: u64 = 16 * 1024;
+pub const MAX_STACK_BYTES: u64 = 512 * 1024;
 const PAGE: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +55,9 @@ pub struct Executable<'a> {
     pub segments: Vec<Segment<'a>>,
     /// Initial-exec TLS template (`PT_TLS`), if the image has one.
     pub tls: Option<TlsSegment<'a>>,
+    /// Main-stack size requested by `PT_GNU_STACK` (`-z stack-size=`), rounded up
+    /// to whole pages. `None` selects the kernel default.
+    pub stack_bytes: Option<u64>,
 }
 
 /// A static TLS image. The kernel copies this template for every thread and
@@ -97,6 +104,7 @@ pub fn parse(data: &[u8]) -> Result<Executable<'_>, Error> {
     bytes(data, table, count * 56)?;
     let mut segments: Vec<Segment<'_>> = Vec::new();
     let mut tls = None;
+    let mut stack_bytes = None;
     let mut total = 0u64;
     for i in 0..count {
         let ph = table + i * 56;
@@ -104,8 +112,19 @@ pub fn parse(data: &[u8]) -> Result<Executable<'_>, Error> {
         if kind == 2 || kind == 3 {
             return Err(Error::Unsupported);
         }
-        if kind == 0x6474_e551 && u32_at(data, ph + 4)? & 1 != 0 {
-            return Err(Error::Permissions);
+        if kind == 0x6474_e551 {
+            if u32_at(data, ph + 4)? & 1 != 0 {
+                return Err(Error::Permissions);
+            }
+            // A zero size means "no preference". Anything else must fit the
+            // window the kernel reserves for the main stack.
+            let requested = u64_at(data, ph + 40)?;
+            if requested != 0 {
+                if !(MIN_STACK_BYTES..=MAX_STACK_BYTES).contains(&requested) {
+                    return Err(Error::TooLarge);
+                }
+                stack_bytes = Some(requested.div_ceil(PAGE) * PAGE);
+            }
         }
         if kind == 7 {
             if tls.is_some() {
@@ -173,7 +192,7 @@ pub fn parse(data: &[u8]) -> Result<Executable<'_>, Error> {
     if !segments.iter().any(|s| s.executable() && entry >= s.vaddr && entry < s.vaddr + s.memory_size) {
         return Err(Error::Entry);
     }
-    Ok(Executable { entry, segments, tls })
+    Ok(Executable { entry, segments, tls, stack_bytes })
 }
 
 #[cfg(test)]
@@ -273,6 +292,26 @@ mod tests {
                 let _ = parse(&sample);
             }
         }
+    }
+
+    #[test]
+    fn gnu_stack_size_selects_the_stack_and_is_bounded() {
+        let stack_header = |flags: u32, memsz: u64| {
+            let mut b = image();
+            b[56..58].copy_from_slice(&2u16.to_le_bytes());
+            let ph = 120;
+            b[ph..ph + 4].copy_from_slice(&0x6474_e551u32.to_le_bytes());
+            b[ph + 4..ph + 8].copy_from_slice(&flags.to_le_bytes());
+            b[ph + 40..ph + 48].copy_from_slice(&memsz.to_le_bytes());
+            b
+        };
+        assert_eq!(parse(&stack_header(6, 0)).unwrap().stack_bytes, None, "zero means the default");
+        assert_eq!(parse(&stack_header(6, 256 * 1024)).unwrap().stack_bytes, Some(256 * 1024));
+        assert_eq!(parse(&stack_header(6, 20_000)).unwrap().stack_bytes, Some(20_480), "rounded up to pages");
+        assert_eq!(parse(&stack_header(6, MIN_STACK_BYTES - 1)).unwrap_err(), Error::TooLarge);
+        assert_eq!(parse(&stack_header(6, MAX_STACK_BYTES + 1)).unwrap_err(), Error::TooLarge);
+        assert_eq!(parse(&stack_header(6, u64::MAX)).unwrap_err(), Error::TooLarge);
+        assert_eq!(parse(&stack_header(7, 65536)).unwrap_err(), Error::Permissions, "executable stacks stay refused");
     }
 
     #[test]

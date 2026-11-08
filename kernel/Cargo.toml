@@ -36,6 +36,7 @@ fault-test-disk = []
 [dependencies]
 tiger-protocol = { path = "../crates/tiger-protocol" }
 tiger-elf = { path = "../crates/tiger-elf" }
+tiger-fd = { path = "../crates/tiger-fd" }
 tiger-gfx = { path = "../crates/tiger-gfx" }
 tiger-input = { path = "../crates/tiger-input" }
 tiger-vfs = { path = "../crates/tiger-vfs" }

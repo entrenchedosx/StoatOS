@@ -29,12 +29,12 @@ static MAX_CYCLES: AtomicU64 = AtomicU64::new(0);
 static MAX_SYSCALL: AtomicU64 = AtomicU64::new(0);
 /// Slowest duration of each system call number, in microseconds. The maximum
 /// alone says how long interrupts were masked, not which call spent it.
-static SYSCALL_US: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+static SYSCALL_US: [AtomicU64; 80] = [const { AtomicU64::new(0) }; 80];
 /// The caller and the length argument of the call that set [`SYSCALL_US`], and
 /// how many calls of that number took longer than [`SLOW_US`].
-static SYSCALL_PID: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
-static SYSCALL_ARG: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
-static SYSCALL_SLOW: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+static SYSCALL_PID: [AtomicU32; 80] = [const { AtomicU32::new(0) }; 80];
+static SYSCALL_ARG: [AtomicU64; 80] = [const { AtomicU64::new(0) }; 80];
+static SYSCALL_SLOW: [AtomicU32; 80] = [const { AtomicU32::new(0) }; 80];
 static SLOW_TOTAL: AtomicU64 = AtomicU64::new(0);
 
 /// Duration at which a call is counted as slow. A single long call is a
@@ -52,7 +52,7 @@ static SECTIONS: AtomicU64 = AtomicU64::new(0);
 /// difference between a steady 16 ms and mostly 4 ms with a few stalls, which
 /// is what a user actually feels.
 const FRAME_BUCKET_US: u64 = 250;
-static FRAMES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+static FRAMES: [AtomicU64; 80] = [const { AtomicU64::new(0) }; 80];
 static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
 /// Frames during which the desktop was switched away from. Their wall-clock
 /// duration is another task's CPU time, so they are counted but not sampled.
