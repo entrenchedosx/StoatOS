@@ -1074,7 +1074,7 @@ pub fn syscall(frame: &mut TrapFrame) {
                 t.allocations.swap_remove(index);
                 Ok(0)
             }
-            16..=22 | 39 | 43..=45 => {
+            16..=22 | 39 | 43..=45 | 54..=56 => {
                 let pid = s.tasks[leader].pid;
                 let mut new_identity = None;
                 if frame.rax == 16 {

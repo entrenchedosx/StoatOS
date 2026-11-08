@@ -66,6 +66,16 @@ impl AppKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragPhase {
+    Enter,
+    Over,
+    Leave,
+    Drop,
+    End,
+    Cancel,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum AppEvent {
     Key(KeyEvent),
@@ -74,6 +84,14 @@ pub enum AppEvent {
     FocusChanged(bool),
     Tick,
     Resized(Size),
+    /// A cross-window drag lifecycle event. Destination coordinates are local
+    /// to this client area; the payload is read through [`AppCtx::drag_payload`].
+    Drag {
+        phase: DragPhase,
+        x: i32,
+        y: i32,
+        copy: bool,
+    },
 }
 #[derive(Clone, Debug)]
 pub enum Request {
@@ -85,12 +103,18 @@ pub enum Request {
 pub struct AppCtx<'a> {
     pub now_ms: u64,
     pub settings: &'a mut Settings,
+    window: usize,
     requests: Vec<Request>,
     redraw: bool,
 }
 impl<'a> AppCtx<'a> {
     pub fn new(now_ms: u64, settings: &'a mut Settings) -> Self {
-        Self { now_ms, settings, requests: Vec::new(), redraw: false }
+        Self { now_ms, settings, window: 0, requests: Vec::new(), redraw: false }
+    }
+    /// The runner binds the process's GUI handle so the app can start and
+    /// cancel cross-window drags without ever seeing a kernel pointer.
+    pub fn with_window(now_ms: u64, settings: &'a mut Settings, window: usize) -> Self {
+        Self { now_ms, settings, window, requests: Vec::new(), redraw: false }
     }
     pub fn invalidate(&mut self) {
         self.redraw = true;
@@ -101,6 +125,30 @@ impl<'a> AppCtx<'a> {
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) {
         self.request(Request::Open { kind, arg: arg.map(String::from) });
     }
+    /// Stores a typed file list on the central clipboard. The kernel copies the
+    /// encoded payload, so it outlives this process and every later paste
+    /// revalidates each path.
+    pub fn set_file_clipboard(&mut self, cut: bool, paths: &[String]) -> bool {
+        crate::clipboard::set_files(cut, paths)
+    }
+    pub fn file_clipboard(&self) -> Option<(bool, Vec<String>)> {
+        crate::clipboard::get_files()
+    }
+    /// Hands a drag to the desktop. The kernel validates and copies the paths;
+    /// after this succeeds the source window no longer receives pointer moves
+    /// for the gesture, so the returned bool decides whether to retain a local
+    /// (same-window) drag fallback.
+    pub fn begin_file_drag(&mut self, paths: &[String], copy: bool) -> bool {
+        self.window != 0 && crate::drag::begin(self.window, paths, copy)
+    }
+    pub fn drag_payload(&self) -> Option<(bool, Vec<String>)> {
+        (self.window != 0).then(|| crate::drag::payload(self.window)).flatten()
+    }
+    pub fn cancel_file_drag(&mut self) {
+        if self.window != 0 {
+            crate::drag::cancel(self.window);
+        }
+    }
     pub(crate) fn finish(self) -> (Vec<Request>, bool) {
         (self.requests, self.redraw)
     }
@@ -109,6 +157,7 @@ pub struct PaintCtx<'a> {
     pub theme: &'a Theme,
     pub settings: &'a Settings,
     pub focused: bool,
+    pub now_ms: u64,
 }
 pub trait App {
     fn kind(&self) -> AppKind;
@@ -162,7 +211,7 @@ mod tests {
         notes.on_event(&key(Key::A, Some('é')), &mut AppCtx::new(0, &mut settings));
         assert!(!notes.request_close(1));
         let mut surface = tiger_gfx::canvas::Surface::new(360, 220);
-        notes.paint(&mut surface.canvas(), &PaintCtx { theme: &settings.theme(), settings: &settings, focused: true });
+        notes.paint(&mut surface.canvas(), &PaintCtx { theme: &settings.theme(), settings: &settings, focused: true, now_ms: 0 });
         assert!(surface.pixels().iter().any(|pixel| *pixel != 0));
     }
 }

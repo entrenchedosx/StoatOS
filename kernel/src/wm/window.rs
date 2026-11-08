@@ -240,7 +240,7 @@ impl Window {
     }
 
     /// Repaints whatever is dirty. Returns the screen rectangles that changed.
-    pub fn render(&mut self, theme: &Theme, settings: &Settings) -> (Option<Rect>, Option<Rect>) {
+    pub fn render(&mut self, theme: &Theme, settings: &Settings, now_ms: u64) -> (Option<Rect>, Option<Rect>) {
         if !self.dirty_client && !self.dirty_frame {
             return (None, None);
         }
@@ -261,7 +261,7 @@ impl Window {
             let mut canvas = self.surface.canvas();
             canvas.fill_rect(client_damage.translate(client.x, client.y), palette::SURFACE);
             let mut view = canvas.sub(client);
-            self.app.paint(&mut view.clipped(client_damage), &PaintCtx { theme, settings, focused });
+            self.app.paint(&mut view.clipped(client_damage), &PaintCtx { theme, settings, focused, now_ms });
         }
         if paint_frame {
             let chrome = ChromeState {

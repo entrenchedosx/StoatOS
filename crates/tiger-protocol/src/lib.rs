@@ -97,6 +97,139 @@ pub mod event_kind {
     pub const OVERFLOW: u32 = 7;
     /// Desktop settings changed; clients re-read them with SETTINGS_GET.
     pub const SETTINGS: u32 = 8;
+    /// A cross-window drag entered this window; `a`/`b` are client-local.
+    pub const DRAG_ENTER: u32 = 9;
+    pub const DRAG_OVER: u32 = 10;
+    pub const DRAG_LEAVE: u32 = 11;
+    /// The source released over this window; read the payload with DRAG_GET.
+    pub const DROP: u32 = 12;
+    /// The drag finished successfully and this window is the source.
+    pub const DRAG_END: u32 = 13;
+    /// The drag was cancelled, rejected or its source disappeared.
+    pub const DRAG_CANCEL: u32 = 14;
+}
+
+/// A file-list clipboard and drag payload shared by the desktop and clients.
+/// It is deliberately line oriented and versioned so malformed or foreign
+/// clipboard text is rejected rather than interpreted as paths.
+pub const FILE_TRANSFER_PREFIX: &str = "TIGER-FILES/1\n";
+pub const MAX_FILE_TRANSFER_BYTES: usize = 64 * 1024;
+pub const MAX_FILE_PATHS: usize = 128;
+pub const MAX_FILE_PATH_BYTES: usize = 2048;
+pub const TRANSFER_MOVE: u32 = 0;
+pub const TRANSFER_COPY: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileTransferError {
+    Prefix,
+    Operation,
+    Count,
+    TooLarge,
+    TooMany,
+    Path,
+    Empty,
+}
+
+/// A validated, borrowed file-transfer payload.
+#[derive(Clone, Copy, Debug)]
+pub struct FileTransfer<'a> {
+    operation: u32,
+    paths: &'a str,
+    count: usize,
+}
+
+impl<'a> FileTransfer<'a> {
+    pub fn operation(self) -> u32 {
+        self.operation
+    }
+    pub fn copy(self) -> bool {
+        self.operation == TRANSFER_COPY
+    }
+    pub fn len(self) -> usize {
+        self.count
+    }
+    pub fn is_empty(self) -> bool {
+        self.count == 0
+    }
+    /// The validated absolute paths, one per line.
+    pub fn paths(self) -> FilePaths<'a> {
+        FilePaths { rest: self.paths }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FilePaths<'a> {
+    rest: &'a str,
+}
+impl<'a> Iterator for FilePaths<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<Self::Item> {
+        let (path, rest) = self.rest.split_once('\n')?;
+        self.rest = rest;
+        Some(path)
+    }
+}
+
+/// Paths must be absolute, non-empty, free of controls and `.`/`..`
+/// components. The VFS performs the final capability and existence checks at
+/// paste/drop time; this rejects traversal and ambiguous encodings early.
+pub fn valid_transfer_path(path: &str) -> bool {
+    if path.len() < 2
+        || path.len() > MAX_FILE_PATH_BYTES
+        || !path.starts_with('/')
+        || path.ends_with('/')
+        || path.bytes().any(|b| b == 0 || b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    path[1..].split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+pub fn parse_file_transfer(text: &str) -> Result<FileTransfer<'_>, FileTransferError> {
+    if text.len() > MAX_FILE_TRANSFER_BYTES {
+        return Err(FileTransferError::TooLarge);
+    }
+    let rest = text.strip_prefix(FILE_TRANSFER_PREFIX).ok_or(FileTransferError::Prefix)?;
+    let (operation, paths) = rest.split_once('\n').ok_or(FileTransferError::Count)?;
+    let operation = match operation {
+        "move" => TRANSFER_MOVE,
+        "copy" => TRANSFER_COPY,
+        _ => return Err(FileTransferError::Operation),
+    };
+    let mut count = 0usize;
+    let mut lines = FilePaths { rest: paths };
+    for path in &mut lines {
+        count += 1;
+        if count > MAX_FILE_PATHS {
+            return Err(FileTransferError::TooMany);
+        }
+        if !valid_transfer_path(path) {
+            return Err(FileTransferError::Path);
+        }
+    }
+    if count == 0 {
+        return Err(FileTransferError::Empty);
+    }
+    Ok(FileTransfer { operation, paths, count })
+}
+
+/// The validated cross-window drag phase delivered to an application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragEvent {
+    pub kind: u32,
+    pub x: i32,
+    pub y: i32,
+    pub copy: bool,
+}
+
+/// Namespace alias used by the kernel, clipboard and drag clients. Keeping the
+/// wire constants at the crate root makes them available to allocation-free
+/// users that cannot import a module with owned helpers.
+pub mod file_transfer {
+    pub use super::{
+        FILE_TRANSFER_PREFIX, FilePaths, FileTransfer, FileTransferError, MAX_FILE_PATH_BYTES, MAX_FILE_PATHS, MAX_FILE_TRANSFER_BYTES,
+        TRANSFER_COPY, TRANSFER_MOVE, parse_file_transfer, valid_transfer_path,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,6 +530,56 @@ impl Event {
     }
     pub const fn pointer_left() -> Self {
         Self { kind: event_kind::POINTER_LEFT, flags: 0, a: 0, b: 0, c: 0, d: 0, text: 0, reserved: 0 }
+    }
+    /// A drag lifecycle event. Coordinates are client-local for destination
+    /// enter/over/drop events and zero for leave/end/cancel.
+    pub const fn drag(kind: u32, x: i32, y: i32, operation: u32) -> Self {
+        Self { kind, flags: 0, a: x, b: y, c: operation as i32, d: 0, text: 0, reserved: 0 }
+    }
+    pub const fn drag_enter(x: i32, y: i32, operation: u32) -> Self {
+        Self::drag(event_kind::DRAG_ENTER, x, y, operation)
+    }
+    pub const fn drag_over(x: i32, y: i32, operation: u32) -> Self {
+        Self::drag(event_kind::DRAG_OVER, x, y, operation)
+    }
+    pub const fn drag_leave(x: i32, y: i32, operation: u32) -> Self {
+        Self::drag(event_kind::DRAG_LEAVE, x, y, operation)
+    }
+    pub const fn drop(x: i32, y: i32, operation: u32) -> Self {
+        Self::drag(event_kind::DROP, x, y, operation)
+    }
+    pub const fn drag_end() -> Self {
+        Self::drag(event_kind::DRAG_END, 0, 0, 0)
+    }
+    pub const fn drag_cancel() -> Self {
+        Self::drag(event_kind::DRAG_CANCEL, 0, 0, 0)
+    }
+    pub fn decode_drag(self) -> Option<DragEvent> {
+        if self.reserved != 0
+            || self.flags != 0
+            || self.text != 0
+            || self.d != 0
+            || !matches!(
+                self.kind,
+                event_kind::DRAG_ENTER
+                    | event_kind::DRAG_OVER
+                    | event_kind::DRAG_LEAVE
+                    | event_kind::DROP
+                    | event_kind::DRAG_END
+                    | event_kind::DRAG_CANCEL
+            )
+        {
+            return None;
+        }
+        let copy = match self.c {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        if matches!(self.kind, event_kind::DRAG_END | event_kind::DRAG_CANCEL) && (self.a != 0 || self.b != 0) {
+            return None;
+        }
+        Some(DragEvent { kind: self.kind, x: self.a, y: self.b, copy })
     }
     pub const fn overflow(dropped: u32) -> Self {
         Self { kind: event_kind::OVERFLOW, flags: 0, a: dropped as i32, b: 0, c: 0, d: 0, text: 0, reserved: 0 }
@@ -727,6 +910,45 @@ mod tests {
         assert!(!SurfaceInfo { addr: 0x4000_0001, ..info }.is_consistent());
         assert!(!SurfaceInfo { width: 5000, stride: 5000, ..info }.is_consistent());
     }
+    #[test]
+    fn file_transfer_roundtrip_and_rejects_hostile_payloads() {
+        let text = "TIGER-FILES/1\ncopy\n/home/tiger/a.txt\n/tmp/b.txt\n";
+        let transfer = parse_file_transfer(text).expect("valid transfer");
+        assert!(transfer.copy());
+        assert_eq!(transfer.len(), 2);
+        let mut paths = transfer.paths();
+        assert_eq!(paths.next(), Some("/home/tiger/a.txt"));
+        assert_eq!(paths.next(), Some("/tmp/b.txt"));
+        assert_eq!(paths.next(), None);
+
+        assert_eq!(parse_file_transfer("TIGER-FILES/1\nmove\n").unwrap_err(), FileTransferError::Empty);
+        assert_eq!(parse_file_transfer("TIGER-FILES/2\ncopy\n/a\n").unwrap_err(), FileTransferError::Prefix);
+        assert_eq!(parse_file_transfer("TIGER-FILES/1\ndelete\n/a\n").unwrap_err(), FileTransferError::Operation);
+        assert_eq!(parse_file_transfer("TIGER-FILES/1\ncopy\n../etc/passwd\n").unwrap_err(), FileTransferError::Path);
+        assert_eq!(parse_file_transfer("TIGER-FILES/1\ncopy\n/home/../etc\n").unwrap_err(), FileTransferError::Path);
+        assert_eq!(parse_file_transfer("TIGER-FILES/1\ncopy\n/home/a\0b\n").unwrap_err(), FileTransferError::Path);
+        assert_eq!(parse_file_transfer("TIGER-FILES/1\ncopy\n/a/\n").unwrap_err(), FileTransferError::Path);
+        assert!(!valid_transfer_path("/"));
+        assert!(valid_transfer_path("/a"));
+        assert!(valid_transfer_path("/home/tiger/é.txt"));
+    }
+
+    #[test]
+    fn drag_events_roundtrip_and_reject_bad_coordinates() {
+        let enter = Event::drag_enter(7, -3, TRANSFER_COPY);
+        assert_eq!(enter.decode_drag(), Some(DragEvent { kind: event_kind::DRAG_ENTER, x: 7, y: -3, copy: true }));
+        let over = Event::drag_over(0, 0, TRANSFER_MOVE);
+        assert_eq!(over.decode_drag(), Some(DragEvent { kind: event_kind::DRAG_OVER, x: 0, y: 0, copy: false }));
+        assert_eq!(Event::drag_leave(0, 0, TRANSFER_MOVE).decode_drag().map(|d| d.kind), Some(event_kind::DRAG_LEAVE));
+        assert_eq!(Event::drag_end().decode_drag().map(|d| d.kind), Some(event_kind::DRAG_END));
+        let mut bad = enter;
+        bad.d = 1;
+        assert!(bad.decode_drag().is_none());
+        let mut bad = Event::drag_over(0, 0, TRANSFER_MOVE);
+        bad.c = 2;
+        assert!(bad.decode_drag().is_none());
+    }
+
     #[test]
     fn directory_name_bounds() {
         let mut record = DirRecord { name_len: 257, ..DirRecord::default() };

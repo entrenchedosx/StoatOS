@@ -63,6 +63,12 @@ pub mod number {
     /// Calibrated elapsed microseconds; PIT resolution when TSC is unavailable.
     pub const MONOTONIC_US: usize = 52;
     pub const MEMORY_INFO: usize = 53;
+    /// Begin a validated cross-window file drag owned by the caller's window.
+    pub const DRAG_BEGIN: usize = 54;
+    /// Read the payload of a drag that entered (or dropped on) this window.
+    pub const DRAG_GET: usize = 55;
+    /// Cancel a drag the caller started.
+    pub const DRAG_CANCEL: usize = 56;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +229,20 @@ pub fn clipboard_set(text: &str) -> Result<()> {
 }
 pub fn clipboard_get(output: &mut [u8]) -> Result<usize> {
     call(number::CLIP_GET, output.as_mut_ptr() as usize, output.len(), 0, 0)
+}
+/// Starts a cross-window drag from `window`. The payload is validated by the
+/// kernel and copied into kernel memory; no pointer into this process survives.
+pub fn drag_begin(window: usize, payload: &str, copy: bool) -> Result<()> {
+    let operation = if copy { protocol::TRANSFER_COPY } else { protocol::TRANSFER_MOVE };
+    call(number::DRAG_BEGIN, window, payload.as_ptr() as usize, payload.len(), operation as usize).map(|_| ())
+}
+/// Reads a drag payload for `window` into `output`. Fails when the drag did not
+/// target this window or the buffer is too small.
+pub fn drag_get(window: usize, output: &mut [u8]) -> Result<usize> {
+    call(number::DRAG_GET, window, output.as_mut_ptr() as usize, output.len(), 0)
+}
+pub fn drag_cancel(window: usize) -> Result<()> {
+    call(number::DRAG_CANCEL, window, 0, 0, 0).map(|_| ())
 }
 pub fn read_dir(path: &str, output: &mut [DirRecord]) -> Result<usize> {
     let capacity = core::mem::size_of_val(output);

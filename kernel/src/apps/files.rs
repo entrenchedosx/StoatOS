@@ -14,7 +14,8 @@ use tiger_util::lineedit::LineEditor;
 use tiger_util::{human, scroll};
 use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
 
-use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
+use super::{App, AppCtx, AppEvent, AppKind, DragPhase, PaintCtx};
+use crate::ui::cursor::CursorKind;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, Theme, palette};
@@ -46,8 +47,28 @@ enum Target {
     Delete,
     Location,
     Place(usize),
+    SortName,
+    SortSize,
+    SortType,
     Row(usize),
     Scrollbar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortBy {
+    Name,
+    Type,
+    Size,
+}
+
+impl SortBy {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Type => "type",
+            Self::Size => "size",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,6 +150,17 @@ impl Layout {
     fn visible_rows(&self) -> usize {
         (self.rows_area.h / ROW_H).max(0) as usize
     }
+
+    fn sort_rects(&self) -> [(Rect, Target); 3] {
+        let header = Rect::new(self.list.x, self.list.y, self.list.w, HEADER_H);
+        let size_x = self.list.right() - 150;
+        let type_x = self.list.right() - 76;
+        [
+            (Rect::new(self.list.x + 36, header.y, (size_x - (self.list.x + 36) - 6).max(40), HEADER_H), Target::SortName),
+            (Rect::new(size_x - 8, header.y, 76, HEADER_H), Target::SortSize),
+            (Rect::new(type_x - 8, header.y, 76, HEADER_H), Target::SortType),
+        ]
+    }
 }
 
 #[derive(Clone)]
@@ -144,6 +176,9 @@ struct Drag {
     paths: Vec<String>,
     target: Option<usize>,
     copy: bool,
+    /// The kernel owns this gesture; the local path is only for the legacy
+    /// in-process desktop and for a refused DRAG_BEGIN fallback.
+    external: bool,
 }
 
 /// A rubber-band selection started on empty list space.
@@ -164,6 +199,8 @@ pub struct Files {
     back_stack: Vec<String>,
     forward_stack: Vec<String>,
     size: Size,
+    sort: SortBy,
+    sort_desc: bool,
     hover: Option<Target>,
     pressed: Option<Target>,
     last_click: Option<(u64, usize)>,
@@ -184,6 +221,12 @@ pub struct Files {
     pending_toggle: Option<usize>,
     drag_start: Option<(Point, usize)>,
     drag: Option<Drag>,
+    refresh_after_drag: bool,
+    /// Folder row under an external drag; painted but never given focus.
+    external_target: Option<usize>,
+    /// Target and time at which the pointer entered it, for delayed tooltips.
+    hover_since: Option<(Target, u64)>,
+    tooltip_painted: bool,
     selection_box: Option<SelectionBox>,
     properties: Option<usize>,
     clipboard: Option<FileClipboard>,
@@ -202,6 +245,8 @@ impl Files {
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
             size: AppKind::Files.default_size(),
+            sort: SortBy::Name,
+            sort_desc: false,
             hover: None,
             pressed: None,
             last_click: None,
@@ -219,6 +264,10 @@ impl Files {
             pending_toggle: None,
             drag_start: None,
             drag: None,
+            refresh_after_drag: false,
+            external_target: None,
+            hover_since: None,
+            tooltip_painted: false,
             selection_box: None,
             properties: None,
             clipboard: None,
@@ -255,9 +304,21 @@ impl Files {
         };
         match crate::fs::with(|v| v.read_dir(&self.cwd)) {
             Ok(mut entries) => {
+                let sort = self.sort;
+                let descending = self.sort_desc;
                 entries.sort_by(|a, b| {
+                    // Folders remain grouped first regardless of direction; the
+                    // selected column orders within each group.
                     (b.kind == NodeKind::Directory)
                         .cmp(&(a.kind == NodeKind::Directory))
+                        .then_with(|| {
+                            let order = match sort {
+                                SortBy::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                                SortBy::Type => file_type(a).cmp(file_type(b)),
+                                SortBy::Size => a.size.cmp(&b.size),
+                            };
+                            if descending { order.reverse() } else { order }
+                        })
                         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 });
                 self.entries = entries;
@@ -460,15 +521,21 @@ impl Files {
             return self.set_status(Tone::Info, "Select files first");
         }
         let count = paths.len();
+        if !crate::clipboard::set_files(cut, &paths) {
+            return self.set_status(Tone::Error, "That selection cannot be placed on the clipboard");
+        }
         crate::log::info!("files", "clipboard {} item(s): {}", if cut { "cut" } else { "copied" }, paths.join(", "));
         self.clipboard = Some(FileClipboard { cut, paths });
         self.set_status(Tone::Info, format!("{} {count} item(s)", if cut { "Cut" } else { "Copied" }));
     }
 
     fn paste(&mut self) {
-        let Some(clip) = self.clipboard.clone() else {
-            return self.set_status(Tone::Info, "Clipboard is empty");
+        // Always read the central clipboard at paste time: another window may
+        // have replaced it, and a stale local cut would delete unrelated files.
+        let Some((cut, paths)) = crate::clipboard::get_files() else {
+            return self.set_status(Tone::Info, "Clipboard has no files");
         };
+        let clip = FileClipboard { cut, paths };
         let mut done = 0usize;
         let mut first_error = None;
         for src in &clip.paths {
@@ -493,6 +560,10 @@ impl Files {
             }
         }
         if clip.cut && done == clip.paths.len() {
+            // A cut is consumed by a complete paste. Keeping its paths would
+            // let a later paste delete an unrelated file created at the same
+            // name, so clear the central clipboard as well as the local copy.
+            crate::clipboard::clear();
             self.clipboard = None;
         }
         self.selected = None;
@@ -689,6 +760,9 @@ impl Files {
     /* -------------------------------------------------------------- input */
 
     fn target_at(&self, layout: &Layout, p: Point) -> Option<Target> {
+        if let Some((_, target)) = layout.sort_rects().into_iter().find(|(rect, _)| rect.contains(p)) {
+            return Some(target);
+        }
         let buttons = [
             (layout.back, Target::Back),
             (layout.up, Target::Up),
@@ -1013,6 +1087,23 @@ impl Files {
             Target::Delete => self.request_delete(),
             Target::Location => self.edit_location(),
             Target::Place(i) => self.navigate(PLACES[i].1, true),
+            Target::SortName | Target::SortSize | Target::SortType => {
+                let sort = match target {
+                    Target::SortName => SortBy::Name,
+                    Target::SortSize => SortBy::Size,
+                    _ => SortBy::Type,
+                };
+                if self.sort == sort {
+                    self.sort_desc = !self.sort_desc;
+                } else {
+                    self.sort = sort;
+                    self.sort_desc = false;
+                }
+                self.refresh();
+                let direction = if self.sort_desc { "descending" } else { "ascending" };
+                crate::log::info!("files", "sort {} {direction}", self.sort.label());
+                self.set_status(Tone::Info, format!("Sorted by {} {direction}", self.sort.label()));
+            }
             Target::Row(_) | Target::Scrollbar => {}
         }
     }
@@ -1022,7 +1113,7 @@ impl Files {
         let has_selection = self.selected.is_some();
         let entries = |item: MenuItem| if has_selection { item } else { item.disabled() };
         let paste = MenuItem::new("Paste", "Ctrl+V");
-        let paste = if self.clipboard.is_some() { paste } else { paste.disabled() };
+        let paste = if crate::clipboard::get_files().is_some() { paste } else { paste.disabled() };
         let items = Vec::from([
             entries(MenuItem::new("Open", "Enter")),
             entries(MenuItem::new("Rename", "F2")),
@@ -1083,6 +1174,97 @@ impl Files {
                 }
                 ctx.invalidate();
             }
+        }
+    }
+
+    fn drag_event(&mut self, phase: DragPhase, p: Point, _copy: bool, ctx: &mut AppCtx) {
+        let layout = Layout::new(self.size);
+        match phase {
+            DragPhase::Enter | DragPhase::Over => {
+                if ctx.drag_payload().is_some() {
+                    self.external_target = match self.target_at(&layout, p) {
+                        Some(Target::Row(i)) if self.entries.get(i).is_some_and(|entry| entry.kind == NodeKind::Directory) => Some(i),
+                        _ => None,
+                    };
+                } else {
+                    self.external_target = None;
+                }
+                if phase == DragPhase::Enter {
+                    crate::log::info!("files", "external drag entered, payload={}", ctx.drag_payload().is_some());
+                }
+            }
+            DragPhase::Leave => self.external_target = None,
+            DragPhase::Cancel => {
+                self.external_target = None;
+                if let Some(drag) = self.drag.take() {
+                    self.drag_start = None;
+                    crate::log::info!("files", "drag cancelled with {} item(s)", drag.paths.len());
+                }
+                self.set_status(Tone::Info, "Drag cancelled");
+            }
+            DragPhase::End => {
+                self.external_target = None;
+                if self.drag.take().is_some() {
+                    self.refresh_after_drag = true;
+                }
+            }
+            DragPhase::Drop => {
+                self.external_target = None;
+                let Some((copy, paths)) = ctx.drag_payload() else {
+                    self.set_status(Tone::Error, "The drag payload is no longer available");
+                    ctx.invalidate();
+                    return;
+                };
+                let folder = match self.target_at(&layout, p) {
+                    Some(Target::Row(i)) if self.entries.get(i).is_some_and(|entry| entry.kind == NodeKind::Directory) => {
+                        let name = self.entries[i].name.clone();
+                        Some((name, path::join(&self.cwd, &self.entries[i].name)))
+                    }
+                    _ => None,
+                };
+                let (label, destination) = folder.unwrap_or_else(|| (String::from("this folder"), self.cwd.clone()));
+                self.finish_external_drop(&paths, copy, &destination, &label);
+            }
+        }
+        ctx.invalidate();
+    }
+
+    fn finish_external_drop(&mut self, paths: &[String], copy: bool, destination: &str, label: &str) {
+        let mut done = 0usize;
+        let mut first_error = None;
+        for src in paths {
+            let Some((_, name)) = path::split_parent(src) else {
+                first_error.get_or_insert_with(|| String::from("invalid source path"));
+                continue;
+            };
+            if destination == src || destination.starts_with(&format!("{src}/")) {
+                first_error.get_or_insert_with(|| format!("{name} cannot be moved into itself"));
+                continue;
+            }
+            let target = path::join(destination, name);
+            if target == *src {
+                continue;
+            }
+            if crate::fs::with(|v| v.exists(&target)) {
+                first_error.get_or_insert_with(|| format!("{name} already exists"));
+                continue;
+            }
+            let result = if copy { copy_path(src, &target) } else { crate::fs::with(|v| v.rename(src, &target)) };
+            match result {
+                Ok(()) => {
+                    done += 1;
+                    crate::log::info!("files", "{} {src} to {target}", if copy { "copied" } else { "moved" });
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| format!("{name}: {error}"));
+                }
+            }
+        }
+        self.refresh();
+        crate::log::info!("files", "external drop {} {done}/{} item(s) into {label}", if copy { "copied" } else { "moved" }, paths.len());
+        match first_error {
+            Some(error) => self.set_status(Tone::Error, format!("Dropped {done}/{} items; {error}", paths.len())),
+            None => self.set_status(Tone::Ok, format!("{} {done} item(s) into {label}", if copy { "Copied" } else { "Moved" })),
         }
     }
 
@@ -1148,14 +1330,26 @@ impl Files {
                             Some(Target::Row(i)) if self.entries.get(i).is_some_and(|entry| entry.kind == NodeKind::Directory) => Some(i),
                             _ => None,
                         };
-                        self.drag = Some(Drag { pos: p, paths, target, copy: self.ctrl_down });
+                        let external = ctx.begin_file_drag(&paths, self.ctrl_down);
+                        self.drag = Some(Drag { pos: p, paths, target, copy: self.ctrl_down, external });
                         self.last_click = None;
                         let drag = self.drag.as_ref().expect("drag was just created");
-                        crate::log::info!("files", "drag started {} item(s): {}", drag.paths.len(), drag.paths.join(", "));
+                        crate::log::info!(
+                            "files",
+                            "drag started {} item(s){}: {}",
+                            drag.paths.len(),
+                            if external { " (cross-window)" } else { "" },
+                            drag.paths.join(", ")
+                        );
                     }
                 }
                 if self.dragging_scrollbar.is_none() && self.drag.is_none() {
-                    self.hover = self.target_at(&layout, p);
+                    let hover = self.target_at(&layout, p);
+                    if hover != self.hover {
+                        self.hover = hover;
+                        self.hover_since = hover.map(|target| (target, ctx.now_ms));
+                        self.tooltip_painted = false;
+                    }
                 }
             }
             PointerKind::ButtonDown(Button::Left) => {
@@ -1278,6 +1472,9 @@ fn tooltip(target: Target) -> Option<&'static str> {
         Target::NewFile => "New file",
         Target::Delete => "Delete the selected item",
         Target::Location => "Go to a folder (Ctrl+L); Alt+Left/Right moves through history",
+        Target::SortName => "Sort by name",
+        Target::SortSize => "Sort by size",
+        Target::SortType => "Sort by type",
         _ => return None,
     })
 }
@@ -1292,21 +1489,72 @@ impl App for Files {
         format!("{name} — Tiger Files")
     }
 
+    fn cursor_at(&self, p: Point) -> CursorKind {
+        if self.menu.is_open() || self.properties.is_some() {
+            return CursorKind::Arrow;
+        }
+        let layout = Layout::new(self.size);
+        match self.target_at(&layout, p) {
+            Some(Target::Location) => CursorKind::IBeam,
+            Some(
+                Target::Row(_)
+                | Target::Back
+                | Target::Up
+                | Target::Home
+                | Target::Refresh
+                | Target::NewFolder
+                | Target::NewFile
+                | Target::Delete
+                | Target::Place(_)
+                | Target::SortName
+                | Target::SortSize
+                | Target::SortType,
+            ) => CursorKind::Hand,
+            Some(Target::Scrollbar) | None => CursorKind::Arrow,
+        }
+    }
+
     fn tick_interval_ms(&self) -> Option<u64> {
-        (!matches!(self.mode, Mode::Browse)).then_some(530)
+        if !matches!(self.mode, Mode::Browse) {
+            Some(530)
+        } else if self.refresh_after_drag || self.hover_since.is_some() && !self.tooltip_painted {
+            Some(80)
+        } else {
+            None
+        }
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
         match *event {
             AppEvent::Key(ev) => self.key(ev, ctx),
             AppEvent::Pointer(ev) => return self.pointer(ev, ctx),
-            AppEvent::PointerLeft => self.hover = None,
+            AppEvent::PointerLeft => {
+                self.hover = None;
+                self.hover_since = None;
+                self.tooltip_painted = false;
+                self.external_target = None;
+            }
             AppEvent::FocusChanged(_) => {}
             AppEvent::Resized(size) => {
                 self.size = size;
                 self.clamp_scroll();
             }
-            AppEvent::Tick => self.blink = !self.blink,
+            AppEvent::Tick => {
+                self.blink = !self.blink;
+                if self.refresh_after_drag {
+                    // The destination is a separate process, so its Drop handler
+                    // may commit after DRAG_END reaches us. Refresh on a later
+                    // turn instead of logging a stale source directory.
+                    self.refresh_after_drag = false;
+                    self.refresh();
+                }
+                let due = self.hover_since.is_some_and(|(_, since)| ctx.now_ms.saturating_sub(since) >= 600);
+                if !matches!(self.mode, Mode::Browse) || due && !self.tooltip_painted {
+                    ctx.invalidate();
+                }
+                return;
+            }
+            AppEvent::Drag { phase, x, y, copy } => return self.drag_event(phase, Point::new(x, y), copy, ctx),
         }
         ctx.invalidate();
     }
@@ -1397,6 +1645,7 @@ impl App for Files {
             ),
         };
         canvas.draw_text_in(Fonts::SMALL, Rect::new(12, layout.status.y, self.size.w - 24, STATUS_H), Align::Left, &text, color);
+        self.paint_tooltip(canvas, &layout, ctx.now_ms, theme);
         self.paint_drag(canvas, theme);
         // Menus and the properties dialog are overlays above window content.
         self.menu.paint(canvas, theme);
@@ -1409,6 +1658,51 @@ impl App for Files {
 }
 
 impl Files {
+    /// Maps a hover target to the control it belongs to and a short label.
+    fn hover_tooltip(&self, layout: &Layout) -> Option<(Rect, String)> {
+        let target = self.hover?;
+        let (anchor, text) = match target {
+            Target::Back => (layout.back, String::from("Back")),
+            Target::Up => (layout.up, String::from("Up one folder")),
+            Target::Home => (layout.home, String::from("Go to the home folder")),
+            Target::Refresh => (layout.refresh, String::from("Refresh")),
+            Target::NewFolder => (layout.new_folder, String::from("New folder")),
+            Target::NewFile => (layout.new_file, String::from("New file")),
+            Target::Delete => (layout.delete, String::from("Delete the selected item")),
+            Target::Location => (layout.path, String::from("Go to a folder (Ctrl+L)")),
+            Target::Place(i) => (layout.place_rect(i), String::from(PLACES.get(i)?.0)),
+            Target::SortName => (layout.sort_rects()[0].0, String::from("Sort by name; click again to reverse")),
+            Target::SortSize => (layout.sort_rects()[1].0, String::from("Sort by size; click again to reverse")),
+            Target::SortType => (layout.sort_rects()[2].0, String::from("Sort by type; click again to reverse")),
+            Target::Scrollbar => return None,
+            Target::Row(i) => {
+                let entry = self.entries.get(i)?;
+                let row = Rect::new(
+                    layout.rows_area.x,
+                    layout.rows_area.y + i as i32 * ROW_H - self.scroll as i32 * ROW_H,
+                    layout.rows_area.w,
+                    ROW_H,
+                );
+                (row, format!("{}  ·  {}", entry.name, file_type(entry)))
+            }
+        };
+        Some((anchor, text))
+    }
+
+    fn paint_tooltip(&mut self, canvas: &mut Canvas, layout: &Layout, now_ms: u64, theme: &Theme) {
+        if self.menu.is_open() || self.properties.is_some() || self.drag.is_some() {
+            return;
+        }
+        let Some((target, since)) = self.hover_since else { return };
+        if self.hover != Some(target) || now_ms.saturating_sub(since) < 600 {
+            return;
+        }
+        if let Some((anchor, text)) = self.hover_tooltip(layout) {
+            widgets::tooltip(canvas, anchor, &text, Rect::new(0, 0, self.size.w, self.size.h), theme);
+            self.tooltip_painted = true;
+        }
+    }
+
     fn paint_properties(&self, canvas: &mut Canvas, entry: &DirEntry, theme: &Theme) {
         canvas.fill_rect(canvas.bounds(), Color::BLACK.with_alpha(130));
         let (dialog, close) = self.property_rects();
@@ -1445,13 +1739,52 @@ impl Files {
         canvas.fill_rect(list, palette::SURFACE_SUNKEN);
         // Header.
         let header = Rect::new(list.x, list.y, list.w, HEADER_H);
-        canvas.fill_rect(header, palette::SURFACE_RAISED.darken(10));
-        canvas.hline(header.x, header.bottom() - 1, header.w, palette::BORDER);
         let size_x = list.right() - 150;
         let type_x = list.right() - 76;
-        canvas.draw_text_in(Fonts::CAPTION, Rect::new(list.x + 44, header.y, 200, HEADER_H), Align::Left, "NAME", palette::TEXT_FAINT);
-        canvas.draw_text_in(Fonts::CAPTION, Rect::new(size_x, header.y, 66, HEADER_H), Align::Right, "SIZE", palette::TEXT_FAINT);
-        canvas.draw_text_in(Fonts::CAPTION, Rect::new(type_x, header.y, 60, HEADER_H), Align::Left, "TYPE", palette::TEXT_FAINT);
+        canvas.fill_rect(header, palette::SURFACE_RAISED.darken(10));
+        canvas.hline(header.x, header.bottom() - 1, header.w, palette::BORDER);
+        for (rect, target) in layout.sort_rects() {
+            if self.hover == Some(target) {
+                canvas.fill_rounded_rect(rect, 4, palette::SURFACE_HOVER);
+            }
+        }
+        let name = match self.sort {
+            SortBy::Name if self.sort_desc => "NAME v",
+            SortBy::Name => "NAME ^",
+            _ => "NAME",
+        };
+        let size = match self.sort {
+            SortBy::Size if self.sort_desc => "SIZE v",
+            SortBy::Size => "SIZE ^",
+            _ => "SIZE",
+        };
+        let kind = match self.sort {
+            SortBy::Type if self.sort_desc => "TYPE v",
+            SortBy::Type => "TYPE ^",
+            _ => "TYPE",
+        };
+        let (name_rect, size_rect, type_rect) = (layout.sort_rects()[0].0, layout.sort_rects()[1].0, layout.sort_rects()[2].0);
+        canvas.draw_text_in(
+            Fonts::CAPTION,
+            name_rect,
+            Align::Left,
+            name,
+            if self.sort == SortBy::Name { theme.accent } else { palette::TEXT_FAINT },
+        );
+        canvas.draw_text_in(
+            Fonts::CAPTION,
+            size_rect,
+            Align::Right,
+            size,
+            if self.sort == SortBy::Size { theme.accent } else { palette::TEXT_FAINT },
+        );
+        canvas.draw_text_in(
+            Fonts::CAPTION,
+            type_rect,
+            Align::Left,
+            kind,
+            if self.sort == SortBy::Type { theme.accent } else { palette::TEXT_FAINT },
+        );
 
         let mut view = canvas.clipped(layout.rows_area);
         let rows = layout.visible_rows() + 1;
@@ -1494,7 +1827,7 @@ impl Files {
             } else if n % 2 == 1 {
                 view.fill_rect(row, Color::WHITE.with_alpha(4));
             }
-            if self.drag.as_ref().and_then(|drag| drag.target) == Some(n) {
+            if self.drag.as_ref().and_then(|drag| drag.target) == Some(n) || self.external_target == Some(n) {
                 view.stroke_rounded_rect(row.inset(1), 4, 2, theme.accent);
             }
             let glyph = if entry.kind == NodeKind::Directory { Glyph::Folder } else { Glyph::File };
@@ -1539,6 +1872,12 @@ impl Files {
 
     fn paint_drag(&self, canvas: &mut Canvas, theme: &Theme) {
         let Some(drag) = &self.drag else { return };
+        // The compositor paints the cross-window preview above every window;
+        // an app-local copy would be clipped at this window's border and
+        // flicker as the pointer crosses onto the destination.
+        if drag.external {
+            return;
+        }
         let label = format!("{} item{}", drag.paths.len(), if drag.paths.len() == 1 { "" } else { "s" });
         let width = (Fonts::SMALL.text_width(&label) + 32).clamp(110, self.size.w - 20);
         let mut rect = Rect::new(drag.pos.x + 14, drag.pos.y + 14, width, 28);

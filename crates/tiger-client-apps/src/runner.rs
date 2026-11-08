@@ -19,9 +19,9 @@ fn fetch_settings() -> Settings {
 /// submitted to the desktop, which decides whether to apply it; if the kernel
 /// refuses (the process lacks the capability) the local copy is rolled back so
 /// the application never displays settings that are not in force.
-fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitted: &mut u32) -> bool {
+fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitted: &mut u32, window: usize) -> bool {
     let before = settings.clone();
-    let mut ctx = AppCtx::new(tiger_rt::time_ms() as u64, settings);
+    let mut ctx = AppCtx::with_window(tiger_rt::time_ms() as u64, settings, window);
     app.on_event(&event, &mut ctx);
     let (requests, redraw) = ctx.finish();
     for request in requests {
@@ -118,19 +118,30 @@ pub fn run(kind: AppKind) -> ! {
                     }
                     continue;
                 }
+                UiEvent::Drag(drag) => {
+                    let phase = match drag.kind {
+                        tiger_ui::protocol::event_kind::DRAG_ENTER => crate::apps::DragPhase::Enter,
+                        tiger_ui::protocol::event_kind::DRAG_OVER => crate::apps::DragPhase::Over,
+                        tiger_ui::protocol::event_kind::DRAG_LEAVE => crate::apps::DragPhase::Leave,
+                        tiger_ui::protocol::event_kind::DROP => crate::apps::DragPhase::Drop,
+                        tiger_ui::protocol::event_kind::DRAG_END => crate::apps::DragPhase::End,
+                        _ => crate::apps::DragPhase::Cancel,
+                    };
+                    AppEvent::Drag { phase, x: drag.x, y: drag.y, copy: drag.copy }
+                }
                 UiEvent::Overflow(_) => {
                     crate::log::info!("app", "input queue overflow; cancelling pointer interaction");
                     redraw = true;
                     AppEvent::PointerLeft
                 }
             };
-            redraw |= dispatch(app.as_mut(), event, &mut settings, &mut submitted);
+            redraw |= dispatch(app.as_mut(), event, &mut settings, &mut submitted, window.handle());
         }
         let now = tiger_rt::time_ms() as u64;
         if let Some(interval) = app.tick_interval_ms()
             && now >= next_tick
         {
-            redraw |= dispatch(app.as_mut(), AppEvent::Tick, &mut settings, &mut submitted);
+            redraw |= dispatch(app.as_mut(), AppEvent::Tick, &mut settings, &mut submitted, window.handle());
             next_tick = now.saturating_add(interval.max(1));
         }
         let title = app.title();
@@ -142,7 +153,7 @@ pub fn run(kind: AppKind) -> ! {
         }
         if redraw {
             let theme = settings.theme();
-            let paint_ctx = PaintCtx { theme: &theme, settings: &settings, focused };
+            let paint_ctx = PaintCtx { theme: &theme, settings: &settings, focused, now_ms: tiger_rt::time_ms() as u64 };
             app.paint(&mut window.canvas(), &paint_ctx);
             if let Err(error) = window.present() {
                 crate::log::info!("app", "surface presentation failed: {}", error.0);

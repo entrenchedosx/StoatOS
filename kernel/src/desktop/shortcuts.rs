@@ -68,6 +68,13 @@ pub struct DesktopOpen {
     pub directory: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropTarget {
+    Folder(String),
+    Desktop,
+    Invalid,
+}
+
 pub struct Shortcuts {
     selected: Option<usize>,
     last_click: Option<(usize, u64)>,
@@ -247,6 +254,32 @@ impl Shortcuts {
 
     pub fn file_at_icon(&self, p: Point) -> Option<usize> {
         self.file_at(p)
+    }
+
+    /// Whether a pointer is over any desktop icon (application or file).
+    pub fn icon_at(&self, p: Point) -> bool {
+        self.at(p).is_some() || self.file_at(p).is_some()
+    }
+
+    /// Label and anchor for the desktop-icon tooltip. This does not mutate
+    /// selection or focus, so it is safe to call from the shell's pointer path.
+    pub fn tooltip_at(&self, p: Point) -> Option<(Rect, String)> {
+        if let Some(index) = self.at(p) {
+            let kind = AppKind::ALL[index];
+            return Some((self.app_rect(index), format!("{} — {}", kind.name(), kind.description())));
+        }
+        let index = self.file_at(p)?;
+        let entry = self.files.get(index)?;
+        let kind = if entry.kind == NodeKind::Directory { "Folder" } else { "File" };
+        Some((self.file_rect(index), format!("{} — {kind}", entry.name)))
+    }
+
+    /// Resolves a cross-window drop to a real desktop folder. A file icon is
+    /// explicitly invalid; empty desktop space means the desktop folder.
+    pub fn drop_target(&self, p: Point) -> DropTarget {
+        let Some(index) = self.file_at(p) else { return DropTarget::Desktop };
+        let Some(entry) = self.files.get(index) else { return DropTarget::Invalid };
+        if entry.kind == NodeKind::Directory { DropTarget::Folder(path::join(DESKTOP_DIR, &entry.name)) } else { DropTarget::Invalid }
     }
 
     /// Tracks a press that may become an icon drag. Returns true while the

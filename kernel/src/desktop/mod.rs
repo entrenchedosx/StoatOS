@@ -13,20 +13,25 @@ pub mod shortcuts;
 pub mod taskbar;
 pub mod toast;
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use tiger_gfx::canvas::{Canvas, Surface};
+use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Region, Size};
 use tiger_input::{Button, InputEvent, Key, KeyEvent, PointerEvent, PointerKind};
 use tiger_util::datetime::DateTime;
+use tiger_vfs::{VfsError, path};
 
 use crate::apps::{AppKind, Request};
 use crate::drivers::ps2;
 use crate::ui::cursor::{CursorKind, Cursors};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::wallpaper;
-use crate::wm::window::WindowId;
+use crate::ui::widgets;
+use crate::wm::window::{Hit, TitleButton, WindowId};
 use crate::wm::{Env, SystemAction, WindowManager};
 use launcher::{Launcher, Outcome};
 use settings::Settings;
@@ -41,6 +46,13 @@ const SETTINGS_PERSIST_DELAY_MS: u64 = 500;
 enum MenuOwner {
     Desktop,
     Window(WindowId),
+}
+
+struct Tooltip {
+    label: String,
+    anchor: Rect,
+    since_ms: u64,
+    visible: bool,
 }
 
 pub struct Desktop {
@@ -59,6 +71,8 @@ pub struct Desktop {
     menu_owner: Option<MenuOwner>,
     pointer: Point,
     cursor_kind: CursorKind,
+    tooltip: Option<Tooltip>,
+    tooltip_suppressed: bool,
     task_hover: Option<TaskbarHit>,
     damage: Region,
     last_uptime_secs: u64,
@@ -117,6 +131,8 @@ impl Desktop {
             menu_owner: None,
             pointer: Point::new(screen.w / 2, screen.h / 2),
             cursor_kind: CursorKind::Arrow,
+            tooltip: None,
+            tooltip_suppressed: false,
             task_hover: None,
             damage: Region::new(),
             last_uptime_secs: u64::MAX,
@@ -185,9 +201,105 @@ impl Desktop {
         self.damage.add(rect.intersection(&self.screen));
     }
 
+    /// Clamped drag-preview card in screen coordinates. Keeping this in one
+    /// place lets pointer handling damage the old and new card, so moving a
+    /// drag across window boundaries cannot leave ghost pixels behind.
+    fn drag_preview_rect(&self) -> Option<(Rect, String)> {
+        let (count, copy) = crate::drag::summary()?;
+        let operation = if copy { "Copy" } else { "Move" };
+        let label = format!("{count} item{}  ·  {operation}", if count == 1 { "" } else { "s" });
+        let width = (Fonts::SMALL.text_width(&label) + 30).clamp(130, 320);
+        let mut card = Rect::new(self.pointer.x + 16, self.pointer.y + 16, width, 30);
+        card.x = card.x.clamp(6, (self.screen.w - card.w - 6).max(6));
+        card.y = card.y.clamp(6, (self.taskbar.rect().y - card.h - 6).max(6));
+        Some((card, label))
+    }
+
     fn cursor_rect(&self) -> Rect {
         let sprite = self.cursors.sprite(self.cursor_kind);
         sprite.image.bounds().translate(self.pointer.x - sprite.hotspot.x, self.pointer.y - sprite.hotspot.y)
+    }
+
+    /// Returns the control under the pointer and a tooltip label. It reads the
+    /// same geometry as painting and hit-testing, so a tooltip cannot be drawn
+    /// for a control that is not actually there. No selection or focus changes.
+    fn tooltip_target(&self, p: Point) -> Option<(String, Rect)> {
+        if self.menu.is_open() || self.launcher.is_open() || self.wm.is_grabbing() || crate::drag::is_dragging() {
+            return None;
+        }
+        if self.taskbar.rect().contains(p) {
+            let hit = self.taskbar.hit_test(p, self.wm.windows())?;
+            let anchor = self.taskbar.rect_of(hit, self.wm.windows());
+            let label = match hit {
+                TaskbarHit::Launcher => String::from("Open the launcher"),
+                TaskbarHit::Window(id) => {
+                    let window = self.wm.windows().iter().find(|w| w.id == id)?;
+                    if self.wm.focused() == Some(id) && !window.is_minimized() {
+                        format!("Minimize {}", window.title)
+                    } else {
+                        format!("Focus {}", window.title)
+                    }
+                }
+                TaskbarHit::Tray => String::from("Uptime and UTC clock"),
+            };
+            return Some((label, anchor));
+        }
+        for window in self.wm.windows().iter().rev() {
+            if !window.frame.contains(p) {
+                continue;
+            }
+            let Some(Hit::Button(button)) = window.hit_test(p) else { return None };
+            let action = match button {
+                TitleButton::Minimize => "Minimize",
+                TitleButton::Maximize if window.is_maximized() => "Restore",
+                TitleButton::Maximize => "Maximize",
+                TitleButton::Close => "Close",
+            };
+            let anchor = window.button_rect(button).translate(window.frame.x, window.frame.y);
+            return Some((format!("{action} — {}", window.title), anchor));
+        }
+        if self.settings.show_desktop_icons { self.shortcuts.tooltip_at(p).map(|(anchor, label)| (label, anchor)) } else { None }
+    }
+
+    fn tooltip_card(&self, tooltip: &Tooltip) -> Rect {
+        widgets::tooltip_rect(tooltip.anchor, &tooltip.label, self.screen)
+    }
+
+    /// Removes a visible tooltip and damages only its card.
+    fn clear_tooltip(&mut self) {
+        if let Some(tooltip) = self.tooltip.take().filter(|tooltip| tooltip.visible) {
+            self.damage(self.tooltip_card(&tooltip));
+            crate::log::info!("desktop", "tooltip hidden");
+        }
+    }
+
+    /// Updates the delayed hover tooltip. A target change starts a fresh delay;
+    /// the timer is not reset while the pointer stays within the same control.
+    fn refresh_tooltip(&mut self, now_ms: u64) {
+        if self.tooltip_suppressed {
+            return;
+        }
+        let target = self.tooltip_target(self.pointer);
+        let same = match (&self.tooltip, &target) {
+            (Some(tooltip), Some((label, anchor))) => tooltip.label == *label && tooltip.anchor == *anchor,
+            _ => false,
+        };
+        if !same {
+            self.clear_tooltip();
+            if let Some((label, anchor)) = target {
+                self.tooltip = Some(Tooltip { label, anchor, since_ms: now_ms, visible: false });
+            }
+            return;
+        }
+        if self.tooltip.as_ref().is_some_and(|tooltip| !tooltip.visible && now_ms.saturating_sub(tooltip.since_ms) >= 600) {
+            let card = self.tooltip.as_ref().map(|tooltip| self.tooltip_card(tooltip)).unwrap();
+            if let Some(tooltip) = &mut self.tooltip {
+                tooltip.visible = true;
+            }
+            self.damage(card);
+            let label = self.tooltip.as_ref().map_or("", |tooltip| tooltip.label.as_str());
+            crate::log::info!("desktop", "tooltip shown: {label}");
+        }
     }
 
     /* ---------------------------------------------------------------- input */
@@ -200,6 +312,7 @@ impl Desktop {
     }
 
     fn on_key(&mut self, ev: KeyEvent, now_ms: u64) {
+        self.clear_tooltip();
         // Test-only: a kernel-side chord arms the window-attach fault. Input
         // arrives from the PS/2 driver, so no userspace application can
         // synthesise it, and the handler itself exists only in a
@@ -207,6 +320,25 @@ impl Desktop {
         #[cfg(feature = "fault-test-gui-attach")]
         if ev.pressed && !ev.repeat && ev.key == Key::F10 && ev.modifiers.ctrl() && ev.modifiers.alt() && ev.modifiers.shift() {
             self.wm.arm_attach_fault();
+            return;
+        }
+        // A live drag owns the keyboard as well as the pointer. Escape is the
+        // only action; this prevents Alt+Tab or application shortcuts from
+        // changing focus underneath the captured gesture.
+        if crate::drag::is_dragging() {
+            if ev.pressed && !ev.repeat && ev.key == Key::Escape {
+                crate::log::info!("desktop", "drag cancelled by Escape");
+                let preview = self.drag_preview_rect().map(|(rect, _)| rect);
+                let highlight = self.wm.drag_highlight();
+                self.wm.cancel_external_drag(&mut env!(self, now_ms));
+                if let Some(rect) = preview {
+                    self.damage(rect);
+                }
+                if let Some(rect) = highlight {
+                    self.damage(rect);
+                }
+                self.sync_cursor(false);
+            }
             return;
         }
         // An open menu owns the keyboard. Keys it does not use (for example
@@ -297,13 +429,50 @@ impl Desktop {
     }
 
     fn on_pointer(&mut self, ev: PointerEvent, now_ms: u64) {
+        self.route_pointer(ev, now_ms);
+        if ev.kind == PointerKind::Move {
+            self.tooltip_suppressed = false;
+            self.refresh_tooltip(now_ms);
+        } else {
+            // A click dismisses a tooltip; do not immediately schedule another
+            // one under the stationary pointer. The next motion rearms it.
+            self.tooltip_suppressed = true;
+            self.clear_tooltip();
+        }
+    }
+
+    fn route_pointer(&mut self, ev: PointerEvent, now_ms: u64) {
         let p = Point::new(ev.x, ev.y);
+        let old_preview = self.drag_preview_rect();
+        let old_highlight = self.wm.drag_highlight();
         if p != self.pointer {
             let old = self.cursor_rect();
             self.damage(old);
             self.pointer = p;
             let new = self.cursor_rect();
             self.damage(new);
+        }
+
+        // A kernel-owned drag is not a window grab. The window manager still
+        // routes its events, and the shell is the final desktop-drop handler.
+        if crate::drag::is_dragging() {
+            self.wm.handle_pointer(ev, &mut env!(self, now_ms), &mut self.actions);
+            if let Some((rect, _)) = old_preview {
+                self.damage(rect);
+            }
+            if let Some(rect) = old_highlight {
+                self.damage(rect);
+            }
+            if let Some((rect, _)) = self.drag_preview_rect() {
+                self.damage(rect);
+            }
+            if let Some(rect) = self.wm.drag_highlight() {
+                self.damage(rect);
+            }
+            if let Some(p) = self.wm.take_desktop_drop() {
+                self.finish_desktop_drop(p, now_ms);
+            }
+            return self.sync_cursor(false);
         }
 
         // 0. An open menu is modal: it sees every pointer event, and an
@@ -402,6 +571,72 @@ impl Desktop {
             }
         }
         self.sync_cursor(used);
+    }
+
+    fn finish_desktop_drop(&mut self, p: Point, now_ms: u64) {
+        if self.taskbar.rect().contains(p) || !self.screen.contains(p) {
+            crate::log::info!("desktop", "external drop rejected over the taskbar");
+            self.wm.cancel_external_drag(&mut env!(self, now_ms));
+            return;
+        }
+        let destination = match self.shortcuts.drop_target(p) {
+            shortcuts::DropTarget::Folder(path) => path,
+            shortcuts::DropTarget::Desktop => String::from(shortcuts::DESKTOP_DIR),
+            shortcuts::DropTarget::Invalid => {
+                crate::log::info!("desktop", "external drop rejected: not a folder");
+                self.wm.cancel_external_drag(&mut env!(self, now_ms));
+                return;
+            }
+        };
+        let Some(drag) = crate::drag::take_desktop() else {
+            self.wm.cancel_external_drag(&mut env!(self, now_ms));
+            return;
+        };
+        let total = drag.paths.len();
+        let mut done = 0usize;
+        let mut first_error: Option<String> = None;
+        for src in &drag.paths {
+            let Some((_, name)) = path::split_parent(src) else {
+                first_error.get_or_insert_with(|| format!("{src}: invalid path"));
+                continue;
+            };
+            if destination == *src || destination.starts_with(&format!("{src}/")) {
+                first_error.get_or_insert_with(|| format!("{name} cannot be moved into itself"));
+                continue;
+            }
+            let target = path::join(&destination, name);
+            if target == *src {
+                continue;
+            }
+            if crate::fs::with(|v| v.exists(&target)) {
+                first_error.get_or_insert_with(|| format!("{name} already exists"));
+                continue;
+            }
+            let result = if drag.copy { copy_tree(src, &target) } else { crate::fs::with(|v| v.rename(src, &target)) };
+            match result {
+                Ok(()) => {
+                    done += 1;
+                    crate::log::info!("desktop", "{} {src} to {target}", if drag.copy { "copied" } else { "moved" });
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| format!("{name}: {error}"));
+                }
+            }
+        }
+        self.shortcuts.refresh();
+        self.damage(Rect::new(0, 0, self.screen.w, self.taskbar.rect().y));
+        self.wm.complete_desktop_drop(&mut env!(self, now_ms));
+        crate::log::info!(
+            "desktop",
+            "external drop {} {done}/{total} item(s) into {destination}",
+            if drag.copy { "copied" } else { "moved" }
+        );
+        let message = match first_error {
+            Some(error) => format!("{done}/{total} item(s) to {destination}; {error}"),
+            None => format!("{done}/{total} item(s) to {destination}"),
+        };
+        self.toasts.push(now_ms, if message.contains(';') { "Drop incomplete" } else { "Files" }, &message);
+        self.damage(self.toasts.extent());
     }
 
     fn taskbar_click(&mut self, hit: Option<TaskbarHit>, now_ms: u64) {
@@ -583,7 +818,13 @@ impl Desktop {
 
     /// Recomputes the cursor shape after an event.
     fn sync_cursor(&mut self, over_window: bool) {
-        let want = if over_window || self.wm.is_grabbing() { self.wm.cursor() } else { CursorKind::Arrow };
+        let want = if crate::drag::is_dragging() || over_window || self.wm.is_grabbing() {
+            self.wm.cursor()
+        } else if self.taskbar.rect().contains(self.pointer) || self.settings.show_desktop_icons && self.shortcuts.icon_at(self.pointer) {
+            CursorKind::Hand
+        } else {
+            CursorKind::Arrow
+        };
         if want != self.cursor_kind {
             let old = self.cursor_rect();
             self.damage(old);
@@ -633,6 +874,7 @@ impl Desktop {
         {
             self.dismiss_menu();
         }
+        self.refresh_tooltip(now_ms);
         crate::accounting::WM_BACKING_BYTES.store(self.wm.backing_bytes(), core::sync::atomic::Ordering::Relaxed);
         if let Some((requested, generation)) = settings_channel::take_pending() {
             self.settings = requested;
@@ -755,10 +997,46 @@ impl Desktop {
         // Menus are overlays: they paint above windows, taskbar and toasts.
         self.menu.paint(&mut c, &self.theme);
 
+        // Destination outline and the compositor-owned drag preview. Both are
+        // clipped to the damaged rectangle and to the screen by the canvas.
+        if let Some(rect) = self.wm.drag_highlight() {
+            c.stroke_rect(rect, 2, self.theme.accent);
+        }
+        if let Some((card, label)) = self.drag_preview_rect() {
+            c.fill_rounded_rect(card.translate(0, 2), 8, tiger_gfx::color::Color::BLACK.with_alpha(90));
+            c.fill_rounded_rect(card, 8, palette::SURFACE_RAISED);
+            c.stroke_rounded_rect(card, 8, 1, if self.wm.drag_highlight().is_some() { self.theme.accent } else { palette::DANGER });
+            c.draw_text_in(Fonts::SMALL, card.inset_xy(10, 0), Align::Left, &label, palette::TEXT);
+        }
+
+        if let Some(tooltip) = &self.tooltip
+            && tooltip.visible
+        {
+            widgets::tooltip(&mut c, tooltip.anchor, &tooltip.label, self.screen, &self.theme);
+        }
+
         let cursor = self.cursor_rect();
         if cursor.intersects(&rect) {
             let sprite = self.cursors.sprite(self.cursor_kind);
             c.blit(&sprite.image, cursor.origin());
         }
+    }
+}
+
+/// Copies a file or directory tree for a desktop drop. The caller has already
+/// rejected traversal and self/descendant destinations; each VFS operation is
+/// synchronous and reports its own failure, so a partial copy is never reported
+/// as a complete move.
+fn copy_tree(src: &str, dst: &str) -> Result<(), VfsError> {
+    if crate::fs::with(|v| v.is_dir(src)) {
+        crate::fs::with(|v| v.create_dir(dst))?;
+        let entries = crate::fs::with(|v| v.read_dir(src))?;
+        for entry in entries {
+            copy_tree(&path::join(src, &entry.name), &path::join(dst, &entry.name))?;
+        }
+        Ok(())
+    } else {
+        let data = crate::fs::with(|v| v.read_file(src))?;
+        crate::fs::with(|v| v.write_file(dst, &data))
     }
 }

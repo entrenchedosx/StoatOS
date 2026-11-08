@@ -18,6 +18,7 @@ mod boot;
 mod clipboard;
 mod desktop;
 mod display;
+mod drag;
 mod drivers;
 mod fatal;
 mod faults;

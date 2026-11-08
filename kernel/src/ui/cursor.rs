@@ -9,8 +9,24 @@ use tiger_gfx::shape::px;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CursorKind {
     Arrow,
+    /// Pointing hand over buttons, links and draggable rows.
+    Hand,
     /// Text insertion beam, shown over editable text.
     IBeam,
+    ResizeH,
+    ResizeV,
+    ResizeNwSe,
+    ResizeNeSw,
+    /// A window title bar is being moved.
+    Move,
+    /// A file drag is in progress.
+    Drag,
+    /// A Ctrl-drag will copy.
+    Copy,
+    /// The current drop target is invalid.
+    No,
+    /// The desktop is busy with a bounded operation.
+    Busy,
 }
 
 /// A cursor image and the pixel inside it that sits on the pointer position.
@@ -19,10 +35,10 @@ pub struct CursorSprite {
     pub hotspot: Point,
 }
 
-/// All cursor shapes.
+/// All cursor shapes, rendered once. The array keeps cursor switching a branch
+/// and a borrow, never a surface allocation.
 pub struct Cursors {
-    arrow: CursorSprite,
-    ibeam: CursorSprite,
+    sprites: [CursorSprite; 12],
 }
 
 const OUTLINE: Color = Color::hex(0x0B0C0F);
@@ -30,13 +46,44 @@ const FILL: Color = Color::hex(0xF7F8FA);
 
 impl Cursors {
     pub fn new() -> Self {
-        Self { arrow: build_arrow(), ibeam: build_ibeam() }
+        Self {
+            sprites: [
+                build_arrow(),
+                build_hand(),
+                build_ibeam(),
+                build_axis(true),
+                build_axis(false),
+                build_diagonal(false),
+                build_diagonal(true),
+                build_move(),
+                build_drag(),
+                build_copy(),
+                build_no(),
+                build_busy(),
+            ],
+        }
     }
 
     pub fn sprite(&self, kind: CursorKind) -> &CursorSprite {
-        match kind {
-            CursorKind::Arrow => &self.arrow,
-            CursorKind::IBeam => &self.ibeam,
+        &self.sprites[kind.index()]
+    }
+}
+
+impl CursorKind {
+    const fn index(self) -> usize {
+        match self {
+            Self::Arrow => 0,
+            Self::Hand => 1,
+            Self::IBeam => 2,
+            Self::ResizeH => 3,
+            Self::ResizeV => 4,
+            Self::ResizeNwSe => 5,
+            Self::ResizeNeSw => 6,
+            Self::Move => 7,
+            Self::Drag => 8,
+            Self::Copy => 9,
+            Self::No => 10,
+            Self::Busy => 11,
         }
     }
 }
@@ -71,6 +118,135 @@ fn build_arrow() -> CursorSprite {
     }
     c.fill_polygon(&shape(0, 0), FILL);
     CursorSprite { image: s, hotspot: Point::new(origin.0, origin.1) }
+}
+
+fn outlined_line(c: &mut tiger_gfx::canvas::Canvas<'_>, a: Point, b: Point) {
+    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        c.line(Point::new(a.x + dx, a.y + dy), Point::new(b.x + dx, b.y + dy), OUTLINE);
+    }
+    c.line(a, b, FILL);
+}
+
+fn build_hand() -> CursorSprite {
+    let (w, h) = (22, 26);
+    let mut s = Surface::new(w, h);
+    let mut c = s.canvas();
+    // A compact pointing hand: index finger, folded fingers and cuff.
+    for (x, y, w, h) in [(7, 4, 4, 12), (4, 10, 5, 4), (16, 11, 4, 4)] {
+        c.fill_rect(Rect::new(x - 1, y - 1, w + 2, h + 2), OUTLINE);
+        c.fill_rect(Rect::new(x, y, w, h), FILL);
+    }
+    c.fill_rect(Rect::new(6, 14, 11, 8).outset(1), OUTLINE);
+    c.fill_rect(Rect::new(6, 14, 11, 8), FILL);
+    c.fill_rect(Rect::new(8, 17, 3, 2), OUTLINE);
+    c.fill_rect(Rect::new(12, 17, 3, 2), OUTLINE);
+    CursorSprite { image: s, hotspot: Point::new(9, 4) }
+}
+
+fn build_axis(horizontal: bool) -> CursorSprite {
+    let (w, h) = (27, 27);
+    let mut s = Surface::new(w, h);
+    let mut c = s.canvas();
+    let (a, b) = if horizontal { (Point::new(4, 13), Point::new(22, 13)) } else { (Point::new(13, 4), Point::new(13, 22)) };
+    outlined_line(&mut c, a, b);
+    for (x, y) in if horizontal { [(4, 13), (22, 13)] } else { [(13, 4), (13, 22)] } {
+        c.fill_rect(Rect::new(x - 3, y - 3, 6, 6), OUTLINE);
+        c.fill_rect(Rect::new(x - 2, y - 2, 4, 4), FILL);
+    }
+    CursorSprite { image: s, hotspot: Point::new(13, 13) }
+}
+
+fn build_diagonal(rising: bool) -> CursorSprite {
+    let (w, h) = (27, 27);
+    let mut s = Surface::new(w, h);
+    let mut c = s.canvas();
+    let (a, b) = if rising { (Point::new(5, 21), Point::new(21, 5)) } else { (Point::new(5, 5), Point::new(21, 21)) };
+    outlined_line(&mut c, a, b);
+    for p in [a, b] {
+        c.fill_rect(Rect::new(p.x - 2, p.y - 2, 5, 5), OUTLINE);
+        c.fill_rect(Rect::new(p.x - 1, p.y - 1, 3, 3), FILL);
+    }
+    CursorSprite { image: s, hotspot: Point::new(13, 13) }
+}
+
+fn build_move() -> CursorSprite {
+    let (w, h) = (25, 25);
+    let mut s = Surface::new(w, h);
+    let mut c = s.canvas();
+    for (a, b) in [
+        (Point::new(12, 3), Point::new(12, 21)),
+        (Point::new(3, 12), Point::new(21, 12)),
+        (Point::new(8, 7), Point::new(12, 3)),
+        (Point::new(16, 7), Point::new(12, 3)),
+        (Point::new(8, 17), Point::new(12, 21)),
+        (Point::new(16, 17), Point::new(12, 21)),
+        (Point::new(7, 8), Point::new(3, 12)),
+        (Point::new(7, 16), Point::new(3, 12)),
+        (Point::new(17, 8), Point::new(21, 12)),
+        (Point::new(17, 16), Point::new(21, 12)),
+    ] {
+        outlined_line(&mut c, a, b);
+    }
+    CursorSprite { image: s, hotspot: Point::new(12, 12) }
+}
+
+fn build_drag() -> CursorSprite {
+    let (w, h) = (24, 28);
+    let mut s = Surface::new(w, h);
+    let mut c = s.canvas();
+    let arrow = build_arrow();
+    c.blit(&arrow.image, Point::new(0, 0));
+    c.fill_rect(Rect::new(15, 18, 7, 7).outset(1), OUTLINE);
+    c.fill_rect(Rect::new(15, 18, 7, 7), FILL);
+    CursorSprite { image: s, hotspot: arrow.hotspot }
+}
+
+fn build_copy() -> CursorSprite {
+    let (w, h) = (25, 25);
+    let mut s = Surface::new(w, h);
+    let mut c = s.canvas();
+    for (rect, fill) in [(Rect::new(4, 4, 11, 13), false), (Rect::new(10, 9, 11, 13), true)] {
+        c.fill_rect(rect.outset(1), OUTLINE);
+        c.fill_rect(rect, if fill { FILL } else { OUTLINE });
+        if fill {
+            c.stroke_rect(rect, 1, OUTLINE);
+        }
+    }
+    CursorSprite { image: s, hotspot: Point::new(10, 9) }
+}
+
+fn build_no() -> CursorSprite {
+    let (w, h) = (25, 25);
+    let mut s = Surface::new(w, h);
+    let mut c = s.canvas();
+    for (a, b) in [
+        (Point::new(12, 3), Point::new(12, 22)),
+        (Point::new(3, 12), Point::new(22, 12)),
+        (Point::new(6, 6), Point::new(18, 18)),
+        (Point::new(18, 6), Point::new(6, 18)),
+        (Point::new(6, 6), Point::new(18, 6)),
+        (Point::new(6, 18), Point::new(18, 18)),
+    ] {
+        outlined_line(&mut c, a, b);
+    }
+    CursorSprite { image: s, hotspot: Point::new(12, 12) }
+}
+
+fn build_busy() -> CursorSprite {
+    let (w, h) = (17, 25);
+    let mut s = Surface::new(w, h);
+    let mut c = s.canvas();
+    for (a, b) in [
+        (Point::new(3, 3), Point::new(13, 3)),
+        (Point::new(3, 21), Point::new(13, 21)),
+        (Point::new(4, 4), Point::new(12, 12)),
+        (Point::new(12, 12), Point::new(4, 20)),
+        (Point::new(12, 4), Point::new(4, 12)),
+        (Point::new(4, 12), Point::new(12, 20)),
+    ] {
+        outlined_line(&mut c, a, b);
+    }
+    CursorSprite { image: s, hotspot: Point::new(8, 12) }
 }
 
 fn build_ibeam() -> CursorSprite {
