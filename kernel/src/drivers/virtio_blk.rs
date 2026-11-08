@@ -104,6 +104,21 @@ const MODE_MSIX: u8 = 2;
 static IRQ_MODE: AtomicU8 = AtomicU8::new(MODE_POLLED);
 /// Bus/slot/function of the data disk, packed; `u32::MAX` until discovered.
 static LOCATION: AtomicU32 = AtomicU32::new(u32::MAX);
+/// The device's legacy I/O base, so the completion doorbell can be rung without
+/// taking the queue lock. Zero until the device is discovered.
+static IO_BASE: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+/// Longest single doorbell write, in microseconds (a VM exit when virtualised).
+static NOTIFY_MAX_US: AtomicU64 = AtomicU64::new(0);
+
+/// Rings the queue doorbell. Safe to call without the queue lock: it only
+/// writes the notify register, and an extra ring is ignored by the device.
+fn notify_device() {
+    let io = IO_BASE.load(Ordering::Relaxed);
+    if io != 0 {
+        // SAFETY: `io` was validated as an I/O BAR during initialisation.
+        unsafe { Port::<u16>::new(io + REG_QUEUE_NOTIFY).write(0) }
+    }
+}
 
 /// Test-only fault: after a warm-up the device stops being told about new
 /// requests (the notification register is never written), as if the host had
@@ -135,8 +150,44 @@ mod stall {
     }
 }
 
+/// Time spent inside the queue lock by each phase of [`wait`], so a long hold is
+/// attributed to collection, the completion copy or a reset instead of guessed.
+static REAP_MAX_US: AtomicU64 = AtomicU64::new(0);
+static COPY_MAX_US: AtomicU64 = AtomicU64::new(0);
+static RECOVER_MAX_US: AtomicU64 = AtomicU64::new(0);
+static REAP_CALLS: AtomicU64 = AtomicU64::new(0);
+static COPY_CALLS: AtomicU64 = AtomicU64::new(0);
+/// Submission phases: the payload copy now runs with the lock released, so the
+/// two are timed separately to show which side of the lock the time went to.
+static SUBMIT_COPY_MAX_US: AtomicU64 = AtomicU64::new(0);
+static SUBMIT_COPY_CALLS: AtomicU64 = AtomicU64::new(0);
+static SUBMIT_PUBLISH_MAX_US: AtomicU64 = AtomicU64::new(0);
+/// Timeouts whose reset was postponed because a slot was still being filled.
+static DEFERRED_RECOVERIES: AtomicU64 = AtomicU64::new(0);
+
 /// Request counters and latency for `/sys/storage`.
 pub fn io_stats_text() -> alloc::string::String {
+    let mut text = base_io_stats_text();
+    // Which phase of a wait held the queue lock longest: collection, the
+    // completion copy, or a reset after a timeout.
+    text.push_str(&alloc::format!(
+        "io_lock_reap_max_us={}\nio_lock_copy_max_us={}\nio_lock_recover_max_us={}\nio_lock_reap_calls={}\nio_lock_copy_calls={}\n\
+         io_submit_copy_max_us={}\nio_submit_copy_calls={}\nio_submit_publish_max_us={}\nio_deferred_recoveries={}\nio_notify_max_us={}\n",
+        REAP_MAX_US.load(Ordering::Relaxed),
+        COPY_MAX_US.load(Ordering::Relaxed),
+        RECOVER_MAX_US.load(Ordering::Relaxed),
+        REAP_CALLS.load(Ordering::Relaxed),
+        COPY_CALLS.load(Ordering::Relaxed),
+        SUBMIT_COPY_MAX_US.load(Ordering::Relaxed),
+        SUBMIT_COPY_CALLS.load(Ordering::Relaxed),
+        SUBMIT_PUBLISH_MAX_US.load(Ordering::Relaxed),
+        DEFERRED_RECOVERIES.load(Ordering::Relaxed),
+        NOTIFY_MAX_US.load(Ordering::Relaxed),
+    ));
+    text
+}
+
+fn base_io_stats_text() -> alloc::string::String {
     let requests = REQUESTS.load(Ordering::Relaxed);
     let total = TOTAL_MICROS.load(Ordering::Relaxed);
     let line = IRQ_LINE.load(Ordering::Relaxed);
@@ -199,6 +250,9 @@ impl Pci {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlotState {
     Free,
+    /// Claimed by a submitter copying its payload with the queue lock released.
+    /// Invisible to the device and unclaimable by any other submitter.
+    Filling,
     Pending,
     /// The device finished; holds the status byte it wrote.
     Done(u8),
@@ -366,6 +420,7 @@ impl Queue {
             return Err(VfsError::Unsupported);
         }
         let io = (bar & !3) as u16;
+        IO_BASE.store(io, Ordering::Relaxed);
         // Enable I/O-space decoding and bus mastering and make sure legacy INTx
         // interrupts are not disabled (bit 10: firmware may leave it set on a
         // device it does not use), preserving the other command bits and
@@ -469,24 +524,23 @@ impl Queue {
         unsafe { write_volatile(self.ptr(self.layout.avail).cast::<u16>(), flags) };
         fence(Ordering::SeqCst);
     }
-
-    /// Queues one request in `slot` and tells the device. `write_data` is copied
-    /// into the slot's DMA buffer; reads leave the data to [`Queue::take_data`].
-    fn submit(&mut self, slot: usize, kind: u32, sector: u64, write_data: Option<&[u8]>, data_len: usize) {
+    /// Publishes a request whose payload is already in the slot's DMA buffer:
+    /// writes the header and descriptors, moves the available index and tells
+    /// the device. Deliberately short — the caller copies the payload outside
+    /// the queue lock, because a 64 KiB copy is the longest part of a write.
+    fn publish(&mut self, slot: usize, kind: u32, sector: u64, data_len: usize) -> bool {
         let header = self.layout.headers + slot * HEADER_BYTES;
         let status = self.layout.statuses + slot;
         let data = self.layout.data + slot * MAX_TRANSFER;
         let first = slot * DESCRIPTORS_PER_SLOT;
+
         // SAFETY: the slot's header, status and data buffers are inside our
-        // arena and the device does not touch them while the slot is free.
+        // arena and the device does not touch them while the slot is filling.
         unsafe {
             write_volatile(self.ptr(header).cast::<u32>(), kind);
             write_volatile(self.ptr(header + 4).cast::<u32>(), 0);
             write_volatile(self.ptr(header + 8).cast::<u64>(), sector);
             write_volatile(self.ptr(status), 0xff);
-            if let Some(bytes) = write_data {
-                core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr(data), bytes.len());
-            }
         }
         let has_data = kind != REQ_FLUSH;
         self.descriptor(
@@ -518,9 +572,12 @@ impl Queue {
         PEAK_IN_FLIGHT.fetch_max(self.in_flight as u64, Ordering::Relaxed);
         #[cfg(feature = "fault-test-disk")]
         if stall::skip_notify(kind == REQ_WRITE) {
-            return;
+            return false;
         }
-        self.w16(REG_QUEUE_NOTIFY, 0);
+        // The doorbell is rung by the caller once the lock is released: under
+        // virtualization that port write is a VM exit and was the longest part
+        // of the hold. Ringing twice is harmless; missing it is not.
+        true
     }
 
     /// Collects every request the device has finished. Safe to call from the
@@ -571,6 +628,13 @@ impl Queue {
     /// Gives up on everything in flight: the device did not answer in time.
     /// Resets it and rebuilds the queue; requests that were pending fail.
     fn recover(&mut self, wake: &mut Wakeups) {
+        if self.slots.iter().any(|slot| slot.state == SlotState::Filling) {
+            // A submitter is copying into its slot with the lock released and
+            // a reset would pull the arena out from under it. The timed-out
+            // caller still fails; the next timeout resets once the copy ends.
+            DEFERRED_RECOVERIES.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         TIMEOUTS.fetch_add(1, Ordering::Relaxed);
         for slot in &mut self.slots {
             if let Some(task) = slot.waiter.take() {
@@ -659,11 +723,14 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
     loop {
         let mut wake = Wakeups::new();
         let mut guard = QUEUE.lock();
+        let held_started = crate::time::tsc_now();
         let Some(queue) = guard.as_mut() else { return Err(VfsError::Io) };
         // Back from a sleep: this waiter no longer requires interrupts to stay
         // unsuppressed, so a submitter may suppress them again.
         leave_sleep(queue, &mut slept);
         let reaped = queue.reap(&mut wake);
+        REAP_MAX_US.fetch_max(crate::time::tsc_micros_since(held_started), Ordering::Relaxed);
+        REAP_CALLS.fetch_add(1, Ordering::Relaxed);
         if reaped > 0 && sleepable {
             let counter = if spun { &COMPLETED_BY_SPIN } else { &COMPLETED_BY_POLL };
             counter.fetch_add(reaped as u64, Ordering::Relaxed);
@@ -673,7 +740,10 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
                 if status == 0
                     && let Some(buffer) = out.take()
                 {
+                    let copy_started = crate::time::tsc_now();
                     queue.take_data(slot, buffer);
+                    COPY_MAX_US.fetch_max(crate::time::tsc_micros_since(copy_started), Ordering::Relaxed);
+                    COPY_CALLS.fetch_add(1, Ordering::Relaxed);
                 }
                 queue.slots[slot].state = SlotState::Free;
                 leave_sleep(queue, &mut slept);
@@ -687,7 +757,9 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
                 leave_sleep(queue, &mut slept);
                 return Err(VfsError::Io);
             }
-            SlotState::Pending => {}
+            // Published by its submitter once the payload copy finishes; from
+            // a waiter's point of view it is simply not done yet.
+            SlotState::Filling | SlotState::Pending => {}
         }
         if queue.dead {
             leave_sleep(queue, &mut slept);
@@ -695,7 +767,9 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
         }
         if deadline.expired() {
             leave_sleep(queue, &mut slept);
+            let recover_started = crate::time::tsc_now();
             queue.recover(&mut wake);
+            RECOVER_MAX_US.fetch_max(crate::time::tsc_micros_since(recover_started), Ordering::Relaxed);
             drop(guard);
             if !wake.is_empty() {
                 wake.wake_all();
@@ -779,15 +853,47 @@ fn submit(kind: u32, sector: u64, write_data: Option<&[u8]>, data_len: usize) ->
     // Interrupts are masked while the queue lock is held, so decide this first.
     let sleepable = crate::process::can_sleep();
     let slot = acquire_slot()?;
+    // Reserve the slot briefly, then copy the payload with the lock released.
+    // A `Filling` slot belongs to this caller alone: no submitter may claim it
+    // and the device has no descriptor for it, so nothing observes the bytes
+    // until `publish` moves the available index. `recover` refuses to reset the
+    // device while any slot fills, so the arena cannot move under the copy.
+    let data = {
+        let mut guard = QUEUE.lock();
+        let Some(queue) = guard.as_mut() else { return Err(VfsError::Io) };
+        if queue.slots[slot].state != SlotState::Free {
+            return Err(VfsError::Busy);
+        }
+        queue.slots[slot].state = SlotState::Filling;
+        queue.ptr(queue.layout.data + slot * MAX_TRANSFER)
+    };
+    if let Some(bytes) = write_data {
+        let copy_started = crate::time::tsc_now();
+        // SAFETY: the arena is mapped for the kernel, this slot is exclusively
+        // ours and no descriptor points at it yet.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
+        SUBMIT_COPY_MAX_US.fetch_max(crate::time::tsc_micros_since(copy_started), Ordering::Relaxed);
+        SUBMIT_COPY_CALLS.fetch_add(1, Ordering::Relaxed);
+    }
     let mut guard = QUEUE.lock();
     let Some(queue) = guard.as_mut() else { return Err(VfsError::Io) };
-    if queue.slots[slot].state != SlotState::Free {
+    if queue.slots[slot].state != SlotState::Filling {
         return Err(VfsError::Busy);
     }
+    // Suppression and publication stay under one lock hold: no completion can
+    // slip between the flag write and the ring entry that follows it.
     if sleepable {
         queue.set_interrupt_suppressed(true);
     }
-    queue.submit(slot, kind, sector, write_data, data_len);
+    let publish_started = crate::time::tsc_now();
+    let notify = queue.publish(slot, kind, sector, data_len);
+    SUBMIT_PUBLISH_MAX_US.fetch_max(crate::time::tsc_micros_since(publish_started), Ordering::Relaxed);
+    drop(guard);
+    if notify {
+        let notify_started = crate::time::tsc_now();
+        notify_device();
+        NOTIFY_MAX_US.fetch_max(crate::time::tsc_micros_since(notify_started), Ordering::Relaxed);
+    }
     Ok(slot)
 }
 
@@ -905,7 +1011,9 @@ impl BlockDevice for VirtioBlk {
 /// Reads the 20-byte device identifier through the probe queue.
 fn identifier(queue: &mut Queue) -> Result<[u8; 20]> {
     let mut wake = Wakeups::new();
-    queue.submit(0, REQ_GET_ID, 0, None, 20);
+    if queue.publish(0, REQ_GET_ID, 0, 20) {
+        notify_device();
+    }
     let mut deadline = crate::time::Deadline::after_ms(REQUEST_TIMEOUT_MS);
     loop {
         queue.reap(&mut wake);
