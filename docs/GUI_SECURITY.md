@@ -134,8 +134,9 @@ surfaces are reclaimed in the same step.
 
 ## Status and limits
 
-"Verified" means a passing check in the QEMU integration run (`cargo xtask
-smoke02`, TCG, QEMU 11.1, OVMF; evidence in [VALIDATION.md](VALIDATION.md)).
+"Verified" means a passing check in a QEMU integration run (`cargo xtask
+smoke02` or `cargo xtask interactions`, TCG, QEMU 11.1, OVMF; evidence in
+[VALIDATION.md](VALIDATION.md)).
 
 | Area | Status | Evidence / limit |
 | --- | --- | --- |
@@ -151,6 +152,9 @@ smoke02`, TCG, QEMU 11.1, OVMF; evidence in [VALIDATION.md](VALIDATION.md)).
 | System-file write protection incl. `..` spellings | WORKING | `cap-test`; policy function also has host tests |
 | Memory, process-table and surface-budget exhaustion | WORKING | `exhaust-test`: every limit fails with an error, resources return, free frames return to within 64 of the start |
 | Crash notification toast | WORKING | log line plus a pixel check of the card; screenshot kept |
+| Cross-window drag payload isolation | WORKING | the kernel copies and validates the file payload; only the selected destination window can read it, and the destination rechecks the VFS. QEMU covers a move, Ctrl-copy, Escape and a closed-window drag |
+| Clipboard lifetime and malformed file metadata | WORKING | bounded 64 KiB kernel copy survives source exit; typed `TIGER-FILES/1` text with traversal, control-character, count and size rejection; stale cut metadata is revalidated and consumed after a complete paste. `tiger-protocol` host tests cover malformed payloads |
+| Tooltip and cursor lifetime | PARTIAL | tooltips are shell-owned, clipped and cleared on leave, click, menu, target change and window close; cursor routing covers edges, title, buttons, text, drag targets and Busy. Taskbar/desktop/window-control tooltips are QEMU-verified; the rendered cursor shape has no QEMU assertion |
 | Shared-memory graphics | WORKING | `surface-probe` (smoke02): the mapping is user RW and never executable (a child that jumps into it takes a contained page fault); the kernel never accepts a pointer into it (`-14`); the compositor reads only the front buffer, which the client never draws into; frames are freed only after the window and every mapping let go (destroy, desktop close, exit, kill and crash tested, using the kernel's own shared-run and shared-frame counters); foreign and stale handles, wrong-buffer, flag, rectangle-overflow and size attacks are refused. Not tested: a resize racing a present, and the one-CPU argument that a client cannot run during a compositor read does not hold on SMP |
 | General kernel allocation failure recovery | PARTIAL | Pixel/event/window allocations are fallible; incidental string and desktop allocations can still be fatal. `exhaust-test` did not trigger such a path |
 | Per-user permissions, per-file access control | NOT IMPLEMENTED | One session; every process can read every file and use the shared clipboard |

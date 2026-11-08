@@ -26,11 +26,79 @@ and an identical message is folded into one card with a repeat count. Queue poli
 is the host-tested `tiger_util::notices` model; the painter is
 `kernel/src/desktop/toast.rs`.
 
+## Cross-window file drag and drop
+
+File drags are coordinated by the kernel, not by sharing application pointers.
+A source calls `DRAG_BEGIN` with its window, a `TIGER-FILES/1` payload and the
+copy/move flag. The kernel validates the source window, operation, 64 KiB bound,
+path count (128), path length (2048), absolute-path spelling and absence of
+control characters or `.`/`..` components, then owns a copy of the payload. The
+window manager captures the pointer, hit-tests the topmost client window and
+delivers `DRAG_ENTER`, `DRAG_OVER`, `DRAG_LEAVE`, `DROP` and `DRAG_END` events.
+Only the selected destination window may read the payload, through `DRAG_GET`.
+No userspace pointer or capability is transferred.
+
+The destination performs the actual VFS operation so its own capability checks
+apply again at drop time. Name collisions, self/descendant folder drops, stale
+sources, missing destinations and paths outside the writable policy are
+rejected. Files reports the per-item result; a multi-file move is not atomic and
+a partial move is shown as such. A cut clipboard entry is consumed only after a
+complete paste. A source that disappears, Escape, a closed destination or an
+invalid target clears the drag and pointer capture.
+
+Files accepts cross-window drops into its folder rows. The desktop accepts
+Files payloads over a desktop folder or the desktop background, with a
+highlighted valid target and no change to the VFS for an invalid drop. Dragging a
+desktop shortcut into Files is not implemented; desktop shortcuts currently
+reposition without starting a file transfer. Multiple paths are supported by the
+protocol, but only the single-path cross-window paths have QEMU coverage.
+
+## System clipboard
+
+The shell owns one 64 KiB clipboard. Text is stored as UTF-8; file selections use
+the same typed `TIGER-FILES/1` line format as drag payloads. Malformed or foreign
+file text is rejected instead of being interpreted as a path. The clipboard is
+copied into kernel memory, so it remains readable after the source window exits.
+File references are revalidated and permission-checked when pasted, and stale cut
+metadata is cleared after a successful cut paste. All processes can read the
+clipboard; there is one user session and no per-user clipboard isolation.
+
+## Tooltips, hover and cursors
+
+Tooltips are delayed, focus-neutral and painted by the shell or application in a
+reusable widget. The card is clamped to the display and disappears on pointer
+leave, click, menu opening, target replacement or window destruction. The shell
+provides tooltips for desktop application/file icons, taskbar buttons and window
+control buttons; Files provides delayed tooltips for its toolbar and sort
+headers. Pressed, hovered, focused, selected and disabled states use the shared
+TigerUI widgets.
+
+The cursor set contains Arrow, Hand, IBeam, horizontal/vertical/both diagonal
+resizes, Move, Drag, Copy, Forbidden and Busy sprites. The window manager chooses
+from the window edge/title/button hit-test, the application's control hit-test or
+the active drag (valid, copy or forbidden). Drop settling briefly shows Busy.
+Cursor changes damage only the old and new cursor rectangles.
+
+## Capability status
+
+| Area | Status | Evidence / limit |
+| --- | --- | --- |
+| Files A → Files B move and Ctrl-copy | WORKING | real pointer drag across two Ring 3 Files windows, VFS checks and reboot persistence |
+| Files → Files central clipboard | WORKING | copy, cut and paste across two Files windows; cut consumed only after a complete paste |
+| Files → desktop folder drop | PARTIAL | implemented with target highlights and collision checks; no dedicated QEMU scenario |
+| Desktop shortcut → Files | NOT IMPLEMENTED | desktop icon drags still only reposition |
+| Multi-path cross-window drag | PARTIAL | protocol and implementation support it; driver coverage moves one path at a time |
+| Tooltips | PARTIAL | taskbar, desktop icon and window-control show/hide/delay verified; other controls are not pointer-tested in QEMU |
+| Cursor variants | PARTIAL | all sprites and hit-test routing implemented; no QEMU assertion of the rendered cursor shape |
+| Files sorting | WORKING | Name/Type/Size, ascending/descending; real header clicks verified. Modification time is unavailable in `DirEntry` |
+| Desktop icon positions and New Folder | WORKING | pointer drag, VFS-backed folder and reboot persistence verified |
+
 ## Not yet done
 
-Shared pixel surfaces, a general cursor-shape protocol, desktop and application
-context menus (the `ContextMenu` control exists and is tested, but nothing opens it
-yet) and drag and drop.
+Desktop-shortcut-initiated file transfers, modification-time sorting (the VFS
+`DirEntry` has no timestamp), and pointer-driven QEMU assertions for every cursor
+shape remain open. The `ContextMenu` control is used by Files, but other
+applications still have limited pointer-driven coverage.
 
 ## File associations
 
@@ -54,6 +122,9 @@ the declined case through the real Files window.
 | Navigate backward / forward | Alt+Left / Alt+Right |
 | Navigate to the parent folder | Alt+Up, or Backspace in the file list |
 | Launch an ELF from Files | Select a `.elf` file and press Enter, or double-click |
+| Sort Files | Click Name, Type or Size; click the active header again to reverse |
+| Move/copy files between Files windows | Drag a selection; hold Ctrl to copy |
+| Clipboard | Ctrl+C / Ctrl+X / Ctrl+V, or the context menu |
 
 The location bar supports caret navigation, selection of the entire path, and
 clipboard copy/paste. It accepts absolute paths and paths relative to the current

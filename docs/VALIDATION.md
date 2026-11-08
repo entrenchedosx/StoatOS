@@ -1,10 +1,76 @@
-# Executed validation - 7 November 2026
+# Executed validation - 8 November 2026
 
 These are actual local runs on the committed source, not proposed tests. QEMU
 11.1.0 with OVMF executed the built x86-64 images on Windows 11. Keyboard and mouse
 input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
+
+## TigerOS 0.5 desktop interaction verification (8 November 2026)
+
+The new `cargo xtask interactions --tcg` driver boots twice on one writable disk,
+drives real PS/2-compatible mouse and keyboard events, and checks both live state
+and the serial log. It completed **113 checks, 0 failed**:
+
+| Area | Result |
+| --- | --- |
+| Cross-window Files move | PASS: pointer drag from Files A into Files B moved `xwin-move.txt`; source row disappeared and the destination listed the file |
+| Cross-window Ctrl-copy | PASS: `xwin-copy.txt` appeared in the destination while the source remained |
+| Central file clipboard | PASS: copy then paste and cut then paste across two Files windows produced `xwin-clip.txt` and `xwin-cut.txt`; the cut was consumed only after the complete paste |
+| Reboot persistence | PASS: all four cross-window files were listed after a complete shutdown/new VM boot on the same disk |
+| Drag cancellation/failure paths | PASS: Escape did not move the source; empty-space drop was rejected; closing a window during a drag released the pointer grab |
+| Tooltips | PASS: window-control, taskbar and desktop-icon tooltips appeared after the delay, disappeared on leave, and were captured to screenshots |
+| Files sorting | PASS: real clicks on the Size header produced `files: sort size ascending` and then `... descending` |
+| Power and clean stop | PASS: userspace power request reached the kernel; both VMs stopped cleanly |
+
+The final evidence is `build/validation/debug-tcg-512m-interactions-disk128m-run14/`:
+`results.txt`, both `serial.log`/`reboot-serial.log`, the writable `data.img`, and
+screenshots including `03-04a-desktop-tooltip.png`,
+`03-07-cross-window-move.png`, `03-08-cross-window-clipboard.png` and
+`03-09-sort-size.png`. This suite is distinct from the older 91-check baseline and
+the six-application smoke02 suite.
+
+### Verified suite matrix (current tree)
+
+| Command | Result |
+| --- | --- |
+| `cargo xtask interactions --tcg` (two boots) | **113/113** |
+| `cargo xtask smoke02 --tcg --mem 128` (two boots) | **140/140** |
+| `cargo xtask smoke02 --tcg --mem 512` (two boots) | **140/140** |
+| `cargo xtask smoke --tcg` (legacy desktop; two boots) | **94/94** |
+| `cargo xtask smoke --tcg --fault pagefault` | **8/8** |
+| `cargo xtask smoke --tcg --fault stack-overflow` | **8/8** |
+| `cargo xtask smoke --tcg --fault oom` | **8/8** |
+| `cargo xtask gui-fault --tcg` | **47/47** |
+| `cargo xtask disk-fault --tcg` (two boots) | **141/141** |
+| `cargo test --workspace --exclude tiger-kernel` | **332/332** |
+| `cargo fmt --all -- --check` / all three Clippy configurations | **PASS** |
+
+Evidence directories: `debug-tcg-512m-interactions-disk128m-run14`,
+`debug-tcg-128m-desktop02-disk128m-run8`,
+`debug-tcg-512m-desktop02-disk128m-run24`,
+`debug-tcg-512m-legacy-desktop-disk128m-run18`,
+`debug-tcg-512m-pagefault-disk128m-run9`,
+`debug-tcg-512m-stack-overflow-disk128m-run9`,
+`debug-tcg-512m-oom-disk128m-run9`,
+`debug-tcg-512m-gui-fault-disk128m-run13` and
+`debug-tcg-512m-disk-fault-disk128m-run9`.
+
+### Measured limits and latency
+
+These are measurements from the 512 MiB smoke02 run, not claims about the new
+drag/clipboard path specifically. With all six isolated applications open the
+memory profile reported `free_frames=109454 min_free_frames=96321 heap_kib=45060`
+(`process_frames_kib=11048 gui_surface_kib=15696 wm_backing_kib=8485`). The GUI
+benchmark reported 3.8–5.5 ms client frame time for copying windows, 1.5–2.0 ms
+for shared windows, 0.55–1.02 ms compositor time, and a maximum IRQ-off section of
+1,781 µs during the 16 MiB I/O test. That test wrote 16 MiB in 18.8 s and read it
+back in 24.5 s; input latency peaked at 24.1 ms and 5/5 typed commands ran while
+the write was in flight. These numbers are single-host TCG observations.
+
+No dedicated pointer-to-hover, tooltip-open, drag-preview-frame or clipboard
+transfer latency was instrumented. Cursor image correctness is also not asserted
+by the QEMU driver, so neither is claimed as a measured performance result.
 
 ## TigerOS 0.4 verification (threads, TLS, external apps)
 
@@ -156,7 +222,7 @@ New scenarios in smoke02 (138 checks, up from 119): the 16 MiB x 4 file load wit
 typing, window switching and pointer motion (5 of 5 commands ran, disk requests
 completed by interrupt, no timeout), the hostile shared-surface client, and the
 presentation benchmark (three runs). `disk-fault` additionally requires exactly one
-injected timeout. Not run on the final tree: a long-duration soak (the longest run is
+injected timeout. Not run on that 0.4 tree: a long-duration soak (the longest run is
 the scenario itself, about 5 minutes of guest time), a block-device failure test other
 than the injected stall, and a dedicated stress of the interrupt/sleep race beyond the
 42,000 interrupts of the load test.
@@ -195,7 +261,7 @@ were not relied on. Measured on that exact tree:
 | smoke02 / exhaust-test | a process slot is reusable only after the desktop's housekeeping reaps the killed child; the test assumed instantly | the test waits for the slot |
 | 128 MiB, six apps | window creation failed with `-12` and the app exited silently | an app that dies before creating a window now raises an "Application could not start" notification |
 
-## Quality gates (final tree)
+## Quality gates (0.4 historical)
 
 ```text
 cargo fmt --all -- --check                                        passes
@@ -207,7 +273,7 @@ cargo clippy -p tiger-kernel --target x86_64-unknown-none \
 cargo xtask test                                                  298 tests pass, 0 fail
 ```
 
-## QEMU matrix (final tree)
+## QEMU matrix (0.4 historical; superseded by the 0.5 matrix above)
 
 Each row is one invocation of `cargo xtask <command>`; "Boots" counts complete QEMU
 boots (the persistence scenarios boot twice).
@@ -239,13 +305,13 @@ allocation failure) with the desktop still running.
 
 Reading the results:
 
-* **128 MiB with the full six-application scenario is a documented limit, not a
-  pass.** With Terminal, Files, Notes, About and Settings open, the kernel heap and
-  free frames run out (a failed 3.4 MB surface allocation with 1,728 free frames was
-  logged) and a later application cannot create its window. The failure is clean (an
-  error, a notification, the desktop keeps running), but 256 MiB is the smallest size
-  at which the whole scenario was shown to pass. The kernel-hosted legacy desktop
-  does pass at 128 MiB.
+* **The historical 0.4 matrix recorded 128 MiB as a limit, not a pass.** With
+  Terminal, Files, Notes, About and Settings open, the kernel heap and free frames
+  ran out (a failed 3.4 MB surface allocation with 1,728 free frames was logged) and
+  a later application could not create its window. The failure was clean (an error,
+  a notification, the desktop kept running). The current 0.5 rerun above passes the
+  complete six-application scenario at both 128 and 512 MiB; 124 MiB and below still
+  do not boot.
 * Every run is software emulation on one host. The intermittent failures found
   earlier (above) were ones where timing mattered; the final matrix repeats the
   scenarios to show they are stable, not to prove they cannot flake.
@@ -279,9 +345,9 @@ quotas-baseline`; every `GUI stress` window was closed again and the child
 killed during painting exited with status 137. The run contains no kernel panic
 or exception.
 
-Both existing suites were rerun on this tree: `cargo xtask smoke` 94/94 and
-`cargo xtask smoke02` 114/114 checks passed, each with its second persistence
-boot.
+The existing suites were rerun on this tree: `cargo xtask smoke` 94/94 and
+`cargo xtask smoke02` 140/140 checks passed, each with its second persistence
+boot. The dedicated cross-window driver adds the 113-check interaction run.
 
 ## What the integration checks establish
 
@@ -304,8 +370,15 @@ a complete reboot, fatal-error screens) still holds in the legacy `smoke` runs, 
   requests, queue overflow, memory/process-table/surface exhaustion and recovery,
   crash notification (log and pixel check), and Files declining to open a known
   binary type in the text editor. Details in [GUI_SECURITY.md](GUI_SECURITY.md).
+* A real pointer drag moves a file from one isolated Files process to another,
+  Ctrl-drag copies it, and the central clipboard copies/cuts files across the two
+  windows. Escape, an invalid empty-space drop and closing a window during a drag
+  leave no dangling grab; the four cross-window files survive a complete reboot.
+* Delayed tooltips appear and disappear for taskbar, desktop-shortcut and
+  window-control targets, and real header clicks sort Files by size in both
+  directions. Foreground screenshots are saved for each stage.
 
-Representative serial evidence from the final tree:
+Representative serial evidence from the 0.4 final tree:
 
 ```text
 selftest: timer: ok, but only 5 of ~51 due ticks arrived (host timer coalescing); uptime is corrected from the TSC
@@ -323,7 +396,16 @@ user: pid=21 storage-test: storage-test six MiB integrity PASS bytes=6291456 has
   simulated write-request boundaries.
 * Tiger Processes and Tiger Settings controls other than the ones named above are
   covered by host tests of the control models, not by pointer-driven QEMU checks.
-* The `ContextMenu` control has host tests but no application uses it yet.
+* Modification-time sorting: the VFS `DirEntry` exposes only name, kind and size.
+* Desktop-shortcut → Files drag: desktop icons still reposition and do not start a
+  cross-window file transfer. Files → desktop-folder drops are implemented but not
+  in the automated interaction driver.
+* Multi-file cross-window drag is implemented and protocol-tested, but the QEMU
+  driver moves one path per gesture.
+* Cursor sprites and hit-test routing compile, but the interaction driver does not
+  assert the rendered cursor image. Drag-preview and clipboard transfer latency are
+  not separately instrumented; the existing GUI/input measurements are not a
+  substitute for those measurements.
 * Behaviour under sustained load or long uptime; the longest run is minutes.
 
 ## Reproducing and locating evidence
@@ -332,6 +414,7 @@ user: pid=21 storage-test: storage-test six MiB integrity PASS bytes=6291456 has
 cargo xtask doctor
 cargo xtask test
 cargo xtask smoke02            # isolated applications, two boots
+cargo xtask interactions       # 113-check cross-window/desktop interaction suite, two boots
 cargo xtask smoke              # kernel-hosted compatibility desktop, two boots
 cargo xtask smoke --fault pagefault|stack-overflow|oom
 cargo xtask gui-fault            # GUI failure injection, one boot
