@@ -1,0 +1,136 @@
+# TigerOS 0.6.4 — virtio-blk critical sections and interrupt latency
+
+Status labels: **FIXED** (defect removed, verified by a check or a measurement),
+**PARTIAL**, **UNVERIFIED**, **UNRESOLVED**.
+
+Starting commit `eafc406`. This pass took the 7288 us `virtio-blk` lock hold
+reported in 0.6.3, found which operation actually held it, and cut it by 5x
+without changing storage semantics.
+
+## 1. Root cause — the payload copy, not the poll
+
+`DESIGN_0.6.3.md` guessed that the queue lock was held while the device was
+polled. The measurement says otherwise.
+
+Phase timers were added to the three operations that run under the queue lock in
+`wait()`: collection, the completion copy, and recovery. In a full disk-load run:
+
+```
+lock_phase_us=403/186/0        (reap max / completion copy max / recover max)
+irq_off_lock_max_us=7051 lock=virtio-blk
+```
+
+Collection costs at most 403 us, the completion copy 186 us, and no timeout
+occurred, so `wait()` cannot explain a 7 ms hold. The hold is in `submit()`:
+`Queue::submit` copied the **entire 64 KiB payload** into the DMA arena, wrote
+the descriptors and rang the doorbell — all inside the queue lock. A 16 MiB
+transfer is 256 such submissions.
+
+`submit_us` instrumentation confirms the size of the offender: the payload copy
+alone takes up to **10.4 ms** on TCG. It was simply the longest thing in the lock.
+
+## 2. Redesign — FIXED
+
+Submission is now three phases instead of one lock hold:
+
+1. **Reserve** (locked, microseconds): verify the slot is `Free`, mark it
+   `Filling`, and take the DMA address. `Filling` is unclaimable by
+   `free_slot()` and invisible to the device, which has no descriptor for it.
+2. **Copy** (unlocked): the payload is copied into the slot's DMA region with no
+   lock held and interrupts enabled, so input, timers and other tasks run.
+3. **Publish** (locked): interrupt suppression, header, descriptors, available
+   index and slot state move to `Pending` in one hold, then the guard is dropped.
+
+The doorbell (`REG_QUEUE_NOTIFY`) is now rung **after** the lock is released. That
+port write is a VM exit under virtualization and was the remaining 1.5 ms hold;
+ringing twice is harmless and the device ignores a kick with nothing new in the
+ring. The I/O base is kept in an atomic so the kick needs no queue reference.
+
+### Races considered
+
+* **Two submitters claiming one slot** — `Filling` is not `Free`, and `publish`
+  re-checks the state before writing descriptors.
+* **Reset during the unlocked copy** — `recover()` refuses to reset while any
+  slot is `Filling` and counts itself in `io_deferred_recoveries`; the timed-out
+  caller still fails immediately and the next timeout resets once the copy ends.
+  This is the only new failure mode and it is bounded by a memcpy.
+* **Completion between suppression and publication** — both stay inside one lock
+  hold, exactly as before, so no completion can be hidden behind the shared
+  available-ring flag.
+* **Double notification** — harmless; the device re-reads the ring and finds
+  nothing new.
+* **DMA-buffer reuse by a waiter** — unchanged: a slot becomes `Free` only after
+  `wait()` has taken the data, under the same lock.
+
+The eight-slot queue, MSI-X vector binding, interrupt suppression, timeout and
+reset paths are unchanged in behaviour.
+
+## 3. Measured before/after (identical workload)
+
+Same QEMU, TCG, 512 MiB, 128 MiB data disk, 1280x800, four passes of 16 MiB
+write/flush/verify. Single sample each; the workload and configuration are
+identical.
+
+| Metric | Before (`eafc406`) | After | Change |
+| --- | --- | --- | --- |
+| Longest `virtio-blk` lock hold | **7051 us** | **1048 us** | 6.7x shorter |
+| Longest IRQ-disabled section | 7051 us | **1346 us** | 5.2x shorter |
+| Sections over 1 ms | 6 | **2** | |
+| Lock holding the record | `virtio-blk` | `kernel-log` | driver no longer the worst |
+| `publish` under the lock | 1546 us | **401 us** | |
+| Payload copy | inside the lock | 10375 us, unlocked | |
+| Write / read 16 MiB | 5701 / 4603 ms | 5815 / 4385 ms | unchanged (noise) |
+| Requests / timeouts | 42283 / 0 | 42283 / 0 | unchanged |
+| Checks | 140 | **140, 0 failed** | |
+
+The remaining 1346 us is `SYS_MEM_ALLOC` (frame allocation and zeroing) and
+`kernel-log` (serial output), not storage. Reaching the "no section over 1 ms"
+goal needs those two addressed.
+
+## 4. What this does not fix
+
+* **UNRESOLVED — `SYS_MEM_ALLOC` (~1.3–1.9 ms)** still zeroes frames inside the
+  system call.
+* **UNRESOLVED — `SYS_LOG` serial output** now shows up as the slowest lock
+  (`kernel-log`, 1048 us) because the storage lock is no longer worse.
+* **UNRESOLVED — input latency on TCG** under disk load.
+* **PARTIAL — frame-time distribution** still collects too few compositor
+  samples in the benchmark window to report percentiles.
+
+## 5. Files changed
+
+```
+kernel/src/drivers/virtio_blk.rs   reserve/copy/publish split, unlocked doorbell,
+                                   Filling slot state, reset deferral, phase stats
+userspace/src/io_load.rs           reports submit and lock phases
+docs/DESIGN_0.6.4.md               this record
+docs/images/premium-desktop-064-1920.png   full-HD capture from the stress pass
+```
+
+## 6. Regression matrix — 854 checks, 0 failures
+
+All gates ran on the final tree, after the driver redesign:
+
+| Gate | Result |
+| --- | --- |
+| `fmt --check`, kernel build, kernel Clippy `-D warnings`, host tests, userspace build | pass |
+| Workspace Clippy `-D warnings`, userspace Clippy `-D warnings` | pass |
+| `smoke02 --tcg` (512 MiB) | **140 checks, 0 failed** |
+| `smoke02 --tcg --mem 128` | **140 checks, 0 failed** |
+| `interactions --tcg` | **113 checks, 0 failed** |
+| `gui-fault` | **47 checks, 0 failed** |
+| `disk-fault` | **141 checks, 0 failed** |
+| `--fault pagefault / stack-overflow / oom` | **8 / 8 / 8, 0 failed** |
+| `smoke --tcg` (legacy desktop) | **94 checks, 0 failed** |
+| `visual 1024x768` / `1600x900` | **5 / 5, 0 failed** |
+| `stress --tcg` | **140 + 5 checks, 0 failed**, 156.9 s |
+
+`disk-fault` matters most here: it injects a device stall, exercises the timeout,
+reset and retry path that the `Filling` deferral touches, and passed unchanged.
+File integrity was verified byte-for-byte in every storage run (`hash` over four
+16 MiB passes) and the writable disk survived a reboot in the persistence leg.
+
+## 7. Visual regression
+
+`docs/images/premium-desktop-064-1920.png` is an unmodified capture from the
+stress full-HD pass. The desktop is unchanged.

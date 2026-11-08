@@ -124,7 +124,8 @@ fn main() -> ! {
         "io-load PASS bytes={TOTAL} hash={hash:#x} write_ms={write_ms} read_ms={read_ms} slowest_call_ms={slowest_call} \
          irq_off_max_us={} irq_off_syscall_max_us={} irq_off_lock_max_us={} irq_off_over_1ms={} input_events={} input_latency_max_us={} \
          io_requests={} io_interrupts={} io_by_poll={} io_in_irq={} io_timeouts={} io_suppressed_with_sleepers={} io_sleepers={} \
-         slow_syscalls_total={} slowest_syscalls_us={} lock={}\n",
+         slow_syscalls_total={} slowest_syscalls_us={} lock={} \
+         lock_phase_us={}/{}/{} submit_us={}/{}\n",
         field(&latency, "irq_off_max_us"),
         field(&latency, "irq_off_syscall_max_us"),
         field(&latency, "irq_off_lock_max_us"),
@@ -141,6 +142,11 @@ fn main() -> ! {
         field(&latency, "slow_syscalls_over_250us_total"),
         text_field(&latency, "slowest_syscalls_us"),
         text_field(&latency, "lock"),
+        field(&storage, "io_lock_reap_max_us"),
+        field(&storage, "io_lock_copy_max_us"),
+        field(&storage, "io_lock_recover_max_us"),
+        field(&storage, "io_submit_copy_max_us"),
+        field(&storage, "io_submit_publish_max_us"),
     ));
     rt::exit(0)
 }
