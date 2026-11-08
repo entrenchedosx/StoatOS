@@ -8,7 +8,7 @@
 use alloc::vec::Vec;
 
 use crate::canvas::Canvas;
-use crate::color::{Color, div255};
+use crate::color::{Color, blend_over, div255};
 use crate::geom::{Point, Rect};
 
 /// Precomputed shadow for a box of a given size and blur radius.
@@ -88,10 +88,26 @@ impl Canvas<'_> {
     /// Draws `shadow` for a box whose top-left is at `origin`, tinted with
     /// `color` (whose alpha is the maximum shadow opacity). Pixels inside
     /// `exclude` are skipped — pass the box itself so it is not darkened twice.
+    ///
+    /// The two 1-D edge profiles are read directly and written through row
+    /// spans, so a window shadow costs one blend per covered pixel instead of a
+    /// clip test, a profile lookup pair and a temporary colour per pixel. Rows
+    /// whose vertical weight is zero are skipped outright; they are the outer
+    /// blur band, which is a third of the shadow's area for a typical window.
     pub fn draw_shadow(&mut self, shadow: &BoxShadow, origin: Point, color: Color, exclude: Rect) {
         let area = shadow.extent().translate(origin.x, origin.y);
         let vis = area.intersection(&self.visible_local());
+        if vis.is_empty() || color.a() == 0 {
+            return;
+        }
+        let tint = color.0 & 0x00FF_FFFF;
+        let strength = color.a() as u32;
+        let blur = shadow.blur;
         for y in vis.y..vis.bottom() {
+            let Some(&weight) = shadow.profile_y.get((y - origin.y + blur) as usize) else { continue };
+            if weight == 0 {
+                continue;
+            }
             // Split the row around the excluded rectangle.
             let (left, right) = if y >= exclude.y && y < exclude.bottom() {
                 ((vis.x, exclude.x.clamp(vis.x, vis.right())), (exclude.right().clamp(vis.x, vis.right()), vis.right()))
@@ -99,10 +115,19 @@ impl Canvas<'_> {
                 ((vis.x, vis.right()), (0, 0))
             };
             for (x0, x1) in [left, right] {
-                for x in x0..x1 {
-                    let s = shadow.strength_at(x - origin.x, y - origin.y);
-                    if s != 0 {
-                        self.put(x, y, color.fade(s as u8));
+                if x1 <= x0 {
+                    continue;
+                }
+                let first = x0 - origin.x + blur;
+                for (index, pixel) in self.span_mut(y, x0, x1).iter_mut().enumerate() {
+                    let Some(&column) = shadow.profile_x.get((first + index as i32) as usize) else { continue };
+                    if column == 0 {
+                        continue;
+                    }
+                    // Same arithmetic as `strength_at` then `Color::fade`.
+                    let alpha = div255(div255(column as u32 * weight as u32) * strength);
+                    if alpha != 0 {
+                        *pixel = blend_over(*pixel, tint | alpha << 24);
                     }
                 }
             }
@@ -157,6 +182,38 @@ mod tests {
         assert_eq!(s.strength_at(0, 0), 255);
         assert_eq!(s.strength_at(9, 9), 255);
         assert_eq!(s.strength_at(10, 5), 0);
+    }
+
+    #[test]
+    fn span_rendering_matches_the_per_pixel_strength() {
+        // The span path must produce exactly the pixels the profile lookup and
+        // `Color::fade` produced before it, including clipped and translated
+        // views and the excluded interior.
+        let tint = Color::rgba(0, 0, 0, 170);
+        let shadow = BoxShadow::try_new(23, 17, 6).unwrap();
+        let origin = Point::new(9, 7);
+        let exclude = Rect::new(origin.x, origin.y, 23, 17);
+        let mut drawn = Surface::filled(48, 40, Color::hex(0x405060));
+        {
+            let mut canvas = drawn.canvas();
+            let mut view = canvas.sub(Rect::new(3, 2, 40, 34));
+            view.draw_shadow(&shadow, origin, tint, exclude);
+        }
+        let mut model = Surface::filled(48, 40, Color::hex(0x405060));
+        for y in 2..36 {
+            for x in 3..43 {
+                let inside = y >= exclude.y && y < exclude.bottom() && x >= exclude.x && x < exclude.right();
+                if inside {
+                    continue;
+                }
+                let s = shadow.strength_at(x - origin.x, y - origin.y);
+                if s != 0 {
+                    let pixel = blend_over(model.get(x, y).unwrap(), tint.fade(s as u8).0);
+                    model.canvas().set(x, y, Color(pixel));
+                }
+            }
+        }
+        assert_eq!(drawn.pixels(), model.pixels(), "span shadow differs from the reference blend");
     }
 
     #[test]
