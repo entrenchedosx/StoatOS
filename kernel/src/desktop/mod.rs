@@ -23,8 +23,10 @@ use tiger_util::datetime::DateTime;
 use crate::apps::{AppKind, Request};
 use crate::drivers::ps2;
 use crate::ui::cursor::{CursorKind, Cursors};
+use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::Theme;
 use crate::ui::wallpaper;
+use crate::wm::window::WindowId;
 use crate::wm::{Env, SystemAction, WindowManager};
 use launcher::{Launcher, Outcome};
 use settings::Settings;
@@ -34,6 +36,12 @@ use toast::Toasts;
 
 /// Quiet time after the last settings change before they are written to disk.
 const SETTINGS_PERSIST_DELAY_MS: u64 = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuOwner {
+    Desktop,
+    Window(WindowId),
+}
 
 pub struct Desktop {
     screen: Rect,
@@ -47,6 +55,8 @@ pub struct Desktop {
     launcher: Launcher,
     shortcuts: Shortcuts,
     toasts: Toasts,
+    menu: ContextMenu,
+    menu_owner: Option<MenuOwner>,
     pointer: Point,
     cursor_kind: CursorKind,
     task_hover: Option<TaskbarHit>,
@@ -103,6 +113,8 @@ impl Desktop {
             taskbar,
             shortcuts: Shortcuts::new(),
             toasts: Toasts::new(screen.w, anchor_top),
+            menu: ContextMenu::default(),
+            menu_owner: None,
             pointer: Point::new(screen.w / 2, screen.h / 2),
             cursor_kind: CursorKind::Arrow,
             task_hover: None,
@@ -197,6 +209,20 @@ impl Desktop {
             self.wm.arm_attach_fault();
             return;
         }
+        // An open menu owns the keyboard. Keys it does not use (for example
+        // Alt+Tab) dismiss it and still reach the desktop.
+        if self.menu.is_open() {
+            if !ev.pressed {
+                return;
+            }
+            let outcome = self.menu.on_key(ev);
+            if outcome == MenuEvent::Ignored {
+                self.dismiss_menu();
+            } else {
+                self.menu_event(outcome, now_ms);
+                return;
+            }
+        }
         if ev.pressed && !ev.repeat {
             let m = ev.modifiers;
             match ev.key {
@@ -280,6 +306,14 @@ impl Desktop {
             self.damage(new);
         }
 
+        // 0. An open menu is modal: it sees every pointer event, and an
+        // outside press only closes it.
+        if self.menu.is_open() {
+            let outcome = self.menu.on_pointer(ev);
+            self.menu_event(outcome, now_ms);
+            return self.sync_cursor(false);
+        }
+
         // 1. An active drag/resize owns the pointer wherever it goes.
         if self.wm.is_grabbing() {
             self.wm.handle_pointer(ev, &mut env!(self, now_ms), &mut self.actions);
@@ -319,12 +353,23 @@ impl Desktop {
         if self.taskbar.rect().contains(p) {
             if ev.kind == PointerKind::ButtonDown(Button::Left) {
                 self.taskbar_click(taskbar_hit, now_ms);
+            } else if ev.kind == PointerKind::ButtonDown(Button::Right)
+                && let Some(TaskbarHit::Window(id)) = taskbar_hit
+            {
+                self.open_window_menu(id, p);
             }
             return self.sync_cursor(false);
         }
 
         // 4. Windows, then the bare desktop.
         let used = self.wm.handle_pointer(ev, &mut env!(self, now_ms), &mut self.actions);
+        if ev.kind == PointerKind::ButtonDown(Button::Right) {
+            // A right-click that no window claimed belongs to the desktop.
+            if !used {
+                self.open_desktop_menu(p);
+            }
+            return self.sync_cursor(used);
+        }
         if ev.kind == PointerKind::ButtonDown(Button::Left) {
             let mut dirty = Vec::new();
             if used {
@@ -360,6 +405,117 @@ impl Desktop {
             }
             Some(TaskbarHit::Tray) | None => {}
         }
+    }
+
+    /// Opens the menu for a taskbar window button at `anchor`.
+    fn open_window_menu(&mut self, id: WindowId, anchor: Point) {
+        let Some(window) = self.wm.windows().iter().find(|w| w.id == id) else { return };
+        let minimized = window.is_minimized();
+        let maximized = window.is_maximized();
+        let restore = MenuItem::new("Restore", "");
+        let restore = if minimized || maximized { restore } else { restore.disabled() };
+        let minimise = MenuItem::new("Minimise", "");
+        let minimise = if minimized { minimise.disabled() } else { minimise };
+        let toggle = MenuItem::new(if maximized { "Restore" } else { "Maximise" }, "");
+        let toggle = if minimized { toggle.disabled() } else { toggle };
+        let items = Vec::from([restore, minimise, toggle, MenuItem::new("Close", "Alt+F4").separated()]);
+        let bounds = self.menu_bounds();
+        self.menu.open(items, anchor, bounds);
+        self.menu_owner = Some(MenuOwner::Window(id));
+        self.damage(self.menu.rect());
+        crate::log::info!("desktop", "context menu: window {id} at ({},{})", anchor.x, anchor.y);
+    }
+
+    /// Opens the context menu for the bare desktop.
+    fn open_desktop_menu(&mut self, anchor: Point) {
+        let icons = MenuItem::new(if self.settings.show_desktop_icons { "Hide desktop icons" } else { "Show desktop icons" }, "");
+        let items = Vec::from([
+            MenuItem::new("Refresh", ""),
+            icons,
+            MenuItem::new("Change wallpaper", ""),
+            MenuItem::new("Open Settings", "").separated(),
+        ]);
+        let bounds = self.menu_bounds();
+        self.menu.open(items, anchor, bounds);
+        self.menu_owner = Some(MenuOwner::Desktop);
+        self.damage(self.menu.rect());
+        crate::log::info!("desktop", "context menu: desktop at ({},{})", anchor.x, anchor.y);
+    }
+
+    /// Menus stay above the taskbar and inside the screen.
+    fn menu_bounds(&self) -> Rect {
+        Rect::new(0, 0, self.screen.w, self.taskbar.rect().y)
+    }
+
+    fn dismiss_menu(&mut self) {
+        if self.menu.is_open() {
+            let rect = self.menu.rect();
+            self.menu.close();
+            self.menu_owner = None;
+            self.damage(rect);
+        }
+    }
+
+    fn menu_event(&mut self, event: MenuEvent, now_ms: u64) {
+        match event {
+            MenuEvent::Ignored => {}
+            MenuEvent::Changed => self.damage(self.menu.rect()),
+            MenuEvent::Dismissed => {
+                let rect = self.menu.rect();
+                self.menu_owner = None;
+                self.damage(rect);
+            }
+            MenuEvent::Chosen(index) => {
+                let rect = self.menu.rect();
+                let owner = self.menu_owner.take();
+                self.damage(rect);
+                crate::log::info!("desktop", "context menu: chose entry {index}");
+                match owner {
+                    Some(MenuOwner::Desktop) => self.activate_desktop_menu(index, now_ms),
+                    Some(MenuOwner::Window(id)) => self.activate_window_menu(id, index, now_ms),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn activate_desktop_menu(&mut self, index: usize, now_ms: u64) {
+        match index {
+            0 => self.refresh_desktop(),
+            1 => {
+                self.settings.show_desktop_icons = !self.settings.show_desktop_icons;
+                self.apply_settings(now_ms);
+            }
+            2 => {
+                let styles = wallpaper::WallpaperStyle::ALL;
+                let current = styles.iter().position(|w| *w == self.settings.wallpaper).unwrap_or(0);
+                self.settings.wallpaper = styles[(current + 1) % styles.len()];
+                self.apply_settings(now_ms);
+            }
+            3 => self.open_app(AppKind::Settings, None, now_ms),
+            _ => {}
+        }
+    }
+
+    fn activate_window_menu(&mut self, id: WindowId, index: usize, now_ms: u64) {
+        match index {
+            0 => self.wm.focus_window(id, &mut env!(self, now_ms)),
+            1 => self.wm.minimize(id, &mut env!(self, now_ms)),
+            2 => self.wm.toggle_maximize(id, &mut env!(self, now_ms)),
+            3 => {
+                self.wm.focus_window(id, &mut env!(self, now_ms));
+                self.wm.close_focused(&mut env!(self, now_ms));
+            }
+            _ => {}
+        }
+    }
+
+    /// Re-renders the wallpaper and repaints the whole desktop.
+    fn refresh_desktop(&mut self) {
+        let size = Size::new(self.screen.w, self.screen.h);
+        self.wallpaper = wallpaper::render(size, self.settings.wallpaper, &self.theme, taskbar::HEIGHT);
+        self.damage(self.screen);
+        crate::log::info!("desktop", "desktop refreshed");
     }
 
     fn set_task_hover(&mut self, hit: Option<TaskbarHit>) {
@@ -419,6 +575,12 @@ impl Desktop {
             self.damage(extent);
         }
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
+        // A menu owned by a window must not outlive it.
+        if let Some(MenuOwner::Window(id)) = self.menu_owner
+            && !self.wm.windows().iter().any(|w| w.id == id)
+        {
+            self.dismiss_menu();
+        }
         crate::accounting::WM_BACKING_BYTES.store(self.wm.backing_bytes(), core::sync::atomic::Ordering::Relaxed);
         if let Some((requested, generation)) = settings_channel::take_pending() {
             self.settings = requested;
@@ -538,6 +700,8 @@ impl Desktop {
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
         self.launcher.paint(&mut c, rect, &self.theme);
         self.toasts.paint(&mut c, rect, &self.theme);
+        // Menus are overlays: they paint above windows, taskbar and toasts.
+        self.menu.paint(&mut c, &self.theme);
 
         let cursor = self.cursor_rect();
         if cursor.intersects(&rect) {
