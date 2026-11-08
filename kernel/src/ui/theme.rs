@@ -9,12 +9,12 @@ use tiger_gfx::fonts;
 pub mod palette {
     use tiger_gfx::color::Color;
 
-    pub const SURFACE: Color = Color::hex(0x1A1C21);
-    pub const SURFACE_SUNKEN: Color = Color::hex(0x131519);
-    pub const SURFACE_RAISED: Color = Color::hex(0x22252B);
+    pub const SURFACE: Color = Color::hex(0x242830);
+    pub const SURFACE_SUNKEN: Color = Color::hex(0x1D2229);
+    pub const SURFACE_RAISED: Color = Color::hex(0x2B3039);
     pub const SURFACE_HOVER: Color = Color::hex(0x2B2F37);
     pub const SURFACE_PRESSED: Color = Color::hex(0x353A45);
-    pub const BORDER: Color = Color::hex(0x2F333B);
+    pub const BORDER: Color = Color::hex(0x343B46);
     pub const BORDER_STRONG: Color = Color::hex(0x424853);
     pub const TEXT: Color = Color::hex(0xE7E9ED);
     pub const TEXT_DIM: Color = Color::hex(0xA1A7B2);
@@ -23,7 +23,7 @@ pub mod palette {
     pub const SUCCESS: Color = Color::hex(0x3FB950);
 
     /// Terminal colours.
-    pub const TERM_BG: Color = Color::hex(0x0F1114);
+    pub const TERM_BG: Color = Color::hex(0x141B24);
     pub const TERM_TEXT: Color = Color::hex(0xD5D8DE);
     pub const TERM_DIR: Color = Color::hex(0x7CB7FF);
     pub const TERM_ERROR: Color = Color::hex(0xFF7B72);
@@ -81,4 +81,14 @@ impl Fonts {
     pub const DISPLAY: &'static FontFace = &fonts::INTER_SEMIBOLD_40;
     pub const MONO_SMALL: &'static FontFace = &fonts::MONO_REGULAR_12;
     pub const MONO: &'static FontFace = &fonts::MONO_REGULAR_13;
+}
+
+/// Shared layout and material tokens, in framebuffer pixels.
+pub mod metrics {
+    pub const SPACE: i32 = 8;
+    pub const CONTROL_RADIUS: i32 = 6;
+    pub const PANEL_HEIGHT: i32 = 30;
+    pub const ICON_APP: i32 = 32;
+    pub const WINDOW_RADIUS: i32 = 10;
+    pub const GLASS_ALPHA: u8 = 246;
 }

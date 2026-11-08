@@ -37,6 +37,7 @@ pub enum AppIcon {
     Notes,
     Settings,
     About,
+    Processes,
 }
 
 /// Maps the 96-unit design grid onto a square target rectangle.
@@ -118,7 +119,7 @@ impl Grid {
 }
 
 /// Draws a monochrome glyph filling `rect` (square-fitted) in `color`.
-pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, theme: &Theme) {
+pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, _theme: &Theme) {
     let g = Grid::new(rect);
     let w = 9; // standard stroke width in design units
     match glyph {
@@ -159,8 +160,8 @@ pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, theme:
             g.polygon(c, &[(70, 12), (84, 40), (54, 38)], color);
         }
         Glyph::Folder => {
-            g.polygon(c, &[(10, 26), (36, 26), (44, 36), (86, 36), (86, 78), (10, 78)], theme.accent_lo);
-            c.fill_rounded_rect(g.rect(10, 42, 76, 36), (g.size / 14).max(1), Paint::Vertical(theme.accent_hi, theme.accent));
+            g.polygon(c, &[(10, 26), (36, 26), (44, 36), (86, 36), (86, 78), (10, 78)], Color::hex(0x3979AB));
+            c.fill_rounded_rect(g.rect(10, 42, 76, 36), (g.size / 14).max(1), Paint::Vertical(Color::hex(0x83C5F1), Color::hex(0x4A96D1)));
         }
         Glyph::File => {
             g.polygon(c, &[(22, 10), (56, 10), (74, 28), (74, 86), (22, 86)], palette::TEXT_DIM);
@@ -179,18 +180,25 @@ fn app_tile(c: &mut Canvas, rect: Rect) {
 }
 
 /// Draws an application icon (tile plus glyph) filling `rect`.
-pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, theme: &Theme) {
+pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) {
     app_tile(c, rect);
     let g = Grid::new(rect);
-    let accent = theme.accent;
+    let accent = match icon {
+        AppIcon::Terminal => Color::hex(0x63D7BE),
+        AppIcon::Files => Color::hex(0x6BB7EF),
+        AppIcon::Notes => Color::hex(0xEAC676),
+        AppIcon::Settings => Color::hex(0xAFB8CF),
+        AppIcon::Processes => Color::hex(0x7CCBA3),
+        AppIcon::About => Color::hex(0xAE97ED),
+    };
     match icon {
         AppIcon::Terminal => {
             g.poly_line(c, &[(24, 30), (46, 48), (24, 66)], 10, accent);
             g.line(c, (52, 68), (74, 68), 10, palette::TEXT);
         }
         AppIcon::Files => {
-            g.polygon(c, &[(16, 28), (38, 28), (46, 38), (80, 38), (80, 74), (16, 74)], theme.accent_lo);
-            c.fill_rounded_rect(g.rect(16, 42, 64, 34), (g.size / 14).max(1), Paint::Vertical(theme.accent_hi, accent));
+            g.polygon(c, &[(16, 28), (38, 28), (46, 38), (80, 38), (80, 74), (16, 74)], accent.darken(60));
+            c.fill_rounded_rect(g.rect(16, 42, 64, 34), (g.size / 14).max(1), Paint::Vertical(accent.lighten(45), accent));
         }
         AppIcon::Notes => {
             c.fill_rounded_rect(g.rect(26, 16, 44, 64), (g.size / 14).max(2), palette::TEXT);
@@ -208,6 +216,12 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, theme: &Theme) {
                 g.line(c, (48 + inner.0, 48 + inner.1), (48 + outer.0, 48 + outer.1), 10, accent);
             }
             g.ring(c, 48, 48, 24, 12, accent);
+        }
+        AppIcon::Processes => {
+            for (x, height) in [(23, 24), (43, 48), (63, 36)] {
+                c.fill_rounded_rect(g.rect(x, 76 - height, 12, height), 2, accent);
+            }
+            g.line(c, (20, 80), (80, 80), 3, palette::TEXT_DIM);
         }
         AppIcon::About => {
             g.ring(c, 48, 48, 30, 6, accent);

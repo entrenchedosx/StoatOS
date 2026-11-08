@@ -1,8 +1,5 @@
-//! Procedural desktop wallpapers.
-//!
-//! No image assets: each wallpaper is a gradient, a soft radial glow, a few
-//! large translucent tiger-stripe bands and the TigerOS brand mark, rendered
-//! once at the screen size.
+//! Cached centre-fill coastline wallpaper and procedural alternate styles.
+//! Applications embed only a small Settings preview; the full asset is shell-only.
 
 use tiger_gfx::canvas::{Paint, Surface};
 use tiger_gfx::color::Color;
@@ -25,7 +22,7 @@ impl WallpaperStyle {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Graphite => "Graphite",
+            Self::Graphite => "Coast",
             Self::Ember => "Ember",
             Self::Midnight => "Midnight",
         }
@@ -44,6 +41,9 @@ impl WallpaperStyle {
 /// Renders a wallpaper for a screen of `size`; `reserved_bottom` pixels (the
 /// taskbar) are kept free of the brand block.
 pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, reserved_bottom: i32) -> Surface {
+    if style == WallpaperStyle::Graphite {
+        return coast(size);
+    }
     let (top, bottom, glow, strength) = style.colors(theme);
     let mut surface = Surface::new(size.w, size.h);
     let bounds = Rect::new(0, 0, size.w, size.h);
@@ -110,4 +110,45 @@ pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, reserved_bottom:
     // The gradient covers every pixel with an opaque colour, so the wallpaper
     // is fully opaque and can be copied row by row.
     surface
+}
+
+/// Embedded RGB565 asset is sampled directly into the existing wallpaper cache.
+/// Fixed-point bilinear centre-fill preserves aspect ratio without a decode buffer.
+fn coast(size: Size) -> Surface {
+    #[cfg(feature = "desktop-wallpaper")]
+    const IMAGE: (i64, i64, &[u8]) = (800, 450, include_bytes!("../../../assets/wallpapers/coast.565"));
+    #[cfg(not(feature = "desktop-wallpaper"))]
+    const IMAGE: (i64, i64, &[u8]) = (160, 90, include_bytes!("../../../assets/wallpapers/coast-preview.565"));
+    let (w, h, rgb) = IMAGE;
+    let mut out = Surface::new(size.w, size.h);
+    let step = ((w << 16) / i64::from(size.w.max(1))).min((h << 16) / i64::from(size.h.max(1)));
+    let ox = ((w << 16) - i64::from(size.w) * step) / 2;
+    let oy = ((h << 16) - i64::from(size.h) * step) / 2;
+    for y in 0..size.h {
+        let sy = (oy + i64::from(y) * step).clamp(0, (h - 1) << 16);
+        let iy = sy >> 16;
+        let fy = (sy & 65535) as u32;
+        for x in 0..size.w {
+            let sx = (ox + i64::from(x) * step).clamp(0, (w - 1) << 16);
+            let ix = sx >> 16;
+            let fx = (sx & 65535) as u32;
+            let sample = |xx: i64, yy: i64, ch: usize| {
+                let i = ((yy * w + xx) * 2) as usize;
+                let v = u16::from_le_bytes([rgb[i], rgb[i + 1]]) as u32;
+                match ch {
+                    0 => ((v >> 11) * 255 + 15) / 31,
+                    1 => (((v >> 5) & 63) * 255 + 31) / 63,
+                    _ => ((v & 31) * 255 + 15) / 31,
+                }
+            };
+            let channel = |ch| {
+                let a = (sample(ix, iy, ch) * (65536 - fx) + sample((ix + 1).min(w - 1), iy, ch) * fx) >> 16;
+                let b =
+                    (sample(ix, (iy + 1).min(h - 1), ch) * (65536 - fx) + sample((ix + 1).min(w - 1), (iy + 1).min(h - 1), ch) * fx) >> 16;
+                ((a * (65536 - fy) + b * fy) >> 16) as u8
+            };
+            out.pixels_mut()[(y * size.w + x) as usize] = Color::rgba(channel(0), channel(1), channel(2), 255).0;
+        }
+    }
+    out
 }

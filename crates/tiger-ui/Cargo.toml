@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+desktop-wallpaper = []
+
 [dependencies]
 tiger-gfx = { path = "../tiger-gfx" }
 tiger-input = { path = "../tiger-input" }

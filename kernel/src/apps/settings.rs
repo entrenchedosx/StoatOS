@@ -6,7 +6,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use tiger_gfx::canvas::{Canvas, Paint};
+use tiger_gfx::canvas::{Canvas, Paint, Surface};
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
@@ -73,6 +73,7 @@ pub struct SettingsApp {
     size: Size,
     hover: Option<Target>,
     dragging_slider: bool,
+    coast_preview: Option<Surface>,
 }
 
 impl Default for SettingsApp {
@@ -83,7 +84,7 @@ impl Default for SettingsApp {
 
 impl SettingsApp {
     pub fn new() -> Self {
-        Self { size: AppKind::Settings.default_size(), hover: None, dragging_slider: false }
+        Self { size: AppKind::Settings.default_size(), hover: None, dragging_slider: false, coast_preview: None }
     }
 
     fn set_slider(&self, x: i32, ctx: &mut AppCtx) {
@@ -193,10 +194,19 @@ impl App for SettingsApp {
         canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, 134), "Wallpaper", palette::TEXT_DIM);
         for (i, style) in WallpaperStyle::ALL.into_iter().enumerate() {
             let card = layout.cards[i];
-            let (top, bottom, glow, _) = style.colors(theme);
             let preview = Rect::new(card.x, card.y, card.w, card.h - 24);
-            canvas.fill_rounded_rect(preview, 8, Paint::Vertical(top, bottom));
-            canvas.fill_circle(preview.x + preview.w * 3 / 4, preview.y + preview.h / 2, preview.h / 3, glow.with_alpha(70));
+            if style == WallpaperStyle::Graphite {
+                if self.coast_preview.as_ref().is_none_or(|p| p.size() != preview.size()) {
+                    self.coast_preview = Some(crate::ui::wallpaper::render(preview.size(), style, theme, 0));
+                }
+                if let Some(image) = &self.coast_preview {
+                    canvas.blit_opaque(image, image.bounds(), preview.origin());
+                }
+            } else {
+                let (top, bottom, glow, _) = style.colors(theme);
+                canvas.fill_rounded_rect(preview, 8, Paint::Vertical(top, bottom));
+                canvas.fill_circle(preview.x + preview.w * 3 / 4, preview.y + preview.h / 2, preview.h / 3, glow.with_alpha(70));
+            }
             let selected = settings.wallpaper == style;
             let border = if selected {
                 theme.accent

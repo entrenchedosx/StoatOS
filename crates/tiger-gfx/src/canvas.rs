@@ -350,6 +350,23 @@ impl<'a> Canvas<'a> {
         self.blit_impl(src, src_rect, dst, false);
     }
 
+    /// Composites a bounded surface with compositor-owned opacity. No temporary
+    /// buffer or client-controlled alpha policy is needed.
+    pub fn blit_rect_opacity(&mut self, src: &Surface, src_rect: Rect, dst: Point, opacity: u8) {
+        let src_rect = src_rect.intersection(&src.bounds());
+        let vis = self.visible(Rect::new(dst.x, dst.y, src_rect.w, src_rect.h));
+        let dx = src_rect.x - (dst.x + self.origin.x);
+        let dy = src_rect.y - (dst.y + self.origin.y);
+        for by in vis.y..vis.bottom() {
+            let row = src.row(by + dy);
+            let from = (vis.x + dx) as usize;
+            let out = self.span_mut(by, vis.x, vis.right());
+            for (d, &s) in out.iter_mut().zip(&row[from..from + vis.w as usize]) {
+                *d = blend_over(*d, Color(s).fade(opacity).0);
+            }
+        }
+    }
+
     /// Like [`blit_rect`](Self::blit_rect) but treats the source as opaque and
     /// copies rows verbatim (much faster; used for window interiors).
     pub fn blit_opaque(&mut self, src: &Surface, src_rect: Rect, dst: Point) {
@@ -666,6 +683,23 @@ mod tests {
         t.canvas().blit(&s, Point::new(0, 0));
         t.canvas().fill_rect(Rect::new(100, 100, 5, 5), RED);
         assert_eq!(count(&t, RED), 0);
+    }
+
+    #[test]
+    fn opacity_blit_respects_clip_origin_and_source_alpha() {
+        let src = Surface::filled(4, 4, RED.with_alpha(128));
+        let mut dst = Surface::filled(6, 6, Color::BLACK);
+        {
+            let mut c = dst.canvas();
+            let mut c = c.clipped(Rect::new(2, 2, 2, 2));
+            c.blit_rect_opacity(&src, src.bounds(), Point::new(1, 1), 128);
+        }
+        let expected = blend_over(Color::BLACK.0, RED.with_alpha(128).fade(128).0);
+        assert_eq!(dst.get(2, 2), Some(expected));
+        assert_eq!(dst.get(1, 1), Some(Color::BLACK.0));
+        assert_eq!(dst.get(4, 4), Some(Color::BLACK.0));
+        dst.canvas().blit_rect_opacity(&src, src.bounds(), Point::new(0, 0), 0);
+        assert_eq!(dst.get(2, 2), Some(expected));
     }
 
     #[test]

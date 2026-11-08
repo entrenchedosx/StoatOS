@@ -23,10 +23,10 @@ use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const TOOLBAR_H: i32 = 48;
 const STATUS_H: i32 = 26;
-const SIDEBAR_W: i32 = 150;
+const SIDEBAR_W: i32 = 164;
 const DETAILS_W: i32 = 236;
 /// The details panel is hidden when the window is narrower than this.
-const DETAILS_MIN_WIDTH: i32 = 700;
+const DETAILS_MIN_WIDTH: i32 = 960;
 const HEADER_H: i32 = 28;
 const ROW_H: i32 = 30;
 const HOME: &str = "/home/tiger";
@@ -34,7 +34,15 @@ const DOUBLE_CLICK_MS: u64 = 450;
 const PREVIEW_BYTES: usize = 4096;
 const PREVIEW_LINES: usize = 14;
 
-const PLACES: [(&str, &str); 4] = [("Home", HOME), ("Root", "/"), ("Temp", "/tmp"), ("System", "/sys")];
+const PLACES: [(&str, &str); 7] = [
+    ("Home", HOME),
+    ("Desktop", "/home/tiger/Desktop"),
+    ("Documents", "/home/tiger/Documents"),
+    ("Root", "/"),
+    ("Temp", "/tmp"),
+    ("System", "/sys"),
+    ("Applications", "/bin"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
@@ -157,8 +165,8 @@ impl Layout {
         let type_x = self.list.right() - 76;
         [
             (Rect::new(self.list.x + 36, header.y, (size_x - (self.list.x + 36) - 6).max(40), HEADER_H), Target::SortName),
-            (Rect::new(size_x - 8, header.y, 76, HEADER_H), Target::SortSize),
-            (Rect::new(type_x - 8, header.y, 76, HEADER_H), Target::SortType),
+            (Rect::new(size_x - 8, header.y, 64, HEADER_H), Target::SortSize),
+            (Rect::new(type_x + 2, header.y, 70, HEADER_H), Target::SortType),
         ]
     }
 }
@@ -1605,10 +1613,10 @@ impl App for Files {
         // Sidebar.
         canvas.fill_rect(layout.sidebar, palette::SURFACE.darken(18));
         canvas.vline(layout.sidebar.right() - 1, layout.sidebar.y, layout.sidebar.h, palette::BORDER);
-        canvas.draw_text(Fonts::CAPTION, Point::new(layout.sidebar.x + 14, layout.sidebar.y + 14), "PLACES", palette::TEXT_FAINT);
+        canvas.draw_text(Fonts::CAPTION, Point::new(layout.sidebar.x + 14, layout.sidebar.y + 14), "Places", palette::TEXT_FAINT);
         for (i, (name, target)) in PLACES.iter().enumerate() {
             let rect = layout.place_rect(i);
-            let here = if *target == "/" { self.cwd == "/" } else { self.cwd == *target || self.cwd.starts_with(&format!("{target}/")) };
+            let here = if *target == "/" { self.cwd == "/" } else { self.cwd == *target };
             if here {
                 canvas.fill_rounded_rect(rect, 6, palette::SURFACE_HOVER);
                 canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 7, 3, rect.h - 14), 1, theme.accent);
@@ -1725,9 +1733,9 @@ impl Files {
             canvas.draw_text_in(Fonts::SMALL, Rect::new(dialog.x + 98, y - 1, dialog.w - 116, 18), Align::Left, value, palette::TEXT);
             y += 26;
         };
-        row("NAME", &entry.name, canvas);
-        row("TYPE", file_type(entry), canvas);
-        row("SIZE", &if entry.kind == NodeKind::Directory { String::from("Folder") } else { human::bytes(entry.size) }, canvas);
+        row("Name", &entry.name, canvas);
+        row("Type", file_type(entry), canvas);
+        row("Size", &if entry.kind == NodeKind::Directory { String::from("Folder") } else { human::bytes(entry.size) }, canvas);
         row("LOCATION", &self.cwd, canvas);
         row("ACCESS", if writable { "read / write" } else { "read-only" }, canvas);
         row("PATH", &full, canvas);
@@ -1749,19 +1757,19 @@ impl Files {
             }
         }
         let name = match self.sort {
-            SortBy::Name if self.sort_desc => "NAME v",
-            SortBy::Name => "NAME ^",
-            _ => "NAME",
+            SortBy::Name if self.sort_desc => "Name v",
+            SortBy::Name => "Name ^",
+            _ => "Name",
         };
         let size = match self.sort {
-            SortBy::Size if self.sort_desc => "SIZE v",
-            SortBy::Size => "SIZE ^",
-            _ => "SIZE",
+            SortBy::Size if self.sort_desc => "Size v",
+            SortBy::Size => "Size ^",
+            _ => "Size",
         };
         let kind = match self.sort {
-            SortBy::Type if self.sort_desc => "TYPE v",
-            SortBy::Type => "TYPE ^",
-            _ => "TYPE",
+            SortBy::Type if self.sort_desc => "Type v",
+            SortBy::Type => "Type ^",
+            _ => "Type",
         };
         let (name_rect, size_rect, type_rect) = (layout.sort_rects()[0].0, layout.sort_rects()[1].0, layout.sort_rects()[2].0);
         canvas.draw_text_in(
@@ -1820,10 +1828,10 @@ impl Files {
             let selected = self.is_selected(n);
             let hovered = self.hover == Some(Target::Row(n));
             if selected {
-                view.fill_rect(row, theme.accent.with_alpha(if focused { 52 } else { 30 }));
-                view.fill_rect(Rect::new(row.x, row.y, 3, row.h), theme.accent);
+                view.fill_rounded_rect(row.inset_xy(5, 2), 5, Color::hex(0x6AA9DA).with_alpha(if focused { 65 } else { 35 }));
+                view.fill_rounded_rect(Rect::new(row.x + 5, row.y + 7, 2, row.h - 14), 1, Color::hex(0x8CCBFA));
             } else if hovered {
-                view.fill_rect(row, Color::WHITE.with_alpha(10));
+                view.fill_rounded_rect(row.inset_xy(5, 2), 5, Color::WHITE.with_alpha(10));
             } else if n % 2 == 1 {
                 view.fill_rect(row, Color::WHITE.with_alpha(4));
             }
@@ -1918,7 +1926,7 @@ impl Files {
         };
         row("PATH", &path::join(&self.cwd, &entry.name), &mut view);
         if entry.kind == NodeKind::File {
-            row("SIZE", &format!("{} bytes", entry.size), &mut view);
+            row("Size", &format!("{} bytes", entry.size), &mut view);
         }
         let writable = !(self.cwd == "/sys" || self.cwd.starts_with("/sys/"));
         row("ACCESS", if writable { "read / write" } else { "read-only" }, &mut view);
