@@ -387,6 +387,11 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         // CARGO_PROFILE_{DEV,RELEASE}_DEBUG=line-tables-only for a debugging build.
         .env("CARGO_PROFILE_RELEASE_DEBUG", "false")
         .env("CARGO_PROFILE_DEV_DEBUG", "false")
+        // The loader never reads symbol tables either. At 128 MiB Limine places
+        // the kernel and initramfs in a 7 MiB low-memory region, so every KiB
+        // of unused ELF metadata directly reduces the space available to code.
+        .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+        .env("CARGO_PROFILE_DEV_STRIP", "symbols")
         .args(["build", "--package", "tiger-userspace", "--target", KERNEL_TARGET, "--bins"]);
     if release {
         cmd.arg("--release");
