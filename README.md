@@ -102,7 +102,8 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask gui-fault [--tcg]` | GUI attach-failure, handle-destroy and window-stress suite on a fault-injection kernel |
 | `cargo xtask test` | host-side unit tests of all portable crates and the tooling |
 | `cargo xtask fetch` | download and verify the pinned Limine bootloader |
-| `cargo xtask clean` | remove `build/` and `target/` |
+| `cargo xtask prune [--apply]` | show or remove old validation test disks and raw captures |
+| `cargo xtask clean` | remove generated build output and `target/` (preserves writable disks) |
 
 Environment overrides: `QEMU_SYSTEM_X86_64` (emulator path), `TIGEROS_OVMF_CODE` and
 `TIGEROS_OVMF_VARS` (UEFI firmware images). Acceleration (WHPX/KVM/HVF) is requested
@@ -116,6 +117,28 @@ The serial console (kernel log) is written to `build/serial.log`, or to the term
 `build/tigeros-<profile>.img` is separate and may be rebuilt freely. Documents and
 settings under `/home/tiger` persist; `/tmp` and the initramfs root are volatile.
 Never replace a data image whose contents you want to keep.
+
+### Validation artifact retention
+
+Every QEMU run creates a private data disk and raw capture files under
+`build/validation/<configuration>[-runN]/`. These are generated, ignored by Git,
+and can consume tens of gigabytes. The cleanup command is safe by default:
+
+```text
+cargo xtask prune          # dry-run plan; no deletions
+cargo xtask prune --apply  # remove the displayed disposable files
+```
+
+`prune` only scans direct recognized run directories beneath
+`build/validation`. For each configuration it leaves the newest two successful
+runs and the newest failed run intact, including their test disks. Older runs
+lose only disposable `data*.img` files and raw `screenshots/*.ppm` captures;
+`results.txt`, serial logs and PNG evidence remain. A run containing a
+`.prune-pin` file is never touched. The command refuses to run while a QEMU
+process or the `.validation-running` harness lock is present, and it rejects
+symlinked/junctioned directories or files instead of following them outside the
+run. This is a local retention policy, not a replacement for backing up evidence
+you want to keep indefinitely.
 
 Inside Tiger Terminal, try `ps`, `run /bin/worker-a.elf`, `open processes`,
 `send PID Hello` and `kill PID`. Native runtime examples and the versioned syscall
