@@ -3,6 +3,9 @@
 //! Works on Windows, Linux and macOS hosts with Rust, QEMU and curl installed.
 //! See `cargo xtask help` for the commands.
 
+mod cbuild;
+mod cports;
+mod ctest;
 mod gui_fault;
 mod image;
 mod limine;
@@ -36,6 +39,9 @@ COMMANDS:
     fetch       Download and verify the pinned Limine bootloader
     build       Build the kernel ELF
     users       Build standalone Rust userspace ELF applications
+    cbuild      Build the C library and C programs with clang and lld
+    cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
+    ctest       Boot QEMU twice and run the C programs and ports natively in the guest
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
     image       Build the bootable disk image (build/tigeros-<profile>.img)
@@ -156,6 +162,14 @@ fn real_main() -> Result<()> {
             for (name, path) in apps {
                 println!("{name}: {}", path.display());
             }
+        }),
+        "cbuild" => cbuild::run(),
+        "cports" => cports::run(),
+        "ctest" => ctest::run(&ctest::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+            data_mib: opts.data_mib.unwrap_or(128),
         }),
         "native" => native::run(&opts),
         "tigermc" => native::tigermc(&opts),

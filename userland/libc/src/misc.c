@@ -1,0 +1,144 @@
+/* strerror, signal stubs, the "C" locale and getopt. */
+#include "internal.h"
+#include <locale.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+char *strerror(int number)
+{
+    static char unknown[32];
+    switch (number) {
+    case 0: return "Success";
+    case EPERM: return "Operation not permitted";
+    case ENOENT: return "No such file or directory";
+    case ESRCH: return "No such process";
+    case EINTR: return "Interrupted system call";
+    case EIO: return "Input/output error";
+    case ENXIO: return "No such device or address";
+    case E2BIG: return "Argument list too long";
+    case ENOEXEC: return "Exec format error";
+    case EBADF: return "Bad file descriptor";
+    case ECHILD: return "No child processes";
+    case EAGAIN: return "Resource temporarily unavailable";
+    case ENOMEM: return "Cannot allocate memory";
+    case EACCES: return "Permission denied";
+    case EFAULT: return "Bad address";
+    case EBUSY: return "Device or resource busy";
+    case EEXIST: return "File exists";
+    case EXDEV: return "Invalid cross-device link";
+    case ENODEV: return "No such device";
+    case ENOTDIR: return "Not a directory";
+    case EISDIR: return "Is a directory";
+    case EINVAL: return "Invalid argument";
+    case ENFILE: return "Too many open files in system";
+    case EMFILE: return "Too many open files";
+    case ENOTTY: return "Inappropriate ioctl for device";
+    case EFBIG: return "File too large";
+    case ENOSPC: return "No space left on device";
+    case ESPIPE: return "Illegal seek";
+    case EROFS: return "Read-only file system";
+    case EMLINK: return "Too many links";
+    case EPIPE: return "Broken pipe";
+    case EDOM: return "Numerical argument out of domain";
+    case ERANGE: return "Numerical result out of range";
+    case ENAMETOOLONG: return "File name too long";
+    case ENOSYS: return "Function not implemented";
+    case ENOTEMPTY: return "Directory not empty";
+    case EILSEQ: return "Invalid or incomplete multibyte or wide character";
+    case EOPNOTSUPP: return "Operation not supported";
+    case ETIMEDOUT: return "Connection timed out";
+    default:
+        snprintf(unknown, sizeof unknown, "Unknown error %d", number);
+        return unknown;
+    }
+}
+
+int strerror_r(int number, char *buffer, size_t size)
+{
+    const char *text = strerror(number);
+    if (strlen(text) >= size) {
+        if (size > 0) {
+            strlcpy(buffer, text, size);
+        }
+        return ERANGE;
+    }
+    strcpy(buffer, text);
+    return 0;
+}
+
+sighandler_t signal(int number, sighandler_t handler)
+{
+    (void)number;
+    (void)handler;
+    errno = ENOSYS; /* no signal delivery exists */
+    return SIG_ERR;
+}
+
+int raise(int number)
+{
+    if (number == SIGABRT) {
+        abort();
+    }
+    exit(128 + number);
+}
+
+char *setlocale(int category, const char *locale)
+{
+    (void)category;
+    if (!locale || !*locale || strcmp(locale, "C") == 0 || strcmp(locale, "POSIX") == 0) {
+        return "C";
+    }
+    return NULL;
+}
+
+char *optarg;
+int optind = 1, opterr = 1, optopt;
+
+int getopt(int argc, char *const argv[], const char *options)
+{
+    static int position = 1;
+    if (optind >= argc || argv[optind][0] != '-' || argv[optind][1] == 0) {
+        return -1;
+    }
+    if (strcmp(argv[optind], "--") == 0) {
+        optind++;
+        return -1;
+    }
+    int c = argv[optind][position];
+    const char *spec = strchr(options, c);
+    if (c == ':' || !spec) {
+        optopt = c;
+        if (opterr) {
+            fprintf(stderr, "%s: invalid option -- '%c'\n", argv[0], c);
+        }
+        if (!argv[optind][++position]) {
+            optind++;
+            position = 1;
+        }
+        return '?';
+    }
+    if (spec[1] == ':') {
+        if (argv[optind][position + 1]) {
+            optarg = &argv[optind][position + 1];
+        } else if (optind + 1 < argc) {
+            optarg = argv[++optind];
+        } else {
+            optopt = c;
+            optind++;
+            position = 1;
+            if (opterr) {
+                fprintf(stderr, "%s: option requires an argument -- '%c'\n", argv[0], c);
+            }
+            return options[0] == ':' ? ':' : '?';
+        }
+        optind++;
+        position = 1;
+    } else if (!argv[optind][++position]) {
+        optind++;
+        position = 1;
+    }
+    return c;
+}
