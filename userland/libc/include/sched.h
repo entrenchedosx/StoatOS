@@ -1,0 +1,7 @@
+#ifndef _SCHED_H
+#define _SCHED_H
+
+/* Gives the CPU to another runnable thread or process. Always returns 0. */
+int sched_yield(void);
+
+#endif

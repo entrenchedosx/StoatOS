@@ -41,10 +41,9 @@ clock_t clock(void)
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     long long us = (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000;
-    if (start < 0) {
-        start = us;
-    }
-    return (clock_t)(us - start);
+    long long unset = -1;
+    __atomic_compare_exchange_n(&start, &unset, us, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); /* the first caller sets it */
+    return (clock_t)(us - __atomic_load_n(&start, __ATOMIC_RELAXED));
 }
 
 double difftime(time_t end, time_t start)
@@ -123,7 +122,7 @@ struct tm *gmtime_r(const time_t *time, struct tm *result)
 
 struct tm *gmtime(const time_t *time)
 {
-    static struct tm buffer;
+    static __thread struct tm buffer; /* one result buffer per thread */
     return gmtime_r(time, &buffer);
 }
 
@@ -256,11 +255,22 @@ size_t strftime(char *buffer, size_t size, const char *format, const struct tm *
     return length;
 }
 
+char *asctime_r(const struct tm *tm, char *buffer)
+{
+    strftime(buffer, 26, "%a %b %e %H:%M:%S %Y\n", tm);
+    return buffer;
+}
+
 char *asctime(const struct tm *tm)
 {
-    static char buffer[32];
-    strftime(buffer, sizeof buffer, "%a %b %e %H:%M:%S %Y\n", tm);
-    return buffer;
+    static __thread char buffer[32]; /* one result buffer per thread */
+    return asctime_r(tm, buffer);
+}
+
+char *ctime_r(const time_t *time, char *buffer)
+{
+    struct tm broken;
+    return asctime_r(gmtime_r(time, &broken), buffer);
 }
 
 char *ctime(const time_t *time)

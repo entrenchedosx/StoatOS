@@ -9,7 +9,7 @@
 
 char *strerror(int number)
 {
-    static char unknown[32];
+    static __thread char unknown[32];
     switch (number) {
     case 0: return "Success";
     case EPERM: return "Operation not permitted";
@@ -44,6 +44,8 @@ char *strerror(int number)
     case EPIPE: return "Broken pipe";
     case EDOM: return "Numerical argument out of domain";
     case ERANGE: return "Numerical result out of range";
+    case EDEADLK: return "Resource deadlock avoided";
+    case EOVERFLOW: return "Value too large for defined data type";
     case ENAMETOOLONG: return "File name too long";
     case ENOSYS: return "Function not implemented";
     case ENOTEMPTY: return "Directory not empty";

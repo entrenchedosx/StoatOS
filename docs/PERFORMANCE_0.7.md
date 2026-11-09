@@ -99,6 +99,23 @@ that print a lot should print to a file or a pipe, which is what the Terminal gi
 * **Idle cost.** 0.7 adds no kernel thread, timer or periodic task; blocked descriptor operations sleep without a
   timeout and are woken by the event that unblocks them. Idle CPU was not re-measured.
 
+## Threads (the pthread layer)
+
+From the `pthreads` guest test and the `bench` program (`ctest --tcg`, software emulation). Each figure is the range
+over six runs (four at 512 MiB, one of them the release build, and two at 128 MiB); read them as orders of magnitude,
+with the spread of tens of percent seen elsewhere in this document:
+
+| Measurement | Value | Note |
+| --- | --- | --- |
+| `pthread_create` + `pthread_join` of an empty thread | **5.8-6.1 ms** | 200 in a row. The kernel maps 16 stack pages and 4 TLS pages (80 KiB, zeroed) per thread and unmaps them at the join; a process costs 32 frames and 5.0 ms for spawn + run + wait in the same emulation, so the mapping dominates. Not optimised |
+| memory of a thread | 20 frames = 80 KiB | 16 stack + 4 TLS, committed at creation; a larger `pthread_attr_setstacksize` adds its size from the heap |
+| uncontended `pthread_mutex_lock` + `unlock` | 52-126 ns | one compare-and-swap and one exchange, no system call |
+| `malloc` + `free` of 64 bytes (`bench`), with the allocator lock | 638-784 ns per pair | against 640-690 ns without the lock (before the thread work): the lock's cost disappears in the run-to-run spread, so it is small but was not isolated. The `pthreads` test's own 100-byte `malloc` + `free` loop measured 602-1,049 ns |
+| 4 threads x 3,000 increments of one counter under one mutex, giving up the CPU every 50th time while holding it | 730-901 ms, about 61-75 us per increment | a lock convoy by design: each unlock hands the CPU to the woken waiter. A real program would not yield while holding a lock |
+
+Idle cost: the thread layer adds no timer, kernel thread or periodic work; a blocked thread sleeps on a futex with no
+timeout unless the program asked for one. Idle CPU was not re-measured.
+
 ## Release profile
 
 One `cargo xtask ctest --tcg --mem 512 --release` run (fat LTO kernel, userspace without LTO) passed 44/44 and measured,

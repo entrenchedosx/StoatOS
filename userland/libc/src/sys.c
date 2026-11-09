@@ -3,6 +3,7 @@
 #include "internal.h"
 #include <dirent.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -248,9 +249,17 @@ int usleep(useconds_t microseconds)
     return (int)__tiger_result(SYS(TIGER_SYS_SLEEP_3, milliseconds, 0, 0, 0));
 }
 
+int sched_yield(void)
+{
+    SYS(TIGER_SYS_YIELD_12, 0, 0, 0, 0);
+    return 0;
+}
+
 long sysconf(int name)
 {
     switch (name) {
+    case _SC_NPROCESSORS_ONLN:
+        return 1; /* the kernel runs on one CPU */
     case _SC_PAGESIZE:
         return 4096;
     case _SC_OPEN_MAX:

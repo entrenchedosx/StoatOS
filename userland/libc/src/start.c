@@ -1,9 +1,10 @@
 /* Process start-up and termination. */
-#include "internal.h"
+#include "lock.h"
 #include <stdlib.h>
 #include <unistd.h>
 
 __thread int errno;
+__thread char __tiger_thread_marker; /* only its address matters: lock.h */
 char **environ;
 
 extern int main(int argc, char **argv, char **envp);
@@ -20,20 +21,32 @@ _Noreturn void __tiger_start(long *sp)
 #define ATEXIT_MAX 32
 static void (*atexit_handlers[ATEXIT_MAX])(void);
 static int atexit_count;
+static __lock_t atexit_lock;
 
 int atexit(void (*function)(void))
 {
-    if (atexit_count == ATEXIT_MAX) {
-        return -1;
+    int result = -1;
+    __lock(&atexit_lock);
+    if (atexit_count < ATEXIT_MAX) {
+        atexit_handlers[atexit_count++] = function;
+        result = 0;
     }
-    atexit_handlers[atexit_count++] = function;
-    return 0;
+    __unlock(&atexit_lock);
+    return result;
 }
 
+/* Handlers run without the lock so that one may register another; if two
+ * threads call exit() together each handler is taken by exactly one of them. */
 void __run_atexit(void)
 {
-    while (atexit_count > 0) {
-        atexit_handlers[--atexit_count]();
+    for (;;) {
+        __lock(&atexit_lock);
+        void (*handler)(void) = atexit_count > 0 ? atexit_handlers[--atexit_count] : NULL;
+        __unlock(&atexit_lock);
+        if (!handler) {
+            return;
+        }
+        handler();
     }
 }
 

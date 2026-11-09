@@ -28,4 +28,10 @@
 #define OPEN_MAX 64
 #define ARG_MAX 32768
 
+/* Threads (see pthread.h): the kernel allows 16 threads per process. */
+#define PTHREAD_THREADS_MAX 16
+#define PTHREAD_KEYS_MAX 128
+#define PTHREAD_DESTRUCTOR_ITERATIONS 4
+#define PTHREAD_STACK_MIN 16384
+
 #endif

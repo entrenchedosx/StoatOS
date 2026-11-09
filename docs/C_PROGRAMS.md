@@ -90,6 +90,45 @@ address range, no dynamic sections) so a bad link fails on the host with a reaso
    to the system log, one line per record (`user: pid=7 tid=7 c-hello: ...`).
 5. `malloc` obtains page ranges from `ALLOC` and returns them with `FREE`.
 
+## Threads
+
+`#include <pthread.h>` works with no extra flags (there is no `-pthread` and no separate library): the thread layer is
+part of `libc.a` and is linked only into programs that use it. It is built on the kernel's own `THREAD_CREATE`,
+`THREAD_EXIT`, `THREAD_JOIN` and futex calls (ABI 1.0, see [ABI.md](ABI.md)); `<semaphore.h>` and `<sched.h>` come with it.
+
+```c
+#include <pthread.h>
+static void *work(void *arg) { return arg; }
+int main(void) {
+    pthread_t t; void *result;
+    pthread_create(&t, NULL, work, (void *)42);
+    pthread_join(t, &result);                    /* result == (void *)42 */
+}
+```
+
+What a program has to know:
+
+| Topic | Behaviour |
+| --- | --- |
+| Number of threads | at most 16 per process, the main thread included; a 17th `pthread_create` fails with `EAGAIN`. Over a boot, any number of threads can be created: the slot of a thread is reused after it is joined (or, for a detached thread, at the next `pthread_create`) |
+| Stack | 64 KiB from the kernel, no guard page (an overflow runs into an unmapped gap and ends the process with a page fault). `pthread_attr_setstacksize` up to 4 MiB is honoured by allocating the stack from the heap; it is committed immediately. `pthread_attr_setstack` and guard sizes do not exist |
+| CPU | one: threads interleave on a timer tick and never run in parallel (`sysconf(_SC_NPROCESSORS_ONLN)` is 1). A lock holder can be preempted anywhere, so waiters sleep on futexes instead of spinning |
+| Thread-local data | `errno`, `__thread` variables (static TLS, 16 KiB per thread minus the library's 2 KiB for keys) and `pthread_key_*` (128 keys, 4 destructor rounds) |
+| Lifetime | the process ends when its **last** thread ends, with status 0, after `atexit` handlers and a stdio flush, even if that is the main thread leaving by `pthread_exit` first. `exit()` from any thread ends all of them at once. A fault in any thread ends the process (status 128 + vector) |
+| Cancellation, signals | not available: `pthread_cancel` returns `ENOSYS`; `pthread_setcancelstate` only records the value |
+| Timeouts | timed waits take milliseconds from the kernel's timer: expect results up to a few milliseconds late |
+| Process-shared objects | not available (`PTHREAD_PROCESS_SHARED` is refused with `ENOTSUP`) |
+
+Thread safety of the C library itself: `malloc` and the stdio streams are thread-safe (one allocator lock; one
+recursive lock per stream with `flockfile` and the `_unlocked` functions), so is `exit`/`atexit`, the environment
+functions, `rand` (one shared sequence) and `rand_r`. `gmtime`, `localtime`, `asctime`, `ctime`, `strtok` and
+`strerror` keep their result in thread-local storage. Not thread-safe, as in POSIX: `getopt`, `setlocale`, `signal`
+and `readdir` on one directory stream used by two threads at once.
+
+Threads created with the raw `THREAD_CREATE` call instead of `pthread_create` (the `threads` test does this) work
+for code that touches no pthread function, but `pthread_self()` and the lock owner checks treat them as the main
+thread. Use one API or the other.
+
 ## Adding a program
 
 Put `name.c` in `userland/programs/`. It becomes `/bin/c-name.elf` in the test image

@@ -265,7 +265,7 @@ char *strtok_r(char *restrict text, const char *restrict delimiters, char **rest
 
 char *strtok(char *restrict text, const char *restrict delimiters)
 {
-    static char *state;
+    static __thread char *state; /* each thread tokenises independently */
     return strtok_r(text, delimiters, &state);
 }
 
