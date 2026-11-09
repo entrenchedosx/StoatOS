@@ -87,7 +87,7 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 45 | SURFACE_UNMAP | handle | `0`; returns the window to the copying path and releases the buffers |
 | 46 | THREAD_CREATE | executable entry, argument | new thread ID; the entry runs with a private stack and TLS image |
 | 47 | THREAD_EXIT | status (low 8 bits) | does not return; ends only the calling thread |
-| 48 | THREAD_JOIN | thread ID | that thread's exit status; its stack and TLS mappings are released first |
+| 48 | THREAD_JOIN | thread ID | that thread's exit status; its stack, TLS and slot are released (first, or as it exits if the caller was already waiting) |
 | 49 | GETTID | none | calling thread ID |
 | 50 | FUTEX_WAIT | 4-byte-aligned address, expected `u32`, timeout ms (`0` = forever) | `0` on wake; `-11` if the value differed; `-110` on timeout |
 | 51 | FUTEX_WAKE | 4-byte-aligned address, count (`0` = all) | number of threads woken |
@@ -206,11 +206,31 @@ entry receives the supplied argument and must not return. `THREAD_EXIT` ends onl
 the caller and returns its low-eight-bit status to a joiner. When the last thread
 exits, the whole process exits with that thread's status and its normal reaping
 path runs. `exit` (syscall 2) still terminates every thread immediately.
-`THREAD_JOIN` may wait for a sibling; after the target has terminated it releases
-the target's stack and TLS mappings and returns the status. It is not a general
-`waitpid` and does not accept a thread ID from another process. Joining a thread
-that is itself blocked in join reports `-16`. Repeating a completed join returns
-the recorded status again; the mappings are already released.
+`THREAD_JOIN` may wait for a sibling. The target's stack and TLS mappings and its thread
+slot are released exactly once, **whether the target had already terminated when the
+join was called or terminates while the caller sleeps in it** (before the pthread
+follow-up to 0.7 only the first case released them, so a thread that was joined while
+still running kept its slot until the process ended). It is not a general `waitpid` and does not accept a
+thread ID from another process. Joining a thread that is itself blocked in join reports
+`-16`. Repeating a completed join returns the recorded status again, until the thread's
+task-table entry is reused (below); after that the ID is unknown and a join reports `-2`.
+
+The 160-entry task table is shared by all processes. The entry of a thread that has
+terminated and been joined, and the entries of threads of a process that has been
+reaped, are reused by the next `THREAD_CREATE` or process launch; before that follow-up
+they were never reused, so after about 150 threads had been created since boot no
+process could create another thread and a new process could start only in the slot of
+a finished process. A thread that terminates and is
+never joined keeps its entry (and its stack and TLS) until its process ends, like a
+zombie.
+
+The C library's `pthread` layer (`userland/libc`, see
+[C_PROGRAMS.md](C_PROGRAMS.md#threads)) is built from these calls in user space and
+needs nothing else from the kernel. `THREAD_EXIT` carries only 8 bits, so a
+`pthread_exit` value is kept in a control record in the heap, not in the status; the
+process ends when the last thread has gone, which the library arranges by calling
+`exit(0)` from that thread; and a detached thread, which nobody joins, is joined by the
+library at the next `pthread_create` so that its slot is released.
 
 Static initial-exec TLS is supported. The loader reads `PT_TLS`, validates its
 alignment and bounds, and maps a private copy for every thread in the
