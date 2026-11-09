@@ -6,6 +6,74 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## TigerOS 0.7 verification (C programs, descriptors, pipes, spawn; 8-9 November 2026)
+
+All runs are QEMU 11.1 with OVMF, software emulation (TCG), debug build, one data disk each; evidence is in
+`build/matrix2/*.log` and the directories named in each log. The matrix below ran on the final tree (commit
+`94cd9ea`, only documentation changed afterwards).
+
+| Command | Result |
+| --- | --- |
+| `cargo xtask ctest --tcg --mem 512` (two boots, one disk, hard stop between) | **43/43** at commit `94cd9ea` (boot 1: 33 guest PASS lines, `SUMMARY pass=33 fail=0`; boot 2: 2); **44/44** after the `threads` check was added (34 guest PASS lines) |
+| `cargo xtask ctest --tcg --mem 512 --release` (LTO kernel and userspace) | **44/44** |
+| `cargo xtask ctest --tcg --mem 128` | **43/43** at `94cd9ea` (the `threads` check was added afterwards and was not run at 128 MiB) |
+| `cargo xtask smoke02 --tcg --mem 512` (two boots, adds eight Terminal-runs-C-programs steps) | **150/150** |
+| `cargo xtask smoke02 --tcg --mem 128` | **150/150** |
+| `cargo xtask smoke --tcg` (legacy desktop) | **94/94** |
+| `cargo xtask interactions --tcg` | **113/113** |
+| `cargo xtask gui-fault --tcg` | **47/47** |
+| `cargo xtask disk-fault --tcg` | **151/151** |
+| `cargo xtask smoke --tcg --fault pagefault` / `stack-overflow` / `oom` | **8/8**, **8/8**, **8/8** |
+| `cargo xtask visual --tcg` | **5/5** |
+| `cargo fmt --all -- --check`; clippy `-D warnings` for the host workspace, the kernel (also with `legacy-desktop`) and the userspace package | clean |
+| `cargo xtask build --release`, `cargo xtask users --release` | built |
+| Host unit tests (`cargo xtask test`) | 370 passed, 0 failed (303 before 0.7: 26 in `tiger-fd`, the ABI and C-header consistency tests, ELF stack size, command-line pipes, exec status text, RamFs in-place I/O and others) |
+
+### What the guest-side C suite established
+
+`ctest: PASS <name>` lines are printed by the guest's own runner process after it ran the programs and inspected
+their output and exit statuses; the host reads the serial log and decides nothing.
+
+| Guest check | What it proves |
+| --- | --- |
+| `abi-info` | `ABI_INFO` reports 1.1 and the eight feature bits |
+| `hello-console`, `hello-output` | a C program started by `SPAWNV` printed `Hello from C on TigerOS!` on the console (serial log, process name `c-hello`) and through a pipe, byte for byte |
+| `arguments-environment-cwd`, `cwd-inherited` | five arguments (including an empty one and one with a space), two environment variables and the working directory arrived in `main`; defaults when none are given |
+| `exit-status` | 0, 1, 42, 255 come back exactly; 256 and 300 wrap to 0 and 44 (the low 8 bits) |
+| `fileio` | create, write, close, reopen, read, `lseek` in all directions, `fstat`/`stat`, `O_APPEND`, `O_EXCL`, `O_TRUNC`, gap zero-fill, two independent handles and a shared `dup` position, `dup2`, 100,000-byte stdio round trip, `fseek`/`ftell`/`ungetc`, `r+` and `a`, `getline`, `fdopen` on a pipe, `freopen`, user buffers, directories (`opendir`, sorted names, `rewinddir`, `rmdir` of a non-empty one), `chdir`/`getcwd`, `rename`, `truncate`, `unlink` |
+| `heap` | patterns in 600 blocks, hole reuse, coalescing back to the original live count, `calloc` zeroing of reused memory, overflow and huge requests fail with `ENOMEM`, `realloc` growth and shrink across the mapping threshold, 3 MiB mapped block released to the kernel, `aligned_alloc` to 4096, arena release |
+| `fmt` | exact output of `printf` for integers, strings, characters, pointers, floating point (including rounding ties, carries, `inf`/`nan`, subnormal-adjacent and 1e308), truncation, `%n`; `sscanf` forms; `strtol`/`strtod` edge cases |
+| `misc` | string and memory functions (overlapping `memmove` both ways), ctype, `qsort` of 3,000 elements, `bsearch`, environment, calendar arithmetic (1969, 2000-02-29, normalisation), `strftime`, clocks (monotonic advances by about 30 ms across `usleep(30000)`, wall clock is a real date), `setjmp`/`longjmp`, `getopt`, thread-local `errno` and `&errno` |
+| `fdtest` | `EBADF` for 12 invalid or out-of-range cases, closing twice, number reuse, the 64-descriptor limit and recovery, access modes, 20 permission, path and flag failures, `fcntl` flags, pipe ends, EOF and `EPIPE` |
+| `badptr` | 76 hostile kernel calls: null, kernel-half, unmapped and read-only pointers, wrapping and huge lengths, malformed spawn requests; every one returns its exact error and the process then keeps running |
+| `threads` | two kernel threads of one process read 400 blocks through one shared descriptor (each block seen exactly once, both threads taking part) and append 300 records through one `O_APPEND` descriptor (all whole, none lost or duplicated): concurrent descriptor access, including the busy-description retry path |
+| `crashes-contained`, `kernel-survives-crashes` | null write, kernel-address read, divide by zero, invalid opcode, write to text, stack overflow, `abort`, `hlt`: statuses 142, 142, 128, 134, 142, 142, 134, 141; the next process starts normally |
+| `process-isolation` | two processes at the same virtual address (`0x60000010`) each keep their own bytes while running at once |
+| `descriptor-cleanup-exit/-crash/-kill` | `/sys/files` descriptor and pipe counts return to the starting values after a program that leaked 38 open files and 4 pipes exits, crashes (142) or is killed (137) |
+| `pipeline`, `stdin-pipe`, `stdin-file-large`, `stdout-to-file`, `console-stdin` | 20,000 bytes `gen` to `count` through a 4 KiB pipe; text into `upper`; a 50,000-byte file in and an upper-cased copy back, compared byte by byte; 123,456 bytes redirected to a file; console input delivered to a blocked child |
+| `spawn-failures`, `malformed-executables` | not found, directory, text file, bad working directory, 299 arguments; 117 damaged copies of a real ELF (truncations and single-byte changes): 88 refused at spawn, 29 started and ended on their own, the kernel kept running |
+| `lowmem` | 7 hog processes at 512 MiB (1 at 128 MiB) take memory down to the 512-frame reserve; allocation fails with `ENOMEM`, files, pipes and a new `c-hello` fail or work as documented, and killing the hogs returns the memory |
+| `many-processes` | 20 in sequence, then until the table refuses (an error, not a crash), then recovery |
+| `benchmarks` | see [PERFORMANCE_0.7.md](PERFORMANCE_0.7.md) |
+| `zlib-example`, `minigzip-files`, `minigzip-streams` | zlib 1.4 (unmodified, SHA-256 verified) passes its own self-test and compresses 300,014 bytes to 4,279 and back identically, and the same through stdin/stdout redirection between two processes |
+| `persistence-written` (boot 1), `persistence-verified-after-restart` (boot 2) | a 300,018-byte file written from C and `fsync`ed survives a hard QEMU stop and is read back byte for byte on the next boot |
+
+The desktop scenario (`smoke02`, `disk-fault`) additionally drives the real Terminal with emulated keystrokes through
+`c-hello`, `c-exitcode 7`, `c-crash null` (exit status 142, page fault), `c-args one two`, `c-gen 9000 | c-count > file`,
+`echo ... | c-upper`, `c-wc < /etc/motd`, and checks the Terminal still answers afterwards.
+
+### Defects the runs found (and what was wrong)
+
+* **Real bugs, fixed:** `printf("%.3f", 0.0005)` printed `0.000` (a rounding carry out of zero generated digits, and exact
+  ties at the first digit); the aligned-mapping path of `malloc` leaked 4,080 bytes of accounting per call; SPAWNV with a
+  missing working directory reported `ENOTDIR` instead of `ENOENT`; `RamFs` copied the whole file on every partial
+  read, write, truncate and append (found by the benchmark, fixed, 10-17x faster).
+* **Test or harness mistakes, fixed:** wrong expected byte counts, `CHECK_FAILS` used on a pointer-returning call, a `strncpy`
+  expectation, a division the compiler folded away (`1 / volatile 0` is now inline assembly), a low-memory test that stopped
+  at the 64 MiB per-process window instead of real exhaustion (now hog processes) and then at 609 free frames, where a
+  spawn legitimately succeeds (now it also consumes loose pages down to the reserve), and the QMP key driver being unable to
+  type `|`, `<` and `"`.
+
 ## TigerOS 0.5 desktop interaction verification (8 November 2026)
 
 The new `cargo xtask interactions --tcg` driver boots twice on one writable disk,

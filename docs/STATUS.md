@@ -80,6 +80,7 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | --- | --- | --- |
 | ABI 1.1 (calls 57-72, `ABI_INFO`) | WORKING | all of 0-56 unchanged; `abi-info` guest check; C header and Rust numbers compared by a host test |
 | File descriptor table (open, close, read, write, lseek, fstat, dup, dup2, fcntl, readdir) | WORKING | 64 per process, 512 system-wide, shared positions across `dup`/inheritance, lowest-number reuse, `EBADF` on stale or out-of-range numbers (26 host tests in `tiger-fd`; `fdtest`, `fileio`, `badptr` in the guest). Files are identified by path (no inode handle) |
+| Concurrent use of one descriptor from several threads | WORKING | `threads`: shared read position and `O_APPEND` writes from two threads, no block read twice or lost, no record torn |
 | Descriptor cleanup on exit, crash and kill | WORKING | `descriptor-cleanup-exit/-crash/-kill`: `/sys/files` counts return to the starting values |
 | Pipes (blocking, non-blocking, EOF, `EPIPE`) | WORKING | 4 KiB buffer, 32 per system; 20,000 bytes between two processes, a 50,000-byte file through a pipe, redirection to a file. No `select`/`poll` |
 | `SPAWNV` with argv, environment, working directory and descriptor map | WORKING | `arguments-environment-cwd`, `cwd-inherited`, `spawn-failures`, `badptr` (malformed requests) |

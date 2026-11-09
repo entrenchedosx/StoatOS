@@ -55,34 +55,52 @@ static void pipe_throughput(void)
     close(p[1]);
 }
 
-static void file_throughput(void)
+static void file_throughput_with(size_t chunk)
 {
-    static char block[4096];
+    static char block[65536];
     memset(block, 'f', sizeof block);
-    enum { ROUNDS = 512 }; /* 2 MiB */
+    const size_t total = 2 * 1024 * 1024;
+    const size_t rounds = total / chunk;
+    char label[96];
     int fd = open("/tmp/bench.dat", O_RDWR | O_CREAT | O_TRUNC);
     if (fd < 0) {
         return;
     }
     double start = now_us();
-    for (int i = 0; i < ROUNDS; i++) {
-        if (write(fd, block, sizeof block) != (ssize_t)sizeof block) {
+    size_t done = 0;
+    for (size_t i = 0; i < rounds; i++) {
+        if (write(fd, block, chunk) != (ssize_t)chunk) {
             break;
         }
+        done++;
     }
     double written = now_us() - start;
     lseek(fd, 0, SEEK_SET);
     start = now_us();
-    for (int i = 0; i < ROUNDS; i++) {
-        if (read(fd, block, sizeof block) != (ssize_t)sizeof block) {
+    size_t read_done = 0;
+    for (size_t i = 0; i < rounds; i++) {
+        if (read(fd, block, chunk) != (ssize_t)chunk) {
             break;
         }
+        read_done++;
     }
     double read_time = now_us() - start;
-    result("file write 4 KiB (RAM file system)", (double)ROUNDS * sizeof block / written, "MB/s");
-    result("file read 4 KiB (RAM file system)", (double)ROUNDS * sizeof block / read_time, "MB/s");
+    if (done == rounds && read_done == rounds) {
+        snprintf(label, sizeof label, "file write, %zu-byte calls (RAM file system)", chunk);
+        result(label, (double)total / written, "MB/s");
+        snprintf(label, sizeof label, "file read, %zu-byte calls (RAM file system)", chunk);
+        result(label, (double)total / read_time, "MB/s");
+        snprintf(label, sizeof label, "file call latency at %zu bytes", chunk);
+        result(label, (written + read_time) / (double)(2 * rounds), "us/call");
+    }
     close(fd);
     unlink("/tmp/bench.dat");
+}
+
+static void file_throughput(void)
+{
+    file_throughput_with(4096);
+    file_throughput_with(65536);
 }
 
 static void allocator(void)
@@ -184,6 +202,17 @@ static void console_output(void)
     result("console: four 16 KiB writes", elapsed / 4.0 / 1000.0, "ms/write");
     result("console: longest interrupt-off window during those writes", (double)irq_max, "us");
     result("console: longest system call during those writes", (double)syscall_max, "us");
+
+    /* The same 16 KiB through the ABI 1.0 console write (syscall 1), which logs the
+     * whole buffer as one record inside the system call with interrupts off. */
+    read_latency("/sys/latency-reset", &ignore_a, &ignore_b);
+    start = now_us();
+    tiger_syscall(1, (long)big, (long)sizeof big, 0, 0);
+    elapsed = now_us() - start;
+    read_latency("/sys/latency", &irq_max, &syscall_max);
+    result("console: one 16 KiB ABI 1.0 write (syscall 1)", elapsed / 1000.0, "ms");
+    result("console: longest interrupt-off window during it", (double)irq_max, "us");
+    result("console: longest system call during it", (double)syscall_max, "us");
 }
 
 int main(void)
