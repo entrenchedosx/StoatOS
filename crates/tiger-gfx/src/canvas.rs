@@ -3,7 +3,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::color::{Color, blend_over};
+use crate::color::{Color, blend_over, div255};
 use crate::geom::{Point, Rect, Size};
 
 /// An owned ARGB pixel buffer.
@@ -197,6 +197,18 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Buffer geometry for the glass renderer: stride, local origin, clip and
+    /// buffer size, all in buffer coordinates.
+    pub(crate) fn raw_geometry(&self) -> (usize, Point, Rect, i32, i32) {
+        (self.stride, self.origin, self.clip, self.buf_w, self.buf_h)
+    }
+
+    /// The whole underlying pixel buffer. The glass renderer reads outside the
+    /// clip on purpose (it needs the scene around the area it frosts).
+    pub(crate) fn raw_pixels(&mut self) -> &mut [u32] {
+        &mut *self.pixels
+    }
+
     /// Converts a local rectangle to buffer coordinates, intersected with the clip.
     #[inline]
     pub(crate) fn visible(&self, local: Rect) -> Rect {
@@ -362,7 +374,23 @@ impl<'a> Canvas<'a> {
             let from = (vis.x + dx) as usize;
             let out = self.span_mut(by, vis.x, vis.right());
             for (d, &s) in out.iter_mut().zip(&row[from..from + vis.w as usize]) {
-                *d = blend_over(*d, Color(s).fade(opacity).0);
+                // Effective alpha of this source pixel under the compositor's opacity.
+                let alpha = div255((s >> 24) * opacity as u32);
+                if alpha == 0 {
+                    continue;
+                }
+                if *d >> 24 == 255 {
+                    // Opaque destination (the usual case: the back buffer): the
+                    // exact `div255(d * (255 - a) + s * a)` of `blend_over`, with
+                    // red and blue computed together in two 16-bit lanes.
+                    let ia = 255 - alpha;
+                    let t = (*d & 0x00FF_00FF) * ia + (s & 0x00FF_00FF) * alpha + 0x0080_0080;
+                    let rb = (t + ((t >> 8) & 0x00FF_00FF)) >> 8 & 0x00FF_00FF;
+                    let g = div255(((*d >> 8) & 0xFF) * ia + ((s >> 8) & 0xFF) * alpha);
+                    *d = 0xFF00_0000 | rb | g << 8;
+                } else {
+                    *d = blend_over(*d, Color(s).fade(opacity).0);
+                }
             }
         }
     }

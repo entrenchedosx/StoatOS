@@ -9,6 +9,7 @@
 //! * [`canvas`] – [`Surface`](canvas::Surface) pixel buffers and the clipped
 //!   [`Canvas`](canvas::Canvas) every drawing operation goes through
 //! * [`shape`] – anti-aliased rounded rectangles, circles, lines and polygons
+//! * [`glass`] – frosted glass: blurred, tinted copies of the canvas behind a surface
 //! * [`shadow`] – separable soft box shadows
 //! * [`font`] – pre-rasterised Inter and JetBrains Mono faces and text drawing
 
@@ -20,6 +21,7 @@ pub mod canvas;
 pub mod color;
 pub mod font;
 pub mod geom;
+pub mod glass;
 pub mod pixel;
 pub mod shadow;
 pub mod shape;
@@ -36,4 +38,5 @@ pub use canvas::{Canvas, Paint, Surface};
 pub use color::Color;
 pub use font::{Align, FontFace};
 pub use geom::{Point, Rect, Region, Size};
+pub use glass::{GlassParams, GlassScratch};
 pub use shadow::BoxShadow;

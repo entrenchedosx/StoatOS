@@ -4,12 +4,13 @@
 //! [`tiger_util::notices`] queue; this module only lays the cards out, paints
 //! them and maps a click to the card under it.
 
-use tiger_gfx::canvas::{Canvas, Paint};
+use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
 use tiger_util::notices::{MAX_VISIBLE, NoticeQueue};
 
+use crate::ui::glass::{self, Material};
 use crate::ui::theme::{Fonts, Theme, palette};
 
 const WIDTH: i32 = 344;
@@ -74,9 +75,9 @@ impl Toasts {
             if !card.intersects(&clip) {
                 continue;
             }
-            c.fill_rounded_rect(card.outset(1), RADIUS + 1, Color::rgba(0, 0, 0, 120));
-            c.fill_rounded_rect(card, RADIUS, Paint::Vertical(palette::SURFACE_RAISED, palette::SURFACE));
-            c.stroke_rounded_rect(card, RADIUS, 1, palette::BORDER_STRONG);
+            c.fill_rounded_rect(card.translate(0, 4).outset(2), RADIUS + 3, Color::rgba(0, 0, 0, 52));
+            glass::frost(&mut c, card, RADIUS, Material::Frosted);
+            glass::rim(&mut c, card, RADIUS, 58);
             c.fill_rect(Rect::new(card.x + 6, card.y + 12, ACCENT_BAR, card.h - 24), theme.accent);
 
             let text_x = card.x + 6 + ACCENT_BAR + 12;

@@ -10,6 +10,7 @@ use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_util::datetime::{DateTime, MONTH_NAMES};
 
+use crate::ui::glass::{self, Material};
 use crate::ui::icons;
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::wm::window::{Window, WindowId};
@@ -195,8 +196,10 @@ impl Taskbar {
         // Top panel is independently clipped so normal window damage cannot erase it.
         {
             let mut c = canvas.clipped(clip.intersection(&self.panel()));
-            c.fill_rect(self.panel(), Color::rgba(20, 24, 31, 225));
-            c.hline(0, PANEL_HEIGHT - 1, self.bar.w, Color::WHITE.with_alpha(24));
+            // The panel carries small text over whatever the wallpaper is: dense material.
+            glass::frost(&mut c, self.panel(), 0, Material::Dense);
+            c.hline(0, PANEL_HEIGHT - 1, self.bar.w, Color::WHITE.with_alpha(30));
+            c.hline(0, 0, self.bar.w, Color::WHITE.with_alpha(14));
             if state.hover == Some(TaskbarHit::Launcher) {
                 c.fill_rounded_rect(self.launcher_button().inset(2), 5, Color::WHITE.with_alpha(14));
             }
@@ -205,7 +208,12 @@ impl Taskbar {
             }
             icons::draw_logo(&mut c, Rect::new(12, 5, 20, 20), theme);
             c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "TigerOS", palette::TEXT);
-            c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, "Desktop", palette::TEXT_DIM);
+            // The context: the application in front, or the desktop itself.
+            let context = state
+                .focused
+                .and_then(|id| state.windows.iter().find(|w| w.id == id && !w.is_minimized()))
+                .map_or("Desktop", |w| w.kind.name());
+            c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, context, palette::TEXT_DIM);
             let text = match state.wall_clock {
                 Some(now) => {
                     let (time, date) = format_clock(&now, state.clock_24h);
@@ -223,9 +231,10 @@ impl Taskbar {
         let tasks = self.task_rects(state.windows);
         let total = tasks.dock_total();
         let dock = Rect::new((self.bar.w - total) / 2 - 8, self.bar.y + 2, total + 16, 58);
-        c.fill_rounded_rect(dock.translate(0, 3), 16, Color::BLACK.with_alpha(70));
-        c.fill_rounded_rect(dock, 14, Color::rgba(24, 29, 38, 224));
-        c.stroke_rounded_rect(dock, 14, 1, Color::WHITE.with_alpha(38));
+        c.fill_rounded_rect(dock.translate(0, 6).outset(2), 20, Color::BLACK.with_alpha(34));
+        c.fill_rounded_rect(dock.translate(0, 3).outset(1), 18, Color::BLACK.with_alpha(52));
+        glass::frost(&mut c, dock, 18, Material::Clear);
+        glass::rim(&mut c, dock, 18, 52);
         let lb = Rect::new(dock.x + 8, self.bar.y + crate::ui::theme::metrics::SPACE, 44, 44);
         if state.launcher_open || state.hover == Some(TaskbarHit::Launcher) {
             c.fill_rounded_rect(lb, 9, palette::SURFACE_HOVER);

@@ -11,8 +11,9 @@ use tiger_gfx::shadow::BoxShadow;
 
 use crate::apps::{App, AppCtx, AppEvent, AppKind, PaintCtx, Request};
 use crate::desktop::settings::Settings;
+use crate::ui::glass::{self, Material};
 use crate::ui::icons::{self, Glyph};
-use crate::ui::theme::{Fonts, Theme, palette};
+use crate::ui::theme::{Fonts, Theme, metrics, palette};
 
 pub type WindowId = u32;
 
@@ -77,7 +78,15 @@ pub enum Hit {
     Edge(Edges),
 }
 
+/// How long a new window takes to materialise.
+pub const OPEN_ANIMATION_MS: u64 = 160;
+
 pub struct Window {
+    /// Uptime at which the open animation started, or `None` when there is none
+    /// (finished, or reduced motion).
+    pub opened_ms: Option<u64>,
+    /// Frames the open animation has painted, for the timing log.
+    pub anim_frames: u32,
     pub id: WindowId,
     pub kind: AppKind,
     pub title: String,
@@ -135,6 +144,8 @@ impl Window {
             dirty_frame: true,
             next_tick_ms: None,
             title_changed: false,
+            opened_ms: None,
+            anim_frames: 0,
         })
     }
 
@@ -317,7 +328,21 @@ impl Window {
     }
 
     /// Composites this window (shadow and surface) into `canvas`, limited to `clip`.
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect) {
+    /// Opacity factor of the open animation, 0..=256 (256 = finished).
+    pub fn open_progress(&self, now_ms: u64) -> u32 {
+        match self.opened_ms {
+            None => 256,
+            Some(start) => {
+                let t = now_ms.saturating_sub(start).min(OPEN_ANIMATION_MS) as u32;
+                let p = t * 256 / OPEN_ANIMATION_MS as u32;
+                // Ease out: fast at first, settling at the end.
+                let inv = 256 - p;
+                256 - ((inv * inv * inv) >> 16)
+            }
+        }
+    }
+
+    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme, now_ms: u64) {
         let extent = self.paint_extent();
         if !extent.intersects(&clip) {
             return;
@@ -336,9 +361,37 @@ impl Window {
         let src = visible.translate(-self.frame.x, -self.frame.y);
         if self.is_maximized() {
             view.blit_opaque(&self.surface, src, visible.origin());
-        } else {
-            let opacity = if self.kind == AppKind::Terminal { 232 } else { crate::ui::theme::metrics::GLASS_ALPHA };
-            view.blit_rect_opacity(&self.surface, src, visible.origin(), opacity);
+            return;
+        }
+        // The material first: what is really behind the window, blurred and
+        // tinted. The window surface then goes over it with a compositor-chosen
+        // opacity per region: the title bar is the most transparent part, text
+        // surfaces the least.
+        let material = if matches!(self.kind, AppKind::Terminal | AppKind::Notes) { Material::Dense } else { Material::Frosted };
+        glass::frost(&mut view, self.frame, RADIUS, material);
+        let title_h = TITLE_HEIGHT.min(self.frame.h);
+        let title = Rect::new(self.frame.x, self.frame.y, self.frame.w, title_h);
+        let client_alpha = match self.kind {
+            AppKind::Terminal => metrics::ALPHA_TERMINAL,
+            _ => metrics::ALPHA_WINDOW,
+        };
+        let title_alpha = if self.focused { metrics::ALPHA_TITLE_ACTIVE } else { metrics::ALPHA_TITLE_INACTIVE };
+        let fade = self.open_progress(now_ms);
+        let scale = |opacity: u8| ((opacity as u32 * fade) >> 8) as u8;
+        for (area, opacity) in [
+            (title, scale(title_alpha)),
+            (Rect::new(self.frame.x, title.bottom(), self.frame.w, self.frame.h - title_h), scale(client_alpha)),
+        ] {
+            let part = area.intersection(&visible);
+            if !part.is_empty() {
+                view.blit_rect_opacity(&self.surface, part.translate(-self.frame.x, -self.frame.y), part.origin(), opacity);
+            }
+        }
+        glass::rim(&mut view, self.frame, RADIUS, if self.focused { 64 } else { 34 });
+        if self.focused {
+            // A faint accent along the top edge marks the active window.
+            let glow = theme.accent.with_alpha(110);
+            view.hline(self.frame.x + RADIUS, self.frame.y + 1, self.frame.w - 2 * RADIUS, glow);
         }
     }
 }
@@ -377,13 +430,13 @@ fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
     {
         let mut bar = c.clipped(Rect::new(0, 0, size.w, TITLE_HEIGHT));
         let paint = if focused {
-            Paint::Vertical(palette::SURFACE_RAISED.lighten(10), palette::SURFACE_RAISED)
+            Paint::Vertical(Color::hex(0x3B4457), Color::hex(0x2A303D))
         } else {
-            Paint::Solid(palette::SURFACE_RAISED.darken(40))
+            Paint::Vertical(Color::hex(0x2B313D), Color::hex(0x22272F))
         };
         bar.fill_rounded_rect(Rect::new(0, 0, size.w, TITLE_HEIGHT + radius + 2), radius, paint);
     }
-    c.hline(1, TITLE_HEIGHT - 1, size.w - 2, palette::BORDER);
+    c.hline(1, TITLE_HEIGHT - 1, size.w - 2, Color::WHITE.with_alpha(if focused { 30 } else { 16 }));
     if focused {
         // A thin accent line along the top marks the active window.
         c.hline(radius, 0, size.w - 2 * radius, Color::WHITE.with_alpha(65));
@@ -405,8 +458,8 @@ fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
             let fill = match (button, pressed) {
                 (TitleButton::Close, false) => palette::DANGER,
                 (TitleButton::Close, true) => palette::DANGER.darken(60),
-                (_, false) => palette::SURFACE_HOVER,
-                (_, true) => palette::SURFACE_PRESSED,
+                (_, false) => Color::WHITE.with_alpha(34),
+                (_, true) => Color::WHITE.with_alpha(58),
             };
             c.fill_rounded_rect(rect, 6, fill);
         }

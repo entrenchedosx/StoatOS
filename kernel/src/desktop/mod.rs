@@ -27,6 +27,7 @@ use tiger_vfs::{VfsError, path};
 use crate::apps::{AppKind, Request};
 use crate::drivers::ps2;
 use crate::ui::cursor::{CursorKind, Cursors};
+use crate::ui::glass;
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::wallpaper;
@@ -102,6 +103,8 @@ macro_rules! env {
 impl Desktop {
     pub fn new(screen: Size, settings: Settings) -> Self {
         let theme = settings.theme();
+        glass::set_tier(settings.glass.tier(crate::memory::stats().usable_bytes));
+        crate::log::info!("desktop", "glass quality {} -> {}", settings.glass.name(), glass::tier().name());
         let taskbar = Taskbar::new(screen);
         let anchor_top = taskbar.rect().y;
         let work_area = Rect::new(0, taskbar::PANEL_HEIGHT, screen.w, anchor_top - taskbar::PANEL_HEIGHT);
@@ -971,6 +974,8 @@ impl Desktop {
         if self.wm.take_tasks_changed() {
             let bar = self.taskbar.rect();
             self.damage(bar);
+            // The panel names the application in front.
+            self.damage(Rect::new(142, 0, 240, taskbar::PANEL_HEIGHT));
             for (id, rect) in self.taskbar.task_rects(self.wm.windows()).iter() {
                 crate::log::info!("desktop", "task window={id} rect={},{},{},{}", rect.x, rect.y, rect.w, rect.h);
             }
@@ -1001,6 +1006,13 @@ impl Desktop {
                 crate::ui::theme::ACCENT_PRESETS[new.accent].0,
                 new.wallpaper.name()
             );
+        }
+        if new.glass != old.glass {
+            let tier = new.glass.tier(crate::memory::stats().usable_bytes);
+            glass::set_tier(tier);
+            self.wm.invalidate_all();
+            self.damage(self.screen);
+            crate::log::info!("desktop", "glass quality {} -> {}", new.glass.name(), tier.name());
         }
         if new.pointer_speed != old.pointer_speed {
             ps2::set_pointer_speed(new.pointer_speed);
@@ -1042,17 +1054,23 @@ impl Desktop {
     /* ---------------------------------------------------------------- paint */
 
     /// Repaints `rect` of the screen into `canvas`.
-    pub fn paint(&mut self, canvas: &mut Canvas, rect: Rect) {
-        let rect = rect.intersection(&self.screen);
-        if rect.is_empty() {
+    pub fn paint(&mut self, canvas: &mut Canvas, damaged: Rect) {
+        let damaged = damaged.intersection(&self.screen);
+        if damaged.is_empty() {
             return;
         }
+        // Glass samples the scene behind it, so the whole scene around the
+        // damaged rectangle is repainted too (only `damaged` is presented).
+        // Without this a frosted surface at the edge of a repaint would blur
+        // in pixels from an older frame.
+        let rect = damaged.outset(glass::MARGIN).intersection(&self.screen);
+        glass::begin(rect);
         let mut c = canvas.clipped(rect);
         c.blit_opaque(&self.wallpaper, rect, rect.origin());
         if self.settings.show_desktop_icons {
             self.shortcuts.paint(&mut c, rect, &self.theme);
         }
-        self.wm.paint(&mut c, rect);
+        self.wm.paint(&mut c, rect, &self.theme);
 
         let (uptime_secs, wall_clock) = self.tray_inputs.unwrap_or((0, None));
         let state = TaskbarState {
@@ -1088,8 +1106,9 @@ impl Desktop {
             widgets::tooltip(&mut c, tooltip.anchor, &tooltip.label, self.screen, &self.theme);
         }
 
+        glass::end();
         let cursor = self.cursor_rect();
-        if cursor.intersects(&rect) {
+        if cursor.intersects(&damaged) {
             let sprite = self.cursors.sprite(self.cursor_kind);
             c.blit(&sprite.image, cursor.origin());
         }

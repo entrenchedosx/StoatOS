@@ -2,6 +2,8 @@
 //! clients compile the same source, keeping typography and widgets consistent.
 #[path = "../../../../kernel/src/ui/cursor.rs"]
 pub mod cursor;
+#[path = "../../../../kernel/src/ui/glass.rs"]
+pub mod glass;
 #[path = "../../../../kernel/src/ui/icons.rs"]
 pub mod icons;
 #[path = "../../../../kernel/src/ui/menu.rs"]

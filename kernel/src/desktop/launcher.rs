@@ -3,13 +3,14 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::{Canvas, Paint};
+use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
 use tiger_gfx::geom::{Point, Rect};
 use tiger_gfx::shadow::BoxShadow;
 use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 
 use crate::apps::AppKind;
+use crate::ui::glass::{self, Material};
 use crate::ui::icons::{self, Glyph};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::widgets::{ButtonKind, Interaction, button, separator};
@@ -292,8 +293,8 @@ impl Launcher {
         }
         let mut c = canvas.clipped(clip);
         c.draw_shadow(&self.shadow, Point::new(self.panel.x, self.panel.y + 8), Color::rgba(0, 0, 0, 170), self.panel.inset(RADIUS));
-        c.fill_rounded_rect(self.panel, RADIUS, Paint::Vertical(palette::SURFACE_RAISED, palette::SURFACE));
-        c.stroke_rounded_rect(self.panel, RADIUS, 1, palette::BORDER_STRONG);
+        glass::frost(&mut c, self.panel, RADIUS, Material::Elevated);
+        glass::rim(&mut c, self.panel, RADIUS, 60);
 
         // Header.
         let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);

@@ -8,6 +8,7 @@ use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
 
+use super::glass::{self, Material};
 use super::icons::{self, Glyph};
 use super::theme::{Fonts, Theme, metrics, palette};
 
@@ -136,11 +137,11 @@ pub fn tooltip_rect(anchor: Rect, text: &str, bounds: Rect) -> Rect {
 /// Callers own the delay and pass the anchor of the control they are hovering;
 /// this function performs only clipping, placement and painting. It never
 /// changes focus or app state, so it is safe to call from any paint path.
-pub fn tooltip(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, theme: &Theme) -> Rect {
+pub fn tooltip(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, _theme: &Theme) -> Rect {
     let card = tooltip_rect(anchor, text, bounds);
-    c.fill_rounded_rect(card.translate(0, 2), 6, Color::BLACK.with_alpha(80));
-    c.fill_rounded_rect(card, 6, palette::SURFACE_RAISED);
-    c.stroke_rounded_rect(card, 6, 1, theme.accent.with_alpha(150));
+    c.fill_rounded_rect(card.translate(0, 3).outset(1), 9, Color::BLACK.with_alpha(60));
+    glass::frost(c, card, 8, Material::Elevated);
+    glass::rim(c, card, 8, 56);
     c.draw_text_in(Fonts::SMALL, card.inset_xy(9, 0), Align::Left, text, palette::TEXT);
     card
 }

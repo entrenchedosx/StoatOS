@@ -147,7 +147,9 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | Cursor shapes | PARTIAL | Arrow, Hand, IBeam, H/V/diagonal resize, Move, Drag, Copy, No and Busy sprites and hit-test routing; no QEMU assertion of the rendered cursor image |
 | Window clipping / repainting correctness | WORKING | damage tracking property-tested; overlapping windows verified visually |
 | Multiple monitors, HiDPI scaling, GPU acceleration | NOT IMPLEMENTED | |
-| Window animations, translucency of windows | NOT IMPLEMENTED | |
+| Frosted glass (blurred, tinted copy of the scene behind windows, dock, panel, launcher, menus, tooltips, notifications) | WORKING | CPU rendering with a 4 or 8 px grid blur; host-tested for seams and bounds; real screenshots at 512 and 128 MiB in [TIGERGLASS.md](TIGERGLASS.md). Quality tiers Full/Balanced/Lite chosen from RAM or in Settings. No GPU. A drag frame takes about 70-120 ms under TCG; hardware speed is unmeasured |
+| Window open fade, Reduce motion setting | PARTIAL | time-based 160 ms fade; under TCG it paints 2-4 frames and finishes in 160-340 ms (not smooth in emulation); no other animations |
+| Light theme | NOT IMPLEMENTED | dark palette only |
 
 ## Desktop applications
 

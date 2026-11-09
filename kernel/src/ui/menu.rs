@@ -13,6 +13,7 @@ use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
 use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 
+use crate::ui::glass::{self, Material};
 use crate::ui::theme::{Fonts, Theme, palette};
 
 const ITEM_H: i32 = 28;
@@ -211,9 +212,10 @@ impl ContextMenu {
         if !self.open {
             return;
         }
-        canvas.fill_rounded_rect(self.rect.translate(0, 3).outset(1), 8, Color::BLACK.with_alpha(110));
-        canvas.fill_rounded_rect(self.rect, 8, palette::SURFACE_RAISED);
-        canvas.stroke_rounded_rect(self.rect, 8, 1, palette::BORDER_STRONG);
+        canvas.fill_rounded_rect(self.rect.translate(0, 4).outset(2), 12, Color::BLACK.with_alpha(46));
+        canvas.fill_rounded_rect(self.rect.translate(0, 2).outset(1), 10, Color::BLACK.with_alpha(70));
+        glass::frost(canvas, self.rect, 10, Material::Elevated);
+        glass::rim(canvas, self.rect, 10, 58);
         for (index, item) in self.items.iter().enumerate() {
             let rect = self.item_rect(index);
             if item.separator {

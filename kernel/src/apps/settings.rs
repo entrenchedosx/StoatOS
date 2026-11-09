@@ -13,7 +13,7 @@ use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Button, Key, PointerEvent, PointerKind};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::desktop::settings::{CONFIG_PATH, POINTER_SPEED_RANGE};
+use crate::desktop::settings::{CONFIG_PATH, GlassQuality, POINTER_SPEED_RANGE};
 use crate::ui::theme::{ACCENT_PRESETS, Fonts, palette};
 use crate::ui::wallpaper::WallpaperStyle;
 use crate::ui::widgets;
@@ -26,6 +26,8 @@ enum Target {
     Wallpaper(usize),
     DesktopIcons,
     Clock24h,
+    ReduceMotion,
+    Glass(usize),
     Slider,
 }
 
@@ -34,7 +36,9 @@ struct Layout {
     cards: [Rect; 3],
     icons_toggle: Rect,
     clock_toggle: Rect,
+    motion_toggle: Rect,
     slider: Rect,
+    glass: [Rect; 4],
 }
 
 impl Layout {
@@ -48,7 +52,13 @@ impl Layout {
             cards,
             icons_toggle: toggle(292),
             clock_toggle: toggle(332),
-            slider: Rect::new(MARGIN, 408, size.w - 2 * MARGIN - 70, 20),
+            motion_toggle: toggle(372),
+            slider: Rect::new(MARGIN, 448, size.w - 2 * MARGIN - 70, 20),
+            glass: {
+                let gap = 8;
+                let width = (size.w - 2 * MARGIN - 3 * gap) / 4;
+                core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * (width + gap), 528, width, 32))
+            },
         }
     }
 
@@ -60,6 +70,8 @@ impl Layout {
             .or_else(|| self.cards.iter().position(|r| r.contains(p)).map(Target::Wallpaper))
             .or_else(|| self.icons_toggle.outset(4).contains(p).then_some(Target::DesktopIcons))
             .or_else(|| self.clock_toggle.outset(4).contains(p).then_some(Target::Clock24h))
+            .or_else(|| self.motion_toggle.outset(4).contains(p).then_some(Target::ReduceMotion))
+            .or_else(|| self.glass.iter().position(|r| r.contains(p)).map(Target::Glass))
             .or_else(|| grow_y(self.slider, 8).contains(p).then_some(Target::Slider))
     }
 }
@@ -103,6 +115,8 @@ impl SettingsApp {
             Target::Wallpaper(i) => ctx.settings.wallpaper = WallpaperStyle::ALL[i],
             Target::DesktopIcons => ctx.settings.show_desktop_icons = !ctx.settings.show_desktop_icons,
             Target::Clock24h => ctx.settings.clock_24h = !ctx.settings.clock_24h,
+            Target::ReduceMotion => ctx.settings.reduce_motion = !ctx.settings.reduce_motion,
+            Target::Glass(i) => ctx.settings.glass = GlassQuality::ALL[i],
             Target::Slider => {
                 self.dragging_slider = true;
                 self.set_slider(x, ctx);
@@ -231,14 +245,15 @@ impl App for SettingsApp {
         for (rect, label, on, target) in [
             (layout.icons_toggle, "Show desktop shortcuts", settings.show_desktop_icons, Target::DesktopIcons),
             (layout.clock_toggle, "24-hour clock", settings.clock_24h, Target::Clock24h),
+            (layout.motion_toggle, "Reduce motion (no window animations)", settings.reduce_motion, Target::ReduceMotion),
         ] {
             canvas.draw_text_in(Fonts::BODY, Rect::new(MARGIN, rect.y, rect.x - MARGIN, rect.h), Align::Left, label, palette::TEXT);
             widgets::toggle(canvas, rect, on, self.hover == Some(target), theme);
         }
 
         // Pointer.
-        canvas.hline(MARGIN, 376, self.size.w - 2 * MARGIN, palette::BORDER);
-        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 384), "Pointer", palette::TEXT);
+        canvas.hline(MARGIN, 416, self.size.w - 2 * MARGIN, palette::BORDER);
+        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 424), "Pointer", palette::TEXT);
         let (lo, hi) = POINTER_SPEED_RANGE;
         let slider = layout.slider;
         let track = Rect::new(slider.x, slider.y + slider.h / 2 - 3, slider.w, 6);
@@ -257,6 +272,17 @@ impl App for SettingsApp {
             &label,
             palette::TEXT,
         );
+
+        // Glass quality.
+        canvas.hline(MARGIN, 484, self.size.w - 2 * MARGIN, palette::BORDER);
+        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 492), "Glass quality", palette::TEXT);
+        for (i, quality) in GlassQuality::ALL.into_iter().enumerate() {
+            let rect = layout.glass[i];
+            let selected = settings.glass == quality;
+            let hover = self.hover == Some(Target::Glass(i));
+            let kind = if selected { widgets::ButtonKind::Primary } else { widgets::ButtonKind::Normal };
+            widgets::button(canvas, rect, quality.name(), kind, widgets::Interaction::new(hover, false), theme);
+        }
 
         // Say what is true of this boot: /home is only persistent when the data
         // disk mounted. Ask about the mount, not the config file, which does
