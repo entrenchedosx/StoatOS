@@ -17,7 +17,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use tiger_protocol::caps;
 use x86_64::{
     PhysAddr, PrivilegeLevel,
@@ -896,16 +896,43 @@ fn shell_request(request: crate::apps::Request) -> Result<i64, i64> {
     Ok(0)
 }
 
-/// The Terminal runs external programs through this call. The kernel-hosted
-/// legacy desktop has no per-process descriptors of its own to hand to a child,
-/// so it reports that instead of pretending.
-pub fn exec(
-    _stages: &[tiger_util::exec::Stage],
-    _cwd: &str,
-    _stdin_path: Option<&str>,
-    _timeout_ms: Option<u64>,
-) -> Result<tiger_util::exec::ExecResult, String> {
+/// A foreground program started by the Terminal. The kernel-hosted legacy
+/// desktop has no per-process descriptors to hand a child, so no value of this type exists
+/// there: [`start_job`] always fails.
+pub struct Job {
+    _never: core::convert::Infallible,
+}
+
+pub struct JobEnd {
+    pub statuses: Vec<i64>,
+}
+
+pub fn start_job(_stages: &[tiger_util::exec::Stage], _cwd: &str, _stdin_path: Option<&str>, _env: &[String]) -> Result<Job, String> {
     Err(String::from("external programs need the isolated desktop (not available in --legacy mode)"))
+}
+
+impl Job {
+    pub fn read(&mut self, _out: &mut Vec<u8>, _limit: usize) -> bool {
+        match self._never {}
+    }
+    pub fn send(&mut self, _bytes: &[u8]) {
+        match self._never {}
+    }
+    pub fn accepts_input(&self) -> bool {
+        match self._never {}
+    }
+    pub fn close_input(&mut self) {
+        match self._never {}
+    }
+    pub fn elapsed_ms(&self) -> u64 {
+        match self._never {}
+    }
+    pub fn kill(&mut self) {
+        match self._never {}
+    }
+    pub fn finish(self) -> JobEnd {
+        match self._never {}
+    }
 }
 
 pub fn kill(pid: u64) -> Result<(), &'static str> {
@@ -1053,6 +1080,38 @@ fn user_mutable_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
 }
 
 /// Fails with `EPERM` unless the running process holds `capability`.
+/// Notices any process may post per window of [`NOTICE_WINDOW_MS`].
+const NOTICE_BUDGET: u32 = 6;
+const NOTICE_WINDOW_MS: u64 = 10_000;
+static NOTICE_WINDOW_START: AtomicU64 = AtomicU64::new(0);
+static NOTICE_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// ABI 1.3 `NOTIFY(title, title_len, message, message_len)`. Text is copied and
+/// bounded; a flood is dropped (reported as success) rather than filling the
+/// screen, because a notification is advice and never a delivery guarantee.
+fn notify_call(s: &Scheduler, title_ptr: u64, title_len: u64, message_ptr: u64, message_len: u64) -> Result<i64, i64> {
+    if title_len == 0 || title_len > 64 || message_len > 180 {
+        return Err(-22);
+    }
+    let title = user_bytes(s, title_ptr, title_len)?;
+    let message = user_bytes(s, message_ptr, message_len)?;
+    let title = core::str::from_utf8(&title).map_err(|_| -22i64)?;
+    let message = core::str::from_utf8(&message).map_err(|_| -22i64)?;
+    if title.chars().any(char::is_control) || message.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(-22);
+    }
+    let now = crate::time::uptime_ms();
+    if now.saturating_sub(NOTICE_WINDOW_START.load(Ordering::Relaxed)) >= NOTICE_WINDOW_MS {
+        NOTICE_WINDOW_START.store(now, Ordering::Relaxed);
+        NOTICE_COUNT.store(0, Ordering::Relaxed);
+    }
+    if NOTICE_COUNT.fetch_add(1, Ordering::Relaxed) >= NOTICE_BUDGET {
+        return Ok(0);
+    }
+    crate::gui::notify(title, message);
+    Ok(0)
+}
+
 fn require(s: &Scheduler, capability: u32) -> Result<(), i64> {
     let leader = s.leader_index(s.current).ok_or(EPERM)?;
     if s.tasks[leader].caps & capability == capability { Ok(()) } else { Err(EPERM) }
@@ -1140,6 +1199,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             0 => Ok(1),
             57..=72 => posix::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             73..=88 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            89 => notify_call(&s, a, b, c, d),
             1 => {
                 let bytes = user_bytes(&s, a, b)?;
                 let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;

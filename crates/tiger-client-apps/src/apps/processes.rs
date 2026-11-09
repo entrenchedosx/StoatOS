@@ -162,6 +162,8 @@ pub struct Processes {
     size: Size,
     /// Processes this application started; they are ended when it exits.
     started: Vec<u64>,
+    /// The process whose End request is waiting for a second press.
+    confirm_end: Option<u64>,
 }
 
 impl Default for Processes {
@@ -183,6 +185,7 @@ impl Processes {
             notice: String::new(),
             size: AppKind::Status.default_size(),
             started: Vec::new(),
+            confirm_end: None,
         };
         app.refresh();
         app
@@ -210,11 +213,22 @@ impl Processes {
     }
 
     fn select_index(&mut self, index: usize) {
-        self.selected_pid = self.rows.get(index).map(|row| row.pid);
+        let pid = self.rows.get(index).map(|row| row.pid);
+        if pid != self.selected_pid && self.confirm_end.take().is_some() {
+            self.notice = String::from("End cancelled");
+        }
+        self.selected_pid = pid;
     }
 
     fn end_selected(&mut self) {
-        let Some(pid) = self.selected().filter(|_| self.end.enabled).map(|row| row.pid) else { return };
+        let Some((pid, name)) = self.selected().filter(|_| self.end.enabled).map(|row| (row.pid, row.name.clone())) else { return };
+        // Ending a process loses its unsaved work: ask once.
+        if self.confirm_end != Some(pid) {
+            self.confirm_end = Some(pid);
+            self.notice = format!("End PID {pid} ({name})? Press End Process or Delete again to confirm; select another row to cancel");
+            return;
+        }
+        self.confirm_end = None;
         self.notice = match crate::process::kill_code(pid) {
             Ok(()) => format!("Ended PID {pid}"),
             Err(code) => format!("Cannot end PID {pid}: {}", explain_error(code)),

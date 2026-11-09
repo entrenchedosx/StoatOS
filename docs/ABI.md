@@ -1,7 +1,9 @@
-# TigerOS userspace ABI 1.2
+# TigerOS userspace ABI 1.3
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 3** (the 0.8 desktop-usability work) adds call 89, `NOTIFY`, and
+feature bit 9 (`NOTIFICATIONS`); see [ABI 1.3](#abi-13-notify) below.
 **Minor version 2** (TigerOS 0.8) adds calls 73-88 for IPv4 sockets, DNS and
 interface reporting, and sets feature bit 8 (`NETWORKING`). See
 [docs/NETWORKING.md](NETWORKING.md) for the socket address forms, timeout and
@@ -369,6 +371,23 @@ the point where a system call cannot allocate: its allocation fails with `-12` w
 working. Kernel buffers for user data are allocated fallibly. A process that crashes is ended with status
 128 plus the CPU exception vector and everything it held is released; `c-fdleak`, `c-crash` and `c-lowmem`
 in `cargo xtask ctest` check this inside the guest.
+
+## ABI 1.3: NOTIFY
+
+| Call | Number | Arguments | Result |
+| --- | --- | --- | --- |
+| `NOTIFY` | 89 | `rdi` title pointer, `rsi` title length, `rdx` message pointer, `r10` message length | 0, or `-22` (`EINVAL`) |
+
+Posts a notification card above the taskbar (the same cards the kernel uses for
+"Cannot open application" or a storage reset). The title is 1-64 bytes and the
+message 0-180 bytes, both UTF-8 without control characters (a message may contain
+newlines); anything else is `EINVAL` and a bad pointer is `EFAULT`. Notifications are advice,
+not a delivery guarantee: the kernel accepts at most 6 per 10 seconds for the whole
+system and silently drops the rest (the call still returns 0), and the desktop folds
+identical consecutive notices into one card. No capability is required, because a
+notice can only show text; the budget stops a misbehaving program from covering the
+screen. Native Rust programs call `tiger_rt::notify(title, message)`; C headers define
+`TIGER_SYS_NOTIFY`. `ABI_INFO` reports minor version 3 and feature mask `0x3ff`.
 
 ## Executable and memory contract
 

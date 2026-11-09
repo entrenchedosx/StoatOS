@@ -363,7 +363,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
 
     focus(&mut d, files)?;
     let mark = d.mark();
-    d.qmp.send_key(&["f2"], 40)?;
+    d.qmp.send_key(&["ctrl", "n"], 40)?;
     d.qmp.type_text("smoke02-dir")?;
     d.qmp.send_key(&["ret"], 40)?;
     d.expect("userspace Files creates a persistent directory", mark, "files: created /home/tiger/smoke02-dir");
@@ -376,7 +376,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // A binary file type has no associated application: Enter must not open it
     // in the text editor.
     let mark = d.mark();
-    d.qmp.send_key(&["ctrl", "n"], 40)?;
+    d.qmp.send_key(&["ctrl", "shift", "n"], 40)?;
     d.qmp.type_text("assoc.png")?;
     d.qmp.send_key(&["ret"], 40)?;
     d.expect("userspace Files creates a file", mark, "files: created /home/tiger/assoc.png");
@@ -761,6 +761,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     });
     if let Some(worker) = worker {
         let mark = d.mark();
+        // Ending a process asks for confirmation: the second press ends it.
+        d.qmp.send_key(&["delete"], 40)?;
+        std::thread::sleep(Duration::from_millis(200));
         d.qmp.send_key(&["delete"], 40)?;
         d.expect(
             "Processes ends the selected child through the kill syscall",

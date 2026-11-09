@@ -10,6 +10,7 @@ use tiger_gfx::color::Color;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Key, KeyEvent, PointerEvent, PointerKind};
 use tiger_util::cmdline;
+use tiger_util::exec::{MAX_OUTPUT, describe_status};
 use tiger_util::lineedit::LineEditor;
 use tiger_util::scroll;
 use tiger_vfs::{NodeKind, path};
@@ -80,10 +81,52 @@ fn wrap(line: &Line, cols: usize) -> Vec<Vec<Span>> {
     rows
 }
 
+/// A foreground program (or pipeline) the Terminal is running. Its output is
+/// polled from the event loop, so the desktop stays responsive and the program
+/// can read what the user types.
+struct RunningJob {
+    job: crate::process::Job,
+    stages: usize,
+    redirect: Option<cmdline::Redirect>,
+    /// Output kept for a `>` redirection instead of being shown.
+    captured: Vec<u8>,
+    /// Temporary file holding a builtin's output that feeds the first stage.
+    temporary: Option<String>,
+    first_line: Option<String>,
+    command: String,
+    /// Set when the first output byte has been seen (for the start-up figure).
+    saw_output: bool,
+    /// When a typed line was sent and no output has come back yet.
+    input_sent_ms: Option<u64>,
+}
+
+/// Largest output kept for a redirection.
+const MAX_CAPTURE: usize = 16 * MAX_OUTPUT;
+/// Output bytes taken from a program per event-loop pass, so a program that
+/// prints without end cannot starve the window's input.
+const PUMP_BYTES: usize = 16 * 1024;
+const BLINK_MS: u64 = 530;
+
+fn default_vars() -> Vec<(String, String)> {
+    [("HOME", HOME), ("USER", "tiger"), ("PATH", "/bin:/home/tiger/bin"), ("TERM", "tiger"), ("SHELL", "/bin/tiger-terminal")]
+        .into_iter()
+        .map(|(name, value)| (String::from(name), String::from(value)))
+        .collect()
+}
+
 pub struct Terminal {
     lines: Vec<Line>,
     editor: LineEditor,
     cwd: String,
+    vars: Vec<(String, String)>,
+    /// Exit status of the last foreground command (`$?`).
+    last_status: i64,
+    job: Option<RunningJob>,
+    /// Output of the running program since its last newline (a prompt).
+    partial: String,
+    /// Bytes of an unfinished UTF-8 sequence at the end of the last read.
+    utf8_tail: Vec<u8>,
+    last_blink_ms: u64,
     /// Visual rows the view is scrolled up from the bottom.
     scroll_back: usize,
     size: Size,
@@ -103,6 +146,12 @@ impl Terminal {
             lines: Vec::new(),
             editor: LineEditor::new(),
             cwd: String::from(HOME),
+            vars: default_vars(),
+            last_status: 0,
+            job: None,
+            partial: String::new(),
+            utf8_tail: Vec::new(),
+            last_blink_ms: 0,
             scroll_back: 0,
             size: AppKind::Terminal.default_size(),
             blink: true,
@@ -136,6 +185,19 @@ impl Terminal {
         }
     }
 
+    /// What precedes the text being typed: the shell prompt, or, while a
+    /// program runs, the unfinished line it printed (its own prompt).
+    fn input_prefix(&self) -> Vec<Span> {
+        if self.job.is_some() { alloc::vec![Span::new(self.partial.clone(), palette::TERM_TEXT)] } else { self.prompt_spans() }
+    }
+
+    fn lookup(&self, name: &str) -> Option<String> {
+        if name == "?" {
+            return Some(alloc::format!("{}", self.last_status));
+        }
+        commands::var(&self.vars, name).map(String::from)
+    }
+
     fn prompt_spans(&self) -> Vec<Span> {
         alloc::vec![
             Span::new("tiger@tigeros", palette::TERM_OK),
@@ -157,35 +219,74 @@ impl Terminal {
         echo.push(Span::new(text.clone(), palette::TERM_TEXT));
         self.push(Line { spans: echo });
 
-        let command = match cmdline::parse(&text) {
+        let parsed = cmdline::parse_with(&text, &|name| self.lookup(name));
+        let command = match parsed {
             Ok(c) => c,
-            Err(e) => return self.push(Line::plain(alloc::format!("parse error: {e}"), palette::TERM_ERROR)),
+            Err(e) => {
+                self.last_status = 2;
+                return self.push(Line::plain(alloc::format!("parse error: {e}"), palette::TERM_ERROR));
+            }
         };
         if command.args.is_empty() {
+            return;
+        }
+        // NAME=value on its own sets a variable.
+        if command.args.len() == 1
+            && command.pipe.is_empty()
+            && command.redirect.is_none()
+            && command.input.is_none()
+            && let Some((name, value)) = command.args[0].split_once('=')
+            && commands::valid_name(name)
+        {
+            commands::set_var(&mut self.vars, name, value);
+            self.last_status = 0;
             return;
         }
         crate::log::info!("terminal", "exec: {text}");
 
         let mut out = Out::new();
-        let mut status: Option<(String, bool)> = None;
+        let mut pending: Option<(commands::ExternalPlan, commands::JobInput)> = None;
+        let mut builtin_ran = false;
         let history: Vec<String> = self.editor.history().to_vec();
         let flow = {
-            let mut shell = Shell { cwd: &mut self.cwd, history: &history, ctx };
+            let mut shell = Shell { cwd: &mut self.cwd, history: &history, ctx, vars: &mut self.vars };
             match commands::external_plan(&command, shell.cwd) {
                 Some(Ok(plan)) => {
-                    status = commands::run_external(&plan, &mut shell, &mut out);
+                    if let Some(input) = commands::prepare_input(&plan, &mut shell, &mut out) {
+                        pending = Some((plan, input));
+                    }
                     Flow::Continue
                 }
                 Some(Err(message)) => {
                     out.error(message);
                     Flow::Continue
                 }
-                None => commands::run(&command.args, &mut shell, &mut out),
+                None => {
+                    builtin_ran = true;
+                    commands::run(&command.args, &mut shell, &mut out)
+                }
             }
         };
         if flow == Flow::ClearScreen {
             self.lines.clear();
+            self.last_status = 0;
             return;
+        }
+        // A builtin's status is 0 unless it reported an error line.
+        let failed = out.lines.iter().any(|line| line.spans.iter().any(|span| span.color == palette::TERM_ERROR));
+        if let Some(first) = out.lines.iter().find(|line| line.spans.iter().any(|span| span.color == palette::TERM_ERROR)) {
+            let text: String = first.spans.iter().map(|span| span.text.as_str()).collect();
+            crate::log::info!("terminal", "error shown: {text}");
+        }
+        if builtin_ran || pending.is_none() {
+            self.last_status = if failed { 1 } else { 0 };
+        }
+        if let Some((plan, input)) = pending {
+            self.begin_job(&text, plan, input, command.redirect.clone());
+            // Lines already in `out` (none for a job that started) are shown below.
+            if self.job.is_some() {
+                return;
+            }
         }
 
         match command.redirect {
@@ -197,6 +298,7 @@ impl Terminal {
                     })
                 });
                 if let Err(e) = result {
+                    self.last_status = 1;
                     self.push(Line::plain(alloc::format!("{}: {e}", redirect.target), palette::TERM_ERROR));
                 }
             }
@@ -206,8 +308,210 @@ impl Terminal {
                 }
             }
         }
-        if let Some((line, ok)) = status {
-            self.push(Line::plain(line, if ok { palette::TEXT_DIM } else { palette::TERM_ERROR }));
+    }
+
+    /// Starts a program or pipeline in the foreground.
+    fn begin_job(&mut self, text: &str, plan: commands::ExternalPlan, input: commands::JobInput, redirect: Option<cmdline::Redirect>) {
+        let mut env: Vec<String> = self.vars.iter().map(|(name, value)| alloc::format!("{name}={value}")).collect();
+        env.push(alloc::format!("PWD={}", self.cwd));
+        match crate::process::start_job(&plan.stages, &self.cwd, input.path.as_deref(), &env) {
+            Ok(job) => {
+                crate::log::info!("terminal", "foreground program started: {text}");
+                self.partial.clear();
+                self.utf8_tail.clear();
+                self.job = Some(RunningJob {
+                    job,
+                    stages: plan.stages.len(),
+                    redirect,
+                    captured: Vec::new(),
+                    temporary: input.temporary,
+                    first_line: None,
+                    command: String::from(text),
+                    saw_output: false,
+                    input_sent_ms: None,
+                });
+            }
+            Err(message) => {
+                if let Some(temporary) = input.temporary {
+                    let _ = crate::fs::with(|v| v.remove(&temporary));
+                }
+                self.last_status = 126;
+                crate::log::info!("terminal", "error shown: {message}");
+                self.push(Line::plain(message, palette::TERM_ERROR));
+            }
+        }
+    }
+
+    /// Moves what the running program has written into the transcript and
+    /// notices when it has ended. Returns whether anything changed.
+    fn pump(&mut self, ctx: &mut AppCtx) -> bool {
+        let Some(running) = self.job.as_mut() else { return false };
+        let mut bytes = Vec::new();
+        let ended = running.job.read(&mut bytes, PUMP_BYTES);
+        let mut changed = !bytes.is_empty();
+        if !bytes.is_empty() {
+            // Latency figures for the performance report (guest clock).
+            if let Some(running) = self.job.as_mut() {
+                if !running.saw_output {
+                    running.saw_output = true;
+                    crate::log::info!("terminal", "perf: first output {} ms after the program started", running.job.elapsed_ms());
+                }
+                if let Some(sent) = running.input_sent_ms.take() {
+                    crate::log::info!(
+                        "terminal",
+                        "perf: program reply {} ms after the typed line was sent",
+                        ctx.now_ms.saturating_sub(sent)
+                    );
+                }
+            }
+            self.absorb(bytes);
+        }
+        if ended {
+            self.finish_job(ctx);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Appends program output: text becomes transcript lines (the unfinished
+    /// last line stays in `partial`), or is kept for a redirection.
+    fn absorb(&mut self, bytes: Vec<u8>) {
+        let Some(running) = self.job.as_mut() else { return };
+        if running.redirect.is_some() {
+            let room = MAX_CAPTURE.saturating_sub(running.captured.len());
+            running.captured.extend_from_slice(&bytes[..bytes.len().min(room)]);
+            return;
+        }
+        self.utf8_tail.extend_from_slice(&bytes);
+        let valid = match core::str::from_utf8(&self.utf8_tail) {
+            Ok(_) => self.utf8_tail.len(),
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            Err(_) => self.utf8_tail.len(),
+        };
+        let text = String::from_utf8_lossy(&self.utf8_tail[..valid]).into_owned();
+        self.utf8_tail.drain(..valid);
+        for ch in text.chars() {
+            match ch {
+                '\n' => {
+                    let line = core::mem::take(&mut self.partial);
+                    if let Some(running) = self.job.as_mut() {
+                        running.first_line.get_or_insert_with(|| line.chars().take(160).collect());
+                    }
+                    self.push(Line::plain(line, palette::TERM_TEXT));
+                }
+                '\r' => {}
+                '\t' => {
+                    let next = (self.partial.chars().count() / 8 + 1) * 8;
+                    while self.partial.chars().count() < next {
+                        self.partial.push(' ');
+                    }
+                }
+                c => self.partial.push(c),
+            }
+            if self.partial.chars().count() >= 4096 {
+                let line = core::mem::take(&mut self.partial);
+                self.push(Line::plain(line, palette::TERM_TEXT));
+            }
+        }
+    }
+
+    /// The program's output closed: collect its status and report it.
+    fn finish_job(&mut self, ctx: &mut AppCtx) {
+        let Some(running) = self.job.take() else { return };
+        let RunningJob { job, stages, redirect, captured, temporary, first_line, command, .. } = running;
+        let end = job.finish();
+        if let Some(temporary) = temporary {
+            let _ = crate::fs::with(|v| v.remove(&temporary));
+        }
+        if !self.partial.is_empty() {
+            let line = core::mem::take(&mut self.partial);
+            self.push(Line::plain(line, palette::TERM_TEXT));
+        }
+        let status = end.statuses.last().copied().unwrap_or(-1);
+        let mut line = describe_status(status);
+        if end.statuses.len() > 1 {
+            let all: Vec<String> = end.statuses.iter().map(|s| alloc::format!("{s}")).collect();
+            line.push_str(&alloc::format!(" [stages: {}]", all.join(" ")));
+        }
+        let first = first_line
+            .or_else(|| String::from_utf8_lossy(&captured).lines().next().map(|l| l.trim_end_matches('\r').chars().take(160).collect()));
+        if let Some(first) = first {
+            // Programs write to a pipe, not the log; this keeps the first line of
+            // their output in the system log for diagnostics and automated checks.
+            crate::log::info!("terminal", "output: {first}");
+        }
+        crate::log::info!("terminal", "ran {stages} program(s): {line}");
+        let mut ok = status == 0;
+        if let Some(redirect) = redirect {
+            let result = path::normalize(&self.cwd, &redirect.target).and_then(|full| {
+                crate::fs::with(|v| if redirect.append { v.append_file(&full, &captured) } else { v.write_file(&full, &captured) })
+            });
+            match result {
+                Ok(()) => crate::log::info!("terminal", "redirected {} byte(s) of '{command}' to {}", captured.len(), redirect.target),
+                Err(e) => {
+                    ok = false;
+                    self.push(Line::plain(alloc::format!("{}: {e}", redirect.target), palette::TERM_ERROR));
+                }
+            }
+        }
+        self.last_status = status;
+        // A program that finished while the user was elsewhere is worth a notice.
+        if !self.focused {
+            let name = command.split_whitespace().next().unwrap_or("program");
+            ctx.notify(if ok { "Program finished" } else { "Program failed" }, &alloc::format!("{name}: {line}"));
+        }
+        self.push(Line::plain(line, if ok { palette::TEXT_DIM } else { palette::TERM_ERROR }));
+    }
+
+    /// Keys while a program runs: they feed the program, not the shell.
+    /// Returns whether the key was fully handled.
+    fn job_key(&mut self, ev: KeyEvent, now_ms: u64) -> bool {
+        let ctrl = ev.modifiers.ctrl();
+        match ev.key {
+            Key::C if ctrl => {
+                crate::log::info!("terminal", "Ctrl+C ends the running program");
+                let mut echo = self.input_prefix();
+                echo.push(Span::new(self.editor.text(), palette::TERM_TEXT));
+                echo.push(Span::new("^C", palette::TERM_ERROR));
+                self.partial.clear();
+                self.push(Line { spans: echo });
+                self.editor.cancel();
+                if let Some(running) = self.job.as_mut() {
+                    running.job.kill();
+                }
+                true
+            }
+            Key::D if ctrl => {
+                if self.editor.is_empty() {
+                    crate::log::info!("terminal", "Ctrl+D closes the program's input");
+                    if let Some(running) = self.job.as_mut() {
+                        running.job.close_input();
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::Enter | Key::KeypadEnter => {
+                let typed = self.editor.text();
+                self.editor.cancel();
+                let mut echo = self.input_prefix();
+                echo.push(Span::new(typed.clone(), palette::TERM_TEXT));
+                self.partial.clear();
+                self.push(Line { spans: echo });
+                if let Some(running) = self.job.as_mut()
+                    && running.job.accepts_input()
+                {
+                    let mut line = typed.into_bytes();
+                    line.push(b'\n');
+                    crate::log::info!("terminal", "sent {} byte(s) of keyboard input to the running program", line.len());
+                    running.job.send(&line);
+                    running.input_sent_ms = Some(now_ms);
+                }
+                true
+            }
+            Key::Tab | Key::Up | Key::Down => true,
+            _ => false,
         }
     }
 
@@ -221,8 +525,14 @@ impl Terminal {
         let first_word = chars[..word_start].iter().all(|c| *c == ' ');
 
         let mut candidates: Vec<(String, bool)> = Vec::new(); // (completion text, is directory)
-        if first_word {
+        if first_word && !word.contains('/') {
             candidates.extend(commands::command_names().filter(|n| n.starts_with(&word)).map(|n| (String::from(n), false)));
+            for program in commands::installed_programs() {
+                if program.starts_with(&word) && !candidates.iter().any(|(known, _)| *known == program) {
+                    candidates.push((program, false));
+                }
+            }
+            candidates.sort();
         } else {
             let (dir_part, prefix) = match word.rfind('/') {
                 Some(i) => (&word[..=i], &word[i + 1..]),
@@ -283,6 +593,11 @@ impl Terminal {
         }
         let (_, _, _, rows) = self.metrics();
         let ctrl = ev.modifiers.ctrl();
+        if self.job.is_some() && self.job_key(ev, ctx.now_ms) {
+            self.scroll_back = 0;
+            self.blink = true;
+            return;
+        }
         if ctrl {
             match ev.key {
                 Key::C => {
@@ -356,11 +671,29 @@ impl App for Terminal {
     }
 
     fn title(&self) -> String {
-        alloc::format!("Terminal — {}", self.display_cwd())
+        match &self.job {
+            Some(running) => alloc::format!("Terminal — {} (running)", running.command.split_whitespace().next().unwrap_or("program")),
+            None => alloc::format!("Terminal — {}", self.display_cwd()),
+        }
     }
 
+    /// Frequent while a program runs so its output appears promptly; the slow
+    /// caret blink otherwise.
     fn tick_interval_ms(&self) -> Option<u64> {
-        Some(530)
+        Some(if self.job.is_some() { 25 } else { BLINK_MS })
+    }
+
+    fn request_close(&mut self, _now_ms: u64) -> bool {
+        if let Some(running) = self.job.as_mut() {
+            running.job.kill();
+        }
+        if let Some(running) = self.job.take() {
+            let _ = running.job.finish();
+            if let Some(temporary) = running.temporary {
+                let _ = crate::fs::with(|v| v.remove(&temporary));
+            }
+        }
+        true
     }
 
     fn cursor_at(&self, _p: Point) -> CursorKind {
@@ -380,12 +713,19 @@ impl App for Terminal {
             }
             AppEvent::Resized(size) => self.size = size,
             AppEvent::Tick => {
+                let mut changed = self.pump(ctx);
                 if self.focused {
-                    self.blink = !self.blink;
-                } else if self.blink {
-                    return;
-                } else {
+                    if ctx.now_ms.saturating_sub(self.last_blink_ms) >= BLINK_MS {
+                        self.blink = !self.blink;
+                        self.last_blink_ms = ctx.now_ms;
+                        changed = true;
+                    }
+                } else if !self.blink {
                     self.blink = true;
+                    changed = true;
+                }
+                if !changed {
+                    return;
                 }
             }
             AppEvent::Drag { .. } => {}
@@ -400,10 +740,10 @@ impl App for Terminal {
         let face = Fonts::MONO;
 
         // The prompt line (prompt + input) is the last logical line.
-        let mut prompt = self.prompt_spans();
+        let mut prompt = self.input_prefix();
         prompt.push(Span::new(self.editor.text(), palette::TERM_TEXT));
         let prompt_line = Line { spans: prompt };
-        let prompt_prefix: usize = self.prompt_spans().iter().map(|s| s.text.chars().count()).sum();
+        let prompt_prefix: usize = self.input_prefix().iter().map(|s| s.text.chars().count()).sum();
         let caret_index = prompt_prefix + self.editor.cursor();
 
         // Collect visual rows from the bottom until the view (plus scroll-back) is full.

@@ -7,6 +7,15 @@ capabilities, a persistent copy-on-write home, and the resource-exhaustion and
 hostile-client checks listed in [VALIDATION.md](VALIDATION.md). Items below are
 future work and must not be presented as existing capabilities.
 
+## Desktop usability
+
+* **Done in the 0.8 desktop work** ([DESKTOP_0.8.md](DESKTOP_0.8.md)): window snapping and Super shortcuts, Alt+Tab
+  by recency, resize from every edge, live interactive Terminal programs, Notes and Files data-safety fixes,
+  application notifications (ABI 1.3). Next: select and copy Terminal output, word wrap in Notes, one shared
+  text-input control for every application, an Alt+Tab switcher overlay, a breadcrumb bar and type-ahead in
+  Files, `;`/`&&`/globbing and job control in the shell, a real pty-like terminal device (so programs can see a
+  tty), and session management (log out).
+
 ## Scheduler and responsiveness
 
 * **Done in 0.4:** up to 16 threads per process (160 tasks total), per-thread

@@ -7,7 +7,7 @@ use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use tiger_input::{Button, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
 use tiger_util::scroll;
 use tiger_util::textbuf::{Pos, TextBuffer, TextHistory};
 use tiger_vfs::path;
@@ -15,6 +15,7 @@ use tiger_vfs::path;
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
 use crate::ui::cursor::CursorKind;
+use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, palette};
 use crate::ui::widgets::{self, ButtonKind, Interaction};
 
@@ -25,6 +26,33 @@ const HOME: &str = "/home/tiger";
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const TAB_WIDTH: usize = 4;
 const DOUBLE_CLICK_MS: u64 = 450;
+/// Typing pauses longer than this start a new undo step.
+const UNDO_PAUSE_MS: u64 = 1200;
+
+/// An action that needs a second press because it would lose data.
+#[derive(Clone, PartialEq, Eq)]
+enum Armed {
+    New,
+    Open(String),
+    Overwrite(String),
+}
+
+/// The kind of the last text edit, for grouping edits into undo steps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    Typing,
+    Backspace,
+    Delete,
+}
+
+/// The previous edit: a following edit of the same kind at the position where
+/// it left the cursor, soon enough, joins its undo step.
+#[derive(Clone, Copy)]
+struct EditRun {
+    kind: EditKind,
+    at_ms: u64,
+    cursor: Pos,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Focus {
@@ -91,6 +119,8 @@ pub struct Notes {
     path_text: String,
     /// Caret in the path field, as a character index.
     path_caret: usize,
+    /// The whole path is selected: typing or pasting replaces it.
+    path_selected: bool,
     /// File the buffer was loaded from / last saved to.
     file: Option<String>,
     focus: Focus,
@@ -105,9 +135,20 @@ pub struct Notes {
     hover: Option<Target>,
     pressed: Option<Target>,
     last_click: Option<(u64, Pos)>,
-    discard_armed: bool,
+    /// A second press of the same action confirms it: replacing the document
+    /// with another, starting a new one, or overwriting a different file.
+    armed: Option<Armed>,
     close_dialog: bool,
     close_discard: bool,
+    menu: ContextMenu,
+    last_edit: Option<EditRun>,
+    /// A failure to announce as a desktop notification after the current event.
+    pending_notice: Option<String>,
+    /// Shift state as of the last key event; the pointer carries no modifiers.
+    shift_down: bool,
+    /// Consecutive clicks on the same position (double click selects a word,
+    /// triple click a line).
+    click_run: u8,
 }
 
 impl Notes {
@@ -117,6 +158,7 @@ impl Notes {
             history: TextHistory::new(&TextBuffer::new()),
             path_text: format!("{HOME}/"),
             path_caret: HOME.len() + 1,
+            path_selected: false,
             file: None,
             focus: Focus::Editor,
             status: String::from("Ctrl+S saves to the path above. Ctrl+Z undoes; Ctrl+Y redoes."),
@@ -130,9 +172,14 @@ impl Notes {
             hover: None,
             pressed: None,
             last_click: None,
-            discard_armed: false,
+            armed: None,
             close_dialog: false,
             close_discard: false,
+            menu: ContextMenu::default(),
+            last_edit: None,
+            pending_notice: None,
+            shift_down: false,
+            click_run: 0,
         };
         if let Some(arg) = arg {
             notes.path_text = String::from(arg);
@@ -145,6 +192,11 @@ impl Notes {
     fn set_status(&mut self, tone: Tone, text: impl Into<String>) {
         self.tone = tone;
         self.status = text.into();
+        // Failures are logged too: they are what a user is told, and the
+        // automated desktop tests read them back from the serial console.
+        if tone == Tone::Error {
+            crate::log::info!("notes", "error shown: {}", self.status);
+        }
     }
 
     fn resolved_path(&self) -> Result<String, ()> {
@@ -156,6 +208,11 @@ impl Notes {
         let Ok(full) = self.resolved_path() else {
             return self.set_status(Tone::Error, "That is not a valid path");
         };
+        // Opening replaces the document: unsaved edits would be lost, so ask first.
+        if self.buffer.is_modified() && self.armed.as_ref() != Some(&Armed::Open(full.clone())) {
+            self.armed = Some(Armed::Open(full.clone()));
+            return self.set_status(Tone::Error, "Unsaved changes. Press Open again to discard them and open the file, or Save first.");
+        }
         let result = crate::fs::with(|vfs| {
             let meta = vfs.metadata(&full)?;
             if meta.kind == tiger_vfs::NodeKind::Directory {
@@ -177,7 +234,7 @@ impl Notes {
                 self.scroll_line = 0;
                 self.scroll_col = 0;
                 self.focus = Focus::Editor;
-                self.discard_armed = false;
+                self.armed = None;
                 self.set_status(Tone::Ok, format!("Opened {full} ({} bytes)", bytes.len()));
                 crate::log::info!("notes", "opened {full} ({} bytes) hash={:#x}", bytes.len(), content_hash(&bytes));
             }
@@ -189,33 +246,55 @@ impl Notes {
         let Ok(full) = self.resolved_path() else {
             return self.set_status(Tone::Error, "Enter a valid file path first");
         };
+        if self.path_text.trim().ends_with('/') || crate::fs::with(|vfs| vfs.is_dir(&full)) {
+            self.focus = Focus::Path;
+            return self.set_status(Tone::Error, "Type a file name after the folder path, then save");
+        }
+        // Saving under a different name must not silently replace another file.
+        let other_file_exists = self.file.as_deref() != Some(full.as_str()) && crate::fs::with(|vfs| vfs.exists(&full));
+        if other_file_exists && self.armed.as_ref() != Some(&Armed::Overwrite(full.clone())) {
+            self.armed = Some(Armed::Overwrite(full.clone()));
+            return self.set_status(Tone::Error, format!("{full} already exists. Press Save again to replace it."));
+        }
         let text = self.buffer.to_text();
         match crate::fs::with(|vfs| vfs.write_file(&full, text.as_bytes())) {
             Ok(()) => {
                 self.history.mark_saved(&mut self.buffer);
+                self.armed = None;
+                self.focus = Focus::Editor;
+                self.path_selected = false;
                 self.file = Some(full.clone());
                 self.path_text = full.clone();
                 self.path_caret = self.path_text.chars().count();
                 self.set_status(Tone::Ok, format!("Saved {full} ({} bytes)", text.len()));
                 crate::log::info!("notes", "saved {full} ({} bytes) hash={:#x}", text.len(), content_hash(text.as_bytes()));
             }
-            Err(e) => self.set_status(Tone::Error, format!("Cannot save {full}: {e}")),
+            Err(e) => {
+                // Unsaved work is at risk: make sure it is noticed.
+                self.pending_notice = Some(format!("Cannot save {full}: {e}"));
+                self.set_status(Tone::Error, format!("Cannot save {full}: {e}"))
+            }
         }
     }
 
     fn new_document(&mut self) {
-        if self.buffer.is_modified() && !self.discard_armed {
-            self.discard_armed = true;
+        if self.buffer.is_modified() && self.armed != Some(Armed::New) {
+            self.armed = Some(Armed::New);
             return self.set_status(Tone::Error, "Unsaved changes. Press New again to discard them, or Save first.");
         }
         self.buffer = TextBuffer::new();
         self.history = TextHistory::new(&self.buffer);
         self.file = None;
+        // The new document has no file yet: saving must ask for a name instead of
+        // silently overwriting the previous document.
+        self.path_text = format!("{HOME}/");
+        self.path_caret = self.path_text.chars().count();
+        self.last_edit = None;
         self.scroll_line = 0;
         self.scroll_col = 0;
-        self.discard_armed = false;
+        self.armed = None;
         self.focus = Focus::Editor;
-        self.set_status(Tone::Info, "New document");
+        self.set_status(Tone::Info, "New document. To save it, type a file name in the path box and press Ctrl+S");
     }
 
     fn close_dialog_rects(&self) -> (Rect, [Rect; 3]) {
@@ -304,17 +383,36 @@ impl Notes {
     /* -------------------------------------------------------------- input */
 
     fn key(&mut self, ev: KeyEvent, ctx: &mut AppCtx) {
+        self.shift_down = ev.modifiers.shift();
         if !ev.pressed {
             return;
+        }
+        if self.menu.is_open() {
+            let outcome = self.menu.on_key(ev);
+            if outcome == MenuEvent::Ignored {
+                self.menu.close();
+            } else {
+                return self.menu_event(outcome, ctx);
+            }
         }
         let m = ev.modifiers;
         // Shortcuts that work in both fields.
         if m.ctrl() {
             match ev.key {
+                Key::S if m.shift() => {
+                    // Save As: choose the path, then save to it.
+                    self.focus = Focus::Path;
+                    self.path_selected = false;
+                    self.path_caret = self.path_text.chars().count();
+                    self.set_status(Tone::Info, "Save As: edit the path above, then press Ctrl+S");
+                    return;
+                }
                 Key::S => return self.save(),
                 Key::N => return self.new_document(),
                 Key::O | Key::L => {
                     self.focus = Focus::Path;
+                    self.path_selected = true;
+                    self.path_caret = self.path_text.chars().count();
                     return;
                 }
                 _ => {}
@@ -328,9 +426,48 @@ impl Notes {
 
     fn path_key(&mut self, ev: KeyEvent) {
         let mut chars: alloc::vec::Vec<char> = self.path_text.chars().collect();
+        // Replaces the selection (if any) before an edit.
+        let replace_selection = |chars: &mut alloc::vec::Vec<char>, caret: &mut usize, selected: &mut bool| {
+            if core::mem::take(selected) {
+                chars.clear();
+                *caret = 0;
+            }
+        };
+        if ev.modifiers.ctrl() {
+            match ev.key {
+                Key::A => {
+                    self.path_selected = true;
+                    self.path_caret = chars.len();
+                }
+                Key::C if self.path_selected => clipboard::set(&self.path_text),
+                Key::X if self.path_selected => {
+                    clipboard::set(&self.path_text);
+                    replace_selection(&mut chars, &mut self.path_caret, &mut self.path_selected);
+                }
+                Key::V => {
+                    replace_selection(&mut chars, &mut self.path_caret, &mut self.path_selected);
+                    for c in clipboard::get().chars().filter(|c| !c.is_control()) {
+                        if chars.len() < 1024 {
+                            chars.insert(self.path_caret, c);
+                            self.path_caret += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.path_text = chars.into_iter().collect();
+            self.blink = true;
+            return;
+        }
         match ev.key {
             Key::Enter | Key::KeypadEnter => return self.open_path(),
-            Key::Escape | Key::Tab => self.focus = Focus::Editor,
+            Key::Escape | Key::Tab => {
+                self.focus = Focus::Editor;
+                self.path_selected = false;
+            }
+            Key::Backspace | Key::Delete if self.path_selected => {
+                replace_selection(&mut chars, &mut self.path_caret, &mut self.path_selected)
+            }
             Key::Backspace if self.path_caret > 0 => {
                 self.path_caret -= 1;
                 chars.remove(self.path_caret);
@@ -338,14 +475,29 @@ impl Notes {
             Key::Delete if self.path_caret < chars.len() => {
                 chars.remove(self.path_caret);
             }
-            Key::Left => self.path_caret = self.path_caret.saturating_sub(1),
-            Key::Right => self.path_caret = (self.path_caret + 1).min(chars.len()),
-            Key::Home => self.path_caret = 0,
-            Key::End => self.path_caret = chars.len(),
+            Key::Left => {
+                self.path_caret = self.path_caret.saturating_sub(1);
+                self.path_selected = false;
+            }
+            Key::Right => {
+                self.path_caret = (self.path_caret + 1).min(chars.len());
+                self.path_selected = false;
+            }
+            Key::Home => {
+                self.path_caret = 0;
+                self.path_selected = false;
+            }
+            Key::End => {
+                self.path_caret = chars.len();
+                self.path_selected = false;
+            }
             _ => {
                 if let Some(c) = ev.character.filter(|c| !c.is_control()) {
-                    chars.insert(self.path_caret, c);
-                    self.path_caret += 1;
+                    replace_selection(&mut chars, &mut self.path_caret, &mut self.path_selected);
+                    if chars.len() < 1024 {
+                        chars.insert(self.path_caret, c);
+                        self.path_caret += 1;
+                    }
                 }
             }
         }
@@ -353,7 +505,7 @@ impl Notes {
         self.blink = true;
     }
 
-    fn editor_key(&mut self, ev: KeyEvent, _ctx: &mut AppCtx) {
+    fn editor_key(&mut self, ev: KeyEvent, ctx: &mut AppCtx) {
         let m = ev.modifiers;
         let extend = m.shift();
         let rows = self.visible_rows() as isize;
@@ -370,7 +522,8 @@ impl Notes {
                     content_hash(self.buffer.to_text().as_bytes())
                 );
             }
-            self.discard_armed = false;
+            self.armed = None;
+            self.last_edit = None;
             return self.ensure_cursor_visible();
         }
         // Keep a snapshot only for keys which can edit. One key action (such
@@ -382,6 +535,8 @@ impl Notes {
                 || ev.character.is_some_and(|c| !c.is_control())
         };
         let before = editing.then(|| self.buffer.clone());
+        let cursor_before = self.buffer.cursor();
+        let had_selection = self.buffer.selection().is_some();
         if m.ctrl() {
             match ev.key {
                 Key::A => self.buffer.select_all(),
@@ -413,7 +568,8 @@ impl Notes {
             if let Some(before) = before {
                 self.history.record(before, &mut self.buffer);
             }
-            self.discard_armed = false;
+            self.last_edit = None;
+            self.armed = None;
             return self.ensure_cursor_visible();
         }
         match ev.key {
@@ -449,15 +605,77 @@ impl Notes {
             }
         }
         if let Some(before) = before {
-            self.history.record(before, &mut self.buffer);
+            // Plain typing, and runs of Backspace or Delete, are grouped: one
+            // undo step per word or burst, not per keystroke.
+            let kind = match ev.key {
+                Key::Backspace => Some(EditKind::Backspace),
+                Key::Delete => Some(EditKind::Delete),
+                _ if ev.character.is_some_and(|c| !c.is_control()) && ev.key != Key::Tab => Some(EditKind::Typing),
+                _ => None,
+            };
+            let starts_word = ev.character.is_some_and(|c| !c.is_whitespace())
+                && cursor_before.col > 0
+                && self.buffer.line(cursor_before.line).get(cursor_before.col - 1).is_some_and(|c| c.is_whitespace());
+            let merge = !had_selection
+                && !starts_word
+                && matches!((kind, self.last_edit), (Some(k), Some(run))
+                    if run.kind == k && run.cursor == cursor_before && ctx.now_ms.saturating_sub(run.at_ms) <= UNDO_PAUSE_MS);
+            self.history.record_merged(before, &mut self.buffer, merge);
+            self.last_edit = kind.map(|kind| EditRun { kind, at_ms: ctx.now_ms, cursor: self.buffer.cursor() });
+        } else {
+            self.last_edit = None;
         }
-        self.discard_armed = false;
+        self.armed = None;
         self.ensure_cursor_visible();
+    }
+
+    /// Context menu for the editor: what can be done with the selection and history.
+    fn open_menu(&mut self, anchor: Point) {
+        let has_selection = self.buffer.selection().is_some();
+        let selected = |item: MenuItem| if has_selection { item } else { item.disabled() };
+        let undo = MenuItem::new("Undo", "Ctrl+Z");
+        let redo = MenuItem::new("Redo", "Ctrl+Y");
+        let items = alloc::vec![
+            if self.history.can_undo() { undo } else { undo.disabled() },
+            if self.history.can_redo() { redo } else { redo.disabled() },
+            selected(MenuItem::new("Cut", "Ctrl+X")).separated(),
+            selected(MenuItem::new("Copy", "Ctrl+C")),
+            MenuItem::new("Paste", "Ctrl+V"),
+            MenuItem::new("Select all", "Ctrl+A").separated(),
+        ];
+        self.menu.open(items, anchor, Rect::new(0, 0, self.size.w, self.size.h));
+        let rect = self.menu.rect();
+        crate::log::info!("notes", "context menu opened at ({},{}) rect={},{},{},{}", anchor.x, anchor.y, rect.x, rect.y, rect.w, rect.h);
+    }
+
+    fn menu_event(&mut self, event: MenuEvent, ctx: &mut AppCtx) {
+        match event {
+            MenuEvent::Chosen(index) => {
+                crate::log::info!("notes", "context menu chose entry {index}");
+                let (key, modifiers) = match index {
+                    0 => (Key::Z, Modifiers::CTRL),
+                    1 => (Key::Y, Modifiers::CTRL),
+                    2 => (Key::X, Modifiers::CTRL),
+                    3 => (Key::C, Modifiers::CTRL),
+                    4 => (Key::V, Modifiers::CTRL),
+                    _ => (Key::A, Modifiers::CTRL),
+                };
+                self.focus = Focus::Editor;
+                self.editor_key(KeyEvent { key, pressed: true, repeat: false, modifiers, character: None }, ctx);
+            }
+            MenuEvent::Dismissed => crate::log::info!("notes", "context menu dismissed"),
+            MenuEvent::Ignored | MenuEvent::Changed => {}
+        }
+        ctx.invalidate();
     }
 
     fn pointer(&mut self, ev: PointerEvent, ctx: &mut AppCtx) {
         let p = Point::new(ev.x, ev.y);
         let layout = Layout::new(self.size);
+        if self.menu.is_open() {
+            let outcome = self.menu.on_pointer(ev);
+            return self.menu_event(outcome, ctx);
+        }
         match ev.kind {
             PointerKind::Move => {
                 let hover = layout.target_at(p);
@@ -465,16 +683,30 @@ impl Notes {
                     self.hover = hover;
                 }
                 if self.selecting && ev.buttons.left() {
+                    // Dragging past the top or bottom edge scrolls while extending.
+                    let (_, line_h, _) = self.metrics();
+                    if p.y < layout.editor.y && self.scroll_line > 0 {
+                        self.scroll_line -= 1;
+                    } else if p.y > layout.editor.bottom() - line_h / 2 {
+                        let max = scroll::max_offset(self.buffer.line_count() as i32, self.visible_rows() as i32);
+                        self.scroll_line = (self.scroll_line + 1).min(max as usize);
+                    }
                     let pos = self.pos_at(p);
                     self.buffer.set_cursor(pos, true);
-                    self.ensure_cursor_visible();
+                    self.blink = true;
                 }
+            }
+            PointerKind::ButtonDown(Button::Right) if layout.editor.contains(p) => {
+                self.focus = Focus::Editor;
+                self.selecting = false;
+                self.open_menu(p);
             }
             PointerKind::ButtonDown(Button::Left) => {
                 self.pressed = layout.target_at(p);
                 match self.pressed {
                     Some(Target::PathField) => {
                         self.focus = Focus::Path;
+                        self.path_selected = false;
                         let face = Fonts::BODY;
                         let rel = p.x - layout.path.x - 10;
                         let mut caret = 0;
@@ -492,18 +724,29 @@ impl Notes {
                     Some(Target::Editor) => {
                         self.focus = Focus::Editor;
                         let pos = self.pos_at(p);
-                        let double =
+                        let repeated =
                             matches!(self.last_click, Some((at, last)) if last == pos && ctx.now_ms.saturating_sub(at) <= DOUBLE_CLICK_MS);
-                        if double {
-                            self.buffer.set_cursor(pos, false);
-                            self.buffer.word_left(false);
-                            self.buffer.word_right(true);
-                            self.last_click = None;
-                        } else {
-                            self.buffer.set_cursor(pos, false);
-                            self.last_click = Some((ctx.now_ms, pos));
-                            self.selecting = true;
+                        self.click_run = if repeated { (self.click_run + 1).min(3) } else { 1 };
+                        self.last_click = Some((ctx.now_ms, pos));
+                        match self.click_run {
+                            2 => {
+                                self.buffer.set_cursor(pos, false);
+                                self.buffer.word_left(false);
+                                self.buffer.word_right(true);
+                            }
+                            3 => {
+                                // Triple click selects the whole line.
+                                self.buffer.set_cursor(Pos::new(pos.line, 0), false);
+                                self.buffer.end(true);
+                                self.click_run = 0;
+                            }
+                            _ => {
+                                // Shift+click extends the selection from the caret.
+                                self.buffer.set_cursor(pos, self.shift_down);
+                                self.selecting = true;
+                            }
                         }
+                        self.last_edit = None;
                         self.ensure_cursor_visible();
                     }
                     _ => {}
@@ -569,6 +812,10 @@ impl App for Notes {
         if layout.editor.contains(p) || layout.path.contains(p) { CursorKind::IBeam } else { CursorKind::Arrow }
     }
 
+    fn take_notice(&mut self) -> Option<(String, String)> {
+        self.pending_notice.take().map(|summary| (String::from("Document not saved"), summary))
+    }
+
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
         if self.close_dialog {
             match *event {
@@ -603,6 +850,11 @@ impl App for Notes {
             AppEvent::FocusChanged(focused) => {
                 self.window_focused = focused;
                 self.blink = true;
+                // Modifier releases seen elsewhere never reach this window, and a
+                // context menu must not stay open over a window that lost focus.
+                self.shift_down = false;
+                self.selecting = false;
+                self.menu.close();
             }
             AppEvent::Resized(size) => {
                 self.size = size;
@@ -627,6 +879,14 @@ impl App for Notes {
         let layout = Layout::new(self.size);
         let theme = ctx.theme;
         canvas.clear(palette::SURFACE);
+        self.paint_content(canvas, ctx, &layout);
+        self.menu.paint(canvas, theme);
+    }
+}
+
+impl Notes {
+    fn paint_content(&mut self, canvas: &mut Canvas, ctx: &PaintCtx, layout: &Layout) {
+        let theme = ctx.theme;
 
         // Toolbar.
         canvas.fill_rect(Rect::new(0, 0, self.size.w, TOOLBAR_H), palette::SURFACE_RAISED);
@@ -645,6 +905,9 @@ impl App for Notes {
             self.focus == Focus::Path && ctx.focused && self.blink,
             theme,
         );
+        if self.path_selected && self.focus == Focus::Path {
+            canvas.fill_rounded_rect(layout.path.inset_xy(8, 5), 3, theme.accent.with_alpha(65));
+        }
 
         // Editor.
         let editor = layout.editor;
@@ -774,5 +1037,99 @@ impl App for Notes {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::settings::Settings;
+
+    fn press(notes: &mut Notes, settings: &mut Settings, now: u64, key: Key, character: Option<char>, modifiers: Modifiers) {
+        let event = AppEvent::Key(KeyEvent { key, character, pressed: true, repeat: false, modifiers });
+        notes.on_event(&event, &mut AppCtx::new(now, settings));
+    }
+
+    fn type_text(notes: &mut Notes, settings: &mut Settings, start: u64, text: &str) -> u64 {
+        let mut now = start;
+        for c in text.chars() {
+            let key = if c == ' ' { Key::Space } else { Key::A };
+            press(notes, settings, now, key, Some(c), Modifiers::empty());
+            now += 30;
+        }
+        now
+    }
+
+    #[test]
+    fn typing_is_undone_a_word_at_a_time() {
+        let mut notes = Notes::new(None);
+        let mut settings = Settings::default();
+        let now = type_text(&mut notes, &mut settings, 0, "one two");
+        assert_eq!(notes.buffer.to_text(), "one two");
+        press(&mut notes, &mut settings, now, Key::Z, None, Modifiers::CTRL);
+        assert_eq!(notes.buffer.to_text(), "one ", "the last word goes first");
+        press(&mut notes, &mut settings, now, Key::Z, None, Modifiers::CTRL);
+        assert_eq!(notes.buffer.to_text(), "");
+    }
+
+    #[test]
+    fn a_pause_in_typing_starts_a_new_undo_step() {
+        let mut notes = Notes::new(None);
+        let mut settings = Settings::default();
+        let now = type_text(&mut notes, &mut settings, 0, "abc");
+        type_text(&mut notes, &mut settings, now + 5_000, "def");
+        press(&mut notes, &mut settings, now + 6_000, Key::Z, None, Modifiers::CTRL);
+        assert_eq!(notes.buffer.to_text(), "abc");
+    }
+
+    #[test]
+    fn redo_follows_a_grouped_undo() {
+        let mut notes = Notes::new(None);
+        let mut settings = Settings::default();
+        let now = type_text(&mut notes, &mut settings, 0, "hello");
+        press(&mut notes, &mut settings, now, Key::Z, None, Modifiers::CTRL);
+        assert_eq!(notes.buffer.to_text(), "");
+        press(&mut notes, &mut settings, now, Key::Y, None, Modifiers::CTRL);
+        assert_eq!(notes.buffer.to_text(), "hello");
+        press(&mut notes, &mut settings, now, Key::Z, None, Modifiers::CTRL);
+        let mut both = Modifiers::CTRL;
+        both.insert(Modifiers::SHIFT);
+        press(&mut notes, &mut settings, now, Key::Z, None, both);
+        assert_eq!(notes.buffer.to_text(), "hello", "Ctrl+Shift+Z also redoes");
+    }
+
+    #[test]
+    fn moving_the_caret_between_words_ends_a_group() {
+        let mut notes = Notes::new(None);
+        let mut settings = Settings::default();
+        let mut now = type_text(&mut notes, &mut settings, 0, "ab");
+        press(&mut notes, &mut settings, now, Key::Left, None, Modifiers::empty());
+        now += 30;
+        type_text(&mut notes, &mut settings, now, "X");
+        assert_eq!(notes.buffer.to_text(), "aXb");
+        press(&mut notes, &mut settings, now + 40, Key::Z, None, Modifiers::CTRL);
+        assert_eq!(notes.buffer.to_text(), "ab");
+    }
+
+    #[test]
+    fn a_new_document_forgets_the_old_file_name() {
+        let mut notes = Notes::new(None);
+        notes.file = Some(String::from("/home/tiger/old.txt"));
+        notes.path_text = String::from("/home/tiger/old.txt");
+        notes.new_document();
+        assert!(notes.file.is_none());
+        assert_eq!(notes.path_text, "/home/tiger/", "Save must ask for a new name, not reuse the old one");
+    }
+
+    #[test]
+    fn unsaved_changes_are_not_replaced_by_one_press_of_new() {
+        let mut notes = Notes::new(None);
+        let mut settings = Settings::default();
+        type_text(&mut notes, &mut settings, 0, "keep me");
+        notes.new_document();
+        assert_eq!(notes.buffer.to_text(), "keep me");
+        assert!(notes.armed == Some(Armed::New));
+        notes.new_document();
+        assert_eq!(notes.buffer.to_text(), "");
     }
 }

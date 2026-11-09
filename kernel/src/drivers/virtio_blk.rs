@@ -645,6 +645,10 @@ impl Queue {
             Ok(()) => {
                 RECOVERIES.fetch_add(1, Ordering::Relaxed);
                 crate::log::warn!("virtio-blk", "request timed out; device reset and queue rebuilt");
+                crate::gui::notify(
+                    "Storage error",
+                    "The disk stopped responding and was reset. Recent changes were retried; check that your files are intact.",
+                );
             }
             Err(error) => {
                 self.dead = true;

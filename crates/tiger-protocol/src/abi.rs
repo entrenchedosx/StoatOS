@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 2;
+pub const ABI_MINOR: u32 = 3;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -47,9 +47,11 @@ pub mod syscall {
     pub const POLL: u64 = 86;
     pub const RESOLVE: u64 = 87;
     pub const NET_INFO: u64 = 88;
+    /// Posts a desktop notification (ABI 1.3).
+    pub const NOTIFY: u64 = 89;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 32] = [
+    pub const ALL: [(&str, u64); 33] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -82,6 +84,7 @@ pub mod syscall {
         ("POLL", POLL),
         ("RESOLVE", RESOLVE),
         ("NET_INFO", NET_INFO),
+        ("NOTIFY", NOTIFY),
     ];
 }
 
@@ -222,6 +225,8 @@ pub mod feature {
     pub const ELF_STACK_SIZE: u64 = 1 << 7;
     /// BSD sockets, TCP/UDP/ICMP, DNS and the interface report (ABI 1.2).
     pub const NETWORKING: u64 = 1 << 8;
+    /// `NOTIFY` posts a desktop notification (ABI 1.3).
+    pub const NOTIFICATIONS: u64 = 1 << 9;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -230,7 +235,8 @@ pub mod feature {
         | STACK_ARGUMENTS
         | TLS_SELF_POINTER
         | ELF_STACK_SIZE
-        | NETWORKING;
+        | NETWORKING
+        | NOTIFICATIONS;
 }
 
 pub const MAX_FDS: usize = 64;
@@ -407,8 +413,8 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 2));
-        assert_eq!(info.features.count_ones(), 9);
+        assert_eq!((info.major, info.minor), (1, 3));
+        assert_eq!(info.features.count_ones(), 10);
     }
 
     #[test]

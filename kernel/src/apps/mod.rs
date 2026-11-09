@@ -159,10 +159,18 @@ pub enum AppEvent {
 /// Something an application asks the desktop to do on its behalf.
 #[derive(Clone, Debug)]
 pub enum Request {
-    Open { kind: AppKind, arg: Option<String> },
+    Open {
+        kind: AppKind,
+        arg: Option<String>,
+    },
     CloseWindow,
     Shutdown,
     Reboot,
+    /// A desktop notification (title, message).
+    Notify {
+        title: String,
+        message: String,
+    },
 }
 
 /// Services available to an application while it handles an event.
@@ -197,6 +205,12 @@ impl<'a> AppCtx<'a> {
         self.requests.push(request);
     }
 
+    /// Posts a short desktop notification for something the user may not be
+    /// looking at: a failure, or the end of a long task. The desktop limits and
+    /// merges repeats, but callers should still use it sparingly.
+    pub fn notify(&mut self, title: &str, message: &str) {
+        self.request(Request::Notify { title: String::from(title), message: String::from(message) });
+    }
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) {
         self.request(Request::Open { kind, arg: arg.map(String::from) });
     }
@@ -232,6 +246,13 @@ pub trait App {
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx);
+    /// A notification the application wants shown for something that just
+    /// happened (a failed save, a failed file operation). Taken after every
+    /// event by whoever dispatches it, so the application never needs to carry
+    /// a notification channel through its internals.
+    fn take_notice(&mut self) -> Option<(String, String)> {
+        None
+    }
 
     /// Request an orderly close. Returning false keeps the native window alive
     /// while an isolated client handles CLOSE or reaches its bounded deadline.

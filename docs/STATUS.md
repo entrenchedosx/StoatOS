@@ -158,12 +158,36 @@ Tiger About.
 
 | App | Status | Notes |
 | --- | --- | --- |
-| Tiger Terminal | WORKING | existing commands/history/completion/redirection/scrollback preserved; ps/run/kill/send add native process control and stdin, verified end to end; no pipes/scripting or tty stdout routing |
-| Tiger Files | WORKING | browse/preview/create/delete/open, Ctrl+L path editing, Alt back/forward and ELF launch; cross-window move/Ctrl-copy and copy/cut/paste; Name/Type/Size sorting ascending/descending verified with real header clicks. Desktop-shortcut drops into Files remain unsupported |
-| Tiger Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, undo/redo and exact reopen after complete VM restart tested; mouse selection/double-click remain UNTESTED |
+| Tiger Terminal | WORKING | commands/history/completion/scrollback; programs run in the foreground with live output and keyboard input (Ctrl+D ends input, Ctrl+C ends the program), pipes, `<`, `>`, `>>`, `$NAME`/`$?`/`~`, `export`/`env`/`which`; error output is merged into the output. No selection or copy of output, no `;`/`&&`/globbing/job control, no tty (a program sees pipes). See [DESKTOP_0.8.md](DESKTOP_0.8.md) |
+| Tiger Files | WORKING | browse/preview/create/rename/delete/open, Ctrl+L path editing, Alt back/forward/Up/Home and ELF launch; Duplicate, New text file, a pasted name that is taken is renamed instead of overwritten; cross-window move/Ctrl-copy and copy/cut/paste; Name/Type/Size sorting. F2 renames, Ctrl+N makes a folder, Ctrl+Shift+N a file (as the menu says). Desktop-shortcut drops into Files remain unsupported; no breadcrumb bar |
+| Tiger Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, Save As (Ctrl+Shift+S), undo/redo grouped by word, exact reopen after a complete restart; opening or creating over unsaved edits, and saving over another file, need a second press; right-click menu. double click, triple click and Shift+click verified in the guest; drag auto-scroll is implemented but **UNVERIFIED**; no word wrap |
 | Tiger Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path but have no end-to-end check |
 | Tiger About | WORKING | Ring 3; every value parsed from `/sys` text (host-tested parsers); renders with real data in smoke02 |
-| Tiger Processes | WORKING | Ring 3 TigerUI app: table with selection, End Process (Delete), status worker (Ctrl+R), send-input; keyboard start and end of a child verified in smoke02. Pointer clicks on its buttons and rows are covered only by host tests of the control models |
+| Tiger Processes | WORKING | Ring 3 TigerUI app: table with selection, End Process (Delete or button; the first press asks, the second ends), status worker (Ctrl+R), send-input; keyboard start and end of a child verified in smoke02. Pointer clicks on its buttons and rows are covered only by host tests of the control models |
+
+## Desktop usability (0.8)
+
+Details, the audit table and the remaining problems: [DESKTOP_0.8.md](DESKTOP_0.8.md). "Guest" means a line the
+running guest wrote to its serial console while the host injected real PS/2 key and pointer events
+(`cargo xtask ux`).
+
+| Feature | Status | Evidence / limits |
+| --- | --- | --- |
+| Alt+Tab to the previously used window, Alt held walks the list, Alt+Shift+Tab reverses | WORKING | guest C1-C3; minimised windows are included in the walk but that is not exercised |
+| Window snapping: Super+Left/Right/Up/Down, drag to the left, right or top screen edge with an outline, drag a snapped or maximised window to restore it | WORKING | guest C4-C11 (frames checked against the replayed geometry) |
+| Super+D show desktop; a tap of Super opens the launcher on release | WORKING | guest C7, C8 |
+| Resize from the top edge and top corners; double-click the title bar | WORKING | guest C12, C13 |
+| Alt+F4 closes the focused window and focus passes to a remaining one | WORKING | guest C14 |
+| Terminal foreground programs: live output, keyboard to standard input, Ctrl+D, Ctrl+C, stderr merged | WORKING | guest D10, D11, D13; one process at a time per Terminal; a program that closes its standard output early but keeps running blocks the Terminal until it exits |
+| Terminal variables, `$?`, `~`, `export`/`env`/`which`, Tab completion of programs | WORKING | variables, `$?` and program-name completion verified in the guest (D5-D7, D14); `~` and `${NAME}` by host tests only; `env` and `which` are not exercised by any test |
+| Notes: unsaved-edit protection on Open and New, no accidental overwrite on Save | WORKING | guest E2, E3, A3-A5; host tests |
+| Notes: undo by word, redo, right-click menu | WORKING | guest A2, A6; host tests |
+| Files: Duplicate, renamed paste, F2/Ctrl+N bindings, name editor, invalid and clashing names refused with a message | WORKING | guest B2-B7, E4, E5 |
+| Application notifications (ABI 1.3 `NOTIFY`) | WORKING | guest D13 (a background program finishing); hostile arguments in the C test `badptr`; a flood is capped at 6 per 10 s kernel-wide |
+| Notification on storage reset | UNVERIFIED | added next to the existing reset path; the disk-fault run exercises the path but nothing asserts the notice |
+| One shared text-input control for all apps | NOT IMPLEMENTED | each app edits its own text (see DESKTOP_0.8.md) |
+| Terminal text selection and copy | NOT IMPLEMENTED | |
+| Log out / session management | NOT IMPLEMENTED | the launcher offers Shut down and Restart only |
 
 ## File systems and storage
 

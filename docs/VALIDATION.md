@@ -6,6 +6,91 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## Desktop usability (0.8, 9 November 2026)
+
+QEMU 11.1 with OVMF, software emulation (TCG, no WHPX in this session), debug build unless noted. Keys and pointer
+events go in through emulated PS/2 devices over QMP; the checks read what the guest itself printed on its serial
+console, and the second boot of each suite reads files off the persistent disk. Logs are in
+`build/ux08-matrix-final/`. The tree is commit `5a16ebe` plus the uncommitted 0.8 work (committed afterwards in the
+commits named in the final report). The matrix started on the final guest-side tree; two things changed while it
+ran, both disclosed below: `userland/programs/badptr.c` (a C test, see "Failures found on the way") and the
+`xtask` scenario text (the test harness only, never the guest).
+
+### What was run
+
+| Gate | Result |
+| --- | --- |
+| `cargo xtask ux --tcg --mem 512` (new; 2 boots, one disk) | **135/135** on the final harness; also 135/135 before the chord-delivery change to the harness |
+| `cargo xtask ux --tcg --mem 128` | **135/135** on the final harness (twice); see the failure notes below for the first matrix attempt (118 checks, 3 failed) |
+| `cargo xtask smoke02 --tcg --mem 512` / `--mem 128` | **150/150** / **150/150** |
+| `cargo xtask smoke --tcg` (legacy kernel-hosted desktop) | **94/94** |
+| `cargo xtask interactions --tcg` | **113/113** (first attempt 77 with 3 failures, a real defect, see below) |
+| `cargo xtask ctest --tcg --mem 512` / `--mem 128` / `--mem 512 --release` | **48/48** each (the first attempt failed `badptr`, see below) |
+| `cargo xtask gui-fault --tcg` / `disk-fault --tcg` | **47/47** / **151/151** |
+| `cargo xtask smoke --tcg --fault pagefault` / `stack-overflow` / `oom` | **8/8** each |
+| `cargo xtask visual --tcg` | **5/5** |
+| `cargo xtask nettest --tcg --mem 128` (networking preserved) | **7/7** |
+| `cargo fmt --all -- --check`; Clippy `-D warnings`: host workspace (including `xtask`, all targets), the kernel (default, `legacy-desktop`, `fault-test-gui-attach`), the userspace package | clean |
+| `cargo xtask test` (host unit tests) | **381 passed, 0 failed** (370 before; 11 new: command-line expansion, undo grouping, the Notes data-safety behaviours) |
+| release kernel and userspace | built as part of `ctest --release` |
+
+The Rust 1.99 Clippy this session ran had **fourteen** findings in the networking commit `5a16ebe` that were present
+before any 0.8 change (four unused items and ten lints in `virtio_net.rs`, `net/mod.rs` and `process/sockets.rs`); they were fixed
+(no behaviour change) so that the kernel gate passes.
+
+### Failures found on the way (all fixed, listed so the table above is not read as a clean first run)
+
+* **`interactions` 77 checks, 3 failed.** My top-edge snap fired when the pointer entered the *panel* above the work
+  area, so the older test that drags a Files window to the top-left maximised it. Real defect in the new feature; the
+  trigger is now the physical screen edge. Rerun 113/113.
+* **`ctest` `badptr` failed** (three checks) because the test asserted that syscall 89 is unknown, and 89 is now
+  `NOTIFY`. The test now uses 90 for "unknown" and checks `NOTIFY` with an empty title, over-long title and message, a
+  control byte, bytes that are not UTF-8, kernel pointers in either argument, and one valid notice. The first corrected
+  edition did not compile (shell escaping mangled two string literals), which the first `ctest-512` entry in
+  `summary.txt` records; `ctest` was re-run at 512 MiB, 128 MiB and release afterwards.
+* **`ux --mem 512` and `--mem 128` failed once each in the first full matrix**: a wrong expectation of mine for the
+  trailing space of a logged command (D14), and at 128 MiB a Super+D chord that the guest saw as Super tapped,
+  then `d` typed into the launcher. The guest's own log shows the order; the cause is believed to be the harness
+  mixing QEMU's `send-key` (whose key release waits on a timer) with `input-send-event` (immediate) while Super is
+  held. That cause is **UNVERIFIED** (I did not reproduce the reordering in isolation). The harness now sends every key of a
+  held-modifier chord through `input-send-event`. Since then the 128 MiB suite has passed four times in a row and the 512 MiB suite twice.
+
+### Workflow evidence (`cargo xtask ux`)
+
+Each line is a check in the run; the guest log line it reads is in `scenario04.rs`.
+
+| Workflow | What the guest did and reported |
+| --- | --- |
+| **D Terminal** | ran `c-hello` by name, as `hello`, and as `/bin/c-hello.elf`; `c-args one 'two words'` saw argc=3; `export`, `printenv`, `$UX` and `$?` (status 7; `~` is covered by host tests only); `c-hello > file` then `c-cat file`; `c-gen 9000 \| c-count`; **interactive `c-greet`**: the Terminal showed the prompt, the typed `Ada` was sent as 4 bytes to the program's standard input, the program answered `Hello, Ada! Welcome to TigerOS.`, Ctrl+D ended its input with status 0, and a second run was ended by Ctrl+C with status 137; a `.c` file was explained instead of run; an unknown command named `/bin`; a program that ended while the Terminal was in the background raised a notification and ones that ended in front did not; Tab completed `c-hel` to `c-hello` |
+| **A Notes** | typed two lines, undo removed the last *word* (22 to 17 bytes), redo restored it; copy and paste, Save As through Ctrl+Shift+S, the saved bytes matched a host-computed hash; with unsaved text, Alt+F4 and Open each warned and kept the text, Escape cancelled the close, Discard closed; the saved file reopened with the same hash; a right-click menu opened and Escape dismissed it; double click selected a 5-byte word, triple click an 11-byte line, Shift+click a 16-byte two-line span |
+| **B Files** | Ctrl+N made a folder, Ctrl+Shift+N a text file, F2 renamed it, copy and paste into the same folder made `ux-b copy.txt`, Ctrl+D made `ux-b copy 2.txt`, the first Delete only asked and the second deleted; renaming onto an existing name and a name with `/` were refused with messages; Ctrl+D duplicated a folder; pasting a folder into itself was refused; Enter opened a folder, Backspace and Alt+Home went up and home; after a power cycle the second boot listed the same names and opened the same Notes document byte for byte, and `c-cat` read back the file a C program had written |
+| **C Multitasking** | Alt+Tab went to the previously used window, Alt held with two Tab presses to the third, Alt+Shift+Tab moved focus; Super+Left snapped to the exact left half, Super+Right restored, again snapped to the exact right half, Super+Up maximised, Super+Down restored; Super+D hid all windows and again restored them; tapping Super opened the launcher and Escape closed it; dragging a title bar to the left edge snapped, dragging the snapped window away restored its size, dragging to the top edge maximised; the top edge resized the window by the dragged amount; double-clicking the title bar maximised and restored; Alt+F4 closed the focused window and focus moved to a remaining one |
+| **E Failure recovery** | unknown command, `.c` file, close and open with unsaved text, a name clash and an invalid name in Files each produced a named message in the guest log and the desktop stayed responsive (`input still reaches the Terminal afterwards`) |
+| **F Input stress** | a command typed while Alt+Tab switched windows twice arrived complete (`echo stress-0123456789-abcdefghijklmnopqrstuvwxyz`), a desktop menu opened and a click elsewhere dismissed it, and typing still worked |
+
+### Performance (TCG, guest clock; relative figures only)
+
+Read back from the log by `ux`; none of these is a hardware number and none is a frame-rate claim.
+
+| Measure | Value (512 MiB final-tree run) |
+| --- | --- |
+| Application launch to first window (5 launches: 2 Terminal, 2 Notes, 1 Files) | mean 83 ms, worst 260 ms (the first Terminal; the others 11-55 ms) |
+| Terminal: first output of a started program / reply after a typed line | first output of 13 started programs: mean 42 ms, max 92 ms; one typed-line round trip: 26 ms |
+| Compositor, one 800x600 client, 120 paced full-window frames, copy / shared-sync / zero-copy | compose per paint 607 / 924 / 908 us; client time per frame 1.8 / 1.3 / 0.7 ms; longest interrupts-off section 595 / 944 / 379 us (none over 1 ms) |
+
+The Terminal now polls a running program every 25 ms (it blinks the caret every 530 ms otherwise), so the reply time
+above is dominated by that interval. Not measured: input-to-photon latency, drag and resize smoothness, file-manager
+navigation latency, clipboard latency, idle CPU and idle memory (**UNVERIFIED**; no instrument for them exists in
+this tree and none was added). The Terminal's idle behaviour is unchanged by construction (same 530 ms tick, no job
+means no polling).
+
+### Not verified
+
+* Everything above is TCG on one Windows host; no WHPX, no real hardware, no second emulator.
+* Notification on a storage reset is added but no test asserts the card.
+* Minimised windows inside Alt+Tab, a cut pasted into its own folder ("Already in this folder") and a Terminal job
+  closed by closing its window are implemented and not driven by any test.
+
 ## C threads verification (pthread layer, 9 November 2026)
 
 All runs are QEMU 11.1 with OVMF, software emulation (TCG), debug build unless noted, one data disk each; logs are in

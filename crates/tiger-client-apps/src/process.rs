@@ -69,14 +69,25 @@ impl Drop for Descriptors {
     }
 }
 
-fn spawn_stage(stage: &Stage, cwd: &str, stdin: i32, stdout: usize) -> Result<usize, String> {
+/// `stderr` of `None` leaves the child's error output on the console.
+fn spawn_stage(stage: &Stage, cwd: &str, stdin: i32, stdout: usize, stderr: Option<usize>, env: &[String]) -> Result<usize, String> {
     let mut argv = Vec::new();
     for arg in &stage.args {
         argv.extend_from_slice(arg.as_bytes());
         argv.push(0);
     }
+    let mut envblock = Vec::new();
+    for entry in env {
+        envblock.extend_from_slice(entry.as_bytes());
+        envblock.push(0);
+    }
     let mut map = Vec::new();
-    for (child, parent) in [(0i32, stdin), (1, stdout as i32)] {
+    let mut entries = alloc::vec![(0i32, stdin), (1, stdout as i32)];
+    if let Some(fd) = stderr {
+        entries.push((2, fd as i32));
+    }
+    let map_count = entries.len() as u64;
+    for (child, parent) in entries {
         map.extend_from_slice(&child.to_le_bytes());
         map.extend_from_slice(&parent.to_le_bytes());
     }
@@ -86,10 +97,13 @@ fn spawn_stage(stage: &Stage, cwd: &str, stdin: i32, stdout: usize) -> Result<us
         argv_ptr: argv.as_ptr() as u64,
         argv_len: argv.len() as u64,
         argc: stage.args.len() as u64,
+        env_ptr: envblock.as_ptr() as u64,
+        env_len: envblock.len() as u64,
+        envc: env.len() as u64,
         cwd_ptr: cwd.as_ptr() as u64,
         cwd_len: cwd.len() as u64,
         map_ptr: map.as_ptr() as u64,
-        map_count: 2,
+        map_count,
         ..SpawnSpec::default()
     };
     // SAFETY: every pointer in `spec` refers to a buffer that outlives the call and
@@ -144,7 +158,7 @@ pub fn exec(stages: &[Stage], cwd: &str, stdin_path: Option<&str>, timeout_ms: O
         };
         let stdin = previous.map(|fd| fd as i32).or(input.map(|fd| fd as i32)).unwrap_or(-1);
         let stdout = link.map_or(capture_write, |(_, w)| w);
-        match spawn_stage(stage, cwd, stdin, stdout) {
+        match spawn_stage(stage, cwd, stdin, stdout, None, &[]) {
             Ok(pid) => pids.push(pid),
             Err(message) => {
                 failure = Some(message);
@@ -206,4 +220,189 @@ pub fn exec(stages: &[Stage], cwd: &str, stdin_path: Option<&str>, timeout_ms: O
         result.statuses.push(tiger_rt::wait(pid).map_or(-1, |status| status as i64));
     }
     Ok(result)
+}
+
+/// A running pipeline whose output is read incrementally and whose first stage
+/// can be fed input while it runs. This is what makes interactive programs
+/// possible: the Terminal polls [`Job::read`] from its event loop instead of
+/// blocking until the program exits.
+pub struct Job {
+    pids: Vec<usize>,
+    output: Option<usize>,
+    input: Option<usize>,
+    pending_input: Vec<u8>,
+    held: Descriptors,
+    started_ms: u64,
+}
+
+/// Why a job ended, from the Terminal's point of view.
+pub struct JobEnd {
+    pub statuses: Vec<i64>,
+}
+
+/// Starts `stages` as a pipeline. With `stdin_path` the first stage reads that
+/// file; without it the first stage's standard input is a pipe the caller
+/// writes with [`Job::send`]. Standard output of the last stage is the pipe
+/// read by [`Job::read`].
+pub fn start_job(stages: &[Stage], cwd: &str, stdin_path: Option<&str>, env: &[String]) -> Result<Job, String> {
+    if stages.is_empty() {
+        return Err(String::from("nothing to run"));
+    }
+    let mut held = Descriptors::default();
+    let mut input = None;
+    let first_stdin: usize;
+    match stdin_path {
+        Some(path) => {
+            let fd = posix::open_file(path, open::O_RDONLY).map_err(|e| format!("{path}: cannot open ({})", e.0))?;
+            first_stdin = held.add(fd);
+        }
+        None => {
+            let (read, write) = posix::pipe().map_err(|e| format!("pipe failed ({})", e.0))?;
+            first_stdin = held.add(read);
+            input = Some(held.add(write));
+            posix::set_nonblocking(write, true).map_err(|e| format!("cannot feed the program ({})", e.0))?;
+        }
+    }
+    let (capture_read, capture_write) = posix::pipe().map_err(|e| format!("pipe failed ({})", e.0))?;
+    held.add(capture_read);
+    held.add(capture_write);
+    posix::set_nonblocking(capture_read, true).map_err(|e| format!("cannot poll the output ({})", e.0))?;
+
+    let mut pids: Vec<usize> = Vec::new();
+    let mut previous: Option<usize> = Some(first_stdin);
+    let mut failure = None;
+    for (index, stage) in stages.iter().enumerate() {
+        let last = index + 1 == stages.len();
+        let link = if last {
+            None
+        } else {
+            match posix::pipe() {
+                Ok((r, w)) => Some((held.add(r), held.add(w))),
+                Err(e) => {
+                    failure = Some(format!("pipe failed ({})", e.0));
+                    break;
+                }
+            }
+        };
+        let stdin = previous.map_or(-1, |fd| fd as i32);
+        let stdout = link.map_or(capture_write, |(_, w)| w);
+        match spawn_stage(stage, cwd, stdin, stdout, Some(capture_write), env) {
+            Ok(pid) => pids.push(pid),
+            Err(message) => {
+                failure = Some(message);
+                break;
+            }
+        }
+        // The child holds its own references to what it was given.
+        if let Some(fd) = previous.take() {
+            held.close(fd);
+        }
+        if let Some((read, write)) = link {
+            held.close(write);
+            previous = Some(read);
+        }
+    }
+    if let Some(fd) = previous.take() {
+        held.close(fd);
+    }
+    held.close(capture_write);
+    if let Some(message) = failure {
+        for pid in &pids {
+            let _ = tiger_rt::kill(*pid);
+        }
+        for pid in &pids {
+            let _ = tiger_rt::wait(*pid);
+        }
+        return Err(message);
+    }
+    Ok(Job { pids, output: Some(capture_read), input, pending_input: Vec::new(), held, started_ms: tiger_rt::time_ms() as u64 })
+}
+
+impl Job {
+    /// Reads at most `limit` bytes of output without blocking. Returns `true`
+    /// once the output is closed, which for a program that does not close
+    /// standard output early means it has ended.
+    pub fn read(&mut self, out: &mut Vec<u8>, limit: usize) -> bool {
+        self.flush_input();
+        let Some(fd) = self.output else { return true };
+        let mut chunk = [0u8; 1024];
+        let mut taken = 0;
+        while taken < limit {
+            match posix::read(fd, &mut chunk) {
+                Ok(0) => return true,
+                Ok(count) => {
+                    out.extend_from_slice(&chunk[..count]);
+                    taken += count;
+                }
+                Err(error) if error.0 == -11 => return false,
+                Err(_) => return true,
+            }
+        }
+        false
+    }
+
+    /// Queues bytes for the first stage's standard input.
+    pub fn send(&mut self, bytes: &[u8]) {
+        if self.input.is_some() {
+            self.pending_input.extend_from_slice(bytes);
+            self.flush_input();
+        }
+    }
+
+    fn flush_input(&mut self) {
+        let Some(fd) = self.input else {
+            self.pending_input.clear();
+            return;
+        };
+        while !self.pending_input.is_empty() {
+            match posix::write(fd, &self.pending_input) {
+                Ok(0) => break,
+                Ok(count) => {
+                    self.pending_input.drain(..count);
+                }
+                Err(error) if error.0 == -11 => break,
+                // The program ended or closed its input: nothing more can be sent.
+                Err(_) => {
+                    self.pending_input.clear();
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Whether the first stage still has an input pipe the program can read.
+    pub fn accepts_input(&self) -> bool {
+        self.input.is_some()
+    }
+
+    /// Delivers end of file to the program's standard input.
+    pub fn close_input(&mut self) {
+        self.flush_input();
+        if let Some(fd) = self.input.take() {
+            self.held.close(fd);
+        }
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        (tiger_rt::time_ms() as u64).saturating_sub(self.started_ms)
+    }
+
+    /// Ends every stage. The statuses are still collected by [`Job::finish`].
+    pub fn kill(&mut self) {
+        for pid in &self.pids {
+            let _ = tiger_rt::kill(*pid);
+        }
+    }
+
+    /// Collects the exit status of every stage. Blocks until they have ended,
+    /// so call it after [`Job::read`] reported the end of the output or after
+    /// [`Job::kill`].
+    pub fn finish(mut self) -> JobEnd {
+        self.close_input();
+        if let Some(fd) = self.output.take() {
+            self.held.close(fd);
+        }
+        let statuses = self.pids.iter().map(|pid| tiger_rt::wait(*pid).map_or(-1, |status| status as i64)).collect();
+        JobEnd { statuses }
+    }
 }

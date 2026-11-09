@@ -30,6 +30,13 @@ macro_rules! client_info {
 
 #[doc(hidden)]
 pub fn log_message(tag: &str, args: core::fmt::Arguments<'_>) {
-    use alloc::format;
-    tiger_rt::print(&format!("{tag}: {args}\n"));
+    // Host unit tests run these applications outside the guest, where the
+    // system call instruction behind `print` does not exist.
+    #[cfg(not(test))]
+    {
+        use alloc::format;
+        tiger_rt::print(&format!("{tag}: {args}\n"));
+    }
+    #[cfg(test)]
+    let _ = (tag, args);
 }

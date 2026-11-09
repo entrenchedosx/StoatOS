@@ -14,7 +14,7 @@ const HOME: &str = "/home/tiger";
 const DESKTOP: &str = "/home/tiger/Desktop";
 const DROP: &str = "/home/tiger/drop";
 const WAIT: Duration = Duration::from_secs(20);
-const FILES_MENU_SEPARATOR: usize = 6;
+const FILES_MENU_SEPARATOR: usize = 7;
 const DESKTOP_MENU_SEPARATOR: usize = 4;
 
 type LogRect = (i32, i32, i32, i32);
@@ -356,8 +356,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let pasted_point = files_row(&d, files, pasted)?;
     d.click_at(pasted_point)?;
     let rect = open_files_menu(&mut d, files, pasted_point)?;
-    d.click_at(files_menu_point(&d, files, rect, 5)?)?;
-    d.expect("file context menu arms Delete", mark, "files: context menu chose entry 5");
+    d.click_at(files_menu_point(&d, files, rect, 6)?)?;
+    d.expect("file context menu arms Delete", mark, "files: context menu chose entry 6");
     d.qmp.send_key(&["delete"], 40)?;
     d.expect("the second Delete confirmation removes the file", mark, "files: deleted /home/tiger/drop/renamed.txt");
 
@@ -381,7 +381,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let first = row_of(&dropped, "drag-a.txt")?;
     let point = files_row(&d, files, first)?;
     let rect = open_files_menu(&mut d, files, point)?;
-    d.click_at(files_menu_point(&d, files, rect, 8)?)?;
+    d.click_at(files_menu_point(&d, files, rect, 10)?)?;
     d.expect("the context menu opens the properties dialog", mark, "files: properties opened for drag-a.txt dialog=");
     d.shot("03-03-properties-dialog")?;
     let mark = d.mark();
