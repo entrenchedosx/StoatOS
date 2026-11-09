@@ -51,6 +51,7 @@ float strtof(const char *text, char **end);
 void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *));
 void *bsearch(const void *key, const void *base, size_t count, size_t size, int (*compare)(const void *, const void *));
 int rand(void);
+int rand_r(unsigned *seed);
 void srand(unsigned seed);
 
 #endif

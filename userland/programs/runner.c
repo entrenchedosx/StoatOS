@@ -195,6 +195,30 @@ static void test_exit_statuses(void)
     report("exit-status", 1, "");
 }
 
+/* How a multi-threaded process ends: the main thread leaving first, exit() from
+ * a worker while others sleep, and a fault in a worker. */
+static void test_pthread_process_endings(void)
+{
+    Capture c;
+    char why[300];
+    char *main_exit[] = {"main-exit", NULL};
+    int ran = run("pthread_exit", main_exit, NULL, NULL, -1, &c) == 0;
+    explain(&c, why, sizeof why);
+    report("pthread-exit-main", ran && c.status == 0 && contains(&c, "main exiting first\n") && contains(&c, "worker-a done\n") &&
+                                    contains(&c, "worker-b done\n") && contains(&c, "atexit ran\n") && contains(&c, "no newline at the end"),
+           "%s", why);
+
+    char *exit_from_thread[] = {"exit-from-thread", NULL};
+    ran = run("pthread_exit", exit_from_thread, NULL, NULL, -1, &c) == 0;
+    explain(&c, why, sizeof why);
+    report("pthread-exit-status", ran && c.status == 7 && contains(&c, "worker exiting\n") && !contains(&c, "unreachable"), "%s", why);
+
+    char *crash[] = {"crash-in-thread", NULL};
+    ran = run("pthread_exit", crash, NULL, NULL, -1, &c) == 0;
+    explain(&c, why, sizeof why);
+    report("pthread-crash-contained", ran && c.status == 142 && contains(&c, "worker about to crash\n") && !contains(&c, "unreachable"), "%s", why);
+}
+
 static void test_crashes_are_contained(void)
 {
     static const struct {
@@ -271,7 +295,7 @@ static void test_program(const char *name, const char *expect)
     report(name, ran && c.status == 0 && contains(&c, expect), "%s", why);
     /* A program may report what it did in lines worth keeping in the log. */
     for (char *line = strtok(c.text, "\n"); line; line = strtok(NULL, "\n")) {
-        if (strncmp(line, "lowmem: ", 8) == 0 || strncmp(line, "threads: ", 9) == 0) {
+        if (strncmp(line, "lowmem: ", 8) == 0 || strncmp(line, "threads: ", 9) == 0 || strncmp(line, "pthreads: ", 10) == 0) {
             printf("ctest: MEASURE %s\n", line);
         }
     }
@@ -867,6 +891,8 @@ int main(void)
         test_program("fdtest", "fdtest PASS");
         test_program("badptr", "badptr PASS");
         test_program("threads", "threads PASS");
+        test_program("pthreads", "pthreads PASS");
+        test_pthread_process_endings();
         test_crashes_are_contained();
         test_isolation();
         test_descriptor_cleanup();

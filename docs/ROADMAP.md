@@ -12,8 +12,15 @@ future work and must not be presented as existing capabilities.
 * **Done in 0.4:** up to 16 threads per process (160 tasks total), per-thread
   stacks/TLS/FS base, THREAD_CREATE/EXIT/JOIN/GETTID, FUTEX_WAIT/WAKE, and futex-
   backed Mutex/Condvar. `platform-demo` proves independent TLS values, preemption,
-  timed waits, join, and stack/TLS slot reuse. Next: detach/cancel, signals,
-  per-thread stack guards, priority inheritance and a general kernel-thread API.
+  timed waits, join, and stack/TLS slot reuse. Next: signals (and with them
+  cancellation), per-thread stack guards, priority inheritance and a general
+  kernel-thread API.
+* **Done after 0.7:** a C `pthread` layer, `semaphore.h` and a thread-safe C library on
+  these calls ([C_PROGRAMS.md](C_PROGRAMS.md#threads)); the join/slot-reuse defects it
+  uncovered are fixed. Next for threads: a thread-creation path that does not map
+  80 KiB eagerly (a create+join costs about 6 ms under TCG), lazily committed or
+  guarded stacks, `<threads.h>`, timed `rwlock` waits, and a futex requeue so that
+  `pthread_cond_broadcast` need not wake every waiter at once.
 * **Done in 0.3:** interrupt-driven virtio-blk with a kernel worker thread and a
   sleeping VFS lock (see [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md)). What is left of
   it: the VFS is still one lock, so the desktop thread's own file access can wait

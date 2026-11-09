@@ -1,5 +1,5 @@
 /* <stdlib.h>: number conversion, sorting, random numbers and the environment. */
-#include "internal.h"
+#include "lock.h"
 #include <ctype.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -317,20 +317,39 @@ static unsigned long long random_state = 1;
 
 void srand(unsigned seed)
 {
-    random_state = seed;
+    __atomic_store_n(&random_state, seed, __ATOMIC_RELAXED);
 }
 
+/* One shared generator; the step is a compare-and-swap so that concurrent
+ * callers each advance it exactly once. */
 int rand(void)
 {
-    random_state = random_state * 6364136223846793005ULL + 1442695040888963407ULL;
-    return (int)((random_state >> 33) & 0x7fffffff);
+    unsigned long long old = __atomic_load_n(&random_state, __ATOMIC_RELAXED), next;
+    do {
+        next = old * 6364136223846793005ULL + 1442695040888963407ULL;
+    } while (!__atomic_compare_exchange_n(&random_state, &old, next, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return (int)((next >> 33) & 0x7fffffff);
+}
+
+/* The caller owns the state: a Weyl sequence passed through a 32-bit finaliser. */
+int rand_r(unsigned *seed)
+{
+    unsigned z = (*seed += 0x9e3779b9u);
+    z = (z ^ (z >> 16)) * 0x85ebca6bu;
+    z = (z ^ (z >> 13)) * 0xc2b2ae35u;
+    z ^= z >> 16;
+    return (int)(z & 0x7fffffff);
 }
 
 /* ---- environment ---- */
 
+/* One lock serialises changes to the table. getenv hands out a pointer into a
+ * variable, so a thread that changes or removes that variable while another
+ * still uses the pointer is the caller's race, as in every C library. */
 extern char **environ;
 static char **owned_environment;
 static size_t owned_capacity;
+static __lock_t environment_lock;
 
 static size_t environment_length(void)
 {
@@ -377,11 +396,14 @@ static ssize_t find_variable(const char *name, size_t length)
 char *getenv(const char *name)
 {
     size_t length = strlen(name);
+    __lock(&environment_lock);
     ssize_t i = find_variable(name, length);
-    return i < 0 ? NULL : environ[i] + length + 1;
+    char *value = i < 0 ? NULL : environ[i] + length + 1;
+    __unlock(&environment_lock);
+    return value;
 }
 
-int setenv(const char *name, const char *value, int overwrite)
+static int setenv_locked(const char *name, const char *value, int overwrite)
 {
     size_t length = strlen(name);
     if (length == 0 || strchr(name, '=')) {
@@ -411,7 +433,15 @@ int setenv(const char *name, const char *value, int overwrite)
     return 0;
 }
 
-int putenv(char *entry)
+int setenv(const char *name, const char *value, int overwrite)
+{
+    __lock(&environment_lock);
+    int result = setenv_locked(name, value, overwrite);
+    __unlock(&environment_lock);
+    return result;
+}
+
+static int putenv_locked(char *entry)
 {
     char *equals = strchr(entry, '=');
     if (!equals) {
@@ -434,7 +464,15 @@ int putenv(char *entry)
     return 0;
 }
 
-int unsetenv(const char *name)
+int putenv(char *entry)
+{
+    __lock(&environment_lock);
+    int result = putenv_locked(entry);
+    __unlock(&environment_lock);
+    return result;
+}
+
+static int unsetenv_locked(const char *name)
 {
     size_t length = strlen(name);
     if (length == 0 || strchr(name, '=')) {
@@ -453,4 +491,12 @@ int unsetenv(const char *name)
         environ[i] = environ[i + 1];
     }
     return 0;
+}
+
+int unsetenv(const char *name)
+{
+    __lock(&environment_lock);
+    int result = unsetenv_locked(name);
+    __unlock(&environment_lock);
+    return result;
 }

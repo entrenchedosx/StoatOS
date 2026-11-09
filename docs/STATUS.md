@@ -87,7 +87,9 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | System V initial stack, `PT_GNU_STACK` size, `fs:0` thread pointer | WORKING | `args`, `misc` (`&errno` needs `fs:0`), host tests of the layout builder and the ELF parser |
 | Per-process working directory | WORKING | `fileio`, `args` |
 | Wall-clock and monotonic `CLOCK_GETTIME` | WORKING | `misc`; wall time is the RTC read once at boot plus uptime |
-| C library (`userland/libc`) | PARTIAL | WORKING for what POSIX_COMPATIBILITY.md lists as such; not ISO C or POSIX conformant: no libm, wide characters, locales, signals, threads, sockets, `mmap` |
+| C library (`userland/libc`) | PARTIAL | WORKING for what POSIX_COMPATIBILITY.md lists as such; not ISO C or POSIX conformant: no libm, wide characters, locales, signals, C11 `<threads.h>`, sockets, `mmap` |
+| POSIX threads for C (`pthread_*`, `sem_*`, thread-safe `malloc` and stdio) | WORKING | `pthreads` and `pthread_exit` in the guest (see POSIX_COMPATIBILITY.md and C_PROGRAMS.md): up to 16 threads per process on one CPU, 64 KiB stacks (larger on request), mutexes (three kinds, timed), condition variables (timed), once, keys, rwlocks, barriers, spin locks, semaphores. No cancellation, no signals, no process-shared objects |
+| Reuse of finished thread slots and task-table entries | WORKING | found by the `pthreads` test: a join that blocked never released the exiting thread's slot, and entries of finished threads were never reused, so a boot could create only about 150 threads; both fixed in `kernel/src/process.rs` (see ABI.md). The test now creates several hundred threads in one boot |
 | clang/lld build (`cargo xtask cbuild`) | WORKING | warning-free under `-Wall -Wextra -Werror`; every ELF is checked against the loader rules |
 | C programs in QEMU (hello, arguments, file I/O, heap, formatting, descriptors, hostile pointers, processes) | WORKING | `cargo xtask ctest`: see VALIDATION.md for the counts |
 | Crash containment for C programs (null, kernel address, divide, invalid opcode, text write, stack overflow, `abort`, privileged instruction) | WORKING | `crashes-contained`: statuses 142, 142, 128, 134, 142, 142, 134, 141; later processes start normally |
@@ -98,7 +100,7 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | Third-party C software (zlib 1.4 library, `example`, `minigzip`) | WORKING | unmodified source, SHA-256 verified; `zlib-example`, `minigzip-files`, `minigzip-streams` |
 | Terminal: run programs with arguments, wait, exit status, `|`, `<`, `>`, `>>`, builtin as first pipeline stage | WORKING | smoke02 steps drive the real Terminal with emulated keys. At most 10 s per command; no job control, `&&`, `;`, variables or globbing |
 | Terminal in the kernel-hosted `--legacy` desktop | NOT IMPLEMENTED | reports that external programs need the isolated desktop |
-| `fork`, `exec`, signals, C threads (`pthread`), sockets, `mmap`, dynamic linking | NOT IMPLEMENTED | |
+| `fork`, `exec`, signals, `pthread_cancel`, C11 `<threads.h>`, sockets, `mmap`, dynamic linking | NOT IMPLEMENTED | |
 | Linux binary compatibility | NOT IMPLEMENTED | not a goal of this release |
 
 ## Native platform (0.4, including the game extension)
@@ -188,7 +190,7 @@ Tiger About.
 
 USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
 a general kernel-thread API (only the filesystem worker can block), IOAPIC routing,
-dynamic linking, Rust std, POSIX threads, signals, `mmap`, `fork`/`exec`, shared surfaces between processes,
+dynamic linking, Rust std, signals (and so `pthread_cancel`), `mmap`, `fork`/`exec`, shared surfaces between processes,
 desktop-shortcut-initiated file drags, modification-time sorting, per-user
 permissions, a host-compatible data filesystem and crash-consistency guarantees.
 See [ROADMAP.md](ROADMAP.md).

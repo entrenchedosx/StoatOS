@@ -6,6 +6,58 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## C threads verification (pthread layer, 9 November 2026)
+
+All runs are QEMU 11.1 with OVMF, software emulation (TCG), debug build unless noted, one data disk each; logs are in
+`build/pthreads-matrix/`. They ran on the working tree on top of commit `a5175a2` with the pthread changes **not yet
+committed**: `kernel/src/process.rs`, `userland/libc/**` (new `pthread.c`, `semaphore.c`, `lock.c`, `thread.S`, headers
+`pthread.h sched.h semaphore.h`; thread-safe `malloc`, stdio and the other changed sources), `userland/programs/pthreads.c`,
+`pthread_exit.c`, `runner.c`, `xtask/src/ctest.rs` and the documents. A header edit (removing unused `_POSIX_*` feature
+macros) happened while the matrix ran, so `cargo xtask ctest --tcg --mem 512` and `--mem 128` were repeated at the end on the
+final tree (`final-ctest-*.log`); nothing but documents changed after that.
+
+| Command | Result |
+| --- | --- |
+| `cargo xtask ctest --tcg --mem 512` (two boots, one disk, hard stop between) | **48/48** (44 before; the four new guest checks are `pthreads`, `pthread-exit-main`, `pthread-exit-status`, `pthread-crash-contained`); repeated on the final tree, **48/48** |
+| `cargo xtask ctest --tcg --mem 128` | **48/48** (also repeated on the final tree) |
+| `cargo xtask ctest --tcg --mem 512 --release` | **48/48** |
+| `cargo xtask smoke02 --tcg --mem 512` / `--mem 128` | **150/150** each |
+| `cargo xtask smoke --tcg` (legacy desktop) | **94/94** |
+| `cargo xtask interactions --tcg` | **113/113** |
+| `cargo xtask gui-fault --tcg` / `disk-fault --tcg` | **47/47** / **151/151** |
+| `cargo xtask smoke --tcg --fault pagefault` / `stack-overflow` / `oom` | **8/8** each |
+| `cargo xtask visual --tcg` | **5/5** |
+| `cargo fmt --all -- --check`; clippy `-D warnings` for the host workspace, the kernel (also with `legacy-desktop`) and the userspace package | clean |
+| `cargo xtask test` | 370 passed, 0 failed (unchanged: the thread layer is C code in the guest and the kernel change is inside `kernel/`, neither host-testable; the guest tests are the evidence) |
+
+What the guest checks established (`ctest: PASS` lines come from the guest's own runner; `pthreads` prints a line per sub-test):
+
+| Check | What it proves |
+| --- | --- |
+| `pthreads`: create/join, `pthread_exit` | eight threads return their values; `errno` set in one thread is invisible to the others; a thread cannot join itself (`EDEADLK`); a `pthread_exit` value reaches the joiner |
+| `pthreads`: limit, detached | 14 threads at once (16 per process with the main thread and the test's watchdog), the next `pthread_create` fails with `EAGAIN`, and the slots come back for three more rounds; 45 detached threads run through those 14 slots; `pthread_detach` works on a running and on an already finished thread |
+| `pthreads`: mutex | 12,000 increments under one mutex are exact while the CPU is given up inside the critical section; the same loop without the lock lost 9,000 of them (the control that shows the test can fail); normal, error-checking and recursive types, `trylock`, `timedlock` (gave up after 63 ms of 60), `EPERM` for a foreign unlock |
+| `pthreads`: condition variables | 800 items through a 4-slot queue with two producers and two consumers, none lost, per-producer order kept; one broadcast releases six waiters; three signals release exactly three; a 60 ms timed wait returns `ETIMEDOUT` after 62-64 ms with the mutex held again; a passed deadline returns at once |
+| `pthreads`: once, keys, rwlock, barrier, spin lock, semaphores | the initialiser runs once for eight racing threads and nobody sees it half done; per-thread values and destructors at exit, bounded re-arming, a full table of 128 keys, clean reuse of a deleted key; writers exclusive and readers sharing; 25 barrier phases with one serial thread each; 6,000 spin-locked increments; 300 items through three producer and three consumer threads, `sem_timedwait` timeout |
+| `pthreads`: malloc and stdio | four threads make 10,000 allocations (growth, 150-210 KB mapped blocks) with patterns checked on free, and the heap's live-byte count returns to its starting value; four threads write 1,120 lines into one stream, every line whole and in order and every `flockfile` group contiguous; three writer threads push 900 lines through a full 4 KiB pipe to a reader thread, all whole |
+| `pthreads`: library state, stacks | `gmtime`, `strtok` and `strerror` results survive other threads running in between; 42 KB of recursion on the default 64 KiB stack and 410 KB on a 512 KiB stack from the heap; a detached big-stack thread's memory is returned |
+| `pthread-exit-main` | the main thread calls `pthread_exit` first; the process lives until both workers finish, then exits 0 with the `atexit` handler run and an unterminated last line flushed |
+| `pthread-exit-status` | `exit(7)` from a worker ends the whole process with status 7 while the main thread waits in `pthread_join` and another thread sleeps forever |
+| `pthread-crash-contained` | a null dereference in a worker ends the process with status 142 (page fault), the kernel survives and later processes run |
+
+### Defects the runs and the review found
+
+* **Kernel, found by the first `pthreads` run (its 7th `pthread_create` of the detached wave failed with `EAGAIN`), fixed:**
+  a `THREAD_JOIN` that had to wait never released the exiting thread's stack, TLS and slot (only a join after the exit
+  did), so the slots of threads joined while still running stayed taken; and the task-table entries of finished threads
+  were never reused, so a whole boot could create only about 150 threads. Both fixed in `kernel/src/process.rs`; the
+  `pthreads` process now creates 380 threads in one boot (401 threads in all, against a 160-entry table).
+* **Library, found by reading the code while making stdio thread-safe, fixed:** unbuffered input streams shared one static
+  byte buffer; `posix_memalign` could return a stale `errno` as its error.
+* **Not found by any run, stated so that it is not mistaken for coverage:** the machine has one CPU, so interleavings come
+  from timer preemption and explicit `sched_yield` calls, never from two cores. Memory-ordering problems that need real
+  parallelism, and every property on WHPX or hardware, are not tested.
+
 ## TigerOS 0.7 verification (C programs, descriptors, pipes, spawn; 8-9 November 2026)
 
 All runs are QEMU 11.1 with OVMF, software emulation (TCG), debug build, one data disk each; evidence is in

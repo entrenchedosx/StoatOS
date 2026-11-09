@@ -43,7 +43,8 @@ emulated keyboard input: [TigerMC native scene](docs/images/tigermc-native.png).
 > Rust `std`, dynamic linking and networking are not; the concrete std-port
 > prerequisites are in [TIGERMC_COMPATIBILITY.md](docs/TIGERMC_COMPATIBILITY.md#rust-standard-library-route).
 > Statically linked **C programs** run natively (a small C library over POSIX-style descriptors, pipes and
-> spawn; zlib 1.4 and its own test programs run unmodified): see [C_PROGRAMS.md](docs/C_PROGRAMS.md) and the
+> spawn; zlib 1.4 and its own test programs run unmodified; POSIX threads, semaphores and a thread-safe `malloc`
+> and stdio on one CPU): see [C_PROGRAMS.md](docs/C_PROGRAMS.md) and the
 > honest limits in [POSIX_COMPATIBILITY.md](docs/POSIX_COMPATIBILITY.md). Linux binaries do not run.
 > A partial TigerMC component executes real Horizon terrain code and exported world data in a Ring 3
 > process; the complete gameplay client still does not run. Single CPU, tested only

@@ -6,13 +6,14 @@
  * merged on free(), and free chunks live in size-segregated bins. Requests of
  * 128 KiB or more get a private range that is returned to the kernel (FREE) as
  * soon as it is freed; an arena that becomes entirely free is returned too,
- * except for the last one. Not thread-safe: a program that uses several
- * threads must serialise its own calls.
+ * except for the last one. Thread-safe: one lock covers the whole allocator.
+ * The threads of a process share one CPU, so a finer-grained scheme would add
+ * code without adding parallelism.
  *
  * The kernel limits a process to a 64 MiB heap window and 16 MiB per ALLOC call,
  * so one request cannot exceed about 16 MiB.
  */
-#include "internal.h"
+#include "lock.h"
 #include <stdlib.h>
 #include <string.h>
 #include <tiger/tiger.h>
@@ -50,6 +51,7 @@ static size_t next_arena = ARENA_FIRST;
 static chunk bins[BIN_COUNT];
 static uint64_t bin_map[2];
 static int ready;
+static __lock_t heap_lock; /* held by every public entry point; the static helpers below assume it */
 
 static inline size_t chunk_size(const chunk *c)
 {
@@ -211,7 +213,7 @@ static void *map_alloc(size_t need)
     return chunk_user(c);
 }
 
-void *malloc(size_t request)
+static void *do_malloc(size_t request)
 {
     if (!ready) {
         init();
@@ -262,7 +264,7 @@ static void release_arena(chunk *c)
     }
 }
 
-void free(void *p)
+static void do_free(void *p)
 {
     if (!p) {
         return;
@@ -308,20 +310,23 @@ void *calloc(size_t count, size_t size)
         errno = ENOMEM;
         return NULL;
     }
-    void *p = malloc(total);
-    if (p && !(user_chunk(p)->head & IS_MAPPED)) {
-        memset(p, 0, total); /* a fresh mapped range is already zero */
+    __lock(&heap_lock);
+    void *p = do_malloc(total);
+    int mapped = p && (user_chunk(p)->head & IS_MAPPED);
+    __unlock(&heap_lock);
+    if (p && !mapped) {
+        memset(p, 0, total); /* a fresh mapped range is already zero; the block is ours, so no lock is needed */
     }
     return p;
 }
 
-void *realloc(void *p, size_t request)
+static void *do_realloc(void *p, size_t request)
 {
     if (!p) {
-        return malloc(request);
+        return do_malloc(request);
     }
     if (request == 0) {
-        free(p);
+        do_free(p);
         return NULL;
     }
     chunk *c = user_chunk(p);
@@ -356,12 +361,12 @@ void *realloc(void *p, size_t request)
             return p;
         }
     }
-    void *moved = malloc(request);
+    void *moved = do_malloc(request);
     if (!moved) {
         return NULL;
     }
     memcpy(moved, p, old_usable < request ? old_usable : request);
-    free(p);
+    do_free(p);
     return moved;
 }
 
@@ -389,7 +394,7 @@ static void *map_alloc_aligned(size_t size)
 static void *aligned(size_t alignment, size_t size)
 {
     if (alignment <= 16) {
-        return malloc(size);
+        return do_malloc(size);
     }
     if ((alignment & (alignment - 1)) || alignment > PAGE || size > (SIZE_MAX >> 2)) {
         errno = EINVAL;
@@ -400,7 +405,7 @@ static void *aligned(size_t alignment, size_t size)
     }
     /* Over-allocate, then give the unused front back as a free chunk. The front
      * must itself be a valid chunk, hence at least MIN_CHUNK bytes. */
-    char *raw = malloc(size + 2 * alignment);
+    char *raw = do_malloc(size + 2 * alignment);
     if (!raw) {
         return NULL;
     }
@@ -411,13 +416,39 @@ static void *aligned(size_t alignment, size_t size)
     chunk *aligned_chunk = (chunk *)((char *)whole + front);
     aligned_chunk->head = (total - front) | PREV_INUSE;
     whole->head = front | (whole->head & PREV_INUSE);
-    free(chunk_user(whole)); /* subtracts `front` from the live count */
+    do_free(chunk_user(whole)); /* subtracts `front` from the live count */
     return chunk_user(aligned_chunk);
+}
+
+void *malloc(size_t request)
+{
+    __lock(&heap_lock);
+    void *p = do_malloc(request);
+    __unlock(&heap_lock);
+    return p;
+}
+
+void free(void *p)
+{
+    __lock(&heap_lock);
+    do_free(p);
+    __unlock(&heap_lock);
+}
+
+void *realloc(void *p, size_t request)
+{
+    __lock(&heap_lock);
+    void *result = do_realloc(p, request);
+    __unlock(&heap_lock);
+    return result;
 }
 
 void *aligned_alloc(size_t alignment, size_t size)
 {
-    return aligned(alignment, size);
+    __lock(&heap_lock);
+    void *p = aligned(alignment, size);
+    __unlock(&heap_lock);
+    return p;
 }
 
 int posix_memalign(void **result, size_t alignment, size_t size)
@@ -425,17 +456,24 @@ int posix_memalign(void **result, size_t alignment, size_t size)
     if (alignment < sizeof(void *) || (alignment & (alignment - 1))) {
         return EINVAL;
     }
-    void *p = aligned(alignment, size);
+    int saved = errno;
+    errno = 0;
+    void *p = aligned_alloc(alignment, size);
     if (!p) {
-        return errno ? errno : ENOMEM;
+        int failure = errno ? errno : ENOMEM;
+        errno = saved; /* posix_memalign reports through its return value only */
+        return failure;
     }
+    errno = saved;
     *result = p;
     return 0;
 }
 
 void tiger_heap_stats(struct tiger_heap_stats *result)
 {
+    __lock(&heap_lock);
     result->arena_bytes = arena_total;
     result->live_bytes = live_bytes;
     result->arenas = arena_count;
+    __unlock(&heap_lock);
 }

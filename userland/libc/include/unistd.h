@@ -18,6 +18,7 @@
 #define _SC_CLK_TCK 2
 #define _SC_OPEN_MAX 4
 #define _SC_PAGESIZE 30
+#define _SC_NPROCESSORS_ONLN 84
 
 extern char **environ;
 
