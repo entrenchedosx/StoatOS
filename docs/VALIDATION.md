@@ -666,13 +666,17 @@ raw transcripts of the runs listed above, including the failing ones. A timed-ou
 wait now reports how long it waited and the last log lines it saw.
 
 Validation output is retained with `cargo xtask prune`. It is a dry run by
-default; `--apply` removes only disposable validation artifacts. The newest two
-successful and newest failed run for each configuration keep their test disk;
-older runs keep `results.txt`, serial logs and PNG screenshots while their
-`data*.img` and raw `.ppm` files are removed. A `.prune-pin` file protects a run
-from all pruning. The command refuses to run while QEMU is running or the
-harness lock `build/.validation-running` exists, and it never follows a symlink
-or junction outside a recognized `build/validation` run directory.
+default; `--apply` performs the displayed plan. Each configuration keeps its
+newest successful and newest failed (or interrupted) run's data disk; a global
+4 GiB budget (`TIGEROS_RETAIN_GIB`) then compacts the oldest remaining
+`data*.img` and raw `.ppm` files. `results.txt`, serial logs and PNG screenshots
+are never removed. A `.prune-pin` file protects a run from all pruning. Smoke and
+native test runs invoke the same bounded cleanup automatically after writing
+their evidence, so repeated suites cannot grow `build/` without limit. The
+command refuses to run while QEMU is running or the harness lock
+`build/.validation-running` exists, and it never follows a symlink or junction
+outside a recognized `build/validation` run directory. `--build-caches` extends
+the plan to Cargo incremental caches (also a dry run unless `--apply` is given).
 
 To debug a userspace fault with symbols, build with
 `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and resolve the reported `rip` with

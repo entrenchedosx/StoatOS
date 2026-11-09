@@ -62,7 +62,7 @@ COMMANDS:
     stress      Soak the desktop: graphical suite at --mem, then full-HD surfaces
     test        Run the host-side unit tests of all portable crates and xtask
     clean       Remove generated output and target/ (preserves writable disks)
-    prune       Remove old validation test disks and raw screenshots (dry-run by default)
+    prune       Compact old validation test disks and raw screenshots (dry-run by default)
     help        Show this text
 
 OPTIONS:
@@ -86,10 +86,12 @@ OPTIONS:
     --assets <dir>      native: read-only files installed under /share/<name>
     --run               native: boot the generated image and verify the app
     --apply             prune: actually delete the displayed cleanup plan
+    --build-caches      prune: include Cargo incremental caches (with --apply)
 
 ENVIRONMENT:
     QEMU_SYSTEM_X86_64          path to qemu-system-x86_64
     TIGEROS_OVMF_CODE/_VARS     UEFI firmware code and variable-store images
+    TIGEROS_RETAIN_GIB          prune: disposable-artifact budget in GiB (default 4)
 ";
 
 #[derive(Default)]
@@ -114,6 +116,7 @@ struct Options {
     native_assets: Option<PathBuf>,
     native_run: bool,
     prune_apply: bool,
+    prune_build_caches: bool,
 }
 
 fn main() {
@@ -140,6 +143,7 @@ fn real_main() -> Result<()> {
             "--abs-pointer" => opts.abs_pointer = true,
             "--run" => opts.native_run = true,
             "--apply" => opts.prune_apply = true,
+            "--build-caches" => opts.prune_build_caches = true,
             "--path" => opts.native_path = Some(args.next().ok_or("--path needs a directory")?.into()),
             "--name" => opts.native_name = Some(args.next().ok_or("--name needs a value")?),
             "--assets" => opts.native_assets = Some(args.next().ok_or("--assets needs a directory")?.into()),
@@ -229,7 +233,7 @@ fn real_main() -> Result<()> {
         "stress" => stress::run(&opts),
         "test" => test(),
         "clean" => clean(),
-        "prune" => prune::run(opts.prune_apply),
+        "prune" => prune::run(opts.prune_apply, opts.prune_build_caches),
         other => err(format!("unknown command {other:?}; try `cargo xtask help`")),
     }
 }
