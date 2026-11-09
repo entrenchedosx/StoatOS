@@ -29,6 +29,7 @@ use x86_64::{
 
 mod ksched;
 mod posix;
+mod sockets;
 use ksched::{DEFERRED, FsOutcome, IN_IDLE};
 pub use ksched::{can_sleep, current_task, irq_tail, kernel_yield, prepare_kernel_sleep, sleep_kernel_ms, wake_kernel, yield_trap};
 
@@ -128,6 +129,9 @@ enum State {
     /// console input). Any change to a pipe or input queue makes it runnable
     /// again and the system call restarts, so it always re-checks the state.
     IoWait,
+    /// A thread blocked in a socket operation. The stack wakes it after a
+    /// frame or timer changed something, and the call is restarted.
+    NetWait,
     Terminated(i64),
 }
 
@@ -199,6 +203,8 @@ struct Task {
     /// threads of the process.
     fds: Option<Box<tiger_fd::FdTable>>,
     cwd: String,
+    /// Deadline (uptime ms) of the restarted socket call; 0 means none.
+    net_deadline: u64,
 }
 
 #[derive(Clone)]
@@ -247,6 +253,7 @@ impl Task {
             tls_template: None,
             fds: None,
             cwd: String::new(),
+            net_deadline: 0,
         }
     }
 }
@@ -311,6 +318,16 @@ impl Scheduler {
         if let Some(index) = first {
             self.prefer = Some(index);
             ksched::request_switch();
+        }
+    }
+
+    /// Closes every socket whose last descriptor was released. Teardown is
+    /// outside the descriptor table so a socket's buffers go back to the stack
+    /// exactly once, whether the holder exited, crashed or closed a duplicate.
+    fn release_sockets(&mut self) {
+        let closed = self.files.drain_closed_sockets();
+        for id in closed {
+            crate::net::close(id);
         }
     }
 
@@ -409,6 +426,7 @@ impl Scheduler {
             tls_template,
             fds: Some(table),
             cwd: options.cwd,
+            net_deadline: 0,
         };
         crate::log::info!(
             "process",
@@ -584,6 +602,7 @@ impl Scheduler {
         {
             self.wake_io();
         }
+        self.release_sockets();
         let kind = self.tasks[leader].app_kind.filter(|_| !self.tasks[leader].had_window);
         crate::gui::owner_exit_with_status(pid, status, kind);
         for i in 0..self.tasks.len() {
@@ -921,6 +940,30 @@ pub fn send_input(pid: u64, bytes: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Wakes socket waiters after network progress. A waiter whose timeout has
+/// expired is woken even without progress, so a blocking call can report
+/// `ETIMEDOUT`.
+pub fn wake_net(changed: bool) {
+    let Some(scheduler) = SCHEDULER.get() else { return };
+    let now = time::uptime_ms();
+    let mut s = scheduler.lock();
+    let mut first = None;
+    for (index, task) in s.tasks.iter_mut().enumerate() {
+        if task.state != State::NetWait {
+            continue;
+        }
+        let expired = task.net_deadline != 0 && task.net_deadline != u64::MAX && now >= task.net_deadline;
+        if changed || expired {
+            task.state = State::Runnable;
+            first.get_or_insert(index);
+        }
+    }
+    if let Some(index) = first {
+        s.prefer = Some(index);
+        ksched::request_switch();
+    }
+}
+
 pub fn on_timer(frame: &mut TrapFrame) {
     if ENABLED.load(Ordering::Acquire) {
         if IN_IDLE.load(Ordering::Relaxed) || (!frame.is_user() && DESKTOP_IDLE.load(Ordering::Relaxed)) {
@@ -1096,6 +1139,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
         match frame.rax {
             0 => Ok(1),
             57..=72 => posix::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            73..=88 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             1 => {
                 let bytes = user_bytes(&s, a, b)?;
                 let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
@@ -1676,6 +1720,9 @@ pub fn housekeeping() {
     if !ENABLED.load(Ordering::Acquire) {
         return;
     }
+    // The desktop task is the system's idle loop: polling the NIC here costs
+    // a few atomic loads when there is no traffic and keeps TCP timers moving.
+    crate::net::poll();
     loop {
         let next = {
             let mut s = SCHEDULER.expect("scheduler").lock();

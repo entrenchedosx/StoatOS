@@ -206,6 +206,30 @@ impl Taskbar {
             icons::draw_logo(&mut c, Rect::new(12, 5, 20, 20), theme);
             c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "TigerOS", palette::TEXT);
             c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, "Desktop", palette::TEXT_DIM);
+            // The indicator reports exactly what the kernel interface knows:
+            // there is no invented Wi-Fi strength and no state before the NIC
+            // has been probed.
+            if self.bar.w >= 900 {
+                use crate::net::LinkState;
+                let (link, ip, _gateway) = crate::net::status();
+                let (text, color) = match link {
+                    LinkState::NoInterface => (String::from("Network: no interface"), palette::TEXT_FAINT),
+                    LinkState::Disconnected => (String::from("Network: disconnected"), Color::rgba(240, 120, 120, 255)),
+                    LinkState::Configuring => (String::from("Network: configuring"), Color::rgba(240, 190, 90, 255)),
+                    LinkState::Connected => (
+                        format!(
+                            "Network: {}",
+                            ip.map_or_else(
+                                || String::from("connected"),
+                                |address| format!("{}.{}.{}.{}", address[0], address[1], address[2], address[3])
+                            )
+                        ),
+                        Color::rgba(120, 220, 140, 255),
+                    ),
+                };
+                c.fill_rounded_rect(Rect::new(self.bar.w - 492, 14, 8, 8), 4, color);
+                c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 478, 0, 190, PANEL_HEIGHT), Align::Left, &text, color);
+            }
             let text = match state.wall_clock {
                 Some(now) => {
                     let (time, date) = format_clock(&now, state.clock_24h);

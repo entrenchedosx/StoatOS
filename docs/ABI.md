@@ -1,7 +1,11 @@
-# TigerOS userspace ABI 1.1
+# TigerOS userspace ABI 1.2
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 2** (TigerOS 0.8) adds calls 73-88 for IPv4 sockets, DNS and
+interface reporting, and sets feature bit 8 (`NETWORKING`). See
+[docs/NETWORKING.md](NETWORKING.md) for the socket address forms, timeout and
+blocking semantics, and the four-argument `sendto`/`recvfrom` convention.
 **Minor version 1** (TigerOS 0.7) adds calls 57-72, the System V initial process
 stack, `PT_GNU_STACK` sizing and the `fs:0` thread pointer, so that ordinary C
 programs can run. A program learns what the kernel offers with `ABI_INFO` (57).

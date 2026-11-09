@@ -43,6 +43,7 @@ tiger-vfs = { path = "../crates/tiger-vfs" }
 tiger-util = { path = "../crates/tiger-util" }
 x86_64 = { version = "0.15.5", default-features = false, features = ["instructions"] }
 linked_list_allocator = { version = "0.10.6", default-features = false }
+smoltcp = { version = "0.12", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp", "socket-dhcpv4"] }
 
 [lints]
 workspace = true

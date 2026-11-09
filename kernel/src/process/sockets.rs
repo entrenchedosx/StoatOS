@@ -1,0 +1,390 @@
+//! BSD socket system calls (ABI 1.2, calls 73-88).
+//!
+//! A descriptor carries an `Object::Socket` description; the kernel socket id
+//! behind it is never accepted from userspace directly. Every address and
+//! buffer is validated before it is read or written, and a call that cannot
+//! progress marks its task `NetWait` and is restarted, so a blocking socket
+//! never runs a kernel continuation or holds a lock while waiting.
+
+use alloc::vec::Vec;
+
+use super::posix::Flow;
+use super::{Scheduler, State, user_bytes, user_output};
+use crate::time;
+use tiger_fd::Object;
+use tiger_protocol::abi::{
+    errno::*,
+    net::{
+        self as netabi, AF_INET, MAX_POLL_FDS, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, SHUT_RDWR, SHUT_WR, SO_ERROR, SO_RCVTIMEO,
+        SO_REUSEADDR, SO_SNDTIMEO, SOCKADDR_IN_BYTES, SOL_SOCKET,
+    },
+    open::{O_NONBLOCK, O_RDWR},
+    syscall as sys,
+};
+
+const MAX_IO: usize = 64 * 1024;
+/// A blocking connect gives up after this long even without SO_RCVTIMEO.
+const CONNECT_TIMEOUT_MS: u64 = 30_000;
+const RESOLVE_TIMEOUT_MS: u64 = 5_000;
+
+fn socket_id(s: &Scheduler, leader: usize, fd: u64) -> Result<(u32, u32), i64> {
+    let entry = s.tasks[leader].fds.as_deref().ok_or(EBADF)?.get(fd)?;
+    let description = s.files.get(entry.desc).ok_or(EBADF)?;
+    match description.object {
+        Object::Socket { id } => Ok((id, description.flags)),
+        _ => Err(ENOTSOCK),
+    }
+}
+
+fn open_socket(s: &mut Scheduler, leader: usize, id: u32) -> Result<i64, i64> {
+    let Scheduler { files, tasks, .. } = s;
+    let table = tasks[leader].fds.as_deref_mut().ok_or(EBADF)?;
+    let result = tiger_fd::open(files, table, Object::Socket { id }, O_RDWR, false);
+    match result {
+        Ok(fd) => Ok(fd as i64),
+        Err(error) => {
+            crate::net::close(id);
+            Err(error)
+        }
+    }
+}
+
+fn read_address(s: &Scheduler, address: u64, length: u64) -> Result<([u8; 4], u16), i64> {
+    if length < SOCKADDR_IN_BYTES as u64 {
+        return Err(EINVAL);
+    }
+    let bytes = user_bytes(s, address, SOCKADDR_IN_BYTES as u64)?;
+    let family = u16::from_le_bytes([bytes[0], bytes[1]]);
+    if family != AF_INET {
+        return Err(EAFNOSUPPORT);
+    }
+    let port = u16::from_be_bytes([bytes[2], bytes[3]]);
+    let mut ip = [0u8; 4];
+    ip.copy_from_slice(&bytes[4..8]);
+    Ok((ip, port))
+}
+
+fn write_address(s: &Scheduler, leader: usize, address: u64, length_ptr: u64, ip: [u8; 4], port: u16) -> Result<(), i64> {
+    let mut bytes = [0u8; SOCKADDR_IN_BYTES];
+    bytes[0..2].copy_from_slice(&AF_INET.to_le_bytes());
+    bytes[2..4].copy_from_slice(&port.to_be_bytes());
+    bytes[4..8].copy_from_slice(&ip);
+    if address != 0 {
+        user_output(s, address, SOCKADDR_IN_BYTES as u64, &bytes)?;
+    }
+    if length_ptr != 0 {
+        user_output(s, length_ptr, 4, &(SOCKADDR_IN_BYTES as u32).to_le_bytes())?;
+    }
+    let _ = leader;
+    Ok(())
+}
+
+/// Sleeps the caller until a socket changes or its timeout expires.
+fn wait(s: &mut Scheduler, i: usize, flow: &mut Flow, timeout_ms: u64) -> Result<i64, i64> {
+    let now = time::uptime_ms();
+    let deadline = if s.tasks[i].net_deadline == 0 {
+        if timeout_ms == 0 { u64::MAX } else { now.saturating_add(timeout_ms) }
+    } else {
+        s.tasks[i].net_deadline
+    };
+    if deadline != u64::MAX && now >= deadline {
+        s.tasks[i].net_deadline = 0;
+        return Err(ETIMEDOUT);
+    }
+    s.tasks[i].net_deadline = deadline;
+    s.tasks[i].state = State::NetWait;
+    flow.restart = true;
+    Ok(0)
+}
+
+fn finish(s: &mut Scheduler, i: usize, result: Result<i64, i64>) -> Result<i64, i64> {
+    s.tasks[i].net_deadline = 0;
+    result
+}
+
+fn io_timeouts(id: u32) -> (u64, u64) {
+    crate::net::timeout(id).unwrap_or((0, 0))
+}
+
+pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [u64; 4], flow: &mut Flow) -> Result<i64, i64> {
+    match number {
+        sys::SOCKET => {
+            let id = crate::net::socket(a[0], a[1], a[2])?;
+            open_socket(s, leader, id)
+        }
+        sys::BIND => {
+            let (id, _) = socket_id(s, leader, a[0])?;
+            let (ip, port) = read_address(s, a[1], a[2])?;
+            crate::net::bind(id, ip, port)?;
+            Ok(0)
+        }
+        sys::CONNECT => {
+            let (id, flags) = socket_id(s, leader, a[0])?;
+            let (ip, port) = read_address(s, a[1], a[2])?;
+            match crate::net::connect(id, ip, port) {
+                Ok(true) => finish(s, i, Ok(0)),
+                Ok(false) if flags & O_NONBLOCK != 0 => finish(s, i, Err(EINPROGRESS)),
+                Ok(false) => {
+                    let (rx, _) = io_timeouts(id);
+                    let timeout = if rx == 0 { CONNECT_TIMEOUT_MS } else { rx };
+                    wait(s, i, flow, timeout)
+                }
+                Err(code) => finish(s, i, Err(code)),
+            }
+        }
+        sys::LISTEN => {
+            let (id, _) = socket_id(s, leader, a[0])?;
+            if a[1] > 128 {
+                return Err(EINVAL);
+            }
+            crate::net::listen(id)?;
+            Ok(0)
+        }
+        sys::ACCEPT => {
+            let (id, flags) = socket_id(s, leader, a[0])?;
+            match crate::net::accept(id)? {
+                Some(new_id) => {
+                    let fd = open_socket(s, leader, new_id)?;
+                    if let Ok((ip, port)) = crate::net::peer(new_id) {
+                        write_address(s, leader, a[1], a[2], ip, port)?;
+                    }
+                    finish(s, i, Ok(fd))
+                }
+                None if flags & O_NONBLOCK != 0 => finish(s, i, Err(EAGAIN)),
+                None => {
+                    let (rx, _) = io_timeouts(id);
+                    wait(s, i, flow, if rx == 0 { u64::MAX } else { rx })
+                }
+            }
+        }
+        sys::SEND => {
+            let (id, flags) = socket_id(s, leader, a[0])?;
+            let length = a[2].min(MAX_IO as u64) as usize;
+            let bytes = user_bytes(s, a[1], length as u64)?;
+            match crate::net::send(id, &bytes) {
+                Ok(count) => finish(s, i, Ok(count as i64)),
+                Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+                Err(EAGAIN) => {
+                    let (_, tx) = io_timeouts(id);
+                    wait(s, i, flow, if tx == 0 { u64::MAX } else { tx })
+                }
+                Err(code) => finish(s, i, Err(code)),
+            }
+        }
+        sys::RECV => {
+            let (id, flags) = socket_id(s, leader, a[0])?;
+            let length = a[2].min(MAX_IO as u64) as usize;
+            recv_into(s, i, leader, flow, id, a[1], length, flags)
+        }
+        sys::SENDTO => {
+            let (id, flags) = socket_id(s, leader, a[0])?;
+            // sendto(fd, buffer, length, sockaddr_in): the ABI carries four
+            // arguments, so the address length is implicitly 16 and flags are
+            // not forwarded. The libc wrapper rejects non-zero flags.
+            let (ip, port) = read_address(s, a[3], SOCKADDR_IN_BYTES as u64)?;
+            let length = a[2].min(MAX_IO as u64) as usize;
+            let bytes = user_bytes(s, a[1], length as u64)?;
+            match crate::net::sendto(id, &bytes, ip, port) {
+                Ok(count) => finish(s, i, Ok(count as i64)),
+                Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+                Err(EAGAIN) => {
+                    let (_, tx) = io_timeouts(id);
+                    wait(s, i, flow, if tx == 0 { u64::MAX } else { tx })
+                }
+                Err(code) => finish(s, i, Err(code)),
+            }
+        }
+        sys::RECVFROM => {
+            let (id, flags) = socket_id(s, leader, a[0])?;
+            let length = a[2].min(MAX_IO as u64) as usize;
+            let mut buffer = Vec::new();
+            buffer.try_reserve_exact(length).map_err(|_| ENOMEM)?;
+            buffer.resize(length, 0);
+            if !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(a[1], length, true) {
+                return Err(EFAULT);
+            }
+            match crate::net::recvfrom(id, &mut buffer) {
+                Ok((count, ip, port)) => {
+                    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(a[1], &buffer[..count]).map_err(|_| EFAULT)?;
+                    if a[3] != 0 {
+                        // recvfrom(fd, buffer, length, sockaddr_in): the kernel
+                        // writes the 16-byte address, the libc wrapper stores
+                        // the address length in the caller's socklen_t.
+                        write_address(s, leader, a[3], 0, ip, port)?;
+                    }
+                    finish(s, i, Ok(count as i64))
+                }
+                Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+                Err(EAGAIN) => {
+                    let (rx, _) = io_timeouts(id);
+                    wait(s, i, flow, if rx == 0 { u64::MAX } else { rx })
+                }
+                Err(code) => finish(s, i, Err(code)),
+            }
+        }
+        sys::SHUTDOWN => {
+            let (id, _) = socket_id(s, leader, a[0])?;
+            if a[1] > SHUT_RDWR {
+                return Err(EINVAL);
+            }
+            crate::net::shutdown(id, a[1])?;
+            Ok(0)
+        }
+        sys::GETSOCKNAME => {
+            let (id, _) = socket_id(s, leader, a[0])?;
+            let (ip, port) = crate::net::local(id)?;
+            write_address(s, leader, a[1], a[2], ip, port)?;
+            Ok(0)
+        }
+        sys::GETPEERNAME => {
+            let (id, _) = socket_id(s, leader, a[0])?;
+            let (ip, port) = crate::net::peer(id)?;
+            write_address(s, leader, a[1], a[2], ip, port)?;
+            Ok(0)
+        }
+        sys::SETSOCKOPT => {
+            let (id, _) = socket_id(s, leader, a[0])?;
+            let (level, option) = (a[1], a[2]);
+            if level != SOL_SOCKET {
+                // TCP_NODELAY has no equivalent in this stack; accepting it
+                // would claim a behaviour that does not exist.
+                return Err(EOPNOTSUPP);
+            }
+            match option {
+                SO_RCVTIMEO | SO_SNDTIMEO => {
+                    let bytes = user_bytes(s, a[3], 16)?;
+                    let seconds = i64::from_le_bytes(bytes[0..8].try_into().expect("8 bytes"));
+                    let nanos = i64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes"));
+                    if seconds < 0 || !(0..1_000_000_000).contains(&nanos) {
+                        return Err(EINVAL);
+                    }
+                    let millis = (seconds as u64).saturating_mul(1000).saturating_add((nanos as u64).div_ceil(1_000_000));
+                    let (mut rx, mut tx) = io_timeouts(id);
+                    if option == SO_RCVTIMEO {
+                        rx = millis;
+                    } else {
+                        tx = millis;
+                    }
+                    crate::net::set_timeout(id, rx, tx)?;
+                    Ok(0)
+                }
+                SO_REUSEADDR => Ok(0),
+                SO_ERROR => Err(EINVAL),
+                _ => Err(EOPNOTSUPP),
+            }
+        }
+        sys::POLL => poll(s, i, leader, flow, a),
+        sys::RESOLVE => {
+            let name = user_bytes(s, a[0], a[1])?;
+            let name = core::str::from_utf8(&name).map_err(|_| EINVAL)?;
+            if a[1] == 0 || a[1] > 253 {
+                return Err(EINVAL);
+            }
+            if !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(a[2], 4, true) {
+                return Err(EFAULT);
+            }
+            match crate::net::resolve(name) {
+                Ok(address) => {
+                    user_output(s, a[2], 4, &address)?;
+                    finish(s, i, Ok(0))
+                }
+                Err(EAGAIN) => wait(s, i, flow, RESOLVE_TIMEOUT_MS),
+                Err(code) => finish(s, i, Err(code)),
+            }
+        }
+        sys::NET_INFO => {
+            let text = crate::net::config_text();
+            if text.len() as u64 > a[1] {
+                return Err(-34); // ERANGE
+            }
+            user_output(s, a[0], a[1], text.as_bytes()).map(|_| text.len() as i64)
+        }
+        _ => Err(ENOSYS),
+    }
+}
+
+fn recv_into(
+    s: &mut Scheduler,
+    i: usize,
+    leader: usize,
+    flow: &mut Flow,
+    id: u32,
+    address: u64,
+    length: usize,
+    flags: u32,
+) -> Result<i64, i64> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(length).map_err(|_| ENOMEM)?;
+    buffer.resize(length, 0);
+    if !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(address, length, true) {
+        return Err(EFAULT);
+    }
+    match crate::net::recv(id, &mut buffer) {
+        Ok(count) => {
+            s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(address, &buffer[..count]).map_err(|_| EFAULT)?;
+            finish(s, i, Ok(count as i64))
+        }
+        Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+        Err(EAGAIN) => {
+            let (rx, _) = io_timeouts(id);
+            wait(s, i, flow, if rx == 0 { u64::MAX } else { rx })
+        }
+        Err(code) => finish(s, i, Err(code)),
+    }
+}
+
+fn poll(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
+    let count = a[1] as usize;
+    if count > MAX_POLL_FDS {
+        return Err(EINVAL);
+    }
+    let bytes = count * netabi::POLLFD_BYTES;
+    if bytes != 0 && !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(a[0], bytes, true) {
+        return Err(EFAULT);
+    }
+    let input = if bytes == 0 { Vec::new() } else { user_bytes(s, a[0], bytes as u64)? };
+    let mut revents = [0i16; MAX_POLL_FDS];
+    let mut ready = 0;
+    for index in 0..count {
+        let record = &input[index * 8..index * 8 + 8];
+        let fd = i32::from_le_bytes(record[0..4].try_into().expect("4 bytes"));
+        let events = i16::from_le_bytes(record[4..6].try_into().expect("2 bytes"));
+        if fd < 0 {
+            continue;
+        }
+        match socket_id(s, leader, fd as u64) {
+            Ok((id, _)) => {
+                let result = crate::net::ready(id, events).unwrap_or(POLLERR);
+                revents[index] = result;
+                if result != 0 {
+                    ready += 1;
+                }
+            }
+            Err(_) => {
+                revents[index] = POLLNVAL;
+                ready += 1;
+            }
+        }
+    }
+    let timeout = a[2] as i64;
+    if ready == 0 && timeout == 0 {
+        // Non-blocking check: report the zeroed array.
+        for index in 0..count {
+            let at = a[0] + (index * 8 + 6) as u64;
+            user_output(s, at, 2, &0i16.to_le_bytes())?;
+        }
+        return finish(s, i, Ok(0));
+    }
+    if ready == 0 {
+        let wait_ms = if timeout < 0 { u64::MAX } else { timeout as u64 };
+        wait(s, i, flow, wait_ms)?;
+        // On restart the array is examined again; nothing has been written.
+        return Ok(0);
+    }
+    for index in 0..count {
+        let at = a[0] + (index * 8 + 6) as u64;
+        user_output(s, at, 2, &revents[index].to_le_bytes())?;
+    }
+    let _ = (POLLIN, POLLOUT, POLLHUP, SHUT_WR, SO_REUSEADDR);
+    finish(s, i, Ok(ready as i64))
+}

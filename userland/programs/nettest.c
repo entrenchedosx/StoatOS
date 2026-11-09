@@ -1,0 +1,214 @@
+// TigerOS nettest: a guest-side end-to-end check of ICMP, DNS and HTTP.
+// Everything here runs through the kernel's virtio-net driver and TCP/IP stack.
+// tiger-stack: 256
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <tiger/tiger.h>
+#include <unistd.h>
+
+static int failures;
+
+static void result(const char *name, int ok, const char *detail)
+{
+    if (ok) {
+        printf("nettest: PASS %s%s%s\n", name, detail && *detail ? " " : "", detail ? detail : "");
+    } else {
+        failures++;
+        printf("nettest: FAIL %s%s%s\n", name, detail && *detail ? " " : "", detail ? detail : "");
+    }
+}
+
+static unsigned short checksum(const unsigned char *data, int length)
+{
+    unsigned long sum = 0;
+    for (int i = 0; i + 1 < length; i += 2) {
+        sum += (unsigned)((data[i] << 8) | data[i + 1]);
+    }
+    if (length & 1) {
+        sum += (unsigned)(data[length - 1] << 8);
+    }
+    while (sum >> 16) {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    return (unsigned short)(~sum & 0xffff);
+}
+
+static int test_ping(void)
+{
+    struct sockaddr_in destination;
+    memset(&destination, 0, sizeof destination);
+    destination.sin_family = AF_INET;
+    inet_pton(AF_INET, "10.0.2.2", &destination.sin_addr);
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+    if (fd < 0) {
+        char detail[64];
+        snprintf(detail, sizeof detail, "socket errno=%d", errno);
+        result("icmp-socket", 0, detail);
+        return 0;
+    }
+    struct timeval timeout = {2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+    unsigned char packet[32];
+    memset(packet, 0, sizeof packet);
+    packet[0] = 8;
+    packet[4] = 0x54;
+    packet[5] = 0x01;
+    packet[7] = 1;
+    for (int i = 8; i < 32; i++) {
+        packet[i] = (unsigned char)i;
+    }
+    unsigned short sum = checksum(packet, 32);
+    packet[2] = (unsigned char)(sum >> 8);
+    packet[3] = (unsigned char)sum;
+    uint64_t started = tiger_monotonic_us();
+    ssize_t sent = sendto(fd, packet, sizeof packet, 0, (struct sockaddr *)&destination, sizeof destination);
+    unsigned char reply[128];
+    struct sockaddr_in from;
+    socklen_t from_length = sizeof from;
+    ssize_t received = sent > 0 ? recvfrom(fd, reply, sizeof reply, 0, (struct sockaddr *)&from, &from_length) : -1;
+    uint64_t elapsed = tiger_monotonic_us() - started;
+    char detail[96];
+    if (received > 0 && reply[0] == 0) {
+        char address[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &from.sin_addr, address, sizeof address);
+        snprintf(detail, sizeof detail, "from=%s bytes=%zd time_us=%llu", address, received, (unsigned long long)elapsed);
+        result("icmp", 1, detail);
+        close(fd);
+        return 1;
+    }
+    snprintf(detail, sizeof detail, "sent=%zd received=%zd errno=%d", sent, received, errno);
+    result("icmp", 0, detail);
+    close(fd);
+    return 0;
+}
+
+static int test_dns(void)
+{
+    struct hostent *host = gethostbyname("example.com");
+    if (!host) {
+        char detail[64];
+        snprintf(detail, sizeof detail, "errno=%d", errno);
+        result("dns", 0, detail);
+        return 0;
+    }
+    char address[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, host->h_addr, address, sizeof address);
+    char detail[64];
+    snprintf(detail, sizeof detail, "example.com=%s", address);
+    result("dns", 1, detail);
+    return 1;
+}
+
+static ssize_t send_all(int fd, const char *data, size_t length)
+{
+    size_t sent = 0;
+    while (sent < length) {
+        ssize_t n = send(fd, data + sent, length - sent, 0);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        sent += (size_t)n;
+    }
+    return (ssize_t)sent;
+}
+
+static int test_http(void)
+{
+    struct sockaddr_in destination;
+    memset(&destination, 0, sizeof destination);
+    destination.sin_family = AF_INET;
+    destination.sin_port = htons(8080);
+    inet_pton(AF_INET, "10.0.2.2", &destination.sin_addr);
+
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (fd < 0) {
+            break;
+        }
+        struct timeval timeout = {5, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
+        if (connect(fd, (struct sockaddr *)&destination, sizeof destination) == 0) {
+            const char *request = "GET / HTTP/1.1\r\nHost: 10.0.2.2:8080\r\nUser-Agent: TigerOS/0.8\r\nConnection: close\r\n\r\n";
+            if (send_all(fd, request, strlen(request)) >= 0) {
+                char response[4096];
+                size_t received = 0;
+                while (received < sizeof response - 1) {
+                    ssize_t n = recv(fd, response + received, sizeof response - 1 - received, 0);
+                    if (n <= 0) {
+                        break;
+                    }
+                    received += (size_t)n;
+                }
+                response[received] = 0;
+                int status = 0;
+                if (received > 12 && strncmp(response, "HTTP/", 5) == 0) {
+                    const char *space = strchr(response, ' ');
+                    status = space ? atoi(space + 1) : 0;
+                }
+                int body_ok = strstr(response, "TigerOS network test") != NULL;
+                char detail[128];
+                snprintf(detail, sizeof detail, "status=%d bytes=%zu body=%s attempt=%d", status, received,
+                         body_ok ? "ok" : "missing", attempt);
+                result("http", status == 200 && body_ok, detail);
+                close(fd);
+                return status == 200 && body_ok;
+            }
+        }
+        int saved = errno;
+        close(fd);
+        if (attempt == 3) {
+            char detail[64];
+            snprintf(detail, sizeof detail, "connect errno=%d", saved);
+            result("http", 0, detail);
+        } else {
+            sleep(1);
+        }
+    }
+    return 0;
+}
+
+int main(void)
+{
+    char text[512];
+    long length = -1;
+    /* DHCP completes after the desktop loop starts polling the NIC. Give it a
+     * bounded window while sleeping, which lets the idle task run the stack. */
+    for (int attempt = 0; attempt < 100; attempt++) {
+        length = tiger_syscall(TIGER_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
+        if (length > 0) {
+            text[length] = 0;
+            if (strstr(text, "state=connected")) {
+                break;
+            }
+        }
+        usleep(100000);
+    }
+    length = tiger_syscall(TIGER_SYS_NET_INFO, (long)text, (long)(sizeof text - 1), 0, 0);
+    if (length > 0) {
+        text[length] = 0;
+        printf("nettest: interface %s", text);
+        if (text[length - 1] != '\n') {
+            printf("\n");
+        }
+    } else {
+        printf("nettest: FAIL interface errno=%ld\n", -length);
+        failures++;
+    }
+    test_ping();
+    test_dns();
+    test_http();
+    printf("nettest: SUMMARY fail=%d\n", failures);
+    printf("nettest: DONE\n");
+    return failures == 0 ? 0 : 1;
+}

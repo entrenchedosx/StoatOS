@@ -48,6 +48,8 @@ pub struct Config {
     /// the window or drift from the guest pointer. Without it the guest only
     /// sees relative PS/2 motion and QEMU must grab the host mouse.
     pub absolute_pointer: bool,
+    /// Attach a virtio-net NIC on QEMU user networking (10.0.2.0/24).
+    pub network: bool,
 }
 
 /// Locates the QEMU system emulator.
@@ -148,6 +150,12 @@ pub fn command(config: &Config) -> Result<Command> {
     crate::image::ensure_data_image(&config.data_image)?;
     cmd.arg("-drive").arg(format!("if=none,id=data,format=raw,cache=writeback,file={}", config.data_image.display()));
     cmd.args(["-device", "virtio-blk-pci,drive=data,disable-modern=on,serial=TIGERDATA"]);
+    if config.network {
+        cmd.args(["-netdev", "user,id=net0"]);
+        // The kernel drives the legacy virtio 1.0 transport; QEMU's modern-only
+        // device uses a different register layout and is rejected at probe.
+        cmd.args(["-device", "virtio-net-pci,netdev=net0,disable-modern=on"]);
+    }
     cmd.args(["-device", "VGA"]);
 
     match &config.serial {

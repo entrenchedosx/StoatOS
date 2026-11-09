@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 1;
+pub const ABI_MINOR: u32 = 2;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -31,9 +31,25 @@ pub mod syscall {
     pub const PIPE: u64 = 70;
     pub const CLOCK_GETTIME: u64 = 71;
     pub const FCNTL: u64 = 72;
+    pub const SOCKET: u64 = 73;
+    pub const BIND: u64 = 74;
+    pub const CONNECT: u64 = 75;
+    pub const LISTEN: u64 = 76;
+    pub const ACCEPT: u64 = 77;
+    pub const SEND: u64 = 78;
+    pub const RECV: u64 = 79;
+    pub const SENDTO: u64 = 80;
+    pub const RECVFROM: u64 = 81;
+    pub const SHUTDOWN: u64 = 82;
+    pub const GETSOCKNAME: u64 = 83;
+    pub const GETPEERNAME: u64 = 84;
+    pub const SETSOCKOPT: u64 = 85;
+    pub const POLL: u64 = 86;
+    pub const RESOLVE: u64 = 87;
+    pub const NET_INFO: u64 = 88;
 
-    /// Every ABI 1.1 call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 16] = [
+    /// Every ABI 1.x call with its C-header name, for the consistency test.
+    pub const ALL: [(&str, u64); 32] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -50,6 +66,22 @@ pub mod syscall {
         ("PIPE", PIPE),
         ("CLOCK_GETTIME", CLOCK_GETTIME),
         ("FCNTL", FCNTL),
+        ("SOCKET", SOCKET),
+        ("BIND", BIND),
+        ("CONNECT", CONNECT),
+        ("LISTEN", LISTEN),
+        ("ACCEPT", ACCEPT),
+        ("SEND", SEND),
+        ("RECV", RECV),
+        ("SENDTO", SENDTO),
+        ("RECVFROM", RECVFROM),
+        ("SHUTDOWN", SHUTDOWN),
+        ("GETSOCKNAME", GETSOCKNAME),
+        ("GETPEERNAME", GETPEERNAME),
+        ("SETSOCKOPT", SETSOCKOPT),
+        ("POLL", POLL),
+        ("RESOLVE", RESOLVE),
+        ("NET_INFO", NET_INFO),
     ];
 }
 
@@ -82,6 +114,54 @@ pub mod errno {
     pub const ENOSYS: i64 = -38;
     pub const ENOTEMPTY: i64 = -39;
     pub const EOPNOTSUPP: i64 = -95;
+    pub const ENOTSOCK: i64 = -88;
+    pub const EDESTADDRREQ: i64 = -89;
+    pub const EMSGSIZE: i64 = -90;
+    pub const EPROTONOSUPPORT: i64 = -93;
+    pub const EAFNOSUPPORT: i64 = -97;
+    pub const EADDRINUSE: i64 = -98;
+    pub const EADDRNOTAVAIL: i64 = -99;
+    pub const ENETDOWN: i64 = -100;
+    pub const ENETUNREACH: i64 = -101;
+    pub const ECONNABORTED: i64 = -103;
+    pub const ECONNRESET: i64 = -104;
+    pub const ENOBUFS: i64 = -105;
+    pub const EISCONN: i64 = -106;
+    pub const ENOTCONN: i64 = -107;
+    pub const ETIMEDOUT: i64 = -110;
+    pub const ECONNREFUSED: i64 = -111;
+    pub const EHOSTUNREACH: i64 = -113;
+    pub const EALREADY: i64 = -114;
+    pub const EINPROGRESS: i64 = -115;
+}
+
+/// BSD socket constants and wire sizes (Linux x86-64 values, AF_INET).
+pub mod net {
+    pub const AF_INET: u16 = 2;
+    pub const SOCK_STREAM: u64 = 1;
+    pub const SOCK_DGRAM: u64 = 2;
+    pub const SOCK_RAW: u64 = 3;
+    pub const IPPROTO_ICMP: u64 = 1;
+    pub const IPPROTO_TCP: u64 = 6;
+    pub const IPPROTO_UDP: u64 = 17;
+    pub const SOCKADDR_IN_BYTES: usize = 16;
+    pub const POLLFD_BYTES: usize = 8;
+    pub const POLLIN: i16 = 1;
+    pub const POLLOUT: i16 = 4;
+    pub const POLLERR: i16 = 8;
+    pub const POLLHUP: i16 = 16;
+    pub const POLLNVAL: i16 = 32;
+    pub const SHUT_RD: u64 = 0;
+    pub const SHUT_WR: u64 = 1;
+    pub const SHUT_RDWR: u64 = 2;
+    pub const SOL_SOCKET: u64 = 1;
+    pub const SO_REUSEADDR: u64 = 2;
+    pub const SO_ERROR: u64 = 4;
+    pub const SO_RCVTIMEO: u64 = 20;
+    pub const SO_SNDTIMEO: u64 = 21;
+    pub const TCP_NODELAY: u64 = 1;
+    /// Largest `poll` array one call accepts.
+    pub const MAX_POLL_FDS: usize = 32;
 }
 
 /// `open` flags (Linux x86-64 values).
@@ -124,6 +204,7 @@ pub mod kind {
     pub const DIRECTORY: u32 = 1;
     pub const CHAR_DEVICE: u32 = 2;
     pub const FIFO: u32 = 3;
+    pub const SOCKET: u32 = 4;
 }
 
 /// Bits of `AbiInfo::features`.
@@ -139,8 +220,17 @@ pub mod feature {
     pub const TLS_SELF_POINTER: u64 = 1 << 6;
     /// `PT_GNU_STACK` `p_memsz` selects the main stack size.
     pub const ELF_STACK_SIZE: u64 = 1 << 7;
-    pub const ALL: u64 =
-        FILE_DESCRIPTORS | SPAWNV | PIPES | WORKING_DIRECTORY | CLOCK_GETTIME | STACK_ARGUMENTS | TLS_SELF_POINTER | ELF_STACK_SIZE;
+    /// BSD sockets, TCP/UDP/ICMP, DNS and the interface report (ABI 1.2).
+    pub const NETWORKING: u64 = 1 << 8;
+    pub const ALL: u64 = FILE_DESCRIPTORS
+        | SPAWNV
+        | PIPES
+        | WORKING_DIRECTORY
+        | CLOCK_GETTIME
+        | STACK_ARGUMENTS
+        | TLS_SELF_POINTER
+        | ELF_STACK_SIZE
+        | NETWORKING;
 }
 
 pub const MAX_FDS: usize = 64;
@@ -317,8 +407,8 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 1));
-        assert_eq!(info.features.count_ones(), 8);
+        assert_eq!((info.major, info.minor), (1, 2));
+        assert_eq!(info.features.count_ones(), 9);
     }
 
     #[test]

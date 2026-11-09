@@ -76,6 +76,7 @@ fn evidence_dir() -> PathBuf {
 fn boot(image: &Path, data: &Path, serial: &Path, opts: &Options) -> Result<std::process::Child> {
     let _ = std::fs::remove_file(serial);
     let config = qemu::Config {
+        network: true,
         image: image.to_path_buf(),
         data_image: data.to_path_buf(),
         memory_mib: opts.memory_mib,
