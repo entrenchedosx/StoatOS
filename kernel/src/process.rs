@@ -188,6 +188,9 @@ struct Task {
     stack: Option<(u64, u64)>,
     tls: Option<(u64, u64)>,
     thread_slot: u8,
+    /// The stack, TLS and thread slot have been given back. Together with
+    /// `Terminated` this makes a thread's table entry reusable.
+    released: bool,
     /// Leader-only thread accounting. Bit zero is the main thread.
     thread_slots: u32,
     live_threads: u32,
@@ -238,6 +241,7 @@ impl Task {
             stack: None,
             tls: None,
             thread_slot: 0,
+            released: false,
             thread_slots: 0,
             live_threads: 0,
             tls_template: None,
@@ -318,7 +322,7 @@ impl Scheduler {
         identity: Option<(u32, u32)>,
         options: SpawnOptions,
     ) -> Result<u64, &'static str> {
-        let slot = self.tasks.iter().position(|t| {
+        let leader_slot = self.tasks.iter().position(|t| {
             t.leader
                 && t.pid != 0
                 && matches!(t.state, State::Terminated(_))
@@ -326,6 +330,9 @@ impl Scheduler {
                 && (t.waited || t.parent == 0 && self.verified)
         });
         let active = self.tasks.iter().filter(|t| t.leader && t.space.is_some()).count();
+        // The entry of a finished thread is as good a place as a finished
+        // process's, as long as the process limit itself is respected.
+        let slot = leader_slot.or_else(|| if active < MAX_PROCESSES { self.reusable_thread_slot() } else { None });
         if slot.is_none() && (active >= MAX_PROCESSES || self.tasks.len() >= MAX_TASKS) {
             return Err("process table full");
         }
@@ -396,6 +403,7 @@ impl Scheduler {
             stack: None,
             tls: Some(tls),
             thread_slot: 0,
+            released: false,
             thread_slots: 1,
             live_threads: 1,
             tls_template,
@@ -611,6 +619,12 @@ impl Scheduler {
             self.tasks[index].name,
             self.tasks[leader].live_threads
         );
+        // A thread that is already waiting to join this one gets the stack and
+        // TLS back now: it will not call THREAD_JOIN again, so nothing else
+        // would ever release them and the slot would stay taken for good.
+        if self.tasks.iter().any(|t| t.user && t.pid == pid && t.state == State::Joining(tid)) {
+            self.release_thread_resources(index, leader);
+        }
         let tasks = &mut self.tasks;
         let mut preferred = None;
         for (i, waiter) in tasks.iter_mut().enumerate().filter(|(_, t)| t.user && t.pid == pid) {
@@ -632,7 +646,8 @@ impl Scheduler {
     /// mapped before the task becomes runnable, so another CPU or a timer
     /// switch can never observe a thread with a partial context.
     fn spawn_thread(&mut self, leader: usize, entry: u64, arg: u64) -> Result<u64, i64> {
-        if self.tasks.len() >= MAX_TASKS {
+        let reuse = self.reusable_thread_slot();
+        if reuse.is_none() && self.tasks.len() >= MAX_TASKS {
             return Err(-12);
         }
         let t = &self.tasks[leader];
@@ -664,7 +679,7 @@ impl Scheduler {
         self.tasks[leader].thread_slots |= 1 << slot;
         self.tasks[leader].live_threads += 1;
         let pid = self.tasks[leader].pid;
-        self.tasks.push(Task {
+        let task = Task {
             pid,
             tid,
             parent: self.tasks[leader].parent,
@@ -679,12 +694,33 @@ impl Scheduler {
             thread_slot: slot as u8,
             entered: false,
             ..Task::blank()
-        });
+        };
+        match reuse {
+            Some(index) => self.tasks[index] = task,
+            None => self.tasks.push(task),
+        }
         crate::log::info!("process", "thread pid={pid} tid={tid} entry={entry:#x} stack={stack_base:#x} tp={fs_base:#x}");
         Ok(tid)
     }
 
+    /// A table entry nothing can refer to any more: a terminated thread whose
+    /// stack and TLS were released by a join, or one whose process has been
+    /// reaped. Without reusing these the table (160 entries) would fill up
+    /// after that many threads had ever been created.
+    fn reusable_thread_slot(&self) -> Option<usize> {
+        self.tasks.iter().position(|t| {
+            t.user
+                && !t.leader
+                && matches!(t.state, State::Terminated(_))
+                && (t.released || !self.tasks.iter().any(|l| l.leader && l.pid == t.pid && l.space.is_some()))
+        })
+    }
+
     fn release_thread_resources(&mut self, target: usize, leader: usize) {
+        if self.tasks[target].released {
+            return; // a repeated join must not free a slot that a newer thread now holds
+        }
+        self.tasks[target].released = true;
         let slot = self.tasks[target].thread_slot as usize;
         let stack = self.tasks[target].stack.take();
         let tls = self.tasks[target].tls.take();
