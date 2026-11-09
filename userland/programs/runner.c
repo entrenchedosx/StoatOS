@@ -269,6 +269,12 @@ static void test_program(const char *name, const char *expect)
     char why[300];
     explain(&c, why, sizeof why);
     report(name, ran && c.status == 0 && contains(&c, expect), "%s", why);
+    /* A program may report what it did in lines worth keeping in the log. */
+    for (char *line = strtok(c.text, "\n"); line; line = strtok(NULL, "\n")) {
+        if (strncmp(line, "lowmem: ", 8) == 0 || strncmp(line, "threads: ", 9) == 0) {
+            printf("ctest: MEASURE %s\n", line);
+        }
+    }
 }
 
 static void read_counts(long *descriptions, long *pipes)
@@ -619,21 +625,28 @@ static void test_process_memory(void)
     char *env[] = {NULL};
     char *plain[] = {(char *)program_path("sleeper"), "400", NULL};
     char *with_heap[] = {(char *)program_path("sleeper"), "400", "heap", NULL};
+    /* program_path() returns a shared buffer, so the small-stack variant keeps its own copy. */
+    char small_path[64];
+    snprintf(small_path, sizeof small_path, "%s", "/bin/c-sleeper_small.elf");
+    char *small[] = {small_path, "400", NULL};
     pid_t a = tiger_spawnv(program_path("sleeper"), plain, env, NULL, NULL, 0);
     pid_t b = tiger_spawnv(program_path("sleeper"), with_heap, env, NULL, NULL, 0);
+    pid_t c = tiger_spawnv(small_path, small, env, NULL, NULL, 0);
     usleep(80000);
     long frames_plain = a > 0 ? process_frames(a) : -1;
     long frames_heap = b > 0 ? process_frames(b) : -1;
+    long frames_small = c > 0 ? process_frames(c) : -1;
     int status;
-    if (a > 0) {
-        waitpid(a, &status, 0);
+    pid_t children[3] = {a, b, c};
+    for (int i = 0; i < 3; i++) {
+        if (children[i] > 0) {
+            waitpid(children[i], &status, 0);
+        }
     }
-    if (b > 0) {
-        waitpid(b, &status, 0);
-    }
-    report("process-memory", frames_plain > 0 && frames_heap >= frames_plain, "plain=%ld heap=%ld", frames_plain, frames_heap);
-    printf("ctest: MEASURE minimal C process: %ld frames (%ld KiB); after first malloc: %ld frames (%ld KiB)\n", frames_plain, frames_plain * 4, frames_heap,
-           frames_heap * 4);
+    report("process-memory", frames_plain > 0 && frames_heap >= frames_plain && frames_small > 0 && frames_small < frames_plain,
+           "plain=%ld heap=%ld small-stack=%ld", frames_plain, frames_heap, frames_small);
+    printf("ctest: MEASURE minimal C process: %ld frames (%ld KiB); after first malloc: %ld frames (%ld KiB); with a 16 KiB stack: %ld frames (%ld KiB)\n",
+           frames_plain, frames_plain * 4, frames_heap, frames_heap * 4, frames_small, frames_small * 4);
 }
 
 static void test_benchmarks(void)
@@ -853,6 +866,7 @@ int main(void)
         test_program("misc", "misc PASS");
         test_program("fdtest", "fdtest PASS");
         test_program("badptr", "badptr PASS");
+        test_program("threads", "threads PASS");
         test_crashes_are_contained();
         test_isolation();
         test_descriptor_cleanup();

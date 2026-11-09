@@ -31,6 +31,7 @@ const FIRST_BOOT: &[&str] = &[
     "misc",
     "fdtest",
     "badptr",
+    "threads",
     "crashes-contained",
     "kernel-survives-crashes",
     "process-isolation",

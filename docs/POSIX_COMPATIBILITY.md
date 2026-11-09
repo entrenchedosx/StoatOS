@@ -19,8 +19,8 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | `printf` family (`d i u o x X c s p n %`, flags, width, precision, `hh h l ll z j t L`) | WORKING | guest test `fmt` compares exact output |
 | `printf` floating point (`f F e E g G`) | PARTIAL | computed in `long double`: right to about 15 significant digits and normally 17, not guaranteed correctly rounded; no `%a`; precision above 400 is cut |
 | `scanf` family (`d i u o x c s [ f e g n p %`, `*`, width, `hh h l ll z j t L`) | PARTIAL | `fmt` covers the common conversions; `%a` and positional arguments are absent |
-| `stdio` streams (`fopen fclose fread fwrite fgets fputs fgetc fputc ungetc fseek ftell rewind fflush setvbuf freopen fdopen`) | WORKING | `fileio`; one buffer per stream, not thread-safe; stdout is line buffered on the console and fully buffered on a file or pipe; stderr is unbuffered |
-| `tmpfile`, `tmpnam`, `getline`, `getdelim`, `fmemopen`, `popen`, `ungetwc` and wide-character I/O | NOT IMPLEMENTED | |
+| `stdio` streams (`fopen fclose fread fwrite fgets fputs fgetc fputc ungetc fseek ftell rewind fflush setvbuf freopen fdopen getline getdelim`) | WORKING | `fileio` (including `fdopen` on a pipe, `freopen`, a 16-byte user buffer and unbuffered input); one buffer per stream, not thread-safe; stdout is line buffered on the console and fully buffered on a file or pipe; stderr is unbuffered |
+| `tmpfile`, `tmpnam`, `fmemopen`, `open_memstream`, `popen`, `ungetwc` and wide-character I/O | NOT IMPLEMENTED | |
 | `malloc calloc realloc free aligned_alloc posix_memalign` | WORKING | `heap`: patterns, coalescing, mapped blocks, arena release, alignment to 4096; not thread-safe; one request is limited to about 16 MiB by the kernel's per-call limit and each process to a 64 MiB heap window |
 | `strtol` family, `atoi` family, `abs`, `div`, `qsort` (heapsort, not stable), `bsearch`, `rand` (a 64-bit LCG), `getenv setenv unsetenv putenv` | WORKING | `fmt`, `misc` |
 | `strtod strtof atof` | PARTIAL | decimal and `inf`/`nan` only (no hexadecimal floats); `long double` arithmetic, so not guaranteed correctly rounded for every input |
@@ -51,7 +51,7 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | `posix_spawn` (+ `adddup2`, `addclose` file actions) | WORKING | runner exercises `tiger_spawnv`, which it wraps; `posix_spawn` itself is PARTIAL (not called in a guest test) |
 | `getpid`, `sleep`, `usleep`, `isatty`, `sysconf` | WORKING | `sysconf` knows only a few names; there is no `getppid`, `getuid` or similar (no users) |
 | `select`, `poll`, `epoll`, signals, `alarm`, `kill` | NOT IMPLEMENTED | non-blocking descriptors plus polling stand in; `KILL` exists as a raw call |
-| pthreads | NOT IMPLEMENTED | the kernel has threads, futexes and TLS (ABI 1.0) used by the Rust runtime; there is no C `pthread` layer and `malloc` is not thread-safe |
+| pthreads | NOT IMPLEMENTED | the kernel has threads, futexes and TLS (ABI 1.0) used by the Rust runtime; there is no C `pthread` layer and `malloc` and stdio are not thread-safe. The kernel side of descriptors is: two threads can share one descriptor (`threads`, using the raw `THREAD_CREATE` call) |
 | sockets and any networking, `mmap`, shared memory, `ioctl`, terminals (`termios`), `dlopen` | NOT IMPLEMENTED | |
 | environment passing and `argv` | WORKING | `args` and the runner: up to 256 arguments, 128 variables, 32 KiB |
 | standard input on the console | PARTIAL | `readline` + runner: a read blocks until another process delivers input with `SEND_INPUT`; it never reports end of file, and there is no line discipline or echo |
