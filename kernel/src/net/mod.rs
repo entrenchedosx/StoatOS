@@ -256,7 +256,7 @@ impl Network {
     fn new(device: VirtioNet, mac: [u8; 6]) -> Self {
         let mut net_device = NetDevice { inner: RefCell::new(device) };
         let mut config = IfaceConfig::new(HardwareAddress::Ethernet(EthernetAddress(mac)));
-        config.random_seed = crate::time::tsc_now() ^ u64::from(crate::time::uptime_ms());
+        config.random_seed = crate::time::tsc_now() ^ crate::time::uptime_ms();
         let now = instant();
         let iface = Interface::new(config, &mut net_device, now);
         Self {
@@ -303,10 +303,10 @@ impl Network {
                 let (key, value) = (key.trim(), value.trim());
                 match key {
                     "ip" | "address" => {
-                        if let Some((address, prefix)) = value.split_once('/') {
-                            if let (Some(address), Ok(prefix)) = (parse_ipv4(address), prefix.parse::<u8>()) {
-                                static_ip = Some(Ipv4Cidr::new(address, prefix.min(32)));
-                            }
+                        if let Some((address, prefix)) = value.split_once('/')
+                            && let (Some(address), Ok(prefix)) = (parse_ipv4(address), prefix.parse::<u8>())
+                        {
+                            static_ip = Some(Ipv4Cidr::new(address, prefix.min(32)));
                         }
                     }
                     "gateway" | "router" => gateway = parse_ipv4(value),
@@ -516,10 +516,10 @@ impl Network {
     }
 
     fn remove(&mut self, id: u32) {
-        if let Some(index) = self.slot_of(id) {
-            if let Some(entry) = self.entries[index].take() {
-                let _ = self.sockets.remove(entry.handle);
-            }
+        if let Some(index) = self.slot_of(id)
+            && let Some(entry) = self.entries[index].take()
+        {
+            let _ = self.sockets.remove(entry.handle);
         }
     }
 
@@ -1117,10 +1117,10 @@ impl Network {
         }
         if self.dns.pending.is_none() {
             self.dns_start(name, now)?;
-        } else if let Some(pending) = self.dns.pending.as_ref() {
-            if pending.name_len != name.len() || &pending.name[..pending.name_len] != name.as_bytes() {
-                return Err(EAGAIN);
-            }
+        } else if let Some(pending) = self.dns.pending.as_ref()
+            && (pending.name_len != name.len() || &pending.name[..pending.name_len] != name.as_bytes())
+        {
+            return Err(EAGAIN);
         }
         let _ = self.tick();
         if let Some(address) = self.dns_lookup(name, crate::time::uptime_ms()) {
@@ -1296,16 +1296,6 @@ pub fn timeout(id: u32) -> Result<(u64, u64), i64> {
     with(|network| {
         let entry = network.entry(id)?;
         Ok((entry.rx_timeout_ms, entry.tx_timeout_ms))
-    })
-    .ok_or_else(no_interface)?
-}
-
-pub fn last_error(id: u32) -> Result<i64, i64> {
-    with(|network| {
-        let entry = network.entry(id)?;
-        let error = entry.error;
-        entry.error = 0;
-        Ok(error)
     })
     .ok_or_else(no_interface)?
 }

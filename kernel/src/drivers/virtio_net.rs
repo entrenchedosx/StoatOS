@@ -70,7 +70,6 @@ static IO_BASE: AtomicU16 = AtomicU16::new(0);
 static LOCATION: AtomicU32 = AtomicU32::new(u32::MAX);
 static IRQ_LINE: AtomicU64 = AtomicU64::new(u64::MAX);
 static IRQ_MODE: AtomicU8 = AtomicU8::new(0);
-const MODE_POLLED: u8 = 0;
 const MODE_INTX: u8 = 1;
 const MODE_MSIX: u8 = 2;
 
@@ -245,15 +244,6 @@ impl VirtioNet {
         self.link_up
     }
 
-    /// Whether a completed frame is waiting in the receive queue.
-    pub fn has_receive(&self) -> bool {
-        if self.dead {
-            return false;
-        }
-        // SAFETY: the used index is an aligned field written by the device.
-        unsafe { read_volatile(self.ptr(self.layout.rx_used + 2).cast::<u16>()) != self.rx_last_used }
-    }
-
     /// Copies one received frame out of the DMA arena and immediately re-posts
     /// its buffer. The closure must not retain the slice.
     pub fn receive_frame<R>(&mut self, consume: impl FnOnce(&[u8]) -> R) -> Option<R> {
@@ -273,7 +263,7 @@ impl VirtioNet {
         // SAFETY: as above; the length is written with the id.
         let written = unsafe { read_volatile(self.ptr(entry + 4).cast::<u32>()) } as usize;
         self.rx_last_used = self.rx_last_used.wrapping_add(1);
-        if id >= RX_BUFFERS || written < RX_HEADER || written > RX_BUFFER_BYTES {
+        if id >= RX_BUFFERS || !(RX_HEADER..=RX_BUFFER_BYTES).contains(&written) {
             RX_DROPPED.fetch_add(1, Ordering::Relaxed);
             DEVICE_ERRORS.fetch_add(1, Ordering::Relaxed);
             crate::log::warn!("virtio-net", "discarding malformed receive completion id={id} len={written}");
@@ -341,7 +331,7 @@ impl VirtioNet {
             let id = unsafe { read_volatile(self.ptr(entry).cast::<u32>()) } as usize;
             self.tx_last_used = self.tx_last_used.wrapping_add(1);
             let slot = id / 2;
-            if id % 2 != 0 || slot >= TX_SLOTS {
+            if !id.is_multiple_of(2) || slot >= TX_SLOTS {
                 DEVICE_ERRORS.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
@@ -488,14 +478,14 @@ impl VirtioNet {
             Port::<u16>::new(io + REG_QUEUE_SELECT).write(0);
             usize::from(Port::<u16>::new(io + REG_QUEUE_SIZE).read())
         };
-        if size < RX_BUFFERS || size > 1024 || !size.is_power_of_two() {
+        if !(RX_BUFFERS..=1024).contains(&size) || !size.is_power_of_two() {
             return Err("unsupported virtqueue size");
         }
         let layout = Layout::new(size);
         let dma = frames::alloc_contiguous(layout.pages, 1).ok_or("out of memory for the NIC DMA arena")?;
         if dma.start_address().as_u64() >> 12 > u64::from(u32::MAX) {
-            // SAFETY: nothing else references the frames just allocated.
             for page in 0..layout.pages {
+                // SAFETY: nothing else references the frames just allocated.
                 unsafe { frames::free(PhysFrame::containing_address(dma.start_address() + page as u64 * 4096)) };
             }
             return Err("NIC DMA arena is above the legacy PFN range");
@@ -710,10 +700,4 @@ pub fn enable_interrupt(device: &mut VirtioNet) {
 /// Handler called from the IDT dispatcher for [`MSI_VECTOR`].
 pub fn msi_interrupt() {
     interrupt();
-}
-
-/// Takes the receive-pending flag. The network stack polls regardless; this is
-/// used by the idle path to decide whether to poll immediately.
-pub fn take_receive_pending() -> bool {
-    RX_PENDING.swap(false, Ordering::AcqRel)
 }

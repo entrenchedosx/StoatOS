@@ -303,6 +303,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
     }
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the recvfrom() argument list
 fn recv_into(
     s: &mut Scheduler,
     i: usize,
@@ -381,9 +382,9 @@ fn poll(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
         // On restart the array is examined again; nothing has been written.
         return Ok(0);
     }
-    for index in 0..count {
+    for (index, events) in revents.iter().enumerate().take(count) {
         let at = a[0] + (index * 8 + 6) as u64;
-        user_output(s, at, 2, &revents[index].to_le_bytes())?;
+        user_output(s, at, 2, &events.to_le_bytes())?;
     }
     let _ = (POLLIN, POLLOUT, POLLHUP, SHUT_WR, SO_REUSEADDR);
     finish(s, i, Ok(ready as i64))
