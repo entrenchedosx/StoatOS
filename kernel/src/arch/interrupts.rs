@@ -80,6 +80,17 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         crate::latency::note(crate::latency::Section::Irq, started);
         return;
     }
+    if vector == crate::drivers::virtio_net::MSI_VECTOR {
+        // Message-signalled receive notification from the NIC. The handler
+        // only acknowledges it and records that frames are waiting; the stack
+        // polls the used ring from task context.
+        let started = crate::latency::now();
+        crate::drivers::virtio_net::msi_interrupt();
+        super::apic::eoi();
+        crate::process::irq_tail(frame);
+        crate::latency::note(crate::latency::Section::Irq, started);
+        return;
+    }
     if frame.is_user() && vector < 32 && !matches!(vector, 2 | 18) {
         crate::process::fault(frame);
         return;

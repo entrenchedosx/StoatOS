@@ -67,6 +67,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             if changed {
                 s.wake_io();
             }
+            s.release_sockets();
             Ok(0)
         }
         sys::READ => read(s, i, leader, flow, a),
@@ -83,6 +84,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             if changed {
                 s.wake_io();
             }
+            s.release_sockets();
             Ok(fd as i64)
         }
         sys::READDIR => readdir(s, i, leader, flow, a),
@@ -266,7 +268,7 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
                 PipeIo::Broken => Err(EPIPE),
             }
         }
-        Object::ConsoleOut { .. } | Object::PipeWrite { .. } => Err(EBADF),
+        Object::ConsoleOut { .. } | Object::PipeWrite { .. } | Object::Socket { .. } => Err(EBADF),
     }
 }
 
@@ -337,7 +339,7 @@ fn write(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
             PipeIo::WouldBlock => block(s, i, flow),
             PipeIo::Broken | PipeIo::Eof => Err(EPIPE),
         },
-        Object::ConsoleIn | Object::Dir { .. } | Object::PipeRead { .. } => Err(EBADF),
+        Object::ConsoleIn | Object::Dir { .. } | Object::PipeRead { .. } | Object::Socket { .. } => Err(EBADF),
     }
 }
 

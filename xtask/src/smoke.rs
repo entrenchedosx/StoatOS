@@ -334,6 +334,7 @@ pub fn run(opts: &Options) -> Result<()> {
     crate::image::ensure_data_image_mib(&data_image, opts.data_mib)?;
 
     let config = qemu::Config {
+        network: true,
         image: image.clone(),
         data_image: data_image.clone(),
         memory_mib: opts.memory_mib,
@@ -384,6 +385,7 @@ pub fn run(opts: &Options) -> Result<()> {
         let serial = build.join("smoke-reboot-serial.log");
         let _ = std::fs::remove_file(&serial);
         let config = qemu::Config {
+            network: true,
             image,
             data_image,
             memory_mib: opts.memory_mib,
@@ -477,6 +479,7 @@ pub(crate) fn run_native_demo(image: PathBuf, app: &str, tcg: bool, memory_mib: 
     crate::image::ensure_data_image_mib(&data_image, data_mib)?;
     let screenshot = evidence.join(format!("{app}.png"));
     let config = qemu::Config {
+        network: true,
         image,
         data_image,
         memory_mib,
@@ -549,6 +552,7 @@ pub(crate) fn run_native_game(image: PathBuf, tcg: bool, memory_mib: u32, data_m
     for boot in 0..2 {
         let serial = evidence.join(if boot == 0 { "serial.log" } else { "reboot-serial.log" });
         let config = qemu::Config {
+            network: true,
             image: image.clone(),
             data_image: data_image.clone(),
             memory_mib,

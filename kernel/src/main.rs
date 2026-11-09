@@ -28,6 +28,7 @@ mod input;
 mod latency;
 mod log;
 mod memory;
+mod net;
 mod panic;
 mod panic_screen;
 mod power;
@@ -141,6 +142,9 @@ pub extern "C" fn kernel_main() -> ! {
         .map(|text| desktop::settings::Settings::from_config_text(&text))
         .unwrap_or_default();
     let mut desktop = desktop::Desktop::new(display.size(), settings);
+    // The NIC must be up before the first user process: a startup application
+    // may need the network immediately, and DHCP runs from the desktop loop.
+    net::init();
     process::init();
     desktop.open_app(apps::AppKind::Terminal, None, time::uptime_ms());
 

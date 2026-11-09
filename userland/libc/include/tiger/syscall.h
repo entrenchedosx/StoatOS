@@ -1,5 +1,5 @@
 /*
- * TigerOS system call numbers and wire structures (ABI 1.1).
+ * TigerOS system call numbers and wire structures (ABI 1.2).
  *
  * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-72 are the ABI 1.1
  * POSIX-style extension. A host test (tiger-protocol) checks every
@@ -58,6 +58,24 @@
 #define TIGER_SYS_CLOCK_GETTIME 71
 #define TIGER_SYS_FCNTL 72
 
+/* ABI 1.2 networking */
+#define TIGER_SYS_SOCKET 73
+#define TIGER_SYS_BIND 74
+#define TIGER_SYS_CONNECT 75
+#define TIGER_SYS_LISTEN 76
+#define TIGER_SYS_ACCEPT 77
+#define TIGER_SYS_SEND 78
+#define TIGER_SYS_RECV 79
+#define TIGER_SYS_SENDTO 80
+#define TIGER_SYS_RECVFROM 81
+#define TIGER_SYS_SHUTDOWN 82
+#define TIGER_SYS_GETSOCKNAME 83
+#define TIGER_SYS_GETPEERNAME 84
+#define TIGER_SYS_SETSOCKOPT 85
+#define TIGER_SYS_POLL 86
+#define TIGER_SYS_RESOLVE 87
+#define TIGER_SYS_NET_INFO 88
+
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */
 static inline long tiger_syscall(long number, long a, long b, long c, long d)
@@ -74,7 +92,7 @@ static inline long tiger_syscall(long number, long a, long b, long c, long d)
 /* FileInfo, the 40-byte result of STAT (25) and FSTAT (63). */
 struct tiger_file_info {
     uint64_t size;
-    uint32_t kind;      /* 0 file, 1 directory, 2 character device, 3 fifo */
+    uint32_t kind;      /* 0 file, 1 directory, 2 character device, 3 fifo, 4 socket */
     uint32_t read_only; /* 1 when the file system refuses writes */
     uint32_t persistent;
     uint32_t reserved;

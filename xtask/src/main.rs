@@ -10,6 +10,7 @@ mod gui_fault;
 mod image;
 mod limine;
 mod native;
+mod nettest;
 mod prune;
 mod qemu;
 mod scenario;
@@ -42,6 +43,7 @@ COMMANDS:
     cbuild      Build the C library and C programs with clang and lld
     cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
+    nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
     image       Build the bootable disk image (build/tigeros-<profile>.img)
@@ -165,6 +167,12 @@ fn real_main() -> Result<()> {
         }),
         "cbuild" => cbuild::run(),
         "cports" => cports::run(),
+        "nettest" => nettest::run(&nettest::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
         "ctest" => ctest::run(&ctest::Options {
             release: opts.release,
             tcg: opts.tcg,
@@ -513,6 +521,7 @@ fn run(opts: &Options) -> Result<()> {
     };
     let serial = if opts.serial_stdio { qemu::Serial::Stdio } else { qemu::Serial::File(util::build_dir().join("serial.log")) };
     let config = qemu::Config {
+        network: true,
         image,
         data_image: opts.data_image.clone().unwrap_or_else(|| util::build_dir().join("data.img")),
         memory_mib: opts.memory_mib.unwrap_or(512),

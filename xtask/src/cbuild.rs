@@ -340,7 +340,8 @@ pub fn image_name(name: &str) -> String {
 
 /// The C programs every image carries so the Terminal can run C software out of
 /// the box. The test programs ship only in the `ctest` image.
-pub const DEMO_PROGRAMS: &[&str] = &["hello", "args", "cat", "wc", "upper", "gen", "count", "exitcode", "crash"];
+pub const DEMO_PROGRAMS: &[&str] =
+    &["hello", "args", "cat", "wc", "upper", "gen", "count", "exitcode", "crash", "ping", "ip", "nslookup", "httpget", "nettest"];
 
 /// Builds the demo programs for the default image. A host without the LLVM
 /// tools still builds an image, just without them.

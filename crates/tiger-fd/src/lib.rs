@@ -59,6 +59,11 @@ pub enum Object {
     PipeWrite {
         pipe: u32,
     },
+    /// A kernel networking socket. The kernel closes it when the last
+    /// description referring to it is released.
+    Socket {
+        id: u32,
+    },
 }
 
 impl Object {
@@ -69,6 +74,7 @@ impl Object {
             Object::File { .. } => kind::FILE,
             Object::Dir { .. } => kind::DIRECTORY,
             Object::PipeRead { .. } | Object::PipeWrite { .. } => kind::FIFO,
+            Object::Socket { .. } => kind::SOCKET,
         }
     }
 
@@ -139,6 +145,9 @@ pub struct OpenFiles {
     live: usize,
     max_descriptions: usize,
     max_pipes: usize,
+    /// Socket ids whose last description was released. The kernel drains this
+    /// after close/dup2/process exit and tears the socket down.
+    closed_sockets: Vec<u32>,
 }
 
 impl Default for OpenFiles {
@@ -153,7 +162,7 @@ impl OpenFiles {
     }
 
     pub fn with_limits(max_descriptions: usize, max_pipes: usize) -> Self {
-        Self { slots: Vec::new(), pipes: Vec::new(), live: 0, max_descriptions, max_pipes }
+        Self { slots: Vec::new(), pipes: Vec::new(), live: 0, max_descriptions, max_pipes, closed_sockets: Vec::new() }
     }
 
     /// Descriptions currently open.
@@ -221,8 +230,18 @@ impl OpenFiles {
         match object {
             Object::PipeRead { pipe } => self.close_pipe_end(pipe, true),
             Object::PipeWrite { pipe } => self.close_pipe_end(pipe, false),
+            Object::Socket { id } => {
+                self.closed_sockets.push(id);
+                false
+            }
             _ => false,
         }
+    }
+
+    /// Socket ids whose last description has been released. The caller owns
+    /// tearing those sockets down; repeated calls never return the same id.
+    pub fn drain_closed_sockets(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.closed_sockets)
     }
 
     fn close_pipe_end(&mut self, pipe: u32, read: bool) -> bool {
