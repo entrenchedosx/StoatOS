@@ -314,6 +314,11 @@ pub fn launch_app(kind: usize, arg: Option<&str>) -> Result<usize> {
     let arg = arg.unwrap_or("");
     call(number::LAUNCH_APP, kind, arg.as_ptr() as usize, arg.len(), 0)
 }
+/// Posts a desktop notification (ABI 1.3, call 89). The kernel limits how many
+/// a system may show, so a refused or dropped notice is not an error worth acting on.
+pub fn notify(title: &str, message: &str) -> Result<()> {
+    call(89, title.as_ptr() as usize, title.len(), message.as_ptr() as usize, message.len()).map(|_| ())
+}
 pub fn launch_arg(output: &mut [u8]) -> Result<usize> {
     call(number::LAUNCH_ARG, output.as_mut_ptr() as usize, output.len(), 0, 0)
 }

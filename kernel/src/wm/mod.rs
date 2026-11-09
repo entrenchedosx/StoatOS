@@ -12,6 +12,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use tiger_gfx::canvas::Canvas;
+use tiger_gfx::color::Color;
 use tiger_gfx::geom::{Point, Rect, Region, Size};
 use tiger_input::{Button, KeyEvent, PointerEvent, PointerKind};
 
@@ -19,12 +20,34 @@ use crate::apps::{App, AppEvent, AppKind, Request};
 use crate::desktop::settings::Settings;
 use crate::ui::cursor::CursorKind;
 use crate::ui::theme::Theme;
-use window::{Edges, Hit, TITLE_HEIGHT, TitleButton, Window, WindowId, WindowState};
+use window::{Edges, Hit, SnapSide, TITLE_HEIGHT, TitleButton, Window, WindowId, WindowState};
 
 /// Double-click interval for the title bar (maximise toggle).
 const DOUBLE_CLICK_MS: u64 = 450;
 /// How much of a window must stay on screen horizontally.
 const MIN_VISIBLE_X: i32 = 120;
+/// Largest frame a window may have: the surface limit the clients negotiate.
+const MAX_FRAME_W: i32 = 1922;
+const MAX_FRAME_H: i32 = 1117;
+/// Pointer distance from the press point before a snapped or maximised window
+/// is pulled out of its state by dragging its title bar.
+const UNSNAP_DRAG: i32 = 6;
+
+/// Where a dragged window will land if the button is released now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapTarget {
+    Left,
+    Right,
+    Maximize,
+}
+
+/// One Alt+Tab gesture: the stacking order captured when Alt+Tab was first
+/// pressed, so that repeated Tab presses walk a stable list even though every
+/// step raises a window.
+struct SwitchSession {
+    order: Vec<WindowId>,
+    index: usize,
+}
 
 /// What the manager needs from the desktop for each call.
 pub struct Env<'a> {
@@ -42,10 +65,27 @@ pub enum SystemAction {
 
 #[derive(Clone, Copy, Debug)]
 enum Grab {
-    Client { window: WindowId },
-    Move { window: WindowId, offset: Point, start: Point },
-    Resize { window: WindowId, edges: Edges, start_pointer: Point, start_frame: Rect },
-    Button { window: WindowId, button: TitleButton },
+    Client {
+        window: WindowId,
+    },
+    /// `pull` is set while the window is maximised or snapped: it only leaves
+    /// that state once the pointer has moved far enough to be a real drag.
+    Move {
+        window: WindowId,
+        offset: Point,
+        start: Point,
+        pull: Option<Point>,
+    },
+    Resize {
+        window: WindowId,
+        edges: Edges,
+        start_pointer: Point,
+        start_frame: Rect,
+    },
+    Button {
+        window: WindowId,
+        button: TitleButton,
+    },
 }
 
 pub struct WindowManager {
@@ -59,6 +99,10 @@ pub struct WindowManager {
     work_area: Rect,
     damage: Region,
     last_title_press: Option<(WindowId, u64)>,
+    switch: Option<SwitchSession>,
+    /// Windows hidden by "show desktop", restored by the next toggle.
+    desktop_stash: Vec<WindowId>,
+    snap_preview: Option<(SnapTarget, Rect)>,
     opened: u32,
     cursor: CursorKind,
     /// Destination of the kernel-coordinated cross-window drag, if any.
@@ -91,6 +135,9 @@ impl WindowManager {
             work_area,
             damage: Region::new(),
             last_title_press: None,
+            switch: None,
+            desktop_stash: Vec::new(),
+            snap_preview: None,
             opened: 0,
             cursor: CursorKind::Arrow,
             drag_target: None,
@@ -139,13 +186,7 @@ impl WindowManager {
         match hit {
             Hit::Title => CursorKind::Move,
             Hit::Button(_) => CursorKind::Hand,
-            Hit::Edge(edges) => match (edges.left || edges.right, edges.bottom) {
-                (true, true) if edges.left => CursorKind::ResizeNeSw,
-                (true, true) => CursorKind::ResizeNwSe,
-                (true, false) => CursorKind::ResizeH,
-                (false, true) => CursorKind::ResizeV,
-                (false, false) => CursorKind::Arrow,
-            },
+            Hit::Edge(edges) => edge_cursor(edges),
             Hit::Client(local) => self.windows[index].app.cursor_at(local),
         }
     }
@@ -275,7 +316,10 @@ impl WindowManager {
         crate::log::info!("wm", "close window {id} \"{}\"", window.title);
         self.damage(window.paint_extent());
         if self.grab.is_some_and(|g| grab_window(g) == id) {
+            // The pointer was captured by a window that no longer exists:
+            // release it and drop any snap outline drawn for that drag.
             self.grab = None;
+            self.set_snap_preview(None);
         }
         if self.hover_window == Some(id) {
             self.hover_window = None;
@@ -308,10 +352,20 @@ impl WindowManager {
     }
 
     pub fn minimize(&mut self, id: WindowId, env: &mut Env) {
-        let Some(index) = self.index_of(id) else { return };
+        if self.minimize_window(id) && self.focus == Some(id) {
+            self.set_focus(None, env);
+            if let Some(next) = self.windows.iter().rev().find(|w| !w.is_minimized()).map(|w| w.id) {
+                self.focus_window(next, env);
+            }
+        }
+    }
+
+    /// Hides a window without choosing a new focus. Returns whether it changed.
+    fn minimize_window(&mut self, id: WindowId) -> bool {
+        let Some(index) = self.index_of(id) else { return false };
         let window = &mut self.windows[index];
         if window.is_minimized() {
-            return;
+            return false;
         }
         window.minimized_from_maximized = window.is_maximized();
         window.state = WindowState::Minimized;
@@ -321,44 +375,197 @@ impl WindowManager {
         self.tasks_changed = true;
         crate::log::info!("wm", "minimize window {id}");
         self.damage(extent);
-        if self.focus == Some(id) {
-            self.set_focus(None, env);
-            if let Some(next) = self.windows.iter().rev().find(|w| !w.is_minimized()).map(|w| w.id) {
-                self.focus_window(next, env);
-            }
-        }
+        true
     }
 
-    pub fn toggle_maximize(&mut self, id: WindowId, env: &mut Env) {
-        let Some(index) = self.index_of(id) else { return };
-        let work = self.work_area;
+    /// Moves a window to `frame` with the given state, repaints what it
+    /// uncovers and tells the client its new size. Returns false (leaving the
+    /// window untouched) when the new backing surface cannot be allocated.
+    fn place(&mut self, id: WindowId, frame: Rect, state: WindowState, snap: Option<SnapSide>, env: &mut Env) -> bool {
+        let Some(index) = self.index_of(id) else { return false };
         let window = &mut self.windows[index];
         let old_extent = window.paint_extent();
-        let old_state = window.state;
-        let old_restore = window.restore;
-        let (new_frame, new_state) = match window.state {
-            WindowState::Maximized => (window.restore.take().unwrap_or(window.frame), WindowState::Normal),
-            _ => {
-                window.restore = Some(window.frame);
-                (Rect::new(work.x, work.y, work.w.min(1922), work.h.min(1117)), WindowState::Maximized)
-            }
-        };
-        let resized = window.set_frame(new_frame);
-        if window.frame != new_frame {
-            window.state = old_state;
-            window.restore = old_restore;
-            return;
+        let resized = window.set_frame(frame);
+        if window.frame != frame {
+            return false;
         }
-        window.state = new_state;
+        window.state = state;
+        window.snap = snap;
         window.invalidate_all();
         let new_extent = window.paint_extent();
         let client = window.client_rect().size();
-        crate::log::info!("wm", "{} window {id}", if new_state == WindowState::Maximized { "maximize" } else { "unmaximize" });
         self.damage(old_extent);
         self.damage(new_extent);
         if resized {
             self.deliver_to(id, &AppEvent::Resized(client), env, &mut Vec::new());
         }
+        true
+    }
+
+    /// Records a window's geometry in the log; the test harness replays these
+    /// lines to learn where windows are.
+    fn log_frame(&self, id: WindowId) {
+        if let Some(index) = self.index_of(id) {
+            let f = self.windows[index].frame;
+            crate::log::info!("wm", "window {id} now at ({}, {}) {}x{}", f.x, f.y, f.w, f.h);
+        }
+    }
+
+    fn maximized_frame(&self) -> Rect {
+        let work = self.work_area;
+        Rect::new(work.x, work.y, work.w.min(MAX_FRAME_W), work.h.min(MAX_FRAME_H))
+    }
+
+    fn snap_frame(&self, side: SnapSide) -> Rect {
+        let work = self.work_area;
+        let width = (work.w / 2).min(MAX_FRAME_W);
+        let x = match side {
+            SnapSide::Left => work.x,
+            SnapSide::Right => work.right() - width,
+        };
+        Rect::new(x, work.y, width, work.h.min(MAX_FRAME_H))
+    }
+
+    /// The geometry a snapped or maximised window returns to. A window that is
+    /// already snapped or maximised keeps the size it had before.
+    fn remember_restore(window: &mut Window) {
+        if window.state == WindowState::Normal && window.snap.is_none() || window.restore.is_none() {
+            window.restore = Some(window.frame);
+        }
+    }
+
+    pub fn toggle_maximize(&mut self, id: WindowId, env: &mut Env) {
+        let Some(index) = self.index_of(id) else { return };
+        let maximized_frame = self.maximized_frame();
+        let window = &mut self.windows[index];
+        let (old_state, old_snap, old_restore) = (window.state, window.snap, window.restore);
+        let (frame, state) = if window.state == WindowState::Maximized {
+            (window.restore.take().unwrap_or(window.frame), WindowState::Normal)
+        } else {
+            Self::remember_restore(window);
+            (maximized_frame, WindowState::Maximized)
+        };
+        if !self.place(id, frame, state, None, env) {
+            if let Some(i) = self.index_of(id) {
+                let w = &mut self.windows[i];
+                (w.state, w.snap, w.restore) = (old_state, old_snap, old_restore);
+            }
+            return;
+        }
+        crate::log::info!("wm", "{} window {id}", if state == WindowState::Maximized { "maximize" } else { "unmaximize" });
+        self.log_frame(id);
+    }
+
+    /// Fills the left or right half of the work area, remembering the old
+    /// geometry. Returns false when the window cannot be that narrow.
+    pub fn snap_window(&mut self, id: WindowId, side: SnapSide, env: &mut Env) -> bool {
+        let Some(index) = self.index_of(id) else { return false };
+        let frame = self.snap_frame(side);
+        let window = &mut self.windows[index];
+        if frame.w < window.min_frame.w || frame.h < window.min_frame.h {
+            crate::log::info!("wm", "snap refused for window {id}: half the work area is below the minimum size");
+            return false;
+        }
+        let old = (window.restore, window.state, window.snap);
+        Self::remember_restore(window);
+        if !self.place(id, frame, WindowState::Normal, Some(side), env) {
+            if let Some(i) = self.index_of(id) {
+                (self.windows[i].restore, self.windows[i].state, self.windows[i].snap) = old;
+            }
+            return false;
+        }
+        crate::log::info!("wm", "snap window {id} {}", if side == SnapSide::Left { "left" } else { "right" });
+        self.log_frame(id);
+        true
+    }
+
+    /// Returns a snapped or maximised window to the geometry it had before.
+    pub fn restore_window(&mut self, id: WindowId, env: &mut Env) -> bool {
+        let Some(index) = self.index_of(id) else { return false };
+        let window = &self.windows[index];
+        if window.state == WindowState::Normal && window.snap.is_none() {
+            return false;
+        }
+        let frame = window.restore.unwrap_or(window.frame);
+        let restored = self.place(id, frame, WindowState::Normal, None, env);
+        if restored {
+            if let Some(i) = self.index_of(id) {
+                self.windows[i].restore = None;
+            }
+            crate::log::info!("wm", "restore window {id} to its previous size");
+            self.log_frame(id);
+        }
+        restored
+    }
+
+    /// Super+Left / Super+Right on the focused window.
+    pub fn snap_focused(&mut self, side: SnapSide, env: &mut Env) {
+        let Some(id) = self.focus else { return };
+        let Some(index) = self.index_of(id) else { return };
+        let window = &self.windows[index];
+        match window.snap {
+            // Moving toward the side the window is not on first undoes the snap.
+            Some(current) if current != side => {
+                self.restore_window(id, env);
+            }
+            Some(_) => {}
+            None if window.is_maximized() => {
+                self.restore_window(id, env);
+                self.snap_window(id, side, env);
+            }
+            None => {
+                self.snap_window(id, side, env);
+            }
+        }
+    }
+
+    /// Super+Up: maximise. Super+Down: restore, or minimise a normal window.
+    pub fn grow_or_shrink_focused(&mut self, up: bool, env: &mut Env) {
+        let Some(id) = self.focus else { return };
+        let Some(index) = self.index_of(id) else { return };
+        let window = &self.windows[index];
+        if up {
+            if window.state != WindowState::Maximized {
+                self.toggle_maximize(id, env);
+            }
+        } else if !self.restore_window(id, env) {
+            self.minimize(id, env);
+        }
+    }
+
+    /// Super+D: hide every window, or bring back the ones the last call hid.
+    pub fn toggle_show_desktop(&mut self, env: &mut Env) {
+        let visible: Vec<WindowId> = self.windows.iter().filter(|w| !w.is_minimized()).map(|w| w.id).collect();
+        if !visible.is_empty() {
+            for &id in &visible {
+                self.minimize_window(id);
+            }
+            self.desktop_stash = visible;
+            self.set_focus(None, env);
+            crate::log::info!("wm", "show desktop: hid {} window(s)", self.desktop_stash.len());
+            return;
+        }
+        let stash = core::mem::take(&mut self.desktop_stash);
+        let mut restored = 0;
+        let mut top = None;
+        // Restore in stacking order so the previous top window ends up on top.
+        let order: Vec<WindowId> = self.windows.iter().map(|w| w.id).filter(|id| stash.contains(id)).collect();
+        for id in order {
+            let Some(index) = self.index_of(id) else { continue };
+            let w = &mut self.windows[index];
+            w.state = if w.minimized_from_maximized { WindowState::Maximized } else { WindowState::Normal };
+            w.invalidate_all();
+            let extent = w.paint_extent();
+            crate::log::info!("wm", "restore window {id}");
+            self.damage(extent);
+            restored += 1;
+            top = Some(id);
+        }
+        self.tasks_changed = true;
+        if let Some(id) = top {
+            self.focus_window(id, env);
+        }
+        crate::log::info!("wm", "show desktop: restored {restored} window(s)");
     }
 
     /// Brings `id` to the front and gives it keyboard focus, restoring it first
@@ -410,14 +617,33 @@ impl WindowManager {
         }
     }
 
-    /// Alt+Tab: raises the window at the bottom of the stack.
-    pub fn cycle_focus(&mut self, env: &mut Env) {
-        let visible: Vec<WindowId> = self.windows.iter().filter(|w| !w.is_minimized()).map(|w| w.id).collect();
-        if visible.len() >= 2 {
-            self.focus_window(visible[0], env);
-        } else if let Some(&only) = visible.first() {
-            self.focus_window(only, env);
+    /// Alt+Tab / Alt+Shift+Tab. The first press of a gesture goes to the
+    /// previously used window (not the oldest one); further presses while Alt
+    /// stays down walk the whole list, minimised windows included.
+    pub fn cycle_focus(&mut self, reverse: bool, env: &mut Env) {
+        if self.switch.is_none() {
+            let order: Vec<WindowId> = self.windows.iter().rev().map(|w| w.id).collect();
+            let index = if self.focus.is_some() && self.focus == order.first().copied() { 0 } else { order.len().saturating_sub(1) };
+            self.switch = Some(SwitchSession { order, index });
         }
+        for _ in 0..self.windows.len().max(1) {
+            let Some(session) = self.switch.as_mut() else { return };
+            let len = session.order.len();
+            if len == 0 {
+                return;
+            }
+            session.index = if reverse { (session.index + len - 1) % len } else { (session.index + 1) % len };
+            let id = session.order[session.index];
+            if self.index_of(id).is_some() {
+                self.focus_window(id, env);
+                return;
+            }
+        }
+    }
+
+    /// Alt was released: the next Alt+Tab starts a fresh gesture.
+    pub fn end_switch(&mut self) {
+        self.switch = None;
     }
 
     /// Closes the focused window (Alt+F4).
@@ -459,6 +685,7 @@ impl WindowManager {
                 Request::CloseWindow => self.close(from, env),
                 Request::Shutdown => actions.push(SystemAction::Shutdown),
                 Request::Reboot => actions.push(SystemAction::Reboot),
+                Request::Notify { title, message } => crate::gui::notify(&title, &message),
             }
         }
     }
@@ -501,6 +728,7 @@ impl WindowManager {
                 hit.is_some()
             }
             PointerKind::ButtonDown(button) => {
+                self.switch = None;
                 let Some((index, hit)) = hit else { return false };
                 let id = self.windows[index].id;
                 self.focus_window(id, env);
@@ -514,6 +742,10 @@ impl WindowManager {
                     }
                     (Button::Left, Hit::Title) => self.press_title(id, p, env),
                     (Button::Left, Hit::Edge(edges)) => {
+                        // A hand-sized window is no longer snapped: its old
+                        // geometry would be meaningless.
+                        self.windows[index].snap = None;
+                        self.windows[index].restore = None;
                         let frame = self.windows[index].frame;
                         self.grab = Some(Grab::Resize { window: id, edges, start_pointer: p, start_frame: frame });
                     }
@@ -698,10 +930,40 @@ impl WindowManager {
         self.last_title_press = Some((id, env.now_ms));
         if let Some(index) = self.index_of(id) {
             let w = &self.windows[index];
-            if !w.is_maximized() {
-                self.grab = Some(Grab::Move { window: id, offset: Point::new(p.x - w.frame.x, p.y - w.frame.y), start: w.frame.origin() });
-            }
+            let pull = (w.is_maximized() || w.snap.is_some()).then_some(p);
+            self.grab =
+                Some(Grab::Move { window: id, offset: Point::new(p.x - w.frame.x, p.y - w.frame.y), start: w.frame.origin(), pull });
         }
+    }
+
+    /// Where releasing a dragged window at `p` would put it, if anywhere:
+    /// the top edge maximises, the left and right edges snap to a half.
+    fn snap_target_at(&self, p: Point) -> Option<(SnapTarget, Rect)> {
+        // The pointer has to reach the physical screen edge: with a panel across
+        // the top, the work area starts below it, and a window dragged to the
+        // top of the work area has not been dragged to an edge.
+        if p.y <= self.screen.y + 1 {
+            Some((SnapTarget::Maximize, self.maximized_frame()))
+        } else if p.x <= self.screen.x + 1 {
+            Some((SnapTarget::Left, self.snap_frame(SnapSide::Left)))
+        } else if p.x >= self.screen.right() - 2 {
+            Some((SnapTarget::Right, self.snap_frame(SnapSide::Right)))
+        } else {
+            None
+        }
+    }
+
+    fn set_snap_preview(&mut self, preview: Option<(SnapTarget, Rect)>) {
+        if self.snap_preview == preview {
+            return;
+        }
+        if let Some((_, rect)) = self.snap_preview {
+            self.damage(rect);
+        }
+        if let Some((_, rect)) = preview {
+            self.damage(rect);
+        }
+        self.snap_preview = preview;
     }
 
     fn update_hover(&mut self, hit: Option<(usize, Hit)>, env: &mut Env, actions: &mut Vec<SystemAction>) {
@@ -758,29 +1020,69 @@ impl WindowManager {
                     self.grab = None;
                 }
             }
-            Grab::Move { window, offset, start } => {
+            Grab::Move { window, mut offset, start, mut pull } => {
                 self.cursor = CursorKind::Move;
                 if matches!(ev.kind, PointerKind::Move) {
-                    self.move_window(window, Point::new(p.x - offset.x, p.y - offset.y));
+                    if let Some(origin) = pull {
+                        // A maximised or snapped window stays put until the
+                        // pointer has really dragged; then it returns to its
+                        // old size under the pointer and the drag continues.
+                        if (p.x - origin.x).abs().max((p.y - origin.y).abs()) >= UNSNAP_DRAG {
+                            pull = None;
+                            if let Some(i) = self.index_of(window) {
+                                let old = self.windows[i].frame;
+                                let size = self.windows[i].restore.map(|r| r.size()).unwrap_or_else(|| old.size());
+                                let size = Size::new(size.w.min(self.work_area.w), size.h.min(self.work_area.h));
+                                let held = ((p.x - old.x) * size.w / old.w.max(1)).clamp(0, size.w - 1);
+                                let frame = Rect::new(p.x - held, old.y, size.w, size.h);
+                                if self.place(window, frame, WindowState::Normal, None, env) {
+                                    if let Some(i) = self.index_of(window) {
+                                        self.windows[i].restore = None;
+                                    }
+                                    crate::log::info!("wm", "pulled window {window} out of its snapped or maximised state");
+                                    self.log_frame(window);
+                                    offset = Point::new(held, p.y - old.y);
+                                }
+                            }
+                            self.grab = Some(Grab::Move { window, offset, start, pull });
+                        }
+                    }
+                    if pull.is_none() {
+                        self.move_window(window, Point::new(p.x - offset.x, p.y - offset.y));
+                        let target = self.snap_target_at(p);
+                        self.set_snap_preview(target);
+                    }
                 }
                 if released {
                     self.grab = None;
+                    let landing = self.snap_preview;
+                    self.set_snap_preview(None);
+                    if let Some((target, _)) = landing {
+                        match target {
+                            SnapTarget::Left => {
+                                self.snap_window(window, SnapSide::Left, env);
+                            }
+                            SnapTarget::Right => {
+                                self.snap_window(window, SnapSide::Right, env);
+                            }
+                            SnapTarget::Maximize => {
+                                if self.index_of(window).is_some_and(|i| !self.windows[i].is_maximized()) {
+                                    self.toggle_maximize(window, env);
+                                }
+                            }
+                        }
+                    }
                     if let Some(i) = self.index_of(window) {
                         let f = self.windows[i].frame;
                         if f.origin() != start {
                             crate::log::info!("wm", "moved window {window} to ({}, {})", f.x, f.y);
+                            crate::log::info!("wm", "window {window} now at ({}, {}) {}x{}", f.x, f.y, f.w, f.h);
                         }
                     }
                 }
             }
             Grab::Resize { window, edges, start_pointer, start_frame } => {
-                self.cursor = match (edges.left || edges.right, edges.bottom) {
-                    (true, true) if edges.left => CursorKind::ResizeNeSw,
-                    (true, true) => CursorKind::ResizeNwSe,
-                    (true, false) => CursorKind::ResizeH,
-                    (false, true) => CursorKind::ResizeV,
-                    (false, false) => CursorKind::Arrow,
-                };
+                self.cursor = edge_cursor(edges);
                 if matches!(ev.kind, PointerKind::Move) {
                     self.resize_window(window, edges, start_pointer, start_frame, p, env);
                 }
@@ -789,6 +1091,7 @@ impl WindowManager {
                     if let Some(i) = self.index_of(window) {
                         let f = self.windows[i].frame;
                         crate::log::info!("wm", "resized window {window} to {}x{}", f.w, f.h);
+                        crate::log::info!("wm", "window {window} now at ({}, {}) {}x{}", f.x, f.y, f.w, f.h);
                     }
                 }
             }
@@ -847,18 +1150,22 @@ impl WindowManager {
         let (dx, dy) = (p.x - start_pointer.x, p.y - start_pointer.y);
         let mut left = start.x;
         let mut right = start.right();
+        let mut top = start.y;
         let mut bottom = start.bottom();
         if edges.left {
             left = (start.x + dx).min(start.right() - min.w).max(work.x - start.w / 2);
-            left = left.max(right - 1922);
+            left = left.max(right - MAX_FRAME_W);
         }
         if edges.right {
-            right = (start.right() + dx).max(start.x + min.w).min(left + 1922).min(work.right());
+            right = (start.right() + dx).max(start.x + min.w).min(left + MAX_FRAME_W).min(work.right());
         }
         if edges.bottom {
-            bottom = (start.bottom() + dy).max(start.y + min.h).min(work.bottom()).min(start.y + 1117);
+            bottom = (start.bottom() + dy).max(start.y + min.h).min(work.bottom()).min(start.y + MAX_FRAME_H);
         }
-        let new = Rect::from_ltrb(left, start.y, right, bottom);
+        if edges.top {
+            top = (start.y + dy).min(start.bottom() - min.h).max(work.y).max(bottom - MAX_FRAME_H);
+        }
+        let new = Rect::from_ltrb(left, top, right, bottom);
         if new == self.windows[i].frame {
             return;
         }
@@ -917,6 +1224,26 @@ impl WindowManager {
                 w.paint(canvas, clip);
             }
         }
+        if let Some((_, rect)) = self.snap_preview
+            && rect.intersects(&clip)
+        {
+            let area = Rect::new(rect.x + 6, rect.y + 6, rect.w - 12, rect.h - 12);
+            canvas.fill_rounded_rect(area, 12, Color::rgba(120, 170, 255, 46));
+            canvas.stroke_rounded_rect(area, 12, 2, Color::rgba(150, 190, 255, 150));
+        }
+    }
+}
+
+/// Cursor for a resize zone: corners get the diagonal that matches them.
+fn edge_cursor(edges: Edges) -> CursorKind {
+    let horizontal = edges.left || edges.right;
+    let vertical = edges.top || edges.bottom;
+    match (horizontal, vertical) {
+        (true, true) if edges.left == edges.top => CursorKind::ResizeNwSe,
+        (true, true) => CursorKind::ResizeNeSw,
+        (true, false) => CursorKind::ResizeH,
+        (false, true) => CursorKind::ResizeV,
+        (false, false) => CursorKind::Arrow,
     }
 }
 

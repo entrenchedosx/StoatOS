@@ -193,7 +193,16 @@ static void spawn_requests(void)
 
 static void unknown_and_misc(void)
 {
-    CHECK_RAW(SYS(89, 0, 0, 0, 0), -38);
+    CHECK_RAW(SYS(90, 0, 0, 0, 0), -38); /* the first number past ABI 1.3 */
+    /* NOTIFY (89) checks every length, byte and pointer before it shows anything. */
+    CHECK_RAW(SYS(TIGER_SYS_NOTIFY, 0, 0, 0, 0), -22);                              /* empty title */
+    CHECK_RAW(SYS(TIGER_SYS_NOTIFY, (long)"x", 65, (long)"m", 1), -22);             /* title too long */
+    CHECK_RAW(SYS(TIGER_SYS_NOTIFY, (long)"x", 1, (long)"m", 181), -22);            /* message too long */
+    CHECK_RAW(SYS(TIGER_SYS_NOTIFY, (long)"a\nb", 3, (long)"m", 1), -22);           /* control byte in the title */
+    CHECK_RAW(SYS(TIGER_SYS_NOTIFY, (long)"\xff\xfe", 2, (long)"m", 1), -22);      /* not UTF-8 */
+    CHECK_RAW(SYS(TIGER_SYS_NOTIFY, KERNEL_ADDRESS, 4, (long)"m", 1), -14);         /* kernel pointer */
+    CHECK_RAW(SYS(TIGER_SYS_NOTIFY, (long)"x", 1, KERNEL_ADDRESS, 4), -14);         /* kernel pointer */
+    CHECK_RAW(SYS(TIGER_SYS_NOTIFY, (long)"ctest", 5, (long)"badptr checks", 13), 0); /* a valid notice */
     CHECK_RAW(SYS(1000, 0, 0, 0, 0), -38);
     CHECK_RAW(SYS(-1L, 0, 0, 0, 0), -38);
     CHECK_RAW(SYS(TIGER_SYS_WAIT_13, 999999, 0, 0, 0), -2); /* not our child */

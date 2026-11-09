@@ -367,6 +367,14 @@ pub fn qcode_for(ch: char) -> Option<(bool, &'static str)> {
         '_' => (true, "minus"),
         ':' => (true, "semicolon"),
         '!' => (true, "1"),
+        '$' => (true, "4"),
+        '?' => (true, "slash"),
+        '~' => (true, "grave_accent"),
+        '&' => (true, "7"),
+        '*' => (true, "8"),
+        '(' => (true, "9"),
+        ')' => (true, "0"),
+        '+' => (true, "equal"),
         _ => return None,
     })
 }

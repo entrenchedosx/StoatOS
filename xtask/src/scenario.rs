@@ -87,8 +87,15 @@ fn window_frame(log: &str, id: u32, layout: &Layout) -> Option<Frame> {
     let resized = format!("resized window {id} to ");
     let maximize = format!("wm: maximize window {id}");
     let unmaximize = format!("wm: unmaximize window {id}");
+    let placed = format!("wm: window {id} now at (");
     for line in log.lines() {
-        if line.trim_end().ends_with(&maximize) {
+        if let Some(rest) = line.split(&placed).nth(1) {
+            // `x, y) WxH`: the authoritative geometry after any change.
+            let (xy, size) = rest.split_once(") ")?;
+            let (x, y) = xy.split_once(", ")?;
+            let (w, h) = size.trim().split_once('x')?;
+            frame = Some((x.parse().ok()?, y.parse().ok()?, w.parse().ok()?, h.parse().ok()?));
+        } else if line.trim_end().ends_with(&maximize) {
             before_maximize = frame;
             frame = Some((0, layout.panel_h, layout.screen_w, layout.taskbar_y - layout.panel_h));
         } else if line.trim_end().ends_with(&unmaximize) {
@@ -371,10 +378,10 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.click_at(crate::scenario02::task_point(&d, 2)?)?;
     d.expect("taskbar button focuses the Files window", mark, "focus window 2");
     let mark = d.mark();
-    d.qmp.send_key(&["f2"], 20)?;
+    d.qmp.send_key(&["ctrl", "n"], 20)?;
     d.qmp.type_text("tmpdir")?;
     d.qmp.send_key(&["ret"], 20)?;
-    d.expect("Files: F2 + name + Enter creates a folder", mark, "files: created /home/tiger/tmpdir");
+    d.expect("Files: Ctrl+N + name + Enter creates a folder", mark, "files: created /home/tiger/tmpdir");
     let mark = d.mark();
     d.qmp.send_key(&["delete"], 20)?;
     std::thread::sleep(Duration::from_millis(100));

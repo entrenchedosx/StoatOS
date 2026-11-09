@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 use tiger_gfx::canvas::{Canvas, Surface};
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Region, Size};
-use tiger_input::{Button, InputEvent, Key, KeyEvent, PointerEvent, PointerKind};
+use tiger_input::{Button, InputEvent, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
 use tiger_util::datetime::DateTime;
 use tiger_vfs::{VfsError, path};
 
@@ -31,6 +31,7 @@ use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::wallpaper;
 use crate::ui::widgets;
+use crate::wm::window::SnapSide;
 use crate::wm::window::{Hit, TitleButton, WindowId};
 use crate::wm::{Env, SystemAction, WindowManager};
 use launcher::{Launcher, Outcome};
@@ -85,6 +86,9 @@ pub struct Desktop {
     /// Uptime and wall clock last given to `update`, for painting the tray.
     tray_inputs: Option<(u64, Option<DateTime>)>,
     actions: Vec<SystemAction>,
+    /// Super was pressed and nothing else has been pressed since: releasing
+    /// it now is a tap that toggles the launcher.
+    meta_tap: bool,
 }
 
 /// Builds an [`Env`] borrowing only the fields it needs, so the window manager
@@ -142,6 +146,7 @@ impl Desktop {
             announce: false,
             tray_inputs: None,
             actions: Vec::new(),
+            meta_tap: false,
         };
         settings_channel::publish(&desktop.settings, None);
         desktop.damage(desktop.screen);
@@ -356,11 +361,58 @@ impl Desktop {
                 return;
             }
         }
+        // Releasing Alt ends an Alt+Tab gesture; the next one starts afresh.
+        if !ev.pressed && matches!(ev.key, Key::LeftAlt | Key::RightAlt) {
+            self.wm.end_switch();
+        }
+        // Super never reaches an application. Tapped alone it toggles the
+        // launcher (on release, so Super+D and the arrows do not open it);
+        // with another key it is a window shortcut.
+        if matches!(ev.key, Key::LeftMeta | Key::RightMeta) {
+            if ev.pressed && !ev.repeat {
+                self.meta_tap = true;
+            } else if !ev.pressed && core::mem::take(&mut self.meta_tap) {
+                self.toggle_launcher();
+            }
+            return;
+        }
+        if ev.pressed && !ev.repeat && ev.modifiers.contains(Modifiers::META) {
+            self.meta_tap = false;
+            let handled = match ev.key {
+                Key::D => {
+                    self.wm.toggle_show_desktop(&mut env!(self, now_ms));
+                    true
+                }
+                Key::Left => {
+                    self.wm.snap_focused(SnapSide::Left, &mut env!(self, now_ms));
+                    true
+                }
+                Key::Right => {
+                    self.wm.snap_focused(SnapSide::Right, &mut env!(self, now_ms));
+                    true
+                }
+                Key::Up => {
+                    self.wm.grow_or_shrink_focused(true, &mut env!(self, now_ms));
+                    true
+                }
+                Key::Down => {
+                    self.wm.grow_or_shrink_focused(false, &mut env!(self, now_ms));
+                    true
+                }
+                _ => false,
+            };
+            if handled {
+                if self.launcher.is_open() {
+                    self.toggle_launcher();
+                }
+                return;
+            }
+        }
         if ev.pressed && !ev.repeat {
             let m = ev.modifiers;
             match ev.key {
                 Key::Tab if m.alt() => {
-                    self.wm.cycle_focus(&mut env!(self, now_ms));
+                    self.wm.cycle_focus(m.shift(), &mut env!(self, now_ms));
                     return;
                 }
                 Key::F4 if m.alt() => {
@@ -371,10 +423,6 @@ impl Desktop {
                     self.open_app(AppKind::Terminal, None, now_ms);
                     return;
                 }
-                Key::LeftMeta | Key::RightMeta if !self.launcher.is_open() => {
-                    self.toggle_launcher();
-                    return;
-                }
                 _ => {}
             }
         }
@@ -383,6 +431,14 @@ impl Desktop {
             let outcome = self.launcher.handle_key(ev, &mut |r| dirty.push(r));
             for r in dirty {
                 self.damage(r);
+            }
+            if !self.launcher.is_open() {
+                // Escape (or a launch) closed it: the taskbar button must stop
+                // looking pressed, and the log records what happened.
+                crate::log::info!("desktop", "launcher closed");
+                let button = self.taskbar.launcher_button();
+                self.damage(button);
+                self.damage(self.taskbar.rect());
             }
             self.run_outcome(outcome, now_ms);
             return;
@@ -852,6 +908,7 @@ impl Desktop {
                 Request::Shutdown => self.actions.push(SystemAction::Shutdown),
                 Request::Reboot => self.actions.push(SystemAction::Reboot),
                 Request::CloseWindow => {}
+                Request::Notify { title, message } => crate::gui::notify(&title, &message),
             }
         }
         for pending in crate::gui::take_pending() {

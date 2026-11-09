@@ -74,6 +74,9 @@ pub struct Shell<'a, 'b> {
     pub cwd: &'a mut String,
     pub history: &'a [String],
     pub ctx: &'a mut AppCtx<'b>,
+    /// Environment variables: set by the Terminal, changed by `export`/`unset`
+    /// and passed to every program it starts.
+    pub vars: &'a mut Vec<(String, String)>,
 }
 
 type Handler = fn(&[String], &mut Shell, &mut Out) -> Flow;
@@ -117,6 +120,10 @@ const COMMANDS: &[Command] = &[
     Command { name: "ver", usage: "ver", help: "TigerOS version and build", run: cmd_ver },
     Command { name: "open", usage: "open app [file]", help: "open terminal, files, notes, settings, about or processes", run: cmd_open },
     Command { name: "ps", usage: "ps", help: "show scheduler tasks, process state and CPU slices", run: cmd_ps },
+    Command { name: "export", usage: "export [NAME=value]", help: "set an environment variable, or list them all", run: cmd_export },
+    Command { name: "unset", usage: "unset NAME...", help: "remove environment variables", run: cmd_unset },
+    Command { name: "env", usage: "env", help: "list environment variables passed to programs", run: cmd_env },
+    Command { name: "which", usage: "which name...", help: "show where a command or program is found", run: cmd_which },
     Command { name: "run", usage: "run path.elf", help: "launch a standalone ring-3 ELF executable", run: cmd_run },
     Command { name: "kill", usage: "kill PID", help: "terminate a userspace process", run: cmd_kill },
     Command { name: "send", usage: "send PID text...", help: "send a line to a process's bounded stdin queue", run: cmd_send },
@@ -131,25 +138,91 @@ pub fn is_builtin(name: &str) -> bool {
     COMMANDS.iter().any(|c| c.name == name)
 }
 
-/// The executable a command name refers to: a path (with or without `.elf`),
-/// a file in the working directory, or a program installed in `/bin` (also
-/// under its `c-` prefix, which marks programs built from C).
-pub fn program_path(cwd: &str, name: &str) -> Option<String> {
-    let is_program = |p: &str| fs::with(|v| v.metadata(p)).is_ok_and(|m| m.kind == NodeKind::File);
-    let mut candidates: Vec<String> = Vec::new();
-    if name.contains('/') {
-        let full = path::normalize(cwd, name).ok()?;
-        candidates.push(format!("{full}.elf"));
-        candidates.insert(0, full);
-    } else {
-        if let Ok(full) = path::normalize(cwd, name) {
-            candidates.push(format!("{full}.elf"));
-            candidates.insert(0, full);
+/// Directories searched, in order, for a program given by bare name.
+pub const PROGRAM_DIRS: [&str; 2] = ["/bin", "/home/tiger/bin"];
+
+/// Whether `path` is a regular file that starts with the ELF magic number. The
+/// Terminal never tries to run anything else: a text file or C source is not a
+/// program however it is named.
+fn is_elf(path: &str) -> bool {
+    let mut magic = [0u8; 4];
+    fs::with(|v| {
+        let meta = v.metadata(path)?;
+        if meta.kind != NodeKind::File {
+            return Err(VfsError::NotFound);
         }
-        candidates.push(format!("/bin/{name}.elf"));
-        candidates.push(format!("/bin/c-{name}.elf"));
+        v.read_at(path, &mut magic, 0)
+    })
+    .is_ok_and(|read| read == 4 && magic == *b"\x7fELF")
+}
+
+/// Every path a command name could refer to, most specific first.
+fn program_candidates(cwd: &str, name: &str) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(full) = path::normalize(cwd, name) {
+        candidates.push(full.clone());
+        candidates.push(format!("{full}.elf"));
     }
-    candidates.into_iter().find(|candidate| is_program(candidate))
+    if !name.contains('/') {
+        for dir in PROGRAM_DIRS {
+            candidates.push(format!("{dir}/{name}.elf"));
+            candidates.push(format!("{dir}/{name}"));
+            candidates.push(format!("{dir}/c-{name}.elf"));
+        }
+    }
+    candidates
+}
+
+/// The executable a command name refers to: a path (with or without `.elf`),
+/// a file in the working directory, or a program installed in `/bin` or
+/// `/home/tiger/bin` (also under its `c-` prefix, which marks programs built
+/// from C). Only real ELF executables qualify.
+pub fn program_path(cwd: &str, name: &str) -> Option<String> {
+    program_candidates(cwd, name).into_iter().find(|candidate| is_elf(candidate))
+}
+
+/// Explains why `name` is not runnable when something with that name exists:
+/// source code and data files are not programs.
+pub fn not_a_program(cwd: &str, name: &str) -> Option<String> {
+    let full = path::normalize(cwd, name).ok()?;
+    let meta = fs::with(|v| v.metadata(&full)).ok()?;
+    Some(if meta.kind == NodeKind::Directory {
+        format!("{name}: is a directory (use cd {name})")
+    } else if full.ends_with(".c") || full.ends_with(".h") {
+        format!(
+            "{name}: C source code is not a program. TigerOS cannot compile C itself; build it on the host (cargo xtask cbuild) and run the resulting program"
+        )
+    } else {
+        format!("{name}: not an executable program (it is not an ELF file; Tiger Notes can open it)")
+    })
+}
+
+/// Names of every program installed in the search directories, without the
+/// `.elf` extension (and without the `c-` prefix, which is optional).
+pub fn installed_programs() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for dir in PROGRAM_DIRS {
+        if let Ok(entries) = fs::with(|v| v.read_dir(dir)) {
+            for entry in entries {
+                if entry.kind != NodeKind::File {
+                    continue;
+                }
+                let name = entry.name.strip_suffix(".elf").unwrap_or(&entry.name);
+                // The desktop's own applications are launched with `open`.
+                if name.starts_with("tiger-") {
+                    continue;
+                }
+                let short = name.strip_prefix("c-").unwrap_or(name);
+                for candidate in [name, short] {
+                    if !names.iter().any(|known| known == candidate) {
+                        names.push(String::from(candidate));
+                    }
+                }
+            }
+        }
+    }
+    names.sort();
+    names
 }
 
 /// A command line that runs programs: the optional builtin that feeds the
@@ -172,6 +245,12 @@ pub fn external_plan(command: &tiger_util::cmdline::Command, cwd: &str) -> Optio
     if !piped && (is_builtin(first) || first_program.is_none()) {
         return None;
     }
+    if first_program.is_none()
+        && !is_builtin(first)
+        && let Some(message) = not_a_program(cwd, first)
+    {
+        return Some(Err(message));
+    }
     let mut stages = Vec::new();
     let mut builtin_first = None;
     let mut all: Vec<&Vec<String>> = alloc::vec![&command.args];
@@ -180,7 +259,7 @@ pub fn external_plan(command: &tiger_util::cmdline::Command, cwd: &str) -> Optio
         match program_path(cwd, &args[0]) {
             Some(path) => stages.push(tiger_util::exec::Stage { path, args: (*args).clone() }),
             None if index == 0 && is_builtin(&args[0]) && !command.pipe.is_empty() => builtin_first = Some((*args).clone()),
-            None => return Some(Err(format!("{}: command not found", args[0]))),
+            None => return Some(Err(not_a_program(cwd, &args[0]).unwrap_or_else(|| format!("{}: command not found", args[0])))),
         }
     }
     if builtin_first.is_some() && command.input.is_some() {
@@ -196,56 +275,28 @@ pub fn external_plan(command: &tiger_util::cmdline::Command, cwd: &str) -> Optio
     Some(Ok(ExternalPlan { builtin_first, stages, input }))
 }
 
-/// Runs a plan. The programs' output goes into `out` (so `>` works on it) and the
-/// returned line describes how the last program ended.
-pub fn run_external(plan: &ExternalPlan, shell: &mut Shell, out: &mut Out) -> Option<(String, bool)> {
-    let mut input = plan.input.clone();
-    let mut staged_input = None;
-    if let Some(builtin) = &plan.builtin_first {
-        let mut produced = Out::new();
-        run(builtin, shell, &mut produced);
-        let temporary = format!("/tmp/.terminal-pipe-{}", shell.ctx.now_ms);
-        if let Err(e) = fs::with(|v| v.write_file(&temporary, produced.to_plain_text().as_bytes())) {
-            out.error(format!("{temporary}: {e}"));
-            return None;
-        }
-        input = Some(temporary.clone());
-        staged_input = Some(temporary);
-    }
-    let result = crate::process::exec(&plan.stages, shell.cwd, input.as_deref(), None);
-    if let Some(temporary) = staged_input {
-        let _ = fs::with(|v| v.remove(&temporary));
-    }
-    let result = match result {
-        Ok(result) => result,
-        Err(message) => {
-            out.error(message);
-            return None;
-        }
+/// What a pipeline reads: a file path and, when a builtin produced the input, a
+/// temporary file the caller removes when the job ends.
+pub struct JobInput {
+    pub path: Option<String>,
+    pub temporary: Option<String>,
+}
+
+/// Prepares the first stage's input. When the first stage is a builtin, runs
+/// it now and stages its output in a temporary file. `None` means the builtin
+/// output could not be staged (the reason is in `out`).
+pub fn prepare_input(plan: &ExternalPlan, shell: &mut Shell, out: &mut Out) -> Option<JobInput> {
+    let Some(builtin) = &plan.builtin_first else {
+        return Some(JobInput { path: plan.input.clone(), temporary: None });
     };
-    let text = String::from_utf8_lossy(&result.output).into_owned();
-    for line in text.lines() {
-        out.line(line.trim_end_matches('\r'));
+    let mut produced = Out::new();
+    run(builtin, shell, &mut produced);
+    let temporary = format!("/tmp/.terminal-pipe-{}", shell.ctx.now_ms);
+    if let Err(e) = fs::with(|v| v.write_file(&temporary, produced.to_plain_text().as_bytes())) {
+        out.error(format!("{temporary}: {e}"));
+        return None;
     }
-    if result.truncated {
-        out.dim(format!("(output truncated at {} KiB)", tiger_util::exec::MAX_OUTPUT / 1024));
-    }
-    if result.timed_out {
-        out.error("timed out: the program was ended");
-    }
-    if let Some(first) = text.lines().next() {
-        // Programs write to a pipe, not the log; this keeps the first line of their
-        // output in the system log for diagnostics and for automated checks.
-        crate::log::info!("terminal", "output: {}", first.chars().take(160).collect::<String>());
-    }
-    let mut line = tiger_util::exec::describe_status(result.status());
-    if result.statuses.len() > 1 {
-        let all: Vec<String> = result.statuses.iter().map(|s| s.to_string()).collect();
-        line.push_str(&format!(" [stages: {}]", all.join(" ")));
-    }
-    let ok = result.status() == 0 && !result.timed_out;
-    crate::log::info!("terminal", "ran {} program(s): {line}", plan.stages.len());
-    Some((line, ok))
+    Some(JobInput { path: Some(temporary.clone()), temporary: Some(temporary) })
 }
 
 /// All command names (for tab completion).
@@ -259,7 +310,10 @@ pub fn run(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     match COMMANDS.iter().find(|c| c.name == name) {
         Some(command) => (command.run)(&args[1..], shell, out),
         None => {
-            out.error(format!("{name}: command not found. Type 'help' for a list of commands."));
+            match not_a_program(shell.cwd, name) {
+                Some(message) => out.error(message),
+                None => out.error(format!("{name}: command not found. Type 'help' for commands; programs live in /bin (try: ls /bin).")),
+            }
             Flow::Continue
         }
     }
@@ -330,7 +384,8 @@ fn cmd_help(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
         out.spans(alloc::vec![Span::new(format!("  {:<9}", c.name), palette::TERM_DIR), Span::new(c.help, palette::TERM_TEXT),]);
     }
     out.dim("Type a program name or path to run it with arguments; | pipes programs, < reads a file, > and >> write output.");
-    out.dim("Quote with '...' or \"...\". Tab completes commands and paths. 'run' starts a program without waiting for it.");
+    out.dim("Programs run in the foreground: type to answer a prompt, Ctrl+D ends their input, Ctrl+C ends the program.");
+    out.dim("Quote with '...' or \"...\". $NAME, $? and ~ expand. Tab completes commands, programs and paths. 'run' starts a program in the background.");
     Flow::Continue
 }
 
@@ -924,6 +979,78 @@ fn cmd_hexdump(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
             }
         }
         Err(e) => fail(out, name, e),
+    }
+    Flow::Continue
+}
+
+/// Looks a variable up in the shell's environment.
+pub fn var<'a>(vars: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    vars.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+}
+
+/// Whether `name` is a valid variable name.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Sets or replaces a variable.
+pub fn set_var(vars: &mut Vec<(String, String)>, name: &str, value: &str) {
+    match vars.iter_mut().find(|(key, _)| key == name) {
+        Some(entry) => entry.1 = String::from(value),
+        None => vars.push((String::from(name), String::from(value))),
+    }
+}
+
+fn cmd_export(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if args.is_empty() {
+        return cmd_env(args, shell, out);
+    }
+    for arg in args {
+        match arg.split_once('=') {
+            Some((name, value)) if valid_name(name) => set_var(shell.vars, name, value),
+            Some((name, _)) => out.error(format!("export: not a valid name: {name}")),
+            None if valid_name(arg) => {
+                if var(shell.vars, arg).is_none() {
+                    set_var(shell.vars, arg, "");
+                }
+            }
+            None => out.error(format!("export: not a valid name: {arg}")),
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_unset(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if args.is_empty() {
+        out.error("usage: unset NAME...");
+    }
+    for name in args {
+        shell.vars.retain(|(key, _)| key != name);
+    }
+    Flow::Continue
+}
+
+fn cmd_env(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let mut sorted: Vec<&(String, String)> = shell.vars.iter().collect();
+    sorted.sort();
+    for (name, value) in sorted {
+        out.line(format!("{name}={value}"));
+    }
+    Flow::Continue
+}
+
+fn cmd_which(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    if args.is_empty() {
+        out.error("usage: which name...");
+    }
+    for name in args {
+        if is_builtin(name) {
+            out.line(format!("{name}: Terminal command"));
+        } else if let Some(found) = program_path(shell.cwd, name) {
+            out.line(found);
+        } else {
+            out.error(format!("{name}: not found"));
+        }
     }
     Flow::Continue
 }

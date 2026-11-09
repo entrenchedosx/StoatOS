@@ -166,7 +166,7 @@ static void test_arguments_environment_cwd(void)
     int ok = ran && c.status == 0 && contains(&c, "argc=5\n") && contains(&c, "argv[0]=[/bin/c-args.elf]\n") &&
              contains(&c, "argv[1]=[one]\n") && contains(&c, "argv[2]=[two words]\n") && contains(&c, "argv[3]=[]\n") &&
              contains(&c, "argv[4]=[last]\n") && contains(&c, "argv[argc]=NULL\n") && contains(&c, "TIGER_TEST=[hello env]\n") &&
-             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.2 features=0x1ff\n");
+             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.3 features=0x3ff\n");
     char why[300];
     explain(&c, why, sizeof why);
     report("arguments-environment-cwd", ok, "%s", why);
@@ -874,7 +874,7 @@ int main(void)
 {
     printf("ctest: START pid=%d\n", getpid());
     struct tiger_abi_info info;
-    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 2 && info.features == 0x1ff, "major=%lu minor=%lu features=%#lx",
+    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 3 && info.features == 0x3ff, "major=%lu minor=%lu features=%#lx",
            (unsigned long)info.major, (unsigned long)info.minor, (unsigned long)info.features);
     mkdir("/home/tiger/ctest", 0755);
     if (access(PERSIST_FILE, F_OK) == 0) {

@@ -51,12 +51,20 @@ pub struct Edges {
     pub left: bool,
     pub right: bool,
     pub bottom: bool,
+    pub top: bool,
 }
 
 impl Edges {
     pub fn any(self) -> bool {
-        self.left || self.right || self.bottom
+        self.left || self.right || self.bottom || self.top
     }
+}
+
+/// Which half of the work area a snapped window fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapSide {
+    Left,
+    Right,
 }
 
 /// What lies under a point in screen coordinates.
@@ -79,6 +87,8 @@ pub struct Window {
     /// Size and position to return to when un-maximising.
     pub restore: Option<Rect>,
     pub state: WindowState,
+    /// Set while the window fills the left or right half of the work area.
+    pub snap: Option<SnapSide>,
     /// Whether the window was maximised before being minimised.
     pub minimized_from_maximized: bool,
     pub focused: bool,
@@ -112,6 +122,7 @@ impl Window {
             frame,
             restore: None,
             state: WindowState::Normal,
+            snap: None,
             minimized_from_maximized: false,
             focused: false,
             hover_button: None,
@@ -175,9 +186,13 @@ impl Window {
                 left: local.x < RESIZE_ZONE,
                 right: local.x >= self.frame.w - RESIZE_ZONE,
                 bottom: local.y >= self.frame.h - RESIZE_ZONE,
+                top: local.y < RESIZE_ZONE,
             };
-            // The title bar's top edge is not a resize zone (reserved for dragging).
-            if edges.any() && (local.y >= TITLE_HEIGHT || edges.left && local.x < 2 || edges.right && local.x >= self.frame.w - 2) {
+            // Inside the title bar only the top strip and a 2-pixel side strip
+            // resize; the rest of the bar is reserved for dragging.
+            if edges.any()
+                && (local.y >= TITLE_HEIGHT || edges.top || edges.left && local.x < 2 || edges.right && local.x >= self.frame.w - 2)
+            {
                 return Some(Hit::Edge(edges));
             }
         }
@@ -226,6 +241,9 @@ impl Window {
     pub fn deliver(&mut self, event: &AppEvent, now_ms: u64, settings: &mut Settings) -> alloc::vec::Vec<Request> {
         let mut ctx = AppCtx::new(now_ms, settings);
         self.app.on_event(event, &mut ctx);
+        if let Some((title, message)) = self.app.take_notice() {
+            ctx.notify(&title, &message);
+        }
         let (requests, redraw) = ctx.finish();
         if redraw {
             self.dirty_client = true;

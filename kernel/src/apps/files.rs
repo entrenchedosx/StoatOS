@@ -95,7 +95,9 @@ enum Mode {
     /// Typing a name for a new folder (`true`) or file (`false`).
     Naming {
         folder: bool,
-        text: String,
+        editor: LineEditor,
+        /// The whole name is selected: the next character replaces it.
+        selected: bool,
         rename_from: Option<String>,
     },
 }
@@ -239,12 +241,15 @@ pub struct Files {
     properties: Option<usize>,
     clipboard: Option<FileClipboard>,
     confirm_delete: bool,
+    /// A failure to announce as a desktop notification after the current event.
+    pending_notice: Option<String>,
 }
 
 impl Files {
     pub fn new(arg: Option<&str>) -> Self {
         let start = arg.filter(|p| crate::fs::with(|v| v.is_dir(p))).unwrap_or(HOME);
         let mut files = Self {
+            pending_notice: None,
             cwd: String::from(start),
             entries: Vec::new(),
             selected: None,
@@ -285,9 +290,21 @@ impl Files {
         files
     }
 
+    /// Queues a desktop notification for a failed file operation; it is posted
+    /// when the event that caused it finishes, because only then is the
+    /// application context available.
+    fn fail_notice(&mut self, summary: &str) {
+        self.pending_notice = Some(String::from(summary));
+    }
+
     fn set_status(&mut self, tone: Tone, text: impl Into<String>) {
         self.tone = tone;
         self.status = text.into();
+        // Failures are logged too: they are what a user is told, and the
+        // automated desktop tests read them back from the serial console.
+        if tone == Tone::Error {
+            crate::log::info!("files", "error shown: {}", self.status);
+        }
     }
 
     /// Re-reads the current directory.
@@ -518,7 +535,10 @@ impl Files {
         self.selection.clear();
         self.refresh();
         match first_error {
-            Some(error) => self.set_status(Tone::Error, format!("Deleted {deleted}/{} items; {error}", paths.len())),
+            Some(error) => {
+                self.fail_notice(&format!("Deleted {deleted} of {} items. {error}", paths.len()));
+                self.set_status(Tone::Error, format!("Deleted {deleted}/{} items; {error}", paths.len()))
+            }
             None => self.set_status(Tone::Ok, format!("Deleted {deleted} item(s)")),
         }
     }
@@ -545,21 +565,33 @@ impl Files {
         };
         let clip = FileClipboard { cut, paths };
         let mut done = 0usize;
+        let mut renamed = 0usize;
+        let mut skipped = 0usize;
         let mut first_error = None;
+        let mut last_name = None;
         for src in &clip.paths {
-            let Some((_, name)) = path::split_parent(src) else { continue };
-            let destination = path::join(&self.cwd, name);
-            if &destination == src {
+            let Some((parent, name)) = path::split_parent(src) else { continue };
+            if clip.cut && parent == self.cwd {
+                // Moving something into the folder it is already in changes nothing.
+                skipped += 1;
                 continue;
             }
-            if crate::fs::with(|v| v.exists(&destination)) {
-                first_error.get_or_insert_with(|| format!("{name} already exists"));
+            if inside(&self.cwd, src) {
+                first_error.get_or_insert_with(|| format!("Cannot put {name} inside itself"));
                 continue;
             }
+            // Never overwrite: a name that is taken gets "copy" appended.
+            let mut final_name = String::from(name);
+            if crate::fs::with(|v| v.exists(&path::join(&self.cwd, name))) {
+                final_name = unique_name(&self.cwd, name);
+                renamed += 1;
+            }
+            let destination = path::join(&self.cwd, &final_name);
             let result = if clip.cut { crate::fs::with(|v| v.rename(src, &destination)) } else { copy_path(src, &destination) };
             match result {
                 Ok(()) => {
                     done += 1;
+                    last_name = Some(final_name);
                     crate::log::info!("files", "{} {src} to {destination}", if clip.cut { "moved" } else { "copied" });
                 }
                 Err(error) => {
@@ -567,7 +599,7 @@ impl Files {
                 }
             }
         }
-        if clip.cut && done == clip.paths.len() {
+        if clip.cut && done + skipped == clip.paths.len() {
             // A cut is consumed by a complete paste. Keeping its paths would
             // let a later paste delete an unrelated file created at the same
             // name, so clear the central clipboard as well as the local copy.
@@ -577,9 +609,54 @@ impl Files {
         self.selected = None;
         self.selection.clear();
         self.refresh();
+        if let Some(name) = last_name {
+            self.select(self.entries.iter().position(|entry| entry.name == name));
+        }
+        let note = if renamed > 0 { format!(" ({renamed} renamed so nothing was overwritten)") } else { String::new() };
         match first_error {
-            Some(error) => self.set_status(Tone::Error, format!("Pasted {done}/{} items; {error}", clip.paths.len())),
-            None => self.set_status(Tone::Ok, format!("Pasted {done} item(s)")),
+            Some(error) => {
+                self.fail_notice(&format!("Pasted {done} of {} items. {error}", clip.paths.len()));
+                self.set_status(Tone::Error, format!("Pasted {done}/{} items; {error}", clip.paths.len()))
+            }
+            None if done == 0 && skipped > 0 => self.set_status(Tone::Info, "Already in this folder"),
+            None => self.set_status(Tone::Ok, format!("Pasted {done} item(s){note}")),
+        }
+    }
+
+    /// Makes a copy of each selected item next to the original.
+    fn duplicate(&mut self) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return self.set_status(Tone::Info, "Select something to duplicate first");
+        }
+        let mut done = 0usize;
+        let mut first_error = None;
+        let mut last_name = None;
+        for src in &paths {
+            let Some((parent, name)) = path::split_parent(src) else { continue };
+            let copy_name = unique_name(parent, name);
+            let destination = path::join(parent, &copy_name);
+            match copy_path(src, &destination) {
+                Ok(()) => {
+                    done += 1;
+                    crate::log::info!("files", "duplicated {src} to {destination}");
+                    last_name = Some(copy_name);
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| format!("{name}: {error}"));
+                }
+            }
+        }
+        self.refresh();
+        if let Some(name) = last_name {
+            self.select(self.entries.iter().position(|entry| entry.name == name));
+        }
+        match first_error {
+            Some(error) => {
+                self.fail_notice(&format!("Duplicated {done} of {} items. {error}", paths.len()));
+                self.set_status(Tone::Error, format!("Duplicated {done}/{} items; {error}", paths.len()))
+            }
+            None => self.set_status(Tone::Ok, format!("Duplicated {done} item(s)")),
         }
     }
 
@@ -692,9 +769,12 @@ impl Files {
             return self.set_status(Tone::Info, "Select a file or folder to rename first");
         };
         let entry = &self.entries[index];
+        let mut editor = LineEditor::new();
+        editor.insert_str(&entry.name);
         self.mode = Mode::Naming {
             folder: entry.kind == NodeKind::Directory,
-            text: entry.name.clone(),
+            editor,
+            selected: true,
             rename_from: Some(path::join(&self.cwd, &entry.name)),
         };
         self.scroll = 0;
@@ -915,6 +995,7 @@ impl Files {
         }
         if ev.modifiers.alt() {
             match ev.key {
+                Key::Home => return self.navigate(HOME, true),
                 Key::Left => return self.go_back(),
                 Key::Right => return self.go_forward(),
                 Key::Up => return self.go_up(),
@@ -996,25 +1077,73 @@ impl Files {
             self.blink = true;
             return;
         }
-        if let Mode::Naming { folder, text, rename_from } = &mut self.mode {
-            match ev.key {
-                Key::Escape => self.mode = Mode::Browse,
-                Key::Enter | Key::KeypadEnter => {
-                    let (folder, name, rename_from) = (*folder, text.clone(), rename_from.clone());
-                    if let Some(old) = rename_from {
-                        self.rename_named(&old, &name);
-                    } else {
-                        self.create_named(folder, &name);
+        if let Mode::Naming { folder, editor, selected, rename_from } = &mut self.mode {
+            let mut commit = false;
+            let mut cancel = false;
+            if ev.modifiers.ctrl() {
+                match ev.key {
+                    Key::A => *selected = true,
+                    Key::C if *selected => crate::clipboard::set(&editor.text()),
+                    Key::V => {
+                        if *selected {
+                            editor.cancel();
+                            *selected = false;
+                        }
+                        let paste = crate::clipboard::get();
+                        if editor.chars().len() + paste.chars().count() <= 255 {
+                            editor.insert_str(paste.trim_matches(['\r', '\n']));
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                match ev.key {
+                    Key::Escape => cancel = true,
+                    Key::Enter | Key::KeypadEnter => commit = true,
+                    Key::Backspace | Key::Delete if *selected => {
+                        editor.cancel();
+                        *selected = false;
+                    }
+                    Key::Backspace => editor.backspace(),
+                    Key::Delete => editor.delete(),
+                    Key::Left => {
+                        editor.left();
+                        *selected = false;
+                    }
+                    Key::Right => {
+                        editor.right();
+                        *selected = false;
+                    }
+                    Key::Home => {
+                        editor.home();
+                        *selected = false;
+                    }
+                    Key::End => {
+                        editor.end();
+                        *selected = false;
+                    }
+                    _ => {
+                        if let Some(c) = ev.character.filter(|c| !c.is_control()) {
+                            if *selected {
+                                editor.cancel();
+                                *selected = false;
+                            }
+                            if editor.chars().len() < 255 {
+                                editor.insert(c);
+                            }
+                        }
                     }
                 }
-                Key::Backspace => {
-                    text.pop();
-                }
-                Key::A if ev.modifiers.ctrl() => text.clear(),
-                _ => {
-                    if let Some(c) = ev.character.filter(|c| !c.is_control()) {
-                        text.push(c);
-                    }
+            }
+            let (folder, name, rename_from) = (*folder, editor.text(), rename_from.clone());
+            self.blink = true;
+            if cancel {
+                self.mode = Mode::Browse;
+                self.set_status(Tone::Info, "Cancelled");
+            } else if commit {
+                match rename_from {
+                    Some(old) => self.rename_named(&old, &name),
+                    None => self.create_named(folder, &name),
                 }
             }
             return;
@@ -1033,6 +1162,8 @@ impl Files {
                 Key::C => return self.set_clipboard(false),
                 Key::X => return self.set_clipboard(true),
                 Key::V => return self.paste(),
+                Key::D => return self.duplicate(),
+                Key::N if ev.modifiers.shift() => return self.begin_naming(false),
                 _ => {}
             }
         }
@@ -1061,15 +1192,21 @@ impl Files {
                     self.request_delete();
                 }
             }
-            Key::F2 => self.begin_naming(true),
+            // The bindings the context menu advertises: F2 renames, Ctrl+N makes a
+            // folder (Ctrl+Shift+N, handled above, makes a text file).
+            Key::F2 => self.begin_rename(),
             Key::R if ev.modifiers.ctrl() => self.begin_rename(),
-            Key::N if ev.modifiers.ctrl() => self.begin_naming(false),
+            Key::N if ev.modifiers.ctrl() => self.begin_naming(true),
             _ => {}
         }
     }
 
     fn begin_naming(&mut self, folder: bool) {
-        self.mode = Mode::Naming { folder, text: String::new(), rename_from: None };
+        // Offer a name that is free here, selected, so Enter accepts it and
+        // typing replaces it.
+        let mut editor = LineEditor::new();
+        editor.insert_str(&unique_name(&self.cwd, if folder { "New folder" } else { "New file.txt" }));
+        self.mode = Mode::Naming { folder, editor, selected: true, rename_from: None };
         self.scroll = 0;
         self.set_status(
             Tone::Info,
@@ -1128,8 +1265,10 @@ impl Files {
             entries(MenuItem::new("Cut", "Ctrl+X")),
             entries(MenuItem::new("Copy", "Ctrl+C")),
             paste,
+            entries(MenuItem::new("Duplicate", "Ctrl+D")),
             entries(MenuItem::new("Delete", "Del")),
             MenuItem::new("New folder", "Ctrl+N").separated(),
+            MenuItem::new("New text file", "Ctrl+Shift+N"),
             MenuItem::new("Refresh", "F5"),
             entries(MenuItem::new("Properties", "")),
         ]);
@@ -1171,13 +1310,15 @@ impl Files {
                     2 => self.set_clipboard(true),
                     3 => self.set_clipboard(false),
                     4 => self.paste(),
-                    5 => self.request_delete(),
-                    6 => self.begin_naming(true),
-                    7 => {
+                    5 => self.duplicate(),
+                    6 => self.request_delete(),
+                    7 => self.begin_naming(true),
+                    8 => self.begin_naming(false),
+                    9 => {
                         self.refresh();
                         self.set_status(Tone::Info, "Refreshed");
                     }
-                    8 => self.open_properties(),
+                    10 => self.open_properties(),
                     _ => {}
                 }
                 ctx.invalidate();
@@ -1456,6 +1597,40 @@ impl Files {
     }
 }
 
+/// Whether `dir` is `folder` itself or lies inside it. Copying or moving a
+/// folder there would recurse into its own copy.
+fn inside(dir: &str, folder: &str) -> bool {
+    let is_dir = crate::fs::with(|v| v.is_dir(folder));
+    is_dir && (dir == folder || dir.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')))
+}
+
+/// A name in `dir` that is not taken, derived from `name`: "report.txt"
+/// becomes "report copy.txt", then "report copy 2.txt", and so on. A free
+/// `name` is returned unchanged.
+fn unique_name(dir: &str, name: &str) -> String {
+    let taken = |candidate: &str| crate::fs::with(|v| v.exists(&path::join(dir, candidate)));
+    if !taken(name) {
+        return String::from(name);
+    }
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    };
+    // Duplicating "x copy" yields "x copy 2", not "x copy copy".
+    let stem = stem.strip_suffix(" copy").unwrap_or(stem);
+    let first = format!("{stem} copy{extension}");
+    if !taken(&first) {
+        return first;
+    }
+    for n in 2..1000 {
+        let candidate = format!("{stem} copy {n}{extension}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    String::from(name)
+}
+
 fn copy_path(src: &str, dst: &str) -> Result<(), VfsError> {
     if crate::fs::with(|v| v.is_dir(src)) {
         crate::fs::with(|v| v.create_dir(dst))?;
@@ -1530,6 +1705,10 @@ impl App for Files {
         } else {
             None
         }
+    }
+
+    fn take_notice(&mut self) -> Option<(String, String)> {
+        self.pending_notice.take().map(|summary| (String::from("File operation failed"), summary))
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
@@ -1798,7 +1977,9 @@ impl Files {
         let rows = layout.visible_rows() + 1;
         let mut y = layout.rows_area.y;
         let mut skipped_naming = false;
-        if let Mode::Naming { folder, text, .. } = &self.mode {
+        if let Mode::Naming { folder, editor, selected, .. } = &self.mode {
+            let text = editor.text();
+            let caret = text.char_indices().nth(editor.cursor()).map_or(text.len(), |(index, _)| index);
             let row = Rect::new(list.x + 6, y + 2, list.w - 24, ROW_H - 4);
             icons::draw_glyph(
                 &mut view,
@@ -1808,16 +1989,18 @@ impl Files {
                 theme,
             );
             let input = Rect::new(row.x + 36, row.y, row.w - 36, row.h);
-            let caret = text.len();
             widgets::text_input(
                 &mut view,
                 input,
-                text,
+                &text,
                 if *folder { "New folder name" } else { "New file name" },
                 Some(caret),
                 self.blink,
                 theme,
             );
+            if *selected {
+                view.fill_rounded_rect(input.inset_xy(8, 5), 3, theme.accent.with_alpha(65));
+            }
             y += ROW_H;
             skipped_naming = true;
         }

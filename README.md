@@ -109,6 +109,7 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
 | `cargo xtask smoke [--release] [--tcg] [--mem MiB] [--reboot] [--fault pagefault\|stack-overflow\|oom]` | automated end-to-end test (below) |
 | `cargo xtask interactions [--tcg]` | cross-window drag/drop, clipboard, tooltip and sorting interaction suite (two boots) |
+| `cargo xtask ux [--tcg] [--mem N]` | desktop usability acceptance: Terminal programs and interactive input, Notes editing and data safety, Files operations, window snapping/Alt+Tab/Super shortcuts, failure feedback, input stress, persistence across a power cycle (two boots); also records launch and frame timings |
 | `cargo xtask gui-fault [--tcg]` | GUI attach-failure, handle-destroy and window-stress suite on a fault-injection kernel |
 | `cargo xtask test` | host-side unit tests of all portable crates and the tooling |
 | `cargo xtask fetch` | download and verify the pinned Limine bootloader |

@@ -23,6 +23,9 @@ fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitt
     let before = settings.clone();
     let mut ctx = AppCtx::with_window(tiger_rt::time_ms() as u64, settings, window);
     app.on_event(&event, &mut ctx);
+    if let Some((title, message)) = app.take_notice() {
+        ctx.notify(&title, &message);
+    }
     let (requests, redraw) = ctx.finish();
     for request in requests {
         let result = match request {
@@ -30,6 +33,7 @@ fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitt
             Request::CloseWindow => tiger_rt::exit(0),
             Request::Shutdown => tiger_rt::power(false).map(|_| 0),
             Request::Reboot => tiger_rt::power(true).map(|_| 0),
+            Request::Notify { title, message } => tiger_rt::notify(&title, &message).map(|_| 0),
         };
         if let Err(error) = result {
             crate::log::info!("app", "desktop request failed: {}", error.0);
@@ -143,6 +147,11 @@ pub fn run(kind: AppKind) -> ! {
         {
             redraw |= dispatch(app.as_mut(), AppEvent::Tick, &mut settings, &mut submitted, window.handle());
             next_tick = now.saturating_add(interval.max(1));
+        }
+        // An application may ask for faster ticks (the Terminal while a program
+        // runs); bring a distant tick forward instead of waiting for it.
+        if let Some(interval) = app.tick_interval_ms() {
+            next_tick = next_tick.min(tiger_rt::time_ms() as u64 + interval.max(1));
         }
         let title = app.title();
         if title != last_title {

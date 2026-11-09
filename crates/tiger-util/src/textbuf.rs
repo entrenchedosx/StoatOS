@@ -370,6 +370,26 @@ impl TextHistory {
         after.modified = after.to_text() != self.saved;
     }
 
+    /// Like [`record`](Self::record), but with `merge` set the edit joins the
+    /// previous undo step instead of starting a new one: typing a word is one
+    /// step, not one per letter. Nothing merges into an empty history.
+    pub fn record_merged(&mut self, before: TextBuffer, after: &mut TextBuffer, merge: bool) {
+        if merge && !self.undo.is_empty() && before.lines != after.lines {
+            self.redo.clear();
+            after.modified = after.to_text() != self.saved;
+            return;
+        }
+        self.record(before, after);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn undo(&mut self, buffer: &mut TextBuffer) -> bool {
         let Some(previous) = self.undo.pop() else { return false };
         self.redo.push(core::mem::replace(buffer, previous));
@@ -414,6 +434,53 @@ mod tests {
         let mut b = TextBuffer::new();
         b.insert_str(text);
         b
+    }
+
+    #[test]
+    fn merged_edits_undo_as_one_step() {
+        let mut buffer = TextBuffer::new();
+        let mut history = TextHistory::new(&buffer);
+        for (i, c) in "hello".chars().enumerate() {
+            let before = buffer.clone();
+            buffer.insert_char(c);
+            history.record_merged(before, &mut buffer, i > 0);
+        }
+        assert_eq!(buffer.to_text(), "hello");
+        assert!(history.undo(&mut buffer));
+        assert_eq!(buffer.to_text(), "", "one undo removes the whole merged run");
+        assert!(!history.can_undo());
+        assert!(history.can_redo());
+        assert!(history.redo(&mut buffer));
+        assert_eq!(buffer.to_text(), "hello");
+    }
+
+    #[test]
+    fn an_unmerged_edit_starts_a_new_step() {
+        let mut buffer = TextBuffer::new();
+        let mut history = TextHistory::new(&buffer);
+        for word in ["ab", " cd"] {
+            for (i, c) in word.chars().enumerate() {
+                let before = buffer.clone();
+                buffer.insert_char(c);
+                history.record_merged(before, &mut buffer, i > 0);
+            }
+        }
+        assert_eq!(buffer.to_text(), "ab cd");
+        assert!(history.undo(&mut buffer));
+        assert_eq!(buffer.to_text(), "ab");
+        assert!(history.undo(&mut buffer));
+        assert_eq!(buffer.to_text(), "");
+    }
+
+    #[test]
+    fn merging_into_an_empty_history_still_records_the_edit() {
+        let mut buffer = TextBuffer::new();
+        let mut history = TextHistory::new(&buffer);
+        let before = buffer.clone();
+        buffer.insert_char('x');
+        history.record_merged(before, &mut buffer, true);
+        assert!(history.undo(&mut buffer));
+        assert_eq!(buffer.to_text(), "");
     }
 
     #[test]
