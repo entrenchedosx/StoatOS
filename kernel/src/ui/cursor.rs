@@ -127,20 +127,51 @@ fn outlined_line(c: &mut tiger_gfx::canvas::Canvas<'_>, a: Point, b: Point) {
     c.line(a, b, FILL);
 }
 
+/// Draws a filled polygon with a one-pixel dark outline, in whole-pixel points.
+fn outlined_polygon(c: &mut tiger_gfx::canvas::Canvas<'_>, points: &[(i32, i32)]) {
+    let shape =
+        |dx: i32, dy: i32| -> alloc::vec::Vec<(i32, i32)> { points.iter().map(|&(x, y)| (px(x + dx) + 64, px(y + dy) + 64)).collect() };
+    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+        c.fill_polygon(&shape(dx, dy), OUTLINE);
+    }
+    c.fill_polygon(&shape(0, 0), FILL);
+}
+
 fn build_hand() -> CursorSprite {
-    let (w, h) = (22, 26);
+    let (w, h) = (24, 27);
     let mut s = Surface::new(w, h);
     let mut c = s.canvas();
-    // A compact pointing hand: index finger, folded fingers and cuff.
-    for (x, y, w, h) in [(7, 4, 4, 12), (4, 10, 5, 4), (16, 11, 4, 4)] {
-        c.fill_rect(Rect::new(x - 1, y - 1, w + 2, h + 2), OUTLINE);
-        c.fill_rect(Rect::new(x, y, w, h), FILL);
-    }
-    c.fill_rect(Rect::new(6, 14, 11, 8).outset(1), OUTLINE);
-    c.fill_rect(Rect::new(6, 14, 11, 8), FILL);
-    c.fill_rect(Rect::new(8, 17, 3, 2), OUTLINE);
-    c.fill_rect(Rect::new(12, 17, 3, 2), OUTLINE);
-    CursorSprite { image: s, hotspot: Point::new(9, 4) }
+    // A pointing hand: raised index finger, three folded fingers, palm and thumb.
+    outlined_polygon(
+        &mut c,
+        &[
+            (6, 4),
+            (7, 3),
+            (9, 3),
+            (10, 4),
+            (10, 10),
+            (11, 9),
+            (13, 9),
+            (14, 10),
+            (15, 10),
+            (16, 9),
+            (18, 9),
+            (19, 10),
+            (20, 10),
+            (21, 11),
+            (22, 12),
+            (22, 17),
+            (20, 22),
+            (20, 25),
+            (9, 25),
+            (9, 22),
+            (5, 17),
+            (4, 14),
+            (5, 13),
+            (6, 14),
+        ],
+    );
+    CursorSprite { image: s, hotspot: Point::new(8, 3) }
 }
 
 fn build_axis(horizontal: bool) -> CursorSprite {
@@ -173,20 +204,36 @@ fn build_move() -> CursorSprite {
     let (w, h) = (25, 25);
     let mut s = Surface::new(w, h);
     let mut c = s.canvas();
-    for (a, b) in [
-        (Point::new(12, 3), Point::new(12, 21)),
-        (Point::new(3, 12), Point::new(21, 12)),
-        (Point::new(8, 7), Point::new(12, 3)),
-        (Point::new(16, 7), Point::new(12, 3)),
-        (Point::new(8, 17), Point::new(12, 21)),
-        (Point::new(16, 17), Point::new(12, 21)),
-        (Point::new(7, 8), Point::new(3, 12)),
-        (Point::new(7, 16), Point::new(3, 12)),
-        (Point::new(17, 8), Point::new(21, 12)),
-        (Point::new(17, 16), Point::new(21, 12)),
-    ] {
-        outlined_line(&mut c, a, b);
-    }
+    // A four-way arrow: one plus-shaped outline with a solid head on each arm.
+    outlined_polygon(
+        &mut c,
+        &[
+            (12, 2),
+            (16, 7),
+            (13, 7),
+            (13, 11),
+            (17, 11),
+            (17, 8),
+            (22, 12),
+            (17, 16),
+            (17, 13),
+            (13, 13),
+            (13, 17),
+            (16, 17),
+            (12, 22),
+            (8, 17),
+            (11, 17),
+            (11, 13),
+            (7, 13),
+            (7, 16),
+            (2, 12),
+            (7, 8),
+            (7, 11),
+            (11, 11),
+            (11, 7),
+            (8, 7),
+        ],
+    );
     CursorSprite { image: s, hotspot: Point::new(12, 12) }
 }
 
