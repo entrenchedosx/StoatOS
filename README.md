@@ -114,11 +114,12 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask gui-fault [--tcg]` | GUI attach-failure, handle-destroy and window-stress suite on a fault-injection kernel |
 | `cargo xtask test` | host-side unit tests of all portable crates and the tooling |
 | `cargo xtask fetch` | download and verify the pinned Limine bootloader |
-| `cargo xtask prune [--apply]` | show or remove old validation test disks and raw captures |
+| `cargo xtask prune [--apply] [--build-caches]` | show or remove old validation artifacts (and optionally Cargo incremental caches) |
 | `cargo xtask clean` | remove generated build output and `target/` (preserves writable disks) |
 
 Environment overrides: `QEMU_SYSTEM_X86_64` (emulator path), `TIGEROS_OVMF_CODE` and
-`TIGEROS_OVMF_VARS` (UEFI firmware images). Acceleration (WHPX/KVM/HVF) is requested
+`TIGEROS_OVMF_VARS` (UEFI firmware images), and `TIGEROS_RETAIN_GIB` (the prune
+artifact budget, default 4 GiB). Acceleration (WHPX/KVM/HVF) is requested
 automatically with software emulation (`--tcg`) as the fallback.
 
 The serial console (kernel log) is written to `build/serial.log`, or to the terminal with
@@ -142,15 +143,19 @@ cargo xtask prune --apply  # remove the displayed disposable files
 ```
 
 `prune` only scans direct recognized run directories beneath
-`build/validation`. For each configuration it leaves the newest two successful
-runs and the newest failed run intact, including their test disks. Older runs
-lose only disposable `data*.img` files and raw `screenshots/*.ppm` captures;
-`results.txt`, serial logs and PNG evidence remain. A run containing a
-`.prune-pin` file is never touched. The command refuses to run while a QEMU
-process or the `.validation-running` harness lock is present, and it rejects
+`build/validation`. For each configuration it leaves the newest successful run
+and the newest failed (or interrupted) run intact, then a global 4 GiB budget
+compacts the oldest remaining test disks and raw captures. Older runs lose only
+disposable `data*.img` files and raw `screenshots/*.ppm` captures; `results.txt`,
+serial logs and PNG evidence remain. A run containing a `.prune-pin` file is
+never touched. Smoke and native test runs perform the same bounded cleanup
+automatically after writing their evidence, so repeated suites cannot grow
+`build/` without limit. The command refuses to run while a QEMU process or the
+`.validation-running` harness lock is present, and it rejects
 symlinked/junctioned directories or files instead of following them outside the
-run. This is a local retention policy, not a replacement for backing up evidence
-you want to keep indefinitely.
+run. `--build-caches` also reclaims Cargo incremental caches, which are
+regenerable but make the next build slower. This is a local retention policy,
+not a replacement for backing up evidence you want to keep indefinitely.
 
 Inside Tiger Terminal, try `ps`, `run /bin/worker-a.elf`, `open processes`,
 `send PID Hello` and `kill PID`. Native runtime examples and the versioned syscall

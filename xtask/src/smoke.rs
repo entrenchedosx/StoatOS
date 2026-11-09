@@ -469,6 +469,10 @@ pub fn run(opts: &Options) -> Result<()> {
         }
     }
     println!("test evidence: {}", evidence_dir.display());
+    // Every run creates a fresh writable disk. Keep the newest evidence per
+    // configuration and a bounded amount of disposable artifacts, so repeated
+    // suites cannot grow build/ without limit. The validation lock is held.
+    crate::prune::compact_after_test();
     if report.failures() > 0 {
         return err("smoke test failed");
     }
@@ -598,6 +602,7 @@ pub(crate) fn run_native_game(image: PathBuf, tcg: bool, memory_mib: u32, data_m
     }
     std::fs::write(evidence.join("results.txt"), result)?;
     println!("TigerMC evidence: {}", evidence.display());
+    crate::prune::compact_after_test();
     if report.failures() != 0 {
         return err("TigerMC native validation failed");
     }
