@@ -30,6 +30,7 @@ pub struct Options {
     /// Run the focused desktop/Tiger Files real-input interaction scenario.
     pub interactions: bool,
     pub ux: bool,
+    pub shots: bool,
     /// Boot the GUI attach-fault build and run the focused failure scenario.
     pub gui_fault: bool,
     /// Boot the disk-stall build: the driver must time out, reset and retry.
@@ -279,7 +280,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     if opts.gui_fault {
         features.push("fault-test-gui-attach");
-    } else if !opts.graphical_apps && !opts.interactions && !opts.ux {
+    } else if !opts.graphical_apps && !opts.interactions && !opts.ux && !opts.shots {
         features.push("legacy-desktop");
     }
     let image = match &opts.existing_image {
@@ -308,6 +309,8 @@ pub fn run(opts: &Options) -> Result<()> {
             "interactions"
         } else if opts.ux {
             "ux"
+        } else if opts.shots {
+            "shots"
         } else {
             "legacy-desktop"
         }),
@@ -357,6 +360,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None if opts.gui_fault => crate::gui_fault::run(&mut guest, &shots, &mut report),
         None if opts.interactions => crate::scenario03::run(&mut guest, &shots, &mut report, opts.reboot),
         None if opts.ux => crate::scenario04::run(&mut guest, &shots, &mut report, opts.reboot),
+        None if opts.shots => crate::scenario05::run(&mut guest, &shots, &mut report),
         None if opts.visual => crate::scenario02::run_visual(&mut guest, &shots, &mut report),
         None if opts.graphical_apps => crate::scenario02::run(&mut guest, &shots, &mut report, opts.reboot),
         None => crate::scenario::run(&mut guest, &shots, &mut report, opts.reboot),
@@ -385,7 +389,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     drop(guest); // release all handles to the disk before starting another VM
     let mut second_boot_run = false;
-    if opts.fault.is_none() && !opts.gui_fault && !opts.visual && report.failures() == 0 {
+    if opts.fault.is_none() && !opts.gui_fault && !opts.visual && !opts.shots && report.failures() == 0 {
         let serial = build.join("smoke-reboot-serial.log");
         let _ = std::fs::remove_file(&serial);
         let config = qemu::Config {

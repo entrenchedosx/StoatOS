@@ -90,5 +90,9 @@ pub mod metrics {
     pub const PANEL_HEIGHT: i32 = 30;
     pub const ICON_APP: i32 = 32;
     pub const WINDOW_RADIUS: i32 = 10;
-    pub const GLASS_ALPHA: u8 = 246;
+    /// Compositor opacity of window surfaces over their frosted backdrop.
+    pub const ALPHA_WINDOW: u8 = 200;
+    pub const ALPHA_TERMINAL: u8 = 208;
+    pub const ALPHA_TITLE_ACTIVE: u8 = 142;
+    pub const ALPHA_TITLE_INACTIVE: u8 = 124;
 }

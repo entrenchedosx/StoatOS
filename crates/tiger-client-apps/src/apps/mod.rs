@@ -49,7 +49,7 @@ impl AppKind {
             Self::Terminal => Size::new(760, 440),
             Self::Files => Size::new(780, 480),
             Self::Notes => Size::new(640, 440),
-            Self::Settings => Size::new(700, 500),
+            Self::Settings => Size::new(700, 600),
             Self::About => Size::new(560, 470),
             Self::Status => Size::new(800, 470),
         }

@@ -182,61 +182,78 @@ pub fn draw_glyph(c: &mut Canvas, glyph: Glyph, rect: Rect, color: Color, _theme
     }
 }
 
-/// The dark rounded tile behind application glyphs.
-fn app_tile(c: &mut Canvas, rect: Rect) {
-    let r = (rect.w.min(rect.h) * 22 / 100).max(2);
-    c.fill_rounded_rect(rect, r, Paint::Vertical(Color::hex(0x31353E), Color::hex(0x1C1E24)));
-    c.stroke_rounded_rect(rect, r, 1, Color::hex(0x434956));
+/// Hue pair (top, bottom) of an application's glass tile. One family of
+/// saturated but not neon colours, so the set reads as one language.
+fn tile_colors(icon: AppIcon) -> (Color, Color) {
+    match icon {
+        AppIcon::Terminal => (Color::hex(0x3CCFB4), Color::hex(0x127C78)),
+        AppIcon::Files => (Color::hex(0x62B8FA), Color::hex(0x2766C2)),
+        AppIcon::Notes => (Color::hex(0xFFD36E), Color::hex(0xDF8F26)),
+        AppIcon::Settings => (Color::hex(0x9AA7C6), Color::hex(0x4A5575)),
+        AppIcon::Processes => (Color::hex(0x6FDDA3), Color::hex(0x1F9361)),
+        AppIcon::About => (Color::hex(0xB39CFF), Color::hex(0x5B43C6)),
+    }
 }
 
-/// Draws an application icon (tile plus glyph) filling `rect`.
+/// A glossy rounded tile: a colour gradient, a soft highlight over the upper
+/// half, a bright inner rim and a faint dark outer edge.
+fn glass_tile(c: &mut Canvas, rect: Rect, top: Color, bottom: Color) {
+    let r = (rect.w.min(rect.h) * 24 / 100).max(2);
+    c.fill_rounded_rect(rect.outset(1), r + 1, Color::BLACK.with_alpha(70));
+    c.fill_rounded_rect(rect, r, Paint::Vertical(top, bottom));
+    let gloss = Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h * 52 / 100);
+    c.fill_rounded_rect(gloss, (r - 1).max(1), Paint::Vertical(Color::WHITE.with_alpha(78), Color::WHITE.with_alpha(6)));
+    c.stroke_rounded_rect(rect, r, 1, Color::WHITE.with_alpha(84));
+}
+
+/// Draws an application icon (glass tile plus glyph) filling `rect`.
 pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) {
-    app_tile(c, rect);
+    let (top, bottom) = tile_colors(icon);
+    glass_tile(c, rect, top, bottom);
     let g = Grid::new(rect);
-    let accent = match icon {
-        AppIcon::Terminal => Color::hex(0x63D7BE),
-        AppIcon::Files => Color::hex(0x6BB7EF),
-        AppIcon::Notes => Color::hex(0xEAC676),
-        AppIcon::Settings => Color::hex(0xAFB8CF),
-        AppIcon::Processes => Color::hex(0x7CCBA3),
-        AppIcon::About => Color::hex(0xAE97ED),
-    };
-    match icon {
-        AppIcon::Terminal => {
-            g.poly_line(c, &[(24, 30), (46, 48), (24, 66)], 10, accent);
-            g.line(c, (52, 68), (74, 68), 10, palette::TEXT);
-        }
-        AppIcon::Files => {
-            g.polygon(c, &[(16, 28), (38, 28), (46, 38), (80, 38), (80, 74), (16, 74)], accent.darken(60));
-            c.fill_rounded_rect(g.rect(16, 42, 64, 34), (g.size / 14).max(1), Paint::Vertical(accent.lighten(45), accent));
-        }
-        AppIcon::Notes => {
-            c.fill_rounded_rect(g.rect(26, 16, 44, 64), (g.size / 14).max(2), palette::TEXT);
-            c.fill_rounded_rect(g.rect(26, 16, 44, 16), (g.size / 14).max(2), accent);
-            c.fill_rect(g.rect(26, 24, 44, 8), accent);
-            g.line(c, (35, 46), (61, 46), 5, palette::TEXT_FAINT);
-            g.line(c, (35, 58), (61, 58), 5, palette::TEXT_FAINT);
-            g.line(c, (35, 70), (51, 70), 5, palette::TEXT_FAINT);
-        }
-        AppIcon::Settings => {
-            for i in 0..8 {
-                let angle = i * 45;
-                let inner = tiger_gfx::trig::polar(0, 0, 21, angle);
-                let outer = tiger_gfx::trig::polar(0, 0, 31, angle);
-                g.line(c, (48 + inner.0, 48 + inner.1), (48 + outer.0, 48 + outer.1), 10, accent);
+    let ink = Color::WHITE;
+    let soft = Color::WHITE.with_alpha(150);
+    let shade = bottom.darken(30).with_alpha(120);
+    // Every glyph is drawn twice: a dark offset copy for depth, then the glyph.
+    for (dx, dy, main, back) in [(1, 2, shade, shade), (0, 0, ink, soft)] {
+        let o = |x: i32, y: i32| (x + dx, y + dy);
+        match icon {
+            AppIcon::Terminal => {
+                g.poly_line(c, &[o(26, 32), o(46, 48), o(26, 64)], 10, main);
+                g.line(c, o(52, 66), o(72, 66), 10, main);
             }
-            g.ring(c, 48, 48, 24, 12, accent);
-        }
-        AppIcon::Processes => {
-            for (x, height) in [(23, 24), (43, 48), (63, 36)] {
-                c.fill_rounded_rect(g.rect(x, 76 - height, 12, height), 2, accent);
+            AppIcon::Files => {
+                g.polygon(c, &[o(16, 28), o(38, 28), o(46, 38), o(80, 38), o(80, 74), o(16, 74)], back);
+                c.fill_rounded_rect(g.rect(16 + dx, 42 + dy, 64, 34), (g.size / 14).max(1), main);
             }
-            g.line(c, (20, 80), (80, 80), 3, palette::TEXT_DIM);
-        }
-        AppIcon::About => {
-            g.ring(c, 48, 48, 30, 6, accent);
-            g.circle(c, 48, 34, 4, palette::TEXT);
-            c.fill_rounded_rect(g.rect(44, 44, 8, 24), (g.size / 24).max(1), palette::TEXT);
+            AppIcon::Notes => {
+                c.fill_rounded_rect(g.rect(27 + dx, 18 + dy, 42, 60), (g.size / 14).max(2), main);
+                if dx == 0 {
+                    for (y, x1) in [(36, 59), (48, 59), (60, 47)] {
+                        g.line(c, (36, y), (x1, y), 5, tile_colors(icon).1.with_alpha(220));
+                    }
+                }
+            }
+            AppIcon::Settings => {
+                for i in 0..8 {
+                    let angle = i * 45;
+                    let inner = tiger_gfx::trig::polar(0, 0, 21, angle);
+                    let outer = tiger_gfx::trig::polar(0, 0, 31, angle);
+                    g.line(c, (48 + inner.0 + dx, 48 + inner.1 + dy), (48 + outer.0 + dx, 48 + outer.1 + dy), 10, main);
+                }
+                g.ring(c, 48 + dx, 48 + dy, 24, 12, main);
+            }
+            AppIcon::Processes => {
+                for (x, height) in [(23, 24), (43, 48), (63, 36)] {
+                    c.fill_rounded_rect(g.rect(x + dx, 76 - height + dy, 12, height), 2, main);
+                }
+                g.line(c, o(20, 80), o(80, 80), 3, back);
+            }
+            AppIcon::About => {
+                g.ring(c, 48 + dx, 48 + dy, 30, 6, main);
+                g.circle(c, 48 + dx, 34 + dy, 4, main);
+                c.fill_rounded_rect(g.rect(44 + dx, 44 + dy, 8, 24), (g.size / 24).max(1), main);
+            }
         }
     }
 }
@@ -245,6 +262,9 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
 pub fn draw_logo(c: &mut Canvas, rect: Rect, theme: &Theme) {
     let r = (rect.w.min(rect.h) * 24 / 100).max(2);
     c.fill_rounded_rect(rect, r, Paint::Vertical(theme.accent_hi, theme.accent_lo));
+    let gloss = Rect::new(rect.x + 1, rect.y + 1, rect.w - 2, rect.h * 50 / 100);
+    c.fill_rounded_rect(gloss, (r - 1).max(1), Paint::Vertical(Color::WHITE.with_alpha(70), Color::WHITE.with_alpha(4)));
+    c.stroke_rounded_rect(rect, r, 1, Color::WHITE.with_alpha(76));
     let g = Grid::new(rect);
     let ink = theme.on_accent.with_alpha(235);
     // Three tapered claw marks, the outer two shorter.

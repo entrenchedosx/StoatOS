@@ -100,6 +100,8 @@ pub struct WindowManager {
     damage: Region,
     last_title_press: Option<(WindowId, u64)>,
     switch: Option<SwitchSession>,
+    /// Uptime at the last `update`, for time-based animation while painting.
+    clock_ms: u64,
     /// Windows hidden by "show desktop", restored by the next toggle.
     desktop_stash: Vec<WindowId>,
     snap_preview: Option<(SnapTarget, Rect)>,
@@ -136,6 +138,7 @@ impl WindowManager {
             damage: Region::new(),
             last_title_press: None,
             switch: None,
+            clock_ms: 0,
             desktop_stash: Vec::new(),
             snap_preview: None,
             opened: 0,
@@ -295,6 +298,8 @@ impl WindowManager {
             return 0;
         };
         crate::log::info!("wm", "open window {id} \"{}\" at ({x}, {y}) {}x{}", window.title, frame_size.w, frame_size.h);
+        let mut window = window;
+        window.opened_ms = (!env.settings.reduce_motion).then_some(env.now_ms);
         self.windows.push(window);
         self.tasks_changed = true;
         self.focus_window(id, env);
@@ -1185,6 +1190,30 @@ impl WindowManager {
     /// Runs application timers and repaints dirty windows, recording damage.
     pub fn update(&mut self, env: &mut Env, actions: &mut Vec<SystemAction>) {
         let now = env.now_ms;
+        self.clock_ms = now;
+        // Open animation: repaint each animating window until it has finished.
+        // Time-based, so a slow frame shortens the animation instead of
+        // stretching it; nothing here waits, and input is handled as usual.
+        let mut animating: Vec<Rect> = Vec::new();
+        for w in &mut self.windows {
+            if let Some(start) = w.opened_ms {
+                w.anim_frames += 1;
+                if now.saturating_sub(start) >= window::OPEN_ANIMATION_MS {
+                    crate::log::info!(
+                        "wm",
+                        "window {} open animation: {} frame(s) in {} ms",
+                        w.id,
+                        w.anim_frames,
+                        now.saturating_sub(start)
+                    );
+                    w.opened_ms = None;
+                }
+                animating.push(w.paint_extent());
+            }
+        }
+        for extent in animating {
+            self.damage(extent);
+        }
         let due: Vec<WindowId> = self
             .windows
             .iter_mut()
@@ -1218,10 +1247,10 @@ impl WindowManager {
     }
 
     /// Composites all windows into `canvas`, limited to `clip`.
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect) {
+    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
         for w in &self.windows {
             if !w.is_minimized() {
-                w.paint(canvas, clip);
+                w.paint(canvas, clip, theme, self.clock_ms);
             }
         }
         if let Some((_, rect)) = self.snap_preview

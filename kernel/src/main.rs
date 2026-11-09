@@ -160,6 +160,8 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     let mut last_second = u64::MAX;
     let mut wall_clock = None;
     let mut first_frame = true;
+    // Composition cost since the last report: frames, microseconds, pixels.
+    let (mut stat_frames, mut stat_us, mut stat_max_us, mut stat_px, mut stat_since) = (0u64, 0u64, 0u64, 0u64, time::uptime_ms());
     loop {
         process::desktop_idle(false);
         process::housekeeping();
@@ -198,7 +200,23 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             }
             display.present(&damage);
             display::record_frame(time::uptime_ms() - frame_start, damage.iter().map(|r| r.area() as u64).sum());
-            latency::note_frame(time::tsc_micros_since(frame_started), process::context_switches() != switches_before);
+            let frame_us = time::tsc_micros_since(frame_started);
+            latency::note_frame(frame_us, process::context_switches() != switches_before);
+            stat_frames += 1;
+            stat_us += frame_us;
+            stat_max_us = stat_max_us.max(frame_us);
+            stat_px += damage.iter().map(|r| r.area() as u64).sum::<u64>();
+            if time::uptime_ms().saturating_sub(stat_since) >= 1000 {
+                log::info!(
+                    "desktop",
+                    "compose: {stat_frames} frame(s), mean {} us, max {stat_max_us} us, {} px/frame, glass grid {} KiB, {}",
+                    stat_us / stat_frames,
+                    stat_px / stat_frames,
+                    ui::glass::scratch_bytes() / 1024,
+                    ui::glass::tier().name()
+                );
+                (stat_frames, stat_us, stat_max_us, stat_px, stat_since) = (0, 0, 0, 0, time::uptime_ms());
+            }
             if first_frame {
                 first_frame = false;
                 log::info!("desktop", "first frame presented; desktop ready");

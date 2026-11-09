@@ -42,7 +42,7 @@ fn disc_coverage(dx16: i32, dy16: i32, r16: i32) -> u32 {
 }
 
 /// Coverage of a rounded rectangle at pixel `(x, y)`.
-fn rounded_coverage(rect: Rect, radius: i32, x: i32, y: i32) -> u32 {
+pub(crate) fn rounded_coverage(rect: Rect, radius: i32, x: i32, y: i32) -> u32 {
     if x < rect.x || y < rect.y || x >= rect.right() || y >= rect.bottom() {
         return 0;
     }

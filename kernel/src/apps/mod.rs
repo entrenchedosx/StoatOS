@@ -92,7 +92,7 @@ impl AppKind {
             Self::Terminal => Size::new(760, 440),
             Self::Files => Size::new(780, 480),
             Self::Notes => Size::new(640, 440),
-            Self::Settings => Size::new(700, 500),
+            Self::Settings => Size::new(700, 600),
             Self::About => Size::new(560, 470),
             Self::Status => Size::new(800, 470),
         }
@@ -104,7 +104,7 @@ impl AppKind {
             Self::Terminal => Size::new(360, 200),
             Self::Files => Size::new(480, 280),
             Self::Notes => Size::new(360, 220),
-            Self::Settings => Size::new(560, 470),
+            Self::Settings => Size::new(560, 560),
             Self::About => Size::new(480, 380),
             Self::Status => Size::new(460, 260),
         }

@@ -16,6 +16,13 @@ future work and must not be presented as existing capabilities.
   Files, `;`/`&&`/globbing and job control in the shell, a real pty-like terminal device (so programs can see a
   tty), and session management (log out).
 
+## Graphics
+
+* **Done:** TigerGlass frosted-glass compositing on the CPU ([TIGERGLASS.md](TIGERGLASS.md)). Next: a persistent blur
+  cache that survives unrelated damage, glass for application-drawn surfaces (sidebars, which need a per-region material
+  request in the window protocol), a light theme (the palettes are constants today), more animation (close, menus,
+  launcher, notifications) once frame times allow, and drag and resize measurements on hardware.
+
 ## Scheduler and responsiveness
 
 * **Done in 0.4:** up to 16 threads per process (160 tasks total), per-thread

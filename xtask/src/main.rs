@@ -17,6 +17,7 @@ mod scenario;
 mod scenario02;
 mod scenario03;
 mod scenario04;
+mod scenario05;
 mod smoke;
 mod stress;
 mod util;
@@ -54,6 +55,7 @@ COMMANDS:
     visual      Capture real Files/Terminal composition at the requested resolution
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
     interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
+    shots       Boot, open every application and capture screenshots (no assertions)
     ux          Desktop usability acceptance: terminal, notes, files, window management, input
     gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
     disk-fault  Boot a kernel whose disk stalls and verify timeout, reset and retry
@@ -204,6 +206,11 @@ fn real_main() -> Result<()> {
             options.interactions = true;
             smoke::run(&options)
         }
+        "shots" => {
+            let mut options = opts_for_smoke(&opts, false);
+            options.shots = true;
+            smoke::run(&options)
+        }
         "ux" => {
             let mut options = opts_for_smoke(&opts, false);
             options.ux = true;
@@ -241,6 +248,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         visual: false,
         interactions: false,
         ux: false,
+        shots: false,
         gui_fault: false,
         disk_fault: false,
         data_mib: o.data_mib.unwrap_or(128),

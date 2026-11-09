@@ -6,6 +6,38 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## TigerGlass (9 November 2026)
+
+QEMU 11.1 with OVMF, software emulation (TCG, no WHPX), debug build unless noted. Logs: `build/glass-matrix-final/`. The
+matrix ran on commit `3758f3f` plus the uncommitted glass work; the only change afterwards was to the screenshot-tour
+scenario `xtask/src/scenario05.rs` (it never touches the guest) and the screenshots under `docs/images/`.
+
+| Gate | Result |
+| --- | --- |
+| `cargo xtask ux --tcg --mem 512` / `--mem 128` | **135/135** / **135/135** |
+| `cargo xtask smoke02 --tcg --mem 512` / `--mem 128` | **150/150** / **150/150** |
+| `cargo xtask smoke --tcg` (legacy desktop) | **94/94** |
+| `cargo xtask interactions --tcg` | **113/113** |
+| `cargo xtask ctest --tcg --mem 512` / `--mem 128` / `--mem 512 --release` | **48/48** each |
+| `cargo xtask gui-fault --tcg` / `disk-fault --tcg` | **47/47** / **151/151** |
+| `cargo xtask smoke --tcg --fault pagefault` / `stack-overflow` / `oom` | **8/8** each |
+| `cargo xtask visual --tcg` | **5/5** |
+| `cargo xtask nettest --tcg --mem 128` | **7/7** |
+| `cargo xtask shots --tcg --mem 512` and `--mem 128` (new, screenshot tour, no pixel assertions) | ran, 17 checks each |
+| `cargo fmt --all -- --check`; Clippy `-D warnings` (host workspace, kernel in three configurations, userspace) | clean |
+| `cargo xtask test` | **393 passed, 0 failed** (381 before: 7 glass-algorithm tests, 2 kernel-material tests, 3 settings tests) |
+
+Failure found on the way: the first full matrix stopped at the legacy `smoke` check "taskbar is dark": with the panel on
+Frosted glass the top-right panel pixel over the bright sky was lighter than the test's threshold. The panel is now the Dense
+material (it carries small text over any wallpaper), the test is unchanged, and the matrix was restarted from the beginning
+on the final tree (the first partial run is not counted).
+
+What the visual evidence is: screenshots in `docs/images/tigerglass-*.png`, which I opened and inspected (blur, tint, corners,
+rim, shadows, icons, ghosting, legibility). What I did not verify: any hardware or WHPX behaviour, the Lite tier beyond one
+screenshot, input latency with glass on, idle CPU use, and every window size and position (the screenshots are the 1280x800
+tour). Known oddity seen in the 128 MiB About page: "78 MiB used of 65 MiB usable", which predates this work (frames used
+counted against a smaller usable total); it is not fixed.
+
 ## Desktop usability (0.8, 9 November 2026)
 
 QEMU 11.1 with OVMF, software emulation (TCG, no WHPX in this session), debug build unless noted. Keys and pointer
