@@ -9,8 +9,9 @@ validates acceleration or physical hardware.
 ## TigerOS 0.7 verification (C programs, descriptors, pipes, spawn; 8-9 November 2026)
 
 All runs are QEMU 11.1 with OVMF, software emulation (TCG), debug build, one data disk each; evidence is in
-`build/matrix2/*.log` and the directories named in each log. The matrix below ran on the final tree (commit
-`94cd9ea`, only documentation changed afterwards).
+`build/matrix2/*.log` and the directories named in each log. The matrix below ran on the working tree that became commit
+`94cd9ea` (kernel, crates and library) and the C test programs of `cd6f34d` minus the `threads` check; nothing in `kernel/`,
+`crates/` or `userland/libc/src` changed after it. Only the `ctest` rows say otherwise where noted.
 
 | Command | Result |
 | --- | --- |
