@@ -1,6 +1,9 @@
 #ifndef _SYS_TIME_H
 #define _SYS_TIME_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <sys/types.h>
 #include <time.h>
 
@@ -15,5 +18,8 @@ struct timezone {
 };
 
 int gettimeofday(struct timeval *restrict result, void *restrict timezone);
+
+
+__END_DECLS
 
 #endif

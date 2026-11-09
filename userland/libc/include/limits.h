@@ -1,6 +1,9 @@
 #ifndef _LIMITS_H
 #define _LIMITS_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #define CHAR_BIT 8
 #define SCHAR_MIN (-128)
 #define SCHAR_MAX 127
@@ -33,5 +36,8 @@
 #define PTHREAD_KEYS_MAX 128
 #define PTHREAD_DESTRUCTOR_ITERATIONS 4
 #define PTHREAD_STACK_MIN 16384
+
+
+__END_DECLS
 
 #endif

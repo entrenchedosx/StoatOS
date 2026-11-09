@@ -1,6 +1,9 @@
 #ifndef _NETDB_H
 #define _NETDB_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <netinet/in.h>
 
 struct hostent {
@@ -16,5 +19,8 @@ struct hostent {
  * server. The result is static storage, so this is not thread-safe (allowed by
  * POSIX for gethostbyname). */
 struct hostent *gethostbyname(const char *name);
+
+
+__END_DECLS
 
 #endif

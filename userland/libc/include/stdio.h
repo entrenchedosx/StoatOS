@@ -1,6 +1,9 @@
 #ifndef _STDIO_H
 #define _STDIO_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stdarg.h>
 #include <stddef.h>
 #include <sys/types.h>
@@ -71,7 +74,7 @@ int putchar_unlocked(int c);
 int setvbuf(FILE *stream, char *buffer, int mode, size_t size);
 void setbuf(FILE *stream, char *buffer);
 int remove(const char *path);
-int rename(const char *old, const char *new);
+int rename(const char *old_path, const char *new_path);
 void perror(const char *prefix);
 
 int printf(const char *restrict format, ...) __attribute__((format(printf, 1, 2)));
@@ -91,5 +94,8 @@ int sscanf(const char *restrict text, const char *restrict format, ...);
 int vscanf(const char *restrict format, va_list arguments);
 int vfscanf(FILE *restrict stream, const char *restrict format, va_list arguments);
 int vsscanf(const char *restrict text, const char *restrict format, va_list arguments);
+
+
+__END_DECLS
 
 #endif

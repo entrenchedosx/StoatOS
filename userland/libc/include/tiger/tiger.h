@@ -4,6 +4,9 @@
 #ifndef TIGER_TIGER_H
 #define TIGER_TIGER_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -35,5 +38,8 @@ struct tiger_heap_stats {
     size_t arenas;
 };
 void tiger_heap_stats(struct tiger_heap_stats *result);
+
+
+__END_DECLS
 
 #endif

@@ -1,6 +1,9 @@
 #ifndef _ASSERT_H
 #define _ASSERT_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 _Noreturn void __assert_fail(const char *expression, const char *file, int line, const char *function);
 
 #undef assert
@@ -13,5 +16,8 @@ _Noreturn void __assert_fail(const char *expression, const char *file, int line,
 #ifndef __cplusplus
 #define static_assert _Static_assert
 #endif
+
+
+__END_DECLS
 
 #endif

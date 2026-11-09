@@ -42,6 +42,7 @@ COMMANDS:
     fetch       Download and verify the pinned Limine bootloader
     build       Build the kernel ELF
     users       Build standalone Rust userspace ELF applications
+    fetch-libcxx  Fetch the pinned LLVM libc++ sources (about 50 MiB) used for C++ programs
     cbuild      Build the C library and C programs with clang and lld
     cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
@@ -174,6 +175,7 @@ fn real_main() -> Result<()> {
             }
         }),
         "cbuild" => cbuild::run(),
+        "fetch-libcxx" => cbuild::fetch_libcxx(),
         "cports" => cports::run(),
         "nettest" => nettest::run(&nettest::Options {
             release: opts.release,

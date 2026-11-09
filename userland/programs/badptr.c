@@ -193,7 +193,7 @@ static void spawn_requests(void)
 
 static void unknown_and_misc(void)
 {
-    CHECK_RAW(SYS(90, 0, 0, 0, 0), -38); /* the first number past ABI 1.3 */
+    CHECK_RAW(SYS(92, 0, 0, 0, 0), -38); /* the first number past ABI 1.4 */
     /* NOTIFY (89) checks every length, byte and pointer before it shows anything. */
     CHECK_RAW(SYS(TIGER_SYS_NOTIFY, 0, 0, 0, 0), -22);                              /* empty title */
     CHECK_RAW(SYS(TIGER_SYS_NOTIFY, (long)"x", 65, (long)"m", 1), -22);             /* title too long */

@@ -9,12 +9,37 @@ char **environ;
 
 extern int main(int argc, char **argv, char **envp);
 
+/* Bounds of the constructor and destructor arrays, defined by the linker script. */
+extern void (*__init_array_start[])(void);
+extern void (*__init_array_end[])(void);
+extern void (*__fini_array_start[])(void);
+extern void (*__fini_array_end[])(void);
+
+static void run_init_array(void)
+{
+    for (void (**entry)(void) = __init_array_start; entry < __init_array_end; entry++) {
+        (*entry)();
+    }
+}
+
+/* Present only in programs linked with the C++ runtime (userland/cxx/cxxrt.cpp). */
+extern void __cxa_finalize(void *) __attribute__((weak));
+
+/* Destructors run newest first, after the atexit handlers. */
+static void run_fini_array(void)
+{
+    for (void (**entry)(void) = __fini_array_end; entry > __fini_array_start;) {
+        (*--entry)();
+    }
+}
+
 /* Called by _start with the address of argc on the initial stack. */
 _Noreturn void __tiger_start(long *sp)
 {
     int argc = (int)sp[0];
     char **argv = (char **)(sp + 1);
     environ = argv + argc + 1;
+    run_init_array();
     exit(main(argc, argv, environ));
 }
 
@@ -70,6 +95,10 @@ _Noreturn void _Exit(int status)
 _Noreturn void exit(int status)
 {
     __run_atexit();
+    if (__cxa_finalize) {
+        __cxa_finalize(NULL); /* destructors of C++ statics */
+    }
+    run_fini_array();
     __stdio_flush_all();
     __tiger_exit(status);
 }

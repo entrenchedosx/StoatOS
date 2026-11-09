@@ -1,6 +1,9 @@
 #ifndef _SYS_STAT_H
 #define _SYS_STAT_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <sys/types.h>
 #include <time.h>
 
@@ -51,5 +54,8 @@ int lstat(const char *path, struct stat *result);
 int fstat(int fd, struct stat *result);
 int mkdir(const char *path, mode_t mode);
 mode_t umask(mode_t mask);
+
+
+__END_DECLS
 
 #endif

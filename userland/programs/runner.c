@@ -166,7 +166,7 @@ static void test_arguments_environment_cwd(void)
     int ok = ran && c.status == 0 && contains(&c, "argc=5\n") && contains(&c, "argv[0]=[/bin/c-args.elf]\n") &&
              contains(&c, "argv[1]=[one]\n") && contains(&c, "argv[2]=[two words]\n") && contains(&c, "argv[3]=[]\n") &&
              contains(&c, "argv[4]=[last]\n") && contains(&c, "argv[argc]=NULL\n") && contains(&c, "TIGER_TEST=[hello env]\n") &&
-             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.3 features=0x3ff\n");
+             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.4 features=0x7ff\n");
     char why[300];
     explain(&c, why, sizeof why);
     report("arguments-environment-cwd", ok, "%s", why);
@@ -224,7 +224,7 @@ static void test_crashes_are_contained(void)
     static const struct {
         const char *mode;
         int status;
-    } cases[] = {{"null", 142}, {"kernel", 142}, {"div", 128}, {"ud", 134}, {"text", 142}, {"stack", 142}, {"abort", 134}, {"privileged", 141}};
+    } cases[] = {{"null", 142}, {"kernel", 142}, {"div", 128}, {"ud", 134}, {"text", 142}, {"stack", 142}, {"abort", 134}, {"privileged", 141}, {"guard", 142}, {"readonly", 142}, {"nx", 142}, {"unmapped", 142}};
     int ok = 1;
     char why[300] = "";
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -299,6 +299,19 @@ static void test_program(const char *name, const char *expect)
             printf("ctest: MEASURE %s\n", line);
         }
     }
+}
+
+/* The C++ test: statics are constructed before main (the program checks the order),
+ * the program passes, and the destructor of a static runs at exit (visible only
+ * after main returned, so the runner looks for the line it prints). */
+static void test_cxx(void)
+{
+    Capture c;
+    int ran = run("cxxrt", NULL, NULL, NULL, -1, &c) == 0;
+    char why[300];
+    explain(&c, why, sizeof why);
+    report("cxxrt", ran && c.status == 0 && contains(&c, "cxxrt PASS"), "%s", why);
+    report("cxxrt-static-destructor-at-exit", ran && contains(&c, "cxxrt destructor ran at exit"), "%s", why);
 }
 
 static void read_counts(long *descriptions, long *pipes)
@@ -874,7 +887,7 @@ int main(void)
 {
     printf("ctest: START pid=%d\n", getpid());
     struct tiger_abi_info info;
-    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 3 && info.features == 0x3ff, "major=%lu minor=%lu features=%#lx",
+    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 4 && info.features == 0x7ff, "major=%lu minor=%lu features=%#lx",
            (unsigned long)info.major, (unsigned long)info.minor, (unsigned long)info.features);
     mkdir("/home/tiger/ctest", 0755);
     if (access(PERSIST_FILE, F_OK) == 0) {
@@ -891,6 +904,8 @@ int main(void)
         test_program("fdtest", "fdtest PASS");
         test_program("badptr", "badptr PASS");
         test_program("threads", "threads PASS");
+        test_program("mmaptest", "mmaptest PASS");
+        test_cxx();
         test_program("pthreads", "pthreads PASS");
         test_pthread_process_endings();
         test_crashes_are_contained();

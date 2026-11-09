@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 3;
+pub const ABI_MINOR: u32 = 4;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -49,9 +49,13 @@ pub mod syscall {
     pub const NET_INFO: u64 = 88;
     /// Posts a desktop notification (ABI 1.3).
     pub const NOTIFY: u64 = 89;
+    /// Changes the protection of memory obtained from `ALLOC` (ABI 1.4).
+    pub const MPROTECT: u64 = 90;
+    /// Releases any page-aligned part of memory obtained from `ALLOC` (ABI 1.4).
+    pub const MUNMAP: u64 = 91;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 33] = [
+    pub const ALL: [(&str, u64); 35] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -85,6 +89,8 @@ pub mod syscall {
         ("RESOLVE", RESOLVE),
         ("NET_INFO", NET_INFO),
         ("NOTIFY", NOTIFY),
+        ("MPROTECT", MPROTECT),
+        ("MUNMAP", MUNMAP),
     ];
 }
 
@@ -227,6 +233,8 @@ pub mod feature {
     pub const NETWORKING: u64 = 1 << 8;
     /// `NOTIFY` posts a desktop notification (ABI 1.3).
     pub const NOTIFICATIONS: u64 = 1 << 9;
+    /// `MPROTECT` and `MUNMAP` on anonymous memory (ABI 1.4).
+    pub const MEMORY_MAPPING: u64 = 1 << 10;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -236,7 +244,8 @@ pub mod feature {
         | TLS_SELF_POINTER
         | ELF_STACK_SIZE
         | NETWORKING
-        | NOTIFICATIONS;
+        | NOTIFICATIONS
+        | MEMORY_MAPPING;
 }
 
 pub const MAX_FDS: usize = 64;
@@ -413,8 +422,8 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 3));
-        assert_eq!(info.features.count_ones(), 10);
+        assert_eq!((info.major, info.minor), (1, 4));
+        assert_eq!(info.features.count_ones(), 11);
     }
 
     #[test]

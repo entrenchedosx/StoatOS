@@ -1,6 +1,9 @@
 #ifndef _STRING_H
 #define _STRING_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stddef.h>
 
 void *memcpy(void *restrict destination, const void *restrict source, size_t count);
@@ -36,5 +39,8 @@ char *strerror(int number);
 int strerror_r(int number, char *buffer, size_t size);
 
 #include <strings.h>
+
+
+__END_DECLS
 
 #endif

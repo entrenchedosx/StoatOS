@@ -29,9 +29,10 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | `time.h` (`time clock_gettime gmtime mktime timegm strftime asctime ctime nanosleep`) | WORKING | `misc`; **no time zones**, local time is UTC; `strftime` has the common conversions only; `clock()` returns elapsed time since its first call, not CPU time; `strptime` is absent |
 | `setjmp.h` | WORKING | `misc`; no signal mask |
 | `assert.h`, `errno.h` (thread-local `errno`), `limits.h`, `inttypes.h`, `locale.h` ("C" only) | WORKING | `misc` |
-| `math.h` | PARTIAL | classification macros, constants, `fabs`, `sqrt`, `copysign` only: **there is no libm** |
+| `math.h` | PARTIAL | classification macros, constants, `fabs`, `sqrt`, `copysign` (inline compiler builtins) and exact `trunc`/`floor`/`ceil`/`round` (+`f` forms, `cxxrt` through `std::unordered_map`); the rest of libm (`sin`, `pow`, `exp`, `fmod`, ...) is declared so C++ headers compile but **not defined**: a program that calls it fails to link instead of getting a wrong answer |
 | `signal.h` | NOT IMPLEMENTED | `signal()` fails with `ENOSYS`; `raise()` ends the process (`SIGABRT` calls `abort`, status 134) |
-| `wchar.h`, `wctype.h`, `uchar.h`, `regex.h`, `iconv.h`, `langinfo.h`, `complex.h`, `fenv.h`, `threads.h` | NOT IMPLEMENTED | |
+| `wchar.h` | PARTIAL | types and constants only (`wchar_t`, `wint_t`, `mbstate_t`) so libc++ headers compile; no wide functions |
+| `wctype.h`, `uchar.h`, `regex.h`, `iconv.h`, `langinfo.h`, `complex.h`, `fenv.h`, `threads.h` | NOT IMPLEMENTED | |
 | `getopt` | WORKING | `misc`; no `getopt_long` |
 
 ## POSIX interfaces
@@ -56,7 +57,9 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | `pthread_cancel`, `pthread_kill`, `pthread_sigmask`, `pthread_atfork`, scheduling attributes, `pthread_setname_np`, `<threads.h>` | NOT IMPLEMENTED | `pthread_cancel` returns `ENOSYS`; `pthread_setcancelstate/type` accept and record values that nothing acts on; there are no signals |
 | thread safety of the C library | WORKING | `malloc`/`free`/`realloc`, every stdio stream (`flockfile`, `getc_unlocked`...), `exit`/`atexit`, the environment, `rand`, `rand_r`, `gmtime`/`localtime`/`asctime`/`ctime`, `strtok`, `strerror` (thread-local results; `pthreads` checks `gmtime`, `strtok` and `strerror` across preemption, the other two share `gmtime`'s mechanism but are not separately tested): `pthreads` ran 4 threads through 10,000 allocations with the heap's live count back to its start, 1,120 lines from 4 threads into one stream (flockfile groups intact) and 900 lines from 3 writer threads through a full 4 KiB pipe to a reader thread. `getopt`, `setlocale`, `signal` are not thread-safe |
 | `sched_yield`, `sysconf(_SC_NPROCESSORS_ONLN)` | WORKING | `pthreads`; the answer is always 1 |
-| sockets and any networking, `mmap`, shared memory, `ioctl`, terminals (`termios`), `dlopen` | NOT IMPLEMENTED | |
+| `mmap` / `munmap` / `mprotect` (`sys/mman.h`) | PARTIAL | anonymous private memory only (ABI 1.4): `PROT_NONE` guard pages, read-only, W^X (`PROT_WRITE|PROT_EXEC` is `EACCES`), partial `munmap`, generated code; `MAP_SHARED`, file mappings, `MAP_FIXED`, `madvise`, `mremap` fail with `ENOSYS`. Guest test `mmaptest` |
+| C++ (`userland/cxx`, upstream libc++, `*.cpp` in `userland/programs`) | PARTIAL | see [BROWSER_PORT.md](BROWSER_PORT.md): static constructors/destructors, containers, strings, smart pointers, `std::function`, `optional`, `variant`, atomics, `std::mutex`; no exceptions, RTTI, iostream, locales, `<filesystem>` |
+| shared memory, `ioctl`, terminals (`termios`), `dlopen` | NOT IMPLEMENTED | (sockets: see NETWORKING.md) |
 | environment passing and `argv` | WORKING | `args` and the runner: up to 256 arguments, 128 variables, 32 KiB |
 | standard input on the console | PARTIAL | `readline` + runner: a read blocks until another process delivers input with `SEND_INPUT`; it never reports end of file, and there is no line discipline or echo |
 | redirection and pipes between processes | WORKING | runner and the Terminal: 20,000 bytes through a 4 KiB pipe between two processes; a 50,000-byte file as standard input; standard output to a file |

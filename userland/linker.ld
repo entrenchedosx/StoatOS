@@ -18,6 +18,9 @@ SECTIONS {
     .tdata : ALIGN(64) { *(.tdata .tdata.*) }
     .tbss : ALIGN(64) { *(.tbss .tbss.*) }
     .data : ALIGN(4096) { *(.data .data.*) *(.got .got.*) }
+    /* Constructors and destructors of static objects (C++, and attribute constructor). */
+    .init_array : ALIGN(8) { __init_array_start = .; KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*) .init_array .ctors)); __init_array_end = .; }
+    .fini_array : ALIGN(8) { __fini_array_start = .; KEEP(*(.fini_array .fini_array.* .dtors)); __fini_array_end = .; }
     .bss : ALIGN(4096) { *(.bss .bss.*) *(COMMON) . = ALIGN(4096); }
     /DISCARD/ : { *(.eh_frame*) *(.note .note.*) *(.comment*) *(.rela.*) }
 }

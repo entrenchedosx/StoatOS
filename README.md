@@ -46,6 +46,9 @@ emulated keyboard input: [TigerMC native scene](docs/images/tigermc-native.png).
 > spawn; zlib 1.4 and its own test programs run unmodified; POSIX threads, semaphores and a thread-safe `malloc`
 > and stdio on one CPU): see [C_PROGRAMS.md](docs/C_PROGRAMS.md) and the
 > honest limits in [POSIX_COMPATIBILITY.md](docs/POSIX_COMPATIBILITY.md). Linux binaries do not run.
+> C++20 programs with the upstream LLVM libc++ (no exceptions or RTTI) and anonymous `mmap`/`mprotect`/`munmap`
+> run too. **There is no web browser**: a native Chromium port is blocked, and
+> [BROWSER_PORT.md](docs/BROWSER_PORT.md) lists exactly what stands in the way.
 > A partial TigerMC component executes real Horizon terrain code and exported world data in a Ring 3
 > process; the complete gameplay client still does not run. Single CPU, tested only
 > under QEMU TCG: no physical-hardware, acceleration or crash-consistency claim.

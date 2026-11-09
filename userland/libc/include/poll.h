@@ -1,6 +1,9 @@
 #ifndef _POLL_H
 #define _POLL_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 typedef unsigned long nfds_t;
 
 struct pollfd {
@@ -17,5 +20,8 @@ struct pollfd {
 #define POLLNVAL 0x020
 
 int poll(struct pollfd *fds, nfds_t count, int timeout_ms);
+
+
+__END_DECLS
 
 #endif

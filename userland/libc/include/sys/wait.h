@@ -1,6 +1,9 @@
 #ifndef _SYS_WAIT_H
 #define _SYS_WAIT_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <sys/types.h>
 
 /*
@@ -17,5 +20,8 @@
 
 pid_t waitpid(pid_t pid, int *status, int options);
 pid_t wait(int *status);
+
+
+__END_DECLS
 
 #endif

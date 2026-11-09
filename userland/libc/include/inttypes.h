@@ -1,6 +1,9 @@
 #ifndef _INTTYPES_H
 #define _INTTYPES_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stdint.h>
 
 #define PRId8 "d"
@@ -24,5 +27,8 @@
 #define PRIxPTR "lx"
 #define PRIdMAX "ld"
 #define PRIuMAX "lu"
+
+
+__END_DECLS
 
 #endif
