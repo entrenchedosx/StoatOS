@@ -1,7 +1,9 @@
-# TigerOS userspace ABI 1.3
+# TigerOS userspace ABI 1.4
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 4** (the 0.9 native-runtime work) adds calls 90 and 91, `MPROTECT` and `MUNMAP`, and feature
+bit 10 (`MEMORY_MAPPING`); see [ABI 1.4](#abi-14-memory-mapping) below.
 **Minor version 3** (the 0.8 desktop-usability work) adds call 89, `NOTIFY`, and
 feature bit 9 (`NOTIFICATIONS`); see [ABI 1.3](#abi-13-notify) below.
 **Minor version 2** (TigerOS 0.8) adds calls 73-88 for IPv4 sockets, DNS and
@@ -387,7 +389,33 @@ system and silently drops the rest (the call still returns 0), and the desktop f
 identical consecutive notices into one card. No capability is required, because a
 notice can only show text; the budget stops a misbehaving program from covering the
 screen. Native Rust programs call `tiger_rt::notify(title, message)`; C headers define
-`TIGER_SYS_NOTIFY`. `ABI_INFO` reports minor version 3 and feature mask `0x3ff`.
+`TIGER_SYS_NOTIFY`. Since ABI 1.4, `ABI_INFO` reports minor version 4 and feature mask `0x7ff` (1.3 reported 3 and `0x3ff`).
+
+## ABI 1.4: memory mapping
+
+| Call | Number | Arguments | Result |
+| --- | --- | --- | --- |
+| `MPROTECT` | 90 | `rdi` address, `rsi` length, `rdx` protection (`PROT_READ` 1, `PROT_WRITE` 2, `PROT_EXEC` 4, or 0 for `PROT_NONE`) | 0, `-22` (`EINVAL`: unaligned, empty, not inside memory from `ALLOC`, or unmapped), `-13` (`EACCES`: writable and executable together) |
+| `MUNMAP` | 91 | `rdi` address, `rsi` length | 0, or `-22` (`EINVAL`) |
+
+Both act only on memory the process obtained from `ALLOC` (the C library's `mmap`). Address and length are
+multiples of 4096 and every page of the range must belong to such an allocation: the program's own code, data,
+stacks and shared window surfaces cannot be re-protected or released this way. A range may span part of an
+allocation or several; `MUNMAP` of the middle splits the allocation and returns the frames.
+
+* `PROT_NONE` keeps the frame but clears the page-table entry's present bit, so a user access faults (the process
+  ends with status 142 and the kernel keeps running) and a system call given a buffer that touches the page fails
+  with `-14` (`EFAULT`) as a whole. Restoring access keeps the page's contents.
+* Pages are never writable and executable at once (W^X): `PROT_WRITE | PROT_EXEC` is refused. A program that
+  generates code writes it, then calls `MPROTECT` with `PROT_READ | PROT_EXEC` and jumps to it (`mmaptest` does).
+* The C library's `mmap` supports only anonymous private memory (`MAP_PRIVATE | MAP_ANONYMOUS`, descriptor -1);
+  `MAP_SHARED`, file mappings and `MAP_FIXED` fail with `ENOSYS`. The TLB entry is flushed when the address space
+  is active. Nothing here is lazy: every page is backed when `ALLOC` returns, and all `ALLOC` memory still comes
+  from the 64 MiB window.
+
+C headers define `TIGER_SYS_MPROTECT` and `TIGER_SYS_MUNMAP`; Rust constants are `abi::syscall::MPROTECT` and
+`MUNMAP`; feature bit 10 is `abi::features::MEMORY_MAPPING`. Guest checks: `mmaptest`, the `crash` modes `guard`,
+`readonly`, `nx`, `unmapped`, and `badptr` (call 92 is the first number that returns `ENOSYS`).
 
 ## Executable and memory contract
 

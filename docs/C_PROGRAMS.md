@@ -30,6 +30,24 @@ cargo xtask run       # the desktop image carries the C demo programs
 
 `cargo xtask ctest` accepts the usual `--mem MiB`, `--tcg` and `--release`.
 
+## C++ (0.9)
+
+`*.cpp` files in `userland/programs` are built as C++20 with `-ffreestanding -fno-exceptions -fno-rtti` and linked
+against `libcxx.a`, which `cbuild` compiles from the upstream LLVM libc++ sources (19 files, LLVM 22.1.8, the same
+commit as the installed clang). Fetch them once, then build as usual:
+
+```powershell
+cargo xtask fetch-libcxx   # shallow sparse checkout (libcxx/include, src, vendor, libcxxabi/include) into build/ext, 49 MiB
+cargo xtask cbuild
+```
+
+Without the checkout, `.cpp` programs are skipped with a message and everything else builds. Because the build is
+freestanding, `main` must be declared `extern "C" int main(...)`. The program runtime (`userland/cxx/cxxrt.cpp`) provides
+`__cxa_atexit`/`__cxa_finalize`, thread-safe static guards and pure-virtual traps; start-up runs `.init_array` before
+`main` and `exit` runs destructors. Limits: no exceptions, no RTTI (`dynamic_cast`, `typeid`), no iostream, locales,
+wide characters or `<filesystem>`, and libc++ hardening aborts on a violated precondition. The guest test is `cxxrt`
+(see [BROWSER_PORT.md](BROWSER_PORT.md)).
+
 Every image contains the demo programs `c-hello`, `c-args`, `c-cat`, `c-wc`, `c-upper`,
 `c-gen`, `c-count`, `c-exitcode` and `c-crash` in `/bin`. In Tiger Terminal:
 

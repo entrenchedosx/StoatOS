@@ -1,6 +1,9 @@
 #ifndef _NETINET_IN_H
 #define _NETINET_IN_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stdint.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -40,5 +43,8 @@ static inline uint32_t tiger_htonl(uint32_t value)
 #define ntohs(value) tiger_htons((uint16_t)(value))
 #define htonl(value) tiger_htonl((uint32_t)(value))
 #define ntohl(value) tiger_htonl((uint32_t)(value))
+
+
+__END_DECLS
 
 #endif

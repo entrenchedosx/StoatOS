@@ -1,6 +1,9 @@
 #ifndef _SYS_SOCKET_H
 #define _SYS_SOCKET_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stddef.h>
 #include <sys/types.h>
 
@@ -53,5 +56,8 @@ int shutdown(int fd, int how);
 int getsockname(int fd, struct sockaddr *address, socklen_t *length);
 int getpeername(int fd, struct sockaddr *address, socklen_t *length);
 int setsockopt(int fd, int level, int option, const void *value, socklen_t length);
+
+
+__END_DECLS
 
 #endif

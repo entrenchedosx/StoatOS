@@ -500,3 +500,10 @@ int unsetenv(const char *name)
     __unlock(&environment_lock);
     return result;
 }
+
+/* long double is the x87 80-bit type, but there is no extended-precision parser:
+ * the text is converted with strtod, so the result carries double precision. */
+long double strtold(const char *text, char **end)
+{
+    return (long double)strtod(text, end);
+}

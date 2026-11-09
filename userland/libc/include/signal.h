@@ -1,6 +1,9 @@
 #ifndef _SIGNAL_H
 #define _SIGNAL_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 /* TigerOS has no signals. raise() terminates the process and signal() fails. */
 typedef int sig_atomic_t;
 typedef void (*sighandler_t)(int);
@@ -17,5 +20,8 @@ typedef void (*sighandler_t)(int);
 
 sighandler_t signal(int number, sighandler_t handler);
 int raise(int number);
+
+
+__END_DECLS
 
 #endif

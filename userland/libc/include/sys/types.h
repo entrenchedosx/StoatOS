@@ -1,6 +1,9 @@
 #ifndef _SYS_TYPES_H
 #define _SYS_TYPES_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -20,5 +23,8 @@ typedef long time_t;
 typedef long suseconds_t;
 typedef unsigned int useconds_t;
 typedef int clockid_t;
+
+
+__END_DECLS
 
 #endif

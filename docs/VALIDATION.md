@@ -6,6 +6,28 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## 0.9 native runtime for a browser port (9 November 2026)
+
+QEMU 11.1 with OVMF, software emulation (TCG, no WHPX), debug build unless noted. Logs: `build/port-matrix/` (git-ignored).
+Tree: commit `2d100e6` plus the uncommitted 0.9 work (libc++ build, C++ runtime, ABI 1.4 `mmap`/`munmap`/`mprotect`).
+**No browser ran; this section records only the runtime foundations** ([BROWSER_PORT.md](BROWSER_PORT.md)).
+
+| Suite | Result |
+| --- | --- |
+| `ctest` 512 MiB / 128 MiB / 512 MiB release | 51 checks, 0 failures each (new: `mmaptest`, `cxxrt`, `cxxrt-static-destructor-at-exit`, extended crash cases `guard`, `readonly`, `nx`, `unmapped`) |
+| `smoke --tcg` (legacy desktop) | 94 checks, 0 failed |
+| `ux` 512 MiB / 128 MiB | 135 checks, 0 failed each |
+| `smoke02` 512 MiB / 128 MiB | 150 checks, 0 failed each |
+| `interactions`, `gui-fault`, `disk-fault` | 113, 47, 151 checks, 0 failed |
+| `smoke --fault pagefault / stack-overflow / oom` | 8 checks each, 0 failed |
+| `visual` | 5 checks, 0 failed |
+| `nettest --mem 128` | **first run failed 2 of 7**: the guest's DNS lookup of `example.com` timed out (errno 110) while ICMP and HTTP passed; the host resolved the name normally a minute later. A rerun of the same tree passed 7 of 7 (DNS answered `172.66.147.243`). I attribute the first failure to the host resolver behind QEMU's user network, but I did not prove that cause |
+| `cargo xtask test` (host unit tests) | 395 passed, 0 failed |
+| `cargo fmt --check`, clippy (all configurations) | clean |
+
+Not established: any behaviour on physical hardware or with acceleration; C++ exceptions and RTTI (not supported); `mmap` beyond
+anonymous private memory; anything about TLS, which does not exist.
+
 ## TigerGlass (9 November 2026)
 
 QEMU 11.1 with OVMF, software emulation (TCG, no WHPX), debug build unless noted. Logs: `build/glass-matrix-final/`. The

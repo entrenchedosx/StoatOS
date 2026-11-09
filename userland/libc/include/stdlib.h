@@ -1,6 +1,9 @@
 #ifndef _STDLIB_H
 #define _STDLIB_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stddef.h>
 
 #define EXIT_SUCCESS 0
@@ -47,11 +50,15 @@ long long strtoll(const char *text, char **end, int base);
 unsigned long long strtoull(const char *text, char **end, int base);
 double strtod(const char *text, char **end);
 float strtof(const char *text, char **end);
+long double strtold(const char *text, char **end);
 
 void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *));
 void *bsearch(const void *key, const void *base, size_t count, size_t size, int (*compare)(const void *, const void *));
 int rand(void);
 int rand_r(unsigned *seed);
 void srand(unsigned seed);
+
+
+__END_DECLS
 
 #endif

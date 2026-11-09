@@ -1080,6 +1080,53 @@ fn user_mutable_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
 }
 
 /// Fails with `EPERM` unless the running process holds `capability`.
+/// ABI 1.4 `MPROTECT` (90) and `MUNMAP` (91) on memory the process obtained from
+/// `ALLOC` (the `mmap` of the C library). They only ever touch such regions: the
+/// program's own code, data and stacks cannot be re-protected or unmapped this way.
+fn memory_call(s: &mut Scheduler, leader: usize, number: u64, addr: u64, len: u64, prot: u64) -> Result<i64, i64> {
+    const PAGE: u64 = 4096;
+    if len == 0 || !addr.is_multiple_of(PAGE) || !len.is_multiple_of(PAGE) {
+        return Err(-22);
+    }
+    let pages = len / PAGE;
+    let end = addr.checked_add(len).ok_or(-22i64)?;
+    let task = &mut s.tasks[leader];
+    // Every page of the range must lie in some allocation.
+    let covered = (addr..end)
+        .step_by(PAGE as usize)
+        .all(|page| task.allocations.iter().any(|&(start, count)| page >= start && page < start + count * PAGE));
+    if !covered {
+        return Err(-22);
+    }
+    let space = task.space.as_mut().ok_or(-22i64)?;
+    if number == 90 {
+        if prot & !7 != 0 {
+            return Err(-22);
+        }
+        let (write, exec) = (prot & 2 != 0, prot & 4 != 0);
+        space.protect(addr, pages, prot != 0, write, exec).map_err(|_| -13i64)?;
+        return Ok(0);
+    }
+    space.unmap(addr, pages).map_err(|_| -22i64)?;
+    // Trim or split the allocation records the range overlapped.
+    let mut kept: Vec<(u64, u64)> = Vec::with_capacity(task.allocations.len() + 1);
+    for &(start, count) in &task.allocations {
+        let stop = start + count * PAGE;
+        if end <= start || addr >= stop {
+            kept.push((start, count));
+            continue;
+        }
+        if addr > start {
+            kept.push((start, (addr - start) / PAGE));
+        }
+        if end < stop {
+            kept.push((end, (stop - end) / PAGE));
+        }
+    }
+    task.allocations = kept;
+    Ok(0)
+}
+
 /// Notices any process may post per window of [`NOTICE_WINDOW_MS`].
 const NOTICE_BUDGET: u32 = 6;
 const NOTICE_WINDOW_MS: u64 = 10_000;
@@ -1200,6 +1247,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             57..=72 => posix::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             73..=88 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             89 => notify_call(&s, a, b, c, d),
+            90 | 91 => memory_call(&mut s, leader, frame.rax, a, b, c),
             1 => {
                 let bytes = user_bytes(&s, a, b)?;
                 let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;

@@ -3,6 +3,9 @@
 #ifndef _SEMAPHORE_H
 #define _SEMAPHORE_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <time.h>
 
 typedef struct {
@@ -19,5 +22,8 @@ int sem_trywait(sem_t *sem);
 int sem_timedwait(sem_t *restrict sem, const struct timespec *restrict deadline); /* CLOCK_REALTIME */
 int sem_post(sem_t *sem);
 int sem_getvalue(sem_t *restrict sem, int *restrict value);
+
+
+__END_DECLS
 
 #endif

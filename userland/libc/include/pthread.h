@@ -14,6 +14,9 @@
 #ifndef _PTHREAD_H
 #define _PTHREAD_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <limits.h>
 #include <sched.h>
 #include <stddef.h>
@@ -180,5 +183,8 @@ int pthread_setcancelstate(int state, int *old_state);
 int pthread_setcanceltype(int type, int *old_type);
 void pthread_testcancel(void);
 int pthread_cancel(pthread_t thread);
+
+
+__END_DECLS
 
 #endif

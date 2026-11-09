@@ -1,6 +1,9 @@
 #ifndef _DIRENT_H
 #define _DIRENT_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <sys/types.h>
 
 #define DT_UNKNOWN 0
@@ -23,5 +26,8 @@ struct dirent *readdir(DIR *directory);
 void rewinddir(DIR *directory);
 int closedir(DIR *directory);
 int dirfd(DIR *directory);
+
+
+__END_DECLS
 
 #endif

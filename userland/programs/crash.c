@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 static volatile int sink;
 
@@ -40,6 +41,25 @@ int main(int argc, char **argv)
         abort();
     } else if (strcmp(how, "privileged") == 0) {
         __asm__ volatile("hlt");
+    } else if (strcmp(how, "guard") == 0) {
+        /* A guard page: reading PROT_NONE memory faults. */
+        char *p = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        mprotect(p + 4096, 4096, PROT_NONE);
+        p[0] = 1; /* the first page is fine */
+        sink = *(volatile char *)(p + 4096);
+    } else if (strcmp(how, "readonly") == 0) {
+        char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        mprotect(p, 4096, PROT_READ);
+        *(volatile char *)p = 1;
+    } else if (strcmp(how, "nx") == 0) {
+        /* Data memory is not executable: jumping into a read/write page faults. */
+        unsigned char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        p[0] = 0xC3;
+        ((void (*)(void))p)();
+    } else if (strcmp(how, "unmapped") == 0) {
+        char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        munmap(p, 4096);
+        sink = *(volatile char *)p;
     }
     return 0; /* an unknown mode simply exits cleanly */
 }

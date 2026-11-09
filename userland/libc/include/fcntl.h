@@ -1,6 +1,9 @@
 #ifndef _FCNTL_H
 #define _FCNTL_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <sys/types.h>
 
 /* The Linux x86-64 values, which the kernel uses unchanged. */
@@ -26,5 +29,8 @@
 int open(const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 int fcntl(int fd, int command, ...);
+
+
+__END_DECLS
 
 #endif

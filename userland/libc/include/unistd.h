@@ -1,6 +1,9 @@
 #ifndef _UNISTD_H
 #define _UNISTD_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stddef.h>
 #include <sys/types.h>
 
@@ -27,7 +30,7 @@ ssize_t write(int fd, const void *buffer, size_t count);
 int close(int fd);
 off_t lseek(int fd, off_t offset, int whence);
 int dup(int fd);
-int dup2(int old, int new);
+int dup2(int old_fd, int new_fd);
 int pipe(int fds[2]);
 int isatty(int fd);
 int unlink(const char *path);
@@ -54,5 +57,8 @@ int execvp(const char *file, char *const argv[]);
 int getopt(int argc, char *const argv[], const char *options);
 extern char *optarg;
 extern int optind, opterr, optopt;
+
+
+__END_DECLS
 
 #endif

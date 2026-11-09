@@ -23,6 +23,10 @@ struct Mapping {
     phys: u64,
     writable: bool,
     executable: bool,
+    /// False for a `PROT_NONE` page: the frame is still owned, but the page-table
+    /// entry is not present, so any access faults, and the kernel refuses user
+    /// buffers that touch it.
+    accessible: bool,
 }
 
 /// Frames owned by every Ring 3 address space (data pages and page tables).
@@ -141,7 +145,7 @@ impl AddressSpace {
                 let phys = frame.start_address().as_u64();
                 // SAFETY: owned entry, non-overlapping page, W^X enforced above.
                 unsafe { entry.write(phys | PRESENT | USER | if writable { WRITE } else { 0 } | if executable { 0 } else { NX }) };
-                self.pages.push(Mapping { virt, phys, writable, executable });
+                self.pages.push(Mapping { virt, phys, writable, executable, accessible: true });
                 USER_FRAMES.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             });
@@ -253,7 +257,7 @@ impl AddressSpace {
         }
         let mut page = addr & !(PAGE - 1);
         while page < end {
-            if !self.mapping(page).is_some_and(|mapping| !write || mapping.writable) {
+            if !self.mapping(page).is_some_and(|mapping| mapping.accessible && (!write || mapping.writable)) {
                 return false;
             }
             page += PAGE;
@@ -265,7 +269,7 @@ impl AddressSpace {
     /// validate thread entry points; it is intentionally page-granular because
     /// an entry address may point at any instruction in its text page.
     pub fn is_executable(&self, addr: u64) -> bool {
-        addr < USER_END && self.mapping(addr & !(PAGE - 1)).is_some_and(|mapping| mapping.executable)
+        addr < USER_END && self.mapping(addr & !(PAGE - 1)).is_some_and(|mapping| mapping.executable && mapping.accessible)
     }
 
     pub fn copy_in(&self, addr: u64, out: &mut [u8]) -> Result<(), &'static str> {
@@ -314,9 +318,55 @@ impl AddressSpace {
         self.copy(addr, data.as_ptr().cast_mut(), data.len(), true);
     }
 
+    /// Whether every page of `[start, start + count * PAGE)` is a private mapping of
+    /// this space, whatever its protection.
+    pub fn is_mapped(&self, start: u64, count: u64) -> bool {
+        let Some(end) = count.checked_mul(PAGE).and_then(|len| start.checked_add(len)) else { return false };
+        if start < PAGE || end > USER_END || !start.is_multiple_of(PAGE) {
+            return false;
+        }
+        (start..end).step_by(PAGE as usize).all(|page| self.mapping(page).is_some())
+    }
+
+    /// Changes the protection of `count` private pages from `start` (`mprotect`).
+    /// `readable` is false only for `PROT_NONE`; a page is never writable and
+    /// executable at once (W^X), and every page must already be mapped, otherwise
+    /// nothing changes.
+    pub fn protect(&mut self, start: u64, count: u64, readable: bool, writable: bool, executable: bool) -> Result<(), &'static str> {
+        if writable && executable || !readable && (writable || executable) {
+            return Err("write and execute together are refused");
+        }
+        if count == 0 || !self.is_mapped(start, count) {
+            return Err("range is not mapped");
+        }
+        let root = self.root;
+        let active = Cr3::read().0.start_address().as_u64() == root;
+        for index in 0..count {
+            let virt = start + index * PAGE;
+            let position = self.pages.binary_search_by_key(&virt, |mapping| mapping.virt).expect("checked above");
+            let mapping = &mut self.pages[position];
+            mapping.accessible = readable;
+            mapping.writable = writable;
+            mapping.executable = executable;
+            let entry = Self::existing_leaf(root, virt).expect("a mapped page has its page table");
+            let value = if readable {
+                mapping.phys | PRESENT | USER | if writable { WRITE } else { 0 } | if executable { 0 } else { NX }
+            } else {
+                0
+            };
+            // SAFETY: the leaf entry of a page this space owns; the call is a synchronous
+            // system call, so user code cannot run while it changes.
+            unsafe { entry.write(value) };
+            if active {
+                x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
+            }
+        }
+        Ok(())
+    }
+
     pub fn unmap(&mut self, start: u64, count: u64) -> Result<(), &'static str> {
         let len = count.checked_mul(PAGE).ok_or("range overflow")?;
-        if !start.is_multiple_of(PAGE) || count == 0 || !self.validate(start, len as usize, true) {
+        if !start.is_multiple_of(PAGE) || count == 0 || !self.is_mapped(start, count) {
             return Err("invalid free range");
         }
         let root = self.root;

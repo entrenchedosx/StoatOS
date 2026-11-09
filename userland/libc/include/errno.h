@@ -1,6 +1,9 @@
 #ifndef _ERRNO_H
 #define _ERRNO_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 /* errno is thread-local: the kernel gives every thread its own TLS block. */
 extern __thread int errno;
 #define errno errno
@@ -68,5 +71,8 @@ extern __thread int errno;
 #define EOPNOTSUPP 95
 #define ENOTSUP EOPNOTSUPP
 #define ETIMEDOUT 110
+
+
+__END_DECLS
 
 #endif

@@ -87,7 +87,7 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | System V initial stack, `PT_GNU_STACK` size, `fs:0` thread pointer | WORKING | `args`, `misc` (`&errno` needs `fs:0`), host tests of the layout builder and the ELF parser |
 | Per-process working directory | WORKING | `fileio`, `args` |
 | Wall-clock and monotonic `CLOCK_GETTIME` | WORKING | `misc`; wall time is the RTC read once at boot plus uptime |
-| C library (`userland/libc`) | PARTIAL | WORKING for what POSIX_COMPATIBILITY.md lists as such; not ISO C or POSIX conformant: no libm, wide characters, locales, signals, C11 `<threads.h>`, sockets, `mmap` |
+| C library (`userland/libc`) | PARTIAL | WORKING for what POSIX_COMPATIBILITY.md lists as such; not ISO C or POSIX conformant: no real libm (only `trunc`/`floor`/`ceil`/`round`), wide characters (types only), locales, signals, C11 `<threads.h>`, file-backed `mmap` |
 | POSIX threads for C (`pthread_*`, `sem_*`, thread-safe `malloc` and stdio) | WORKING | `pthreads` and `pthread_exit` in the guest (see POSIX_COMPATIBILITY.md and C_PROGRAMS.md): up to 16 threads per process on one CPU, 64 KiB stacks (larger on request), mutexes (three kinds, timed), condition variables (timed), once, keys, rwlocks, barriers, spin locks, semaphores. No cancellation, no signals, no process-shared objects |
 | Reuse of finished thread slots and task-table entries | WORKING | found by the `pthreads` test: a join that blocked never released the exiting thread's slot, and entries of finished threads were never reused, so a boot could create only about 150 threads; both fixed in `kernel/src/process.rs` (see ABI.md). The test now creates several hundred threads in one boot |
 | clang/lld build (`cargo xtask cbuild`) | WORKING | warning-free under `-Wall -Wextra -Werror`; every ELF is checked against the loader rules |
@@ -100,8 +100,24 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | Third-party C software (zlib 1.4 library, `example`, `minigzip`) | WORKING | unmodified source, SHA-256 verified; `zlib-example`, `minigzip-files`, `minigzip-streams` |
 | Terminal: run programs with arguments, wait, exit status, `|`, `<`, `>`, `>>`, builtin as first pipeline stage | WORKING | smoke02 steps drive the real Terminal with emulated keys. At most 10 s per command; no job control, `&&`, `;`, variables or globbing |
 | Terminal in the kernel-hosted `--legacy` desktop | NOT IMPLEMENTED | reports that external programs need the isolated desktop |
-| `fork`, `exec`, signals, `pthread_cancel`, C11 `<threads.h>`, sockets, `mmap`, dynamic linking | NOT IMPLEMENTED | |
+| `fork`, `exec`, signals, `pthread_cancel`, C11 `<threads.h>`, file-backed or shared `mmap`, dynamic linking | NOT IMPLEMENTED | sockets arrived in ABI 1.2 and anonymous `mmap` in ABI 1.4 (next section) |
 | Linux binary compatibility | NOT IMPLEMENTED | not a goal of this release |
+
+## Native runtime for a browser port (0.9)
+
+The 0.9 goal was a native Chromium. **The browser itself is BLOCKED and nothing of it exists** (no source was fetched: the
+documented requirement is 100 GB of free disk, this machine has 47-61 GB). What was added are the foundations, each
+checked in the guest by `cargo xtask ctest`. The capability matrix, blockers and continuation plan are in
+[BROWSER_PORT.md](BROWSER_PORT.md).
+
+| Feature | Status | Evidence / limits |
+| --- | --- | --- |
+| C++20 with the upstream LLVM libc++ (22.1.8, same commit as the installed clang) | WORKING | `cargo xtask fetch-libcxx` then `cbuild`; `cxxrt` guest test (containers, strings, smart pointers, `std::function`, `optional`, `variant`, atomics, mutex, virtual dispatch, 5,000 allocations). No exceptions, no RTTI, no iostream, locales, wide characters, `<filesystem>` or `random_device`; static linking only |
+| Static constructors and destructors, function-local statics, pure-virtual traps | WORKING | `cxxrt`, `cxxrt-static-destructor-at-exit` |
+| `mmap`/`munmap`/`mprotect` (anonymous private) with `PROT_NONE`, read-only, W^X and generated code | WORKING | ABI 1.4; `mmaptest` and the crash modes `guard`, `readonly`, `nx`, `unmapped` (page faults contained, status 142) |
+| `mmap` of files, `MAP_SHARED`, `MAP_FIXED`, lazy or reserved address space, mappings beyond the 64 MiB window | NOT IMPLEMENTED | |
+| TLS/HTTPS, certificate store, secure randomness | NOT IMPLEMENTED | no entropy call exists; `httpget` is plain HTTP |
+| Chromium, Firefox or any browser engine; installation under `/apps/chromium/` | BLOCKED | see BROWSER_PORT.md |
 
 ## Native platform (0.4, including the game extension)
 

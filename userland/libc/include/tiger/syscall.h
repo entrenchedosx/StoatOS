@@ -1,5 +1,5 @@
 /*
- * TigerOS system call numbers and wire structures (ABI 1.3).
+ * TigerOS system call numbers and wire structures (ABI 1.4).
  *
  * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-72 are the ABI 1.1
  * POSIX-style extension. A host test (tiger-protocol) checks every
@@ -8,6 +8,9 @@
  */
 #ifndef TIGER_SYSCALL_H
 #define TIGER_SYSCALL_H
+
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
 
 #include <stddef.h>
 #include <stdint.h>
@@ -76,6 +79,8 @@
 #define TIGER_SYS_RESOLVE 87
 #define TIGER_SYS_NET_INFO 88
 #define TIGER_SYS_NOTIFY 89
+#define TIGER_SYS_MPROTECT 90
+#define TIGER_SYS_MUNMAP 91
 
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */
@@ -128,5 +133,8 @@ struct tiger_fd_map {
     int32_t child;
     int32_t parent;
 };
+
+
+__END_DECLS
 
 #endif

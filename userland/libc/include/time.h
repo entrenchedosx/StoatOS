@@ -1,6 +1,9 @@
 #ifndef _TIME_H
 #define _TIME_H
 
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
 #include <stddef.h>
 #include <sys/types.h>
 
@@ -39,5 +42,8 @@ char *asctime(const struct tm *tm);
 char *asctime_r(const struct tm *tm, char *buffer); /* the buffer holds at least 26 bytes */
 char *ctime(const time_t *time);
 char *ctime_r(const time_t *time, char *buffer);
+
+
+__END_DECLS
 
 #endif
