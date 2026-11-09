@@ -52,10 +52,9 @@ static NET: Once<crate::sync::SpinLock<Option<Network>>> = Once::new();
 /// Identifies the DNS query id sequence without a random-number dependency.
 static DNS_SEED: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
-/// Interface state shown by `ip` and the desktop tray.
+/// Interface state shown by `ip`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkState {
-    NoInterface,
     Disconnected,
     Configuring,
     Connected,
@@ -64,7 +63,6 @@ pub enum LinkState {
 impl LinkState {
     pub fn name(self) -> &'static str {
         match self {
-            Self::NoInterface => "no-interface",
             Self::Disconnected => "disconnected",
             Self::Configuring => "configuring",
             Self::Connected => "connected",
@@ -1306,18 +1304,6 @@ pub fn ready(id: u32, events: i16) -> Result<i16, i64> {
 
 pub fn resolve(name: &str) -> Result<[u8; 4], i64> {
     with(|network| network.resolve(name)).ok_or_else(no_interface)?
-}
-
-/// Reads the current interface state for the desktop tray.
-pub fn status() -> (LinkState, Option<[u8; 4]>, Option<[u8; 4]>) {
-    let Some(lock) = NET.get() else { return (LinkState::NoInterface, None, None) };
-    let guard = lock.lock();
-    match guard.as_ref() {
-        Some(network) => {
-            (network.state(), network.config.ip.map(|cidr| cidr.address().octets()), network.config.gateway.map(|address| address.octets()))
-        }
-        None => (LinkState::NoInterface, None, None),
-    }
 }
 
 /// The `ip addr`/`ip route` report, also exposed by the NET_INFO system call.
