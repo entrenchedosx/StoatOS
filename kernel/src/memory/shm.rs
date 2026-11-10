@@ -19,7 +19,6 @@
 //! fails with `EBUSY` instead of corrupting a process.
 
 use alloc::string::{String, ToString};
-use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -92,6 +91,16 @@ fn page_count(size: u64) -> usize {
     size.div_ceil(PAGE) as usize
 }
 
+/// A page table of `count` untouched entries, or `None` when the metadata
+/// itself cannot be allocated. `vec![None; n]` aborts the kernel on allocation
+/// failure, which a userspace size request must never be able to trigger.
+fn page_table(count: usize) -> Option<Vec<Option<PhysFrame<Size4KiB>>>> {
+    let mut pages = Vec::new();
+    pages.try_reserve_exact(count).ok()?;
+    pages.resize(count, None);
+    Some(pages)
+}
+
 fn find(table: &[Object], name: &str) -> Option<usize> {
     table.iter().position(|object| !object.unlinked && object.name == name)
 }
@@ -123,7 +132,7 @@ pub fn create(name: &str, size: u64) -> Result<ShmId, i64> {
     if find(&table, name).is_some() {
         return Err(-17); // EEXIST
     }
-    let pages = vec![None; page_count(size)];
+    let pages = page_table(page_count(size)).ok_or(-12i64)?; // ENOMEM
     let slot = match table.iter().position(|object| object.refs == 0) {
         Some(slot) => slot,
         None if table.len() < MAX_OBJECTS => {
@@ -157,7 +166,7 @@ pub fn create_anonymous(size: u64) -> Result<ShmId, i64> {
         return Err(-22);
     }
     let mut table = TABLE.lock();
-    let pages = vec![None; page_count(size)];
+    let pages = page_table(page_count(size)).ok_or(-12i64)?;
     let slot = match table.iter().position(|object| object.refs == 0) {
         Some(slot) => slot,
         None if table.len() < MAX_OBJECTS => {
@@ -273,6 +282,12 @@ pub fn truncate(id: ShmId, size: u64) -> Result<(), i64> {
             unsafe { frames::free(frame) };
         }
     } else {
+        // Growth is a userspace request: a refused allocation is an ordinary
+        // ENOMEM, never a kernel abort inside `resize`.
+        let extra = new_pages - object.pages.len();
+        if object.pages.try_reserve(extra).is_err() {
+            return Err(-12); // ENOMEM
+        }
         object.pages.resize(new_pages, None);
     }
     object.size = size;
