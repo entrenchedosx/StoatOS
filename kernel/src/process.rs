@@ -28,7 +28,7 @@ use x86_64::{
 };
 
 mod ksched;
-mod local;
+pub(crate) mod local;
 mod posix;
 mod signal;
 mod sockets;

@@ -255,9 +255,22 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             if local::is_local(id) {
                 match local::accept(id)? {
                     Some(new_id) => {
-                        let fd = open_socket(s, leader, new_id)?;
+                        // `open_socket` closes the endpoint itself when it cannot
+                        // install a descriptor, so every failure after this point
+                        // must release the descriptor as well as the endpoint.
+                        let fd = match open_socket(s, leader, new_id) {
+                            Ok(fd) => fd,
+                            Err(error) => {
+                                local::close(new_id);
+                                return Err(error);
+                            }
+                        };
                         let path = local::path(new_id);
-                        write_unix_address(s, a[1], a[2], path.as_deref())?;
+                        if let Err(error) = write_unix_address(s, a[1], a[2], path.as_deref()) {
+                            close_fd(s, leader, fd);
+                            s.release_sockets();
+                            return Err(error);
+                        }
                         s.wake_socket_waiters();
                         return finish(s, i, Ok(fd));
                     }
@@ -268,8 +281,15 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             match crate::net::accept(id)? {
                 Some(new_id) => {
                     let fd = open_socket(s, leader, new_id)?;
-                    if let Ok((ip, port)) = crate::net::peer(new_id) {
-                        write_address(s, leader, a[1], a[2], ip, port)?;
+                    if let Ok((ip, port)) = crate::net::peer(new_id)
+                        && let Err(error) = write_address(s, leader, a[1], a[2], ip, port)
+                    {
+                        // The descriptor was never returned to the caller, so a
+                        // failed address copy must not leave it (or the accepted
+                        // socket behind it) allocated.
+                        close_fd(s, leader, fd);
+                        s.release_sockets();
+                        return Err(error);
                     }
                     finish(s, i, Ok(fd))
                 }

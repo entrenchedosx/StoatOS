@@ -75,6 +75,7 @@ pub extern "C" fn kernel_main() -> ! {
 
     memory::init(boot);
     memory::selftest::run();
+    process::local::selftest();
     time::calibrate_tsc();
 
     let files = fs::init(boot.initramfs);

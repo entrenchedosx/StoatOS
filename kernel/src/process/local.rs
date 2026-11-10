@@ -7,8 +7,11 @@
 //! endpoint is visible to its peer as EOF, and pending accepted endpoints are
 //! released when their listener closes.
 //!
-//! The table never reuses an id. A closed endpoint keeps its slot so a stale id
-//! in a duplicated descriptor cannot alias a newly created socket.
+//! The table is fixed size and its slots are *reused*, so a long-running system
+//! can create and close sockets indefinitely. An id carries the generation of
+//! the slot it names: a descriptor duplicated before its endpoint closed holds
+//! an id of the old generation, which fails instead of aliasing the endpoint
+//! that now occupies the slot.
 
 use crate::sync::SpinLock;
 use alloc::collections::VecDeque;
@@ -19,9 +22,16 @@ use tiger_protocol::abi::{errno::*, net::AF_UNIX};
 pub const LOCAL_FLAG: u32 = 0x8000_0000;
 const MAX_ENDPOINTS: usize = 64;
 const MAX_RX: usize = 64 * 1024;
+/// The slot index occupies the low bits of an id; the remaining bits are the
+/// generation of that slot's occupancy.
+const SLOT_BITS: u32 = 6;
+const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
+const GENERATION_MASK: u32 = 0x7FFF_FFFF >> SLOT_BITS;
 
 #[derive(Debug)]
 struct Endpoint {
+    /// Generation baked into every id issued for this occupancy of the slot.
+    generation: u32,
     peer: Option<u32>,
     rx: Vec<u8>,
     head: usize,
@@ -40,12 +50,28 @@ pub fn is_local(id: u32) -> bool {
     id & LOCAL_FLAG != 0
 }
 
+fn pack(index: usize, generation: u32) -> u32 {
+    LOCAL_FLAG | ((generation & GENERATION_MASK) << SLOT_BITS) | index as u32
+}
+
 fn slot_for(id: u32) -> Option<usize> {
     if !is_local(id) {
         return None;
     }
-    let index = (id & !LOCAL_FLAG) as usize;
+    let index = (id & SLOT_MASK) as usize;
     (index < MAX_ENDPOINTS).then_some(index)
+}
+
+fn generation_of(id: u32) -> u32 {
+    (id & !LOCAL_FLAG) >> SLOT_BITS
+}
+
+/// Slot of a live endpoint whose generation matches `id`. A stale id from a
+/// previous occupancy of the slot resolves to `None`.
+fn lookup(table: &[Endpoint], id: u32) -> Option<usize> {
+    let index = slot_for(id)?;
+    let endpoint = table.get(index)?;
+    (endpoint.active && endpoint.generation == generation_of(id)).then_some(index)
 }
 
 fn rx_len(endpoint: &Endpoint) -> usize {
@@ -53,17 +79,15 @@ fn rx_len(endpoint: &Endpoint) -> usize {
 }
 
 fn find_path(table: &[Endpoint], path: &str) -> Option<u32> {
-    table.iter().enumerate().find(|(_, e)| e.active && e.path.as_deref() == Some(path)).map(|(index, _)| LOCAL_FLAG | index as u32)
+    table
+        .iter()
+        .enumerate()
+        .find_map(|(index, endpoint)| (endpoint.active && endpoint.path.as_deref() == Some(path)).then(|| pack(index, endpoint.generation)))
 }
 
-fn new_endpoint(table: &mut Vec<Endpoint>, peer: Option<u32>, path: Option<String>, listening: bool) -> Result<u32, i64> {
-    let index = table.len();
-    if index >= MAX_ENDPOINTS {
-        return Err(ENFILE);
-    }
-    table.try_reserve(1).map_err(|_| ENOMEM)?;
-    let id = LOCAL_FLAG | index as u32;
-    table.push(Endpoint {
+fn fresh(generation: u32, peer: Option<u32>, path: Option<String>, listening: bool) -> Endpoint {
+    Endpoint {
+        generation,
         peer,
         rx: Vec::new(),
         head: 0,
@@ -74,8 +98,26 @@ fn new_endpoint(table: &mut Vec<Endpoint>, peer: Option<u32>, path: Option<Strin
         path,
         active: true,
         backlog: 1,
-    });
-    Ok(id)
+    }
+}
+
+/// Claims a slot, reusing a closed one. A reused slot starts a new generation,
+/// so every id issued for its previous occupant is dead.
+fn allocate(table: &mut Vec<Endpoint>, peer: Option<u32>, path: Option<String>, listening: bool) -> Result<u32, i64> {
+    if let Some(index) = table.iter().position(|endpoint| !endpoint.active) {
+        let next = table[index].generation.wrapping_add(1) & GENERATION_MASK;
+        let generation = if next == 0 { 1 } else { next };
+        // Replacing the entry drops the closed endpoint's buffers.
+        table[index] = fresh(generation, peer, path, listening);
+        return Ok(pack(index, generation));
+    }
+    if table.len() >= MAX_ENDPOINTS {
+        return Err(ENFILE);
+    }
+    table.try_reserve(1).map_err(|_| ENOMEM)?;
+    let index = table.len();
+    table.push(fresh(1, peer, path, listening));
+    Ok(pack(index, 1))
 }
 
 /// Creates an unconnected local endpoint for `socket(AF_UNIX, SOCK_STREAM)`.
@@ -87,7 +129,7 @@ pub fn socket(domain: u64, kind: u64, protocol: u64) -> Result<u32, i64> {
         return Err(EPROTONOSUPPORT);
     }
     let mut table = TABLE.lock();
-    new_endpoint(&mut table, None, None, false)
+    allocate(&mut table, None, None, false)
 }
 
 /// Creates a connected pair. Both endpoints are active and each owns a
@@ -100,38 +142,22 @@ pub fn pair(domain: u64, kind: u64, protocol: u64) -> Result<(u32, u32), i64> {
         return Err(EPROTONOSUPPORT);
     }
     let mut table = TABLE.lock();
-    let base = table.len();
-    if base + 2 > MAX_ENDPOINTS {
-        return Err(ENFILE);
+    let first = allocate(&mut table, None, None, false)?;
+    let second = match allocate(&mut table, Some(first), None, false) {
+        Ok(id) => id,
+        Err(error) => {
+            close_locked(&mut table, first);
+            return Err(error);
+        }
+    };
+    match lookup(&table, first) {
+        Some(index) => table[index].peer = Some(second),
+        None => {
+            close_locked(&mut table, second);
+            return Err(EBADF);
+        }
     }
-    table.try_reserve(2).map_err(|_| ENOMEM)?;
-    let a = LOCAL_FLAG | base as u32;
-    let b = LOCAL_FLAG | (base + 1) as u32;
-    table.push(Endpoint {
-        peer: Some(b),
-        rx: Vec::new(),
-        head: 0,
-        write_closed: false,
-        read_closed: false,
-        listening: false,
-        pending: VecDeque::new(),
-        path: None,
-        active: true,
-        backlog: 1,
-    });
-    table.push(Endpoint {
-        peer: Some(a),
-        rx: Vec::new(),
-        head: 0,
-        write_closed: false,
-        read_closed: false,
-        listening: false,
-        pending: VecDeque::new(),
-        path: None,
-        active: true,
-        backlog: 1,
-    });
-    Ok((a, b))
+    Ok((first, second))
 }
 
 pub fn bind(id: u32, path: String) -> Result<(), i64> {
@@ -139,10 +165,7 @@ pub fn bind(id: u32, path: String) -> Result<(), i64> {
         return Err(ENAMETOOLONG);
     }
     let mut table = TABLE.lock();
-    let index = slot_for(id).ok_or(EBADF)?;
-    if !table.get(index).is_some_and(|e| e.active) {
-        return Err(EBADF);
-    }
+    let index = lookup(&table, id).ok_or(EBADF)?;
     if find_path(&table, &path).is_some() {
         return Err(EADDRINUSE);
     }
@@ -155,8 +178,8 @@ pub fn listen(id: u32, backlog: u64) -> Result<(), i64> {
         return Err(EINVAL);
     }
     let mut table = TABLE.lock();
-    let index = slot_for(id).ok_or(EBADF)?;
-    let endpoint = table.get_mut(index).filter(|e| e.active).ok_or(EBADF)?;
+    let index = lookup(&table, id).ok_or(EBADF)?;
+    let endpoint = &mut table[index];
     if endpoint.path.is_none() {
         return Err(EDESTADDRREQ);
     }
@@ -170,36 +193,27 @@ pub fn listen(id: u32, backlog: u64) -> Result<(), i64> {
 /// through `accept`.
 pub fn connect(id: u32, path: String) -> Result<(), i64> {
     let mut table = TABLE.lock();
-    let client_index = slot_for(id).ok_or(EBADF)?;
-    if !table.get(client_index).is_some_and(|e| e.active) {
-        return Err(EBADF);
+    let client_index = lookup(&table, id).ok_or(EBADF)?;
+    // A second connect on a connected socket would orphan the first server end:
+    // nothing could ever accept or close it.
+    if table[client_index].peer.is_some() {
+        return Err(EISCONN);
     }
     let listener_id = find_path(&table, &path).ok_or(ECONNREFUSED)?;
-    let listener_index = slot_for(listener_id).ok_or(ECONNREFUSED)?;
+    let listener_index = lookup(&table, listener_id).ok_or(ECONNREFUSED)?;
     if !table[listener_index].listening {
         return Err(ECONNREFUSED);
     }
     if table[listener_index].pending.len() >= table[listener_index].backlog {
         return Err(EAGAIN);
     }
-    let base = table.len();
-    if base + 2 > MAX_ENDPOINTS {
-        return Err(ENFILE);
-    }
-    table.try_reserve(2).map_err(|_| ENOMEM)?;
-    let server = LOCAL_FLAG | base as u32;
-    table.push(Endpoint {
-        peer: Some(id),
-        rx: Vec::new(),
-        head: 0,
-        write_closed: false,
-        read_closed: false,
-        listening: false,
-        pending: VecDeque::new(),
-        path: None,
-        active: true,
-        backlog: 1,
-    });
+    let server = allocate(&mut table, Some(id), None, false)?;
+    // `allocate` may have reused a slot, so resolve the indices again rather
+    // than trusting the ones found before it ran.
+    let (Some(client_index), Some(listener_index)) = (lookup(&table, id), lookup(&table, listener_id)) else {
+        close_locked(&mut table, server);
+        return Err(EBADF);
+    };
     table[client_index].peer = Some(server);
     table[listener_index].pending.push_back(server);
     Ok(())
@@ -207,14 +221,10 @@ pub fn connect(id: u32, path: String) -> Result<(), i64> {
 
 pub fn accept(id: u32) -> Result<Option<u32>, i64> {
     let mut table = TABLE.lock();
-    let index = slot_for(id).ok_or(EBADF)?;
+    let index = lookup(&table, id).ok_or(EBADF)?;
     loop {
-        let candidate = {
-            let endpoint = table.get_mut(index).filter(|e| e.active).ok_or(EBADF)?;
-            endpoint.pending.pop_front()
-        };
-        let Some(candidate) = candidate else { return Ok(None) };
-        if table.get(slot_for(candidate).ok_or(EBADF)?).is_some_and(|server| server.active) {
+        let Some(candidate) = table[index].pending.pop_front() else { return Ok(None) };
+        if lookup(&table, candidate).is_some() {
             return Ok(Some(candidate));
         }
     }
@@ -222,16 +232,16 @@ pub fn accept(id: u32) -> Result<Option<u32>, i64> {
 
 pub fn send(id: u32, data: &[u8]) -> Result<usize, i64> {
     let mut table = TABLE.lock();
-    let index = slot_for(id).ok_or(EBADF)?;
+    let index = lookup(&table, id).ok_or(EBADF)?;
     let peer_id = {
-        let endpoint = table.get(index).filter(|e| e.active).ok_or(EBADF)?;
-        if endpoint.write_closed || endpoint.read_closed {
+        let endpoint = &table[index];
+        if endpoint.write_closed {
             return Err(EPIPE);
         }
         endpoint.peer.ok_or(ENOTCONN)?
     };
-    let peer_index = slot_for(peer_id).ok_or(EPIPE)?;
-    let peer = table.get_mut(peer_index).filter(|e| e.active).ok_or(EPIPE)?;
+    let peer_index = lookup(&table, peer_id).ok_or(EPIPE)?;
+    let peer = &mut table[peer_index];
     if peer.read_closed {
         return Err(EPIPE);
     }
@@ -247,19 +257,19 @@ pub fn send(id: u32, data: &[u8]) -> Result<usize, i64> {
 
 pub fn recv(id: u32, output: &mut [u8]) -> Result<usize, i64> {
     let mut table = TABLE.lock();
-    let index = slot_for(id).ok_or(EBADF)?;
+    let index = lookup(&table, id).ok_or(EBADF)?;
     let (peer_id, available) = {
-        let endpoint = table.get_mut(index).filter(|e| e.active).ok_or(EBADF)?;
+        let endpoint = &table[index];
         if endpoint.read_closed {
             return Ok(0);
         }
         (endpoint.peer, rx_len(endpoint))
     };
     if available == 0 {
-        let peer_open = peer_id.and_then(slot_for).and_then(|p| table.get(p)).is_some_and(|p| p.active && !p.write_closed);
+        let peer_open = peer_id.and_then(|peer| lookup(&table, peer)).is_some_and(|peer| !table[peer].write_closed);
         return if peer_open { Err(EAGAIN) } else { Ok(0) };
     }
-    let endpoint = table.get_mut(index).filter(|e| e.active).ok_or(EBADF)?;
+    let endpoint = &mut table[index];
     let count = output.len().min(available);
     output[..count].copy_from_slice(&endpoint.rx[endpoint.head..endpoint.head + count]);
     endpoint.head += count;
@@ -276,17 +286,25 @@ pub fn ready(id: u32, events: i16) -> Result<i16, i64> {
     const POLLHUP: i16 = 0x010;
     const POLLERR: i16 = 0x008;
     let table = TABLE.lock();
-    let index = slot_for(id).ok_or(EBADF)?;
-    let endpoint = table.get(index).filter(|e| e.active).ok_or(EBADF)?;
-    let peer = endpoint.peer.and_then(slot_for).and_then(|p| table.get(p));
+    let index = lookup(&table, id).ok_or(EBADF)?;
+    let endpoint = &table[index];
     let mut result = 0;
-    if rx_len(endpoint) != 0 || endpoint.read_closed || peer.is_none_or(|p| !p.active || p.write_closed) {
+    if endpoint.listening {
+        // A listener is readable when a connection is queued. It is not
+        // writable and a missing peer is not a hangup.
+        if !endpoint.pending.is_empty() {
+            result |= POLLIN;
+        }
+        return Ok(result & events);
+    }
+    let peer = endpoint.peer.and_then(|peer| lookup(&table, peer)).map(|peer| &table[peer]);
+    if rx_len(endpoint) != 0 || endpoint.read_closed || peer.is_none_or(|peer| peer.write_closed) {
         result |= POLLIN;
     }
-    if endpoint.active && !endpoint.write_closed && peer.is_some_and(|p| p.active && !p.read_closed) {
+    if !endpoint.write_closed && peer.is_some_and(|peer| !peer.read_closed) {
         result |= POLLOUT;
     }
-    if peer.is_none_or(|p| !p.active) {
+    if peer.is_none() {
         result |= POLLHUP | POLLERR;
     }
     Ok(result & events)
@@ -294,8 +312,8 @@ pub fn ready(id: u32, events: i16) -> Result<i16, i64> {
 
 pub fn shutdown(id: u32, how: u64) -> Result<(), i64> {
     let mut table = TABLE.lock();
-    let index = slot_for(id).ok_or(EBADF)?;
-    let endpoint = table.get_mut(index).filter(|e| e.active).ok_or(EBADF)?;
+    let index = lookup(&table, id).ok_or(EBADF)?;
+    let endpoint = &mut table[index];
     match how {
         0 => endpoint.read_closed = true,
         1 => endpoint.write_closed = true,
@@ -310,40 +328,158 @@ pub fn shutdown(id: u32, how: u64) -> Result<(), i64> {
 
 pub fn path(id: u32) -> Option<String> {
     let table = TABLE.lock();
-    table.get(slot_for(id)?).and_then(|e| e.path.clone())
+    table.get(lookup(&table, id)?).and_then(|endpoint| endpoint.path.clone())
 }
 
 pub fn peer_path(id: u32) -> Option<String> {
     let table = TABLE.lock();
-    let endpoint = table.get(slot_for(id)?)?;
-    endpoint.peer.and_then(slot_for).and_then(|peer| table.get(peer)).and_then(|peer| peer.path.clone())
+    let endpoint = table.get(lookup(&table, id)?)?;
+    let peer = endpoint.peer?;
+    table.get(lookup(&table, peer)?).and_then(|peer| peer.path.clone())
 }
 
-/// Destroys one endpoint and disconnects its peer. The table lock is held for
-/// the whole operation so a concurrent send cannot write into a released slot.
+/// Destroys one endpoint, releases its buffers and disconnects its peer. The
+/// table lock is held for the whole operation so a concurrent send cannot write
+/// into a released slot.
 pub fn close(id: u32) {
     let mut table = TABLE.lock();
-    let Some(index) = slot_for(id) else { return };
+    close_locked(&mut table, id);
+}
+
+fn close_locked(table: &mut Vec<Endpoint>, id: u32) {
+    let Some(index) = lookup(table, id) else { return };
     let (peer, pending) = {
-        let Some(endpoint) = table.get_mut(index) else { return };
-        if !endpoint.active {
-            return;
-        }
+        let endpoint = &mut table[index];
+        let peer = endpoint.peer.take();
+        let pending: Vec<u32> = endpoint.pending.drain(..).collect();
         endpoint.active = false;
         endpoint.path = None;
-        (endpoint.peer.take(), endpoint.pending.drain(..).collect::<Vec<_>>())
+        endpoint.read_closed = true;
+        endpoint.write_closed = true;
+        endpoint.listening = false;
+        // Give the receive buffer back now: a closed endpoint must not retain
+        // up to `MAX_RX` of kernel heap until the machine reboots.
+        endpoint.rx = Vec::new();
+        endpoint.head = 0;
+        (peer, pending)
     };
-    if let Some(peer_index) = peer.and_then(slot_for)
-        && let Some(peer_endpoint) = table.get_mut(peer_index)
-    {
-        peer_endpoint.peer = None;
+    if let Some(peer_index) = peer.and_then(|peer| lookup(table, peer)) {
+        table[peer_index].peer = None;
     }
+    // A pending connection whose listener goes away is closed too, which tells
+    // the connecting client that nobody will ever accept it.
     for pending in pending {
-        if let Some(pending_index) = slot_for(pending)
-            && let Some(pending_endpoint) = table.get_mut(pending_index)
-        {
-            pending_endpoint.active = false;
-            pending_endpoint.peer = None;
-        }
+        close_locked(table, pending);
     }
+}
+
+/// Boot-time self-test for the endpoint table. Runs before any userspace
+/// exists, so it can use the table directly and must leave it empty.
+///
+/// The kernel binary has no host test harness (`test = false`), so this is the
+/// regression check that the smoke test actually executes.
+pub fn selftest() {
+    *TABLE.lock() = Vec::new();
+
+    // The defect this test was written for: a boot used to be limited to 64
+    // lifetime endpoint creations because closed slots were never reclaimed.
+    for cycle in 0..(MAX_ENDPOINTS * 4) {
+        let id = socket(u64::from(AF_UNIX), 1, 0).unwrap_or_else(|_| panic!("unix socket cycle {cycle} failed: slots are not reused"));
+        close(id);
+    }
+    assert_eq!(TABLE.lock().len(), 1, "create/close cycles must reuse one slot, not grow the table");
+
+    // A stale id must never reach the endpoint that reused its slot.
+    let stale = socket(u64::from(AF_UNIX), 1, 0).expect("unix socket");
+    close(stale);
+    let fresh = socket(u64::from(AF_UNIX), 1, 0).expect("unix socket");
+    assert_eq!(slot_for(stale), slot_for(fresh), "the slot is reused");
+    assert_ne!(stale, fresh, "a reused slot must issue a new generation");
+    assert_eq!(send(stale, b"x"), Err(EBADF), "stale id reached a live endpoint");
+    assert_eq!(recv(stale, &mut [0u8; 4]), Err(EBADF), "stale id reached a live endpoint");
+    assert_eq!(shutdown(stale, 1), Err(EBADF), "stale id reached a live endpoint");
+    assert!(ready(stale, 0x7fff).is_err(), "stale id is pollable");
+    close(fresh);
+
+    // The whole table fills, a refused creation leaks nothing, and one close
+    // makes room again.
+    let mut ids = Vec::new();
+    for _ in 0..MAX_ENDPOINTS {
+        ids.push(socket(u64::from(AF_UNIX), 1, 0).expect("unix socket"));
+    }
+    assert_eq!(socket(u64::from(AF_UNIX), 1, 0), Err(ENFILE), "a full table must report ENFILE");
+    close(ids[7]);
+    let released = ids[7];
+    let reused = socket(u64::from(AF_UNIX), 1, 0).expect("the freed slot is reused");
+    assert_eq!(slot_for(reused), Some(7));
+    for id in ids.into_iter().filter(|&id| id != released) {
+        close(id);
+    }
+    close(reused);
+
+    // A closed endpoint returns its receive buffer instead of retaining up to
+    // 64 KiB of kernel heap for the rest of the boot.
+    let (a, b) = pair(u64::from(AF_UNIX), 1, 0).expect("socketpair");
+    assert_eq!(send(a, &[7u8; 4096]), Ok(4096));
+    assert_eq!(recv(b, &mut [0u8; 16]), Ok(16));
+    assert!(TABLE.lock()[slot_for(b).expect("slot")].rx.capacity() >= 4096);
+    close(b);
+    assert_eq!(TABLE.lock()[slot_for(b).expect("slot")].rx.capacity(), 0, "buffered bytes were not released");
+    close(a);
+
+    // Data order and EOF.
+    let (a, b) = pair(u64::from(AF_UNIX), 1, 0).expect("socketpair");
+    assert_eq!(send(a, b"hello"), Ok(5));
+    let mut out = [0u8; 8];
+    assert_eq!(recv(b, &mut out[..2]), Ok(2));
+    assert_eq!(&out[..2], b"he");
+    assert_eq!(recv(b, &mut out), Ok(3));
+    assert_eq!(&out[..3], b"llo");
+    assert_eq!(recv(b, &mut out), Err(EAGAIN), "an open peer with no data blocks");
+    close(a);
+    assert_eq!(recv(b, &mut out), Ok(0), "peer close is EOF");
+    close(b);
+
+    // A listener is readable only while a connection is queued, and a second
+    // connect fails instead of orphaning the first server end.
+    let listener = socket(u64::from(AF_UNIX), 1, 0).expect("listener");
+    bind(listener, String::from("/tmp/tiger-selftest.sock")).expect("bind");
+    assert_eq!(bind(listener, String::from("/tmp/tiger-selftest.sock")), Err(EADDRINUSE));
+    listen(listener, 4).expect("listen");
+    assert_eq!(ready(listener, 0x001), Ok(0), "an idle listener is not readable");
+    let client = socket(u64::from(AF_UNIX), 1, 0).expect("client");
+    connect(client, String::from("/tmp/tiger-selftest.sock")).expect("connect");
+    assert_eq!(connect(client, String::from("/tmp/tiger-selftest.sock")), Err(EISCONN));
+    assert_eq!(ready(listener, 0x001), Ok(0x001), "a queued connection must poll readable");
+    let server = accept(listener).expect("accept").expect("a connection is queued");
+    assert_eq!(ready(listener, 0x001), Ok(0), "accept drains the queue");
+    // An accepted connection is independent of its listener, as in POSIX.
+    assert_eq!(send(client, b"hi"), Ok(2));
+    assert_eq!(recv(server, &mut out[..2]), Ok(2));
+    assert_eq!(&out[..2], b"hi");
+    close(listener);
+    assert_eq!(send(client, b"still"), Ok(5), "an accepted connection survives its listener");
+    close(server);
+    close(client);
+
+    // Closing a listener *before* accept closes the queued connection, which
+    // wakes the connecting client with EOF instead of leaving it blocked.
+    let listener = socket(u64::from(AF_UNIX), 1, 0).expect("listener");
+    bind(listener, String::from("/tmp/tiger-pending.sock")).expect("bind");
+    listen(listener, 4).expect("listen");
+    let client = socket(u64::from(AF_UNIX), 1, 0).expect("client");
+    connect(client, String::from("/tmp/tiger-pending.sock")).expect("connect");
+    close(listener);
+    assert_eq!(recv(client, &mut out), Ok(0), "closing the listener must close the pending connection");
+    close(client);
+
+    // A peer that goes away wakes a reader with EOF and reports hangup.
+    let (a, b) = pair(u64::from(AF_UNIX), 1, 0).expect("socketpair");
+    close(a);
+    assert_eq!(recv(b, &mut out), Ok(0));
+    assert_ne!(ready(b, 0x010).expect("poll"), 0, "a vanished peer is POLLHUP");
+    close(b);
+
+    assert!(TABLE.lock().iter().all(|endpoint| !endpoint.active), "unix socket self-test leaked an endpoint");
+    crate::log::info!("selftest", "unix sockets: ok (slot reuse, stale ids, EOF, poll, listener teardown)");
 }
