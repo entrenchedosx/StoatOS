@@ -378,6 +378,10 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
             match super::event::take(id)? {
                 Some(value) => {
                     s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(buffer, &value.to_le_bytes()).map_err(|_| EFAULT)?;
+                    // Draining the counter makes room: a writer blocked at the
+                    // limit and an epoll_wait watching for POLLOUT must look
+                    // again (TOS-1.2-E2).
+                    s.wake_io();
                     Ok(8)
                 }
                 None if desc.flags & O_NONBLOCK != 0 => Err(EAGAIN),

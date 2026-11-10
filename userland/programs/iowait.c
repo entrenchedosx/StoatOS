@@ -17,6 +17,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include "check.h"
@@ -209,6 +210,41 @@ static void test_descriptor_reuse(void)
     close(epoll);
 }
 
+/* A blocking writer parked on a full counter must be woken by the read that
+ * makes room (TOS-1.2-E2). Without the wake-up it slept until some unrelated
+ * descriptor event happened to arrive; here nothing else is going on. */
+static void test_blocked_writer_wakes(void)
+{
+    int counter = eventfd(0, 0);
+    CHECK(counter >= 0);
+    CHECK(eventfd_write(counter, 0xfffffffffffffffeULL) == 0);
+    int done[2];
+    CHECK(pipe(done) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        /* The sum would be u64::MAX, which the counter refuses: this blocks. */
+        if (eventfd_write(counter, 1) != 0) {
+            _exit(2);
+        }
+        _exit(write(done[1], "w", 1) == 1 ? 0 : 3);
+    }
+    usleep(150000);
+    struct pollfd watched = {.fd = done[0], .events = POLLIN, .revents = 0};
+    CHECK(poll(&watched, 1, 0) == 0); /* still parked */
+    eventfd_t value = 0;
+    CHECK(eventfd_read(counter, &value) == 0 && value == 0xfffffffffffffffeULL);
+    CHECK(poll(&watched, 1, 3000) == 1); /* the write went through promptly */
+    int status = -1;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(eventfd_read(counter, &value) == 0 && value == 1);
+    printf("iowait: blocked eventfd writer woken by a read\n");
+    close(done[0]);
+    close(done[1]);
+    close(counter);
+}
+
 static void test_edge_triggered(void)
 {
     int epoll = epoll_create1(0);
@@ -294,6 +330,7 @@ int main(void)
     test_event_counter();
     test_epoll_basic();
     test_descriptor_reuse();
+    test_blocked_writer_wakes();
     test_edge_triggered();
     test_timeouts();
     printf("iowait: PASS\n");

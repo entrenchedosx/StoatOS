@@ -117,10 +117,84 @@ static void test_failed_exec_keeps_running(void)
     printf("exectest: single-threaded process may exec\n");
 }
 
+/* Free page frames from /sys/meminfo. */
+static long free_frames(void)
+{
+    int fd = open("/sys/meminfo", O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    char text[1024];
+    ssize_t n = read(fd, text, sizeof text - 1);
+    close(fd);
+    if (n <= 0) {
+        return -1;
+    }
+    text[n] = 0;
+    const char *line = strstr(text, "Frames free:");
+    long frames = -1;
+    if (!line || sscanf(line, "Frames free: %ld", &frames) != 1) {
+        return -1;
+    }
+    return frames;
+}
+
+#define EXEC_ROUNDS 48
+
+/* Repeated exec and repeated failed exec must give every frame back: the
+ * address space an exec replaces is retired and freed by the kernel, and a
+ * failed exec frees the image it loaded. Fixed schedule, bounded rounds. */
+static void test_exec_loops_reclaim_memory(void)
+{
+    long before = free_frames();
+    CHECK(before > 0);
+    for (int round = 0; round < EXEC_ROUNDS; round++) {
+        pid_t child = fork();
+        CHECK(child >= 0);
+        if (child == 0) {
+            char *arguments[] = {"exitcode", "7", NULL};
+            char *environment[] = {NULL};
+            execve("/bin/c-exitcode.elf", arguments, environment);
+            _exit(90);
+        }
+        int status = 0;
+        CHECK(waitpid(child, &status, 0) == child);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 7);
+    }
+    for (int round = 0; round < EXEC_ROUNDS; round++) {
+        pid_t child = fork();
+        CHECK(child >= 0);
+        if (child == 0) {
+            char *arguments[] = {"motd", NULL};
+            char *environment[] = {NULL};
+            /* A text file is not an executable: the call fails and returns. */
+            if (execve("/etc/motd", arguments, environment) == -1 && errno == ENOEXEC) {
+                _exit(5);
+            }
+            _exit(91);
+        }
+        int status = 0;
+        CHECK(waitpid(child, &status, 0) == child);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 5);
+    }
+    /* Reaping and retired-space release run from the kernel's idle loop. */
+    long after = before;
+    for (int wait_round = 0; wait_round < 40; wait_round++) {
+        usleep(50000);
+        after = free_frames();
+        if (after >= before - 8) {
+            break;
+        }
+    }
+    fprintf(stderr, "exectest: exec loops rounds=%d frames before=%ld after=%ld\n", EXEC_ROUNDS * 2, before, after);
+    CHECK(after >= before - 8);
+}
+
 int main(void)
 {
     test_successful_exec();
     test_failed_exec_keeps_running();
+    test_exec_loops_reclaim_memory();
     printf("exectest: PASS\n");
     fflush(stdout);
     return 0;

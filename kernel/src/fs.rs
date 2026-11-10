@@ -175,47 +175,74 @@ pub fn write_file(path: &str, data: &[u8]) -> tiger_vfs::Result<()> {
 
 pub fn truncate(path: &str, size: u64) -> tiger_vfs::Result<()> {
     let id = page_cache::id_for_path(path);
+    // Freeing a cache frame that a live PTE still references would turn the
+    // next user access into a use-after-free, so a mapped file is refused. The
+    // claim also stops a mapping from appearing while the filesystem works: a
+    // plain "is it mapped?" check followed by the change left a window in which
+    // the cache kept pages and a stale size after the file had shrunk.
     if let Some(cache) = id
-        && page_cache::mapped(cache)
+        && !page_cache::begin_exclusive(cache)
     {
-        // Freeing a cache frame that a live PTE still references would turn
-        // the next user access into a use-after-free. Refuse the truncation
-        // until the shared mapping is gone.
         return Err(VfsError::Busy);
     }
-    with(|vfs| vfs.truncate(path, size))?;
+    let result = with(|vfs| vfs.truncate(path, size));
     if let Some(cache) = id {
-        let _ = page_cache::truncate(cache, size);
+        if result.is_ok() {
+            // The claim guarantees no mapping, so this cannot refuse.
+            let truncated = page_cache::truncate(cache, size);
+            debug_assert!(truncated, "claimed file still mapped");
+        }
+        page_cache::end_exclusive(cache);
     }
-    Ok(())
+    result
 }
 
 pub fn remove(path: &str) -> tiger_vfs::Result<()> {
-    if let Some(id) = page_cache::id_for_path(path)
-        && page_cache::mapped(id)
+    let id = page_cache::id_for_path(path);
+    // The cache has no inode identity separate from the name. Keeping the
+    // name while a mapping is live prevents a later file at the same path
+    // from aliasing the old cache frames; the claim keeps it that way while
+    // the filesystem removes the file.
+    if let Some(id) = id
+        && !page_cache::begin_exclusive(id)
     {
-        // The cache has no inode identity separate from the name. Keeping the
-        // name while a mapping is live prevents a later file at the same path
-        // from aliasing the old cache frames.
         return Err(VfsError::Busy);
     }
-    with(|vfs| vfs.remove(path))?;
-    page_cache::invalidate_path(path);
-    Ok(())
+    let result = with(|vfs| vfs.remove(path));
+    if result.is_ok() {
+        page_cache::invalidate_path(path);
+    }
+    if let Some(id) = id {
+        page_cache::end_exclusive(id);
+    }
+    result
 }
 
 pub fn rename(old: &str, new: &str) -> tiger_vfs::Result<()> {
-    for path in [old, new] {
-        if let Some(id) = page_cache::id_for_path(path)
-            && page_cache::mapped(id)
-        {
-            return Err(VfsError::Busy);
+    let mut claimed = [None, None];
+    for (slot, path) in [old, new].into_iter().enumerate() {
+        if slot == 1 && old == new {
+            continue;
+        }
+        if let Some(id) = page_cache::id_for_path(path) {
+            if !page_cache::begin_exclusive(id) {
+                for id in claimed.into_iter().flatten() {
+                    page_cache::end_exclusive(id);
+                }
+                return Err(VfsError::Busy);
+            }
+            claimed[slot] = Some(id);
         }
     }
-    with(|vfs| vfs.rename(old, new))?;
-    page_cache::invalidate_path(new);
-    page_cache::rename_path(old, new);
-    Ok(())
+    let result = with(|vfs| vfs.rename(old, new));
+    if result.is_ok() {
+        page_cache::invalidate_path(new);
+        page_cache::rename_path(old, new);
+    }
+    for id in claimed.into_iter().flatten() {
+        page_cache::end_exclusive(id);
+    }
+    result
 }
 
 pub fn metadata(path: &str) -> tiger_vfs::Result<Metadata> {
