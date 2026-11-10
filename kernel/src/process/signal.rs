@@ -69,7 +69,7 @@ pub(super) struct Action {
 }
 
 impl Action {
-    const DEFAULT: Self = Self { handler: SIG_DFL, mask: 0, flags: 0 };
+    pub(super) const DEFAULT: Self = Self { handler: SIG_DFL, mask: 0, flags: 0 };
 }
 
 /// Per-process signal state, held by the leader task.

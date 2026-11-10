@@ -3,7 +3,9 @@
 // tiger-stack: 96
 #include "check.h"
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void invalid_handles(void)
@@ -164,10 +166,30 @@ static void pipes(void)
     CHECK(read(p[0], buffer, 16) == 0); /* every writer closed: end of file, not a hang */
     CHECK(close(p[0]) == 0);
 
+    /* A broken pipe raises SIGPIPE as well as returning EPIPE. With the signal
+     * ignored the write reports the error; with the default disposition it ends
+     * the process with status 128+13, exactly as POSIX specifies. */
+    CHECK(signal(SIGPIPE, SIG_IGN) != SIG_ERR);
     CHECK(pipe(p) == 0);
     CHECK(close(p[0]) == 0);
     CHECK_FAILS(write(p[1], "x", 1), EPIPE); /* no reader */
     CHECK(close(p[1]) == 0);
+
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        signal(SIGPIPE, SIG_DFL);
+        int dead[2];
+        if (pipe(dead) != 0 || close(dead[0]) != 0) {
+            _exit(1);
+        }
+        write(dead[1], "x", 1); /* the default action terminates this process */
+        _exit(2);
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WEXITSTATUS(status) == 141); /* 128 + SIGPIPE */
+    CHECK(signal(SIGPIPE, SIG_DFL) != SIG_ERR);
 
     /* A pipe accepts exactly its capacity at once. A write that would not fit
      * blocks until a reader makes room; the runner exercises that with real

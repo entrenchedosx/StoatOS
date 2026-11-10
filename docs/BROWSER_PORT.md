@@ -16,10 +16,11 @@ requirement was unchanged, so no browser source was fetched. The 1.1 update belo
 
 **1.1 update (10 November 2026).** ABI 1.7 adds a bounded coherent page cache and shared
 writable regular-file mappings with `msync`/`fsync`; ABI 1.8 adds `fork` with COW private
-memory; ABI 1.9 adds AF_UNIX stream sockets and `socketpair`, both guest-tested. Still
-missing for a browser are descriptor passing (`SCM_RIGHTS`/`sendmsg`), `poll` on pipes and
-other non-socket descriptors, `exec`, `madvise`/`mremap`, per-file inode lifetime, and the
-existing TLS/libm/locale/toolchain/disk blockers. No browser source was downloaded.
+memory; ABI 1.9 adds AF_UNIX stream sockets and `socketpair`; ABI 1.11 adds `execve`,
+`SCM_RIGHTS` descriptor passing over `sendmsg`/`recvmsg`, `SIGPIPE`, `poll` on every
+descriptor type, `eventfd` and `epoll` — all guest-tested. Still missing for a browser are
+`madvise`/`mremap`, per-file inode lifetime, process groups and job control, dynamic TLS,
+and the existing libm/locale/toolchain/disk blockers. No browser source was downloaded.
 
 ## 1. Which browser, which revision
 
@@ -63,12 +64,12 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 | --- | --- | --- | --- | --- |
 | Address space | tens of GB of virtual reservations (PartitionAlloc, V8 pointer-compression cage), demand paging, large `mmap` | 128 TiB canonical lower half, 96 TiB VMA arena, demand paging, 16 GiB single reservation, 256 VMAs per process; a touched page costs one frame, an untouched one costs nothing (`vmtest`) | still no per-process address-space accounting limit or overcommit policy; a deliberate large `mmap` is refused at 16 GiB per call | Yes (guest tests) |
 | `mmap` family | file-backed, shared, fixed, `madvise`, `mremap` | anonymous private/shared, `MAP_FIXED`, private snapshots and coherent shared regular-file mappings up to 64 MiB; `msync`/`fsync`; mapped paths are `EBUSY` for truncate/rename/unlink | `madvise`, `mremap`, more than 64 MiB from one file, inode lifetime across rename/unlink | Yes (guest tests) |
-| Process model | multi-process, fork or a spawn mode, process groups | `SPAWNV` with argv/environment/cwd/descriptor map; COW `fork` from a single-threaded leader; 128 process leaders and 512 tasks; no `exec`, process groups or job control | `exec` for the browser's zygote/relaunch paths, process groups, credentials | Yes (guest test) |
+| Process model | multi-process, fork or a spawn mode, process groups | `SPAWNV` with argv/environment/cwd/descriptor map; COW `fork` from a single-threaded leader; `execve` with argv/env and close-on-exec; 128 process leaders and 512 tasks; no process groups or job control | process groups and job control for zygote/relaunch and renderer sandboxing, credentials | Yes (guest test) |
 | Threads | dozens of threads per process, TLS, futex, condvars | up to 64 per process, 512 tasks system-wide; pthreads, futex and semaphores work; **static local-exec TLS only** (no dynamic TLS) | dynamic TLS if any shared object is ever used; per-thread CPU affinity and scheduling policies | Yes (guest tests) |
-| Shared memory and IPC | cross-process shared memory, Unix sockets or pipes with descriptor passing (Mojo) | named shared memory, anonymous shared mappings, pipes, IPv4 sockets, AF_UNIX stream sockets and `socketpair` (64 endpoints, 64 KiB queues) | `SCM_RIGHTS`/`sendmsg` descriptor passing, process-shared mutex/condvar, Mojo-style message pipes, `poll` on pipes | Yes (guest test) |
-| Signals | `SIGSEGV` handlers, `SIGCHLD`, `SIGTERM`, `SIGPIPE` | process-wide dispositions/mask, handler frames and return trampoline, blocked signals, `SIGSEGV` repair, `SIGCHLD`; no `SIGPIPE` generation, alternate stack, `SA_SIGINFO`, queued signals, `SIGSTOP`/`SIGCONT` or timer signals | `SIGPIPE`, alternate stacks, `sigqueue`, job-control stop/continue, universal interrupted-syscall `EINTR` | Yes (guest test) |
-| File descriptors | thousands | 128 per process, 1024 shared descriptions, 64 pipes | raise the limits further and add `eventfd`/`timerfd`-style objects | Yes |
-| Event loop | `epoll`, `eventfd`, `timerfd` (or `poll`) | `poll` on IPv4 and AF_UNIX sockets only | `poll` on pipes/files/terminals, an `eventfd`-like object, edge-triggered readiness | Yes |
+| Shared memory and IPC | cross-process shared memory, Unix sockets or pipes with descriptor passing (Mojo) | named shared memory, anonymous shared mappings, pipes, IPv4 sockets, AF_UNIX stream sockets and `socketpair` (64 endpoints, 64 KiB queues), `SCM_RIGHTS` descriptor passing over `sendmsg`/`recvmsg` with a 64-description per-message cap and leak-free teardown | process-shared mutex/condvar, Mojo-style message pipes, descriptor passing over pipes | Yes (guest test) |
+| Signals | `SIGSEGV` handlers, `SIGCHLD`, `SIGTERM`, `SIGPIPE` | process-wide dispositions/mask, handler frames and return trampoline, blocked signals, `SIGSEGV` repair, `SIGCHLD`, `SIGPIPE` on pipe/socket writes with no reader (`MSG_NOSIGNAL` suppresses it, default action is death with status 141); no alternate stack, `SA_SIGINFO`, queued signals, `SIGSTOP`/`SIGCONT` or timer signals | alternate stacks, `sigqueue`, job-control stop/continue, universal interrupted-syscall `EINTR` | Yes (guest test) |
+| File descriptors | thousands | 128 per process, 1024 shared descriptions, 64 pipes, 64 event counters and 128 readiness sets | raise the limits further, add `timerfd`/`signalfd`, `dup3`/`pipe2` flags | Yes (guest test) |
+| Event loop | `epoll`, `eventfd`, `timerfd` (or `poll`) | `poll` on every descriptor type (sockets, pipes, files, directories, terminals) with timeouts, `eventfd` counters, `epoll` with level and edge triggering, shared `poll`/`epoll` readiness | `timerfd`, `signalfd`, `epoll` on regular files as Chromium expects (it uses level-triggered sockets for most of this) | Yes (guest test) |
 | C/C++ runtime | libc++/libc++abi, libunwind (or no exceptions), `<atomic>`, TLS | libc++ subset **works** (section 2); no exceptions, no RTTI, no locales, no iostream | decide Chromium's needs against the build it ships (it is built without exceptions and RTTI, with its own libc++ checkout) | Yes (guest test) |
 | libm / wide characters / locale | ICU, `sin`/`cos`/`pow`/`exp`, wide strings | none (4 functions in `libm`) | a real libm, `wchar` functions | Yes |
 | Networking | TCP, UDP, DNS, non-blocking sockets, `poll` | TCP/UDP/ICMP, DHCP, DNS, BSD sockets, `poll` (ABI 1.2) | verified only with plain HTTP to QEMU's user network | Yes |
@@ -89,10 +90,10 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
    semantics.
 3. **A GN/Ninja target for TigerOS** and a cross sysroot, plus building Chromium's own tools on a supported host.
 4. **IPC and shared memory** between browser, renderer and GPU/network processes: shared memory, AF_UNIX sockets and
-   `socketpair` exist, but Mojo also needs `SCM_RIGHTS` descriptor passing, `sendmsg`/`recvmsg` and process-shared
-   synchronization.
-5. **Signals, `poll` on every descriptor type, more descriptors and threads.** A verified signal subset now exists; `SIGPIPE`,
-   alternate stacks, cancellation and `EINTR` on every blocking descriptor still need work.
+   `socketpair`, `sendmsg`/`recvmsg` and `SCM_RIGHTS` descriptor passing exist, so Mojo's bootstrap channel can be
+   expressed; what remains is process-shared synchronization (mutex/condvar in shared memory).
+5. **Signals, `poll` on every descriptor type, more descriptors and threads.** A verified signal subset now exists, including
+   `SIGPIPE`; alternate stacks, signal queues, job-control stop/continue and `EINTR` on every blocking descriptor still need work.
 6. **TLS with certificate validation, secure randomness and trusted time.** Until these exist HTTPS cannot be claimed; the Terminal's
    `httpget` speaks plain HTTP only.
 7. **libm, wide characters and locale support** (Chromium ships ICU, but its builds assume these C library pieces).
@@ -104,8 +105,7 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 2. Extend the memory model: `madvise`/`mremap`, inode-stable mappings, a per-call file map above 64 MiB and an overcommit
    policy. Reserved-but-untouched ranges, demand paging, a 128 TiB window, `MAP_FIXED` and coherent shared file mappings are
    already in place; descriptors and threads are now 128 and 64.
-3. Add `SCM_RIGHTS`/`sendmsg`/`recvmsg` descriptor passing, `poll` on pipes and `eventfd`-style objects, then `exec` and
-   process groups.
+3. Add process groups, job control and `timerfd`, then the remaining signals work (alternate stacks, `SA_SIGINFO`).
 4. Add `getrandom` backed by `RDRAND` mixed with timer jitter, then port a certificate-validating TLS stack (BoringSSL ships with
    Chromium; a smaller library such as mbedTLS or BearSSL can prove the path first) and a CA bundle; test against a local HTTPS
    server and prove invalid certificates are rejected.

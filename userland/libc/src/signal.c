@@ -10,7 +10,10 @@
 
 sighandler_t signal(int number, sighandler_t handler)
 {
-    long previous = tiger_syscall(TIGER_SYS_SIGACTION, number, (long)handler, 0, 0);
+    /* The six-argument form is required: SIGACTION reads r8 as the optional
+     * "previous action" pointer, and the plain four-argument trap leaves r8
+     * holding whatever the compiler last put there. */
+    long previous = tiger_syscall6(TIGER_SYS_SIGACTION, number, (long)handler, 0, 0, 0, 0);
     if (previous < 0) {
         errno = (int)-previous;
         return SIG_ERR;

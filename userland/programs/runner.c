@@ -166,7 +166,7 @@ static void test_arguments_environment_cwd(void)
     int ok = ran && c.status == 0 && contains(&c, "argc=5\n") && contains(&c, "argv[0]=[/bin/c-args.elf]\n") &&
              contains(&c, "argv[1]=[one]\n") && contains(&c, "argv[2]=[two words]\n") && contains(&c, "argv[3]=[]\n") &&
              contains(&c, "argv[4]=[last]\n") && contains(&c, "argv[argc]=NULL\n") && contains(&c, "TIGER_TEST=[hello env]\n") &&
-             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.9 features=0x3ffff\n");
+             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.11 features=0x1fffff\n");
     char why[300];
     explain(&c, why, sizeof why);
     report("arguments-environment-cwd", ok, "%s", why);
@@ -884,6 +884,31 @@ static void test_persistence(void)
 }
 
 /* A default-fatal signal must end only the process that received it. */
+/*
+ * exectest forks, and the child replaces its image with c-execchild.elf. Both
+ * programs write to the captured pipe, so the child's own report is part of the
+ * output this check inspects: the image really changed, the arguments and
+ * environment arrived, the inherited descriptor survived, and the close-on-exec
+ * descriptor did not.
+ */
+static void test_exec(void)
+{
+    Capture c;
+    int ran = run("exectest", NULL, NULL, NULL, -1, &c) == 0;
+    int ok = ran && c.status == 0 && contains(&c, "execchild: image=execchild") && contains(&c, "execchild: argv[0]=[execchild]") &&
+             contains(&c, "execchild: argv[1]=[second]") && contains(&c, "execchild: env=[42]") &&
+             contains(&c, "execchild: inherited=[hello] n=5") && contains(&c, "execchild: cloexec=closed") &&
+             contains(&c, "execchild: counter=1") && contains(&c, "exectest: child pid=") && contains(&c, "status=7") &&
+             contains(&c, "exectest: failed exec reported ENOENT") && contains(&c, "exectest: non-executable image reported ENOEXEC");
+    char why[300];
+    explain(&c, why, sizeof why);
+    if (!ok) {
+        /* The whole capture, so a missing line is visible in the log. */
+        fprintf(stderr, "ctest: execve capture: %s\n", c.text);
+    }
+    report("execve", ok, "%s", why);
+}
+
 static void test_signal_termination(void)
 {
     char *arguments[] = {(char *)"unhandled", NULL};
@@ -898,8 +923,8 @@ int main(void)
 {
     printf("ctest: START pid=%d\n", getpid());
     struct tiger_abi_info info;
-    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 9 && info.features == 0x3ffff, "major=%lu minor=%lu features=%#lx",
-           (unsigned long)info.major, (unsigned long)info.minor, (unsigned long)info.features);
+    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 11 && info.features == 0x1fffff,
+           "major=%lu minor=%lu features=%#lx", (unsigned long)info.major, (unsigned long)info.minor, (unsigned long)info.features);
     mkdir("/home/tiger/ctest", 0755);
     if (access(PERSIST_FILE, F_OK) == 0) {
         test_persistence();
@@ -919,6 +944,9 @@ int main(void)
         test_program("vmtest", "vmtest PASS");
         test_program("cachetest", "cachetest PASS");
         test_program("forktest", "forktest PASS");
+        test_exec();
+        test_program("fdpass", "fdpass: PASS");
+        test_program("iowait", "iowait: PASS");
         test_program("unixsockettest", "unixsockettest PASS");
         test_program("sigtest", "sigtest PASS");
         test_signal_termination();

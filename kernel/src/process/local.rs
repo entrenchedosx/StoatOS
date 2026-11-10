@@ -17,16 +17,32 @@ use crate::sync::SpinLock;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
+use tiger_fd::DescId;
 use tiger_protocol::abi::{errno::*, net::AF_UNIX};
 
 pub const LOCAL_FLAG: u32 = 0x8000_0000;
 const MAX_ENDPOINTS: usize = 64;
 const MAX_RX: usize = 64 * 1024;
+/// Descriptors that may wait in one endpoint's receive queue. A sender blocks
+/// with `EAGAIN` beyond this, so a process that never reads cannot make the
+/// kernel hold an unbounded number of references.
+const MAX_INFLIGHT_RIGHTS: usize = 64;
 /// The slot index occupies the low bits of an id; the remaining bits are the
 /// generation of that slot's occupancy.
 const SLOT_BITS: u32 = 6;
 const SLOT_MASK: u32 = (1 << SLOT_BITS) - 1;
 const GENERATION_MASK: u32 = 0x7FFF_FFFF >> SLOT_BITS;
+
+/// Descriptors sent with one `sendmsg` and not yet collected by a `recvmsg`.
+/// `at` is the stream position of the message's first byte; `empty` marks a
+/// message that carried no bytes at all, which is legal for a pure
+/// `SCM_RIGHTS` transfer.
+#[derive(Clone, Copy, Debug)]
+struct PendingRights {
+    at: u64,
+    empty: bool,
+    desc: DescId,
+}
 
 #[derive(Debug)]
 struct Endpoint {
@@ -35,8 +51,17 @@ struct Endpoint {
     peer: Option<u32>,
     rx: Vec<u8>,
     head: usize,
+    /// Bytes appended to this endpoint's buffer, ever.
+    rx_total: u64,
+    /// Bytes the reader has consumed.
+    consumed: u64,
+    /// Descriptors in flight, with the stream position that delivers them.
+    rights: VecDeque<PendingRights>,
     write_closed: bool,
     read_closed: bool,
+    /// The peer existed and has gone away. Sending now reports `EPIPE` (and
+    /// `SIGPIPE`), while a socket that was never connected reports `ENOTCONN`.
+    disconnected: bool,
     listening: bool,
     pending: VecDeque<u32>,
     path: Option<String>,
@@ -91,8 +116,12 @@ fn fresh(generation: u32, peer: Option<u32>, path: Option<String>, listening: bo
         peer,
         rx: Vec::new(),
         head: 0,
+        rx_total: 0,
+        consumed: 0,
+        rights: VecDeque::new(),
         write_closed: false,
         read_closed: false,
+        disconnected: false,
         listening,
         pending: VecDeque::new(),
         path,
@@ -230,54 +259,124 @@ pub fn accept(id: u32) -> Result<Option<u32>, i64> {
     }
 }
 
-pub fn send(id: u32, data: &[u8]) -> Result<usize, i64> {
-    let mut table = TABLE.lock();
-    let index = lookup(&table, id).ok_or(EBADF)?;
-    let peer_id = {
-        let endpoint = &table[index];
-        if endpoint.write_closed {
-            return Err(EPIPE);
-        }
-        endpoint.peer.ok_or(ENOTCONN)?
+/// Appends `data` to the peer's buffer. `all` requires the whole buffer to
+/// fit, which a descriptor-carrying message needs: its ancillary data is
+/// delivered with the first byte, so a truncated write would attach the
+/// descriptors to the wrong message.
+fn append(table: &mut [Endpoint], id: u32, data: &[u8], all: bool) -> Result<usize, i64> {
+    let index = lookup(table, id).ok_or(EBADF)?;
+    let peer_id = match table[index].peer {
+        Some(peer) => peer,
+        // A shut-down end or a peer that closed is a broken pipe; a socket that
+        // never connected is not.
+        None if table[index].write_closed || table[index].disconnected => return Err(EPIPE),
+        None => return Err(ENOTCONN),
     };
-    let peer_index = lookup(&table, peer_id).ok_or(EPIPE)?;
+    let peer_index = lookup(table, peer_id).ok_or(EPIPE)?;
     let peer = &mut table[peer_index];
     if peer.read_closed {
         return Err(EPIPE);
     }
     let space = MAX_RX.saturating_sub(rx_len(peer));
-    if space == 0 {
+    if space == 0 || (all && space < data.len()) {
         return Err(EAGAIN);
     }
     let count = data.len().min(space);
     peer.rx.try_reserve(count).map_err(|_| ENOMEM)?;
     peer.rx.extend_from_slice(&data[..count]);
+    peer.rx_total += count as u64;
+    Ok(count)
+}
+
+pub fn send(id: u32, data: &[u8]) -> Result<usize, i64> {
+    let mut table = TABLE.lock();
+    append(&mut table, id, data, false)
+}
+
+/// Sends `data` with `rights` descriptors attached. The caller has already
+/// taken a reference for each descriptor; on failure it must release them.
+/// Everything or nothing is sent, so a descriptor is never separated from the
+/// bytes that carry it.
+pub fn sendmsg(id: u32, data: &[u8], rights: &[DescId]) -> Result<usize, i64> {
+    if data.len() > MAX_RX {
+        return Err(EMSGSIZE);
+    }
+    let mut table = TABLE.lock();
+    let index = lookup(&table, id).ok_or(EBADF)?;
+    // The peer's position is where the message's first byte will land.
+    let peer_index = match table[index].peer {
+        Some(peer) => lookup(&table, peer).ok_or(EPIPE)?,
+        None if table[index].write_closed || table[index].disconnected => return Err(EPIPE),
+        None => return Err(ENOTCONN),
+    };
+    // Both limits are checked before anything is appended, so a refused
+    // message never leaves half of itself in the stream.
+    if table[peer_index].rights.len() + rights.len() > MAX_INFLIGHT_RIGHTS {
+        return Err(EAGAIN);
+    }
+    table[peer_index].rights.try_reserve(rights.len()).map_err(|_| ENOMEM)?;
+    let at = table[peer_index].rx_total;
+    let empty = data.is_empty();
+    let count = append(&mut table, id, data, true)?;
+    if !rights.is_empty() {
+        for &desc in rights {
+            table[peer_index].rights.push_back(PendingRights { at, empty, desc });
+        }
+    }
     Ok(count)
 }
 
 pub fn recv(id: u32, output: &mut [u8]) -> Result<usize, i64> {
+    recvmsg(id, output, 0).map(|(count, _, _)| count)
+}
+
+/// Receives data and up to `max_rights` attached descriptors. Returns the byte
+/// count, the descriptors (each with a reference the caller now owns) and
+/// whether more descriptors were eligible than `max_rights` allowed.
+pub fn recvmsg(id: u32, output: &mut [u8], max_rights: usize) -> Result<(usize, Vec<DescId>, bool), i64> {
     let mut table = TABLE.lock();
     let index = lookup(&table, id).ok_or(EBADF)?;
-    let (peer_id, available) = {
+    let (peer_id, available, deliverable) = {
         let endpoint = &table[index];
         if endpoint.read_closed {
-            return Ok(0);
+            return Ok((0, Vec::new(), false));
         }
-        (endpoint.peer, rx_len(endpoint))
+        let deliverable = endpoint.rights.iter().filter(|rights| delivery_due(rights, endpoint.consumed)).count();
+        (endpoint.peer, rx_len(endpoint), deliverable)
     };
-    if available == 0 {
+    if available == 0 && deliverable == 0 {
         let peer_open = peer_id.and_then(|peer| lookup(&table, peer)).is_some_and(|peer| !table[peer].write_closed);
-        return if peer_open { Err(EAGAIN) } else { Ok(0) };
+        return if peer_open { Err(EAGAIN) } else { Ok((0, Vec::new(), false)) };
     }
     let endpoint = &mut table[index];
     let count = output.len().min(available);
     output[..count].copy_from_slice(&endpoint.rx[endpoint.head..endpoint.head + count]);
     endpoint.head += count;
+    endpoint.consumed += count as u64;
     if endpoint.head > 4096 && endpoint.head * 2 > endpoint.rx.len() {
         endpoint.rx.drain(..endpoint.head);
         endpoint.head = 0;
     }
-    Ok(count)
+    let mut rights = Vec::new();
+    let mut truncated = false;
+    while let Some(front) = endpoint.rights.front() {
+        if !delivery_due(front, endpoint.consumed) {
+            break;
+        }
+        if rights.len() == max_rights {
+            truncated = true;
+            break;
+        }
+        let front = endpoint.rights.pop_front().expect("checked above");
+        rights.push(front.desc);
+    }
+    Ok((count, rights, truncated))
+}
+
+/// A message's descriptors become visible once the reader has consumed its
+/// first byte (or immediately, for a message that carried no bytes).
+fn delivery_due(rights: &PendingRights, consumed: u64) -> bool {
+    if rights.empty { consumed >= rights.at } else { consumed > rights.at }
 }
 
 pub fn ready(id: u32, events: i16) -> Result<i16, i64> {
@@ -298,7 +397,8 @@ pub fn ready(id: u32, events: i16) -> Result<i16, i64> {
         return Ok(result & events);
     }
     let peer = endpoint.peer.and_then(|peer| lookup(&table, peer)).map(|peer| &table[peer]);
-    if rx_len(endpoint) != 0 || endpoint.read_closed || peer.is_none_or(|peer| peer.write_closed) {
+    let rights_waiting = endpoint.rights.front().is_some_and(|rights| delivery_due(rights, endpoint.consumed));
+    if rx_len(endpoint) != 0 || rights_waiting || endpoint.read_closed || peer.is_none_or(|peer| peer.write_closed) {
         result |= POLLIN;
     }
     if !endpoint.write_closed && peer.is_some_and(|peer| !peer.read_closed) {
@@ -340,15 +440,17 @@ pub fn peer_path(id: u32) -> Option<String> {
 
 /// Destroys one endpoint, releases its buffers and disconnects its peer. The
 /// table lock is held for the whole operation so a concurrent send cannot write
-/// into a released slot.
-pub fn close(id: u32) {
+/// into a released slot. Descriptors that were in flight to a reader that will
+/// never run are returned: the caller still owns their references and must
+/// release them.
+pub fn close(id: u32) -> Vec<DescId> {
     let mut table = TABLE.lock();
-    close_locked(&mut table, id);
+    close_locked(&mut table, id)
 }
 
-fn close_locked(table: &mut Vec<Endpoint>, id: u32) {
-    let Some(index) = lookup(table, id) else { return };
-    let (peer, pending) = {
+fn close_locked(table: &mut Vec<Endpoint>, id: u32) -> Vec<DescId> {
+    let Some(index) = lookup(table, id) else { return Vec::new() };
+    let (peer, pending, mut released) = {
         let endpoint = &mut table[index];
         let peer = endpoint.peer.take();
         let pending: Vec<u32> = endpoint.pending.drain(..).collect();
@@ -361,16 +463,19 @@ fn close_locked(table: &mut Vec<Endpoint>, id: u32) {
         // up to `MAX_RX` of kernel heap until the machine reboots.
         endpoint.rx = Vec::new();
         endpoint.head = 0;
-        (peer, pending)
+        let released: Vec<DescId> = endpoint.rights.drain(..).map(|rights| rights.desc).collect();
+        (peer, pending, released)
     };
     if let Some(peer_index) = peer.and_then(|peer| lookup(table, peer)) {
         table[peer_index].peer = None;
+        table[peer_index].disconnected = true;
     }
     // A pending connection whose listener goes away is closed too, which tells
     // the connecting client that nobody will ever accept it.
     for pending in pending {
-        close_locked(table, pending);
+        released.extend(close_locked(table, pending));
     }
+    released
 }
 
 /// Boot-time self-test for the endpoint table. Runs before any userspace

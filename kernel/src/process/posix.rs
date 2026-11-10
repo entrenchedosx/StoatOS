@@ -111,8 +111,59 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
         sys::PIPE => pipe(s, leader, a),
         sys::CLOCK_GETTIME => clock_gettime(s, a),
         sys::FCNTL => fcntl(s, leader, a),
+        sys::EXECVE => execve(s, i, leader, a),
         _ => Err(ENOSYS),
     }
+}
+
+/// `EXECVE(spec)`: replaces the caller's image. The request is the same
+/// [`SpawnSpec`] block SPAWNV uses, so one libc helper builds both; the
+/// descriptor map is refused rather than ignored, because exec keeps the
+/// existing table and silently dropping a map would misrepresent it.
+fn execve(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    if a[1] != SPAWN_SPEC_BYTES as u64 {
+        return Err(EINVAL);
+    }
+    let mut raw = [0u8; SPAWN_SPEC_BYTES];
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_in(a[0], &mut raw).map_err(|_| EFAULT)?;
+    let spec = SpawnSpec::from_bytes(&raw);
+    if spec.flags != 0 || spec.map_count != 0 || spec.map_ptr != 0 {
+        return Err(EINVAL);
+    }
+    let path = user_path(s, spec.path_ptr, spec.path_len)?;
+    let argc = usize::try_from(spec.argc).map_err(|_| E2BIG)?;
+    let envc = usize::try_from(spec.envc).map_err(|_| E2BIG)?;
+    if argc == 0 {
+        return Err(EINVAL);
+    }
+    if argc > abi::MAX_ARGS || envc > abi::MAX_ENV || spec.argv_len.saturating_add(spec.env_len) > abi::MAX_ARG_BYTES as u64 {
+        return Err(E2BIG);
+    }
+    let argv_block = user_bytes(s, spec.argv_ptr, spec.argv_len)?;
+    let env_block = user_bytes(s, spec.env_ptr, spec.env_len)?;
+    let argv: Vec<Vec<u8>> = tiger_fd::split_block(&argv_block, argc)?.into_iter().map(<[u8]>::to_vec).collect();
+    let env: Vec<Vec<u8>> = tiger_fd::split_block(&env_block, envc)?.into_iter().map(<[u8]>::to_vec).collect();
+    let cwd = if spec.cwd_len == 0 { None } else { Some(user_path(s, spec.cwd_ptr, spec.cwd_len)?) };
+    let name = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string();
+    s.defer_fs(
+        i,
+        Box::new(move || {
+            let image = crate::fs::with(|vfs| {
+                let meta = vfs.metadata(&path).map_err(fs_error)?;
+                if meta.kind != NodeKind::File {
+                    return Err(EISDIR);
+                }
+                if meta.size > MAX_EXECUTABLE_BYTES {
+                    return Err(-8);
+                }
+                vfs.read_file(&path).map_err(fs_error)
+            });
+            match image {
+                Ok(image) => FsOutcome::Exec { name, image, argv, env, cwd },
+                Err(code) => FsOutcome::Done(Err(code)),
+            }
+        }),
+    )
 }
 
 /// `MSYNC(addr, len, flags)`: write dirty page-cache pages covering a shared
@@ -313,10 +364,30 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
                 PipeIo::Eof => Ok(0),
                 PipeIo::WouldBlock if desc.flags & O_NONBLOCK != 0 => Err(EAGAIN),
                 PipeIo::WouldBlock => block(s, i, flow),
-                PipeIo::Broken => Err(EPIPE),
+                PipeIo::Broken => {
+                    s.raise(leader, super::signal::SIGPIPE);
+                    Err(EPIPE)
+                }
             }
         }
-        Object::ConsoleOut { .. } | Object::PipeWrite { .. } | Object::Socket { .. } => Err(EBADF),
+        Object::Event { id } => {
+            // An event counter is read as one little-endian `u64`.
+            if want < 8 {
+                return Err(EINVAL);
+            }
+            match super::event::take(id)? {
+                Some(value) => {
+                    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(buffer, &value.to_le_bytes()).map_err(|_| EFAULT)?;
+                    Ok(8)
+                }
+                None if desc.flags & O_NONBLOCK != 0 => Err(EAGAIN),
+                None => block(s, i, flow),
+            }
+        }
+        // A socket is a descriptor like any other: read() and recv() are the
+        // same operation, which is what portable code assumes.
+        Object::Socket { id } => super::sockets::read_socket(s, i, leader, flow, id, buffer, want, desc.flags),
+        Object::ConsoleOut { .. } | Object::PipeWrite { .. } | Object::Epoll { .. } => Err(EBADF),
         // Shared memory is accessed through its mapping, not read/write.
         Object::Shm { .. } => Err(EINVAL),
     }
@@ -387,9 +458,32 @@ fn write(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
             }
             PipeIo::WouldBlock if desc.flags & O_NONBLOCK != 0 => Err(EAGAIN),
             PipeIo::WouldBlock => block(s, i, flow),
-            PipeIo::Broken | PipeIo::Eof => Err(EPIPE),
+            // A pipe nobody reads generates SIGPIPE as well as EPIPE; whether
+            // that ends the process is the disposition's business.
+            PipeIo::Broken | PipeIo::Eof => {
+                s.raise(leader, super::signal::SIGPIPE);
+                Err(EPIPE)
+            }
         },
-        Object::ConsoleIn | Object::Dir { .. } | Object::PipeRead { .. } | Object::Socket { .. } => Err(EBADF),
+        Object::Event { id } => {
+            if bytes.len() < 8 {
+                return Err(EINVAL);
+            }
+            let value = u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes"));
+            match super::event::add(id, value) {
+                Ok(()) => {
+                    s.wake_io();
+                    Ok(8)
+                }
+                Err(EAGAIN) if desc.flags & O_NONBLOCK != 0 => Err(EAGAIN),
+                // The counter is at its limit; a blocking writer waits for a
+                // reader to drain it, exactly as it would for a full pipe.
+                Err(EAGAIN) => block(s, i, flow),
+                Err(code) => Err(code),
+            }
+        }
+        Object::Socket { id } => super::sockets::send_bytes(s, i, leader, flow, id, &bytes, desc.flags),
+        Object::ConsoleIn | Object::Dir { .. } | Object::PipeRead { .. } | Object::Epoll { .. } => Err(EBADF),
         Object::Shm { .. } => Err(EINVAL),
     }
 }

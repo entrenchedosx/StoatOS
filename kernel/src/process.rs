@@ -27,6 +27,7 @@ use x86_64::{
     structures::paging::PhysFrame,
 };
 
+mod event;
 mod ksched;
 pub(crate) mod local;
 mod posix;
@@ -290,6 +291,10 @@ struct Scheduler {
     next_job: u64,
     /// Open-file descriptions and pipes shared by every process.
     files: tiger_fd::OpenFiles,
+    /// Address spaces replaced by `EXECVE` whose CR3 may still be the active
+    /// one. They are dropped by the desktop's housekeeping pass, outside the
+    /// scheduler lock and after the CPU has moved to another space.
+    retired: Vec<AddressSpace>,
 }
 
 /// What a new process starts with besides its executable image.
@@ -319,13 +324,149 @@ impl SpawnOptions {
     }
 }
 
+/// A freshly loaded executable image, ready to become (or replace) a process.
+struct LoadedImage {
+    space: AddressSpace,
+    entry: u64,
+    rsp: u64,
+    tls: (u64, u64),
+    fs_base: u64,
+    tls_template: Option<TlsTemplate>,
+}
+
+/// The text a [`Scheduler::load_image`] failure is reported with; `spawn_error_code`
+/// maps it back to the errno a SPAWNV caller sees.
+fn loader_text(code: i64) -> &'static str {
+    match code {
+        -8 => "invalid ELF64 executable",
+        -7 => "arguments too large for the stack",
+        -14 => "write the initial stack",
+        _ => "out of memory",
+    }
+}
+
 impl Scheduler {
+    /// Loads `image` into a fresh address space with the System V initial
+    /// stack. Shared by process creation and `EXECVE`; nothing is recorded in
+    /// the task table, so a failure leaves the caller unchanged.
+    fn load_image(&self, image: &[u8], argv: &[Vec<u8>], env: &[Vec<u8>]) -> Result<LoadedImage, i64> {
+        const ENOEXEC: i64 = -8;
+        const E2BIG: i64 = -7;
+        const ENOMEM: i64 = -12;
+        let elf = tiger_elf::parse(image).map_err(|_| ENOEXEC)?;
+        let mut space = AddressSpace::new(self.kernel_root).map_err(|_| ENOMEM)?;
+        for seg in &elf.segments {
+            let start = seg.vaddr & !4095;
+            // The validator bounds this already; keep the loader free of
+            // arithmetic that a malformed image could turn into a panic.
+            let segment_end = seg.vaddr.checked_add(seg.memory_size).ok_or(ENOEXEC)?;
+            let rounded_end = segment_end.checked_add(4095).ok_or(ENOEXEC)?;
+            let pages = (rounded_end - start) / 4096;
+            if pages != 0 {
+                space.map(start, pages, seg.writable(), seg.executable()).map_err(|_| ENOMEM)?;
+            }
+            space.load_segment(seg.vaddr, seg.data);
+        }
+        // The main stack (64 KiB unless the image asks for another size with
+        // PT_GNU_STACK) has unmapped pages above and below it. The arguments
+        // and environment sit at its top in the System V layout.
+        let stack_bytes = elf.stack_bytes.unwrap_or(tiger_protocol::abi::DEFAULT_STACK_BYTES);
+        space.map(STACK_TOP - stack_bytes, stack_bytes / 4096, true, false).map_err(|_| ENOMEM)?;
+        let arguments: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
+        let environment: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();
+        let initial = tiger_fd::stack::build(STACK_TOP, &arguments, &environment, (stack_bytes / 2) as usize).map_err(|_| E2BIG)?;
+        space.copy_out(initial.rsp, &initial.bytes).map_err(|_| -14i64)?;
+        let tls_template = elf.tls.map(|tls| TlsTemplate { data: tls.data.to_vec(), memory_size: tls.memory_size, align: tls.align });
+        let (tls, fs_base) = setup_tls(&mut space, tls_template.as_ref(), 0).map_err(|_| ENOMEM)?;
+        Ok(LoadedImage { space, entry: elf.entry, rsp: initial.rsp, tls, fs_base, tls_template })
+    }
+
+    /// `EXECVE`: replaces the process image in place, keeping its PID, parent,
+    /// descriptors (minus close-on-exec), working directory, signal mask and
+    /// window. Only a single-threaded leader is accepted: POSIX would terminate
+    /// the other threads, and refusing is better than half-doing it.
+    fn exec_process(
+        &mut self,
+        task: usize,
+        name: &str,
+        image: &[u8],
+        argv: Vec<Vec<u8>>,
+        env: Vec<Vec<u8>>,
+        cwd: Option<String>,
+    ) -> Result<i64, i64> {
+        const EAGAIN: i64 = -11;
+        const ENOMEM: i64 = -12;
+        const EBADF: i64 = -9;
+        let leader = self.leader_index(task).ok_or(-38i64)?;
+        if !self.tasks[leader].leader || self.tasks[leader].live_threads != 1 {
+            return Err(EAGAIN);
+        }
+        let loaded = self.load_image(image, &argv, &env)?;
+        let old = self.tasks[leader].space.as_ref().ok_or(ENOMEM)?.root();
+        // The space the CPU is running in cannot be freed here; hand it to the
+        // desktop's housekeeping pass instead.
+        let active = Cr3::read().0.start_address().as_u64() == old;
+        if active {
+            self.retired.try_reserve(1).map_err(|_| ENOMEM)?;
+        }
+        // The commit point: nothing below can fail.
+        let previous = self.tasks[leader].space.replace(loaded.space).expect("space checked above");
+        if active {
+            self.retired.push(previous);
+        } else {
+            drop(previous);
+        }
+        let close_on_exec: Vec<u64> =
+            self.tasks[leader].fds.as_deref().ok_or(EBADF)?.iter().filter(|(_, entry)| entry.cloexec).map(|(fd, _)| fd as u64).collect();
+        let mut closed = false;
+        {
+            let Scheduler { files, tasks, .. } = self;
+            if let Some(table) = tasks[leader].fds.as_deref_mut() {
+                for fd in close_on_exec {
+                    if tiger_fd::close(files, table, fd).is_ok() {
+                        closed = true;
+                    }
+                }
+            }
+        }
+        if closed {
+            self.wake_io();
+        }
+        self.release_sockets();
+        let t = &mut self.tasks[leader];
+        t.frame = Some(TrapFrame::user(loaded.entry, loaded.rsp));
+        t.fs_base = loaded.fs_base;
+        t.tls = Some(loaded.tls);
+        t.tls_template = loaded.tls_template;
+        t.name = name.to_string();
+        t.fx = FxState::clean();
+        t.net_deadline = 0;
+        t.restart_syscall = false;
+        t.stdin_len = 0;
+        // POSIX: caught dispositions revert to the default, ignored ones stay
+        // ignored, the blocked mask and the pending set are untouched by exec
+        // (the pending set belongs to the old image, so it is cleared).
+        for (slot, action) in t.signals.actions.iter_mut().enumerate() {
+            if slot != 0 && action.handler != signal::SIG_IGN {
+                *action = signal::Action::DEFAULT;
+            }
+        }
+        t.signals.pending = 0;
+        if let Some(cwd) = cwd {
+            t.cwd = cwd;
+        }
+        crate::log::info!("process", "exec pid={} image={name} entry={:#x}", t.pid, loaded.entry);
+        Ok(0)
+    }
+
     /// Makes every task blocked in a descriptor operation runnable so its
-    /// restarted system call can look at the new state.
+    /// restarted system call can look at the new state. A readiness wait is a
+    /// descriptor operation too: an `epoll_wait` can be watching a pipe, a
+    /// socket or an event counter, and all three report here.
     fn wake_io(&mut self) {
         let mut first = None;
         for (index, task) in self.tasks.iter_mut().enumerate() {
-            if task.state == State::IoWait {
+            if matches!(task.state, State::IoWait | State::NetWait) {
                 task.state = State::Runnable;
                 first.get_or_insert(index);
             }
@@ -342,7 +483,7 @@ impl Scheduler {
     fn wake_socket_waiters(&mut self) {
         let mut first = None;
         for (index, task) in self.tasks.iter_mut().enumerate() {
-            if task.state == State::NetWait {
+            if matches!(task.state, State::NetWait | State::IoWait) {
                 task.state = State::Runnable;
                 first.get_or_insert(index);
             }
@@ -354,13 +495,30 @@ impl Scheduler {
     }
 
     fn release_sockets(&mut self) {
-        let closed = self.files.drain_closed_sockets();
-        for id in closed {
-            if local::is_local(id) {
-                local::close(id);
-            } else {
-                crate::net::close(id);
+        // Closing an endpoint can release descriptors that were in flight in
+        // its receive queue; releasing those can close further sockets, so the
+        // loop runs until nothing is left. Each pass strictly reduces the set
+        // of live descriptions, so it terminates.
+        loop {
+            let closed = self.files.drain_closed_sockets();
+            if closed.is_empty() {
+                break;
             }
+            for id in closed {
+                if local::is_local(id) {
+                    for desc in local::close(id) {
+                        self.files.release(desc);
+                    }
+                } else {
+                    crate::net::close(id);
+                }
+            }
+        }
+        for id in self.files.drain_closed_events() {
+            event::release_counter(id);
+        }
+        for id in self.files.drain_closed_epolls() {
+            event::release_set(id);
         }
         self.wake_socket_waiters();
         for raw in self.files.drain_closed_shm() {
@@ -368,6 +526,25 @@ impl Scheduler {
                 crate::memory::shm::release(id);
             }
         }
+    }
+
+    /// Raises a signal in a process for a condition the kernel detected, such
+    /// as writing to a pipe whose reader is gone. A terminating disposition
+    /// ends the process here; the caller still returns its own error.
+    fn raise(&mut self, leader: usize, signal: u32) {
+        if let Err(code) = signal::send_to(self, leader, signal) {
+            crate::log::warn!("process", "cannot raise signal {signal} for task {leader}: {code}");
+        }
+    }
+
+    /// Closes one AF_UNIX endpoint and releases any descriptor references it
+    /// still held, so a socket closed with unread `SCM_RIGHTS` data leaks
+    /// nothing.
+    fn release_local(&mut self, id: u32) {
+        for desc in local::close(id) {
+            self.files.release(desc);
+        }
+        self.release_sockets();
     }
 
     fn spawn(
@@ -392,32 +569,11 @@ impl Scheduler {
         if slot.is_none() && (active >= MAX_PROCESSES || self.tasks.len() >= MAX_TASKS) {
             return Err("process table full");
         }
-        let elf = tiger_elf::parse(bytes).map_err(|_| "invalid ELF64 executable")?;
-        let mut space = AddressSpace::new(self.kernel_root)?;
-        for seg in &elf.segments {
-            let start = seg.vaddr & !4095;
-            // The validator bounds this already; keep the loader free of
-            // arithmetic that a malformed image could turn into a panic.
-            let segment_end = seg.vaddr.checked_add(seg.memory_size).ok_or("invalid ELF64 executable")?;
-            let rounded_end = segment_end.checked_add(4095).ok_or("invalid ELF64 executable")?;
-            let pages = (rounded_end - start) / 4096;
-            if pages != 0 {
-                space.map(start, pages, seg.writable(), seg.executable())?;
-            }
-            space.load_segment(seg.vaddr, seg.data);
-        }
-        // The main stack (64 KiB unless the image asks for another size with
-        // PT_GNU_STACK) has unmapped pages above and below it. The arguments
-        // and environment sit at its top in the System V layout.
-        let stack_bytes = elf.stack_bytes.unwrap_or(tiger_protocol::abi::DEFAULT_STACK_BYTES);
-        space.map(STACK_TOP - stack_bytes, stack_bytes / 4096, true, false)?;
-        let arguments: Vec<&[u8]> = options.argv.iter().map(Vec::as_slice).collect();
-        let environment: Vec<&[u8]> = options.env.iter().map(Vec::as_slice).collect();
-        let initial = tiger_fd::stack::build(STACK_TOP, &arguments, &environment, (stack_bytes / 2) as usize)
-            .map_err(|_| "arguments too large for the stack")?;
-        space.copy_out(initial.rsp, &initial.bytes).map_err(|_| "write the initial stack")?;
-        let tls_template = elf.tls.map(|tls| TlsTemplate { data: tls.data.to_vec(), memory_size: tls.memory_size, align: tls.align });
-        let (tls, fs_base) = setup_tls(&mut space, tls_template.as_ref(), 0)?;
+        let image = self.load_image(bytes, &options.argv, &options.env).map_err(loader_text)?;
+        let space = image.space;
+        let (entry, initial_rsp) = (image.entry, image.rsp);
+        let (tls, fs_base) = (image.tls, image.fs_base);
+        let tls_template = image.tls_template;
         let table = self.build_fd_table(&options)?;
         let pid = self.next_pid;
         self.next_pid = self.next_pid.checked_add(1).ok_or("PID exhausted")?;
@@ -435,7 +591,7 @@ impl Scheduler {
             user: true,
             leader: true,
             state: State::Runnable,
-            frame: Some(TrapFrame::user(elf.entry, initial.rsp)),
+            frame: Some(TrapFrame::user(entry, initial_rsp)),
             fx: FxState::clean(),
             space: Some(space),
             entered: false,
@@ -471,7 +627,7 @@ impl Scheduler {
         crate::log::info!(
             "process",
             "spawn pid={pid} parent={parent} {name} entry={:#x} cr3={:#x} tp={:#x}",
-            elf.entry,
+            entry,
             task.space.as_ref().unwrap().root(),
             fs_base
         );
@@ -655,6 +811,10 @@ impl Scheduler {
             let wake = match self.tasks[i].state {
                 State::Sleeping(deadline) | State::GuiWait(deadline) | State::KernelSleep(deadline) => now >= deadline,
                 State::FutexWait(_, deadline) if deadline != u64::MAX => now >= deadline,
+                // A blocking readiness call (poll, epoll_wait, a socket timeout)
+                // must wake when its deadline passes, or a timeout would never
+                // be observed while nothing else happens.
+                State::NetWait => self.tasks[i].net_deadline != u64::MAX && now >= self.tasks[i].net_deadline,
                 _ => false,
             };
             if wake {
@@ -789,6 +949,11 @@ impl Scheduler {
                 self.waiters.cancel(i as u64);
             }
         }
+        // A parent blocked in WAIT is the task that has to run next: it is what
+        // the exiting child was making progress towards. Without this hint the
+        // parent waits for its round-robin turn, which costs several ticks per
+        // fork/wait pair.
+        let first_waiter = self.tasks.iter().position(|t| t.user && t.state == State::Waiting(pid));
         let tasks = &mut self.tasks;
         self.waiters.wake_all(pid, |waiter| {
             let waiter = &mut tasks[waiter as usize];
@@ -796,6 +961,11 @@ impl Scheduler {
             waiter.frame.as_mut().expect("blocked waiter frame").rax = status as u64;
             waiter.state = State::Runnable;
         });
+        if let Some(index) = first_waiter
+            && self.tasks[index].state == State::Runnable
+        {
+            self.prefer = Some(index);
+        }
         for child in &mut self.tasks {
             if child.leader && child.parent == pid {
                 child.parent = 0;
@@ -990,6 +1160,7 @@ pub fn init() {
         prefer: None,
         next_job: 1,
         files: tiger_fd::OpenFiles::new(),
+        retired: Vec::new(),
     };
     ksched::start_threads(&mut scheduler);
     assert!(SCHEDULER.set(SpinLock::new("scheduler", scheduler)).is_ok());
@@ -1637,7 +1808,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     let result: Result<i64, i64> = (|| {
         match frame.rax {
             0 => Ok(1),
-            57..=72 => posix::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            57..=72 | 103 => posix::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             73..=88 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             89 => notify_call(&s, a, b, c, d),
             90 | 91 => memory_call(&mut s, leader, frame.rax, a, b, c),
@@ -1645,7 +1816,8 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             99 => posix::msync_call(&mut s, i, leader, [a, b, c, d]),
             100 => posix::fsync_call(&mut s, i, leader, [a, b, c, d]),
             101 => s.fork_process(leader, frame).map(|pid| pid as i64),
-            102 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            102 | 104 | 105 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),
             95 => signal::sigprocmask_call(&mut s, leader, a, b, c),
@@ -2255,6 +2427,15 @@ pub fn housekeeping() {
         // frame allocator's own unit tests verify its accounting.
         let after = crate::memory::frames::stats().free_frames;
         crate::log::info!("process", "reaped pid={pid} {name} freed_frames={frames} free_before={before} free_after={after}");
+    }
+    // Address spaces replaced by EXECVE. The CPU left each of them when it
+    // switched to this task, so they can be freed here without the scheduler
+    // lock and without touching a live CR3.
+    let retired = core::mem::take(&mut SCHEDULER.expect("scheduler").lock().retired);
+    let retired_frames: usize = retired.iter().map(AddressSpace::frame_count).sum();
+    drop(retired);
+    if retired_frames != 0 {
+        crate::log::info!("process", "released {retired_frames} frames of replaced exec images");
     }
     let mut s = SCHEDULER.expect("scheduler").lock();
     if !s.verified {

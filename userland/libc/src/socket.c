@@ -261,3 +261,33 @@ struct hostent *gethostbyname(const char *name)
     result.h_addr_list = addresses;
     return &result;
 }
+
+/* ---- messages with ancillary data ---- */
+
+ssize_t sendmsg(int fd, const struct msghdr *message, int flags)
+{
+    if (!message) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (flags & ~(MSG_NOSIGNAL | MSG_DONTWAIT)) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    return __tiger_result(SYS(TIGER_SYS_SENDMSG, fd, message, flags, 0));
+}
+
+ssize_t recvmsg(int fd, struct msghdr *message, int flags)
+{
+    if (!message) {
+        errno = EFAULT;
+        return -1;
+    }
+    /* MSG_CMSG_CLOEXEC is accepted by POSIX but this kernel installs received
+     * descriptors without close-on-exec; reporting EOPNOTSUPP is honest. */
+    if (flags & ~(MSG_DONTWAIT)) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    return __tiger_result(SYS(TIGER_SYS_RECVMSG, fd, message, flags, 0));
+}

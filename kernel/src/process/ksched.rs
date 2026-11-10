@@ -50,6 +50,8 @@ pub(super) enum FsOutcome {
     /// Start a process with arguments, environment, working directory and
     /// descriptors (SPAWNV); return its PID.
     SpawnV { name: String, image: Vec<u8>, options: SpawnOptions },
+    /// Replace the waiting process's image (EXECVE); returns 0.
+    Exec { name: String, image: Vec<u8>, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: Option<String> },
     /// Bind a freshly opened object to the lowest free descriptor (OPEN).
     Open { object: tiger_fd::Object, flags: u32, cloexec: bool },
     /// A transfer on an open description finished. The description stops being
@@ -316,6 +318,16 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
                 super::posix::spawn_error_code(error)
             }
         },
+        FsOutcome::Exec { name, image, argv, env, cwd } => {
+            let result = s.exec_process(i, &name, &image, argv, env, cwd);
+            match result {
+                Ok(value) => value,
+                Err(code) => {
+                    crate::log::warn!("process", "exec failed for pid={pid}: {code}");
+                    code
+                }
+            }
+        }
         FsOutcome::Open { object, flags, cloexec } => {
             let leader = s.leader_index(i);
             let scheduler = &mut *s;

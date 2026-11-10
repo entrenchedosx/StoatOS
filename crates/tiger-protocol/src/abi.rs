@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 9;
+pub const ABI_MINOR: u32 = 11;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -76,9 +76,23 @@ pub mod syscall {
     pub const FORK: u64 = 101;
     /// Creates a pair of connected local stream sockets (ABI 1.9).
     pub const SOCKETPAIR: u64 = 102;
+    /// Replaces the calling process's image with a new executable (ABI 1.10).
+    pub const EXECVE: u64 = 103;
+    /// Sends a message and optional `SCM_RIGHTS` descriptors (ABI 1.10).
+    pub const SENDMSG: u64 = 104;
+    /// Receives a message and any descriptors attached to it (ABI 1.10).
+    pub const RECVMSG: u64 = 105;
+    /// Creates an event counter descriptor (ABI 1.11).
+    pub const EVENTFD: u64 = 106;
+    /// Creates an epoll instance (ABI 1.11).
+    pub const EPOLL_CREATE: u64 = 107;
+    /// Adds, changes or removes an interest in an epoll instance (ABI 1.11).
+    pub const EPOLL_CTL: u64 = 108;
+    /// Waits for ready descriptors registered with an epoll instance (ABI 1.11).
+    pub const EPOLL_WAIT: u64 = 109;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 46] = [
+    pub const ALL: [(&str, u64); 53] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -125,6 +139,13 @@ pub mod syscall {
         ("FSYNC", FSYNC),
         ("FORK", FORK),
         ("SOCKETPAIR", SOCKETPAIR),
+        ("EXECVE", EXECVE),
+        ("SENDMSG", SENDMSG),
+        ("RECVMSG", RECVMSG),
+        ("EVENTFD", EVENTFD),
+        ("EPOLL_CREATE", EPOLL_CREATE),
+        ("EPOLL_CTL", EPOLL_CTL),
+        ("EPOLL_WAIT", EPOLL_WAIT),
     ];
 }
 
@@ -132,6 +153,9 @@ pub mod syscall {
 pub mod errno {
     pub const EPERM: i64 = -1;
     pub const ENOENT: i64 = -2;
+    pub const ESRCH: i64 = -3;
+    pub const EINTR: i64 = -4;
+    pub const ENOEXEC: i64 = -8;
     pub const EIO: i64 = -5;
     pub const E2BIG: i64 = -7;
     pub const EBADF: i64 = -9;
@@ -178,6 +202,62 @@ pub mod errno {
     pub const EINPROGRESS: i64 = -115;
 }
 
+/// Event-driven I/O constants (ABI 1.11), with the Linux x86-64 values so
+/// ported source keeps working.
+pub mod event {
+    pub const EFD_SEMAPHORE: u64 = 1;
+    pub const EFD_CLOEXEC: u64 = 0x8_0000;
+    pub const EFD_NONBLOCK: u64 = 0x800;
+
+    pub const EPOLL_CLOEXEC: u64 = 0x8_0000;
+    pub const EPOLL_CTL_ADD: u64 = 1;
+    pub const EPOLL_CTL_DEL: u64 = 2;
+    pub const EPOLL_CTL_MOD: u64 = 3;
+
+    pub const EPOLLIN: u32 = 0x001;
+    pub const EPOLLOUT: u32 = 0x004;
+    pub const EPOLLERR: u32 = 0x008;
+    pub const EPOLLHUP: u32 = 0x010;
+    pub const EPOLLRDHUP: u32 = 0x2000;
+    pub const EPOLLET: u32 = 1 << 31;
+    pub const EPOLLONESHOT: u32 = 1 << 30;
+
+    pub const MAX_EPOLL_EVENTS: usize = 64;
+    /// `struct epoll_event` is packed on x86-64: four status bytes and eight
+    /// bytes of caller data.
+    pub const EPOLL_EVENT_BYTES: usize = 12;
+
+    /// The `poll` mask corresponding to an epoll interest set.
+    pub const fn mask(events: u32) -> i16 {
+        let mut result = 0i16;
+        if events & EPOLLIN != 0 {
+            result |= 0x001;
+        }
+        if events & EPOLLOUT != 0 {
+            result |= 0x004;
+        }
+        result
+    }
+
+    /// The epoll status bits corresponding to a `poll` result.
+    pub const fn from_poll(revents: i16) -> u32 {
+        let mut result = 0u32;
+        if revents & 0x001 != 0 {
+            result |= EPOLLIN;
+        }
+        if revents & 0x004 != 0 {
+            result |= EPOLLOUT;
+        }
+        if revents & 0x008 != 0 {
+            result |= EPOLLERR;
+        }
+        if revents & 0x010 != 0 {
+            result |= EPOLLHUP;
+        }
+        result
+    }
+}
+
 /// BSD socket constants and wire sizes (Linux x86-64 values, AF_INET).
 pub mod net {
     pub const AF_INET: u16 = 2;
@@ -198,6 +278,20 @@ pub mod net {
     pub const SHUT_RD: u64 = 0;
     pub const SHUT_WR: u64 = 1;
     pub const SHUT_RDWR: u64 = 2;
+    /// `msg_flags` bits and `sendmsg`/`recvmsg` flags (Linux values).
+    pub const MSG_CTRUNC: u32 = 0x08;
+    pub const MSG_DONTWAIT: u32 = 0x40;
+    pub const MSG_NOSIGNAL: u32 = 0x4000;
+    pub const SOL_SOCKET_LEVEL: i32 = 1;
+    pub const SCM_RIGHTS: i32 = 1;
+    /// `struct msghdr` and `struct iovec` on x86-64, and the ancillary header.
+    pub const MSGHDR_BYTES: usize = 56;
+    pub const IOVEC_BYTES: usize = 16;
+    pub const CMSG_HEADER_BYTES: usize = 16;
+    pub const MAX_IOV: usize = 8;
+    /// Descriptors one `sendmsg` may carry (Linux allows 253; the receive
+    /// buffer of an endpoint bounds the total in flight).
+    pub const MAX_PASS_FDS: usize = 32;
     pub const SOL_SOCKET: u64 = 1;
     pub const SO_REUSEADDR: u64 = 2;
     pub const SO_ERROR: u64 = 4;
@@ -287,6 +381,12 @@ pub mod feature {
     pub const PROCESS_FORK: u64 = 1 << 16;
     /// `SOCKETPAIR` and AF_UNIX stream sockets (ABI 1.9).
     pub const UNIX_SOCKETS: u64 = 1 << 17;
+    /// `EXECVE` replaces the calling image in place (ABI 1.10).
+    pub const PROCESS_EXEC: u64 = 1 << 18;
+    /// `SENDMSG`/`RECVMSG` with `SCM_RIGHTS` descriptor passing (ABI 1.10).
+    pub const DESCRIPTOR_PASSING: u64 = 1 << 19;
+    /// `EVENTFD`, `EPOLL_CREATE`, `EPOLL_CTL` and `EPOLL_WAIT` (ABI 1.11).
+    pub const EVENT_DRIVEN_IO: u64 = 1 << 20;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -304,7 +404,10 @@ pub mod feature {
         | SHARED_MEMORY
         | FILE_CACHE
         | PROCESS_FORK
-        | UNIX_SOCKETS;
+        | UNIX_SOCKETS
+        | PROCESS_EXEC
+        | DESCRIPTOR_PASSING
+        | EVENT_DRIVEN_IO;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -481,8 +584,8 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 9));
-        assert_eq!(info.features.count_ones(), 18);
+        assert_eq!((info.major, info.minor), (1, 11));
+        assert_eq!(info.features.count_ones(), 21);
     }
 
     #[test]

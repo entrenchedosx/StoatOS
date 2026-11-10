@@ -10,6 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <tiger/tiger.h>
 #include <unistd.h>
@@ -215,6 +219,178 @@ static void console_output(void)
     result("console: longest system call during it", (double)syscall_max, "us");
 }
 
+/* fork() and execve() cost, measured as the wall time from call to reap. */
+static void process_creation_latency(void)
+{
+    enum { N = 30 };
+    double start = now_us();
+    int done = 0;
+    for (int i = 0; i < N; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            _exit(0);
+        }
+        int status;
+        if (pid > 0 && waitpid(pid, &status, 0) == pid) {
+            done++;
+        }
+    }
+    if (done == N) {
+        result("fork + exit + wait", (now_us() - start) / N, "us");
+    }
+
+    char *argv[] = {"c-exitcode", "0", NULL};
+    char *env[] = {NULL};
+    start = now_us();
+    done = 0;
+    for (int i = 0; i < N; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            execve("/bin/c-exitcode.elf", argv, env);
+            _exit(1);
+        }
+        int status;
+        if (pid > 0 && waitpid(pid, &status, 0) == pid) {
+            done++;
+        }
+    }
+    if (done == N) {
+        result("fork + execve + wait", (now_us() - start) / N, "us");
+    }
+}
+
+/* SCM_RIGHTS round trip: send a byte and one descriptor, receive both, close. */
+static void descriptor_pass_latency(void)
+{
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        return;
+    }
+    int held = open("/etc/motd", O_RDONLY);
+    if (held < 0) {
+        close(sv[0]);
+        close(sv[1]);
+        return;
+    }
+    enum { N = 200 };
+    size_t failures = 0;
+    double start = now_us();
+    for (int i = 0; i < N; i++) {
+        char byte = 'd';
+        struct iovec iov = {.iov_base = &byte, .iov_len = 1};
+        union {
+            char bytes[CMSG_SPACE(sizeof(int))];
+            struct cmsghdr align;
+        } control;
+        memset(&control, 0, sizeof control);
+        struct msghdr outgoing;
+        memset(&outgoing, 0, sizeof outgoing);
+        outgoing.msg_iov = &iov;
+        outgoing.msg_iovlen = 1;
+        outgoing.msg_control = control.bytes;
+        outgoing.msg_controllen = sizeof control.bytes;
+        struct cmsghdr *header = CMSG_FIRSTHDR(&outgoing);
+        header->cmsg_len = CMSG_LEN(sizeof(int));
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        int sent = held;
+        memcpy(CMSG_DATA(header), &sent, sizeof sent);
+        if (sendmsg(sv[0], &outgoing, 0) != 1) {
+            failures++;
+            break;
+        }
+        char received_byte = 0;
+        struct iovec incoming_iov = {.iov_base = &received_byte, .iov_len = 1};
+        union {
+            char bytes[CMSG_SPACE(sizeof(int))];
+            struct cmsghdr align;
+        } incoming_control;
+        memset(&incoming_control, 0, sizeof incoming_control);
+        struct msghdr incoming;
+        memset(&incoming, 0, sizeof incoming);
+        incoming.msg_iov = &incoming_iov;
+        incoming.msg_iovlen = 1;
+        incoming.msg_control = incoming_control.bytes;
+        incoming.msg_controllen = sizeof incoming_control.bytes;
+        if (recvmsg(sv[1], &incoming, 0) != 1) {
+            failures++;
+            break;
+        }
+        struct cmsghdr *received = CMSG_FIRSTHDR(&incoming);
+        int passed = -1;
+        if (!received) {
+            failures++;
+            break;
+        }
+        memcpy(&passed, CMSG_DATA(received), sizeof passed);
+        if (close(passed) != 0) {
+            failures++;
+            break;
+        }
+    }
+    if (failures == 0) {
+        result("sendmsg+recvmsg with SCM_RIGHTS", (now_us() - start) / N, "us/round trip");
+    }
+    close(held);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+/* Event counter and readiness-set cost: one write + read, and one epoll_wait
+ * on an already-ready pipe. */
+static void event_io_latency(void)
+{
+    int counter = eventfd(0, 0);
+    if (counter >= 0) {
+        enum { N = 2000 };
+        eventfd_t value = 0;
+        int complete = 1;
+        double start = now_us();
+        for (int i = 0; i < N; i++) {
+            if (eventfd_write(counter, 1) != 0 || eventfd_read(counter, &value) != 0 || value != 1) {
+                complete = 0;
+                break;
+            }
+        }
+        if (complete) {
+            result("eventfd write+read", (now_us() - start) / N, "us/round trip");
+        }
+        close(counter);
+    }
+
+    int set = epoll_create1(0);
+    int p[2];
+    if (set < 0 || pipe(p) != 0) {
+        return;
+    }
+    struct epoll_event registration;
+    memset(&registration, 0, sizeof registration);
+    registration.events = EPOLLIN;
+    if (epoll_ctl(set, EPOLL_CTL_ADD, p[0], &registration) == 0) {
+        enum { N = 1000 };
+        struct epoll_event events[2];
+        char byte;
+        int complete = 1;
+        double start = now_us();
+        for (int i = 0; i < N; i++) {
+            if (write(p[1], "e", 1) != 1) {
+                complete = 0;
+                break;
+            }
+            if (epoll_wait(set, events, 2, 1000) != 1 || read(p[0], &byte, 1) != 1) {
+                complete = 0;
+                break;
+            }
+        }
+        if (complete) {
+            result("epoll_wait wake + collect", (now_us() - start) / N, "us/round trip");
+        }
+    }
+    close(p[0]);
+    close(p[1]);
+    close(set);
+}
+
 int main(void)
 {
     syscall_cost();
@@ -222,6 +398,9 @@ int main(void)
     file_throughput();
     allocator();
     spawn_latency();
+    process_creation_latency();
+    descriptor_pass_latency();
+    event_io_latency();
     console_output();
     return 0;
 }
