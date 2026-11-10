@@ -81,6 +81,50 @@ static void check_fault_handler(void)
     repair_page = NULL;
 }
 
+static volatile sig_atomic_t spin_flag;
+static void count_signal(int number)
+{
+    (void)number;
+    spin_flag++;
+}
+
+/* A handler's return must restore every register, rax included (TOS-1.2-S1).
+ * The child spins in user mode holding a magic value in rax while the parent
+ * delivers two signals; it leaves the loop only when both handlers have run and
+ * exits 0 if rax survived them. */
+static void check_register_restore(void)
+{
+    signal(SIGUSR1, count_signal);
+    spin_flag = 0;
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        unsigned long intact = 0;
+        asm volatile(
+            "mov $0x5a5a1234, %%rax\n"
+            "1:\n"
+            "cmp $0x5a5a1234, %%rax\n"
+            "jne 2f\n"
+            "cmpl $2, (%[flag])\n"
+            "jl 1b\n"
+            "mov $1, %[ok]\n"
+            "2:\n"
+            : [ok] "+r"(intact)
+            : [flag] "r"(&spin_flag)
+            : "rax", "cc", "memory");
+        _exit(intact == 1 ? 0 : 3);
+    }
+    for (int i = 0; i < 2; i++) {
+        usleep(30000);
+        CHECK(kill(child, SIGUSR1) == 0);
+        usleep(30000);
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    signal(SIGUSR1, SIG_DFL);
+}
+
 static void check_child_exit_signal(void)
 {
     signal(SIGCHLD, record);
@@ -108,6 +152,7 @@ int main(int argc, char **argv)
     }
     check_masking();
     check_fault_handler();
+    check_register_restore();
     check_child_exit_signal();
     printf("sigtest PASS handlers, masks, SIGSEGV repair, SIGCHLD\n");
     return 0;

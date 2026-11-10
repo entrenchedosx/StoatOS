@@ -2366,6 +2366,12 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     } else {
         frame.rax = result.unwrap_or_else(|error| error) as u64;
     }
+    // A call can end its own process as a side effect (SIGPIPE with the default
+    // disposition, raised from a write). The task must not return to ring 3: it
+    // would run on, and its next `exit` would overwrite the signal's status.
+    if matches!(s.tasks[i].state, State::Terminated(_)) {
+        reschedule = true;
+    }
     // When the trap already reschedules, `switch` delivers for whichever task
     // is chosen (possibly this one); otherwise the return path delivers here.
     if !reschedule && matches!(signal::deliver(&mut s, i, frame), signal::Delivery::Fatal) {

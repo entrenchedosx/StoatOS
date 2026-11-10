@@ -443,5 +443,10 @@ pub fn sigprocmask_call(s: &mut Scheduler, leader: usize, how: u64, set: u64, ol
 
 /// `SIGRETURN`.
 pub fn sigreturn_call(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Result<i64, i64> {
-    sigreturn(s, task, frame).map(|()| 0)
+    // The restored context's `rax` is what the interrupted code expects. The
+    // system-call epilogue stores this return value into `rax`, so it must be
+    // that register, not zero: otherwise a handler returning to code that was
+    // between instructions (or holding a just-completed call's result) silently
+    // corrupts it (TOS-1.2-S1).
+    sigreturn(s, task, frame).map(|()| frame.rax as i64)
 }
