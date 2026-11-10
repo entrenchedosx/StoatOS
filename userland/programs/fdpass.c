@@ -266,6 +266,134 @@ static void test_no_leak(void)
     CHECK(after == before);
 }
 
+/* A reader with no control buffer cannot receive the descriptor that came with
+ * its byte. POSIX closes it; it must not stay queued, or every later read would
+ * see a bogus end of file and the description would leak (TOS-1.2-F2). */
+static void test_plain_read_discards(void)
+{
+    long before = description_count();
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    int fd = open(FILE_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    int sent = fd;
+    CHECK(send_with_fd(sv[0], "P", 1, &sent, 1) == 1);
+    close(fd);
+    char byte = 0;
+    CHECK(read(sv[1], &byte, 1) == 1 && byte == 'P');
+    /* Nothing more is queued: an open peer means "would block", not end of file. */
+    errno = 0;
+    CHECK(recv(sv[1], &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    close(sv[0]);
+    close(sv[1]);
+    CHECK(description_count() == before);
+    printf("fdpass: descriptor dropped by plain read, no bogus EOF\n");
+}
+
+/* A socket sent through its own peer is referenced only from its own receive
+ * queue once both descriptors are closed. Reference counting alone can never
+ * free it, so the kernel has to collect the cycle (TOS-1.2-F1). */
+static void test_cycles_are_collected(void)
+{
+    long before = description_count();
+    for (int round = 0; round < 12; round++) {
+        int sv[2];
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        int self = sv[1];
+        CHECK(send_with_fd(sv[0], "C", 1, &self, 1) == 1);
+        close(sv[0]);
+        close(sv[1]);
+        /* Two pairs that carry each other's ends. */
+        int a[2], b[2];
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, a) == 0);
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, b) == 0);
+        int fa = a[1], fb = b[1];
+        CHECK(send_with_fd(a[0], "A", 1, &fb, 1) == 1);
+        CHECK(send_with_fd(b[0], "B", 1, &fa, 1) == 1);
+        close(a[0]);
+        close(a[1]);
+        close(b[0]);
+        close(b[1]);
+    }
+    long after = description_count();
+    printf("fdpass: descriptions before=%ld after=%ld (cycles collected)\n", before, after);
+    CHECK(after == before);
+    /* The endpoint table is not exhausted either: all 12 rounds used 3 pairs. */
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    close(sv[0]);
+    close(sv[1]);
+}
+
+/* recvmsg fails after the kernel has already installed the descriptor (the
+ * control buffer is unwritable). The descriptor must not stay installed in a
+ * process that was told the call failed (TOS-1.2-F3). */
+static void test_failed_recvmsg_leaves_nothing(void)
+{
+    long before = description_count();
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    int fd = open(FILE_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    int sent = fd;
+    CHECK(send_with_fd(sv[0], "F", 1, &sent, 1) == 1);
+    close(fd);
+    int probe = dup(sv[0]);
+    CHECK(probe >= 0);
+    close(probe);
+
+    char byte = 0;
+    struct iovec iov = {.iov_base = &byte, .iov_len = 1};
+    struct msghdr message;
+    memset(&message, 0, sizeof message);
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = (void *)0x10; /* unmapped */
+    message.msg_controllen = CMSG_SPACE(sizeof(int));
+    errno = 0;
+    ssize_t n = recvmsg(sv[1], &message, 0);
+    CHECK(n == -1);
+    /* The next descriptor number is the one dup() handed out before: nothing
+     * was installed behind the caller's back. */
+    int again = dup(sv[0]);
+    CHECK(again == probe);
+    close(again);
+    close(sv[0]);
+    close(sv[1]);
+    CHECK(description_count() == before);
+    printf("fdpass: failed recvmsg installs nothing\n");
+}
+
+/* A descriptor that was received and then closed everywhere must be gone: the
+ * queue's own reference used to survive the receive, so a passed file, socket
+ * or pipe end was never freed (TOS-1.2-F4). A passed pipe write end shows it
+ * best: the reader only sees end of file once every copy is closed. */
+static void test_received_descriptors_are_freed(void)
+{
+    long before = description_count();
+    int sv[2], channel[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    CHECK(pipe(channel) == 0);
+    int writer = channel[1];
+    CHECK(send_with_fd(sv[0], "W", 1, &writer, 1) == 1);
+    CHECK(close(channel[1]) == 0);
+    char data[4];
+    int fds[MAX_PASSED];
+    int count = 0;
+    CHECK(receive(sv[1], data, sizeof data, fds, &count) == 1 && count == 1);
+    CHECK(write(fds[0], "z", 1) == 1);
+    CHECK(close(fds[0]) == 0);
+    char byte = 0;
+    CHECK(read(channel[0], &byte, 1) == 1 && byte == 'z');
+    /* Every write end is closed now, so the reader must see end of file. */
+    CHECK(read(channel[0], &byte, 1) == 0);
+    CHECK(close(channel[0]) == 0);
+    close(sv[0]);
+    close(sv[1]);
+    CHECK(description_count() == before);
+    printf("fdpass: received pipe end closed, reader saw EOF, no description left\n");
+}
+
 int main(void)
 {
     test_pass_file();
@@ -273,6 +401,10 @@ int main(void)
     test_pass_between_processes();
     test_errors();
     test_no_leak();
+    test_plain_read_discards();
+    test_cycles_are_collected();
+    test_failed_recvmsg_leaves_nothing();
+    test_received_descriptors_are_freed();
     printf("fdpass: PASS\n");
     fflush(stdout);
     return 0;

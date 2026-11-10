@@ -29,6 +29,24 @@ const MAX_IO: usize = 64 * 1024;
 const CONNECT_TIMEOUT_MS: u64 = 30_000;
 const RESOLVE_TIMEOUT_MS: u64 = 5_000;
 
+/// The behaviour flags of one call: the description's `O_NONBLOCK` combined with
+/// the per-call `MSG_DONTWAIT` and `MSG_NOSIGNAL` the caller passed. Description
+/// flags never carry `MSG_NOSIGNAL` (it is outside the open-flag set), so the two
+/// vocabularies cannot collide. Unknown bits are refused instead of ignored.
+fn call_flags(description: u32, requested: u64) -> Result<u32, i64> {
+    if requested & !u64::from(netabi::MSG_NOSIGNAL | netabi::MSG_DONTWAIT) != 0 {
+        return Err(EOPNOTSUPP);
+    }
+    let mut flags = description & O_NONBLOCK;
+    if requested & u64::from(netabi::MSG_DONTWAIT) != 0 {
+        flags |= O_NONBLOCK;
+    }
+    if requested & u64::from(netabi::MSG_NOSIGNAL) != 0 {
+        flags |= netabi::MSG_NOSIGNAL;
+    }
+    Ok(flags)
+}
+
 fn socket_id(s: &Scheduler, leader: usize, fd: u64) -> Result<(u32, u32), i64> {
     let entry = s.tasks[leader].fds.as_deref().ok_or(EBADF)?.get(fd)?;
     let description = s.files.get(entry.desc).ok_or(EBADF)?;
@@ -297,12 +315,14 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
         }
         sys::SEND => {
             let (id, flags) = socket_id(s, leader, a[0])?;
+            let flags = call_flags(flags, a[3])?;
             let length = a[2].min(MAX_IO as u64) as usize;
             let bytes = user_bytes(s, a[1], length as u64)?;
             send_bytes(s, i, leader, flow, id, &bytes, flags)
         }
         sys::RECV => {
             let (id, flags) = socket_id(s, leader, a[0])?;
+            let flags = call_flags(flags, a[3])?;
             let length = a[2].min(MAX_IO as u64) as usize;
             recv_into(s, i, leader, flow, id, a[1], length, flags)
         }
@@ -502,13 +522,19 @@ fn recv_into(
     if !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(address, length, true) {
         return Err(EFAULT);
     }
-    let received = if local::is_local(id) { local::recv(id, &mut buffer) } else { crate::net::recv(id, &mut buffer) };
+    let received =
+        if local::is_local(id) { local::recv(id, &mut buffer) } else { crate::net::recv(id, &mut buffer).map(|count| (count, Vec::new())) };
     match received {
-        Ok(count) => {
-            s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(address, &buffer[..count]).map_err(|_| EFAULT)?;
-            if local::is_local(id) {
-                s.wake_socket_waiters();
+        Ok((count, unreceivable)) => {
+            // A reader without a control buffer cannot receive descriptors that
+            // travelled with its bytes; they are closed, as POSIX specifies.
+            for desc in unreceivable {
+                s.files.release(desc);
             }
+            if local::is_local(id) {
+                s.release_sockets();
+            }
+            s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(address, &buffer[..count]).map_err(|_| EFAULT)?;
             finish(s, i, Ok(count as i64))
         }
         Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
@@ -615,6 +641,7 @@ fn parse_rights(s: &Scheduler, base: u64, length: u64) -> Result<Vec<u32>, i64> 
 
 fn sendmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
     let (id, flags) = socket_id(s, leader, a[0])?;
+    let flags = call_flags(flags, a[2])?;
     let header = read_msg_header(s, leader, a[1])?;
     let ranges = gather_iovecs(s, leader, header.iov, header.iov_len, false)?;
     let mut data = Vec::new();
@@ -693,6 +720,7 @@ fn sendmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64;
 
 fn recvmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
     let (id, flags) = socket_id(s, leader, a[0])?;
+    let flags = call_flags(flags, a[2])?;
     let header = read_msg_header(s, leader, a[1])?;
     let ranges = gather_iovecs(s, leader, header.iov, header.iov_len, true)?;
     let total: usize = ranges.iter().map(|(_, length)| *length).sum();
@@ -721,33 +749,61 @@ fn recvmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64;
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(total).map_err(|_| ENOMEM)?;
     buffer.resize(total, 0);
-    match local::recvmsg(id, &mut buffer, capacity) {
-        Ok((count, descs, truncated)) => {
-            copy_into_iovecs(s, leader, &ranges, &buffer[..count])?;
+    match local::recvmsg(id, &mut buffer) {
+        Ok((count, descs)) => {
+            // Bytes and descriptors have left the queue: from here every exit
+            // either hands them to the caller or releases them, never leaks.
             let mut installed: Vec<i32> = Vec::new();
-            let mut lost = truncated;
+            let mut lost = false;
             for desc in descs {
+                if installed.len() == capacity {
+                    // More descriptors than the control buffer holds: the
+                    // excess is closed and reported with MSG_CTRUNC.
+                    s.files.release(desc);
+                    lost = true;
+                    continue;
+                }
                 let Scheduler { files, tasks, .. } = s;
-                let Some(table) = tasks[leader].fds.as_deref_mut() else { break };
-                match tiger_fd::bind(files, table, desc, false) {
-                    Ok(fd) => installed.push(fd as i32),
+                let bound = match tasks[leader].fds.as_deref_mut() {
+                    Some(table) => tiger_fd::bind(files, table, desc, false).ok(),
+                    None => None,
+                };
+                match bound {
+                    Some(fd) => {
+                        // `bind` took the table's own reference; the one the
+                        // queue held is no longer needed. Dropping it here is
+                        // what lets the last close free the description.
+                        files.release(desc);
+                        installed.push(fd as i32);
+                    }
                     // No room in the receiving table: close what was sent
                     // rather than keep an unreachable reference.
-                    Err(_) => {
+                    None => {
                         files.release(desc);
                         lost = true;
                     }
                 }
             }
-            write_rights(s, leader, a[1], &header, &installed)?;
-            // The peer address is not reported for an unnamed AF_UNIX peer.
-            write_u32(s, leader, a[1] + 8, 0)?;
-            let mut msg_flags = 0u32;
-            if lost {
-                msg_flags |= netabi::MSG_CTRUNC;
+            let written = (|| {
+                copy_into_iovecs(s, leader, &ranges, &buffer[..count])?;
+                write_rights(s, leader, a[1], &header, &installed)?;
+                // The peer address is not reported for an unnamed AF_UNIX peer.
+                write_u32(s, leader, a[1] + 8, 0)?;
+                write_u32(s, leader, a[1] + 48, if lost { netabi::MSG_CTRUNC } else { 0 })
+            })();
+            if let Err(error) = written {
+                // The caller will never learn these descriptor numbers, so
+                // close them again instead of leaving them installed.
+                for fd in installed {
+                    let Scheduler { files, tasks, .. } = s;
+                    if let Some(table) = tasks[leader].fds.as_deref_mut() {
+                        let _ = tiger_fd::close(files, table, fd as u64);
+                    }
+                }
+                s.release_sockets();
+                return Err(error);
             }
-            write_u32(s, leader, a[1] + 48, msg_flags)?;
-            s.wake_socket_waiters();
+            s.release_sockets();
             finish(s, i, Ok(count as i64))
         }
         Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),

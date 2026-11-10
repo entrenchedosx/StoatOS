@@ -3,7 +3,10 @@
 // tiger-stack: 96
 #include "check.h"
 #include <fcntl.h>
+#include <errno.h>
 #include <signal.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -190,6 +193,46 @@ static void pipes(void)
     CHECK(waitpid(child, &status, 0) == child);
     CHECK(WEXITSTATUS(status) == 141); /* 128 + SIGPIPE */
     CHECK(signal(SIGPIPE, SIG_DFL) != SIG_ERR);
+
+    /* MSG_NOSIGNAL suppresses the signal per call (TOS-1.2-N2): the flag used to
+     * be accepted and ignored, so a server writing to a closed peer died. Each
+     * child keeps the default disposition. 0 is "reported EPIPE and survived",
+     * a signal death would be 141. */
+    for (int variant = 0; variant < 3; variant++) {
+        pid_t sender = fork();
+        CHECK(sender >= 0);
+        if (sender == 0) {
+            signal(SIGPIPE, SIG_DFL);
+            int pair[2];
+            if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0 || close(pair[1]) != 0) {
+                _exit(1);
+            }
+            ssize_t sent;
+            if (variant == 0) {
+                sent = send(pair[0], "x", 1, MSG_NOSIGNAL);
+            } else if (variant == 1) {
+                struct iovec iov = {.iov_base = "x", .iov_len = 1};
+                struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1};
+                sent = sendmsg(pair[0], &message, MSG_NOSIGNAL);
+            } else {
+                sent = send(pair[0], "x", 1, 0); /* no flag: the default action ends it */
+            }
+            _exit(sent == -1 && errno == EPIPE ? 0 : 2);
+        }
+        int outcome = 0;
+        CHECK(waitpid(sender, &outcome, 0) == sender);
+        CHECK(WEXITSTATUS(outcome) == (variant == 2 ? 141 : 0));
+    }
+
+    /* MSG_DONTWAIT makes one call non-blocking on a blocking descriptor. */
+    {
+        int pair[2];
+        CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+        char byte;
+        CHECK_FAILS(recv(pair[0], &byte, 1, MSG_DONTWAIT), EAGAIN);
+        close(pair[0]);
+        close(pair[1]);
+    }
 
     /* A pipe accepts exactly its capacity at once. A write that would not fit
      * blocks until a reader makes room; the runner exercises that with real

@@ -502,6 +502,11 @@ impl Scheduler {
         loop {
             let closed = self.files.drain_closed_sockets();
             if closed.is_empty() {
+                // A socket whose only references are descriptors queued inside
+                // sockets nobody can reach never closes by itself: collect them.
+                if self.collect_inflight_cycles() {
+                    continue;
+                }
                 break;
             }
             for id in closed {
@@ -526,6 +531,79 @@ impl Scheduler {
                 crate::memory::shm::release(id);
             }
         }
+    }
+
+    /// Finds AF_UNIX endpoints that are alive only because descriptors queued
+    /// in each other's receive buffers refer to them (a socket sent through
+    /// itself, or two sockets sent to each other) and releases what those
+    /// queues hold. Returns true when it released anything, so the caller runs
+    /// another pass over the sockets that released.
+    ///
+    /// An endpoint is reachable if some descriptor table (or an exec/spawn in
+    /// flight) holds a reference that is not itself an in-flight copy, or if a
+    /// reachable endpoint's queue holds it. Everything else is garbage.
+    fn collect_inflight_cycles(&mut self) -> bool {
+        let queues = local::inflight();
+        if queues.is_empty() {
+            return false;
+        }
+        // In-flight references per description.
+        let mut counted: Vec<(tiger_fd::DescId, u32)> = Vec::new();
+        if counted.try_reserve(queues.iter().map(|(_, descs)| descs.len()).sum()).is_err() {
+            return false;
+        }
+        for (_, descs) in &queues {
+            for &desc in descs {
+                match counted.iter_mut().find(|(known, _)| *known == desc) {
+                    Some((_, count)) => *count += 1,
+                    None => counted.push((desc, 1)),
+                }
+            }
+        }
+        let inflight = |desc: tiger_fd::DescId| counted.iter().find(|(known, _)| *known == desc).map_or(0, |(_, count)| *count);
+        // Endpoints with a queue, and whether each is externally referenced.
+        let mut reachable: Vec<u32> = Vec::new();
+        if reachable.try_reserve(queues.len() * 2).is_err() {
+            return false;
+        }
+        for (endpoint, _) in &queues {
+            let held = self.files.find_socket(*endpoint).and_then(|desc| self.files.get(desc).map(|d| (desc, d.refs())));
+            if let Some((desc, refs)) = held
+                && refs > inflight(desc)
+            {
+                reachable.push(*endpoint);
+            }
+        }
+        // Everything a reachable endpoint's queue holds is reachable too.
+        let mut at = 0;
+        while at < reachable.len() {
+            let endpoint = reachable[at];
+            at += 1;
+            let Some((_, descs)) = queues.iter().find(|(id, _)| *id == endpoint) else { continue };
+            for &desc in descs {
+                let Some(tiger_fd::Object::Socket { id }) = self.files.get(desc).map(|d| d.object.clone()) else { continue };
+                if local::is_local(id) && !reachable.contains(&id) {
+                    if reachable.try_reserve(1).is_err() {
+                        return false;
+                    }
+                    reachable.push(id);
+                }
+            }
+        }
+        let mut released = false;
+        for (endpoint, _) in &queues {
+            if reachable.contains(endpoint) {
+                continue;
+            }
+            for desc in local::drain_rights(*endpoint) {
+                self.files.release(desc);
+                released = true;
+            }
+        }
+        if released {
+            crate::log::info!("process", "released descriptors held only by unreachable socket queues");
+        }
+        released
     }
 
     /// Raises a signal in a process for a condition the kernel detected, such
