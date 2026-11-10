@@ -17,8 +17,8 @@ use tiger_fd::Object;
 use tiger_protocol::abi::{
     errno::*,
     net::{
-        self as netabi, AF_INET, AF_UNIX, MAX_POLL_FDS, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, SHUT_RDWR, SHUT_WR, SO_ERROR,
-        SO_RCVTIMEO, SO_REUSEADDR, SO_SNDTIMEO, SOCKADDR_IN_BYTES, SOL_SOCKET,
+        self as netabi, AF_INET, AF_UNIX, MAX_POLL_FDS, POLLHUP, POLLIN, POLLOUT, SHUT_RDWR, SHUT_WR, SO_ERROR, SO_RCVTIMEO, SO_REUSEADDR,
+        SO_SNDTIMEO, SOCKADDR_IN_BYTES, SOL_SOCKET,
     },
     open::{O_NONBLOCK, O_RDWR},
     syscall as sys,
@@ -46,7 +46,7 @@ fn open_socket(s: &mut Scheduler, leader: usize, id: u32) -> Result<i64, i64> {
         Ok(fd) => Ok(fd as i64),
         Err(error) => {
             if local::is_local(id) {
-                local::close(id);
+                s.release_local(id);
             } else {
                 crate::net::close(id);
             }
@@ -181,8 +181,9 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             let first = match open_socket(s, leader, first_id) {
                 Ok(fd) => fd,
                 Err(error) => {
-                    local::close(first_id);
-                    local::close(second_id);
+                    // `open_socket` closes the endpoint it could not install,
+                    // so only the other end is left to release here.
+                    s.release_local(second_id);
                     return Err(error);
                 }
             };
@@ -190,8 +191,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
                 Ok(fd) => fd,
                 Err(error) => {
                     close_fd(s, leader, first);
-                    local::close(first_id);
-                    local::close(second_id);
+                    s.release_sockets();
                     return Err(error);
                 }
             };
@@ -201,8 +201,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             if user_output(s, a[3], 8, &pair).is_err() {
                 close_fd(s, leader, first);
                 close_fd(s, leader, second);
-                local::close(first_id);
-                local::close(second_id);
+                s.release_sockets();
                 return Err(EFAULT);
             }
             finish(s, i, Ok(0))
@@ -258,13 +257,9 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
                         // `open_socket` closes the endpoint itself when it cannot
                         // install a descriptor, so every failure after this point
                         // must release the descriptor as well as the endpoint.
-                        let fd = match open_socket(s, leader, new_id) {
-                            Ok(fd) => fd,
-                            Err(error) => {
-                                local::close(new_id);
-                                return Err(error);
-                            }
-                        };
+                        // `open_socket` already tore the endpoint down when it
+                        // could not install a descriptor.
+                        let fd = open_socket(s, leader, new_id)?;
                         let path = local::path(new_id);
                         if let Err(error) = write_unix_address(s, a[1], a[2], path.as_deref()) {
                             close_fd(s, leader, fd);
@@ -304,21 +299,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             let (id, flags) = socket_id(s, leader, a[0])?;
             let length = a[2].min(MAX_IO as u64) as usize;
             let bytes = user_bytes(s, a[1], length as u64)?;
-            let sent = if local::is_local(id) { local::send(id, &bytes) } else { crate::net::send(id, &bytes) };
-            match sent {
-                Ok(count) => {
-                    if local::is_local(id) {
-                        s.wake_socket_waiters();
-                    }
-                    finish(s, i, Ok(count as i64))
-                }
-                Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
-                Err(EAGAIN) => {
-                    let (_, tx) = io_timeouts(id);
-                    wait(s, i, flow, if tx == 0 { u64::MAX } else { tx })
-                }
-                Err(code) => finish(s, i, Err(code)),
-            }
+            send_bytes(s, i, leader, flow, id, &bytes, flags)
         }
         sys::RECV => {
             let (id, flags) = socket_id(s, leader, a[0])?;
@@ -438,6 +419,8 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             }
         }
         sys::POLL => poll(s, i, leader, flow, a),
+        sys::SENDMSG => sendmsg(s, i, leader, flow, a),
+        sys::RECVMSG => recvmsg(s, i, leader, flow, a),
         sys::RESOLVE => {
             let name = user_bytes(s, a[0], a[1])?;
             let name = core::str::from_utf8(&name).map_err(|_| EINVAL)?;
@@ -464,6 +447,41 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             user_output(s, a[0], a[1], text.as_bytes()).map(|_| text.len() as i64)
         }
         _ => Err(ENOSYS),
+    }
+}
+
+/// Sends `bytes` on socket `id`, honouring `O_NONBLOCK` and the send timeout.
+/// Shared by SEND, sendmsg and plain `write` on a socket descriptor.
+pub(super) fn send_bytes(
+    s: &mut Scheduler,
+    i: usize,
+    leader: usize,
+    flow: &mut Flow,
+    id: u32,
+    bytes: &[u8],
+    flags: u32,
+) -> Result<i64, i64> {
+    let sent = if local::is_local(id) { local::send(id, bytes) } else { crate::net::send(id, bytes) };
+    match sent {
+        Ok(count) => {
+            if local::is_local(id) {
+                s.wake_socket_waiters();
+            }
+            finish(s, i, Ok(count as i64))
+        }
+        Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+        Err(EAGAIN) => {
+            let (_, tx) = io_timeouts(id);
+            wait(s, i, flow, if tx == 0 { u64::MAX } else { tx })
+        }
+        Err(code) => {
+            // A send whose peer has gone generates SIGPIPE unless the caller
+            // suppressed it with MSG_NOSIGNAL.
+            if code == EPIPE && flags & netabi::MSG_NOSIGNAL == 0 {
+                s.raise(leader, super::signal::SIGPIPE);
+            }
+            finish(s, i, Err(code))
+        }
     }
 }
 
@@ -502,6 +520,309 @@ fn recv_into(
     }
 }
 
+/// The parts of a `struct msghdr` (x86-64 layout, 56 bytes) this ABI uses.
+/// The address and the incoming `msg_flags` are not consumed: a connected
+/// AF_UNIX socket has no destination address to report.
+struct MsgHeader {
+    iov: u64,
+    iov_len: u64,
+    control: u64,
+    control_len: u64,
+}
+
+fn read_msg_header(s: &Scheduler, leader: usize, address: u64) -> Result<MsgHeader, i64> {
+    if address == 0 {
+        return Err(EFAULT);
+    }
+    let mut raw = [0u8; netabi::MSGHDR_BYTES];
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_in(address, &mut raw).map_err(|_| EFAULT)?;
+    let word = |at: usize| u64::from_le_bytes(raw[at..at + 8].try_into().expect("eight bytes"));
+    Ok(MsgHeader { iov: word(16), iov_len: word(24), control: word(32), control_len: word(40) })
+}
+
+fn write_u32(s: &Scheduler, leader: usize, address: u64, value: u32) -> Result<(), i64> {
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(address, &value.to_le_bytes()).map_err(|_| EFAULT)
+}
+
+/// Reads the iovec array and returns `(address, length)` pairs, rejecting an
+/// array longer than the ABI allows and a total above one transfer.
+fn gather_iovecs(s: &Scheduler, leader: usize, base: u64, count: u64, write: bool) -> Result<Vec<(u64, usize)>, i64> {
+    if count > netabi::MAX_IOV as u64 {
+        return Err(EMSGSIZE);
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let bytes = count as usize * netabi::IOVEC_BYTES;
+    let raw = user_bytes(s, base, bytes as u64)?;
+    let mut total = 0usize;
+    let mut ranges = Vec::new();
+    ranges.try_reserve_exact(count as usize).map_err(|_| ENOMEM)?;
+    for chunk in raw.as_chunks::<{ netabi::IOVEC_BYTES }>().0 {
+        let address = u64::from_le_bytes(chunk[0..8].try_into().expect("eight bytes"));
+        let length = u64::from_le_bytes(chunk[8..16].try_into().expect("eight bytes"));
+        let length = usize::try_from(length).map_err(|_| EMSGSIZE)?;
+        total = total.checked_add(length).ok_or(EMSGSIZE)?;
+        if total > MAX_IO {
+            return Err(EMSGSIZE);
+        }
+        if length != 0 && !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(address, length, write) {
+            return Err(EFAULT);
+        }
+        ranges.push((address, length));
+    }
+    Ok(ranges)
+}
+
+/// Parses `SCM_RIGHTS` control messages into descriptor numbers. Level and type
+/// combinations this kernel does not implement are refused rather than ignored.
+fn parse_rights(s: &Scheduler, base: u64, length: u64) -> Result<Vec<u32>, i64> {
+    if length == 0 {
+        return Ok(Vec::new());
+    }
+    if length > 1024 || base == 0 {
+        return Err(EINVAL);
+    }
+    let raw = user_bytes(s, base, length)?;
+    let mut fds = Vec::new();
+    let mut offset = 0usize;
+    while offset + netabi::CMSG_HEADER_BYTES <= raw.len() {
+        let header_len = u64::from_le_bytes(raw[offset..offset + 8].try_into().expect("eight bytes"));
+        let level = i32::from_le_bytes(raw[offset + 8..offset + 12].try_into().expect("four bytes"));
+        let kind = i32::from_le_bytes(raw[offset + 12..offset + 16].try_into().expect("four bytes"));
+        let Ok(header_len) = usize::try_from(header_len) else { return Err(EINVAL) };
+        if header_len < netabi::CMSG_HEADER_BYTES || offset + header_len > raw.len() {
+            return Err(EINVAL);
+        }
+        if level != netabi::SOL_SOCKET_LEVEL || kind != netabi::SCM_RIGHTS {
+            return Err(EOPNOTSUPP);
+        }
+        let data = &raw[offset + netabi::CMSG_HEADER_BYTES..offset + header_len];
+        if !data.len().is_multiple_of(4) {
+            return Err(EINVAL);
+        }
+        for word in data.as_chunks::<4>().0 {
+            if fds.len() == netabi::MAX_PASS_FDS {
+                return Err(EMSGSIZE);
+            }
+            fds.push(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+        }
+        // Ancillary records are aligned to the native word size.
+        offset += (header_len + 7) & !7;
+    }
+    Ok(fds)
+}
+
+fn sendmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
+    let (id, flags) = socket_id(s, leader, a[0])?;
+    let header = read_msg_header(s, leader, a[1])?;
+    let ranges = gather_iovecs(s, leader, header.iov, header.iov_len, false)?;
+    let mut data = Vec::new();
+    let total: usize = ranges.iter().map(|(_, length)| *length).sum();
+    data.try_reserve_exact(total).map_err(|_| ENOMEM)?;
+    for (address, length) in ranges {
+        if length != 0 {
+            data.extend_from_slice(&user_bytes(s, address, length as u64)?);
+        }
+    }
+    let fds = parse_rights(s, header.control, header.control_len)?;
+    if !local::is_local(id) {
+        if !fds.is_empty() {
+            return Err(EOPNOTSUPP);
+        }
+        return match crate::net::send(id, &data) {
+            Ok(count) => finish(s, i, Ok(count as i64)),
+            Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+            Err(EAGAIN) => {
+                let (_, tx) = io_timeouts(id);
+                wait(s, i, flow, if tx == 0 { u64::MAX } else { tx })
+            }
+            Err(code) => finish(s, i, Err(code)),
+        };
+    }
+    if fds.len() > netabi::MAX_PASS_FDS {
+        return Err(EMSGSIZE);
+    }
+    // Take one reference per descriptor before the send; a failed send puts
+    // every one of them back.
+    let mut references: Vec<tiger_fd::DescId> = Vec::new();
+    references.try_reserve_exact(fds.len()).map_err(|_| ENOMEM)?;
+    for fd in fds {
+        let table = s.tasks[leader].fds.as_deref().ok_or(EBADF)?;
+        let Ok(entry) = table.get(u64::from(fd)) else {
+            for desc in references.drain(..) {
+                s.files.release(desc);
+            }
+            return Err(EBADF);
+        };
+        if !s.files.retain(entry.desc) {
+            for desc in references.drain(..) {
+                s.files.release(desc);
+            }
+            return Err(EBADF);
+        }
+        references.push(entry.desc);
+    }
+    let sent = local::sendmsg(id, &data, &references);
+    match sent {
+        Ok(count) => {
+            s.wake_socket_waiters();
+            finish(s, i, Ok(count as i64))
+        }
+        Err(error) => {
+            for desc in references {
+                s.files.release(desc);
+            }
+            s.release_sockets();
+            match error {
+                EAGAIN if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+                EAGAIN => {
+                    let (_, tx) = io_timeouts(id);
+                    wait(s, i, flow, if tx == 0 { u64::MAX } else { tx })
+                }
+                code => {
+                    if code == EPIPE && flags & netabi::MSG_NOSIGNAL == 0 {
+                        s.raise(leader, super::signal::SIGPIPE);
+                    }
+                    finish(s, i, Err(code))
+                }
+            }
+        }
+    }
+}
+
+fn recvmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
+    let (id, flags) = socket_id(s, leader, a[0])?;
+    let header = read_msg_header(s, leader, a[1])?;
+    let ranges = gather_iovecs(s, leader, header.iov, header.iov_len, true)?;
+    let total: usize = ranges.iter().map(|(_, length)| *length).sum();
+    if !local::is_local(id) {
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(total).map_err(|_| ENOMEM)?;
+        buffer.resize(total, 0);
+        return match crate::net::recv(id, &mut buffer) {
+            Ok(count) => {
+                copy_into_iovecs(s, leader, &ranges, &buffer[..count])?;
+                finish(s, i, Ok(count as i64))
+            }
+            Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+            Err(EAGAIN) => {
+                let (rx, _) = io_timeouts(id);
+                wait(s, i, flow, if rx == 0 { u64::MAX } else { rx })
+            }
+            Err(code) => finish(s, i, Err(code)),
+        };
+    }
+    let capacity = if header.control_len >= netabi::CMSG_HEADER_BYTES as u64 {
+        (((header.control_len as usize) - netabi::CMSG_HEADER_BYTES) / 4).min(netabi::MAX_PASS_FDS)
+    } else {
+        0
+    };
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(total).map_err(|_| ENOMEM)?;
+    buffer.resize(total, 0);
+    match local::recvmsg(id, &mut buffer, capacity) {
+        Ok((count, descs, truncated)) => {
+            copy_into_iovecs(s, leader, &ranges, &buffer[..count])?;
+            let mut installed: Vec<i32> = Vec::new();
+            let mut lost = truncated;
+            for desc in descs {
+                let Scheduler { files, tasks, .. } = s;
+                let Some(table) = tasks[leader].fds.as_deref_mut() else { break };
+                match tiger_fd::bind(files, table, desc, false) {
+                    Ok(fd) => installed.push(fd as i32),
+                    // No room in the receiving table: close what was sent
+                    // rather than keep an unreachable reference.
+                    Err(_) => {
+                        files.release(desc);
+                        lost = true;
+                    }
+                }
+            }
+            write_rights(s, leader, a[1], &header, &installed)?;
+            // The peer address is not reported for an unnamed AF_UNIX peer.
+            write_u32(s, leader, a[1] + 8, 0)?;
+            let mut msg_flags = 0u32;
+            if lost {
+                msg_flags |= netabi::MSG_CTRUNC;
+            }
+            write_u32(s, leader, a[1] + 48, msg_flags)?;
+            s.wake_socket_waiters();
+            finish(s, i, Ok(count as i64))
+        }
+        Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+        Err(EAGAIN) => {
+            let (rx, _) = io_timeouts(id);
+            wait(s, i, flow, if rx == 0 { u64::MAX } else { rx })
+        }
+        Err(code) => finish(s, i, Err(code)),
+    }
+}
+
+fn copy_into_iovecs(s: &Scheduler, leader: usize, ranges: &[(u64, usize)], data: &[u8]) -> Result<(), i64> {
+    let space = s.tasks[leader].space.as_ref().ok_or(EFAULT)?;
+    let mut offset = 0usize;
+    for &(address, length) in ranges {
+        if offset >= data.len() {
+            break;
+        }
+        let count = length.min(data.len() - offset);
+        if count != 0 {
+            space.copy_out(address, &data[offset..offset + count]).map_err(|_| EFAULT)?;
+        }
+        offset += count;
+    }
+    Ok(())
+}
+
+/// Writes one `SOL_SOCKET`/`SCM_RIGHTS` record into the caller's control buffer
+/// and updates `msg_controllen` to the length actually used. A buffer too small
+/// for every descriptor receives as many as fit; the caller then sets
+/// `MSG_CTRUNC`.
+fn write_rights(s: &Scheduler, leader: usize, msghdr: u64, header: &MsgHeader, fds: &[i32]) -> Result<(), i64> {
+    if header.control == 0 || header.control_len == 0 {
+        return Ok(());
+    }
+    let room = if header.control_len >= netabi::CMSG_HEADER_BYTES as u64 {
+        (((header.control_len as usize) - netabi::CMSG_HEADER_BYTES) / 4).min(fds.len())
+    } else {
+        0
+    };
+    let used = if room == 0 { 0u64 } else { (netabi::CMSG_HEADER_BYTES + room * 4) as u64 };
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(msghdr + 40, &used.to_le_bytes()).map_err(|_| EFAULT)?;
+    if room == 0 {
+        return Ok(());
+    }
+    let length = netabi::CMSG_HEADER_BYTES + room * 4;
+    let mut record = Vec::new();
+    record.try_reserve_exact(length).map_err(|_| ENOMEM)?;
+    record.resize(length, 0);
+    record[0..8].copy_from_slice(&(length as u64).to_le_bytes());
+    record[8..12].copy_from_slice(&netabi::SOL_SOCKET_LEVEL.to_le_bytes());
+    record[12..16].copy_from_slice(&netabi::SCM_RIGHTS.to_le_bytes());
+    for (index, fd) in fds[..room].iter().enumerate() {
+        let at = netabi::CMSG_HEADER_BYTES + index * 4;
+        record[at..at + 4].copy_from_slice(&fd.to_le_bytes());
+    }
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(header.control, &record).map_err(|_| EFAULT)?;
+    Ok(())
+}
+
+/// Receives into a user buffer on socket `id`; shared by RECV and plain `read`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_socket(
+    s: &mut Scheduler,
+    i: usize,
+    leader: usize,
+    flow: &mut Flow,
+    id: u32,
+    address: u64,
+    length: usize,
+    flags: u32,
+) -> Result<i64, i64> {
+    recv_into(s, i, leader, flow, id, address, length, flags)
+}
+
 fn poll(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]) -> Result<i64, i64> {
     let count = a[1] as usize;
     if count > MAX_POLL_FDS {
@@ -521,22 +842,12 @@ fn poll(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
         if fd < 0 {
             continue;
         }
-        match socket_id(s, leader, fd as u64) {
-            Ok((id, _)) => {
-                let result = if local::is_local(id) {
-                    local::ready(id, events).unwrap_or(POLLERR)
-                } else {
-                    crate::net::ready(id, events).unwrap_or(POLLERR)
-                };
-                revents[index] = result;
-                if result != 0 {
-                    ready += 1;
-                }
-            }
-            Err(_) => {
-                revents[index] = POLLNVAL;
-                ready += 1;
-            }
+        // One readiness rule for every object: sockets, pipes, consoles,
+        // files and event counters all report through `event::readiness`.
+        let result = super::event::readiness(s, leader, fd as u64, events);
+        revents[index] = result;
+        if result != 0 {
+            ready += 1;
         }
     }
     let timeout = a[2] as i64;
@@ -550,7 +861,12 @@ fn poll(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
     }
     if ready == 0 {
         let wait_ms = if timeout < 0 { u64::MAX } else { timeout as u64 };
-        wait(s, i, flow, wait_ms)?;
+        match wait(s, i, flow, wait_ms) {
+            // A timeout is a successful poll that found nothing ready.
+            Err(code) if code == ETIMEDOUT => return finish(s, i, Ok(0)),
+            Err(code) => return Err(code),
+            Ok(_) => {}
+        }
         // On restart the array is examined again; nothing has been written.
         return Ok(0);
     }

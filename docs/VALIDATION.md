@@ -6,6 +6,76 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## ABI 1.10/1.11: exec, descriptor passing, SIGPIPE and event-driven I/O (10 November 2026)
+
+QEMU 11.1.0 with OVMF, TCG, Windows 11, `main`. The suite gained four guest
+programs and two kernel subsystems; every check below ran inside the guest.
+
+| Check | Result | What it established |
+| --- | --- | --- |
+| `execve` (`exectest` + `execchild`) | PASS | a forked child replaces its image with a different program; `argv[0]=[execchild]`, `argv[1]=[second]`, `env=[42]`; descriptor 3 (the pipe payload) survives and reads `hello`; descriptor 5 marked `FD_CLOEXEC` is gone (`cloexec=closed`); the child exits 7 and the parent reaps 7; a missing path returns `ENOENT` and a non-ELF returns `ENOEXEC` while the caller keeps running; the parent's own standard output is still valid afterwards |
+| `fdpass` | PASS | SCM_RIGHTS file, socket and cross-process passing; the received file shares the sender's offset (`lseek` 17); a received socket writes through to the kept end; an invalid descriptor is `EBADF`; `SCM_CREDENTIALS` is `EOPNOTSUPP`; the `/sys/files` open-description count is unchanged after eight send-close-without-read cycles |
+| `iowait` | PASS | eventfd accumulate/read-and-reset (7), semaphore mode (1 per read), overflow refused with `EAGAIN`, `poll` readiness; level-triggered epoll for pipe, socket and counter (two ready at once), edge-triggered reporting each change once, closed descriptor forgotten; `EEXIST`, `EBADF`, `EINVAL`; a 40 ms `epoll_wait` and a 40 ms `poll` both return zero after about 40 ms; a wait woken by a forked child's write |
+| `fdtest` | PASS | with `SIGPIPE` ignored a broken-pipe write returns `EPIPE`; a child with the default disposition ends with status 141 |
+| `sigtest`, `sigtest-unhandled` | PASS | unchanged behaviour with `SIGPIPE` generation and `EINTR` added |
+| ABI consistency | PASS | runner expects ABI 1.11 and feature mask `0x1fffff`; the C header test covers calls 0-109 |
+
+Defects this work found and fixed (each was reproduced before the fix):
+
+| Defect | Cause | Fix |
+| --- | --- | --- |
+| `signal()` could fail with `EFAULT` (reproduced in `iowait` as `SIG_ERR`, errno 14) | the C wrapper used the four-argument trap, but `SIGACTION` reads `r8` as the optional previous-action pointer, and `r8` was whatever the compiler left there | `userland/libc/src/signal.c` uses the six-argument trap with an explicit zero |
+| `poll(timeout)` returned `ETIMEDOUT` and could block forever | a timeout was treated as a socket error, and a `NetWait` task was never woken by its deadline | `poll` reports zero ready descriptors on timeout; `Scheduler::switch` wakes `NetWait` tasks whose deadline passed |
+| sending on a socket whose peer had closed returned `ENOTCONN` | the endpoint forgot that a peer had existed | a `disconnected` flag makes it `EPIPE` (and `SIGPIPE`) |
+| `write()`/`read()` on a socket descriptor returned `EBADF` | only `send`/`recv` were wired to sockets | `posix::read`/`write` route sockets to the socket layer |
+| descriptor passing could leak references when a socket closed with unread descriptors | endpoint teardown dropped its queue without releasing the descriptions | `local::close` returns the queued descriptions and the scheduler releases them |
+
+The three new guest programs initially failed on their own bugs (a blocking read
+on a blocking eventfd, reading a write-only descriptor, `_exit` without a stdio
+flush); those are test defects, not kernel defects, and are listed in the commit
+history only because the failures were part of the run.
+
+### Runs and measurements
+
+| Run | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask ctest --mem 512` | **PASS**, 61 checks, 0 failures, two boots | `build/ctest-512.log` |
+| `cargo xtask ctest --mem 128` | **PASS**, 61 checks, 0 failures, two boots | `build/ctest-128.log` |
+| `cargo xtask ctest --release --mem 512` | **PASS**, 61 checks, 0 failures | `build/ctest-release-512.log` |
+| `cargo xtask smoke02 --mem 128` | **150/150** | `build/smoke02-128.log` |
+| `cargo xtask interactions --mem 128` | **113/113** | `build/interactions-128.log` |
+| `cargo xtask smoke --mem 512` (legacy desktop) | **94/94** | `build/smoke-legacy.log` |
+| `cargo xtask test` | PASS, 395 host tests | run in this session |
+| `cargo clippy -p tiger-kernel --target x86_64-unknown-none -- -D warnings` | PASS | run in this session |
+| `cargo fmt --all -- --check` | PASS | run in this session |
+
+`bench` measures the new primitives inside the guest. Every number is one sample
+of a loop under TCG (no WHPX), so treat them as orders of magnitude, not
+benchmarks; the clock is the PIT, which TCG under-delivers, and every value
+therefore includes scheduler tick latency rather than the primitive alone.
+
+| Operation | 128 MiB | 512 MiB |
+| --- | --- | --- |
+| `spawn` + run + wait of a minimal program | 15.40 ms | 15.18 ms |
+| `fork` + `exit` + `wait` | 20.23 ms | 18.72 ms |
+| `fork` + `execve` + `wait` | 28.41 ms | 24.42 ms |
+| `sendmsg`+`recvmsg` with `SCM_RIGHTS` | 1.35 us | 1.25 us |
+| `eventfd` write + read | 0.35 us | 0.34 us |
+| `epoll_wait` wake + collect | 0.58 us | 0.59 us |
+
+Not rerun for this change: `ux`, `gui-fault`, `disk-fault`, `nettest`, `visual` and
+the injected-fault smoke variants. They exercised subsystems (window management,
+fault injection, the network stack, screenshots) that this change does not touch,
+but they were last run on the 1.1 tree, so they are not evidence about 1.11.
+
+The process-creation numbers are dominated by waiting for the scheduler, not by
+the work: a `fork` plus a `wait` needs two task switches, and under TCG a switch
+waits for a PIT tick that arrives late. Waking a `wait`er now also sets the
+scheduler's next-task hint, which took `spawn` + wait from 61.1 ms to 15.4 ms and
+`fork` + `exit` + `wait` from 31.1 ms to 20.2 ms at 128 MiB between two otherwise
+identical runs (single samples, same emulator, minutes apart, so read this as
+"the hint removes two round-robin waits", not as a precise factor).
+
 ## TigerOS 1.1 page cache, mappings, fork and Unix sockets (10 November 2026)
 
 QEMU 11.1.0 with OVMF, software emulation (TCG, no WHPX), Windows 11. The tree

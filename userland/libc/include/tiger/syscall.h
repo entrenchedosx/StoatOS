@@ -1,5 +1,5 @@
 /*
- * TigerOS system call numbers and wire structures (ABI 1.9).
+ * TigerOS system call numbers and wire structures (ABI 1.11).
  *
  * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-72 are the ABI 1.1
  * POSIX-style extension. A host test (tiger-protocol) checks every
@@ -96,6 +96,13 @@ __BEGIN_DECLS
 #define TIGER_SYS_FSYNC 100
 #define TIGER_SYS_FORK 101
 #define TIGER_SYS_SOCKETPAIR 102
+#define TIGER_SYS_EXECVE 103
+#define TIGER_SYS_SENDMSG 104
+#define TIGER_SYS_RECVMSG 105
+#define TIGER_SYS_EVENTFD 106
+#define TIGER_SYS_EPOLL_CREATE 107
+#define TIGER_SYS_EPOLL_CTL 108
+#define TIGER_SYS_EPOLL_WAIT 109
 
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */

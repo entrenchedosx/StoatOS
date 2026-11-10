@@ -287,29 +287,71 @@ pid_t fork(void)
     return (pid_t)raw;
 }
 
+/*
+ * exec replaces the calling image with `path`, keeping the PID, the open
+ * descriptors (except close-on-exec ones), the working directory and the signal
+ * mask. The kernel refuses the call for a multi-threaded process (EAGAIN) and
+ * for a request that carries a descriptor map (EINVAL). Nothing here returns on
+ * success.
+ */
+static size_t count_strings(char *const vector[], size_t *bytes);
+static char *pack_strings(char *const vector[], size_t count, char *out);
+
+static int tiger_exec(const char *path, char *const argv[], char *const envp[], const char *cwd)
+{
+    if (!path || !argv) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t arg_bytes, env_bytes;
+    size_t argc = count_strings(argv, &arg_bytes), envc = count_strings(envp, &env_bytes);
+    if (argc == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *blocks = malloc(arg_bytes + env_bytes + 1);
+    if (!blocks) {
+        errno = ENOMEM;
+        return -1;
+    }
+    pack_strings(argv, argc, blocks);
+    pack_strings(envp, envc, blocks + arg_bytes);
+    struct tiger_spawn_spec spec = {
+        .path = (uint64_t)path,
+        .path_len = strlen(path),
+        .argv = (uint64_t)blocks,
+        .argv_len = arg_bytes,
+        .argc = argc,
+        .env = (uint64_t)(blocks + arg_bytes),
+        .env_len = env_bytes,
+        .envc = envc,
+        .cwd = (uint64_t)cwd,
+        .cwd_len = cwd ? strlen(cwd) : 0,
+        .map = 0,
+        .map_count = 0,
+    };
+    long raw = SYS(TIGER_SYS_EXECVE, &spec, sizeof spec, 0, 0);
+    free(blocks);
+    /* Only a failure returns at all. */
+    return (int)__tiger_result(raw);
+}
+
 int execv(const char *path, char *const argv[])
 {
-    (void)path;
-    (void)argv;
-    errno = ENOSYS;
-    return -1;
+    return tiger_exec(path, argv, environ, NULL);
 }
 
 int execve(const char *path, char *const argv[], char *const envp[])
 {
-    (void)path;
-    (void)argv;
-    (void)envp;
-    errno = ENOSYS;
-    return -1;
+    return tiger_exec(path, argv, envp ? envp : environ, NULL);
 }
 
+/* There is no PATH search: `file` is used as written, which is also what an
+ * absolute path needs. A bare name is attempted relative to the working
+ * directory, and ENOENT is reported if it does not exist. */
 int execvp(const char *file, char *const argv[])
 {
-    (void)file;
-    (void)argv;
-    errno = ENOSYS;
-    return -1;
+    return tiger_exec(file, argv, environ, NULL);
 }
 
 int system(const char *command)

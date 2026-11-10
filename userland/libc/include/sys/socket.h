@@ -6,6 +6,7 @@ __BEGIN_DECLS
 
 #include <stddef.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 
 typedef unsigned short sa_family_t;
 typedef unsigned int socklen_t;
@@ -42,8 +43,48 @@ struct sockaddr {
 #define MSG_OOB 0x1
 #define MSG_PEEK 0x2
 #define MSG_DONTROUTE 0x4
+#define MSG_CTRUNC 0x08
+#define MSG_TRUNC 0x20
 #define MSG_DONTWAIT 0x40
 #define MSG_NOSIGNAL 0x4000
+#define MSG_CMSG_CLOEXEC 0x40000000
+
+/* Ancillary data. TIOCPARM is not needed on x86-64 and 4-byte alignment is
+ * enough for the descriptor array the kernel writes. */
+#define SCM_RIGHTS 1
+#define SCM_CREDENTIALS 2
+
+/* The kernel transfers descriptors, not credential structures: a
+ * SCM_CREDENTIALS message is refused with EOPNOTSUPP. */
+struct msghdr {
+    void *msg_name;
+    socklen_t msg_namelen;
+    struct iovec *msg_iov;
+    size_t msg_iovlen;
+    void *msg_control;
+    size_t msg_controllen;
+    int msg_flags;
+};
+
+struct cmsghdr {
+    size_t cmsg_len;
+    int cmsg_level;
+    int cmsg_type;
+};
+
+#define CMSG_ALIGN(length) (((length) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
+#define CMSG_DATA(header) ((unsigned char *)(header) + CMSG_ALIGN(sizeof(struct cmsghdr)))
+#define CMSG_FIRSTHDR(message)                                                                                                 \
+    ((size_t)(message)->msg_controllen >= sizeof(struct cmsghdr) ? (struct cmsghdr *)(void *)(message)->msg_control : (struct cmsghdr *)0)
+#define CMSG_NXTHDR(message, header)                                                                                           \
+    (((header) == (struct cmsghdr *)0 || (size_t)(header)->cmsg_len < sizeof(struct cmsghdr))                                  \
+         ? (struct cmsghdr *)0                                                                                                 \
+         : (((unsigned char *)(header) + CMSG_ALIGN((header)->cmsg_len) + CMSG_ALIGN(sizeof(struct cmsghdr))                   \
+             > (unsigned char *)(message)->msg_control + (message)->msg_controllen)                                            \
+                ? (struct cmsghdr *)0                                                                                          \
+                : (struct cmsghdr *)(void *)((unsigned char *)(header) + CMSG_ALIGN((header)->cmsg_len))))
+#define CMSG_SPACE(length) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(length))
+#define CMSG_LEN(length) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (length))
 
 int socket(int domain, int type, int protocol);
 int socketpair(int domain, int type, int protocol, int sv[2]);
@@ -55,6 +96,10 @@ ssize_t send(int fd, const void *buffer, size_t length, int flags);
 ssize_t recv(int fd, void *buffer, size_t length, int flags);
 ssize_t sendto(int fd, const void *buffer, size_t length, int flags, const struct sockaddr *address, socklen_t address_length);
 ssize_t recvfrom(int fd, void *buffer, size_t length, int flags, struct sockaddr *address, socklen_t *address_length);
+/* sendmsg/recvmsg carry SCM_RIGHTS descriptors over AF_UNIX stream sockets;
+ * the kernel installs them in the receiving process's descriptor table. */
+ssize_t sendmsg(int fd, const struct msghdr *message, int flags);
+ssize_t recvmsg(int fd, struct msghdr *message, int flags);
 int shutdown(int fd, int how);
 int getsockname(int fd, struct sockaddr *address, socklen_t *length);
 int getpeername(int fd, struct sockaddr *address, socklen_t *length);

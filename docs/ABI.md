@@ -614,9 +614,9 @@ not COW and remains visible to both.
 `FORK` is accepted only from a single-threaded process leader; a process with
 live siblings, or a non-leader thread, gets `EAGAIN`. It also returns `EAGAIN`
 when no process slot is free and `ENOMEM` when the address-space or descriptor
-copy cannot be allocated. There is no `vfork`, `clone`, `execve`, `posix_spawn`
-replacement or `waitpid(-1)` in this version. `waitpid(pid, ...)` continues to
-collect the child and reports the ordinary exit status. Feature bit 16 is
+copy cannot be allocated. There is no `vfork`, `clone` or `waitpid(-1)`; `execve`
+arrived in ABI 1.10. `waitpid(pid, ...)` collects the child and reports the
+ordinary exit status. Feature bit 16 is
 `PROCESS_FORK`; `ABI_INFO` reports 1.8 and `0x1ffff` at this level. Guest check:
 `forktest` (parent/child return values, COW heap and global isolation, shared
 descriptor offset, child exit status 7 reaped by the parent).
@@ -646,6 +646,127 @@ outside the existing network subset are not promised. Feature bit 17 is
 `UNIX_SOCKETS`; `ABI_INFO` reports 1.9 and `0x3ffff`. Guest check:
 `unixsockettest` (both `socketpair` directions, `poll`, named bind/connect/accept
 and shutdown EOF).
+
+## ABI 1.10: exec, descriptor passing and SIGPIPE
+
+### `EXECVE` (103)
+
+`EXECVE` takes `rdi` = a pointer to the same 80-byte `tiger_spawn_spec` block
+`SPAWNV` uses, and `rsi` = its size. The descriptor map must be empty
+(`map = 0`, `map_count = 0`) and `flags` must be 0; a request that carries a map
+is refused with `EINVAL` rather than silently ignored, because `exec` keeps the
+existing descriptor table. `cwd_len = 0` keeps the current working directory.
+
+On success the call does not return: the process image is replaced and execution
+starts at the new entry point with a fresh System V initial stack. The process
+keeps its PID, TID, parent, identity and window. It keeps every descriptor except
+those marked `FD_CLOEXEC`, which are closed at the commit point; it keeps the
+working directory (unless the request names another one) and the blocked signal
+mask. Caught dispositions revert to `SIG_DFL`, ignored ones stay ignored and
+pending signals are cleared, as POSIX specifies. Private memory, copy-on-write
+shares, the mapping table, static TLS and the thread pointer are replaced, so the
+new image starts with no inherited address space; shared-memory and shared-file
+mappings of the old image are released.
+
+A failed `EXECVE` returns to the caller and leaves it running unchanged:
+`ENOENT` for a missing path, `ENOEXEC` for a file that is not a loadable ELF64
+image, `EISDIR` for a directory, `E2BIG` for an argv/env block above the ABI
+limits, `ENOMEM` when the new address space cannot be built, and `EFAULT` for a
+bad user pointer. The call is refused with `EAGAIN` when the process has more
+than one live thread: POSIX would terminate the other threads, and this kernel
+does not pretend to do so. The replaced address space is freed by the desktop's
+housekeeping pass, after the CPU has left it, so a page table that is still the
+active CR3 is never freed underneath a running task.
+
+Feature bit 18 is `PROCESS_EXEC`. Guest check: `execve` (`exectest`+
+`execchild`: image replacement, argv, environment, inherited descriptor,
+close-on-exec, exit status through `waitpid`, `ENOENT` and `ENOEXEC` failures).
+
+### `SENDMSG` (104) / `RECVMSG` (105)
+
+Both take `rdi` = descriptor, `rsi` = pointer to a 56-byte `struct msghdr` in the
+x86-64 layout, `rdx` = flags. At most eight `struct iovec` entries and 64 KiB of
+payload are accepted in one call (`EMSGSIZE` otherwise). `recvmsg` writes the
+peer address length as zero (a connected local socket has no address to report)
+and updates `msg_flags` and `msg_controllen`.
+
+Ancillary data supports exactly `SOL_SOCKET`/`SCM_RIGHTS`: one or more control
+records carrying `int` descriptors, at most 32 per message and 64 unread in one
+endpoint. Any other level/type is refused with `EOPNOTSUPP`; an invalid
+descriptor number is `EBADF` and nothing is sent. The kernel transfers a
+reference to the open-file *description*, not a copy of descriptor numbers, so
+the receiver shares the file offset and flags, exactly as `dup` would.
+
+A sent descriptor becomes visible to the reader when it consumes the first byte
+of the message that carried it; a message with no bytes delivers immediately, so
+pure `SCM_RIGHTS` messages work. `msg_controllen` describes the record actually
+written. If the control buffer is too small, or the receiving process has no free
+descriptor, `MSG_CTRUNC` is set, and descriptors that cannot be installed are
+closed rather than leaked. Closing a socket that still holds unread descriptors
+releases them. Descriptors are only passed within a process tree that already
+shares the socket: there are no credentials, no pid passing and no
+`SCM_CREDENTIALS` (refused with `EOPNOTSUPP`).
+
+Feature bit 19 is `DESCRIPTOR_PASSING`. Guest checks: `fdpass` (file, socket and
+cross-process passing, shared offset, `EBADF`/`EOPNOTSUPP` refusals, and an
+open-description count that does not grow when unread descriptors are dropped
+with their socket).
+
+### `SIGPIPE`
+
+A write or send whose reader is gone generates `SIGPIPE` as well as returning
+`EPIPE`, which is what portable code expects: with the default disposition the
+process ends with status 141, and with `SIG_IGN` the call simply reports `EPIPE`.
+`MSG_NOSIGNAL` suppresses the signal. Guest check: `fdtest` (ignored disposition
+returns `EPIPE`; a child with `SIG_DFL` ends with 141).
+
+## ABI 1.11: event counters and readiness sets
+
+### `EVENTFD` (106)
+
+`EVENTFD(initial, flags)` creates a counter descriptor. `flags` may combine
+`EFD_SEMAPHORE` (1), `EFD_NONBLOCK` (0x800) and `EFD_CLOEXEC` (0x80000); anything
+else is `EINVAL`, as is an initial value of `u64::MAX`. `write` adds a
+little-endian `u64` to the counter; `read` returns the total and resets it, or
+returns one and decrements a semaphore counter. Both require at least eight
+bytes and use the first eight. A read of a zero counter blocks unless
+`EFD_NONBLOCK` is set (`EAGAIN`). An addition that would reach `u64::MAX` blocks
+or reports `EAGAIN`, so a counter can never overflow silently. `poll` reports
+`POLLIN` while the counter is non-zero and `POLLOUT` while it can still grow.
+
+### `EPOLL_CREATE` (107), `EPOLL_CTL` (108), `EPOLL_WAIT` (109)
+
+`EPOLL_CREATE(flags)` creates a readiness set; `flags` may be `EPOLL_CLOEXEC`
+(0x80000). `EPOLL_CTL(set, op, fd, events)` with `op` 1 add, 2 delete, 3 modify
+takes a packed 12-byte `struct epoll_event {u32 events; u64 data}`; `events` may
+combine `EPOLLIN`, `EPOLLOUT`, `EPOLLERR`, `EPOLLHUP`, `EPOLLRDHUP`, `EPOLLET`
+and `EPOLLONESHOT`. `EPOLL_WAIT(set, events, maxevents, timeout_ms)` writes up to
+`maxevents` (at most 64) records and returns how many, `0` on timeout, and a
+negative error otherwise; a negative timeout waits indefinitely.
+
+Readiness is computed by one kernel function for every descriptor kind: console
+input (`POLLIN` when bytes are queued), console output (always writable), regular
+files and directories (always readable and writable), pipes (data, `POLLHUP` when
+no writer remains, `POLLERR` when no reader remains), sockets (local and network),
+and event counters. `POLLERR`, `POLLHUP` and `POLLNVAL` are reported regardless of
+the requested mask. `POLL` uses the same function, so pipes, files and event
+counters are pollable; `poll` reports a timeout as zero ready descriptors, not as
+an error.
+
+Level-triggered entries are reported on every wait while they remain ready.
+`EPOLLET` entries are reported only when their readiness changes (the kernel
+remembers what it last reported), and `EPOLLONESHOT` disables the entry after one
+report. A descriptor closed while registered is silently dropped, as Linux does.
+A set is bound to the process that created it: registrations name descriptor
+numbers of that process, so `epoll_ctl`/`epoll_wait` from another process return
+`EPERM`, and a readiness set cannot be registered in another set (`EINVAL`).
+Limits: 32 sets, 64 counters and 128 registrations per set; `ENFILE`/`ENOSPC`
+when exhausted. A wait is interruptible and reports `EINTR`.
+
+Feature bit 20 is `EVENT_DRIVEN_IO`. Guest check: `iowait` (counter modes and
+overflow, `poll` readiness, level- and edge-triggered sets for pipe/socket/
+counter, closed-descriptor removal, `EEXIST`/`EBADF`/`EINVAL` errors, a 40 ms
+timeout that really expires, and a wait woken by another process).
 
 ## Executable and memory contract
 

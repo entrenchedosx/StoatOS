@@ -69,6 +69,15 @@ pub enum Object {
     Shm {
         id: u64,
     },
+    /// An event counter (ABI 1.11): `read` returns and clears the count, `write`
+    /// adds to it. The kernel frees the counter with the last reference.
+    Event {
+        id: u32,
+    },
+    /// A readiness set (ABI 1.11). The kernel frees it with the last reference.
+    Epoll {
+        id: u32,
+    },
 }
 
 impl Object {
@@ -81,6 +90,8 @@ impl Object {
             Object::PipeRead { .. } | Object::PipeWrite { .. } => kind::FIFO,
             Object::Socket { .. } => kind::SOCKET,
             Object::Shm { .. } => kind::FILE,
+            Object::Event { .. } => kind::FILE,
+            Object::Epoll { .. } => kind::FILE,
         }
     }
 
@@ -156,6 +167,9 @@ pub struct OpenFiles {
     closed_sockets: Vec<u32>,
     /// Shared-memory object ids whose last description was released.
     closed_shm: Vec<u64>,
+    /// Event counters and readiness sets whose last description was released.
+    closed_events: Vec<u32>,
+    closed_epolls: Vec<u32>,
 }
 
 impl Default for OpenFiles {
@@ -178,6 +192,8 @@ impl OpenFiles {
             max_pipes,
             closed_sockets: Vec::new(),
             closed_shm: Vec::new(),
+            closed_events: Vec::new(),
+            closed_epolls: Vec::new(),
         }
     }
 
@@ -254,6 +270,14 @@ impl OpenFiles {
                 self.closed_shm.push(id);
                 false
             }
+            Object::Event { id } => {
+                self.closed_events.push(id);
+                true
+            }
+            Object::Epoll { id } => {
+                self.closed_epolls.push(id);
+                true
+            }
             _ => false,
         }
     }
@@ -267,6 +291,22 @@ impl OpenFiles {
     /// Shared-memory objects whose last description has been released.
     pub fn drain_closed_shm(&mut self) -> Vec<u64> {
         core::mem::take(&mut self.closed_shm)
+    }
+
+    /// Event counters whose last description has been released.
+    pub fn drain_closed_events(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.closed_events)
+    }
+
+    /// Readiness sets whose last description has been released.
+    pub fn drain_closed_epolls(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.closed_epolls)
+    }
+
+    /// `(buffered bytes, read ends, write ends)` of a pipe, for readiness.
+    pub fn pipe_state(&self, pipe: u32) -> Option<(usize, u32, u32)> {
+        let state = self.pipes.get(pipe as usize)?.as_ref()?;
+        Some((state.len, state.readers, state.writers))
     }
 
     fn close_pipe_end(&mut self, pipe: u32, read: bool) -> bool {

@@ -187,16 +187,48 @@ the same open-file descriptions and offsets, its own task slot and a new PID; th
 live trap frame is copied with `rax = 0`. Pending signals, capabilities, window
 identity and surface mappings are deliberately not inherited.
 
+`execve` reuses the loader that `spawn` uses: `Scheduler::load_image` builds a
+new address space, initial stack and TLS image and returns nothing until every
+fallible step has succeeded. The commit is a `space.replace` plus a new trap
+frame, so a failed exec leaves the caller exactly as it was. An address space
+that the CPU is currently running in cannot be freed inside the system call, so
+it is pushed onto a small `retired` list; the desktop's housekeeping pass, which
+already frees reaped spaces outside the scheduler lock, drops the retired ones
+after the next context switch has moved CR3 elsewhere. Caught signal dispositions
+revert to the default and close-on-exec descriptors close at the commit point;
+ignored dispositions, the blocked mask, the working directory, open descriptions
+and the process's window survive.
+
 AF_UNIX stream endpoints (`process/local.rs`) share the existing socket
 description type and are distinguished by a high id bit. Each endpoint has a
 bounded 64 KiB receive queue and a peer link; sends append to the peer's queue,
 receives drain it, and close/shutdown marks EOF. A listener keeps a bounded
 accept queue and releases pending endpoints when it closes. The global table has
-64 slots for the boot and never reuses an id, so a stale duplicated descriptor
-cannot alias a newly created socket; closed slots are not recycled. Readiness is integrated with the existing
-`sockets::poll` and scheduler wakeups. `socketpair` creates two connected
-endpoints; pathname bind/connect/listen/accept use the same table. Descriptor
-passing and `SENDMSG`/`SCM_RIGHTS` are not implemented.
+64 slots; ids carry a generation, so a closed slot can be reused and a stale
+duplicated descriptor can never alias the socket that took the slot. An endpoint
+remembers that it *had* a peer, which is what turns a send after the peer's close
+into `EPIPE` (with `SIGPIPE`) instead of `ENOTCONN`.
+
+`SENDMSG`/`SCM_RIGHTS` transfers a reference to the open-file *description*.
+The sender's table resolves a descriptor number to a description and retains it;
+the endpoint's receive queue records the description together with the stream
+position of the message's first byte (or "byte-less" for a pure descriptor
+message). `RECVMSG` installs each description into the receiver's table once the
+reader has consumed past that position, so descriptors travel with their bytes
+and never become visible early. Teardown is the delicate part: closing an
+endpoint returns the descriptions still queued in it, and the scheduler releases
+each one, which may close further sockets, so the drain runs to a fixed point.
+
+Readiness has one implementation (`process/event.rs`): `readiness()` maps a
+descriptor of a process to `POLLIN`/`POLLOUT`/`POLLERR`/`POLLHUP`/`POLLNVAL` for
+consoles, regular files, directories, pipes, sockets and event counters. `POLL`
+and `EPOLL_WAIT` both call it, so a wait cannot disagree with the other about a
+descriptor's state. Blocking readiness calls sleep the task in `NetWait` with a
+deadline; the scheduler's switch wakes a `NetWait` task whose deadline passed, a
+pipe or socket change wakes it through `wake_io`/`wake_socket_waiters`, and the
+system call is restarted from the top rather than resumed, so the state that
+woke it is always re-examined. A readiness set holds descriptor numbers of the
+process that created it, which is why it is refused to any other process.
 
 ## Filesystem and block I/O
 
