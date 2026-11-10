@@ -151,6 +151,53 @@ halt. NMI/machine check retain kernel treatment. Original desktop apps remain
 trusted kernel code. No multi-user credentials, filesystem permissions,
 resource quotas or general kernel-OOM recovery are claimed.
 
+## Page cache, shared mappings and local sockets
+
+The regular-file page cache (`memory/page_cache.rs`) is a bounded, frame-backed
+cache keyed by normalised VFS path, because the VFS exposes no inode handle. It
+holds at most 64 MiB (16,384 frames); a single cached file is also capped at
+64 MiB. Each present page owns a physical frame and records dirty and version
+state. Clean files with no mapping may be evicted; dirty or mapped files are
+retained, so pressure cannot silently discard unpersisted bytes. Allocation is
+fallible. The cache does not perform disk I/O under its spin lock: the VFS layer
+snapshots dirty pages, writes them through the filesystem worker, then marks a
+page clean only when its version is unchanged. `/sys/pagecache` exposes the
+counters.
+
+A shared regular-file `MAP_SHARED` loads the file once into the cache and installs
+PTEs that point directly at cache frames; all mappings of the same path,
+including mappings in different processes, therefore see the same bytes. The VMA
+holds its own cache reference, so closing the descriptor does not invalidate the
+mapping. Whole-file loading happens before the VMA is published, keeping sleeping
+VFS work out of the page-fault path; faults only install a present cache frame.
+A mapping beyond EOF has zero pages that are not written back until the file
+grows. Truncate, unlink and rename of a mapped path return `EBUSY`; the cache has
+no inode identity that could keep the old bytes reachable under a removed name.
+`MSYNC` and `FSYNC` snapshot dirty pages, write through the VFS and flush it.
+They establish normal persistence, not crash consistency. Private file mappings
+remain eager snapshots and never write back.
+
+`fork` clones the lower-half page tables and VMA records. Present private frames
+are marked with a software COW bit and a reference count; both processes initially
+share them read-only. A write fault copies the frame, installs a writable PTE and
+drops the old COW reference, while the last reference returns the frame to the
+allocator. Shared-memory and shared-file VMAs keep their original shared
+identity rather than becoming COW. The child gets a cloned descriptor table with
+the same open-file descriptions and offsets, its own task slot and a new PID; the
+live trap frame is copied with `rax = 0`. Pending signals, capabilities, window
+identity and surface mappings are deliberately not inherited.
+
+AF_UNIX stream endpoints (`process/local.rs`) share the existing socket
+description type and are distinguished by a high id bit. Each endpoint has a
+bounded 64 KiB receive queue and a peer link; sends append to the peer's queue,
+receives drain it, and close/shutdown marks EOF. A listener keeps a bounded
+accept queue and releases pending endpoints when it closes. The global table has
+64 slots for the boot and never reuses an id, so a stale duplicated descriptor
+cannot alias a newly created socket; closed slots are not recycled. Readiness is integrated with the existing
+`sockets::poll` and scheduler wakeups. `socketpair` creates two connected
+endpoints; pathname bind/connect/listen/accept use the same table. Descriptor
+passing and `SENDMSG`/`SCM_RIGHTS` are not implemented.
+
 ## Filesystem and block I/O
 
 The VFS retains RamFs, initramfs ustar and generated /sys. A separate PCI

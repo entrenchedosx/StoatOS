@@ -216,11 +216,14 @@ int truncate(const char *path, off_t length)
 
 int fsync(int fd)
 {
-    struct tiger_file_info info;
-    if (__tiger_result(SYS(TIGER_SYS_FSTAT, fd, &info, sizeof info, 0)) < 0) {
-        return -1;
-    }
-    return (int)__tiger_result(SYS(TIGER_SYS_SYNC_38, 0, 0, 0, 0));
+    return (int)__tiger_result(SYS(TIGER_SYS_FSYNC, fd, 0, 0, 0));
+}
+
+/* TigerOS has no separate metadata/data durability boundary yet, so fdatasync
+ * deliberately uses the same complete page-cache and filesystem flush. */
+int fdatasync(int fd)
+{
+    return fsync(fd);
 }
 
 void sync(void)
@@ -276,8 +279,12 @@ long sysconf(int name)
 
 pid_t fork(void)
 {
-    errno = ENOSYS;
-    return -1;
+    long raw = SYS(TIGER_SYS_FORK, 0, 0, 0, 0);
+    if (raw < 0) {
+        errno = (int)-raw;
+        return -1;
+    }
+    return (pid_t)raw;
 }
 
 int execv(const char *path, char *const argv[])

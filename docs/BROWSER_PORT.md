@@ -1,4 +1,4 @@
-# Native browser port (1.0)
+# Native browser port (1.1)
 
 **Outcome of this work: the browser is BLOCKED. No Chromium, Firefox or other browser engine runs on TigerOS, no
 browser is installed, and no web page has been rendered.** Nothing here should be read as a browser. What was built are
@@ -10,9 +10,16 @@ TigerOS and Chromium. Status words: **WORKING AND GUEST-VERIFIED**, **COMPILES B
 have since removed the 2 GiB/64 MiB/eager-allocation blocker: the user address space is 128 TiB with a 96 TiB VMA
 arena, anonymous memory is demand-paged, private file snapshots and `MAP_FIXED` work, named shared memory spans
 processes, and POSIX signals have a verified subset. The guest tests `vmtest`, `mmaptest`, `sigtest`, `shmtest` and
-`lowmem` pass at 512 and 128 MiB (see [VALIDATION.md](VALIDATION.md)). Shared **writable file** mappings, `madvise`,
-`mremap`, descriptor passing, `socketpair`, a full event loop and TLS/HTTPS remain missing; the disk requirement is
-unchanged, so no browser source was fetched.
+`lowmem` pass at 512 and 128 MiB (see [VALIDATION.md](VALIDATION.md)). At that point shared **writable file** mappings,
+`madvise`, `mremap`, descriptor passing, `socketpair`, a full event loop and TLS/HTTPS were still missing; the disk
+requirement was unchanged, so no browser source was fetched. The 1.1 update below records what has since changed.
+
+**1.1 update (10 November 2026).** ABI 1.7 adds a bounded coherent page cache and shared
+writable regular-file mappings with `msync`/`fsync`; ABI 1.8 adds `fork` with COW private
+memory; ABI 1.9 adds AF_UNIX stream sockets and `socketpair`, both guest-tested. Still
+missing for a browser are descriptor passing (`SCM_RIGHTS`/`sendmsg`), `poll` on pipes and
+other non-socket descriptors, `exec`, `madvise`/`mremap`, per-file inode lifetime, and the
+existing TLS/libm/locale/toolchain/disk blockers. No browser source was downloaded.
 
 ## 1. Which browser, which revision
 
@@ -55,20 +62,20 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 | Subsystem | What Chromium needs | TigerOS today | Missing work | Verified |
 | --- | --- | --- | --- | --- |
 | Address space | tens of GB of virtual reservations (PartitionAlloc, V8 pointer-compression cage), demand paging, large `mmap` | 128 TiB canonical lower half, 96 TiB VMA arena, demand paging, 16 GiB single reservation, 256 VMAs per process; a touched page costs one frame, an untouched one costs nothing (`vmtest`) | still no per-process address-space accounting limit or overcommit policy; a deliberate large `mmap` is refused at 16 GiB per call | Yes (guest tests) |
-| `mmap` family | file-backed, shared, fixed, `madvise`, `mremap` | anonymous private and anonymous shared, `MAP_FIXED`, private read-only/writable file snapshots up to 16 MiB, `mprotect`/`munmap`; shared file mappings, `madvise` and `mremap` are refused | shared regular-file mappings, `madvise`, `mremap`, larger file mappings, inode lifetime for renamed files | Yes (guest test) |
-| Process model | multi-process, fork or a spawn mode, process groups | `SPAWNV` with argv, environment, cwd, descriptor map; 128 process leaders and 512 tasks system-wide; no fork, no exec, no process groups | spawn-style launching is sufficient for a multi-process browser; process groups, job control and credential isolation are still missing | Yes |
+| `mmap` family | file-backed, shared, fixed, `madvise`, `mremap` | anonymous private/shared, `MAP_FIXED`, private snapshots and coherent shared regular-file mappings up to 64 MiB; `msync`/`fsync`; mapped paths are `EBUSY` for truncate/rename/unlink | `madvise`, `mremap`, more than 64 MiB from one file, inode lifetime across rename/unlink | Yes (guest tests) |
+| Process model | multi-process, fork or a spawn mode, process groups | `SPAWNV` with argv/environment/cwd/descriptor map; COW `fork` from a single-threaded leader; 128 process leaders and 512 tasks; no `exec`, process groups or job control | `exec` for the browser's zygote/relaunch paths, process groups, credentials | Yes (guest test) |
 | Threads | dozens of threads per process, TLS, futex, condvars | up to 64 per process, 512 tasks system-wide; pthreads, futex and semaphores work; **static local-exec TLS only** (no dynamic TLS) | dynamic TLS if any shared object is ever used; per-thread CPU affinity and scheduling policies | Yes (guest tests) |
-| Shared memory and IPC | cross-process shared memory, Unix sockets or pipes with descriptor passing (Mojo) | named shared-memory objects (16 × 32 MiB) with lazy frames and unlink lifetime, anonymous shared mappings, pipes (4 KiB, 64) and sockets; no descriptor passing or `socketpair` | descriptor passing, `socketpair`, process-shared mutex/condvar, Mojo-style message pipes | Yes (guest test) |
-| Signals | `SIGSEGV` handlers, `SIGCHLD`, `SIGTERM`, `SIGPIPE` | process-wide `SIGSEGV`/`SIGILL`/`SIGFPE`/`SIGTERM`/`SIGINT`/`SIGKILL`/`SIGUSR1/2`/`SIGCHLD`; handler frames and return trampoline, masks, blocked signals, `SIGSEGV` repair; no alternate stack, `SA_SIGINFO`, queued signals, `SIGSTOP`/`SIGCONT` or timer signals | `SIGPIPE` generation, alternate stacks, `sigqueue`, job-control stop/continue, `poll` interrupted with `EINTR` | Yes (guest test) |
+| Shared memory and IPC | cross-process shared memory, Unix sockets or pipes with descriptor passing (Mojo) | named shared memory, anonymous shared mappings, pipes, IPv4 sockets, AF_UNIX stream sockets and `socketpair` (64 endpoints, 64 KiB queues) | `SCM_RIGHTS`/`sendmsg` descriptor passing, process-shared mutex/condvar, Mojo-style message pipes, `poll` on pipes | Yes (guest test) |
+| Signals | `SIGSEGV` handlers, `SIGCHLD`, `SIGTERM`, `SIGPIPE` | process-wide dispositions/mask, handler frames and return trampoline, blocked signals, `SIGSEGV` repair, `SIGCHLD`; no `SIGPIPE` generation, alternate stack, `SA_SIGINFO`, queued signals, `SIGSTOP`/`SIGCONT` or timer signals | `SIGPIPE`, alternate stacks, `sigqueue`, job-control stop/continue, universal interrupted-syscall `EINTR` | Yes (guest test) |
 | File descriptors | thousands | 128 per process, 1024 shared descriptions, 64 pipes | raise the limits further and add `eventfd`/`timerfd`-style objects | Yes |
-| Event loop | `epoll`, `eventfd`, `timerfd` (or `poll`) | `poll` on sockets only | `poll` on pipes and files, an `eventfd`-like object | Yes |
+| Event loop | `epoll`, `eventfd`, `timerfd` (or `poll`) | `poll` on IPv4 and AF_UNIX sockets only | `poll` on pipes/files/terminals, an `eventfd`-like object, edge-triggered readiness | Yes |
 | C/C++ runtime | libc++/libc++abi, libunwind (or no exceptions), `<atomic>`, TLS | libc++ subset **works** (section 2); no exceptions, no RTTI, no locales, no iostream | decide Chromium's needs against the build it ships (it is built without exceptions and RTTI, with its own libc++ checkout) | Yes (guest test) |
 | libm / wide characters / locale | ICU, `sin`/`cos`/`pow`/`exp`, wide strings | none (4 functions in `libm`) | a real libm, `wchar` functions | Yes |
 | Networking | TCP, UDP, DNS, non-blocking sockets, `poll` | TCP/UDP/ICMP, DHCP, DNS, BSD sockets, `poll` (ABI 1.2) | verified only with plain HTTP to QEMU's user network | Yes |
 | **TLS and certificates** | BoringSSL (shipped in the tree), a root-store, trusted time, secure randomness | **none**: no TLS library, no certificate store; the CPU's `RDRAND` bit is detected but no randomness call exists; wall time is the RTC | an entropy source and syscall, a CA bundle, certificate validation, trusted time (NTP or documented RTC trust) | Yes |
 | Graphics | a native Ozone/Views platform, shared-memory surfaces | window surfaces up to 1920x1080 with shared back/front buffers, damage, focus, input events, clipboard | an Ozone platform implementation, resize, IME-less text input, cursors, popups | Yes |
 | Input | key events, text input, mouse, wheel, cursors | PS/2 keyboard and mouse (absolute pointer under QEMU), delivered as events | text composition; touch is out of scope | Yes |
-| Filesystem | profile, cache, `fsync`, `rename`, large files, `/proc` and `/dev/shm` probes | persistent COW home (`/home`), 128 MiB test disk, private file snapshots through `mmap`, no `/proc`, no `/dev`, no `/dev/shm` path | shared writable file mappings, inode identity across rename/unlink, larger volumes, `fsync` per file | Yes |
+| Filesystem | profile, cache, `fsync`, `rename`, large files, `/proc` and `/dev/shm` probes | persistent COW home (`/home`), 128 MiB test disk, 64 MiB coherent shared file cache, `fsync` per regular file; no `/proc`, `/dev` or `/dev/shm` path | inode identity across rename/unlink, larger volumes, crash consistency | Yes |
 | Sandbox | seccomp-bpf, namespaces, `setuid` | per-process address spaces, capability bits, W^X; no users, no seccomp | a policy layer (TigerOS capabilities could play the role) | Yes |
 | Build system | GN and Ninja with a target OS for TigerOS, a sysroot, Linux/Windows host | none for this target; `cbuild` builds C and C++ of this repository only | add `target_os` for TigerOS to Chromium's GN toolchain (large: Fuchsia and Cast are the precedents), a sysroot, host tools | Yes |
 | Disk and RAM to build | at least 100 GB disk, 16+ GB RAM | 47-61 GB free, one drive | more disk | Yes |
@@ -77,11 +84,13 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 
 1. **Disk.** Chromium's source and a build do not fit on this machine's single drive.
 2. **Address space and memory model.** The former 2 GiB/64 MiB/eager-allocation blocker is removed (128 TiB, VMAs,
-   demand paging), but one file-backed call is capped at 16 MiB, shared writable file mappings are absent, and there is
-   no `madvise`/`mremap` or overcommit policy. Large parts of Chromium's allocator still need those semantics.
+   demand paging), and shared writable file mappings now work, but a cached file/mapping is capped at 64 MiB and there is
+   no `madvise`/`mremap`, inode-stable mapping or overcommit policy. Large parts of Chromium's allocator still need those
+   semantics.
 3. **A GN/Ninja target for TigerOS** and a cross sysroot, plus building Chromium's own tools on a supported host.
-4. **IPC and shared memory** between browser, renderer and GPU/network processes: shared memory exists, but Mojo also needs
-   descriptor passing, `socketpair` and process-shared synchronization.
+4. **IPC and shared memory** between browser, renderer and GPU/network processes: shared memory, AF_UNIX sockets and
+   `socketpair` exist, but Mojo also needs `SCM_RIGHTS` descriptor passing, `sendmsg`/`recvmsg` and process-shared
+   synchronization.
 5. **Signals, `poll` on every descriptor type, more descriptors and threads.** A verified signal subset now exists; `SIGPIPE`,
    alternate stacks, cancellation and `EINTR` on every blocking descriptor still need work.
 6. **TLS with certificate validation, secure randomness and trusted time.** Until these exist HTTPS cannot be claimed; the Terminal's
@@ -92,10 +101,11 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 ## 5. Continuation plan (each step is independently useful and testable)
 
 1. Free or add 100+ GB, then `fetch` the pinned revision (record the tarball or checkout hash).
-2. Extend the memory model: shared writable file mappings, `madvise`/`mremap`, a larger per-call file map and an overcommit
-   policy. Reserved-but-untouched ranges, demand paging, a 128 TiB window and `MAP_FIXED` are already in place; descriptors and
-   threads are now 128 and 64.
-3. Add shared memory objects, `socketpair`, descriptor passing, `poll` on pipes, signals.
+2. Extend the memory model: `madvise`/`mremap`, inode-stable mappings, a per-call file map above 64 MiB and an overcommit
+   policy. Reserved-but-untouched ranges, demand paging, a 128 TiB window, `MAP_FIXED` and coherent shared file mappings are
+   already in place; descriptors and threads are now 128 and 64.
+3. Add `SCM_RIGHTS`/`sendmsg`/`recvmsg` descriptor passing, `poll` on pipes and `eventfd`-style objects, then `exec` and
+   process groups.
 4. Add `getrandom` backed by `RDRAND` mixed with timer jitter, then port a certificate-validating TLS stack (BoringSSL ships with
    Chromium; a smaller library such as mbedTLS or BearSSL can prove the path first) and a CA bundle; test against a local HTTPS
    server and prove invalid certificates are rejected.
@@ -111,6 +121,7 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 | LLVM runtimes sparse checkout (`build/ext/llvm-runtimes`) | 49 MiB |
 | `build/c` after building libc, libc++ and every C and C++ program | 3.4 MiB |
 | Free space on the drive at the start / during the work | 47 GiB / 61 GiB |
+| Free space at the 1.1 checkpoint (10 November 2026) | 27 GiB; `build/` 8.8 GiB, `target/` 3.5 GiB, validation artifacts 5.68 GiB |
 
 The checkout lives under `build/ext/` (git-ignored, the same place as the other pinned third-party sources); `cargo xtask prune`
 is unchanged and `TigerMC/` was not touched.

@@ -115,6 +115,42 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
     }
 }
 
+/// `MSYNC(addr, len, flags)`: write dirty page-cache pages covering a shared
+/// regular-file mapping back through the VFS. Unknown mapping kinds, gaps and
+/// unaligned ranges are refused rather than silently syncing unrelated data.
+pub(super) fn msync_call(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    const MS_ASYNC: u64 = 1;
+    const MS_INVALIDATE: u64 = 2;
+    const MS_SYNC: u64 = 4;
+    let (addr, length, flags) = (a[0], a[1], a[2]);
+    if length == 0 || !addr.is_multiple_of(4096) || !length.is_multiple_of(4096) || flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0 {
+        return Err(EINVAL);
+    }
+    let pages = length / 4096;
+    let ranges = s.tasks[leader].space.as_ref().ok_or(EINVAL)?.shared_file_ranges(addr, pages).map_err(|_| EINVAL)?;
+    s.defer_fs(
+        i,
+        Box::new(move || {
+            let result = (|| {
+                for (cache, first, count) in ranges {
+                    crate::fs::flush_cache(cache, first, count).map_err(fs_error)?;
+                }
+                crate::fs::with(|vfs| vfs.sync()).map_err(fs_error)
+            })();
+            FsOutcome::Done(result.map(|()| 0))
+        }),
+    )
+}
+
+/// `FSYNC(fd)`: write every dirty page of this regular file through the VFS,
+/// then flush the filesystem. A descriptor that does not name a regular file
+/// reports `EINVAL` rather than syncing unrelated data.
+pub(super) fn fsync_call(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    let (_, description) = lookup(s, leader, a[0])?;
+    let Object::File { path } = description.object else { return Err(EINVAL) };
+    s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::fsync_path(&path).map(|()| 0).map_err(fs_error))))
+}
+
 fn parts(s: &mut Scheduler, leader: usize) -> Result<(&mut tiger_fd::OpenFiles, &mut tiger_fd::FdTable), i64> {
     let Scheduler { files, tasks, .. } = s;
     let table = tasks[leader].fds.as_deref_mut().ok_or(EBADF)?;
@@ -169,6 +205,12 @@ fn open_object(vfs: &mut Vfs, path: &str, flags: u32) -> Result<Object, i64> {
             }
             if flags & O_TRUNC != 0 {
                 vfs.truncate(path, 0).map_err(fs_error)?;
+                if let Some(cache) = crate::memory::page_cache::id_for_path(path) {
+                    // open() runs in the filesystem worker, so it cannot use
+                    // fs::truncate (which would re-lock the VFS). The mapping
+                    // check was made before this job was queued.
+                    crate::memory::page_cache::truncate(cache, 0);
+                }
             }
             Ok(Object::File { path: path.to_string() })
         }
@@ -183,6 +225,12 @@ fn open_object(vfs: &mut Vfs, path: &str, flags: u32) -> Result<Object, i64> {
 fn open(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
     let flags = tiger_fd::check_open_flags(a[2])?;
     let path = user_path(s, a[0], a[1])?;
+    if flags & O_TRUNC != 0
+        && let Some(cache) = crate::memory::page_cache::id_for_path(&path)
+        && crate::memory::page_cache::mapped(cache)
+    {
+        return Err(-16); // EBUSY: the truncation would free live mapped pages
+    }
     // Anything that could change a file is held to the write policy at open
     // time: afterwards the descriptor's access mode is the only check needed.
     if (flags & O_ACCMODE != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0) && !tiger_vfs::path::user_may_modify(&path) {
@@ -238,7 +286,7 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
                     let Some(mut bytes) = zeroed(want) else {
                         return FsOutcome::Io { desc: id, output: None, value: ENOMEM, new_offset: None };
                     };
-                    match crate::fs::with(|vfs| vfs.read_at(&path, &mut bytes, offset)) {
+                    match crate::fs::read_at(&path, &mut bytes, offset) {
                         Ok(count) => {
                             bytes.truncate(count);
                             FsOutcome::Io {
@@ -319,10 +367,10 @@ fn write(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
                 i,
                 Some(id),
                 Box::new(move || {
-                    let result = crate::fs::with(|vfs| {
-                        let at = if append { vfs.metadata(&path)?.size } else { offset };
-                        vfs.write_at(&path, &bytes, at).map(|written| (at, written))
-                    });
+                    let result = (|| {
+                        let at = if append { crate::fs::metadata(&path)?.size } else { offset };
+                        crate::fs::write_at(&path, &bytes, at).map(|written| (at, written))
+                    })();
                     match result {
                         Ok((at, written)) => {
                             FsOutcome::Io { desc: id, output: None, value: written as i64, new_offset: Some(at + written as u64) }
@@ -414,7 +462,12 @@ fn fstat(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64,
             s.defer_fs(
                 i,
                 Box::new(move || {
-                    let info = crate::fs::with(|vfs| Ok::<_, VfsError>((vfs.metadata(&path)?, vfs.space(&path)?))).map_err(fs_error);
+                    let info = (|| {
+                        let meta = crate::fs::metadata(&path)?;
+                        let space = crate::fs::with(|vfs| vfs.space(&path))?;
+                        Ok::<_, VfsError>((meta, space))
+                    })()
+                    .map_err(fs_error);
                     match info {
                         Ok((meta, space)) => FsOutcome::Output { addr: destination, bytes: file_info(meta, space).to_vec(), value: 0 },
                         Err(code) => FsOutcome::Done(Err(code)),

@@ -53,3 +53,9 @@ int mprotect(void *address, size_t length, int protection)
     size_t rounded = (length + PAGE - 1) / PAGE * PAGE;
     return (int)__tiger_result(tiger_syscall(TIGER_SYS_MPROTECT, (long)address, (long)rounded, protection, 0));
 }
+
+int msync(void *address, size_t length, int flags)
+{
+    size_t rounded = (length + PAGE - 1) / PAGE * PAGE;
+    return (int)__tiger_result(tiger_syscall(TIGER_SYS_MSYNC, (long)address, (long)rounded, flags, 0));
+}

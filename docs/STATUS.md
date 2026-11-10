@@ -46,7 +46,8 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Stack guard pages | WORKING | self-test + overflow fault test |
 | 128 TiB userspace and VMA table | WORKING | the whole canonical lower half; non-overlapping image, stack, TLS and mmap windows; at most 256 VMAs and a 16 GiB reservation; overflow-checked ranges; `vmtest` (high addresses, boundaries, partial unmap, split/merge) |
 | Demand-paged anonymous memory | WORKING | `MMAP` records a VMA and commits a zero-filled frame on the first access; untouched pages cost nothing; OOM at commit kills only the faulting process (137); frames return on unmap and teardown. `vmtest`, `mmaptest`, `lowmem` |
-| File-backed private mappings | WORKING | a 16 MiB snapshot read through the VFS at `mmap` time, page-aligned offsets, zero-filled EOF tail, valid after descriptor close, never written back; `MAP_SHARED` of regular files is `ENOSYS`; `mmaptest` |
+| Unified regular-file page cache (ABI 1.7) | WORKING | path-keyed, 64 MiB / 16,384 frames; shared mappings install one cache copy, clean unmapped files are evictable, dirty or mapped files are retained; `/sys/pagecache` reports hits, misses and writebacks. Ordinary reads bypass the cache; cached `read`, descriptor `write` and `WRITE_FILE` are coherent with mappings. No inode identity, so mapped paths cannot be renamed/removed/truncated (`EBUSY`). `cachetest`, `forktest` |
+| File-backed mappings | WORKING | `MAP_SHARED` regular files now map cache frames across processes, survive descriptor close, support offsets/beyond-EOF zero fill, and write back via `msync`/`fsync`. `MAP_PRIVATE` is a 64 MiB eager snapshot that never writes back. Writable shared mappings require a writable descriptor; read-only mappings cannot be made writable. `mmaptest`, `cachetest` |
 | Named shared memory | WORKING | `shm_open`/`shm_unlink`/`ftruncate` + `MAP_SHARED`: 16 objects, 32 MiB each, lazy shared frames, descriptor and mapping references, unlink lifetime; two guest processes exchange data and 10,000 atomic increments (`shmtest`) |
 | POSIX signals | WORKING (subset) | `SIGSEGV`, `SIGILL`, `SIGFPE`, `SIGTERM`, `SIGINT`, `SIGKILL`, `SIGUSR1/2`, `SIGCHLD`; process-wide handlers and mask, handler return trampoline, `SIGSEGV` repair, parent sees `SIGCHLD`; no alternate stack, queued signals, `SIGSTOP`/job control or `SA_SIGINFO`. `sigtest`, `sigtest-unhandled` |
 | Kernel heap with growth | WORKING | self-test grows 16 → 36 MiB and checks for leaks |
@@ -64,6 +65,7 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Preemptive context and FPU state | WORKING | two 350 ms CPU-bound workers without yield/sleep during load; repeated timer switches preserve different x87/XMM15 sentinels |
 | Sleep, child wait and wake-up | WORKING | atomic fixed-capacity wait queue; live child wait and delayed wait after memory reaping; no guard held across transfer |
 | Exit, kill, PID and metadata | PARTIAL | 512 task slots (desktop, two kernel threads, 128 process leaders, up to 64 threads per process), monotonic PID/TID; thread join releases its stack and TLS; process status retained until collected; no credentials/job control. `many-processes` starts 125+ sleepers and reaps them |
+| `fork` and copy-on-write (ABI 1.8) | WORKING | single-threaded leader gets a COW copy of private page tables and VMA records, inherited descriptors/open-file offsets, cwd, static TLS, signal dispositions and mask; pending signals and capabilities/window identity are cleared. Child returns 0, parent gets the PID, shared mappings stay shared, child status is reaped. `forktest`; no `exec`, `vfork`, `clone` or multithreaded fork |
 | Memory allocation/free and cleanup | WORKING | private zeroed pages, first-fit reuse, 128 reuse cycles; exact free-frame accounting on inactive-space destruction |
 | Native Rust runtime | PARTIAL | tiger-rt wrappers, entry/panic, Pages, threads, TLS startup, futex, Mutex/Condvar, time and filesystem helpers; not std/libc or a general heap allocator |
 | Standard input/output | PARTIAL | ABI 1.0: stdout serial/dmesg; 256-byte nonblocking stdin routed by terminal/process adapter. ABI 1.1 adds descriptors 0-2 with redirection and pipes (below); no tty, no line discipline, console input never reports end of file |
@@ -92,7 +94,7 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | System V initial stack, `PT_GNU_STACK` size, `fs:0` thread pointer | WORKING | `args`, `misc` (`&errno` needs `fs:0`), host tests of the layout builder and the ELF parser |
 | Per-process working directory | WORKING | `fileio`, `args` |
 | Wall-clock and monotonic `CLOCK_GETTIME` | WORKING | `misc`; wall time is the RTC read once at boot plus uptime |
-| C library (`userland/libc`) | PARTIAL | WORKING for what POSIX_COMPATIBILITY.md lists as such; not ISO C or POSIX conformant: no real libm (only `trunc`/`floor`/`ceil`/`round`), wide characters (types only), locales, C11 `<threads.h>`, shared writable file mappings, or the full signal set/semantics |
+| C library (`userland/libc`) | PARTIAL | WORKING for what POSIX_COMPATIBILITY.md lists as such; not ISO C or POSIX conformant: no real libm (only `trunc`/`floor`/`ceil`/`round`), wide characters (types only), locales, C11 `<threads.h>`, `exec`, or the full signal set/semantics. Adds `fork`, `msync`, `fsync`, `fdatasync`, `socketpair` and AF_UNIX headers |
 | POSIX threads for C (`pthread_*`, `sem_*`, thread-safe `malloc` and stdio) | WORKING | `pthreads` and `pthread_exit` in the guest (see POSIX_COMPATIBILITY.md and C_PROGRAMS.md): up to 64 threads per process on one CPU, 64 KiB stacks (larger on request), mutexes (three kinds, timed), condition variables (timed), once, keys, rwlocks, barriers, spin locks, semaphores. No cancellation or process-shared objects |
 | Reuse of finished thread slots and task-table entries | WORKING | found by the `pthreads` test: a join that blocked never released the exiting thread's slot, and entries of finished threads were never reused, so a boot could create only about 150 threads; both fixed in `kernel/src/process.rs` (see ABI.md). The test now creates several hundred threads in one boot |
 | clang/lld build (`cargo xtask cbuild`) | WORKING | warning-free under `-Wall -Wextra -Werror`; every ELF is checked against the loader rules |
@@ -105,7 +107,7 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | Third-party C software (zlib 1.4 library, `example`, `minigzip`) | WORKING | unmodified source, SHA-256 verified; `zlib-example`, `minigzip-files`, `minigzip-streams` |
 | Terminal: run programs with arguments, wait, exit status, `|`, `<`, `>`, `>>`, builtin as first pipeline stage | WORKING | smoke02 steps drive the real Terminal with emulated keys. At most 10 s per command; no job control, `&&`, `;`, variables or globbing |
 | Terminal in the kernel-hosted `--legacy` desktop | NOT IMPLEMENTED | reports that external programs need the isolated desktop |
-| `fork`, `exec`, `pthread_cancel`, C11 `<threads.h>`, shared writable file mappings, dynamic linking | NOT IMPLEMENTED | sockets arrived in ABI 1.2, anonymous `mmap` in ABI 1.4, demand paging/file mappings in ABI 1.5 and signals/shared memory in ABI 1.6 |
+| `exec`, `pthread_cancel`, C11 `<threads.h>`, per-thread signal masks, descriptor passing, dynamic linking | NOT IMPLEMENTED | sockets arrived in ABI 1.2, anonymous `mmap` in ABI 1.4, demand paging/file mappings in ABI 1.5, signals/shared memory in ABI 1.6, page cache/shared file mappings in ABI 1.7, `fork` in ABI 1.8 and AF_UNIX in ABI 1.9 |
 | Linux binary compatibility | NOT IMPLEMENTED | not a goal of this release |
 
 ## Native runtime for a browser port (0.9)
@@ -119,9 +121,9 @@ checked in the guest by `cargo xtask ctest`. The capability matrix, blockers and
 | --- | --- | --- |
 | C++20 with the upstream LLVM libc++ (22.1.8, same commit as the installed clang) | WORKING | `cargo xtask fetch-libcxx` then `cbuild`; `cxxrt` guest test (containers, strings, smart pointers, `std::function`, `optional`, `variant`, atomics, mutex, virtual dispatch, 5,000 allocations). No exceptions, no RTTI, no iostream, locales, wide characters, `<filesystem>` or `random_device`; static linking only |
 | Static constructors and destructors, function-local statics, pure-virtual traps | WORKING | `cxxrt`, `cxxrt-static-destructor-at-exit` |
-| `mmap`/`munmap`/`mprotect`, lazy reservations, file snapshots and `MAP_FIXED` | WORKING | ABI 1.5; 128 TiB layout, demand paging, W^X, partial unmap, VMA split/merge; `vmtest`, `mmaptest`, crash modes `guard`, `readonly`, `nx`, `unmapped` (contained page faults, status 142) |
+| `mmap`/`munmap`/`mprotect`/`msync`, lazy reservations, file mappings and `MAP_FIXED` | WORKING | ABI 1.5/1.7; 128 TiB layout, demand paging, W^X, partial unmap, VMA split/merge, coherent shared writable file mappings with writeback; `vmtest`, `mmaptest`, `cachetest`, crash modes `guard`, `readonly`, `nx`, `unmapped` (contained page faults, status 142) |
 | POSIX signals and names shared memory | WORKING (subset) | ABI 1.6; `sigtest`, `sigtest-unhandled`, `shmtest`; no alternate stack, `SA_SIGINFO`, queued signals or process-shared synchronization |
-| Ordinary-file `MAP_SHARED`, `madvise`, `mremap`, mappings larger than 16 MiB from one file call | NOT IMPLEMENTED | private file snapshots are capped at 16 MiB; shared regular-file mappings are refused with `ENOSYS` |
+| `madvise`, `mremap`, mapping more than 64 MiB from one file call, inode-stable mapping after rename/unlink | NOT IMPLEMENTED | shared regular-file mappings now work (ABI 1.7); the cache and a single mapping are capped at 64 MiB, and mapped paths return `EBUSY` for truncate/rename/unlink |
 | TLS/HTTPS, certificate store, secure randomness | NOT IMPLEMENTED | no entropy call exists; `httpget` is plain HTTP |
 | Chromium, Firefox or any browser engine; installation under `/apps/chromium/` | BLOCKED | see BROWSER_PORT.md |
 
@@ -238,7 +240,7 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 
 USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
 a general kernel-thread API (only the filesystem worker can block), IOAPIC routing,
-dynamic linking, Rust std, signals (and so `pthread_cancel`), `mmap`, `fork`/`exec`, shared surfaces between processes,
-desktop-shortcut-initiated file drags, modification-time sorting, per-user
+dynamic linking, Rust std, full POSIX signals (and so `pthread_cancel`), `exec`, `SCM_RIGHTS` descriptor passing,
+process-shared synchronization, shared surfaces between processes, desktop-shortcut-initiated file drags, modification-time sorting, per-user
 permissions, a host-compatible data filesystem and crash-consistency guarantees.
 See [ROADMAP.md](ROADMAP.md).

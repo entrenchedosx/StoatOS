@@ -1,7 +1,16 @@
-# TigerOS userspace ABI 1.6
+# TigerOS userspace ABI 1.9
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 9** (TigerOS 1.1) adds call 102, `SOCKETPAIR`, AF_UNIX stream
+sockets and feature bit 17 (`UNIX_SOCKETS`); see
+[ABI 1.9](#abi-19-unix-domain-sockets).
+**Minor version 8** (TigerOS 1.1) adds call 101, `FORK`, with copy-on-write
+private memory and feature bit 16 (`PROCESS_FORK`); see [ABI 1.8](#abi-18-fork).
+**Minor version 7** (TigerOS 1.1) adds calls 99-100, `MSYNC` and `FSYNC`, a
+bounded unified file page cache, coherent `MAP_SHARED` regular-file mappings
+and feature bit 15 (`FILE_CACHE`); see
+[ABI 1.7](#abi-17-page-cache-and-shared-file-mappings).
 **Minor version 6** (TigerOS 1.0) adds calls 93-98 for POSIX signals and
 shared memory, feature bits 13 (`SIGNALS`) and 14 (`SHARED_MEMORY`), and raises
 the descriptor, pipe, process and thread limits; see
@@ -362,8 +371,8 @@ caller; no other descriptor is. The child starts with no capabilities, whatever 
 Failures: `-2` no such file, `-21` a directory, `-8` not a loadable executable, `-7` arguments too long,
 `-9` a mapping that names a closed descriptor, `-22` a malformed request or a repeated child number, `-12`
 out of memory or no free process slot. `WAIT` (13) collects the status as before. The old `SPAWN` (9) is
-unchanged: the child gets `argv[0] = path`, an empty environment and fresh console descriptors. There is
-no `fork`, `exec` or `waitpid(-1)`.
+unchanged: the child gets `argv[0] = path`, an empty environment and fresh console descriptors. ABI 1.8
+adds `fork`; `exec` and `waitpid(-1)` remain unavailable.
 
 ### Initial stack
 
@@ -455,12 +464,13 @@ image. `PROT_NONE` keeps a committed frame but removes user access; a later
 `mprotect` restores it. `PROT_WRITE | PROT_EXEC` remains refused (`EACCES`).
 
 A readable descriptor with `MAP_PRIVATE` creates a private **snapshot** of the
-file (at most 16 MiB, page-aligned offset): the kernel reads the bytes through
+file (at most 16 MiB in ABI 1.5; ABI 1.7 raises the resource limit to 64 MiB,
+page-aligned offset): the kernel reads the bytes through
 the filesystem worker at mapping time, zero-fills the tail of the final page,
 and the mapping remains valid after the descriptor is closed. Writes never
-reach the file. `MAP_SHARED` of an ordinary file and `MAP_FIXED` of a file are
-not implemented and fail with `ENOSYS`; they are never silently treated as
-anonymous memory. A page beyond end-of-file reads as zero.
+reach the file. ABI 1.7 adds coherent `MAP_SHARED` regular-file mappings;
+`MAP_FIXED` of a private file snapshot remains unimplemented and fails with
+`ENOSYS`. A page beyond end-of-file reads as zero.
 
 Feature bits 11 and 12 are `DEMAND_PAGING` and `FILE_MAPPING`. Guest checks:
 `vmtest` (high addresses, laziness, zero fill, guards, NX, W^X, partial unmap,
@@ -530,6 +540,112 @@ process, 512 tasks system-wide, 128 descriptors per process, 1024 shared
 descriptions and 64 pipes. Feature bits 13 and 14 are `SIGNALS` and
 `SHARED_MEMORY`; `ABI_INFO` reports 1.6 and `0x7fff`. Guest checks: `sigtest`,
 `sigtest-unhandled`, `shmtest`, `pthreads` and `many-processes`.
+
+## ABI 1.7: page cache and shared file mappings
+
+| Call | Number | Arguments | Result |
+| --- | --- | --- | --- |
+| `MSYNC` | 99 | `rdi` address, `rsi` length, `rdx` flags (`MS_ASYNC` 1, `MS_INVALIDATE` 2, `MS_SYNC` 4) | 0, or a negative error |
+| `FSYNC` | 100 | `rdi` regular-file descriptor | 0, or a negative error |
+
+**Page cache.** The kernel keeps a bounded cache of regular-file pages keyed by
+normalised VFS path. A path is the only stable identity the VFS exposes; there is
+no inode handle, so a rename or unlink while a shared mapping is live is refused
+with `EBUSY` rather than allowing a new file at the same path to alias the old
+frames. The cache is limited to 64 MiB (16,384 frames), and a single cached file
+is limited to 64 MiB. A shared mapping loads its file once; ordinary reads and
+writes then observe the same cached bytes. Clean unmapped files may be evicted.
+Dirty or mapped files are never silently discarded, and allocation fails with
+`ENOMEM`/`ENOSPC` rather than dropping unpersisted data. `/sys/pagecache` reports
+files, pages, bytes, maximum bytes, hits, misses and writebacks.
+
+Ordinary reads do not populate the cache; a cache miss goes to the filesystem. A
+write through a descriptor updates an already-cached file in place after the
+filesystem write succeeds. `WRITE_FILE` replaces a cached image, so existing
+mappings see the replacement. The cache is not a second filesystem and has no
+inode lifetime independent of the path.
+
+**`MAP_SHARED` regular files.** `mmap` with `MAP_SHARED` and a regular-file
+descriptor returns a VMA whose present PTEs point directly at cache frames. Every
+mapping of the same path therefore shares writes, including mappings in different
+processes. The mapping remains valid after the descriptor is closed, because the
+VMA holds its own cache reference. A writable mapping requires a writable
+descriptor; a read-only mapping of a writable file is allowed. W^X is still
+enforced. `MAP_PRIVATE` remains an eager private snapshot and never writes back.
+Mapping beyond the current EOF is zero-filled; those pages are not written back
+until the file grows. Partial pages beyond EOF read as zero. Truncating, renaming
+or removing a file with a live shared mapping returns `EBUSY`.
+
+`MSYNC` requires a page-aligned range that lies entirely in shared regular-file
+mappings. It snapshots dirty pages, writes them through the VFS, marks a page
+clean only if its version still matches (so a concurrent mapped write is not
+lost), and then flushes the filesystem. The current implementation performs the
+same synchronous writeback for `MS_ASYNC`, `MS_SYNC` and `MS_INVALIDATE`; the
+invalidate and asynchronous forms are not separately implemented. `FSYNC`
+flushes every dirty cached page of that path and then the filesystem; a
+non-regular descriptor returns `EINVAL`. `fdatasync` is a C-library alias of
+`FSYNC`. These calls establish persistence through the VFS and device flush; they
+are **not** a claim of crash consistency.
+
+Feature bit 15 is `FILE_CACHE`; `ABI_INFO` reports 1.7 and `0xffff` at this level.
+Guest check: `cachetest` (two processes, shared writes, read/write coherence,
+`MSYNC`/`FSYNC`, private isolation, descriptor-close lifetime, EOF mapping,
+`EBUSY` on truncate/unlink, read-only mapping protection).
+
+## ABI 1.8: fork
+
+`FORK` (101) takes no arguments. It creates a child process with a copied VMA
+table and lower-half page tables; private present pages are marked copy-on-write
+and share their physical frame until either side writes. Shared-memory and
+shared-file mappings keep their existing shared identity, so the child observes
+the same shared writes. The child has a new PID and TID, the parent is recorded
+for `WAIT`, and both processes resume from the same user instruction: the parent
+returns the child PID from `FORK`, the child returns `0`.
+
+The child inherits the descriptor table (all open-file descriptions, offsets and
+flags, including `FD_CLOEXEC` metadata), the working directory, signal
+dispositions and blocked mask, terminal input queue and static TLS image. Pending
+signals are cleared. It does not inherit desktop application identity, a window,
+surface mappings or capabilities. Private memory, the heap and the stack are
+isolated by COW. If the child writes a private COW page, it receives a private
+copy; the parent's bytes are unchanged. A shared file or shared-memory mapping is
+not COW and remains visible to both.
+
+`FORK` is accepted only from a single-threaded process leader; a process with
+live siblings, or a non-leader thread, gets `EAGAIN`. It also returns `EAGAIN`
+when no process slot is free and `ENOMEM` when the address-space or descriptor
+copy cannot be allocated. There is no `vfork`, `clone`, `execve`, `posix_spawn`
+replacement or `waitpid(-1)` in this version. `waitpid(pid, ...)` continues to
+collect the child and reports the ordinary exit status. Feature bit 16 is
+`PROCESS_FORK`; `ABI_INFO` reports 1.8 and `0x1ffff` at this level. Guest check:
+`forktest` (parent/child return values, COW heap and global isolation, shared
+descriptor offset, child exit status 7 reaped by the parent).
+
+## ABI 1.9: Unix-domain sockets
+
+`SOCKETPAIR` (102) takes `rdi` domain (`AF_UNIX`), `rsi` type (`SOCK_STREAM`),
+`rdx` protocol (0) and `r10` a writable pointer to two `i32` descriptors. It
+returns `0` and writes the connected pair, or a negative error. The existing
+socket calls (73-80) also accept `AF_UNIX` for `SOCKET`, `BIND`, `CONNECT`,
+`LISTEN`, `ACCEPT`, `SEND`, `RECV`, `POLL` and `SHUTDOWN` where those calls apply.
+
+Local stream sockets use pathname addresses of at most 107 bytes. A listener has
+a bounded accept queue; `accept` returns a connected endpoint. `send` copies into
+the peer's bounded 64 KiB receive buffer; `recv` drains it. Closing or `shutdown`
+is visible as EOF to the peer, a listener close releases pending endpoints, and
+`poll` reports readable/writable/EOF readiness through the same descriptor layer
+as network sockets. The endpoint table has 64 slots for the boot; ids are never
+reused, so a stale duplicated descriptor cannot alias a new socket. A closed
+socket keeps its slot, which means at most 64 endpoints can be created between
+boots. The table is bounded, not a general file-descriptor namespace.
+
+Not implemented: abstract namespace addresses, `SOCK_DGRAM`/`SOCK_SEQPACKET`,
+`sendmsg`/`recvmsg`, `SCM_RIGHTS` descriptor passing, credentials, socket
+permissions and `SIGPIPE` generation. `MSG_PEEK`, `MSG_WAITALL` and other flags
+outside the existing network subset are not promised. Feature bit 17 is
+`UNIX_SOCKETS`; `ABI_INFO` reports 1.9 and `0x3ffff`. Guest check:
+`unixsockettest` (both `socketpair` directions, `poll`, named bind/connect/accept
+and shutdown EOF).
 
 ## Executable and memory contract
 

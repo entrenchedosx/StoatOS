@@ -14,9 +14,12 @@
 //! the kernel half (PML4 entries 256-511) is copied from the kernel root and is
 //! never reachable from user code.
 
+use super::page_cache::{self, CacheId};
 use super::shared::{self, RunId};
 use super::shm::{self, ShmId};
 use super::{frames, phys_to_virt};
+use crate::sync::SpinLock;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, UnsafeCell};
 use core::sync::atomic::Ordering;
@@ -56,6 +59,9 @@ const WRITE: u64 = 2;
 const USER: u64 = 4;
 const HUGE: u64 = 1 << 7;
 const NX: u64 = 1 << 63;
+/// Software PTE bit: this private page is copy-on-write shared with a forked
+/// address space. It is never a hardware permission bit.
+const COW: u64 = 1 << 9;
 /// Virtual gap after each arena allocation: a one-page overrun hits an unmapped
 /// page instead of another allocation.
 const MMAP_GAP: u64 = 0x1_0000;
@@ -89,6 +95,13 @@ enum VmaKind {
     /// Contents were copied from a file at mapping time. The pages are private
     /// and anonymous from then on; no write-back or coherency is promised.
     File,
+    /// A mapping of a regular file through the kernel page cache. `offset_pages`
+    /// is the page inside the file that `start` refers to; every mapping of the
+    /// same cache identity shares the cache-owned frames.
+    SharedFile {
+        cache: CacheId,
+        offset_pages: u64,
+    },
     /// A mapping of a named shared-memory object. `offset_pages` is the page
     /// inside the object that `start` refers to; the frames are owned by the
     /// object and shared with every other mapping of it.
@@ -104,6 +117,9 @@ struct Vma {
     end: u64,
     prot: Prot,
     kind: VmaKind,
+    /// False for a mapping whose backing descriptor was opened read-only.
+    /// mprotect may remove write access, but never add it to such a mapping.
+    write_allowed: bool,
     /// True only for ranges created by `mmap`/`ALLOC`/file mappings. The
     /// program's own image, stacks and TLS are not removable or re-protectable
     /// through `MUNMAP`/`MPROTECT`.
@@ -155,6 +171,30 @@ pub enum FaultOutcome {
 
 /// Frames owned by every Ring 3 address space (data pages and page tables).
 static USER_FRAMES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// References to private physical frames that are mapped by more than one
+/// address space after `fork`. The entry disappears when the last mapping is
+/// replaced or torn down, at which point the frame is actually freed.
+static COW_REFS: SpinLock<BTreeMap<u64, u32>> = SpinLock::new("cow-frames", BTreeMap::new());
+
+fn cow_mark(phys: u64) {
+    let mut refs = COW_REFS.lock();
+    let count = refs.entry(phys).or_insert(0);
+    *count = count.saturating_add(1);
+}
+
+/// Drops one COW reference. Returns true when the frame was the last one and
+/// may now be returned to the frame allocator.
+fn cow_release(phys: u64) -> bool {
+    let mut refs = COW_REFS.lock();
+    let Some(count) = refs.get_mut(&phys) else { return false };
+    *count = count.saturating_sub(1);
+    if *count != 0 {
+        return false;
+    }
+    refs.remove(&phys);
+    true
+}
 
 /// Total frames held by user address spaces right now.
 pub fn user_frames() -> u64 {
@@ -222,6 +262,184 @@ impl AddressSpace {
         // SAFETY: the table vector is only appended to, under the scheduler
         // lock; no reference from this call survives it.
         unsafe { (&*self.tables.get()).len() }
+    }
+
+    fn is_shared_page(&self, virt: u64) -> bool {
+        self.vma_index(virt).is_some_and(|index| matches!(self.vmas[index].kind, VmaKind::Shared { .. } | VmaKind::SharedFile { .. }))
+    }
+
+    /// Deep-copies the page-table hierarchy while sharing every private data
+    /// frame read-only. Private leaves become COW; shared file/object leaves
+    /// remain direct references to their owner's frames.
+    pub fn fork_copy(&mut self) -> Result<AddressSpace, &'static str> {
+        if !self.shared.is_empty() {
+            return Err("process has a shared graphical surface");
+        }
+        let root_frame = frames::alloc_user_zeroed().ok_or("out of frames")?;
+        let root = root_frame.start_address().as_u64();
+        // SAFETY: fresh table, kernel half copied from the shared kernel root;
+        // no user leaf is reachable until the table is published below.
+        unsafe {
+            let dst = phys_to_virt(PhysAddr::new(root)).as_mut_ptr::<u64>().add(KERNEL_ENTRIES);
+            let src = phys_to_virt(PhysAddr::new(self.root)).as_ptr::<u64>().add(KERNEL_ENTRIES);
+            core::ptr::copy_nonoverlapping(src, dst, KERNEL_ENTRIES);
+        }
+        USER_FRAMES.fetch_add(1, Ordering::Relaxed);
+        let mut child = AddressSpace {
+            root,
+            tables: UnsafeCell::new(alloc::vec![root_frame]),
+            data_frames: Cell::new(0),
+            vmas: self.vmas.clone(),
+            shared: Vec::new(),
+            mmap_next: self.mmap_next,
+        };
+        // A shared file/object VMA owns one mapping reference. The child needs
+        // its own reference for every cloned VMA.
+        for vma in &child.vmas {
+            match vma.kind {
+                VmaKind::SharedFile { cache, .. } if !page_cache::retain(cache) => {
+                    child.abandon_tables();
+                    return Err("file cache disappeared during fork");
+                }
+                VmaKind::Shared { object, .. } if !shm::retain_mapping(object) => {
+                    child.abandon_tables();
+                    return Err("shared object disappeared during fork");
+                }
+                _ => {}
+            }
+        }
+        let mut private_pages = 0u64;
+        for index in 0..KERNEL_ENTRIES {
+            // SAFETY: the parent root is a live page table; the index is bounded.
+            let value = unsafe { phys_to_virt(PhysAddr::new(self.root)).as_ptr::<u64>().add(index).read() };
+            if value & PRESENT == 0 || value & HUGE != 0 {
+                continue;
+            }
+            let Some(table) = frames::alloc_user_zeroed() else {
+                child.abandon_tables();
+                return Err("out of page-table frames for fork");
+            };
+            USER_FRAMES.fetch_add(1, Ordering::Relaxed);
+            let table_phys = table.start_address().as_u64();
+            // SAFETY: the child has not been published; this call exclusively
+            // owns its table vector and no reference from it survives.
+            unsafe { (&mut *child.tables.get()).push(table) };
+            // SAFETY: child root is exclusively owned and index < 256.
+            unsafe { phys_to_virt(PhysAddr::new(root)).as_mut_ptr::<u64>().add(index).write(table_phys | (value & !ADDRESS)) };
+            if let Err(error) = child.clone_lower(value & ADDRESS, table_phys, 3, (index as u64) << 39, &mut private_pages) {
+                child.abandon_tables();
+                return Err(error);
+            }
+        }
+        child.data_frames.set(private_pages);
+        // Both address spaces now mark the private leaves read-only with the
+        // COW software bit. Nothing can run in either space between the table
+        // clone and this point: the scheduler lock is held and the child is not
+        // yet in the task table.
+        self.mark_cow_tree(self.root);
+        child.mark_cow_tree(child.root);
+        Ok(child)
+    }
+
+    fn clone_lower(
+        &mut self,
+        parent_table: u64,
+        child_table: u64,
+        level: u32,
+        base: u64,
+        private_pages: &mut u64,
+    ) -> Result<(), &'static str> {
+        for index in 0..512usize {
+            // SAFETY: both tables are page-aligned page tables in the direct
+            // map; the index is bounded by 512.
+            let value = unsafe { phys_to_virt(PhysAddr::new(parent_table)).as_ptr::<u64>().add(index).read() };
+            if value & PRESENT == 0 {
+                continue;
+            }
+            // SAFETY: direct-map alias of a live child page table; index < 512.
+            let child_entry = unsafe { phys_to_virt(PhysAddr::new(child_table)).as_mut_ptr::<u64>().add(index) };
+            if value & HUGE != 0 {
+                return Err("user page tables use an unsupported huge page");
+            }
+            if level > 1 {
+                let Some(table) = frames::alloc_user_zeroed() else { return Err("out of page-table frames for fork") };
+                USER_FRAMES.fetch_add(1, Ordering::Relaxed);
+                let table_phys = table.start_address().as_u64();
+                // SAFETY: table tracking is append-only under the scheduler
+                // lock; no reference to the vector escapes this call.
+                unsafe { (&mut *self.tables.get()).push(table) };
+                // SAFETY: child entry is owned by this new address space.
+                unsafe { child_entry.write(table_phys | (value & !ADDRESS)) };
+                let next_base = base + ((index as u64) << (if level == 3 { 30 } else { 21 }));
+                self.clone_lower(value & ADDRESS, table_phys, level - 1, next_base, private_pages)?;
+            } else {
+                let virt = base + (index as u64) * PAGE;
+                if !self.is_shared_page(virt) {
+                    *private_pages = private_pages.saturating_add(1);
+                }
+                // SAFETY: leaf entry of the new address space; frame references
+                // are made explicit by the COW marking pass below.
+                unsafe { child_entry.write(value) };
+            }
+        }
+        Ok(())
+    }
+
+    /// Turns every private leaf in `root` read-only and records one COW
+    /// reference to its frame. Shared file/object leaves are untouched.
+    fn mark_cow_tree(&self, root: u64) {
+        let active = Cr3::read().0.start_address().as_u64() == root;
+        for index in 0..KERNEL_ENTRIES {
+            // SAFETY: live lower-half PML4 entry; bounded index.
+            let value = unsafe { phys_to_virt(PhysAddr::new(root)).as_ptr::<u64>().add(index).read() };
+            if value & PRESENT != 0 && value & HUGE == 0 {
+                self.mark_cow_level(value & ADDRESS, 3, (index as u64) << 39, active);
+            }
+        }
+    }
+
+    fn mark_cow_level(&self, table: u64, level: u32, base: u64, active: bool) {
+        for index in 0..512usize {
+            // SAFETY: bounded entry of a page table owned by this space.
+            let entry = unsafe { phys_to_virt(PhysAddr::new(table)).as_mut_ptr::<u64>().add(index) };
+            // SAFETY: entry belongs to a live page table owned by this space.
+            let value = unsafe { entry.read() };
+            if value & PRESENT == 0 || value & HUGE != 0 {
+                continue;
+            }
+            if level > 1 {
+                let next_base = base + ((index as u64) << (if level == 3 { 30 } else { 21 }));
+                self.mark_cow_level(value & ADDRESS, level - 1, next_base, active);
+            } else {
+                let virt = base + (index as u64) * PAGE;
+                if self.is_shared_page(virt) {
+                    continue;
+                }
+                cow_mark(value & ADDRESS);
+                let updated = (value & !WRITE) | COW;
+                // SAFETY: leaf of this address space, synchronous fork path.
+                unsafe { entry.write(updated) };
+                if active {
+                    x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
+                }
+            }
+        }
+    }
+
+    /// Clears the half-built child's leaf entries without freeing shared data
+    /// frames, then drops its page tables. Used only on a failed `fork_copy`.
+    fn abandon_tables(&mut self) {
+        // SAFETY: only a half-built, unpublished child reaches this method; the
+        // scheduler lock is held and no other reference to the vector exists.
+        let tables = unsafe { &mut *self.tables.get() };
+        for (number, table) in tables.iter().enumerate() {
+            let entries = phys_to_virt(table.start_address()).as_mut_ptr::<u64>();
+            let count = if number == 0 { KERNEL_ENTRIES } else { 512 };
+            for index in 0..count {
+                // SAFETY: owned table, bounded entry.
+                unsafe { entries.add(index).write(0) };
+            }
+        }
     }
 
     /// Bytes reserved by anonymous VMAs (the process's virtual heap).
@@ -349,7 +567,7 @@ impl AddressSpace {
         }
         let start = self.arena_start(pages)?;
         let end = start.checked_add(pages * PAGE).ok_or("range overflow")?;
-        self.insert_vma(Vma { start, end, prot, kind, dynamic })?;
+        self.insert_vma(Vma { start, end, prot, kind, write_allowed: true, dynamic })?;
         self.mmap_next = end.checked_add(MMAP_GAP).ok_or("range overflow")?;
         Ok(start)
     }
@@ -365,7 +583,7 @@ impl AddressSpace {
         if end > USER_END {
             return Err("invalid user mapping");
         }
-        self.insert_vma(Vma { start, end, prot, kind: VmaKind::Anonymous, dynamic: true })
+        self.insert_vma(Vma { start, end, prot, kind: VmaKind::Anonymous, write_allowed: true, dynamic: true })
     }
 
     /// Reserves a range backed by a named shared-memory object. Nothing is
@@ -377,6 +595,7 @@ impl AddressSpace {
         object: ShmId,
         offset_pages: u64,
         fixed: Option<u64>,
+        writable: bool,
     ) -> Result<u64, &'static str> {
         if pages == 0 || pages > MAX_RESERVE_PAGES || !prot.valid() || prot.execute {
             return Err("invalid shared mapping");
@@ -404,7 +623,14 @@ impl AddressSpace {
         if !shm::retain_mapping(object) {
             return Err("shared memory object is gone");
         }
-        if let Err(error) = self.insert_vma(Vma { start, end, prot, kind: VmaKind::Shared { object, offset_pages }, dynamic: true }) {
+        if let Err(error) = self.insert_vma(Vma {
+            start,
+            end,
+            prot,
+            kind: VmaKind::Shared { object, offset_pages },
+            write_allowed: writable,
+            dynamic: true,
+        }) {
             shm::release_mapping(object);
             return Err(error);
         }
@@ -412,6 +638,98 @@ impl AddressSpace {
             self.mmap_next = end.checked_add(MMAP_GAP).ok_or("range overflow")?;
         }
         Ok(start)
+    }
+
+    /// Reserves a regular file mapping backed by the page cache. Retains the
+    /// cache identity for the lifetime of this VMA; mappings beyond the current
+    /// EOF are backed by zero pages in the cache and are not written back until
+    /// the file grows.
+    pub fn map_shared_file(
+        &mut self,
+        pages: u64,
+        prot: Prot,
+        cache: CacheId,
+        offset_pages: u64,
+        fixed: Option<u64>,
+        writable: bool,
+    ) -> Result<u64, &'static str> {
+        if pages == 0 || pages > MAX_RESERVE_PAGES || !prot.valid() || !page_cache::retain(cache) {
+            return Err("invalid file mapping");
+        }
+        let end_page = offset_pages.checked_add(pages).ok_or("range overflow")?;
+        let wanted = usize::try_from(end_page).map_err(|_| "file mapping is too large")?;
+        if !page_cache::extend(cache, wanted) {
+            page_cache::release(cache);
+            return Err("out of page-cache frames");
+        }
+        let bytes = pages.checked_mul(PAGE).ok_or("range overflow")?;
+        let start = match fixed {
+            Some(start) => {
+                if start < USER_START || !start.is_multiple_of(PAGE) {
+                    page_cache::release(cache);
+                    return Err("invalid file mapping");
+                }
+                start
+            }
+            None => match self.arena_start(pages) {
+                Ok(start) => start,
+                Err(error) => {
+                    page_cache::release(cache);
+                    return Err(error);
+                }
+            },
+        };
+        let end = start.checked_add(bytes).ok_or("range overflow")?;
+        if end > USER_END || self.overlaps(start, end) {
+            page_cache::release(cache);
+            return Err("user address space exhausted");
+        }
+        if let Err(error) = self.insert_vma(Vma {
+            start,
+            end,
+            prot,
+            kind: VmaKind::SharedFile { cache, offset_pages },
+            write_allowed: writable,
+            dynamic: true,
+        }) {
+            page_cache::release(cache);
+            return Err(error);
+        }
+        if fixed.is_none() {
+            self.mmap_next = end.checked_add(MMAP_GAP).ok_or("range overflow")?;
+        }
+        Ok(start)
+    }
+
+    /// Returns the page-cache identities and file offsets covered by a shared
+    /// regular-file mapping range. Used by MSYNC; a gap or private mapping is
+    /// an error, never a partial sync.
+    pub fn shared_file_ranges(&self, start: u64, pages: u64) -> Result<Vec<(CacheId, usize, usize)>, &'static str> {
+        if pages == 0 || !start.is_multiple_of(PAGE) {
+            return Err("invalid sync range");
+        }
+        let end = start.checked_add(pages.checked_mul(PAGE).ok_or("range overflow")?).ok_or("range overflow")?;
+        if end > USER_END {
+            return Err("invalid sync range");
+        }
+        let mut ranges = Vec::new();
+        let mut addr = start;
+        while addr < end {
+            let Some(index) = self.vma_index(addr) else { return Err("sync range is not mapped") };
+            let vma = self.vmas[index];
+            let VmaKind::SharedFile { cache, offset_pages } = vma.kind else {
+                return Err("sync range is not a shared file mapping");
+            };
+            let segment_end = vma.end.min(end);
+            let first = usize::try_from(offset_pages + (addr - vma.start) / PAGE).map_err(|_| "file offset is too large")?;
+            let count = usize::try_from((segment_end - addr) / PAGE).map_err(|_| "range is too large")?;
+            if count == 0 {
+                return Err("invalid sync range");
+            }
+            ranges.push((cache, first, count));
+            addr = segment_end;
+        }
+        Ok(ranges)
     }
 
     /// Reserves a fixed range. Used by the ELF loader and the stack/TLS layout.
@@ -423,7 +741,7 @@ impl AddressSpace {
         if end > USER_END {
             return Err("invalid user mapping");
         }
-        self.insert_vma(Vma { start, end, prot, kind: VmaKind::Anonymous, dynamic: false })
+        self.insert_vma(Vma { start, end, prot, kind: VmaKind::Anonymous, write_allowed: true, dynamic: false })
     }
 
     fn commit_page(&self, virt: u64, prot: Prot) -> Result<u64, &'static str> {
@@ -440,6 +758,50 @@ impl AddressSpace {
         unsafe { entry.write(page_pte(phys, prot)) };
         self.data_frames.set(self.data_frames.get() + 1);
         USER_FRAMES.fetch_add(1, Ordering::Relaxed);
+        x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
+        Ok(phys)
+    }
+
+    /// Replaces a COW leaf with a private copy of its frame. The old frame is
+    /// returned to the allocator only when the last address space releases it.
+    fn cow_copy(&self, virt: u64, entry: *mut u64, old: u64, prot: Prot) -> Result<u64, &'static str> {
+        let frame = frames::alloc_user_zeroed().ok_or("out of user frames")?;
+        let phys = frame.start_address().as_u64();
+        let old_phys = old & ADDRESS;
+        // SAFETY: both frames are physical pages covered by the direct map. The
+        // old frame is held alive by this mapping's COW reference.
+        unsafe {
+            let src = phys_to_virt(PhysAddr::new(old_phys)).as_ptr::<u8>();
+            let dst = phys_to_virt(PhysAddr::new(phys)).as_mut_ptr::<u8>();
+            core::ptr::copy_nonoverlapping(src, dst, PAGE as usize);
+        }
+        // SAFETY: owned leaf, synchronous fault/copy path under the scheduler
+        // lock. The new frame is reachable only through this leaf.
+        unsafe { entry.write(page_pte(phys, prot)) };
+        USER_FRAMES.fetch_add(1, Ordering::Relaxed);
+        if cow_release(old_phys) {
+            // SAFETY: the last COW reference is gone and the leaf no longer
+            // points at this frame.
+            unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(old_phys))) };
+            USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
+        }
+        x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
+        Ok(phys)
+    }
+
+    /// Installs one page of a regular file's page-cache frame at `virt`.
+    fn map_cached_page(&self, virt: u64, cache: CacheId, file_page: u64, prot: Prot) -> Result<u64, SharedPageError> {
+        let page = usize::try_from(file_page).map_err(|_| SharedPageError::Unavailable)?;
+        let phys = page_cache::frame(cache, page).ok_or(SharedPageError::Unavailable)?;
+        let entry = self.leaf(virt).map_err(|_| SharedPageError::OutOfMemory)?;
+        // SAFETY: synchronous system-call or fault context under the scheduler
+        // lock; only this space mutates its own leaf entries.
+        let value = unsafe { entry.read() };
+        if value & PRESENT != 0 {
+            return Ok(value & ADDRESS);
+        }
+        // SAFETY: owned leaf, a cache-owned frame kept alive by this mapping.
+        unsafe { entry.write(page_pte(phys, prot)) };
         x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
         Ok(phys)
     }
@@ -529,15 +891,25 @@ impl AddressSpace {
                 // SAFETY: entry belongs to this space; the caller owns the range.
                 let value = unsafe { entry.read() };
                 if value & PRESENT != 0 {
-                    let shared_page = self.vma_index(virt).is_some_and(|index| matches!(self.vmas[index].kind, VmaKind::Shared { .. }));
+                    let shared_page = self.is_shared_page(virt);
                     // SAFETY: synchronous teardown, user code cannot run.
                     unsafe { entry.write(0) };
                     if !shared_page {
-                        // SAFETY: a private frame this space installed; the
-                        // shared object owns its frames and keeps them alive.
-                        unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(value & ADDRESS))) };
+                        let phys = value & ADDRESS;
+                        // SAFETY: a private frame this space installed. A COW
+                        // frame is freed only when no other fork holds it.
+                        let last = if value & COW != 0 {
+                            cow_release(phys)
+                        } else {
+                            // SAFETY: this space owns the non-COW private frame
+                            // and has just removed the only PTE that referenced it.
+                            unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(phys))) };
+                            true
+                        };
+                        if last {
+                            USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
+                        }
                         self.data_frames.set(self.data_frames.get().saturating_sub(1));
-                        USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
                     }
                     if active {
                         x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
@@ -555,9 +927,23 @@ impl AddressSpace {
         let present = error & 1 != 0;
         let write = error & 2 != 0;
         let fetch = error & 16 != 0;
-        // A present entry means the hardware hit its permissions, not a lazy
-        // hole: this is a protection violation (including PROT_NONE).
+        // A present COW leaf accepts a write by replacing the shared frame. A
+        // present leaf for any other reason is a real protection violation.
         if present {
+            if write && vma.prot.write {
+                let cow = Self::existing_leaf(self.root, virt)
+                    .map(|entry| {
+                        // SAFETY: leaf of this live address space; synchronous fault path.
+                        unsafe { (entry, entry.read()) }
+                    })
+                    .filter(|(_, value)| value & PRESENT != 0 && value & COW != 0);
+                if let Some((entry, value)) = cow {
+                    return match self.cow_copy(virt, entry, value, vma.prot) {
+                        Ok(_) => FaultOutcome::Resolved,
+                        Err(_) => FaultOutcome::OutOfMemory,
+                    };
+                }
+            }
             return FaultOutcome::Protection;
         }
         if write && !vma.prot.write || fetch && !vma.prot.execute || !vma.prot.read && !vma.prot.write {
@@ -568,6 +954,15 @@ impl AddressSpace {
                 let page_offset = (virt - vma.start) / PAGE;
                 let Some(object_page) = offset_pages.checked_add(page_offset) else { return FaultOutcome::Invalid };
                 match self.map_shared_page(virt, object, object_page, vma.prot) {
+                    Ok(_) => FaultOutcome::Resolved,
+                    Err(SharedPageError::OutOfMemory) => FaultOutcome::OutOfMemory,
+                    Err(SharedPageError::Unavailable) => FaultOutcome::Invalid,
+                }
+            }
+            VmaKind::SharedFile { cache, offset_pages } => {
+                let page_offset = (virt - vma.start) / PAGE;
+                let Some(file_page) = offset_pages.checked_add(page_offset) else { return FaultOutcome::Invalid };
+                match self.map_cached_page(virt, cache, file_page, vma.prot) {
                     Ok(_) => FaultOutcome::Resolved,
                     Err(SharedPageError::OutOfMemory) => FaultOutcome::OutOfMemory,
                     Err(SharedPageError::Unavailable) => FaultOutcome::Invalid,
@@ -611,6 +1006,17 @@ impl AddressSpace {
         if pages == 0 || !start.is_multiple_of(PAGE) || !self.covered_dynamic(start, end) {
             return Err("range is not mapped");
         }
+        if prot.write {
+            let mut addr = start;
+            while addr < end {
+                let Some(index) = self.vma_index(addr) else { return Err("range is not mapped") };
+                let vma = self.vmas[index];
+                if !vma.write_allowed {
+                    return Err("read-only shared mapping");
+                }
+                addr = vma.end.min(end);
+            }
+        }
         let root = self.root;
         let active = Cr3::read().0.start_address().as_u64() == root;
         for index in 0..pages {
@@ -619,8 +1025,14 @@ impl AddressSpace {
                 // SAFETY: leaf of a page this space owns; synchronous syscall.
                 let value = unsafe { entry.read() };
                 if value & PRESENT != 0 {
+                    let mut updated = page_pte(value & ADDRESS, prot);
+                    if value & COW != 0 {
+                        // A COW page stays read-only until a write fault has
+                        // made a private copy, even if mprotect adds write.
+                        updated = (updated & !WRITE) | COW;
+                    }
                     // SAFETY: as above; only the flags change, the frame is the same.
-                    unsafe { entry.write(page_pte(value & ADDRESS, prot)) };
+                    unsafe { entry.write(updated) };
                     if active {
                         x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
                     }
@@ -660,18 +1072,24 @@ impl AddressSpace {
         self.split_at(start);
         self.split_at(end);
         let mut released: Vec<ShmId> = Vec::new();
+        let mut released_files: Vec<CacheId> = Vec::new();
         for vma in &self.vmas {
-            if vma.start >= start
-                && vma.end <= end
-                && let VmaKind::Shared { object, .. } = vma.kind
-            {
-                released.push(object);
+            if vma.start < start || vma.end > end {
+                continue;
+            }
+            match vma.kind {
+                VmaKind::Shared { object, .. } => released.push(object),
+                VmaKind::SharedFile { cache, .. } => released_files.push(cache),
+                _ => {}
             }
         }
         self.free_pages(start, pages);
         self.vmas.retain(|vma| !(vma.start >= start && vma.end <= end));
         for object in released {
             shm::release_mapping(object);
+        }
+        for cache in released_files {
+            page_cache::release(cache);
         }
         self.merge_adjacent();
         Ok(())
@@ -696,10 +1114,17 @@ impl AddressSpace {
         let vma = self.vmas[index];
         let mut right = vma;
         right.start = addr;
-        if let VmaKind::Shared { object, offset_pages } = &mut right.kind {
-            *offset_pages += (addr - vma.start) / PAGE;
-            // The right half becomes an independently releasable mapping.
-            let _ = shm::retain_mapping(*object);
+        match &mut right.kind {
+            VmaKind::Shared { object, offset_pages } => {
+                *offset_pages += (addr - vma.start) / PAGE;
+                // The right half becomes an independently releasable mapping.
+                let _ = shm::retain_mapping(*object);
+            }
+            VmaKind::SharedFile { cache, offset_pages } => {
+                *offset_pages += (addr - vma.start) / PAGE;
+                let _ = page_cache::retain(*cache);
+            }
+            _ => {}
         }
         self.vmas[index].end = addr;
         self.vmas.insert(index + 1, right);
@@ -714,13 +1139,25 @@ impl AddressSpace {
                 (VmaKind::Shared { object: a, offset_pages: first }, VmaKind::Shared { object: b, offset_pages: second }) => {
                     a == b && first.checked_add((right.start - left.start) / PAGE) == Some(second)
                 }
+                (VmaKind::SharedFile { cache: a, offset_pages: first }, VmaKind::SharedFile { cache: b, offset_pages: second }) => {
+                    a == b && first.checked_add((right.start - left.start) / PAGE) == Some(second)
+                }
                 (a, b) => a == b,
             };
-            if left.end == right.start && left.prot == right.prot && same_shared_span && left.dynamic == right.dynamic {
-                if let VmaKind::Shared { object, .. } = left.kind {
-                    // Two adjacent mappings become one: only one reference is
-                    // needed afterwards.
-                    shm::release_mapping(object);
+            if left.end == right.start
+                && left.prot == right.prot
+                && same_shared_span
+                && left.dynamic == right.dynamic
+                && left.write_allowed == right.write_allowed
+            {
+                match left.kind {
+                    VmaKind::Shared { object, .. } => {
+                        // Two adjacent mappings become one: only one reference is
+                        // needed afterwards.
+                        shm::release_mapping(object);
+                    }
+                    VmaKind::SharedFile { cache, .. } => page_cache::release(cache),
+                    _ => {}
                 }
                 self.vmas[index].end = right.end;
                 self.vmas.remove(index + 1);
@@ -784,15 +1221,25 @@ impl AddressSpace {
             // SAFETY: entry of this space's leaf table.
             let value = unsafe { entry.read() };
             if value & PRESENT != 0 {
+                if write && value & COW != 0 {
+                    return self.cow_copy(page, entry, value, prot);
+                }
                 if value & USER == 0 || write && value & WRITE == 0 {
                     return Err("invalid user buffer");
                 }
                 return Ok(value & ADDRESS);
             }
         }
-        if let VmaKind::Shared { object, offset_pages } = vma.kind {
-            let object_page = offset_pages.checked_add((page - vma.start) / PAGE).ok_or("invalid user buffer")?;
-            return self.map_shared_page(page, object, object_page, prot).map_err(shared_page_text);
+        match vma.kind {
+            VmaKind::Shared { object, offset_pages } => {
+                let object_page = offset_pages.checked_add((page - vma.start) / PAGE).ok_or("invalid user buffer")?;
+                return self.map_shared_page(page, object, object_page, prot).map_err(shared_page_text);
+            }
+            VmaKind::SharedFile { cache, offset_pages } => {
+                let file_page = offset_pages.checked_add((page - vma.start) / PAGE).ok_or("invalid user buffer")?;
+                return self.map_cached_page(page, cache, file_page, prot).map_err(shared_page_text);
+            }
+            _ => {}
         }
         self.commit_page(page, prot)
     }
@@ -932,12 +1379,12 @@ impl AddressSpace {
         let active = Cr3::read().0.start_address().as_u64() == self.root;
         let vmas = core::mem::take(&mut self.vmas);
         for vma in vmas {
-            if let VmaKind::Shared { object, .. } = vma.kind {
+            if matches!(vma.kind, VmaKind::Shared { .. } | VmaKind::SharedFile { .. }) {
                 let mut virt = vma.start;
                 while virt < vma.end {
                     if let Some(entry) = Self::existing_leaf(self.root, virt) {
                         // SAFETY: a leaf of this space; the frames stay alive in
-                        // the object and are not freed here.
+                        // the object/cache and are not freed here.
                         unsafe { entry.write(0) };
                         if active {
                             x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
@@ -945,7 +1392,11 @@ impl AddressSpace {
                     }
                     virt += PAGE;
                 }
-                shm::release_mapping(object);
+                match vma.kind {
+                    VmaKind::Shared { object, .. } => shm::release_mapping(object),
+                    VmaKind::SharedFile { cache, .. } => page_cache::release(cache),
+                    _ => {}
+                }
             }
         }
     }
@@ -982,8 +1433,19 @@ impl AddressSpace {
                 let next_base = base + (index << (if level == 3 { 30 } else { 21 }));
                 self.release_table(phys, level - 1, next_base);
             } else {
-                // SAFETY: a leaf frame this space installed and no other space owns.
-                unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(phys))) };
+                // SAFETY: shared mappings were detached before this walk. A
+                // private COW frame is freed after the last fork drops it.
+                let last = if value & COW != 0 {
+                    cow_release(phys)
+                } else {
+                    // SAFETY: the leaf was detached from this dying space and
+                    // no other mapping references the private frame.
+                    unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(phys))) };
+                    true
+                };
+                if last {
+                    USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -1001,7 +1463,9 @@ impl Drop for AddressSpace {
         // reference to it is alive during teardown; the scheduler lock excludes
         // another mapping operation on this address space.
         let tables = unsafe { &mut *self.tables.get() };
-        USER_FRAMES.fetch_sub((tables.len() + self.data_frames.get() as usize) as u64, Ordering::Relaxed);
+        // Data frames (including COW shares) are accounted for one at a time
+        // in `release_user_frames`; only page tables remain here.
+        USER_FRAMES.fetch_sub(tables.len() as u64, Ordering::Relaxed);
         for &table in tables.iter().rev() {
             // SAFETY: all user mappings are dead; kernel half not owned/freed.
             unsafe { frames::free(table) };
