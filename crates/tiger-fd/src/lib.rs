@@ -235,6 +235,16 @@ impl OpenFiles {
         if slot.generation == id.generation { slot.desc.as_mut() } else { None }
     }
 
+    /// The description that holds socket `id`, if any is open. Used by the
+    /// kernel's in-flight descriptor collector to relate an endpoint to the
+    /// references that keep it alive.
+    pub fn find_socket(&self, id: u32) -> Option<DescId> {
+        self.slots.iter().enumerate().find_map(|(index, slot)| match slot.desc.as_ref()?.object {
+            Object::Socket { id: held } if held == id => Some(DescId { index: index as u32, generation: slot.generation }),
+            _ => None,
+        })
+    }
+
     /// Takes another reference. Returns false for a stale id.
     pub fn retain(&mut self, id: DescId) -> bool {
         match self.get_mut(id) {

@@ -498,7 +498,7 @@ impl Network {
                 icmp::PacketBuffer::new(vec![icmp::PacketMetadata::EMPTY; ICMP_METADATA], vec![0u8; ICMP_PAYLOAD]),
             )),
         };
-        self.generations[index] = self.generations[index].wrapping_add(1).max(1) & 0x00ff_ffff;
+        self.generations[index] = tiger_protocol::abi::net::next_socket_generation(self.generations[index]);
         self.entries[index] = Some(SocketEntry {
             kind,
             handle,
@@ -681,7 +681,7 @@ impl Network {
         let mut listener = tcp::Socket::new(tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]));
         listener.listen(local_port).map_err(|_| EADDRINUSE)?;
         let new_listener = self.sockets.add(listener);
-        self.generations[index] = self.generations[index].wrapping_add(1).max(1) & 0x00ff_ffff;
+        self.generations[index] = tiger_protocol::abi::net::next_socket_generation(self.generations[index]);
         let new_id = (self.generations[index] << 8) | index as u32;
         self.entries[index] = Some(SocketEntry {
             kind: SocketKind::Tcp,

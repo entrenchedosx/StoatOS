@@ -326,28 +326,36 @@ pub fn sendmsg(id: u32, data: &[u8], rights: &[DescId]) -> Result<usize, i64> {
     Ok(count)
 }
 
-pub fn recv(id: u32, output: &mut [u8]) -> Result<usize, i64> {
-    recvmsg(id, output, 0).map(|(count, _, _)| count)
+/// Receives data without a control buffer. Descriptors that travelled with the
+/// bytes are still taken off the queue and returned: the reader cannot receive
+/// them, so the caller must release them (POSIX closes them), otherwise a plain
+/// `read` would leave them queued and every later read would report end of file.
+pub fn recv(id: u32, output: &mut [u8]) -> Result<(usize, Vec<DescId>), i64> {
+    recvmsg(id, output)
 }
 
-/// Receives data and up to `max_rights` attached descriptors. Returns the byte
-/// count, the descriptors (each with a reference the caller now owns) and
-/// whether more descriptors were eligible than `max_rights` allowed.
-pub fn recvmsg(id: u32, output: &mut [u8], max_rights: usize) -> Result<(usize, Vec<DescId>, bool), i64> {
+/// Receives data and every attached descriptor that became deliverable. Returns
+/// the byte count and the descriptors, each with a reference the caller now
+/// owns; the caller installs what fits and releases the rest.
+pub fn recvmsg(id: u32, output: &mut [u8]) -> Result<(usize, Vec<DescId>), i64> {
     let mut table = TABLE.lock();
     let index = lookup(&table, id).ok_or(EBADF)?;
     let (peer_id, available, deliverable) = {
         let endpoint = &table[index];
         if endpoint.read_closed {
-            return Ok((0, Vec::new(), false));
+            return Ok((0, Vec::new()));
         }
         let deliverable = endpoint.rights.iter().filter(|rights| delivery_due(rights, endpoint.consumed)).count();
         (endpoint.peer, rx_len(endpoint), deliverable)
     };
     if available == 0 && deliverable == 0 {
         let peer_open = peer_id.and_then(|peer| lookup(&table, peer)).is_some_and(|peer| !table[peer].write_closed);
-        return if peer_open { Err(EAGAIN) } else { Ok((0, Vec::new(), false)) };
+        return if peer_open { Err(EAGAIN) } else { Ok((0, Vec::new())) };
     }
+    // Everything that can fail happens before the endpoint changes: once bytes
+    // and descriptors are taken off the queue they have to reach the caller.
+    let mut rights = Vec::new();
+    rights.try_reserve_exact(table[index].rights.len()).map_err(|_| ENOMEM)?;
     let endpoint = &mut table[index];
     let count = output.len().min(available);
     output[..count].copy_from_slice(&endpoint.rx[endpoint.head..endpoint.head + count]);
@@ -357,20 +365,43 @@ pub fn recvmsg(id: u32, output: &mut [u8], max_rights: usize) -> Result<(usize, 
         endpoint.rx.drain(..endpoint.head);
         endpoint.head = 0;
     }
-    let mut rights = Vec::new();
-    let mut truncated = false;
     while let Some(front) = endpoint.rights.front() {
         if !delivery_due(front, endpoint.consumed) {
-            break;
-        }
-        if rights.len() == max_rights {
-            truncated = true;
             break;
         }
         let front = endpoint.rights.pop_front().expect("checked above");
         rights.push(front.desc);
     }
-    Ok((count, rights, truncated))
+    Ok((count, rights))
+}
+
+/// Every endpoint that holds descriptors in flight, with those descriptors.
+/// The collector in the scheduler uses it to find reference cycles.
+pub fn inflight() -> Vec<(u32, Vec<DescId>)> {
+    let table = TABLE.lock();
+    let mut out = Vec::new();
+    for (index, endpoint) in table.iter().enumerate() {
+        if !endpoint.active || endpoint.rights.is_empty() {
+            continue;
+        }
+        let mut descs = Vec::new();
+        if descs.try_reserve_exact(endpoint.rights.len()).is_err() || out.try_reserve(1).is_err() {
+            return Vec::new();
+        }
+        descs.extend(endpoint.rights.iter().map(|rights| rights.desc));
+        out.push((pack(index, endpoint.generation), descs));
+    }
+    out
+}
+
+/// Removes and returns every descriptor in flight to endpoint `id`; the caller
+/// owns their references.
+pub fn drain_rights(id: u32) -> Vec<DescId> {
+    let mut table = TABLE.lock();
+    match lookup(&table, id) {
+        Some(index) => table[index].rights.drain(..).map(|rights| rights.desc).collect(),
+        None => Vec::new(),
+    }
 }
 
 /// A message's descriptors become visible once the reader has consumed its
@@ -526,7 +557,7 @@ pub fn selftest() {
     // 64 KiB of kernel heap for the rest of the boot.
     let (a, b) = pair(u64::from(AF_UNIX), 1, 0).expect("socketpair");
     assert_eq!(send(a, &[7u8; 4096]), Ok(4096));
-    assert_eq!(recv(b, &mut [0u8; 16]), Ok(16));
+    assert_eq!(recv(b, &mut [0u8; 16]).map(|(count, _)| count), Ok(16));
     assert!(TABLE.lock()[slot_for(b).expect("slot")].rx.capacity() >= 4096);
     close(b);
     assert_eq!(TABLE.lock()[slot_for(b).expect("slot")].rx.capacity(), 0, "buffered bytes were not released");
@@ -536,13 +567,13 @@ pub fn selftest() {
     let (a, b) = pair(u64::from(AF_UNIX), 1, 0).expect("socketpair");
     assert_eq!(send(a, b"hello"), Ok(5));
     let mut out = [0u8; 8];
-    assert_eq!(recv(b, &mut out[..2]), Ok(2));
+    assert_eq!(recv(b, &mut out[..2]).map(|(count, _)| count), Ok(2));
     assert_eq!(&out[..2], b"he");
-    assert_eq!(recv(b, &mut out), Ok(3));
+    assert_eq!(recv(b, &mut out).map(|(count, _)| count), Ok(3));
     assert_eq!(&out[..3], b"llo");
     assert_eq!(recv(b, &mut out), Err(EAGAIN), "an open peer with no data blocks");
     close(a);
-    assert_eq!(recv(b, &mut out), Ok(0), "peer close is EOF");
+    assert_eq!(recv(b, &mut out).map(|(count, _)| count), Ok(0), "peer close is EOF");
     close(b);
 
     // A listener is readable only while a connection is queued, and a second
@@ -560,7 +591,7 @@ pub fn selftest() {
     assert_eq!(ready(listener, 0x001), Ok(0), "accept drains the queue");
     // An accepted connection is independent of its listener, as in POSIX.
     assert_eq!(send(client, b"hi"), Ok(2));
-    assert_eq!(recv(server, &mut out[..2]), Ok(2));
+    assert_eq!(recv(server, &mut out[..2]).map(|(count, _)| count), Ok(2));
     assert_eq!(&out[..2], b"hi");
     close(listener);
     assert_eq!(send(client, b"still"), Ok(5), "an accepted connection survives its listener");
@@ -575,13 +606,13 @@ pub fn selftest() {
     let client = socket(u64::from(AF_UNIX), 1, 0).expect("client");
     connect(client, String::from("/tmp/tiger-pending.sock")).expect("connect");
     close(listener);
-    assert_eq!(recv(client, &mut out), Ok(0), "closing the listener must close the pending connection");
+    assert_eq!(recv(client, &mut out).map(|(count, _)| count), Ok(0), "closing the listener must close the pending connection");
     close(client);
 
     // A peer that goes away wakes a reader with EOF and reports hangup.
     let (a, b) = pair(u64::from(AF_UNIX), 1, 0).expect("socketpair");
     close(a);
-    assert_eq!(recv(b, &mut out), Ok(0));
+    assert_eq!(recv(b, &mut out).map(|(count, _)| count), Ok(0));
     assert_ne!(ready(b, 0x010).expect("poll"), 0, "a vanished peer is POLLHUP");
     close(b);
 

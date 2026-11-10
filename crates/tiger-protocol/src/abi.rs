@@ -260,6 +260,19 @@ pub mod event {
 
 /// BSD socket constants and wire sizes (Linux x86-64 values, AF_INET).
 pub mod net {
+    /// Generation bits of a kernel network socket id (`generation << 8 | slot`).
+    /// Bit 31 of an id marks an AF_UNIX endpoint, so a network generation must
+    /// stay below bit 23: with 24 bits a recycled slot eventually produced an id
+    /// with bit 31 set that was routed to the wrong socket table.
+    pub const SOCKET_GENERATION_MASK: u32 = 0x007f_ffff;
+
+    /// The generation a recycled network socket slot takes next; never zero, so
+    /// a never-used slot's id cannot match a freshly issued one.
+    pub const fn next_socket_generation(previous: u32) -> u32 {
+        let next = previous.wrapping_add(1) & SOCKET_GENERATION_MASK;
+        if next == 0 { 1 } else { next }
+    }
+
     pub const AF_INET: u16 = 2;
     pub const AF_UNIX: u16 = 1;
     pub const SOCK_STREAM: u64 = 1;
@@ -613,6 +626,16 @@ mod tests {
         assert_eq!(open::O_TRUNC, 512);
         assert_eq!(open::O_APPEND, 1024);
         assert_eq!(open::O_NONBLOCK, 2048);
+        // TOS-1.2-N1: no network socket id may ever look like an AF_UNIX id.
+        let mut generation = 0u32;
+        for _ in 0..=(net::SOCKET_GENERATION_MASK as u64 * 2 + 8) {
+            generation = net::next_socket_generation(generation);
+            assert!(generation >= 1 && generation <= net::SOCKET_GENERATION_MASK);
+            for slot in [0u32, 0xff] {
+                assert_eq!((generation << 8 | slot) & 0x8000_0000, 0, "generation {generation:#x} aliases the AF_UNIX flag");
+            }
+        }
+        assert_eq!(net::next_socket_generation(net::SOCKET_GENERATION_MASK), 1);
         assert_eq!(open::O_DIRECTORY, 65536);
         assert_eq!(open::O_CLOEXEC, 524288);
     }
