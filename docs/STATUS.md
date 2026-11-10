@@ -247,3 +247,9 @@ stacks, job control (`SIGSTOP`/`SIGCONT`), per-thread signal masks, `sigpending`
 surfaces between processes, desktop-shortcut-initiated file drags, modification-time sorting, per-user
 permissions, a host-compatible data filesystem and crash-consistency guarantees.
 See [ROADMAP.md](ROADMAP.md).
+
+
+## Hardening pass 2 note
+ABI 1.11 features are WORKING with eleven defects repaired after audit (see
+`FULL_CODEBASE_AUDIT.md`, Pass 2). Audit coverage is partial; edge-triggered epoll
+has a documented limitation and exec clears pending signals.

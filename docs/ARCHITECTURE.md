@@ -197,7 +197,12 @@ already frees reaped spaces outside the scheduler lock, drops the retired ones
 after the next context switch has moved CR3 elsewhere. Caught signal dispositions
 revert to the default and close-on-exec descriptors close at the commit point;
 ignored dispositions, the blocked mask, the working directory, open descriptions
-and the process's window survive.
+and the process's window survive. Everything that can fail, including reading the
+descriptor table, is decided before the commit point. The pending-signal set is
+cleared by exec, which differs from POSIX (pending signals survive); that is a
+recorded divergence, not an intended feature. The retired list is also reclaimed
+by the kernel's idle loop (`run_desktop`, scheduler task 0), the same loop that
+reaps exited processes; it does not depend on any application window.
 
 AF_UNIX stream endpoints (`process/local.rs`) share the existing socket
 description type and are distinguished by a high id bit. Each endpoint has a
@@ -218,6 +223,13 @@ reader has consumed past that position, so descriptors travel with their bytes
 and never become visible early. Teardown is the delicate part: closing an
 endpoint returns the descriptions still queued in it, and the scheduler releases
 each one, which may close further sockets, so the drain runs to a fixed point.
+`RECVMSG` binds each description with `tiger_fd::bind`, which takes its own
+reference, and then drops the queue's reference; omitting that second step made
+every received descriptor immortal (fixed in the 1.2 hardening pass). Reference
+counts cannot free a cycle, so `Scheduler::collect_inflight_cycles` runs at the end
+of every socket-release pass: an endpoint is reachable if its description has a
+reference that is not an in-flight copy, or if a reachable endpoint's queue holds
+it; the queues of unreachable endpoints are drained and released.
 
 Readiness has one implementation (`process/event.rs`): `readiness()` maps a
 descriptor of a process to `POLLIN`/`POLLOUT`/`POLLERR`/`POLLHUP`/`POLLNVAL` for
