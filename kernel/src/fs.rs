@@ -11,8 +11,9 @@ use alloc::string::String;
 use tiger_vfs::cowfs;
 use tiger_vfs::genfs::GeneratedFs;
 use tiger_vfs::ramfs::RamFs;
-use tiger_vfs::{FileSystem, NodeKind, Vfs, tar};
+use tiger_vfs::{FileSystem, Metadata, NodeKind, Vfs, VfsError, tar};
 
+use crate::memory::page_cache::{self, CacheId};
 use crate::sync::{KMutex, Once};
 use crate::sysinfo;
 
@@ -108,6 +109,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("gui", crate::gui::status_text)
         .with_file("memory", sysinfo::memory_report_text)
         .with_file("latency", crate::latency::report)
+        .with_file("pagecache", crate::memory::page_cache::stats_text)
         .with_file("files", crate::process::files_text)
         // Reading this file returns the report and starts a new measurement
         // interval, so a test can time one operation.
@@ -133,6 +135,131 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
 /// call this only where sleeping is allowed (or the lock is known to be free).
 pub fn with<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
     f(&mut VFS.expect("virtual filesystem").lock())
+}
+
+/// Reads through the page cache when the file is already cached. A cache miss
+/// goes straight to the filesystem; ordinary reads do not populate the cache,
+/// so executables and one-shot files do not consume cache frames.
+pub fn read_at(path: &str, output: &mut [u8], offset: u64) -> tiger_vfs::Result<usize> {
+    if let Some(id) = page_cache::id_for_path(path)
+        && let Some(count) = page_cache::read(id, output, offset)
+    {
+        return Ok(count);
+    }
+    page_cache::note_miss();
+    with(|vfs| vfs.read_at(path, output, offset))
+}
+
+/// Writes through the VFS and updates a cached image in place. The VFS write is
+/// authoritative for persistence; the cache update makes the change visible to
+/// existing shared mappings and subsequent reads.
+pub fn write_at(path: &str, data: &[u8], offset: u64) -> tiger_vfs::Result<usize> {
+    let written = with(|vfs| vfs.write_at(path, data, offset))?;
+    if let Some(id) = page_cache::id_for_path(path)
+        && page_cache::write(id, &data[..written], offset).is_none()
+    {
+        return Err(VfsError::NoSpace);
+    }
+    Ok(written)
+}
+
+pub fn write_file(path: &str, data: &[u8]) -> tiger_vfs::Result<()> {
+    with(|vfs| vfs.write_file(path, data))?;
+    if let Some(id) = page_cache::id_for_path(path)
+        && !page_cache::replace(id, data)
+    {
+        return Err(VfsError::NoSpace);
+    }
+    Ok(())
+}
+
+pub fn truncate(path: &str, size: u64) -> tiger_vfs::Result<()> {
+    let id = page_cache::id_for_path(path);
+    if let Some(cache) = id
+        && page_cache::mapped(cache)
+    {
+        // Freeing a cache frame that a live PTE still references would turn
+        // the next user access into a use-after-free. Refuse the truncation
+        // until the shared mapping is gone.
+        return Err(VfsError::Busy);
+    }
+    with(|vfs| vfs.truncate(path, size))?;
+    if let Some(cache) = id {
+        let _ = page_cache::truncate(cache, size);
+    }
+    Ok(())
+}
+
+pub fn remove(path: &str) -> tiger_vfs::Result<()> {
+    if let Some(id) = page_cache::id_for_path(path)
+        && page_cache::mapped(id)
+    {
+        // The cache has no inode identity separate from the name. Keeping the
+        // name while a mapping is live prevents a later file at the same path
+        // from aliasing the old cache frames.
+        return Err(VfsError::Busy);
+    }
+    with(|vfs| vfs.remove(path))?;
+    page_cache::invalidate_path(path);
+    Ok(())
+}
+
+pub fn rename(old: &str, new: &str) -> tiger_vfs::Result<()> {
+    for path in [old, new] {
+        if let Some(id) = page_cache::id_for_path(path)
+            && page_cache::mapped(id)
+        {
+            return Err(VfsError::Busy);
+        }
+    }
+    with(|vfs| vfs.rename(old, new))?;
+    page_cache::invalidate_path(new);
+    page_cache::rename_path(old, new);
+    Ok(())
+}
+
+pub fn metadata(path: &str) -> tiger_vfs::Result<Metadata> {
+    let mut metadata = with(|vfs| vfs.metadata(path))?;
+    if let Some(id) = page_cache::id_for_path(path)
+        && let Some(size) = page_cache::size(id)
+    {
+        metadata.size = size;
+    }
+    Ok(metadata)
+}
+
+/// Loads a regular file into the page cache for a shared mapping. The whole
+/// file is loaded once; mappings then fault individual cache pages without
+/// touching the filesystem.
+pub fn load_shared(path: &str) -> tiger_vfs::Result<CacheId> {
+    if let Some(id) = page_cache::id_for_path(path) {
+        return Ok(id);
+    }
+    let bytes = with(|vfs| vfs.read_file(path))?;
+    page_cache::install(path, &bytes).ok_or(VfsError::NoSpace)
+}
+
+/// Writes dirty cache pages in `[start_page, start_page + count)` back through
+/// the VFS. A page is marked clean only after its write succeeds.
+pub fn flush_cache(id: CacheId, start_page: usize, count: usize) -> tiger_vfs::Result<()> {
+    let Some(path) = page_cache::path(id) else { return Ok(()) };
+    // A missing snapshot is never reported as a successful sync: the cache
+    // failed to allocate the bounded copy needed for writeback. The caller
+    // must keep the pages dirty and return ENOSPC to userspace.
+    let Some(pages) = page_cache::flush_snapshot(id, start_page, count) else { return Err(VfsError::NoSpace) };
+    for page in &pages {
+        with(|vfs| vfs.write_at(&path, &page.bytes, page.offset))?;
+    }
+    page_cache::mark_flushed(id, &pages);
+    Ok(())
+}
+
+pub fn fsync_path(path: &str) -> tiger_vfs::Result<()> {
+    if let Some(id) = page_cache::id_for_path(path) {
+        let pages = page_cache::pages(id).unwrap_or(0);
+        flush_cache(id, 0, pages)?;
+    }
+    with(|vfs| vfs.sync())
 }
 
 fn copy_seed(vfs: &Vfs, source: &str, target: &str, seed: &mut RamFs) -> tiger_vfs::Result<()> {

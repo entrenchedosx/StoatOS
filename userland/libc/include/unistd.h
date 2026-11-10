@@ -43,6 +43,7 @@ int truncate(const char *path, off_t length);
  * regular-file descriptors report EINVAL rather than pretending. */
 int ftruncate(int fd, off_t length);
 int fsync(int fd);
+int fdatasync(int fd);
 void sync(void);
 pid_t getpid(void);
 unsigned int sleep(unsigned int seconds);
@@ -50,8 +51,8 @@ int usleep(useconds_t microseconds);
 _Noreturn void _exit(int status);
 long sysconf(int name);
 
-/* TigerOS has no fork or exec: a process is created by spawning one (see
- * tiger/tiger.h and spawn.h). These report ENOSYS instead of pretending. */
+/* fork() creates a COW child of a single-threaded process. exec* remains
+ * unavailable and reports ENOSYS rather than pretending. */
 pid_t fork(void);
 int execv(const char *path, char *const argv[]);
 int execve(const char *path, char *const argv[], char *const envp[]);

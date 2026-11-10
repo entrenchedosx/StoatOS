@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 6;
+pub const ABI_MINOR: u32 = 9;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -68,9 +68,17 @@ pub mod syscall {
     pub const SHM_UNLINK: u64 = 97;
     /// Resizes a shared-memory object (ABI 1.6).
     pub const SHM_TRUNCATE: u64 = 98;
+    /// Writes dirty shared file mapping pages back to the file (ABI 1.7).
+    pub const MSYNC: u64 = 99;
+    /// Flushes a regular file's dirty page-cache pages and the filesystem (ABI 1.7).
+    pub const FSYNC: u64 = 100;
+    /// Creates a child process with copy-on-write private memory (ABI 1.8).
+    pub const FORK: u64 = 101;
+    /// Creates a pair of connected local stream sockets (ABI 1.9).
+    pub const SOCKETPAIR: u64 = 102;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 42] = [
+    pub const ALL: [(&str, u64); 46] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -113,6 +121,10 @@ pub mod syscall {
         ("SHM_OPEN", SHM_OPEN),
         ("SHM_UNLINK", SHM_UNLINK),
         ("SHM_TRUNCATE", SHM_TRUNCATE),
+        ("MSYNC", MSYNC),
+        ("FSYNC", FSYNC),
+        ("FORK", FORK),
+        ("SOCKETPAIR", SOCKETPAIR),
     ];
 }
 
@@ -169,6 +181,7 @@ pub mod errno {
 /// BSD socket constants and wire sizes (Linux x86-64 values, AF_INET).
 pub mod net {
     pub const AF_INET: u16 = 2;
+    pub const AF_UNIX: u16 = 1;
     pub const SOCK_STREAM: u64 = 1;
     pub const SOCK_DGRAM: u64 = 2;
     pub const SOCK_RAW: u64 = 3;
@@ -261,13 +274,19 @@ pub mod feature {
     /// (ABI 1.5).
     pub const DEMAND_PAGING: u64 = 1 << 11;
     /// `MMAP` accepts a readable descriptor and maps a private snapshot of the
-    /// file (ABI 1.5). Shared file mappings are not supported.
+    /// file (ABI 1.5).
     pub const FILE_MAPPING: u64 = 1 << 12;
     /// `SIGACTION`, `SIGPROCMASK`, `SIGRETURN` and signal-death statuses (ABI 1.6).
     pub const SIGNALS: u64 = 1 << 13;
     /// `SHM_OPEN`, `SHM_UNLINK`, `SHM_TRUNCATE` and `MAP_SHARED` mappings of a
     /// shared-memory object (ABI 1.6).
     pub const SHARED_MEMORY: u64 = 1 << 14;
+    /// Coherent shared regular-file mappings, `MSYNC` and `FSYNC` (ABI 1.7).
+    pub const FILE_CACHE: u64 = 1 << 15;
+    /// `FORK` with COW private memory (ABI 1.8).
+    pub const PROCESS_FORK: u64 = 1 << 16;
+    /// `SOCKETPAIR` and AF_UNIX stream sockets (ABI 1.9).
+    pub const UNIX_SOCKETS: u64 = 1 << 17;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -282,7 +301,10 @@ pub mod feature {
         | DEMAND_PAGING
         | FILE_MAPPING
         | SIGNALS
-        | SHARED_MEMORY;
+        | SHARED_MEMORY
+        | FILE_CACHE
+        | PROCESS_FORK
+        | UNIX_SOCKETS;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -459,8 +481,8 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 6));
-        assert_eq!(info.features.count_ones(), 15);
+        assert_eq!((info.major, info.minor), (1, 9));
+        assert_eq!(info.features.count_ones(), 18);
     }
 
     #[test]

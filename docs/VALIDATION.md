@@ -1,10 +1,53 @@
-# Executed validation - 8 November 2026
+# Executed validation - 10 November 2026
 
 These are actual local runs on the committed source, not proposed tests. QEMU
 11.1.0 with OVMF executed the built x86-64 images on Windows 11. Keyboard and mouse
 input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
+
+## TigerOS 1.1 page cache, mappings, fork and Unix sockets (10 November 2026)
+
+QEMU 11.1.0 with OVMF, software emulation (TCG, no WHPX), Windows 11. The tree
+is `main` based on `6ed2976`; the 1.1 changes are committed separately after this
+validation. Logs are git-ignored under `build/vm16/`.
+
+| Suite | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask ctest --mem 128` | **PASS**, 58 checks, 0 failures, two boots | `build/vm16/ctest-final-128b.log` |
+| `cargo xtask ctest --mem 512` | **PASS**, 58 checks, 0 failures, two boots | `build/vm16/ctest-final-512b.log` |
+| `cachetest` | PASS | shared writes across processes, descriptor `read`/`write` coherence, `msync`/`fsync`, private isolation, descriptor-close lifetime, beyond-EOF zero fill, `EBUSY` truncate/unlink, read-only shared protection |
+| `forktest` | PASS | parent/child distinct returns, COW global/heap isolation, shared descriptor offset, child exit status 7 reaped |
+| `unixsockettest` | PASS | `socketpair` both directions, `poll`, named bind/connect/accept, shutdown EOF |
+| ABI consistency | PASS | runner expects ABI 1.9 and feature mask `0x3ffff`; the C header test covers calls 0-102 |
+| Host unit tests | PASS, 395 tests | `cargo xtask test` (`build/vm16/gate-test.log`) |
+| Kernel target check | PASS | `cargo check -p tiger-kernel --target x86_64-unknown-none` (`build/vm16/gate-kernel.log`) |
+| Clippy (`-D warnings`) | PASS | host portable crates, kernel target and userspace target (`build/vm16/gate-clippy-*.log`) |
+| C/C++ build | PASS | `cargo xtask cbuild`, all test ELFs including the three new programs |
+| Formatting | PASS | `cargo fmt --all -- --check` (`build/vm16/gate-fmt.log`) |
+| `smoke02` 128 / 512 MiB | **150/150** each | `build/vm16/final-smoke02-128.log`, `final-smoke02-512.log` |
+| `smoke` (legacy desktop) | **94/94** | `build/vm16/final-smoke-legacy.log` |
+| `interactions` | **113/113** | `build/vm16/final-interactions.log` |
+| `ux` | **135/135** | `build/vm16/final-ux.log` |
+| `gui-fault` / `disk-fault` | **47/47** / **151/151** | `build/vm16/final-gui-fault.log`, `final-disk-fault.log` |
+| `nettest --mem 128` | **7/7** | `build/vm16/final-nettest-128.log` |
+| `visual` | **5/5** | `build/vm16/final-visual.log` |
+| `smoke --fault pagefault / stack-overflow / oom` | **8/8** each | `build/vm16/final-fault-*.log` |
+| `ctest --release --mem 512` | **58 checks**, 0 failures | `build/vm16/final-ctest-release-512.log` |
+
+Both memory configurations booted the same data disk, ran the complete C harness,
+and passed the post-restart persistence and `abi-info` checks. The 512 MiB log
+contains `TigerOS C test run: PASS`, `checks=58 failures=0`, `memory=512 MiB`;
+the 128 MiB log contains the same result. The release build produced the same
+58-check result. Validation artifacts occupied 5.68 GiB; `build/` was 8.8 GiB,
+`target/` 3.5 GiB and the drive had 27 GiB free after the matrix.
+
+The desktop, UX/interaction, GUI-fault, disk-fault, network, visual and fault
+matrices were rerun on this tree. The earlier intermittent
+window-close-during-drag report did not reproduce in this run (the 113-check
+interaction suite passed), but one clean run is not proof that the underlying
+timing issue is fixed. WHPX/KVM and physical hardware were still unavailable, so
+all runs are TCG.
 
 ## TigerOS 1.0 final verification (10 November 2026)
 

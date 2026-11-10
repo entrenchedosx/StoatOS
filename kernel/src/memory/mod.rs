@@ -9,6 +9,7 @@
 pub mod frames;
 pub mod heap;
 pub mod layout;
+pub mod page_cache;
 pub mod paging;
 pub mod selftest;
 pub mod shared;

@@ -6,8 +6,10 @@
 //! progress marks its task `NetWait` and is restarted, so a blocking socket
 //! never runs a kernel continuation or holds a lock while waiting.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::local;
 use super::posix::Flow;
 use super::{Scheduler, State, user_bytes, user_output};
 use crate::time;
@@ -15,8 +17,8 @@ use tiger_fd::Object;
 use tiger_protocol::abi::{
     errno::*,
     net::{
-        self as netabi, AF_INET, MAX_POLL_FDS, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, SHUT_RDWR, SHUT_WR, SO_ERROR, SO_RCVTIMEO,
-        SO_REUSEADDR, SO_SNDTIMEO, SOCKADDR_IN_BYTES, SOL_SOCKET,
+        self as netabi, AF_INET, AF_UNIX, MAX_POLL_FDS, POLLERR, POLLHUP, POLLIN, POLLNVAL, POLLOUT, SHUT_RDWR, SHUT_WR, SO_ERROR,
+        SO_RCVTIMEO, SO_REUSEADDR, SO_SNDTIMEO, SOCKADDR_IN_BYTES, SOL_SOCKET,
     },
     open::{O_NONBLOCK, O_RDWR},
     syscall as sys,
@@ -43,7 +45,11 @@ fn open_socket(s: &mut Scheduler, leader: usize, id: u32) -> Result<i64, i64> {
     match result {
         Ok(fd) => Ok(fd as i64),
         Err(error) => {
-            crate::net::close(id);
+            if local::is_local(id) {
+                local::close(id);
+            } else {
+                crate::net::close(id);
+            }
             Err(error)
         }
     }
@@ -79,6 +85,61 @@ fn write_address(s: &Scheduler, leader: usize, address: u64, length_ptr: u64, ip
     Ok(())
 }
 
+const SOCKADDR_UN_BYTES: usize = 110;
+
+fn read_unix_address(s: &Scheduler, address: u64, length: u64) -> Result<String, i64> {
+    if !(2..=SOCKADDR_UN_BYTES as u64).contains(&length) {
+        return Err(EINVAL);
+    }
+    let bytes = user_bytes(s, address, length)?;
+    if u16::from_le_bytes([bytes[0], bytes[1]]) != AF_UNIX {
+        return Err(EAFNOSUPPORT);
+    }
+    let end = bytes[2..].iter().position(|&byte| byte == 0).map_or(bytes.len(), |n| n + 2);
+    if end <= 2 {
+        return Err(EINVAL);
+    }
+    let path = core::str::from_utf8(&bytes[2..end]).map_err(|_| EINVAL)?;
+    if path.len() > 107 {
+        return Err(ENAMETOOLONG);
+    }
+    Ok(path.into())
+}
+
+fn write_unix_address(s: &Scheduler, address: u64, length_ptr: u64, path: Option<&str>) -> Result<(), i64> {
+    let path = path.unwrap_or("");
+    let length = 2 + path.len() + 1;
+    let mut bytes = [0u8; SOCKADDR_UN_BYTES];
+    bytes[0..2].copy_from_slice(&AF_UNIX.to_le_bytes());
+    bytes[2..2 + path.len()].copy_from_slice(path.as_bytes());
+    if address != 0 {
+        let capacity = if length_ptr != 0 {
+            let raw = user_bytes(s, length_ptr, 4)?;
+            u32::from_le_bytes(raw.as_slice().try_into().expect("four bytes")) as usize
+        } else {
+            SOCKADDR_UN_BYTES
+        };
+        if capacity < 2 {
+            return Err(EINVAL);
+        }
+        let count = length.min(capacity);
+        user_output(s, address, count as u64, &bytes[..count])?;
+        if length_ptr != 0 {
+            user_output(s, length_ptr, 4, &(count as u32).to_le_bytes())?;
+        }
+    } else if length_ptr != 0 {
+        user_output(s, length_ptr, 4, &(length as u32).to_le_bytes())?;
+    }
+    Ok(())
+}
+
+fn close_fd(s: &mut Scheduler, leader: usize, fd: i64) {
+    let Scheduler { files, tasks, .. } = s;
+    if let Some(table) = tasks[leader].fds.as_deref_mut() {
+        let _ = tiger_fd::close(files, table, fd as u64);
+    }
+}
+
 /// Sleeps the caller until a socket changes or its timeout expires.
 fn wait(s: &mut Scheduler, i: usize, flow: &mut Flow, timeout_ms: u64) -> Result<i64, i64> {
     let now = time::uptime_ms();
@@ -109,17 +170,62 @@ fn io_timeouts(id: u32) -> (u64, u64) {
 pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [u64; 4], flow: &mut Flow) -> Result<i64, i64> {
     match number {
         sys::SOCKET => {
-            let id = crate::net::socket(a[0], a[1], a[2])?;
+            let id = if a[0] == u64::from(AF_UNIX) { local::socket(a[0], a[1], a[2])? } else { crate::net::socket(a[0], a[1], a[2])? };
             open_socket(s, leader, id)
+        }
+        sys::SOCKETPAIR => {
+            if a[0] != u64::from(AF_UNIX) || a[1] != 1 || a[2] != 0 {
+                return Err(EOPNOTSUPP);
+            }
+            let (first_id, second_id) = local::pair(a[0], a[1], a[2])?;
+            let first = match open_socket(s, leader, first_id) {
+                Ok(fd) => fd,
+                Err(error) => {
+                    local::close(first_id);
+                    local::close(second_id);
+                    return Err(error);
+                }
+            };
+            let second = match open_socket(s, leader, second_id) {
+                Ok(fd) => fd,
+                Err(error) => {
+                    close_fd(s, leader, first);
+                    local::close(first_id);
+                    local::close(second_id);
+                    return Err(error);
+                }
+            };
+            let mut pair = [0u8; 8];
+            pair[..4].copy_from_slice(&(first as i32).to_le_bytes());
+            pair[4..].copy_from_slice(&(second as i32).to_le_bytes());
+            if user_output(s, a[3], 8, &pair).is_err() {
+                close_fd(s, leader, first);
+                close_fd(s, leader, second);
+                local::close(first_id);
+                local::close(second_id);
+                return Err(EFAULT);
+            }
+            finish(s, i, Ok(0))
         }
         sys::BIND => {
             let (id, _) = socket_id(s, leader, a[0])?;
+            if local::is_local(id) {
+                let path = read_unix_address(s, a[1], a[2])?;
+                local::bind(id, path)?;
+                return Ok(0);
+            }
             let (ip, port) = read_address(s, a[1], a[2])?;
             crate::net::bind(id, ip, port)?;
             Ok(0)
         }
         sys::CONNECT => {
             let (id, flags) = socket_id(s, leader, a[0])?;
+            if local::is_local(id) {
+                let path = read_unix_address(s, a[1], a[2])?;
+                local::connect(id, path)?;
+                s.wake_socket_waiters();
+                return finish(s, i, Ok(0));
+            }
             let (ip, port) = read_address(s, a[1], a[2])?;
             match crate::net::connect(id, ip, port) {
                 Ok(true) => finish(s, i, Ok(0)),
@@ -137,11 +243,28 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             if a[1] > 128 {
                 return Err(EINVAL);
             }
-            crate::net::listen(id)?;
+            if local::is_local(id) {
+                local::listen(id, a[1])?;
+            } else {
+                crate::net::listen(id)?;
+            }
             Ok(0)
         }
         sys::ACCEPT => {
             let (id, flags) = socket_id(s, leader, a[0])?;
+            if local::is_local(id) {
+                match local::accept(id)? {
+                    Some(new_id) => {
+                        let fd = open_socket(s, leader, new_id)?;
+                        let path = local::path(new_id);
+                        write_unix_address(s, a[1], a[2], path.as_deref())?;
+                        s.wake_socket_waiters();
+                        return finish(s, i, Ok(fd));
+                    }
+                    None if flags & O_NONBLOCK != 0 => return finish(s, i, Err(EAGAIN)),
+                    None => return wait(s, i, flow, u64::MAX),
+                }
+            }
             match crate::net::accept(id)? {
                 Some(new_id) => {
                     let fd = open_socket(s, leader, new_id)?;
@@ -161,8 +284,14 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             let (id, flags) = socket_id(s, leader, a[0])?;
             let length = a[2].min(MAX_IO as u64) as usize;
             let bytes = user_bytes(s, a[1], length as u64)?;
-            match crate::net::send(id, &bytes) {
-                Ok(count) => finish(s, i, Ok(count as i64)),
+            let sent = if local::is_local(id) { local::send(id, &bytes) } else { crate::net::send(id, &bytes) };
+            match sent {
+                Ok(count) => {
+                    if local::is_local(id) {
+                        s.wake_socket_waiters();
+                    }
+                    finish(s, i, Ok(count as i64))
+                }
                 Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
                 Err(EAGAIN) => {
                     let (_, tx) = io_timeouts(id);
@@ -227,17 +356,32 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             if a[1] > SHUT_RDWR {
                 return Err(EINVAL);
             }
-            crate::net::shutdown(id, a[1])?;
+            if local::is_local(id) {
+                local::shutdown(id, a[1])?;
+                s.wake_socket_waiters();
+            } else {
+                crate::net::shutdown(id, a[1])?;
+            }
             Ok(0)
         }
         sys::GETSOCKNAME => {
             let (id, _) = socket_id(s, leader, a[0])?;
+            if local::is_local(id) {
+                let path = local::path(id);
+                write_unix_address(s, a[1], a[2], path.as_deref())?;
+                return Ok(0);
+            }
             let (ip, port) = crate::net::local(id)?;
             write_address(s, leader, a[1], a[2], ip, port)?;
             Ok(0)
         }
         sys::GETPEERNAME => {
             let (id, _) = socket_id(s, leader, a[0])?;
+            if local::is_local(id) {
+                let path = local::peer_path(id);
+                write_unix_address(s, a[1], a[2], path.as_deref())?;
+                return Ok(0);
+            }
             let (ip, port) = crate::net::peer(id)?;
             write_address(s, leader, a[1], a[2], ip, port)?;
             Ok(0)
@@ -320,9 +464,13 @@ fn recv_into(
     if !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(address, length, true) {
         return Err(EFAULT);
     }
-    match crate::net::recv(id, &mut buffer) {
+    let received = if local::is_local(id) { local::recv(id, &mut buffer) } else { crate::net::recv(id, &mut buffer) };
+    match received {
         Ok(count) => {
             s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(address, &buffer[..count]).map_err(|_| EFAULT)?;
+            if local::is_local(id) {
+                s.wake_socket_waiters();
+            }
             finish(s, i, Ok(count as i64))
         }
         Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
@@ -355,7 +503,11 @@ fn poll(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
         }
         match socket_id(s, leader, fd as u64) {
             Ok((id, _)) => {
-                let result = crate::net::ready(id, events).unwrap_or(POLLERR);
+                let result = if local::is_local(id) {
+                    local::ready(id, events).unwrap_or(POLLERR)
+                } else {
+                    crate::net::ready(id, events).unwrap_or(POLLERR)
+                };
                 revents[index] = result;
                 if result != 0 {
                     ready += 1;

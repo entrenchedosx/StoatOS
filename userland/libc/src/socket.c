@@ -20,6 +20,12 @@ int socket(int domain, int type, int protocol)
     return (int)__tiger_result(SYS(TIGER_SYS_SOCKET, domain, type, protocol, 0));
 }
 
+int socketpair(int domain, int type, int protocol, int sv[2])
+{
+    long result = tiger_syscall(TIGER_SYS_SOCKETPAIR, (long)domain, (long)type, (long)protocol, (long)sv);
+    return (int)__tiger_result(result);
+}
+
 int bind(int fd, const struct sockaddr *address, socklen_t length)
 {
     return (int)__tiger_result(SYS(TIGER_SYS_BIND, fd, address, length, 0));

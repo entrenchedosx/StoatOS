@@ -28,6 +28,7 @@ use x86_64::{
 };
 
 mod ksched;
+mod local;
 mod posix;
 mod signal;
 mod sockets;
@@ -338,11 +339,30 @@ impl Scheduler {
     /// Closes every socket whose last descriptor was released. Teardown is
     /// outside the descriptor table so a socket's buffers go back to the stack
     /// exactly once, whether the holder exited, crashed or closed a duplicate.
+    fn wake_socket_waiters(&mut self) {
+        let mut first = None;
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            if task.state == State::NetWait {
+                task.state = State::Runnable;
+                first.get_or_insert(index);
+            }
+        }
+        if let Some(index) = first {
+            self.prefer = Some(index);
+            ksched::request_switch();
+        }
+    }
+
     fn release_sockets(&mut self) {
         let closed = self.files.drain_closed_sockets();
         for id in closed {
-            crate::net::close(id);
+            if local::is_local(id) {
+                local::close(id);
+            } else {
+                crate::net::close(id);
+            }
         }
+        self.wake_socket_waiters();
         for raw in self.files.drain_closed_shm() {
             if let Some(id) = crate::memory::shm::ShmId::from_raw(raw) {
                 crate::memory::shm::release(id);
@@ -461,6 +481,126 @@ impl Scheduler {
             self.tasks.push(task);
         }
         Ok(pid)
+    }
+
+    /// Copies the caller into a new process with COW private pages and shared
+    /// open-file descriptions. Only a single-threaded leader is accepted so a
+    /// child can never inherit another thread's kernel-stack context.
+    fn fork_process(&mut self, parent: usize, frame: &TrapFrame) -> Result<u64, i64> {
+        const EAGAIN: i64 = -11;
+        const ENOMEM: i64 = -12;
+        let parent_pid = self.tasks.get(parent).ok_or(-3i64)?.pid;
+        if !self.tasks[parent].leader || self.tasks[parent].live_threads != 1 {
+            return Err(EAGAIN);
+        }
+        let active = self.tasks.iter().filter(|t| t.leader && t.space.is_some()).count();
+        if active >= MAX_PROCESSES {
+            return Err(EAGAIN);
+        }
+        let slot = self.tasks.iter().position(|t| {
+            t.leader
+                && t.pid != 0
+                && matches!(t.state, State::Terminated(_))
+                && t.space.is_none()
+                && (t.waited || t.parent == 0 && self.verified)
+        });
+        if slot.is_none() && self.tasks.len() >= MAX_TASKS {
+            return Err(EAGAIN);
+        }
+        self.tasks[parent].fx.save();
+        let child_space = self.tasks[parent].space.as_mut().ok_or(ENOMEM)?.fork_copy().map_err(|_| ENOMEM)?;
+        let child_table = self.clone_fd_table(parent)?;
+        // The live trap frame, not the task's saved copy, is the context that
+        // returns from this system call. Both processes resume here.
+        let mut child_frame = *frame;
+        // The return-value register is the only architectural difference: the
+        // child resumes from the same instruction with zero in rax.
+        child_frame.rax = 0;
+        let pid = self.next_pid;
+        self.next_pid = self.next_pid.checked_add(1).ok_or(ENOMEM)?;
+        let tid = self.next_tid.max(pid);
+        self.next_tid = tid.checked_add(1).ok_or(ENOMEM)?;
+        let parent_task = &self.tasks[parent];
+        let name = format!("{}-fork", parent_task.name);
+        let fs_base = parent_task.fs_base;
+        let tls_template = parent_task.tls_template.clone();
+        let cwd = parent_task.cwd.clone();
+        let mut signals = parent_task.signals.clone();
+        // Pending signals are process state that is not inherited by a new
+        // child; dispositions and the blocked mask are.
+        signals.pending = 0;
+        let stdin = parent_task.stdin;
+        let stdin_len = parent_task.stdin_len;
+        let fx = parent_task.fx;
+        let task = Task {
+            pid,
+            tid,
+            parent: parent_pid,
+            name,
+            user: true,
+            leader: true,
+            state: State::Runnable,
+            frame: Some(child_frame),
+            fx,
+            space: Some(child_space),
+            entered: false,
+            preemptions: 0,
+            switches: 0,
+            fault_vector: None,
+            gui: String::new(),
+            gui_updates: 0,
+            freed_frames: 0,
+            stdin,
+            stdin_len,
+            waited: false,
+            // A forked child is not the desktop-launched application identity;
+            // it must not inherit a window or elevated launcher capability.
+            app_kind: None,
+            caps: 0,
+            had_window: false,
+            launch_arg: String::new(),
+            fs_base,
+            stack: None,
+            tls: None,
+            thread_slot: 0,
+            released: false,
+            thread_slots: 1,
+            live_threads: 1,
+            tls_template,
+            fds: Some(child_table),
+            cwd,
+            net_deadline: 0,
+            signals,
+            restart_syscall: false,
+        };
+        let index = match slot {
+            Some(index) => {
+                self.tasks[index] = task;
+                index
+            }
+            None => {
+                self.tasks.push(task);
+                self.tasks.len() - 1
+            }
+        };
+        self.prefer = Some(index);
+        crate::log::info!("process", "fork pid={pid} parent={parent_pid} cr3={:#x}", self.tasks[index].space.as_ref().unwrap().root());
+        Ok(pid)
+    }
+
+    /// Copies every descriptor number while retaining each underlying open-file
+    /// description. Offsets and flags therefore stay shared, as fork requires.
+    fn clone_fd_table(&mut self, parent: usize) -> Result<Box<tiger_fd::FdTable>, i64> {
+        let entries: Vec<(usize, tiger_fd::FdEntry)> = self.tasks[parent].fds.as_deref().ok_or(-9i64)?.iter().collect();
+        let mut table = Box::new(tiger_fd::FdTable::new());
+        for (fd, entry) in entries {
+            if !self.files.retain(entry.desc) {
+                tiger_fd::close_all(&mut self.files, &mut table);
+                return Err(-9);
+            }
+            table.set(fd, entry);
+        }
+        Ok(table)
     }
 
     /// Builds the new process's descriptor table. Every inherited description
@@ -1177,7 +1317,13 @@ fn memory_call(s: &mut Scheduler, leader: usize, number: u64, addr: u64, len: u6
             return Err(-13); // W^X
         }
         let Some(prot) = Prot::from_bits(prot) else { return Err(-22) };
-        return space.protect(addr, pages, prot).map(|()| 0).map_err(|_| -22i64);
+        return space.protect(addr, pages, prot).map(|()| 0).map_err(|error| {
+            if error.contains("read-only") {
+                -13 // EACCES: the descriptor's access mode caps this mapping
+            } else {
+                -22
+            }
+        });
     }
     space.unmap(addr, pages).map(|()| 0).map_err(|_| -22i64)
 }
@@ -1192,7 +1338,7 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
     const MAP_PRIVATE: u64 = 2;
     const MAP_FIXED: u64 = 0x10;
     const MAP_ANONYMOUS: u64 = 0x20;
-    const MAX_FILE_MAP_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_FILE_MAP_BYTES: u64 = crate::memory::page_cache::MAX_FILE_BYTES;
     let [hint, requested, protection, flags, fd, offset] = args;
     let access = flags & (MAP_SHARED | MAP_PRIVATE);
     if requested == 0
@@ -1225,7 +1371,7 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
             // the mapping reference alone keeps it alive after the creation
             // reference is dropped here.
             let object = crate::memory::shm::create_anonymous(length)?;
-            let result = space.map_shared_object(pages, prot, object, 0, fixed);
+            let result = space.map_shared_object(pages, prot, object, 0, fixed, true);
             crate::memory::shm::release(object);
             return result.map(|addr| addr as i64).map_err(|_| ENOMEM);
         }
@@ -1256,18 +1402,35 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
         }
         let Some(object) = crate::memory::shm::ShmId::from_raw(*id) else { return Err(EBADF) };
         let space = s.tasks[leader].space.as_mut().ok_or(ENOMEM)?;
-        return space.map_shared_object(pages, prot, object, offset / PAGE, fixed).map(|addr| addr as i64).map_err(|_| ENOMEM);
-    }
-    // File-backed private mapping: the contents are copied at mapping time, so
-    // the mapping works after the descriptor is closed and never writes back.
-    if flags & MAP_SHARED != 0 || fixed.is_some() {
-        return Err(ENOSYS); // shared or fixed file mappings are not implemented
+        let writable = description.writable();
+        return space.map_shared_object(pages, prot, object, offset / PAGE, fixed, writable).map(|addr| addr as i64).map_err(|_| ENOMEM);
     }
     if requested > MAX_FILE_MAP_BYTES {
         return Err(ENOMEM);
     }
     offset.checked_add(requested).ok_or(EINVAL)?;
-    let tiger_fd::Object::File { path } = description.object else { return Err(EINVAL) };
+    let tiger_fd::Object::File { path } = description.object.clone() else { return Err(EINVAL) };
+    if flags & MAP_SHARED != 0 {
+        // A writable shared mapping needs a writable description; a read-only
+        // shared mapping is valid. Regular-file MAP_SHARED is coherent with
+        // read/write through the page cache and persistent after MSYNC/FSYNC.
+        if prot.write && !description.writable() {
+            return Err(EACCES);
+        }
+        let offset_pages = offset / PAGE;
+        return s.defer_fs(
+            task,
+            Box::new(move || match crate::fs::load_shared(&path) {
+                Ok(cache) => FsOutcome::MapSharedFile { pages, prot, cache, offset_pages, fixed, writable: description.writable() },
+                Err(error) => FsOutcome::Done(Err(fs_error(error))),
+            }),
+        );
+    }
+    if fixed.is_some() {
+        return Err(ENOSYS);
+    }
+    // File-backed private mapping: the contents are copied at mapping time, so
+    // the mapping works after the descriptor is closed and never writes back.
     s.defer_fs(
         task,
         Box::new(move || {
@@ -1278,7 +1441,7 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
             // Read only the requested bytes; the page tail beyond the mapping
             // length is zero-filled by `map_file_contents`.
             bytes.resize(requested as usize, 0);
-            match crate::fs::with(|vfs| vfs.read_at(&path, &mut bytes, offset)) {
+            match crate::fs::read_at(&path, &mut bytes, offset) {
                 Ok(count) => {
                     bytes.truncate(count);
                     FsOutcome::MapFile { pages, prot, bytes }
@@ -1479,6 +1642,10 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             89 => notify_call(&s, a, b, c, d),
             90 | 91 => memory_call(&mut s, leader, frame.rax, a, b, c),
             92 => mmap_call(&mut s, i, leader, [a, b, c, d, e, f]),
+            99 => posix::msync_call(&mut s, i, leader, [a, b, c, d]),
+            100 => posix::fsync_call(&mut s, i, leader, [a, b, c, d]),
+            101 => s.fork_process(leader, frame).map(|pid| pid as i64),
+            102 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),
             95 => signal::sigprocmask_call(&mut s, leader, a, b, c),
@@ -1556,16 +1723,11 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 let path = user_mutable_path(&s, a, b)?;
                 let bytes = user_bytes(&s, c, d)?;
                 let length = d as i64;
-                s.defer_fs(
-                    i,
-                    Box::new(move || {
-                        FsOutcome::Done(crate::fs::with(|vfs| vfs.write_file(&path, &bytes)).map(|()| length).map_err(fs_error))
-                    }),
-                )
+                s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::write_file(&path, &bytes).map(|()| length).map_err(fs_error))))
             }
             8 => {
                 let path = user_mutable_path(&s, a, b)?;
-                s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.remove(&path)).map(|()| 0).map_err(fs_error))))
+                s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::remove(&path).map(|()| 0).map_err(fs_error))))
             }
             9 => {
                 let path = user_path(&s, a, b)?;
@@ -1730,8 +1892,12 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 s.defer_fs(
                     i,
                     Box::new(move || {
-                        let info = crate::fs::with(|vfs| Ok::<_, tiger_vfs::VfsError>((vfs.metadata(&path)?, vfs.space(&path)?)))
-                            .map_err(fs_error);
+                        let info = (|| {
+                            let meta = crate::fs::metadata(&path)?;
+                            let space = crate::fs::with(|vfs| vfs.space(&path))?;
+                            Ok::<_, tiger_vfs::VfsError>((meta, space))
+                        })()
+                        .map_err(fs_error);
                         match info {
                             Ok((meta, space)) => {
                                 let mut out = alloc::vec![0u8; 40];
@@ -1865,25 +2031,26 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                             // and must land on a record boundary. Each page re-lists the
                             // directory, so concurrent changes can shift later pages;
                             // this is a best-effort walk, not a stable snapshot.
-                            let count = crate::fs::with(|vfs| {
-                                if !vfs.is_dir(&path) {
-                                    return vfs.read_at(&path, &mut bytes, offset).map_err(fs_error);
-                                }
-                                let entries = vfs.read_dir(&path).map_err(fs_error)?;
-                                let total = entries.len().checked_mul(272).ok_or(-28i64)?;
-                                let start = usize::try_from(offset).map_err(|_| -22i64)?;
-                                if start % 272 != 0 {
-                                    return Err(-22);
-                                }
-                                if start >= total {
-                                    return Ok(0usize);
-                                }
-                                let want = (length as usize / 272).min((total - start) / 272);
-                                for (index, entry) in entries.iter().skip(start / 272).take(want).enumerate() {
-                                    encode_dir_record(&mut bytes[index * 272..(index + 1) * 272], entry)?;
-                                }
-                                Ok(want * 272)
-                            });
+                            let count = if crate::fs::with(|vfs| vfs.is_dir(&path)) {
+                                crate::fs::with(|vfs| {
+                                    let entries = vfs.read_dir(&path).map_err(fs_error)?;
+                                    let total = entries.len().checked_mul(272).ok_or(-28i64)?;
+                                    let start = usize::try_from(offset).map_err(|_| -22i64)?;
+                                    if start % 272 != 0 {
+                                        return Err(-22);
+                                    }
+                                    if start >= total {
+                                        return Ok(0usize);
+                                    }
+                                    let want = (length as usize / 272).min((total - start) / 272);
+                                    for (index, entry) in entries.iter().skip(start / 272).take(want).enumerate() {
+                                        encode_dir_record(&mut bytes[index * 272..(index + 1) * 272], entry)?;
+                                    }
+                                    Ok(want * 272)
+                                })
+                            } else {
+                                crate::fs::read_at(&path, &mut bytes, offset).map_err(fs_error)
+                            };
                             match count {
                                 Ok(count) => {
                                     bytes.truncate(count);
@@ -1897,27 +2064,19 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     let bytes = user_bytes(&s, buffer, length)?;
                     s.defer_fs(
                         i,
-                        Box::new(move || {
-                            FsOutcome::Done(crate::fs::with(|vfs| vfs.write_at(&path, &bytes, offset)).map(|n| n as i64).map_err(fs_error))
-                        }),
+                        Box::new(move || FsOutcome::Done(crate::fs::write_at(&path, &bytes, offset).map(|n| n as i64).map_err(fs_error))),
                     )
                 }
             }
             36 => {
                 let path = user_mutable_path(&s, a, b)?;
                 let length = c;
-                s.defer_fs(
-                    i,
-                    Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.truncate(&path, length)).map(|()| 0).map_err(fs_error))),
-                )
+                s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::truncate(&path, length).map(|()| 0).map_err(fs_error))))
             }
             37 => {
                 let old = user_mutable_path(&s, a, b)?;
                 let new = user_mutable_path(&s, c, d)?;
-                s.defer_fs(
-                    i,
-                    Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.rename(&old, &new)).map(|()| 0).map_err(fs_error))),
-                )
+                s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::rename(&old, &new).map(|()| 0).map_err(fs_error))))
             }
             38 => s.defer_fs(i, Box::new(|| FsOutcome::Done(crate::fs::with(|vfs| vfs.sync()).map(|()| 0).map_err(fs_error)))),
             42 => {

@@ -18,6 +18,8 @@ struct sockaddr {
 #define AF_UNSPEC 0
 #define AF_INET 2
 
+#define AF_UNIX 1
+#define AF_INET 2
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
 #define SOCK_RAW 3
@@ -44,6 +46,7 @@ struct sockaddr {
 #define MSG_NOSIGNAL 0x4000
 
 int socket(int domain, int type, int protocol);
+int socketpair(int domain, int type, int protocol, int sv[2]);
 int bind(int fd, const struct sockaddr *address, socklen_t length);
 int connect(int fd, const struct sockaddr *address, socklen_t length);
 int listen(int fd, int backlog);

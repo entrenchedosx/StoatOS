@@ -60,6 +60,15 @@ pub(super) enum FsOutcome {
     Chdir(String),
     /// Map a private snapshot of a file into the waiting process (MMAP).
     MapFile { pages: u64, prot: crate::memory::user::Prot, bytes: Vec<u8> },
+    /// Map a coherent shared file through the page cache (MMAP).
+    MapSharedFile {
+        pages: u64,
+        prot: crate::memory::user::Prot,
+        cache: crate::memory::page_cache::CacheId,
+        offset_pages: u64,
+        fixed: Option<u64>,
+        writable: bool,
+    },
 }
 
 pub(super) type FsRun = Box<dyn FnOnce() -> FsOutcome + Send>;
@@ -346,6 +355,15 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
         FsOutcome::MapFile { pages, prot, bytes } => match s.leader_index(i) {
             Some(leader) => match s.tasks[leader].space.as_mut() {
                 Some(space) => space.map_file_contents(pages, prot, &bytes).map(|addr| addr as i64).unwrap_or(-12),
+                None => -14,
+            },
+            None => -9,
+        },
+        FsOutcome::MapSharedFile { pages, prot, cache, offset_pages, fixed, writable } => match s.leader_index(i) {
+            Some(leader) => match s.tasks[leader].space.as_mut() {
+                Some(space) => {
+                    space.map_shared_file(pages, prot, cache, offset_pages, fixed, writable).map(|addr| addr as i64).unwrap_or(-12)
+                }
                 None => -14,
             },
             None => -9,
