@@ -6,7 +6,7 @@
 
 use crate::{
     arch::{gdt, idt::TrapFrame},
-    memory::user::{AddressSpace, STACK_TOP},
+    memory::user::{AddressSpace, FaultOutcome, Prot, STACK_TOP},
     sync::{Once, SpinLock},
     time,
 };
@@ -29,22 +29,28 @@ use x86_64::{
 
 mod ksched;
 mod posix;
+mod signal;
 mod sockets;
 use ksched::{DEFERRED, FsOutcome, IN_IDLE};
 pub use ksched::{can_sleep, current_task, irq_tail, kernel_yield, prepare_kernel_sleep, sleep_kernel_ms, wake_kernel, yield_trap};
 
 /// The task table holds processes, their threads and the two kernel threads.
 /// Process slots are limited separately so threads cannot starve process launch.
-const MAX_TASKS: usize = 160;
-const MAX_PROCESSES: usize = 31;
-const MAX_THREADS_PER_PROCESS: usize = 16;
+// Limits are sized for the scheduler's fixed wait queue and the per-task
+// bookkeeping, not by an arbitrary process count: 512 task slots hold 128
+// address spaces with 64 threads each, while the leader reserve keeps process
+// launch possible when threads fill the table. The wait queue grows with
+// MAX_TASKS and every lookup stays a linear scan of at most 512 entries.
+const MAX_TASKS: usize = 512;
+const MAX_PROCESSES: usize = 128;
+const MAX_THREADS_PER_PROCESS: usize = 64;
 const MAX_IO: usize = 64 * 1024;
-const HEAP_START: u64 = 0x6000_0000;
-const HEAP_END: u64 = 0x6400_0000;
-const TLS_WINDOW: u64 = 0x6800_0000;
+/// Thread-local storage slots live just below the thread-stack window, far
+/// above the mmap arena and below the main stack.
+const TLS_WINDOW: u64 = 0x0000_7e00_0000_0000;
 const TLS_STRIDE: u64 = 0x1_0000;
 const TLS_PAGES: u64 = 4;
-const THREAD_STACK_TOP: u64 = 0x7ff0_0000;
+const THREAD_STACK_TOP: u64 = 0x0000_7ff0_0000_0000;
 const THREAD_STACK_STRIDE: u64 = 0x2_0000;
 const THREAD_STACK_PAGES: u64 = 16;
 const EPERM: i64 = -1;
@@ -169,7 +175,6 @@ struct Task {
     frame: Option<TrapFrame>,
     fx: FxState,
     space: Option<AddressSpace>,
-    allocations: Vec<(u64, u64)>,
     entered: bool,
     preemptions: u64,
     switches: u64,
@@ -195,8 +200,9 @@ struct Task {
     /// The stack, TLS and thread slot have been given back. Together with
     /// `Terminated` this makes a thread's table entry reusable.
     released: bool,
-    /// Leader-only thread accounting. Bit zero is the main thread.
-    thread_slots: u32,
+    /// Leader-only thread accounting. Bit zero is the main thread; 64 bits
+    /// cover MAX_THREADS_PER_PROCESS exactly.
+    thread_slots: u64,
     live_threads: u32,
     tls_template: Option<TlsTemplate>,
     /// Leader-only: descriptor numbers and the working directory shared by all
@@ -205,6 +211,13 @@ struct Task {
     cwd: String,
     /// Deadline (uptime ms) of the restarted socket call; 0 means none.
     net_deadline: u64,
+    /// Dispositions, pending set and blocked mask. Leader-only; sibling threads
+    /// read and write their process's state through the leader.
+    signals: signal::SignalState,
+    /// The saved trap was rewound to re-execute `int 0x80`; if a signal is
+    /// delivered instead, the return path must move past the instruction and
+    /// report EINTR.
+    restart_syscall: bool,
 }
 
 #[derive(Clone)]
@@ -228,7 +241,6 @@ impl Task {
             frame: None,
             fx: FxState::clean(),
             space: None,
-            allocations: Vec::new(),
             entered: true,
             preemptions: 0,
             switches: 0,
@@ -254,6 +266,8 @@ impl Task {
             fds: None,
             cwd: String::new(),
             net_deadline: 0,
+            signals: signal::SignalState::new(),
+            restart_syscall: false,
         }
     }
 }
@@ -329,6 +343,11 @@ impl Scheduler {
         for id in closed {
             crate::net::close(id);
         }
+        for raw in self.files.drain_closed_shm() {
+            if let Some(id) = crate::memory::shm::ShmId::from_raw(raw) {
+                crate::memory::shm::release(id);
+            }
+        }
     }
 
     fn spawn(
@@ -399,7 +418,6 @@ impl Scheduler {
             frame: Some(TrapFrame::user(elf.entry, initial.rsp)),
             fx: FxState::clean(),
             space: Some(space),
-            allocations: Vec::new(),
             entered: false,
             preemptions: 0,
             switches: 0,
@@ -427,6 +445,8 @@ impl Scheduler {
             fds: Some(table),
             cwd: options.cwd,
             net_deadline: 0,
+            signals: signal::SignalState::new(),
+            restart_syscall: false,
         };
         crate::log::info!(
             "process",
@@ -508,7 +528,26 @@ impl Scheduler {
         }
         let old = self.current;
         self.tasks[old].frame = Some(*frame);
-        let next = self.pick(old);
+        let mut next = self.pick(old);
+        // Pending signals are delivered on the way back to Ring 3. A default
+        // action can terminate the chosen process, so the choice is repeated.
+        loop {
+            if next == old || next == self.idle || !self.tasks[next].user {
+                break;
+            }
+            let mut context = self.tasks[next].frame.expect("runnable context");
+            match signal::deliver(self, next, &mut context) {
+                signal::Delivery::Delivered => {
+                    self.tasks[next].frame = Some(context);
+                    break;
+                }
+                signal::Delivery::Fatal => next = self.pick(old),
+                signal::Delivery::None => {
+                    self.tasks[next].frame = Some(context);
+                    break;
+                }
+            }
+        }
         IN_IDLE.store(next == self.idle, Ordering::Relaxed);
         if next == old {
             return;
@@ -622,6 +661,10 @@ impl Scheduler {
                 child.parent = 0;
             }
         }
+        let parent = self.tasks[leader].parent;
+        if parent != 0 {
+            signal::queue_child_exit(self, parent);
+        }
     }
 
     /// Ends one thread. The last thread finalizes the process; a non-leader can
@@ -690,7 +733,7 @@ impl Scheduler {
             match setup_tls(space, template.as_ref(), slot) {
                 Ok(result) => result,
                 Err(_) => {
-                    let _ = space.unmap(stack_base, THREAD_STACK_PAGES);
+                    let _ = space.unmap_fixed(stack_base, THREAD_STACK_PAGES);
                     return Err(-12);
                 }
             }
@@ -748,10 +791,10 @@ impl Scheduler {
         }
         if let Some(space) = self.tasks[leader].space.as_mut() {
             if let Some((base, pages)) = stack {
-                let _ = space.unmap(base, pages);
+                let _ = space.unmap_fixed(base, pages);
             }
             if let Some((base, pages)) = tls {
-                let _ = space.unmap(base, pages);
+                let _ = space.unmap_fixed(base, pages);
             }
         }
     }
@@ -1021,7 +1064,43 @@ pub fn fault(frame: &mut TrapFrame) {
     let mut s = SCHEDULER.expect("scheduler").lock();
     assert!(s.current != 0 && frame.is_user(), "userspace fault without current process");
     let i = s.current;
+    let cr2 = x86_64::registers::control::Cr2::read_raw();
     s.tasks[i].fault_vector = Some(frame.vector());
+    // A page fault inside a live VMA is a lazy commitment, not a crash. Every
+    // other case (guard page, NX, write to read-only, unmapped address) keeps
+    // the process-isolated fatal path below.
+    let resolved = if frame.vector() == 14 {
+        s.leader_index(i).and_then(|leader| s.tasks[leader].space.as_mut().map(|space| space.fault_in(cr2, frame.error_code)))
+    } else {
+        None
+    };
+    match resolved {
+        Some(FaultOutcome::Resolved) => return,
+        Some(FaultOutcome::OutOfMemory) => {
+            crate::log::warn!("process", "page fault cannot be backed: pid={} {} cr2={:#x}", s.tasks[i].pid, s.tasks[i].name, cr2);
+            s.end_group(i, 137);
+            s.switch(frame, false);
+            return;
+        }
+        _ => {}
+    }
+    // A handler installed for the hardware exception gets a chance to repair
+    // the fault; without one the ABI 1.x status (128 + CPU vector) is kept.
+    if let Some(signum) = signal::hardware_signal(frame.vector()) {
+        let caught = s.leader_index(i).is_some_and(|leader| s.tasks[leader].signals.actions[signum as usize].handler > 1);
+        if caught {
+            let leader = s.leader_index(i).expect("leader checked above");
+            s.tasks[leader].signals.pending |= 1u64 << signum;
+            match signal::deliver(&mut s, i, frame) {
+                signal::Delivery::Delivered => return,
+                signal::Delivery::Fatal => {
+                    s.switch(frame, false);
+                    return;
+                }
+                signal::Delivery::None => {}
+            }
+        }
+    }
     crate::log::warn!(
         "process",
         "fault contained: pid={} {} vector={} rip={:#x} error={:#x} cr2={:#x} rax={:#x} rsp={:#x} fsbase={:#x}",
@@ -1030,7 +1109,7 @@ pub fn fault(frame: &mut TrapFrame) {
         frame.vector(),
         frame.rip,
         frame.error_code,
-        x86_64::registers::control::Cr2::read_raw(),
+        cr2,
         frame.rax,
         frame.rsp,
         // SAFETY: Ring 0 may read the FS-base MSR on the boot CPU; the value is
@@ -1089,42 +1168,190 @@ fn memory_call(s: &mut Scheduler, leader: usize, number: u64, addr: u64, len: u6
         return Err(-22);
     }
     let pages = len / PAGE;
-    let end = addr.checked_add(len).ok_or(-22i64)?;
-    let task = &mut s.tasks[leader];
-    // Every page of the range must lie in some allocation.
-    let covered = (addr..end)
-        .step_by(PAGE as usize)
-        .all(|page| task.allocations.iter().any(|&(start, count)| page >= start && page < start + count * PAGE));
-    if !covered {
-        return Err(-22);
-    }
-    let space = task.space.as_mut().ok_or(-22i64)?;
+    let space = s.tasks[leader].space.as_mut().ok_or(-22i64)?;
     if number == 90 {
         if prot & !7 != 0 {
             return Err(-22);
         }
-        let (write, exec) = (prot & 2 != 0, prot & 4 != 0);
-        space.protect(addr, pages, prot != 0, write, exec).map_err(|_| -13i64)?;
-        return Ok(0);
+        if prot & 2 != 0 && prot & 4 != 0 {
+            return Err(-13); // W^X
+        }
+        let Some(prot) = Prot::from_bits(prot) else { return Err(-22) };
+        return space.protect(addr, pages, prot).map(|()| 0).map_err(|_| -22i64);
     }
-    space.unmap(addr, pages).map_err(|_| -22i64)?;
-    // Trim or split the allocation records the range overlapped.
-    let mut kept: Vec<(u64, u64)> = Vec::with_capacity(task.allocations.len() + 1);
-    for &(start, count) in &task.allocations {
-        let stop = start + count * PAGE;
-        if end <= start || addr >= stop {
-            kept.push((start, count));
-            continue;
+    space.unmap(addr, pages).map(|()| 0).map_err(|_| -22i64)
+}
+
+/// ABI 1.5 MMAP. Anonymous reservations are lazy; a file mapping copies a
+/// private snapshot through the filesystem worker, so it works while the caller
+/// sleeps and is independent of the descriptor afterwards.
+fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> Result<i64, i64> {
+    use tiger_protocol::abi::errno::{EACCES, EBADF, EINVAL, ENOMEM, ENOSYS};
+    const PAGE: u64 = 4096;
+    const MAP_SHARED: u64 = 1;
+    const MAP_PRIVATE: u64 = 2;
+    const MAP_FIXED: u64 = 0x10;
+    const MAP_ANONYMOUS: u64 = 0x20;
+    const MAX_FILE_MAP_BYTES: u64 = 16 * 1024 * 1024;
+    let [hint, requested, protection, flags, fd, offset] = args;
+    let access = flags & (MAP_SHARED | MAP_PRIVATE);
+    if requested == 0
+        || flags & !(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS) != 0
+        || access != MAP_PRIVATE && access != MAP_SHARED
+    {
+        return Err(EINVAL);
+    }
+    if protection & 2 != 0 && protection & 4 != 0 {
+        return Err(EACCES);
+    }
+    let Some(prot) = Prot::from_bits(protection) else { return Err(EINVAL) };
+    let Some(length) = requested.checked_add(PAGE - 1).map(|v| v & !(PAGE - 1)) else { return Err(ENOMEM) };
+    let pages = length / PAGE;
+    let fixed = if flags & MAP_FIXED != 0 {
+        if hint == 0 || !hint.is_multiple_of(PAGE) {
+            return Err(EINVAL);
         }
-        if addr > start {
-            kept.push((start, (addr - start) / PAGE));
+        Some(hint)
+    } else {
+        None
+    };
+    if flags & MAP_ANONYMOUS != 0 {
+        if fd as i64 != -1 || offset != 0 {
+            return Err(EINVAL);
         }
-        if end < stop {
-            kept.push((end, (stop - end) / PAGE));
+        let space = s.tasks[leader].space.as_mut().ok_or(ENOMEM)?;
+        if flags & MAP_SHARED != 0 {
+            // An unnamed object backs the mapping; it is genuinely shared, and
+            // the mapping reference alone keeps it alive after the creation
+            // reference is dropped here.
+            let object = crate::memory::shm::create_anonymous(length)?;
+            let result = space.map_shared_object(pages, prot, object, 0, fixed);
+            crate::memory::shm::release(object);
+            return result.map(|addr| addr as i64).map_err(|_| ENOMEM);
+        }
+        return match fixed {
+            Some(start) => space.reserve_fixed(start, pages, prot).map(|()| start as i64).map_err(|_| ENOMEM),
+            None => space.reserve(pages, prot).map(|addr| addr as i64).map_err(|_| ENOMEM),
+        };
+    }
+    if (fd as i64) < 0 || fd >= tiger_protocol::abi::MAX_FDS as u64 || !offset.is_multiple_of(PAGE) {
+        return Err(EINVAL);
+    }
+    let entry = s.tasks[leader].fds.as_deref().ok_or(EBADF)?.get(fd)?;
+    let description = s.files.get(entry.desc).ok_or(EBADF)?.clone();
+    if !description.readable() {
+        return Err(EBADF);
+    }
+    // A shared-memory descriptor is mapped as a real shared mapping; it is
+    // never quietly turned into a private copy.
+    if let tiger_fd::Object::Shm { id } = &description.object {
+        if flags & MAP_SHARED == 0 {
+            return Err(EINVAL);
+        }
+        if prot.execute {
+            return Err(EACCES);
+        }
+        if protection & 2 != 0 && !description.writable() {
+            return Err(EACCES);
+        }
+        let Some(object) = crate::memory::shm::ShmId::from_raw(*id) else { return Err(EBADF) };
+        let space = s.tasks[leader].space.as_mut().ok_or(ENOMEM)?;
+        return space.map_shared_object(pages, prot, object, offset / PAGE, fixed).map(|addr| addr as i64).map_err(|_| ENOMEM);
+    }
+    // File-backed private mapping: the contents are copied at mapping time, so
+    // the mapping works after the descriptor is closed and never writes back.
+    if flags & MAP_SHARED != 0 || fixed.is_some() {
+        return Err(ENOSYS); // shared or fixed file mappings are not implemented
+    }
+    if requested > MAX_FILE_MAP_BYTES {
+        return Err(ENOMEM);
+    }
+    offset.checked_add(requested).ok_or(EINVAL)?;
+    let tiger_fd::Object::File { path } = description.object else { return Err(EINVAL) };
+    s.defer_fs(
+        task,
+        Box::new(move || {
+            let mut bytes = Vec::new();
+            if bytes.try_reserve_exact(requested as usize).is_err() {
+                return FsOutcome::Done(Err(ENOMEM));
+            }
+            // Read only the requested bytes; the page tail beyond the mapping
+            // length is zero-filled by `map_file_contents`.
+            bytes.resize(requested as usize, 0);
+            match crate::fs::with(|vfs| vfs.read_at(&path, &mut bytes, offset)) {
+                Ok(count) => {
+                    bytes.truncate(count);
+                    FsOutcome::MapFile { pages, prot, bytes }
+                }
+                Err(error) => FsOutcome::Done(Err(fs_error(error))),
+            }
+        }),
+    )
+}
+
+/// Copies a shared-memory name out of user memory and validates it.
+fn shm_name(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
+    if len == 0 || len > crate::memory::shm::MAX_NAME as u64 {
+        return Err(-22);
+    }
+    let bytes = user_bytes(s, ptr, len)?;
+    let name = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
+    if !crate::memory::shm::valid_name(name) {
+        return Err(-22);
+    }
+    Ok(name.to_string())
+}
+
+/// `SHM_OPEN(name, len, flags, size)`: creates or opens a named object and
+/// returns a descriptor. `O_CREAT` uses `size`; an existing object keeps its
+/// size, and `O_EXCL` makes creation of an existing name fail with `EEXIST`.
+fn shm_open_call(s: &mut Scheduler, leader: usize, name_ptr: u64, name_len: u64, flags: u64, size: u64) -> Result<i64, i64> {
+    use tiger_protocol::abi::open::{O_CREAT, O_EXCL, O_RDONLY, O_RDWR};
+    let flags = u32::try_from(flags).map_err(|_| -22i64)?;
+    if flags & !(O_CREAT | O_EXCL | 3) != 0 {
+        return Err(-22);
+    }
+    let name = shm_name(s, name_ptr, name_len)?;
+    let id = if flags & O_CREAT != 0 {
+        match crate::memory::shm::create(&name, size) {
+            Ok(id) => id,
+            Err(-17) if flags & O_EXCL == 0 => crate::memory::shm::open(&name)?,
+            Err(error) => return Err(error),
+        }
+    } else {
+        crate::memory::shm::open(&name)?
+    };
+    let mode = if flags & 3 == O_RDONLY { O_RDONLY } else { O_RDWR };
+    let Scheduler { files, tasks, .. } = s;
+    let Some(table) = tasks[leader].fds.as_deref_mut() else {
+        crate::memory::shm::release(id);
+        return Err(-9);
+    };
+    match tiger_fd::open(files, table, tiger_fd::Object::Shm { id: id.to_raw() }, mode, false) {
+        Ok(fd) => Ok(fd as i64),
+        Err(error) => {
+            crate::memory::shm::release(id);
+            Err(error)
         }
     }
-    task.allocations = kept;
-    Ok(0)
+}
+
+/// `SHM_UNLINK(name, len)`.
+fn shm_unlink_call(s: &Scheduler, name_ptr: u64, name_len: u64) -> Result<i64, i64> {
+    let name = shm_name(s, name_ptr, name_len)?;
+    crate::memory::shm::unlink(&name).map(|()| 0)
+}
+
+/// `SHM_TRUNCATE(fd, size)`, the kernel side of `ftruncate` for shm objects.
+fn shm_truncate_call(s: &mut Scheduler, leader: usize, fd: u64, size: u64) -> Result<i64, i64> {
+    let entry = s.tasks[leader].fds.as_deref().ok_or(-9i64)?.get(fd)?;
+    let description = s.files.get(entry.desc).ok_or(-9i64)?;
+    if !description.writable() {
+        return Err(-9);
+    }
+    let tiger_fd::Object::Shm { id } = &description.object else { return Err(-22) };
+    let id = crate::memory::shm::ShmId::from_raw(*id).ok_or(-9i64)?;
+    crate::memory::shm::truncate(id, size).map(|()| 0)
 }
 
 /// Notices any process may post per window of [`NOTICE_WINDOW_MS`].
@@ -1220,6 +1447,8 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     let mut s = SCHEDULER.expect("scheduler").lock();
     let i = s.current;
     assert!(i != 0);
+    // A trap that re-executes after a blocked call starts from a clean slate.
+    s.tasks[i].restart_syscall = false;
     let Some(leader) = s.leader_index(i) else {
         frame.rax = (-38i64) as u64;
         return;
@@ -1239,6 +1468,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
         );
     }
     let (a, b, c, d) = (frame.rdi, frame.rsi, frame.rdx, frame.r10);
+    let (e, f) = (frame.r8, frame.r9);
     let mut reschedule = false;
     let mut flow = posix::Flow::default();
     let result: Result<i64, i64> = (|| {
@@ -1248,6 +1478,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             73..=88 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             89 => notify_call(&s, a, b, c, d),
             90 | 91 => memory_call(&mut s, leader, frame.rax, a, b, c),
+            92 => mmap_call(&mut s, i, leader, [a, b, c, d, e, f]),
+            93 => signal::sigreturn_call(&mut s, i, frame),
+            94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),
+            95 => signal::sigprocmask_call(&mut s, leader, a, b, c),
+            96 => shm_open_call(&mut s, leader, a, b, c, d),
+            97 => shm_unlink_call(&s, a, b),
+            98 => shm_truncate_call(&mut s, leader, a, b),
             1 => {
                 let bytes = user_bytes(&s, a, b)?;
                 let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
@@ -1274,11 +1511,14 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     return Err(-22);
                 }
                 let task = &s.tasks[leader];
+                let space = task.space.as_ref().ok_or(-14i64)?;
                 let info = tiger_protocol::MemoryInfo {
-                    heap_bytes: task.allocations.iter().map(|(_, pages)| pages * 4096).sum(),
-                    private_frames: task.space.as_ref().ok_or(-14i64)?.frame_count() as u64,
-                    allocations: task.allocations.len() as u64,
-                    heap_limit_bytes: HEAP_END - HEAP_START,
+                    // Virtual heap reservations; committed frames are reported
+                    // separately, because untouched pages cost no RAM.
+                    heap_bytes: space.anonymous_reserved_bytes(),
+                    private_frames: space.frame_count() as u64,
+                    allocations: space.anonymous_vmas() as u64,
+                    heap_limit_bytes: AddressSpace::arena_limit_bytes(),
                 };
                 user_output(&s, a, b, &info.to_bytes()).map(|_| 0)
             }
@@ -1340,29 +1580,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 )
             }
             10 => {
-                if a == 0 || a > 4096 {
+                if a == 0 {
                     return Err(-22);
                 }
-                let t = &mut s.tasks[leader];
-                // First-fit allocation reuses released ranges. The fixed heap
-                // window bounds per-process memory and pointer validation work.
-                let mut addr = HEAP_START;
-                loop {
-                    let end = addr + a * 4096;
-                    if let Some(&(start, pages)) = t.allocations.iter().find(|&&(start, pages)| addr < start + pages * 4096 && start < end)
-                    {
-                        addr = start + pages * 4096;
-                    } else {
-                        break;
-                    }
-                }
-                let end = addr.checked_add(a * 4096).ok_or(-12i64)?;
-                if end > HEAP_END {
-                    return Err(-12);
-                }
-                t.space.as_mut().unwrap().map(addr, a, true, false).map_err(|_| -12i64)?;
-                t.allocations.push((addr, a));
-                Ok(addr as i64)
+                // ALLOC reserves virtual space; the page-fault handler commits
+                // zeroed frames on first touch.
+                let space = s.tasks[leader].space.as_mut().ok_or(-12i64)?;
+                space.reserve(a, Prot::RW).map(|addr| addr as i64).map_err(|_| -12i64)
             }
             11 => {
                 if b > 1024 {
@@ -1417,11 +1641,8 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 Ok(n as i64)
             }
             15 => {
-                let t = &mut s.tasks[leader];
-                let index = t.allocations.iter().position(|&(addr, count)| addr == a && count == b).ok_or(-22i64)?;
-                t.space.as_mut().unwrap().unmap(a, b).map_err(|_| -22i64)?;
-                t.allocations.swap_remove(index);
-                Ok(0)
+                let space = s.tasks[leader].space.as_mut().ok_or(-22i64)?;
+                space.unmap(a, b).map(|()| 0).map_err(|_| -22i64)
             }
             16..=22 | 39 | 43..=45 | 54..=56 => {
                 let pid = s.tasks[leader].pid;
@@ -1559,13 +1780,16 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     // signal; it is a request for a process that no longer runs.
                     return Err(-2);
                 }
-                // A process may end itself and the processes it started; ending
-                // anyone else's takes the KILL_ANY capability.
-                if s.tasks[target].parent != s.tasks[leader].pid {
+                // A process may signal itself and the processes it started;
+                // signalling anyone else takes the KILL_ANY capability.
+                if target != leader && s.tasks[target].parent != s.tasks[leader].pid {
                     require(&s, caps::KILL_ANY)?;
                 }
-                s.end_group(target, 137);
-                if target == leader {
+                // ABI 1.0 callers pass 0 and expect the process to end; that
+                // legacy meaning is preserved. New code passes a signal number.
+                let signum = if b == 0 { signal::SIGKILL } else { u32::try_from(b).map_err(|_| -22i64)? };
+                signal::send_to(&mut s, target, signum)?;
+                if target == leader && !s.group_alive(a) {
                     reschedule = true;
                 }
                 Ok(0)
@@ -1807,8 +2031,14 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
         frame.rip -= 2;
         frame.rax = number;
         reschedule = true;
+        s.tasks[i].restart_syscall = true;
     } else {
         frame.rax = result.unwrap_or_else(|error| error) as u64;
+    }
+    // When the trap already reschedules, `switch` delivers for whichever task
+    // is chosen (possibly this one); otherwise the return path delivers here.
+    if !reschedule && matches!(signal::deliver(&mut s, i, frame), signal::Delivery::Fatal) {
+        reschedule = true;
     }
     // Timed before any switch: the section covers the kernel work this call
     // did, not the time the task then waited for the CPU or for the disk.
@@ -1848,7 +2078,6 @@ pub fn housekeeping() {
             let space = t.space.take().expect("space checked above");
             let frames = space.frame_count();
             t.freed_frames = frames;
-            t.allocations.clear();
             let pid = t.pid;
             let name = t.name.clone();
             for thread in s.tasks.iter_mut().filter(|thread| thread.user && thread.pid == pid) {
@@ -1943,12 +2172,17 @@ pub fn files_text() -> String {
 "
         .to_string();
     };
+    let (objects, bytes, peak, created) = crate::memory::shm::stats();
     format!(
         "descriptions={}
 description_limit={}
 pipes={}
 pipe_limit={}
 process_descriptor_limit={}
+shm_objects={objects}
+shm_bytes={bytes}
+shm_peak_bytes={peak}
+shm_objects_created={created}
 ",
         s.files.live(),
         tiger_fd::MAX_DESCRIPTIONS,

@@ -64,6 +64,11 @@ pub enum Object {
     Socket {
         id: u32,
     },
+    /// A named shared-memory object (ABI 1.6). The kernel drops the object
+    /// reference when the last description referring to it is released.
+    Shm {
+        id: u64,
+    },
 }
 
 impl Object {
@@ -75,6 +80,7 @@ impl Object {
             Object::Dir { .. } => kind::DIRECTORY,
             Object::PipeRead { .. } | Object::PipeWrite { .. } => kind::FIFO,
             Object::Socket { .. } => kind::SOCKET,
+            Object::Shm { .. } => kind::FILE,
         }
     }
 
@@ -148,6 +154,8 @@ pub struct OpenFiles {
     /// Socket ids whose last description was released. The kernel drains this
     /// after close/dup2/process exit and tears the socket down.
     closed_sockets: Vec<u32>,
+    /// Shared-memory object ids whose last description was released.
+    closed_shm: Vec<u64>,
 }
 
 impl Default for OpenFiles {
@@ -162,7 +170,15 @@ impl OpenFiles {
     }
 
     pub fn with_limits(max_descriptions: usize, max_pipes: usize) -> Self {
-        Self { slots: Vec::new(), pipes: Vec::new(), live: 0, max_descriptions, max_pipes, closed_sockets: Vec::new() }
+        Self {
+            slots: Vec::new(),
+            pipes: Vec::new(),
+            live: 0,
+            max_descriptions,
+            max_pipes,
+            closed_sockets: Vec::new(),
+            closed_shm: Vec::new(),
+        }
     }
 
     /// Descriptions currently open.
@@ -234,6 +250,10 @@ impl OpenFiles {
                 self.closed_sockets.push(id);
                 false
             }
+            Object::Shm { id } => {
+                self.closed_shm.push(id);
+                false
+            }
             _ => false,
         }
     }
@@ -242,6 +262,11 @@ impl OpenFiles {
     /// tearing those sockets down; repeated calls never return the same id.
     pub fn drain_closed_sockets(&mut self) -> Vec<u32> {
         core::mem::take(&mut self.closed_sockets)
+    }
+
+    /// Shared-memory objects whose last description has been released.
+    pub fn drain_closed_shm(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.closed_shm)
     }
 
     fn close_pipe_end(&mut self, pipe: u32, read: bool) -> bool {

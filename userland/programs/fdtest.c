@@ -16,7 +16,7 @@ static void invalid_handles(void)
     CHECK_FAILS(lseek(99, 0, SEEK_SET), EBADF);
     CHECK_FAILS(dup(99), EBADF);
     CHECK_FAILS(dup2(99, 5), EBADF);
-    CHECK_FAILS(dup2(1, 64), EBADF);
+    CHECK_FAILS(dup2(1, 128), EBADF);
     CHECK_FAILS(dup2(1, -1), EBADF);
     struct stat st;
     CHECK_FAILS(fstat(99, &st), EBADF);
@@ -93,15 +93,15 @@ static void access_modes_and_permissions(void)
 
 static void descriptor_table_limit(void)
 {
-    int held[80];
+    int held[129];
     int count = 0;
-    for (; count < 80; count++) {
+    for (; count < 128; count++) {
         held[count] = open("/etc/motd", O_RDONLY);
         if (held[count] < 0) {
             break;
         }
     }
-    CHECK(errno == EMFILE && count >= 50 && count < 64); /* 64 per process, three already used */
+    CHECK(errno == EMFILE && count >= 100 && count < 128); /* 128 per process, three already used */
     CHECK(held[count] == -1);
     for (int i = 0; i < count; i++) {
         CHECK(close(held[i]) == 0);
@@ -137,7 +137,7 @@ static void flags_and_fcntl(void)
     int high = fcntl(p[0], F_DUPFD, 20);
     CHECK(high == 20 && (fcntl(high, F_GETFD) == 0));
     CHECK(close(high) == 0);
-    CHECK_FAILS(fcntl(p[0], F_DUPFD, 64), EINVAL);
+    CHECK_FAILS(fcntl(p[0], F_DUPFD, 128), EINVAL);
     CHECK_FAILS(fcntl(p[0], 99), EINVAL);
     CHECK_FAILS(fcntl(77, F_GETFL), EBADF);
     CHECK(close(p[0]) == 0 && close(p[1]) == 0);

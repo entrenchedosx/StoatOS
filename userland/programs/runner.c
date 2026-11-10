@@ -166,7 +166,7 @@ static void test_arguments_environment_cwd(void)
     int ok = ran && c.status == 0 && contains(&c, "argc=5\n") && contains(&c, "argv[0]=[/bin/c-args.elf]\n") &&
              contains(&c, "argv[1]=[one]\n") && contains(&c, "argv[2]=[two words]\n") && contains(&c, "argv[3]=[]\n") &&
              contains(&c, "argv[4]=[last]\n") && contains(&c, "argv[argc]=NULL\n") && contains(&c, "TIGER_TEST=[hello env]\n") &&
-             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.4 features=0x7ff\n");
+             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.6 features=0x7fff\n");
     char why[300];
     explain(&c, why, sizeof why);
     report("arguments-environment-cwd", ok, "%s", why);
@@ -712,16 +712,16 @@ static void test_many_processes(void)
     /* ...then until the process table refuses, which must be an error, not a crash. */
     char *env[] = {NULL};
     char *argv[] = {(char *)program_path("sleeper"), "30000", NULL};
-    pid_t pids[48];
+    pid_t pids[129];
     int started = 0;
     errno = 0;
-    for (; started < 48; started++) {
+    for (; started < 129; started++) {
         pids[started] = tiger_spawnv(program_path("sleeper"), argv, env, NULL, NULL, 0);
         if (pids[started] < 0) {
             break;
         }
     }
-    int refused = started < 48 && errno == ENOMEM;
+    int refused = started < 129 && errno == ENOMEM;
     for (int i = 0; i < started; i++) {
         tiger_syscall(TIGER_SYS_KILL_28, pids[i], 0, 0, 0);
     }
@@ -735,7 +735,7 @@ static void test_many_processes(void)
     usleep(100000); /* the slots are released by the desktop's housekeeping */
     Capture c;
     int recovered = run("exitcode", NULL, NULL, NULL, -1, &c) == 0 && c.status == 0;
-    report("many-processes", fine && refused && reaped && recovered, "sequential=%d started=%d refused=%d reaped=%d recovered=%d", fine, started, refused, reaped, recovered);
+    report("many-processes", fine && started >= 64 && refused && reaped && recovered, "sequential=%d started=%d refused=%d reaped=%d recovered=%d", fine, started, refused, reaped, recovered);
 }
 
 /* ---- ported software: zlib 1.4's own test programs, built unmodified ---- */
@@ -883,11 +883,22 @@ static void test_persistence(void)
     printf("ctest: %s", c.text);
 }
 
+/* A default-fatal signal must end only the process that received it. */
+static void test_signal_termination(void)
+{
+    char *arguments[] = {(char *)"unhandled", NULL};
+    Capture c;
+    int ran = run("sigtest", arguments, NULL, NULL, -1, &c) == 0;
+    char why[300];
+    explain(&c, why, sizeof why);
+    report("sigtest-unhandled", ran && c.status == 143 && !contains(&c, "BUG"), "%s", why);
+}
+
 int main(void)
 {
     printf("ctest: START pid=%d\n", getpid());
     struct tiger_abi_info info;
-    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 4 && info.features == 0x7ff, "major=%lu minor=%lu features=%#lx",
+    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 6 && info.features == 0x7fff, "major=%lu minor=%lu features=%#lx",
            (unsigned long)info.major, (unsigned long)info.minor, (unsigned long)info.features);
     mkdir("/home/tiger/ctest", 0755);
     if (access(PERSIST_FILE, F_OK) == 0) {
@@ -905,6 +916,10 @@ int main(void)
         test_program("badptr", "badptr PASS");
         test_program("threads", "threads PASS");
         test_program("mmaptest", "mmaptest PASS");
+        test_program("vmtest", "vmtest PASS");
+        test_program("sigtest", "sigtest PASS");
+        test_signal_termination();
+        test_program("shmtest", "shmtest PASS");
         test_cxx();
         test_program("pthreads", "pthreads PASS");
         test_pthread_process_endings();

@@ -23,8 +23,8 @@
 
 #define DIR_PATH "/home/tiger/ctest"
 #define WATCHDOG_SECONDS 240
-/* A process has 16 threads in all: main, the watchdog and 14 more. */
-#define FREE_THREADS 14
+/* A process has 64 threads in all: main, the watchdog and 62 more. */
+#define FREE_THREADS 62
 
 static const char *current_test = "start";
 static volatile int finished;
@@ -146,12 +146,12 @@ static void *wait_at_gate(void *argument)
 static void test_thread_limit_and_recycling(void)
 {
     for (int round = 0; round < 3; round++) {
-        pthread_t t[16];
+        pthread_t t[64];
         int created = 0;
-        for (; created < 16; created++) {
+        for (; created < 64; created++) {
             int rc = pthread_create(&t[created], NULL, wait_at_gate, (void *)(long)created);
             if (rc != 0) {
-                CHECK(rc == EAGAIN); /* the kernel refuses a 17th thread */
+                CHECK(rc == EAGAIN); /* the kernel refuses a 65th thread */
                 break;
             }
         }
@@ -184,9 +184,9 @@ static void test_detached_threads(void)
     int state = -1;
     CHECK(pthread_attr_getdetachstate(&attr, &state) == 0 && state == PTHREAD_CREATE_DETACHED);
     CHECK(pthread_attr_setdetachstate(&attr, 99) == EINVAL);
-    /* Five waves of nine: 45 threads through 14 kernel slots, so the slots of
+    /* Nine waves of nine: 81 threads through 62 kernel slots, so the slots of
      * finished detached threads must be recycled for the later waves to start. */
-    for (int wave = 1; wave <= 5; wave++) {
+    for (int wave = 1; wave <= 9; wave++) {
         for (int i = 0; i < 9; i++) {
             pthread_t t;
             CHECK(pthread_create(&t, &attr, detached_worker, NULL) == 0);
@@ -207,7 +207,7 @@ static void test_detached_threads(void)
     WAIT_UNTIL(__atomic_load_n(&detached_done, __ATOMIC_SEQ_CST) == before + 1);
     usleep(20000); /* let it reach its exit */
     CHECK(pthread_detach(finished_thread) == 0);
-    printf("pthreads: detached: 45 detached threads ran through 14 slots; detach works before and after the exit\n");
+    printf("pthreads: detached: 81 detached threads ran through 62 slots; detach works before and after the exit\n");
 }
 
 /* ----------------------------------------------------------------- mutexes */

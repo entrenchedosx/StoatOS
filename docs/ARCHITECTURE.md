@@ -37,9 +37,11 @@ queue. IOAPIC, SMP, LAPIC timer, MSI and USB remain unimplemented.
 | --- | --- |
 | 0x00400000..0x40000000 | static user image, at most 16 MiB total rounded segments |
 | 0x40000000..0x48000000 | eight 16-MiB shared-surface mapping slots |
-| 0x60000000..0x64000000 | private page allocations, first-fit reuse; 64 MiB per process |
-| 0x68000000..0x68100000 | per-thread TLS: 16 KiB used per 64 KiB slot |
-| below 0x7ff00000 | per-thread 64 KiB stack, 128 KiB slot stride |
+| 0x0000100000000000..0x0000700000000000 | VMA arena: lazy anonymous, file and shared mappings (96 TiB) |
+| 0x00007df000000000 | read-only signal-return trampoline, one page |
+| 0x00007ffffffff000 | top of the main stack (grows down, guard page) |
+| 0x00007e0000000000.. | per-thread TLS: 16 KiB used per 64 KiB slot |
+| 0x00007ff000000000.. | per-thread 64 KiB stack, 128 KiB slot stride |
 | HHDM, typically 0xffff800000000000 | supervisor direct map |
 | 0xffffa00000000000 | shared supervisor heap window |
 | 0xffffc00000000000 | uncached kernel MMIO |
@@ -76,10 +78,10 @@ monotonically independently of reusable slots.
 
 ## Scheduling and synchronisation
 
-process.rs has 160 task slots: desktop PID0, two kernel threads (idle and the
-filesystem worker), up to 31 process leaders and their sibling threads, with
+process.rs has 512 task slots: desktop PID0, two kernel threads (idle and the
+filesystem worker), up to 128 process leaders and their sibling threads, with
 runnable, sleeping, waiting, kernel-sleep, filesystem-wait, futex-wait, joining
-and terminated states. A process has one leader plus at most 15 siblings; siblings
+and terminated states. A process has one leader plus at most 63 siblings; siblings
 share CR3, heap, windows, capabilities and stdin, while each task carries its own
 TrapFrame, stack, TLS mapping, FS base and FPU state. Four PIT ticks form a
 round-robin quantum. TrapFrame, CR3, FS base and aligned FXSAVE64/FXRSTOR64
