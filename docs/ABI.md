@@ -1,7 +1,15 @@
-# TigerOS userspace ABI 1.4
+# TigerOS userspace ABI 1.6
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 6** (TigerOS 1.0) adds calls 93-98 for POSIX signals and
+shared memory, feature bits 13 (`SIGNALS`) and 14 (`SHARED_MEMORY`), and raises
+the descriptor, pipe, process and thread limits; see
+[ABI 1.6](#abi-16-signals-and-shared-memory) below.
+**Minor version 5** (TigerOS 1.0) replaces the fixed 2 GiB user window with a
+128 TiB lower-half layout, lazy anonymous mappings, a real VMA table and
+file-backed private mappings. It adds call 92 (`MMAP`) and feature bits 11
+(`DEMAND_PAGING`) and 12 (`FILE_MAPPING`); see [ABI 1.5](#abi-15-demand-paging-and-file-mappings).
 **Minor version 4** (the 0.9 native-runtime work) adds calls 90 and 91, `MPROTECT` and `MUNMAP`, and feature
 bit 10 (`MEMORY_MAPPING`); see [ABI 1.4](#abi-14-memory-mapping) below.
 **Minor version 3** (the 0.8 desktop-usability work) adds call 89, `NOTIFY`, and
@@ -201,13 +209,13 @@ trap.
 
 ### Threads, TLS and futexes
 
-A process is a leader task plus up to 15 sibling threads (16 threads including the
+A process is a leader task plus up to 63 sibling threads (64 threads including the
 main thread). Siblings share the leader's address space/CR3, heap, open window set,
-capabilities, working directory and stdin queue. Each sibling has its own trap
-frame, kernel-visible thread ID, 64 KiB user stack at a per-slot address, saved
-x87/XMM state and FS-relative TLS image. The global task table holds 160 tasks;
-at most 31 of them can be process leaders, so threads cannot consume the process
-slots reserved for new programs.
+capabilities, working directory, descriptor table and stdin queue. Each sibling has
+its own trap frame, kernel-visible thread ID, 64 KiB user stack at a per-slot
+address, saved x87/XMM state and FS-relative TLS image. The global task table holds
+512 tasks; at most 128 of them can be process leaders, so threads cannot consume the
+process slots reserved for new programs.
 
 `THREAD_CREATE` accepts an entry point that must lie in an executable mapping; the
 entry receives the supplied argument and must not return. `THREAD_EXIT` ends only
@@ -223,7 +231,7 @@ thread ID from another process. Joining a thread that is itself blocked in join 
 `-16`. Repeating a completed join returns the recorded status again, until the thread's
 task-table entry is reused (below); after that the ID is unknown and a join reports `-2`.
 
-The 160-entry task table is shared by all processes. The entry of a thread that has
+The 512-entry task table is shared by all processes. The entry of a thread that has
 terminated and been joined, and the entries of threads of a process that has been
 reaped, are reused by the next `THREAD_CREATE` or process launch; before that follow-up
 they were never reused, so after about 150 threads had been created since boot no
@@ -242,7 +250,7 @@ library at the next `pthread_create` so that its slot is released.
 
 Static initial-exec TLS is supported. The loader reads `PT_TLS`, validates its
 alignment and bounds, and maps a private copy for every thread in the
-`0x68000000` window (16 KiB per slot, 64 KiB stride, four pages). The x86-64
+`0x0000_7e00_0000_0000` window (16 KiB per slot, 64 KiB stride, four pages). The x86-64
 variant-II thread pointer is `base + align_up(memsz, align)`, and the scheduler
 programs `IA32_FS_BASE` for each thread. `R_X86_64_TPOFF64`/local-exec accesses and
 the linker's `PT_TLS` metadata are therefore usable. There is no dynamic TLS
@@ -253,8 +261,8 @@ per-thread stack guard page.
 and sleeps only if it still equals the expected value. `FUTEX_WAKE` wakes waiters
 on that word in the same process; `count == 0` wakes all. A process may have at
 most 64 futex waiters. A wake-up and a value mismatch are both reported through the
-documented return values; a timeout returns `-110`. There are no signals or
-interruptible waits. `tiger-rt::sync::Mutex` and `Condvar` are built on these
+documented return values; a timeout returns `-110`. A signal can wake a futex wait
+(ABI 1.6); otherwise these waits are not interruptible. `tiger-rt::sync::Mutex` and `Condvar` are built on these
 calls; the kernel does not provide POSIX semaphores or pthreads.
 
 ### Frame clock and memory diagnostics
@@ -273,19 +281,20 @@ MEMORY_INFO writes four little-endian `u64`s in this order:
 
 | Offset | Field | Meaning |
 | --- | --- | --- |
-| 0 | heap_bytes | committed bytes in live ALLOC ranges, including reserved allocator arenas |
+| 0 | heap_bytes | bytes reserved by anonymous VMAs, including lazy pages that are not committed |
 | 8 | private_frames | process-owned image, heap, stack, TLS and page-table frames; excludes shared surfaces |
-| 16 | allocations | live ALLOC range count |
-| 24 | heap_limit_bytes | fixed private-heap window size, currently 64 MiB |
+| 16 | allocations | live anonymous VMA count |
+| 24 | heap_limit_bytes | anonymous-arena limit, currently 96 TiB |
 
 The size must be exactly 32 and both reserved arguments zero (`-22` otherwise).
 Null, read-only, freed or shared-surface output pointers fail with `-14` through
 the ordinary whole-buffer validation path. It does not inspect another process
 or report live Rust-object sizes. The snapshot includes all sibling threads.
 
-ALLOC accepts at most 16 MiB per call within `0x60000000..0x64000000` (64 MiB).
-This limit already existed in the 0.4 implementation; older documentation's
-256-page/1-MiB per-call limit was stale. `Pages` owns full ranges. The runtime
+ALLOC reserves up to 16 GiB per call from the anonymous arena and is demand-paged
+(ABI 1.5); there is no fixed 64 MiB per-process window. The C library still caps
+one `malloc` request at 16 MiB through its own arena accounting. `Pages` owns full
+ranges. The runtime
 allocator uses reusable 1-MiB arenas for objects up to 128 KiB, and directly
 reclaimable page ranges for larger objects, including an alignment/header
 overhead within the per-call limit. One fully empty arena stays warm; additional
@@ -303,7 +312,7 @@ values as well. A host test compares the call numbers here with the C header
 
 ### Descriptors
 
-A process has at most 64 descriptors; the system has at most 512 open files and 32 pipes. A
+A process has at most 128 descriptors; the system has at most 1024 open descriptions and 64 pipes. A
 *descriptor* is a small number; the *open file* behind it holds the flags and the position.
 `DUP`, `DUP2`, `FCNTL(F_DUPFD)` and spawn inheritance make several descriptors share one open
 file and therefore one position, as POSIX specifies. The lowest free number is always chosen.
@@ -330,7 +339,7 @@ not hold interrupts off for the length of a large write.
 A pipe holds 4096 bytes. A write of at most 4096 bytes is all-or-nothing; a longer one writes what fits.
 A read on an empty pipe and a write on a full one block, unless the open file is non-blocking (`-11`).
 When every write end is closed a read returns `0` once the data is drained; writing with no read end left
-returns `-32` (`EPIPE`; there are no signals). Reading standard input blocks until another process
+returns `-32` (`EPIPE`; `SIGPIPE` is defined but not generated). Reading standard input blocks until another process
 delivers input with `SEND_INPUT` (29); it never reports end of file.
 
 `FCNTL`: `F_DUPFD (0)` duplicates to a number of at least `argument`; `F_GETFD`/`F_SETFD (1, 2)` read and
@@ -389,7 +398,8 @@ system and silently drops the rest (the call still returns 0), and the desktop f
 identical consecutive notices into one card. No capability is required, because a
 notice can only show text; the budget stops a misbehaving program from covering the
 screen. Native Rust programs call `tiger_rt::notify(title, message)`; C headers define
-`TIGER_SYS_NOTIFY`. Since ABI 1.4, `ABI_INFO` reports minor version 4 and feature mask `0x7ff` (1.3 reported 3 and `0x3ff`).
+`TIGER_SYS_NOTIFY`. Since ABI 1.6, `ABI_INFO` reports minor version 6 and feature mask `0x7fff`
+(1.5 reported 5 and `0x1fff`, 1.4 reported 4 and `0x7ff`, 1.3 reported 3 and `0x3ff`).
 
 ## ABI 1.4: memory mapping
 
@@ -408,14 +418,118 @@ allocation or several; `MUNMAP` of the middle splits the allocation and returns 
   with `-14` (`EFAULT`) as a whole. Restoring access keeps the page's contents.
 * Pages are never writable and executable at once (W^X): `PROT_WRITE | PROT_EXEC` is refused. A program that
   generates code writes it, then calls `MPROTECT` with `PROT_READ | PROT_EXEC` and jumps to it (`mmaptest` does).
-* The C library's `mmap` supports only anonymous private memory (`MAP_PRIVATE | MAP_ANONYMOUS`, descriptor -1);
-  `MAP_SHARED`, file mappings and `MAP_FIXED` fail with `ENOSYS`. The TLB entry is flushed when the address space
-  is active. Nothing here is lazy: every page is backed when `ALLOC` returns, and all `ALLOC` memory still comes
-  from the 64 MiB window.
+* ABI 1.4 mappings came from one 64 MiB window and every page was backed eagerly. ABI 1.5 replaced that allocator:
+  see the next section. `MPROTECT` and `MUNMAP` keep the same numbers and arguments, and now act on the dynamic VMA
+  table (anonymous, file-backed and shared mappings); the program image, stacks, TLS and shared window surfaces
+  remain non-removable.
 
 C headers define `TIGER_SYS_MPROTECT` and `TIGER_SYS_MUNMAP`; Rust constants are `abi::syscall::MPROTECT` and
 `MUNMAP`; feature bit 10 is `abi::features::MEMORY_MAPPING`. Guest checks: `mmaptest`, the `crash` modes `guard`,
-`readonly`, `nx`, `unmapped`, and `badptr` (call 92 is the first number that returns `ENOSYS`).
+`readonly`, `nx`, `unmapped`, and `badptr` (an unassigned call number, 200, returns `ENOSYS`).
+
+## ABI 1.5: demand paging and file mappings
+
+| Call | Number | Arguments | Result |
+| --- | --- | --- | --- |
+| `MMAP` | 92 | `rdi` address hint, `rsi` length, `rdx` protection, `r10` flags, `r8` descriptor, `r9` file offset | mapping address, or a negative error |
+
+The whole canonical lower half is available to a process: the image, stacks,
+TLS and mmap arena live in non-overlapping windows below `0x0000_8000_0000_0000`
+(128 TiB). The anonymous arena runs from `0x0000_1000_0000_0000` to
+`0x0000_7000_0000_0000`; a reservation may be at most 16 GiB and a process may
+hold at most 256 VMAs. Address arithmetic is overflow-checked and a mapping
+never overlaps another VMA, the image, a stack or TLS.
+
+Anonymous mappings (`MAP_PRIVATE | MAP_ANONYMOUS`, descriptor -1) are **lazy**:
+`MMAP` records a VMA and returns without allocating a data frame. The first
+read or write commits one zero-filled frame; a page never touched costs
+nothing. The same applies to the C library's `mmap`, heap growth and thread
+stacks. `ALLOC` (call 10) and the legacy fixed windows keep their eager
+behaviour. `munmap` releases only the pages that were committed and splits a VMA
+when the range is in its middle; adjacent compatible VMAs are merged.
+
+`MAP_FIXED` places an anonymous or shared mapping exactly at a page-aligned
+address. It deliberately **fails with `ENOMEM` on an overlap** instead of
+replacing an existing mapping, so a stray address cannot destroy the program
+image. `PROT_NONE` keeps a committed frame but removes user access; a later
+`mprotect` restores it. `PROT_WRITE | PROT_EXEC` remains refused (`EACCES`).
+
+A readable descriptor with `MAP_PRIVATE` creates a private **snapshot** of the
+file (at most 16 MiB, page-aligned offset): the kernel reads the bytes through
+the filesystem worker at mapping time, zero-fills the tail of the final page,
+and the mapping remains valid after the descriptor is closed. Writes never
+reach the file. `MAP_SHARED` of an ordinary file and `MAP_FIXED` of a file are
+not implemented and fail with `ENOSYS`; they are never silently treated as
+anonymous memory. A page beyond end-of-file reads as zero.
+
+Feature bits 11 and 12 are `DEMAND_PAGING` and `FILE_MAPPING`. Guest checks:
+`vmtest` (high addresses, laziness, zero fill, guards, NX, W^X, partial unmap,
+splitting/merging, boundary and overflow cases), `mmaptest` and `badptr`.
+
+## ABI 1.6: signals and shared memory
+
+| Call | Number | Arguments | Result |
+| --- | --- | --- | --- |
+| `SIGRETURN` | 93 | none; the kernel reads the frame at the user stack pointer | 0, or `-22`/`-14` for a damaged frame; does not return normally |
+| `SIGACTION` | 94 | `rdi` signal, `rsi` handler, `rdx` mask, `r10` flags, `r8` old-state output (24 bytes, or 0) | previous handler, or a negative error |
+| `SIGPROCMASK` | 95 | `rdi` how (0 block, 1 unblock, 2 set), `rsi` set pointer, `rdx` old-set output (8 bytes, or 0) | 0, or a negative error |
+| `SHM_OPEN` | 96 | `rdi` name pointer, `rsi` name length, `rdx` flags, `r10` initial size | descriptor, or a negative error |
+| `SHM_UNLINK` | 97 | `rdi` name pointer, `rsi` name length | 0, or a negative error |
+| `SHM_TRUNCATE` | 98 | `rdi` shared-memory descriptor, `rsi` new size | 0, or a negative error |
+
+**Signals.** The supported set is `SIGINT`, `SIGILL`, `SIGABRT`, `SIGFPE`,
+`SIGSEGV`, `SIGTERM`, `SIGUSR1`, `SIGUSR2`, `SIGCHLD` and `SIGPIPE`; numbers
+1-31 are accepted for installation and masking, but only these have a defined
+delivery. `SIGKILL` cannot be caught, blocked or ignored. `SIGSTOP`, job control,
+`SA_SIGINFO`, queued signals (`sigqueue`), alternate signal stacks and
+`SA_RESTORER` are not implemented; `sa_restorer` is accepted for source
+compatibility and ignored.
+
+Dispositions, the pending set and the blocked mask are **process-wide** and held
+by the leader task; any thread may run a handler. A caught, unblocked signal is
+delivered on the return to Ring 3 by writing a kernel-built frame on the
+interrupted stack and pointing the trap frame at the handler. The handler runs
+on the current stack; returning executes a fixed read-only trampoline page
+(`mov rax, 93; int 0x80; ud2` at `0x0000_7df0_0000_0000`) mapped into every
+address space, which calls `SIGRETURN`. The kernel validates the frame magic,
+user selectors, canonical stack and an executable resume address before
+restoring it; a forged frame can only reproduce a user context the process could
+already run. `SA_NODEFER`, `SA_RESETHAND` and `SA_RESTART` are accepted.
+
+A default-fatal signal ends the process with status `128 + signal` (`SIGTERM`
+143, `SIGKILL` 137). Hardware faults with no handler keep the ABI 1.x status
+`128 + CPU vector` (null/write 142, divide 128, invalid opcode 134, privileged
+instruction 141), so existing crash tests are unchanged. Installing a handler
+for `SIGSEGV`, `SIGILL` or `SIGFPE` delivers the fault instead and lets the
+handler repair it; returning retries the faulting instruction. `SIGCHLD` is
+queued when a child ends and the parent has a handler; default `SIGCHLD` is
+ignore and `waitpid` remains independent of it. A blocked system call is woken
+by a caught signal, which runs before the call resumes; descriptor operations
+that were restarted report `EINTR` only when the delivery happens at the restart
+point, so applications should not yet rely on universal `EINTR` delivery.
+
+`KILL` (28) gained a second argument: `rsi` is the signal number, and 0 keeps
+the ABI 1.0 meaning (`SIGKILL`). A process may signal itself and its own
+children; signalling any other process needs the `KILL_ANY` capability.
+
+**Shared memory.** A named object is created by `SHM_OPEN` with `O_CREAT`
+(initially empty; `O_EXCL` refuses an existing name), sized with `SHM_TRUNCATE`
+(the `ftruncate` C wrapper) and mapped with `MAP_SHARED` from its descriptor.
+The table holds at most 16 objects, each at most 32 MiB, with names of up to 63
+characters plus a leading slash. Frames are allocated lazily and owned by the
+object; descriptor and mapping references keep it alive, `SHM_UNLINK` removes
+the name immediately, and the storage is freed when the last descriptor and
+mapping are gone. A shrink while a mapping exists is refused with `EBUSY`.
+`MAP_SHARED | MAP_ANONYMOUS` creates the same kind of object without a name; a
+private mapping of a shared object is refused with `EINVAL`, and a writable
+mapping requires a writable descriptor. Guest check: `shmtest` (two processes,
+10,000 atomic increments, unlink/close lifetime, anonymous shared mapping).
+
+ABI 1.6 also raises the process limits: 128 process leaders, 64 threads per
+process, 512 tasks system-wide, 128 descriptors per process, 1024 shared
+descriptions and 64 pipes. Feature bits 13 and 14 are `SIGNALS` and
+`SHARED_MEMORY`; `ABI_INFO` reports 1.6 and `0x7fff`. Guest checks: `sigtest`,
+`sigtest-unhandled`, `shmtest`, `pthreads` and `many-processes`.
 
 ## Executable and memory contract
 

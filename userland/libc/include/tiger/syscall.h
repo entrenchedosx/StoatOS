@@ -1,5 +1,5 @@
 /*
- * TigerOS system call numbers and wire structures (ABI 1.4).
+ * TigerOS system call numbers and wire structures (ABI 1.6).
  *
  * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-72 are the ABI 1.1
  * POSIX-style extension. A host test (tiger-protocol) checks every
@@ -81,6 +81,15 @@ __BEGIN_DECLS
 #define TIGER_SYS_NOTIFY 89
 #define TIGER_SYS_MPROTECT 90
 #define TIGER_SYS_MUNMAP 91
+#define TIGER_SYS_MMAP 92
+
+/* ABI 1.6 signals and shared memory */
+#define TIGER_SYS_SIGRETURN 93
+#define TIGER_SYS_SIGACTION 94
+#define TIGER_SYS_SIGPROCMASK 95
+#define TIGER_SYS_SHM_OPEN 96
+#define TIGER_SYS_SHM_UNLINK 97
+#define TIGER_SYS_SHM_TRUNCATE 98
 
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */
@@ -91,6 +100,20 @@ static inline long tiger_syscall(long number, long a, long b, long c, long d)
     __asm__ volatile("int $0x80"
                      : "=a"(result)
                      : "0"(number), "D"(a), "S"(b), "d"(c), "r"(r10)
+                     : "memory", "cc");
+    return result;
+}
+
+/* Six-argument form, used by MMAP (fd and offset occupy r8 and r9). */
+static inline long tiger_syscall6(long number, long a, long b, long c, long d, long e, long f)
+{
+    long result;
+    register long r10 __asm__("r10") = d;
+    register long r8 __asm__("r8") = e;
+    register long r9 __asm__("r9") = f;
+    __asm__ volatile("int $0x80"
+                     : "=a"(result)
+                     : "0"(number), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9)
                      : "memory", "cc");
     return result;
 }

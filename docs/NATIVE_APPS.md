@@ -54,9 +54,9 @@ It uses the public `tiger-rt`, `tiger-ui` and `tiger-gfx` crates. The app:
   or executable stack;
 * receives the v1 `int 0x80` ABI, including threads, static initial-exec TLS,
   futexes, filesystem calls and the window protocol;
-* has at most 16 threads; the global limit is 160 tasks and 31 process leaders;
+* has at most 64 threads; the global limit is 512 tasks and 128 process leaders;
 * can write only under `/home` and `/tmp`;
-* has no Rust `std`, libc, pthreads, signals, `mmap`, sockets or networking.
+* has no Rust `std`, libc or pthreads. The raw ABI includes demand-paged `mmap`, file snapshots, signals and shared memory; `tiger-rt` wraps only a subset, so use raw syscalls where a wrapper is absent.
 
 The app must print its own deployment markers if `cargo xtask native --run` is
 used. The convention is `<name> WINDOW ...` once a window has been painted and

@@ -58,6 +58,8 @@ pub(super) enum FsOutcome {
     Io { desc: tiger_fd::DescId, output: Option<(u64, Vec<u8>)>, value: i64, new_offset: Option<u64> },
     /// Change the working directory (CHDIR).
     Chdir(String),
+    /// Map a private snapshot of a file into the waiting process (MMAP).
+    MapFile { pages: u64, prot: crate::memory::user::Prot, bytes: Vec<u8> },
 }
 
 pub(super) type FsRun = Box<dyn FnOnce() -> FsOutcome + Send>;
@@ -339,6 +341,13 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
                 s.tasks[leader].cwd = path;
                 0
             }
+            None => -9,
+        },
+        FsOutcome::MapFile { pages, prot, bytes } => match s.leader_index(i) {
+            Some(leader) => match s.tasks[leader].space.as_mut() {
+                Some(space) => space.map_file_contents(pages, prot, &bytes).map(|addr| addr as i64).unwrap_or(-12),
+                None => -14,
+            },
             None => -9,
         },
     };

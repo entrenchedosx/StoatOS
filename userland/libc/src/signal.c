@@ -1,0 +1,71 @@
+/* Signals and process-directed signal sending (ABI 1.6).
+ *
+ * The kernel builds and validates the handler frame and installs a read-only
+ * return trampoline in every address space, so the C library does not need a
+ * restorer and a handler can simply return. */
+#include "internal.h"
+#include <signal.h>
+#include <string.h>
+#include <unistd.h>
+
+sighandler_t signal(int number, sighandler_t handler)
+{
+    long previous = tiger_syscall(TIGER_SYS_SIGACTION, number, (long)handler, 0, 0);
+    if (previous < 0) {
+        errno = (int)-previous;
+        return SIG_ERR;
+    }
+    return (sighandler_t)previous;
+}
+
+int sigaction(int number, const struct sigaction *action, struct sigaction *previous)
+{
+    /* Query-only form: sigaction(sig, NULL, &old) changes nothing. */
+    long handler = action ? (long)action->sa_handler : (long)-1;
+    long mask = 0;
+    long flags = 0;
+    if (action) {
+        mask = (long)action->sa_mask;
+        flags = (long)action->sa_flags;
+    }
+    unsigned char old[24];
+    long result = tiger_syscall6(TIGER_SYS_SIGACTION, number, handler, mask, flags, previous ? (long)old : 0, 0);
+    if (result < 0) {
+        errno = (int)-result;
+        return -1;
+    }
+    if (previous) {
+        memset(previous, 0, sizeof *previous);
+        memcpy(&previous->sa_handler, old, 8);
+        memcpy(&previous->sa_mask, old + 8, 8);
+        unsigned int old_flags;
+        memcpy(&old_flags, old + 16, 4);
+        previous->sa_flags = old_flags;
+    }
+    return 0;
+}
+
+int sigprocmask(int how, const sigset_t *set, sigset_t *previous)
+{
+    long result = tiger_syscall(TIGER_SYS_SIGPROCMASK, how, (long)set, (long)previous, 0);
+    if (result < 0) {
+        errno = (int)-result;
+        return -1;
+    }
+    return 0;
+}
+
+int kill(pid_t pid, int number)
+{
+    long result = tiger_syscall(TIGER_SYS_KILL_28, pid, number, 0, 0);
+    if (result < 0) {
+        errno = (int)-result;
+        return -1;
+    }
+    return 0;
+}
+
+int raise(int number)
+{
+    return kill(getpid(), number);
+}

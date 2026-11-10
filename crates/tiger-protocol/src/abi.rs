@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 4;
+pub const ABI_MINOR: u32 = 6;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -53,9 +53,24 @@ pub mod syscall {
     pub const MPROTECT: u64 = 90;
     /// Releases any page-aligned part of memory obtained from `ALLOC` (ABI 1.4).
     pub const MUNMAP: u64 = 91;
+    /// Reserves anonymous, private file-backed or shared memory with demand
+    /// paging (ABI 1.5).
+    pub const MMAP: u64 = 92;
+    /// Returns from a signal handler, restoring the saved user context (ABI 1.6).
+    pub const SIGRETURN: u64 = 93;
+    /// Installs a signal disposition (ABI 1.6).
+    pub const SIGACTION: u64 = 94;
+    /// Changes the blocked-signal mask (ABI 1.6).
+    pub const SIGPROCMASK: u64 = 95;
+    /// Creates or opens a named shared-memory object (ABI 1.6).
+    pub const SHM_OPEN: u64 = 96;
+    /// Removes a shared-memory name (ABI 1.6).
+    pub const SHM_UNLINK: u64 = 97;
+    /// Resizes a shared-memory object (ABI 1.6).
+    pub const SHM_TRUNCATE: u64 = 98;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 35] = [
+    pub const ALL: [(&str, u64); 42] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -91,6 +106,13 @@ pub mod syscall {
         ("NOTIFY", NOTIFY),
         ("MPROTECT", MPROTECT),
         ("MUNMAP", MUNMAP),
+        ("MMAP", MMAP),
+        ("SIGRETURN", SIGRETURN),
+        ("SIGACTION", SIGACTION),
+        ("SIGPROCMASK", SIGPROCMASK),
+        ("SHM_OPEN", SHM_OPEN),
+        ("SHM_UNLINK", SHM_UNLINK),
+        ("SHM_TRUNCATE", SHM_TRUNCATE),
     ];
 }
 
@@ -235,6 +257,17 @@ pub mod feature {
     pub const NOTIFICATIONS: u64 = 1 << 9;
     /// `MPROTECT` and `MUNMAP` on anonymous memory (ABI 1.4).
     pub const MEMORY_MAPPING: u64 = 1 << 10;
+    /// Anonymous reservations are committed lazily by the page-fault handler
+    /// (ABI 1.5).
+    pub const DEMAND_PAGING: u64 = 1 << 11;
+    /// `MMAP` accepts a readable descriptor and maps a private snapshot of the
+    /// file (ABI 1.5). Shared file mappings are not supported.
+    pub const FILE_MAPPING: u64 = 1 << 12;
+    /// `SIGACTION`, `SIGPROCMASK`, `SIGRETURN` and signal-death statuses (ABI 1.6).
+    pub const SIGNALS: u64 = 1 << 13;
+    /// `SHM_OPEN`, `SHM_UNLINK`, `SHM_TRUNCATE` and `MAP_SHARED` mappings of a
+    /// shared-memory object (ABI 1.6).
+    pub const SHARED_MEMORY: u64 = 1 << 14;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -245,12 +278,16 @@ pub mod feature {
         | ELF_STACK_SIZE
         | NETWORKING
         | NOTIFICATIONS
-        | MEMORY_MAPPING;
+        | MEMORY_MAPPING
+        | DEMAND_PAGING
+        | FILE_MAPPING
+        | SIGNALS
+        | SHARED_MEMORY;
 }
 
-pub const MAX_FDS: usize = 64;
-pub const MAX_DESCRIPTIONS: usize = 512;
-pub const MAX_PIPES: usize = 32;
+pub const MAX_FDS: usize = 128;
+pub const MAX_DESCRIPTIONS: usize = 1024;
+pub const MAX_PIPES: usize = 64;
 pub const PIPE_CAPACITY: usize = 4096;
 pub const MAX_PATH: usize = 255;
 pub const MAX_ARGS: usize = 256;
@@ -422,8 +459,8 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 4));
-        assert_eq!(info.features.count_ones(), 11);
+        assert_eq!((info.major, info.minor), (1, 6));
+        assert_eq!(info.features.count_ones(), 15);
     }
 
     #[test]

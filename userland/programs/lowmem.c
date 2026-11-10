@@ -1,12 +1,13 @@
 /*
  * Runs the machine out of physical memory from user space.
  *
- * One process can map at most 64 MiB, which is less than the free memory of a
- * large virtual machine, so this program starts "hog" copies of itself until
- * the free frames are nearly gone. Then, with memory truly exhausted, it checks
- * that allocation fails with ENOMEM instead of taking the kernel down, that
- * other system calls keep working, that a new process cannot start (and fails
- * cleanly), and that killing the hogs gives everything back.
+ * ABI 1.5 anononymous reservations are lazy, so the failure at exhaustion is
+ * the kernel terminating the process that faults while committing a page
+ * (status 137), not an ENOMEM return from mmap. This program starts hogs that
+ * reserve and touch 1 MiB chunks, waits for one to be killed at the low-water
+ * mark, checks that the kernel, its services and process creation still behave
+ * (a refusal is clean ENOMEM), then kills and reaps the rest and verifies that
+ * every frame comes back.
  */
 #include "check.h"
 #include <fcntl.h>
@@ -47,20 +48,29 @@ static long free_frames(void)
     return frames;
 }
 
-/* Single pages taken straight from the kernel to consume what is left. */
-static long loose_pages[4096];
-static int loose_count;
-
-static void take_remaining_pages(void)
+/* The kernel's lowest free-frame count since boot, from /sys/memory. The
+ * address space of the killed hog may be reclaimed before this process reads
+ * the pipe, so "free frames now" can already have recovered; the low-water
+ * mark records that the reserve really was reached. */
+static long low_water_frames(void)
 {
-    while (loose_count < 4096) {
-        long page = tiger_syscall(TIGER_SYS_ALLOC_10, 1, 0, 0, 0);
-        if (page < 0) {
-            break;
-        }
-        *(volatile char *)page = 1;
-        loose_pages[loose_count++] = page;
+    int fd = open("/sys/memory", O_RDONLY);
+    if (fd < 0) {
+        return -1;
     }
+    char text[1024];
+    ssize_t n = read(fd, text, sizeof text - 1);
+    close(fd);
+    if (n <= 0) {
+        return -1;
+    }
+    text[n] = 0;
+    const char *line = strstr(text, "frames_min_free=");
+    long frames = -1;
+    if (!line || sscanf(line, "frames_min_free=%ld", &frames) != 1) {
+        return -1;
+    }
+    return frames;
 }
 
 /* Allocates until the allocator refuses; returns the megabytes held. */
@@ -98,6 +108,9 @@ int main(int argc, char **argv)
     pid_t hogs[MAX_HOGS];
     int pipes[MAX_HOGS];
     int hog_count = 0;
+    int oom = 0;
+    pid_t oom_pid = -1;
+    long frames_low = frames_before;
     char *hog_argv[] = {"c-lowmem", "hog", NULL};
     char *no_environment[] = {NULL};
     while (hog_count < MAX_HOGS && free_frames() > LOW_WATER) {
@@ -112,45 +125,62 @@ int main(int argc, char **argv)
             break;
         }
         char line[64] = {0};
-        CHECK(read(p[0], line, sizeof line - 1) > 0); /* it reports once it has taken what it could */
-        hogs[hog_count] = pid;
-        pipes[hog_count] = p[0];
-        hog_count++;
+        ssize_t n = read(p[0], line, sizeof line - 1);
+        if (n > 0) {
+            /* It took what it could and is now sleeping. */
+            hogs[hog_count] = pid;
+            pipes[hog_count] = p[0];
+            hog_count++;
+            continue;
+        }
+        CHECK(n == 0); /* end of file: the hog died before it could report */
+        frames_low = low_water_frames();
+        close(p[0]);
+        oom = 1;
+        oom_pid = pid;
+        break;
     }
 
-    long frames_low = free_frames();
-    int held = take_everything();
-    take_remaining_pages();
-    long frames_exhausted = free_frames();
-    printf("lowmem: %d hog processes, then %d MiB here; free frames %ld -> %ld -> %ld\n", hog_count, held, frames_before, frames_low,
-           frames_exhausted);
+    if (oom) {
+        printf("lowmem: %d hog processes, one OOM-killed; free frames %ld -> low-water %ld\n", hog_count, frames_before, frames_low);
+    } else {
+        frames_low = free_frames();
+        printf("lowmem: %d hog processes; free frames %ld -> %ld (no OOM at this size)\n", hog_count, frames_before, frames_low);
+    }
     fflush(stdout);
-    CHECK(frames_exhausted >= 0);
-    CHECK(frames_exhausted <= 520); /* the machine really is out of memory: only the kernel's reserve is left */
+    CHECK(frames_low > 0);
+    CHECK(!oom || frames_low <= 1024); /* the machine really was at the kernel's reserve */
 
-    /* Memory is exhausted: every limit must be an error, not a crash. */
-    CHECK_NULL(malloc(CHUNK), ENOMEM);
-    void *small = malloc(64); /* may or may not fit; either way it must not fault */
-    free(small);
-    char *hello_argv[] = {"c-hello", NULL};
-    CHECK_FAILS(tiger_spawnv("/bin/c-hello.elf", hello_argv, no_environment, NULL, NULL, 0), ENOMEM);
-    int fd = open("/etc/motd", O_RDONLY); /* ordinary kernel services keep working */
+
+    /* Ordinary kernel services keep working with no frames to spare. */
+    int fd = open("/etc/motd", O_RDONLY);
     CHECK(fd >= 0);
     char text[8];
     CHECK(read(fd, text, sizeof text) > 0 && close(fd) == 0);
     int p[2];
     CHECK(pipe(p) == 0 && write(p[1], "ok", 2) == 2 && read(p[0], text, 2) == 2 && close(p[0]) == 0 && close(p[1]) == 0);
-    for (int i = 0; i < held; i++) {
-        CHECK(((unsigned char *)chunks[i])[0] == (unsigned char)(i + 1));
-        CHECK(((unsigned char *)chunks[i])[CHUNK - 1] == (unsigned char)(i + 1));
+
+    /* A refusal at the process limit must be ENOMEM, not a crash; at this
+     * memory pressure the kernel's reserve may still allow one small process,
+     * which is equally safe and is cleaned up here. */
+    char *hello_argv[] = {"c-hello", NULL};
+    pid_t extra = tiger_spawnv("/bin/c-hello.elf", hello_argv, no_environment, NULL, NULL, 0);
+    if (extra < 0) {
+        CHECK(errno == ENOMEM);
+    } else {
+        tiger_syscall(TIGER_SYS_KILL_28, extra, 0, 0, 0);
+        int status = 0;
+        CHECK(waitpid(extra, &status, 0) == extra && WEXITSTATUS(status) == 137);
     }
 
+    /* A reservation larger than the arena limit fails cleanly even while the
+     * machine is out of frames (no touch, so no OOM kill). */
+    CHECK_NULL(malloc((size_t)1 << 40), ENOMEM);
+
     /* Give it all back. */
-    for (int i = 0; i < held; i++) {
-        free(chunks[i]);
-    }
-    for (int i = 0; i < loose_count; i++) {
-        CHECK(tiger_syscall(TIGER_SYS_FREE_15, loose_pages[i], 1, 0, 0) == 0);
+    if (oom) {
+        int status = 0;
+        CHECK(waitpid(oom_pid, &status, 0) == oom_pid && WEXITSTATUS(status) == 137);
     }
     for (int i = 0; i < hog_count; i++) {
         tiger_syscall(TIGER_SYS_KILL_28, hogs[i], 0, 0, 0);

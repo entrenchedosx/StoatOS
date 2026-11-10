@@ -269,6 +269,8 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
             }
         }
         Object::ConsoleOut { .. } | Object::PipeWrite { .. } | Object::Socket { .. } => Err(EBADF),
+        // Shared memory is accessed through its mapping, not read/write.
+        Object::Shm { .. } => Err(EINVAL),
     }
 }
 
@@ -340,6 +342,7 @@ fn write(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
             PipeIo::Broken | PipeIo::Eof => Err(EPIPE),
         },
         Object::ConsoleIn | Object::Dir { .. } | Object::PipeRead { .. } | Object::Socket { .. } => Err(EBADF),
+        Object::Shm { .. } => Err(EINVAL),
     }
 }
 
@@ -418,6 +421,14 @@ fn fstat(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64,
                     }
                 }),
             )
+        }
+        Object::Shm { id } => {
+            let id = crate::memory::shm::ShmId::from_raw(id).ok_or(EBADF)?;
+            let size = crate::memory::shm::size(id).ok_or(EBADF)?;
+            let mut out = [0u8; 40];
+            out[..8].copy_from_slice(&size.to_le_bytes());
+            out[8..12].copy_from_slice(&tiger_protocol::abi::kind::FILE.to_le_bytes());
+            user_output(s, a[1], 40, &out).map(|_| 0)
         }
         other => {
             let mut out = [0u8; 40];

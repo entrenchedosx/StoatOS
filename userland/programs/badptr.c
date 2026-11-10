@@ -9,14 +9,14 @@
 #define SYS(n, a, b, c, d) tiger_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
 
 #define KERNEL_ADDRESS ((long)0xffff800000100000UL)
-#define UNMAPPED_ADDRESS ((long)0x1000000UL)
+#define UNMAPPED_ADDRESS ((long)0x400000000000UL)
 
 static const char read_only_text[] = "this string lives in a read-only segment";
 
 static void pointers_to_data_transfers(int pipe_read, int pipe_write)
 {
     char buffer[16];
-    long bad[] = {0, 8, KERNEL_ADDRESS, UNMAPPED_ADDRESS, (long)read_only_text, -1L, (long)0x7fffffffe000UL};
+    long bad[] = {0, 8, KERNEL_ADDRESS, UNMAPPED_ADDRESS, (long)read_only_text, -1L, UNMAPPED_ADDRESS + 0x1000};
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         /* Writing from an invalid address, or reading into one. The read-only
          * text is a valid source but never a valid destination. */
@@ -160,7 +160,7 @@ static void spawn_requests(void)
     map[0].parent = 99; /* not an open descriptor */
     spec.map_count = 1;
     CHECK_RAW(spawn_with(&spec, sizeof spec), -9);
-    map[0].child = 64;
+    map[0].child = 128;
     map[0].parent = 1;
     CHECK_RAW(spawn_with(&spec, sizeof spec), -9);
     map[0].child = 5;
@@ -193,7 +193,7 @@ static void spawn_requests(void)
 
 static void unknown_and_misc(void)
 {
-    CHECK_RAW(SYS(92, 0, 0, 0, 0), -38); /* the first number past ABI 1.4 */
+    CHECK_RAW(SYS(200, 0, 0, 0, 0), -38); /* an unassigned number */
     /* NOTIFY (89) checks every length, byte and pointer before it shows anything. */
     CHECK_RAW(SYS(TIGER_SYS_NOTIFY, 0, 0, 0, 0), -22);                              /* empty title */
     CHECK_RAW(SYS(TIGER_SYS_NOTIFY, (long)"x", 65, (long)"m", 1), -22);             /* title too long */

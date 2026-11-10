@@ -1,7 +1,6 @@
-/* strerror, signal stubs, the "C" locale and getopt. */
+/* strerror, the "C" locale and getopt. Signal calls live in signal.c. */
 #include "internal.h"
 #include <locale.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,22 +68,6 @@ int strerror_r(int number, char *buffer, size_t size)
     }
     strcpy(buffer, text);
     return 0;
-}
-
-sighandler_t signal(int number, sighandler_t handler)
-{
-    (void)number;
-    (void)handler;
-    errno = ENOSYS; /* no signal delivery exists */
-    return SIG_ERR;
-}
-
-int raise(int number)
-{
-    if (number == SIGABRT) {
-        abort();
-    }
-    exit(128 + number);
 }
 
 char *setlocale(int category, const char *locale)

@@ -150,7 +150,7 @@ smoke02` or `cargo xtask interactions`, TCG, QEMU 11.1, OVMF; evidence in
 | Event overflow under input | WORKING | `gui-flood` stops reading, the harness types 80 real events through the PS/2 path; the client sees at most 65 events, an overflow event with a drop count, and its newest keys |
 | Capability denial (kill, power, launch, settings, input) | WORKING | `cap-test` from Ring 3; positive paths (own files, own child) also checked |
 | System-file write protection incl. `..` spellings | WORKING | `cap-test`; policy function also has host tests |
-| Memory, process-table and surface-budget exhaustion | WORKING | `exhaust-test`: every limit fails with an error, resources return, free frames return to within 64 of the start |
+| Memory, process-table and surface-budget exhaustion | WORKING | `exhaust-test`: 1.25 GiB is reserved lazily, only touched pages are committed, the process table and surface budget fail with errors, resources return, free frames return to within 128 of the start |
 | Crash notification toast | WORKING | log line plus a pixel check of the card; screenshot kept |
 | Cross-window drag payload isolation | WORKING | the kernel copies and validates the file payload; only the selected destination window can read it, and the destination rechecks the VFS. QEMU covers a move, Ctrl-copy, Escape and a closed-window drag |
 | Clipboard lifetime and malformed file metadata | WORKING | bounded 64 KiB kernel copy survives source exit; typed `TIGER-FILES/1` text with traversal, control-character, count and size rejection; stale cut metadata is revalidated and consumed after a complete paste. `tiger-protocol` host tests cover malformed payloads |

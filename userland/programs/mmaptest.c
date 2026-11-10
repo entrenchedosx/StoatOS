@@ -94,8 +94,14 @@ int main(void)
     CHECK(mprotect(page, PAGE, PROT_READ | PROT_WRITE | PROT_EXEC) == -1 && errno == EACCES);
     CHECK(mprotect((void *)main, PAGE, PROT_READ | PROT_WRITE) == -1 && errno == EINVAL);
     CHECK(munmap((void *)main, PAGE) == -1 && errno == EINVAL);
-    CHECK(mmap(NULL, PAGE, PROT_READ, MAP_SHARED | MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == ENOSYS);
-    CHECK(mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, 3, 0) == MAP_FAILED && errno == ENOSYS);
+    /* ABI 1.6 implements shared anonymous mappings as real shared objects. */
+    unsigned char *shared = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CHECK(shared != MAP_FAILED);
+    shared[0] = 0x5A;
+    CHECK(shared[0] == 0x5A);
+    CHECK(munmap(shared, PAGE) == 0);
+    CHECK(mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, 99, 0) == MAP_FAILED && errno == EBADF);
+    CHECK(mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, pipe_fds[0], 0) == MAP_FAILED && errno == EINVAL);
     CHECK(mmap(NULL, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == EINVAL);
 
     /* The pattern a JIT uses: write machine code, then make it executable and call it.

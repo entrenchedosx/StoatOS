@@ -6,6 +6,35 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## TigerOS 1.0 final verification (10 November 2026)
+
+QEMU 11.1.0 with OVMF, software emulation (TCG, no WHPX), Windows 11. Logs:
+`build/vm16/matrix4/` and `build/vm16/interactions-rerun/` (git-ignored). The
+tested tree is the 1.0 tree committed from `a1ed92b`; see `git log`.
+
+| Suite | Result |
+| --- | --- |
+| `ctest` 512 MiB / 128 MiB / 512 MiB release | **55/55** each, 0 failures (new `vmtest`, `sigtest`, `sigtest-unhandled`, `shmtest`) |
+| `smoke --tcg` (legacy desktop) | **94/94** |
+| `smoke02` 512 MiB / 128 MiB | **150/150** each |
+| `ux` 512 MiB / 128 MiB | **135/135** each |
+| `interactions` | first run **74 checks, 2 failed** at closing a window during a drag, followed by a command timeout; an immediate rerun on the unchanged tree passed **113/113**. The cause of the first-run timeout was not isolated, so it is recorded as intermittent |
+| `gui-fault` / `disk-fault` | **47/47** / **151/151** |
+| `nettest --mem 128` | **7/7** |
+| `visual` | **5/5** |
+| `smoke --fault pagefault` / `stack-overflow` / `oom` | **8/8** each; each ends on the fatal-error screen |
+| `cargo fmt --all -- --check` | clean |
+| clippy, `-D warnings` | host default-members, userspace target, and kernel debug/release/legacy-desktop all clean |
+| `cargo xtask test` (host unit tests) | **395 passed, 0 failed** |
+
+Representative guest measurements from this run: minimal C process 39 frames
+(156 KiB), spawn+run+wait 4.74 ms, `getpid` 1.37 µs/call, pipe round trip
+20.17 MB/s, RAM-file read/write 222.11/110.09 MB/s at 64 KiB calls, pthread
+create+join 5661 µs, and malloc+free 699.69 ns/pair. `vmtest` passes its 256 MiB
+lazy-reservation and file-mapping checks; `lowmem` drove free frames to 512 with
+one OOM kill and recovered to 116221 frames. These are single TCG runs, not a
+controlled before/after benchmark.
+
 ## 0.9 native runtime for a browser port (9 November 2026)
 
 QEMU 11.1 with OVMF, software emulation (TCG, no WHPX), debug build unless noted. Logs: `build/port-matrix/` (git-ignored).

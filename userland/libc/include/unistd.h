@@ -39,6 +39,9 @@ int access(const char *path, int mode);
 int chdir(const char *path);
 char *getcwd(char *buffer, size_t size);
 int truncate(const char *path, off_t length);
+/* ftruncate() changes the size of a shared-memory descriptor (ABI 1.6);
+ * regular-file descriptors report EINVAL rather than pretending. */
+int ftruncate(int fd, off_t length);
 int fsync(int fd);
 void sync(void);
 pid_t getpid(void);
