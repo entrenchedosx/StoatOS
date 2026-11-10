@@ -125,3 +125,6 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 
 The checkout lives under `build/ext/` (git-ignored, the same place as the other pinned third-party sources); `cargo xtask prune`
 is unchanged and `TigerMC/` was not touched.
+
+
+**2.0 note (10 November 2026).** The brief now targets Firefox. Assessment, measurements and the blocker are in [FIREFOX_PORT.md](FIREFOX_PORT.md): 22.5 GiB free disk and no Rust std target stop it before any source is fetched.

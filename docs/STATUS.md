@@ -253,3 +253,7 @@ See [ROADMAP.md](ROADMAP.md).
 ABI 1.11 features are WORKING with eleven defects repaired after audit (see
 `FULL_CODEBASE_AUDIT.md`, Pass 2). Audit coverage is partial; edge-triggered epoll
 has a documented limitation and exec clears pending signals.
+
+
+## Firefox port (2.0)
+BLOCKED at assessment: 22.5 GiB free, no Rust std target, no TLS or entropy, no Gecko widget. No browser exists. See FIREFOX_PORT.md.

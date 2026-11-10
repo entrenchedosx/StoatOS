@@ -873,3 +873,7 @@ Initial failures during the pass (kept in `build/`): `fdtest` SIGPIPE status, `s
 spawn (rax clobber), and each new test failing against the old kernel as described
 in the audit. The matrix ran once on the final tree with no failures; the
 `interactions` repeat is 3 runs, not a proof the S3 flake is gone.
+
+
+## 2.0 Firefox port
+No browser tests were run: no browser exists. Only host measurements were taken (see FIREFOX_PORT.md). Kernel and userland are unchanged, so the pass-2 matrix above still describes the tree.
