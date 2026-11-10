@@ -205,3 +205,382 @@ the supported userspace build and it passes.
 * A clean Clippy run is not evidence of kernel memory safety.
 * The repairs above are verified only to the depth stated per bug; TOS-1202 and
   TOS-1205 still lack a dedicated failure-injection reproducer.
+
+
+# Pass 2 (ABI 1.11 hardening)
+
+Starting commit `34947d0`; fix commits `74a01b0`, `9a5cff2`, `17ba6de`. Not a claim
+of full coverage: 26 of 333 inventoried files (225 Rust, 108 C/C++ sources and
+headers) were reviewed in whole or in part; 307 are NOT REVIEWED (9 fully, 3
+substantially, 14 partially).
+
+## Confirmed and fixed
+
+| ID | Severity | Defect | Test |
+| --- | --- | --- | --- |
+| S-rax | High | `sigreturn` returned 0 and the epilogue stored it in `rax`, zeroing the interrupted `rax` | `sigtest` canary (fails on old kernel) |
+| SIGPIPE | Medium | a syscall that terminated its own task returned to ring 3 and the process ran on | `fdtest` |
+| E1 | Medium | epoll registration keyed by fd number: stale interest on fd reuse | `iowait` |
+| F4 | High | received SCM_RIGHTS descriptors leaked the queue reference | `fdpass` (fails on old kernel) |
+| F2 | Medium | plain read left rights queued: bogus EOF, leak | `fdpass` (fails on old kernel) |
+| F3 | Medium | failed recvmsg left descriptors installed | `fdpass` |
+| F1 | Medium | descriptor cycles through socket queues never freed | `fdpass` |
+| N2 | Medium | MSG_NOSIGNAL / MSG_DONTWAIT ignored | `fdtest` (fails on old kernel) |
+| S2 | Low | net socket generation reaches bit 31 (AF_UNIX flag) | host test in `tiger-protocol` |
+| S1 | Medium | truncate/remove/rename check-then-act race with mmap | `cachetest` stress (probabilistic) |
+| E2 | Medium | eventfd read did not wake a blocked writer | `iowait` (fails on old kernel) |
+
+Also: exec reads the descriptor table before its commit point. 11 confirmed, 11
+fixed, 0 known remaining confirmed defects (unreviewed code may hide more).
+
+## Suspects resolved
+S1, S2 confirmed and fixed. S3 (close during drag): not reproduced; `interactions`
+passed 113/113 three times; no defect confirmed. S4: 25 kernel tests already ran
+through `#[path]` inclusion in host crates; the 4 DNS tests did not and now do.
+
+## Known divergences and limits
+exec clears pending signals (POSIX preserves them); edge-triggered epoll can miss a
+consume-and-refill between two scans; SIGPIPE on pipe-reader close, ENOTCONN vs
+EPIPE matrix, process exit while in epoll_wait and epoll create/destroy under memory
+pressure have no dedicated new tests.
+
+## Per-file ledger
+Inventory method: `*.rs` under kernel, crates, userspace, examples, xtask, tools
+(excluding target/build) plus `*.c/*.h/*.cpp` under userland. The earlier count of
+232 Rust files differs from 225 here, probably generated files under examples/tools.
+
+| File | Status | Note |
+| --- | --- | --- |
+| `crates/tiger-client-apps/src/apps/mod.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/apps/processes.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/clipboard.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/desktop/mod.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/drag.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/fs.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/process.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/runner.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/sysinfo.rs` | NOT REVIEWED |  |
+| `crates/tiger-client-apps/src/time.rs` | NOT REVIEWED |  |
+| `crates/tiger-elf/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-fd/src/lib.rs` | FULLY REVIEWED | prev pass full; this pass: bind/release/retain ownership, find_socket added |
+| `crates/tiger-fd/src/stack.rs` | NOT REVIEWED |  |
+| `crates/tiger-game/src/fs.rs` | NOT REVIEWED |  |
+| `crates/tiger-game/src/input.rs` | NOT REVIEWED |  |
+| `crates/tiger-game/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-game/src/time.rs` | NOT REVIEWED |  |
+| `crates/tiger-game/src/window.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/build.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/canvas.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/color.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/font.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/geom.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/glass.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/pixel.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/shadow.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/shape.rs` | NOT REVIEWED |  |
+| `crates/tiger-gfx/src/trig.rs` | NOT REVIEWED |  |
+| `crates/tiger-input/src/event.rs` | NOT REVIEWED |  |
+| `crates/tiger-input/src/key.rs` | NOT REVIEWED |  |
+| `crates/tiger-input/src/keyboard.rs` | NOT REVIEWED |  |
+| `crates/tiger-input/src/keymap.rs` | NOT REVIEWED |  |
+| `crates/tiger-input/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-input/src/mouse.rs` | NOT REVIEWED |  |
+| `crates/tiger-input/src/scancode.rs` | NOT REVIEWED |  |
+| `crates/tiger-input/src/vmmouse.rs` | NOT REVIEWED |  |
+| `crates/tiger-protocol/src/abi.rs` | PARTIALLY REVIEWED | this pass: net/event constants, MSG flags; found S2 mask |
+| `crates/tiger-protocol/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-rt/src/allocator.rs` | NOT REVIEWED |  |
+| `crates/tiger-rt/src/lib.rs` | PARTIALLY REVIEWED | prev pass: syscall surface |
+| `crates/tiger-ui/src/controls.rs` | NOT REVIEWED |  |
+| `crates/tiger-ui/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-ui/src/ui/mod.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/acpi.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/align.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/assoc.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/bitmap.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/clock.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/cmdline.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/datetime.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/exec.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/fixedstr.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/human.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/kv.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/lineedit.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/notices.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/ringlog.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/scroll.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/textbuf.rs` | NOT REVIEWED |  |
+| `crates/tiger-util/src/waitqueue.rs` | NOT REVIEWED |  |
+| `crates/tiger-vfs/src/cowfs.rs` | PARTIALLY REVIEWED | prev pass: decode and write path |
+| `crates/tiger-vfs/src/error.rs` | NOT REVIEWED |  |
+| `crates/tiger-vfs/src/fs.rs` | NOT REVIEWED |  |
+| `crates/tiger-vfs/src/genfs.rs` | NOT REVIEWED |  |
+| `crates/tiger-vfs/src/lib.rs` | NOT REVIEWED |  |
+| `crates/tiger-vfs/src/path.rs` | FULLY REVIEWED | prev pass |
+| `crates/tiger-vfs/src/ramfs.rs` | NOT REVIEWED |  |
+| `crates/tiger-vfs/src/snapshot.rs` | NOT REVIEWED |  |
+| `crates/tiger-vfs/src/tar.rs` | NOT REVIEWED |  |
+| `crates/tiger-vfs/src/vfs.rs` | NOT REVIEWED |  |
+| `examples/native-gallery/build.rs` | NOT REVIEWED |  |
+| `examples/native-gallery/src/main.rs` | NOT REVIEWED |  |
+| `examples/tigermc-native/build.rs` | NOT REVIEWED |  |
+| `examples/tigermc-native/src/lib.rs` | NOT REVIEWED |  |
+| `examples/tigermc-native/src/main.rs` | NOT REVIEWED |  |
+| `kernel/build.rs` | NOT REVIEWED |  |
+| `kernel/src/accounting.rs` | NOT REVIEWED |  |
+| `kernel/src/acpi.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/about.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/files.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/mod.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/notes.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/remote.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/settings.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/status.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/terminal/commands.rs` | NOT REVIEWED |  |
+| `kernel/src/apps/terminal/mod.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/apic.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/cpu.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/entry.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/gdt.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/idt.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/interrupts.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/mod.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/pic.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/pit.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/rtc.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/serial.rs` | NOT REVIEWED |  |
+| `kernel/src/arch/stack.rs` | NOT REVIEWED |  |
+| `kernel/src/boot/limine.rs` | NOT REVIEWED |  |
+| `kernel/src/boot/mod.rs` | NOT REVIEWED |  |
+| `kernel/src/clipboard.rs` | NOT REVIEWED |  |
+| `kernel/src/desktop/launcher.rs` | NOT REVIEWED |  |
+| `kernel/src/desktop/mod.rs` | NOT REVIEWED |  |
+| `kernel/src/desktop/settings.rs` | NOT REVIEWED |  |
+| `kernel/src/desktop/settings_channel.rs` | NOT REVIEWED |  |
+| `kernel/src/desktop/shortcuts.rs` | NOT REVIEWED |  |
+| `kernel/src/desktop/taskbar.rs` | NOT REVIEWED |  |
+| `kernel/src/desktop/toast.rs` | NOT REVIEWED |  |
+| `kernel/src/display.rs` | NOT REVIEWED |  |
+| `kernel/src/drag.rs` | FULLY REVIEWED | prev pass |
+| `kernel/src/drivers/framebuffer.rs` | NOT REVIEWED |  |
+| `kernel/src/drivers/mod.rs` | NOT REVIEWED |  |
+| `kernel/src/drivers/ps2.rs` | NOT REVIEWED |  |
+| `kernel/src/drivers/virtio_blk.rs` | PARTIALLY REVIEWED | prev pass: request/timeout/reset regions |
+| `kernel/src/drivers/virtio_net.rs` | NOT REVIEWED |  |
+| `kernel/src/drivers/vmmouse.rs` | NOT REVIEWED |  |
+| `kernel/src/fatal.rs` | NOT REVIEWED |  |
+| `kernel/src/faults.rs` | NOT REVIEWED |  |
+| `kernel/src/fs.rs` | SUBSTANTIALLY REVIEWED | this pass: cache-coherent truncate/remove/rename/write paths; found S1 race |
+| `kernel/src/gui.rs` | NOT REVIEWED |  |
+| `kernel/src/gui/shared.rs` | NOT REVIEWED |  |
+| `kernel/src/input.rs` | NOT REVIEWED |  |
+| `kernel/src/latency.rs` | NOT REVIEWED |  |
+| `kernel/src/log.rs` | NOT REVIEWED |  |
+| `kernel/src/main.rs` | PARTIALLY REVIEWED | prev pass; this pass: run_desktop housekeeping call |
+| `kernel/src/memory/frames.rs` | FULLY REVIEWED | prev pass |
+| `kernel/src/memory/heap.rs` | NOT REVIEWED |  |
+| `kernel/src/memory/layout.rs` | NOT REVIEWED |  |
+| `kernel/src/memory/mod.rs` | NOT REVIEWED |  |
+| `kernel/src/memory/page_cache.rs` | FULLY REVIEWED | prev pass full; this pass: truncate/retain/evict, exclusive claim added |
+| `kernel/src/memory/paging.rs` | FULLY REVIEWED | prev pass |
+| `kernel/src/memory/selftest.rs` | NOT REVIEWED |  |
+| `kernel/src/memory/shared.rs` | FULLY REVIEWED | prev pass |
+| `kernel/src/memory/shm.rs` | FULLY REVIEWED | prev pass |
+| `kernel/src/memory/user.rs` | PARTIALLY REVIEWED | prev pass regions; this pass: Drop and retained-mapping paths |
+| `kernel/src/net/dns.rs` | PARTIALLY REVIEWED | tests now run on host; codec not re-read |
+| `kernel/src/net/mod.rs` | PARTIALLY REVIEWED | socket id/generation only; found S2 aliasing |
+| `kernel/src/panic.rs` | NOT REVIEWED |  |
+| `kernel/src/panic_screen.rs` | NOT REVIEWED |  |
+| `kernel/src/power.rs` | NOT REVIEWED |  |
+| `kernel/src/process.rs` | PARTIALLY REVIEWED | this pass: exec_process, load_image, release_sockets, syscall epilogue, switch/deliver, housekeeping, end_group; not the whole file |
+| `kernel/src/process/event.rs` | FULLY REVIEWED | this pass: every function; found stale epoll interest, ADD of Shm |
+| `kernel/src/process/ksched.rs` | PARTIALLY REVIEWED | this pass: complete_fs_job and Exec outcome |
+| `kernel/src/process/local.rs` | SUBSTANTIALLY REVIEWED | this pass: sendmsg/recvmsg/close/queue paths and selftest; found bogus-EOF on queued rights |
+| `kernel/src/process/posix.rs` | PARTIALLY REVIEWED | this pass: execve, close/dup, read/write for pipe/event/socket; found missing eventfd wake |
+| `kernel/src/process/signal.rs` | PARTIALLY REVIEWED | this pass: send_to, deliver, sigreturn; found sigreturn clobbering rax |
+| `kernel/src/process/sockets.rs` | SUBSTANTIALLY REVIEWED | this pass: sendmsg, recvmsg, send/recv, poll, flag handling; found leak, ignored MSG flags |
+| `kernel/src/sync.rs` | NOT REVIEWED |  |
+| `kernel/src/sysinfo.rs` | NOT REVIEWED |  |
+| `kernel/src/time.rs` | NOT REVIEWED |  |
+| `kernel/src/ui/cursor.rs` | NOT REVIEWED |  |
+| `kernel/src/ui/glass.rs` | NOT REVIEWED |  |
+| `kernel/src/ui/icons.rs` | NOT REVIEWED |  |
+| `kernel/src/ui/menu.rs` | NOT REVIEWED |  |
+| `kernel/src/ui/mod.rs` | NOT REVIEWED |  |
+| `kernel/src/ui/theme.rs` | NOT REVIEWED |  |
+| `kernel/src/ui/wallpaper.rs` | NOT REVIEWED |  |
+| `kernel/src/ui/widgets.rs` | NOT REVIEWED |  |
+| `kernel/src/wm/mod.rs` | PARTIALLY REVIEWED | close/grab/drag paths read; S3 exercised by the interactions scenario, not reproduced |
+| `kernel/src/wm/window.rs` | NOT REVIEWED |  |
+| `tools/tigermc-export/src/main.rs` | NOT REVIEWED |  |
+| `userland/cxx/cxxrt.cpp` | NOT REVIEWED |  |
+| `userland/libc/include/arpa/inet.h` | NOT REVIEWED |  |
+| `userland/libc/include/assert.h` | NOT REVIEWED |  |
+| `userland/libc/include/ctype.h` | NOT REVIEWED |  |
+| `userland/libc/include/dirent.h` | NOT REVIEWED |  |
+| `userland/libc/include/errno.h` | NOT REVIEWED |  |
+| `userland/libc/include/fcntl.h` | NOT REVIEWED |  |
+| `userland/libc/include/inttypes.h` | NOT REVIEWED |  |
+| `userland/libc/include/limits.h` | NOT REVIEWED |  |
+| `userland/libc/include/locale.h` | NOT REVIEWED |  |
+| `userland/libc/include/math.h` | NOT REVIEWED |  |
+| `userland/libc/include/netdb.h` | NOT REVIEWED |  |
+| `userland/libc/include/netinet/in.h` | NOT REVIEWED |  |
+| `userland/libc/include/poll.h` | NOT REVIEWED |  |
+| `userland/libc/include/pthread.h` | NOT REVIEWED |  |
+| `userland/libc/include/sched.h` | NOT REVIEWED |  |
+| `userland/libc/include/semaphore.h` | NOT REVIEWED |  |
+| `userland/libc/include/setjmp.h` | NOT REVIEWED |  |
+| `userland/libc/include/signal.h` | NOT REVIEWED |  |
+| `userland/libc/include/spawn.h` | NOT REVIEWED |  |
+| `userland/libc/include/stdio.h` | NOT REVIEWED |  |
+| `userland/libc/include/stdlib.h` | NOT REVIEWED |  |
+| `userland/libc/include/string.h` | NOT REVIEWED |  |
+| `userland/libc/include/strings.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/epoll.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/eventfd.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/mman.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/socket.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/stat.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/time.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/types.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/uio.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/un.h` | NOT REVIEWED |  |
+| `userland/libc/include/sys/wait.h` | NOT REVIEWED |  |
+| `userland/libc/include/tiger/cdefs.h` | NOT REVIEWED |  |
+| `userland/libc/include/tiger/syscall.h` | NOT REVIEWED |  |
+| `userland/libc/include/tiger/tiger.h` | NOT REVIEWED |  |
+| `userland/libc/include/time.h` | NOT REVIEWED |  |
+| `userland/libc/include/unistd.h` | NOT REVIEWED |  |
+| `userland/libc/include/wchar.h` | NOT REVIEWED |  |
+| `userland/libc/src/ctype.c` | NOT REVIEWED |  |
+| `userland/libc/src/event.c` | NOT REVIEWED |  |
+| `userland/libc/src/format.c` | NOT REVIEWED |  |
+| `userland/libc/src/internal.h` | NOT REVIEWED |  |
+| `userland/libc/src/lock.c` | NOT REVIEWED |  |
+| `userland/libc/src/lock.h` | NOT REVIEWED |  |
+| `userland/libc/src/malloc.c` | NOT REVIEWED |  |
+| `userland/libc/src/math.c` | NOT REVIEWED |  |
+| `userland/libc/src/misc.c` | NOT REVIEWED |  |
+| `userland/libc/src/mman.c` | NOT REVIEWED |  |
+| `userland/libc/src/pthread.c` | NOT REVIEWED |  |
+| `userland/libc/src/semaphore.c` | NOT REVIEWED |  |
+| `userland/libc/src/shm.c` | NOT REVIEWED |  |
+| `userland/libc/src/signal.c` | NOT REVIEWED |  |
+| `userland/libc/src/socket.c` | PARTIALLY REVIEWED | this pass: send/recv/sendmsg wrapper flags |
+| `userland/libc/src/start.c` | NOT REVIEWED |  |
+| `userland/libc/src/stdio.c` | NOT REVIEWED |  |
+| `userland/libc/src/stdlib.c` | NOT REVIEWED |  |
+| `userland/libc/src/string.c` | NOT REVIEWED |  |
+| `userland/libc/src/sys.c` | NOT REVIEWED |  |
+| `userland/libc/src/time.c` | NOT REVIEWED |  |
+| `userland/programs/args.c` | NOT REVIEWED |  |
+| `userland/programs/badptr.c` | NOT REVIEWED |  |
+| `userland/programs/bench.c` | NOT REVIEWED |  |
+| `userland/programs/cachetest.c` | NOT REVIEWED |  |
+| `userland/programs/cat.c` | NOT REVIEWED |  |
+| `userland/programs/check.h` | NOT REVIEWED |  |
+| `userland/programs/count.c` | NOT REVIEWED |  |
+| `userland/programs/crash.c` | NOT REVIEWED |  |
+| `userland/programs/cxxrt.cpp` | NOT REVIEWED |  |
+| `userland/programs/execchild.c` | NOT REVIEWED |  |
+| `userland/programs/exectest.c` | NOT REVIEWED |  |
+| `userland/programs/exitcode.c` | NOT REVIEWED |  |
+| `userland/programs/fdleak.c` | NOT REVIEWED |  |
+| `userland/programs/fdpass.c` | NOT REVIEWED |  |
+| `userland/programs/fdtest.c` | NOT REVIEWED |  |
+| `userland/programs/fileio.c` | NOT REVIEWED |  |
+| `userland/programs/fmt.c` | NOT REVIEWED |  |
+| `userland/programs/forktest.c` | NOT REVIEWED |  |
+| `userland/programs/gen.c` | NOT REVIEWED |  |
+| `userland/programs/greet.c` | NOT REVIEWED |  |
+| `userland/programs/heap.c` | NOT REVIEWED |  |
+| `userland/programs/hello.c` | NOT REVIEWED |  |
+| `userland/programs/httpget.c` | NOT REVIEWED |  |
+| `userland/programs/iowait.c` | NOT REVIEWED |  |
+| `userland/programs/ip.c` | NOT REVIEWED |  |
+| `userland/programs/isolation.c` | NOT REVIEWED |  |
+| `userland/programs/lowmem.c` | NOT REVIEWED |  |
+| `userland/programs/misc.c` | NOT REVIEWED |  |
+| `userland/programs/mmaptest.c` | NOT REVIEWED |  |
+| `userland/programs/nettest.c` | NOT REVIEWED |  |
+| `userland/programs/nslookup.c` | NOT REVIEWED |  |
+| `userland/programs/persist.c` | NOT REVIEWED |  |
+| `userland/programs/ping.c` | NOT REVIEWED |  |
+| `userland/programs/printenv.c` | NOT REVIEWED |  |
+| `userland/programs/pthread_exit.c` | NOT REVIEWED |  |
+| `userland/programs/pthreads.c` | NOT REVIEWED |  |
+| `userland/programs/readline.c` | NOT REVIEWED |  |
+| `userland/programs/runner.c` | NOT REVIEWED |  |
+| `userland/programs/shmtest.c` | NOT REVIEWED |  |
+| `userland/programs/sigtest.c` | NOT REVIEWED |  |
+| `userland/programs/sleeper.c` | NOT REVIEWED |  |
+| `userland/programs/sleeper_small.c` | NOT REVIEWED |  |
+| `userland/programs/threads.c` | NOT REVIEWED |  |
+| `userland/programs/unixsockettest.c` | NOT REVIEWED |  |
+| `userland/programs/upper.c` | NOT REVIEWED |  |
+| `userland/programs/vmtest.c` | NOT REVIEWED |  |
+| `userland/programs/wc.c` | NOT REVIEWED |  |
+| `userspace/build.rs` | NOT REVIEWED |  |
+| `userspace/src/cap_test.rs` | NOT REVIEWED |  |
+| `userspace/src/dir_page_test.rs` | NOT REVIEWED |  |
+| `userspace/src/exhaust_test.rs` | NOT REVIEWED |  |
+| `userspace/src/fault_null.rs` | NOT REVIEWED |  |
+| `userspace/src/fault_nx.rs` | NOT REVIEWED |  |
+| `userspace/src/fault_privileged.rs` | NOT REVIEWED |  |
+| `userspace/src/fault_syscall.rs` | NOT REVIEWED |  |
+| `userspace/src/fault_test.rs` | NOT REVIEWED |  |
+| `userspace/src/fault_write.rs` | NOT REVIEWED |  |
+| `userspace/src/fpu_probe.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_attach_fault.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_bench.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_destroy_probe.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_flood.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_probe.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_probe_child.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_probe_support.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_stress.rs` | NOT REVIEWED |  |
+| `userspace/src/gui_stress_child.rs` | NOT REVIEWED |  |
+| `userspace/src/hostile.rs` | NOT REVIEWED |  |
+| `userspace/src/io_load.rs` | NOT REVIEWED |  |
+| `userspace/src/io_stress.rs` | NOT REVIEWED |  |
+| `userspace/src/io_stress_child.rs` | NOT REVIEWED |  |
+| `userspace/src/memprobe.rs` | NOT REVIEWED |  |
+| `userspace/src/platform_demo.rs` | NOT REVIEWED |  |
+| `userspace/src/storage_test.rs` | NOT REVIEWED |  |
+| `userspace/src/surface_probe.rs` | NOT REVIEWED |  |
+| `userspace/src/surface_probe_child.rs` | NOT REVIEWED |  |
+| `userspace/src/syscall_test.rs` | NOT REVIEWED |  |
+| `userspace/src/tick_probe.rs` | NOT REVIEWED |  |
+| `userspace/src/tiger_about.rs` | NOT REVIEWED |  |
+| `userspace/src/tiger_files.rs` | NOT REVIEWED |  |
+| `userspace/src/tiger_notes.rs` | NOT REVIEWED |  |
+| `userspace/src/tiger_processes.rs` | NOT REVIEWED |  |
+| `userspace/src/tiger_settings.rs` | NOT REVIEWED |  |
+| `userspace/src/tiger_status.rs` | NOT REVIEWED |  |
+| `userspace/src/tiger_terminal.rs` | NOT REVIEWED |  |
+| `userspace/src/worker.rs` | NOT REVIEWED |  |
+| `userspace/src/worker_a.rs` | NOT REVIEWED |  |
+| `userspace/src/worker_b.rs` | NOT REVIEWED |  |
+| `xtask/src/cbuild.rs` | NOT REVIEWED |  |
+| `xtask/src/cports.rs` | NOT REVIEWED |  |
+| `xtask/src/ctest.rs` | NOT REVIEWED |  |
+| `xtask/src/gui_fault.rs` | NOT REVIEWED |  |
+| `xtask/src/image.rs` | NOT REVIEWED |  |
+| `xtask/src/limine.rs` | NOT REVIEWED |  |
+| `xtask/src/main.rs` | NOT REVIEWED |  |
+| `xtask/src/native.rs` | NOT REVIEWED |  |
+| `xtask/src/nettest.rs` | NOT REVIEWED |  |
+| `xtask/src/prune.rs` | NOT REVIEWED |  |
+| `xtask/src/qemu.rs` | NOT REVIEWED |  |
+| `xtask/src/scenario.rs` | NOT REVIEWED |  |
+| `xtask/src/scenario02.rs` | NOT REVIEWED |  |
+| `xtask/src/scenario03.rs` | NOT REVIEWED |  |
+| `xtask/src/scenario04.rs` | NOT REVIEWED |  |
+| `xtask/src/scenario05.rs` | NOT REVIEWED |  |
+| `xtask/src/smoke.rs` | NOT REVIEWED |  |
+| `xtask/src/stress.rs` | NOT REVIEWED |  |
+| `xtask/src/util.rs` | NOT REVIEWED |  |

@@ -707,6 +707,17 @@ releases them. Descriptors are only passed within a process tree that already
 shares the socket: there are no credentials, no pid passing and no
 `SCM_CREDENTIALS` (refused with `EOPNOTSUPP`).
 
+Per-call flags (`SEND` and `RECV` in `r10`, `SENDMSG` and `RECVMSG` in `rdx`)
+combine only `MSG_DONTWAIT` (0x40, this call does not block) and `MSG_NOSIGNAL`
+(0x4000, no `SIGPIPE`); any other bit is `EOPNOTSUPP`. Until the 1.2 hardening
+pass the kernel read these from the description's flags instead and so ignored
+both. A plain `read`/`recv` (no control buffer) that consumes the byte a
+descriptor travelled with closes that descriptor, as POSIX specifies; descriptors
+beyond the control buffer are closed and `MSG_CTRUNC` is set. A socket that is
+reachable only through descriptors queued in unreachable sockets (a socket sent
+through its own peer, or two pairs exchanging ends) is collected by the kernel
+when a descriptor is closed, so such cycles cannot pin endpoint slots.
+
 Feature bit 19 is `DESCRIPTOR_PASSING`. Guest checks: `fdpass` (file, socket and
 cross-process passing, shared offset, `EBADF`/`EOPNOTSUPP` refusals, and an
 open-description count that does not grow when unread descriptors are dropped
@@ -757,7 +768,14 @@ Level-triggered entries are reported on every wait while they remain ready.
 `EPOLLET` entries are reported only when their readiness changes (the kernel
 remembers what it last reported), and `EPOLLONESHOT` disables the entry after one
 report. A descriptor closed while registered is silently dropped, as Linux does.
-A set is bound to the process that created it: registrations name descriptor
+A registration belongs to the open-file *description* the number named when it
+was added, not to the number: closing a registered descriptor and reusing its
+number for another object drops the old interest instead of applying it to the
+new object, and `EPOLL_CTL_ADD` of the reused number succeeds. A shared-memory
+descriptor cannot be registered (`EPERM`). `EPOLLET` is derived from the change in
+readiness between two scans, so a level that is consumed and refilled between
+two waits without the scan seeing the lower level is not reported again; this is a
+known limitation. A set is bound to the process that created it: registrations name descriptor
 numbers of that process, so `epoll_ctl`/`epoll_wait` from another process return
 `EPERM`, and a readiness set cannot be registered in another set (`EINVAL`).
 Limits: 32 sets, 64 counters and 128 registrations per set; `ENFILE`/`ENOSPC`

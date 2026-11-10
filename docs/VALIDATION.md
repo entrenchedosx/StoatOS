@@ -851,3 +851,25 @@ To debug a userspace fault with symbols, build with
 Work is committed in logical steps on `main` with the code matching what was
 tested; see `git log`. `scripts/package.py` and `scripts/commit-verified.ps1` are the
 previous agent's helpers; the commit script is superseded by these commits.
+
+
+## Pass 2 matrix (tree `17ba6de`, QEMU TCG, logs in `build/p2/`)
+
+| Check | Result |
+| --- | --- |
+| fmt; Clippy kernel default, `legacy-desktop`, `fault-test-gui-attach` | clean |
+| `cargo xtask test` | 399 passed, 0 failed |
+| debug and release build, cbuild | pass |
+| `ctest` 512 / 128 / release 512 | 61/61 each |
+| `smoke` legacy | 94/94 |
+| `smoke02` 512 / 128 | 150/150 each |
+| `ux` 512 / 128 | 135/135 each |
+| `interactions` x3 | 113/113 each |
+| `gui-fault` / `disk-fault` | 47/47 / 151/151 |
+| `smoke --fault pagefault / stack-overflow / oom` | 8/8 each |
+| `visual` / `nettest` | 5/5 / 7/7 |
+
+Initial failures during the pass (kept in `build/`): `fdtest` SIGPIPE status, `sigtest`
+spawn (rax clobber), and each new test failing against the old kernel as described
+in the audit. The matrix ran once on the final tree with no failures; the
+`interactions` repeat is 3 runs, not a proof the S3 flake is gone.
