@@ -45,6 +45,10 @@ struct CachedFile {
     size: u64,
     pages: Vec<Option<CachedPage>>,
     mappings: u32,
+    /// A truncation, removal or rename is in progress. No new mapping may be
+    /// created and the file may not be evicted until it ends, so "nobody maps
+    /// this file" stays true between the check and the change (TOS-1.2-S1).
+    exclusive: bool,
 }
 
 struct Cache {
@@ -85,7 +89,10 @@ impl Cache {
     /// so a crash or pressure cannot silently discard unpersisted data.
     fn make_room(&mut self, wanted: usize) -> bool {
         while self.cached_pages + wanted > MAX_CACHE_PAGES {
-            let candidate = self.files.iter().position(|file| file.mappings == 0 && file.pages.iter().flatten().all(|page| !page.dirty));
+            let candidate = self
+                .files
+                .iter()
+                .position(|file| file.mappings == 0 && !file.exclusive && file.pages.iter().flatten().all(|page| !page.dirty));
             match candidate {
                 Some(index) => self.drop_file(index),
                 None => return false,
@@ -155,7 +162,7 @@ pub fn install(path: &str, data: &[u8]) -> Option<CacheId> {
     let id = cache.next_id;
     cache.next_id = cache.next_id.checked_add(1)?;
     cache.cached_pages += count;
-    cache.files.push(CachedFile { id, path: path.into(), size: data.len() as u64, pages, mappings: 0 });
+    cache.files.push(CachedFile { id, path: path.into(), size: data.len() as u64, pages, mappings: 0, exclusive: false });
     Some(CacheId(id))
 }
 
@@ -183,6 +190,9 @@ pub fn retain(id: CacheId) -> bool {
     let mut cache = CACHE.lock();
     let Some(index) = cache.index(id) else { return false };
     let Some(file) = cache.files.get_mut(index) else { return false };
+    if file.exclusive {
+        return false;
+    }
     file.mappings = match file.mappings.checked_add(1) {
         Some(value) => value,
         None => return false,
@@ -304,6 +314,31 @@ pub fn write(id: CacheId, data: &[u8], offset: u64) -> Option<usize> {
     }
     file.size = file.size.max(end);
     Some(data.len())
+}
+
+/// Claims the file for a truncation, removal or rename. Succeeds only while no
+/// shared mapping exists, and from then until [`end_exclusive`] no mapping can
+/// be created, so the caller may change the file without a mapping appearing
+/// between its check and its change. Returns false if the file is mapped or
+/// already claimed.
+pub fn begin_exclusive(id: CacheId) -> bool {
+    let mut cache = CACHE.lock();
+    let Some(index) = cache.index(id) else { return false };
+    let file = &mut cache.files[index];
+    if file.mappings != 0 || file.exclusive {
+        return false;
+    }
+    file.exclusive = true;
+    true
+}
+
+/// Ends the claim made by [`begin_exclusive`]. A file that was dropped in the
+/// meantime has nothing to release.
+pub fn end_exclusive(id: CacheId) {
+    let mut cache = CACHE.lock();
+    if let Some(index) = cache.index(id) {
+        cache.files[index].exclusive = false;
+    }
 }
 
 /// True while a shared mapping can still reach this file's cache frames.

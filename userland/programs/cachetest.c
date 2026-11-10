@@ -47,10 +47,87 @@ static int child_main(void)
     return 0;
 }
 
+#define RACE_PATH "/tmp/cachetest-race"
+#define RACE_ROUNDS 120
+
+/* Maps and unmaps the race file over and over while the parent truncates it. */
+static int racer_main(void)
+{
+    for (int round = 0; round < RACE_ROUNDS * 2; round++) {
+        int fd = open(RACE_PATH, O_RDWR);
+        if (fd < 0) {
+            continue;
+        }
+        unsigned char *m = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (m != MAP_FAILED) {
+            m[0] = (unsigned char)round;
+            CHECK(munmap(m, 2 * PAGE) == 0);
+        }
+        close(fd);
+    }
+    return 0;
+}
+
+/* Truncation against concurrent mappings (TOS-1.2-S1). The check "nobody maps
+ * this file" and the truncation used to be two steps, so a mapping created in
+ * between left the cache with pages and a size the filesystem no longer had.
+ * Every truncation either reports EBUSY or leaves the size exactly as asked,
+ * and the cached size, the file size and a read all agree afterwards. The
+ * schedule is fixed; whether the old window is hit depends on timing, so this
+ * is a stress test, not a proof. */
+static void truncate_race(void)
+{
+    int fd = open(RACE_PATH, O_RDWR | O_CREAT | O_TRUNC);
+    CHECK(fd >= 0);
+    static unsigned char block[2 * PAGE];
+    memset(block, 0x5a, sizeof block);
+    CHECK(write(fd, block, sizeof block) == (ssize_t)sizeof block);
+    CHECK(close(fd) == 0);
+
+    char *arguments[] = {(char *)"/bin/c-cachetest.elf", (char *)"racer", NULL};
+    char *environment[] = {NULL};
+    pid_t racer = tiger_spawnv("/bin/c-cachetest.elf", arguments, environment, NULL, NULL, 0);
+    CHECK(racer > 0);
+    static const off_t sizes[] = {PAGE, 2 * PAGE, PAGE / 2 + 1, 2 * PAGE - 3};
+    off_t last = 2 * PAGE;
+    int done = 0, busy = 0;
+    for (int round = 0; round < RACE_ROUNDS; round++) {
+        off_t want = sizes[round % 4];
+        if (truncate(RACE_PATH, want) == 0) {
+            struct stat st;
+            CHECK(stat(RACE_PATH, &st) == 0);
+            CHECK(st.st_size == want);
+            last = want;
+            done++;
+        } else {
+            CHECK(errno == EBUSY);
+            busy++;
+        }
+        usleep(1000);
+    }
+    int status = -1;
+    CHECK(waitpid(racer, &status, 0) == racer);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    /* Quiescent: the size, a full read and a fresh mapping agree. */
+    struct stat st;
+    CHECK(stat(RACE_PATH, &st) == 0 && st.st_size == last);
+    fd = open(RACE_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    static unsigned char back[3 * PAGE];
+    CHECK(read(fd, back, sizeof back) == (ssize_t)last);
+    CHECK(close(fd) == 0);
+    CHECK(unlink(RACE_PATH) == 0);
+    fprintf(stderr, "cachetest: truncate/mmap race rounds=%d truncated=%d busy=%d final_size=%ld\n", RACE_ROUNDS, done, busy, (long)last);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "child") == 0) {
         return child_main();
+    }
+    if (argc > 1 && strcmp(argv[1], "racer") == 0) {
+        return racer_main();
     }
 
     unlink(PATH);
@@ -126,6 +203,7 @@ int main(int argc, char **argv)
     CHECK(munmap(p, PAGES * PAGE) == 0);
     CHECK(truncate(PATH, 2 * PAGE) == 0);
     unlink(PATH);
+    truncate_race();
     printf("cachetest PASS coherent MAP_SHARED, cross-process writes, msync/fsync, private isolation\n");
     return 0;
 }

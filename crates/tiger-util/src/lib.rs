@@ -6,6 +6,12 @@
 
 extern crate alloc;
 
+/// The kernel's DNS codec is pure and has no kernel dependencies; the kernel
+/// binary has no test harness, so its unit tests run from here (TOS-1.2-T1).
+#[cfg(test)]
+#[path = "../../../kernel/src/net/dns.rs"]
+mod kernel_dns;
+
 pub mod acpi;
 pub mod align;
 pub mod assoc;

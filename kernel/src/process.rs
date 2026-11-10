@@ -409,6 +409,11 @@ impl Scheduler {
         if active {
             self.retired.try_reserve(1).map_err(|_| ENOMEM)?;
         }
+        // Everything that can still fail is decided before the commit point: a
+        // descriptor table that cannot be read must leave the caller untouched,
+        // not half-exec'd.
+        let close_on_exec: Vec<u64> =
+            self.tasks[leader].fds.as_deref().ok_or(EBADF)?.iter().filter(|(_, entry)| entry.cloexec).map(|(fd, _)| fd as u64).collect();
         // The commit point: nothing below can fail.
         let previous = self.tasks[leader].space.replace(loaded.space).expect("space checked above");
         if active {
@@ -416,8 +421,6 @@ impl Scheduler {
         } else {
             drop(previous);
         }
-        let close_on_exec: Vec<u64> =
-            self.tasks[leader].fds.as_deref().ok_or(EBADF)?.iter().filter(|(_, entry)| entry.cloexec).map(|(fd, _)| fd as u64).collect();
         let mut closed = false;
         {
             let Scheduler { files, tasks, .. } = self;
