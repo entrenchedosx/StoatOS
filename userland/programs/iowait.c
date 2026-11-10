@@ -171,6 +171,44 @@ static void test_epoll_basic(void)
     close(epoll);
 }
 
+/* A registration belongs to the open description, not to the descriptor number:
+ * closing a registered descriptor and reusing its number for another object must
+ * not carry the old interest over (TOS-1.2-E1). */
+static void test_descriptor_reuse(void)
+{
+    int epoll = epoll_create1(0);
+    CHECK(epoll >= 0);
+    struct epoll_event registration, events[4];
+    memset(&registration, 0, sizeof registration);
+    registration.events = EPOLLIN;
+    registration.data.u64 = 0xDEAD;
+    for (int round = 0; round < 24; round++) {
+        int first[2];
+        CHECK(pipe(first) == 0);
+        CHECK(epoll_ctl(epoll, EPOLL_CTL_ADD, first[0], &registration) == 0);
+        int number = first[0];
+        close(first[0]);
+        close(first[1]);
+        /* The lowest free numbers are reused by the next pipe, with data ready. */
+        int second[2];
+        CHECK(pipe(second) == 0);
+        CHECK(second[0] == number);
+        CHECK(write(second[1], "z", 1) == 1);
+        memset(events, 0, sizeof events);
+        CHECK(epoll_wait(epoll, events, 4, 0) == 0);
+        /* The new object can be registered under the same number. */
+        registration.data.u64 = 0xBEEF;
+        CHECK(epoll_ctl(epoll, EPOLL_CTL_ADD, second[0], &registration) == 0);
+        CHECK(epoll_wait(epoll, events, 4, 0) == 1 && events[0].data.u64 == 0xBEEF);
+        CHECK(epoll_ctl(epoll, EPOLL_CTL_DEL, second[0], NULL) == 0);
+        registration.data.u64 = 0xDEAD;
+        close(second[0]);
+        close(second[1]);
+    }
+    printf("iowait: epoll descriptor reuse=no-stale-interest rounds=24\n");
+    close(epoll);
+}
+
 static void test_edge_triggered(void)
 {
     int epoll = epoll_create1(0);
@@ -255,6 +293,7 @@ int main(void)
 {
     test_event_counter();
     test_epoll_basic();
+    test_descriptor_reuse();
     test_edge_triggered();
     test_timeouts();
     printf("iowait: PASS\n");

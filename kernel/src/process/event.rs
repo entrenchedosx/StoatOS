@@ -19,7 +19,7 @@ use super::posix::Flow;
 use super::{Scheduler, State, local, user_output};
 use crate::sync::SpinLock;
 use crate::time;
-use tiger_fd::Object;
+use tiger_fd::{DescId, Object};
 use tiger_protocol::abi::{
     errno::*,
     event as ev,
@@ -49,6 +49,10 @@ struct Counter {
 #[derive(Clone, Copy)]
 struct Registration {
     fd: u64,
+    /// The open-file description the number named when it was registered. A
+    /// descriptor number can be closed and reused for an unrelated object; the
+    /// registration belongs to the description, so a mismatch means it is stale.
+    desc: DescId,
     events: u32,
     data: u64,
     /// Readiness reported by the previous scan, for edge-triggered entries.
@@ -327,6 +331,10 @@ fn epoll_ctl(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> 
     if matches!(target_object, Object::Epoll { .. }) {
         return Err(EINVAL);
     }
+    if matches!(target_object, Object::Shm { .. }) {
+        return Err(EPERM);
+    }
+    let desc = target.desc;
     let mut sets = SETS.lock();
     let (index, generation) = split(id);
     let Some(set) = sets.get_mut(index).filter(|set| set.active && set.generation == generation) else {
@@ -334,6 +342,11 @@ fn epoll_ctl(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> 
     };
     if set.owner != pid {
         return Err(EPERM);
+    }
+    // An entry for this number whose description is gone belongs to a closed
+    // descriptor, not to the one now holding the number: forget it first.
+    if let Some(position) = set.entries.iter().position(|entry| entry.fd == fd && entry.desc != desc) {
+        set.entries.remove(position);
     }
     let existing = set.entries.iter().position(|entry| entry.fd == fd);
     match op {
@@ -345,12 +358,12 @@ fn epoll_ctl(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> 
                 return Err(ENOSPC);
             }
             set.entries.try_reserve(1).map_err(|_| ENOMEM)?;
-            set.entries.push(Registration { fd, events, data, last: 0 });
+            set.entries.push(Registration { fd, desc, events, data, last: 0 });
         }
         ev::EPOLL_CTL_MOD => {
             let Some(position) = existing else { return Err(ENOENT) };
             // A new interest set starts a new edge history.
-            set.entries[position] = Registration { fd, events, data, last: 0 };
+            set.entries[position] = Registration { fd, desc, events, data, last: 0 };
         }
         ev::EPOLL_CTL_DEL => {
             let Some(position) = existing else { return Err(ENOENT) };
@@ -397,7 +410,8 @@ fn epoll_wait(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u
         }
         for slot in 0..set.entries.len() {
             let entry = set.entries[slot];
-            let report = readiness(s, leader, entry.fd, ev::mask(entry.events));
+            let current_desc = s.tasks[leader].fds.as_deref().and_then(|table| table.get(entry.fd).ok()).map(|fd| fd.desc);
+            let report = if current_desc == Some(entry.desc) { readiness(s, leader, entry.fd, ev::mask(entry.events)) } else { POLLNVAL };
             if report & POLLNVAL != 0 {
                 // The descriptor was closed: forget it, as epoll does.
                 stale.push(slot);
