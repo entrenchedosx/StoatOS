@@ -34,6 +34,7 @@ mod panic;
 mod panic_screen;
 mod power;
 mod process;
+mod random;
 mod sync;
 mod sysinfo;
 mod time;
@@ -84,6 +85,7 @@ pub extern "C" fn kernel_main() -> ! {
 
     arch::pic::init();
     time::init();
+    random::init();
     let apic = arch::apic::init_virtual_wire();
     log::info!("apic", "local APIC {:?}, id {}, version {:#x}", apic.mode, apic.id, apic.version);
     // The PIC masks every line when it is initialised and the local APIC is

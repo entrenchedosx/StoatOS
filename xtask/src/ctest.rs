@@ -39,6 +39,7 @@ const FIRST_BOOT: &[&str] = &[
     "execve",
     "fdpass",
     "iowait",
+    "randtest",
     "unixsockettest",
     "sigtest",
     "sigtest-unhandled",

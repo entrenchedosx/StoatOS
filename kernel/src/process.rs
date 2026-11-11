@@ -1898,6 +1898,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             100 => posix::fsync_call(&mut s, i, leader, [a, b, c, d]),
             101 => s.fork_process(leader, frame).map(|pid| pid as i64),
             102 | 104 | 105 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            110 => random_call(&mut s, a, b, c),
             106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),
@@ -2467,6 +2468,19 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     if reschedule {
         s.switch(frame, false);
     }
+}
+
+/// `GETRANDOM(buffer, length, flags)`: fills the buffer with secure random
+/// bytes. At most [`crate::random::MAX_REQUEST`] bytes per call, no flags;
+/// `EAGAIN` if the generator has not been seeded.
+fn random_call(s: &mut Scheduler, buffer: u64, length: u64, flags: u64) -> Result<i64, i64> {
+    if flags != 0 || length == 0 || length > crate::random::MAX_REQUEST as u64 {
+        return Err(-22);
+    }
+    let mut bytes = [0u8; crate::random::MAX_REQUEST];
+    let bytes = &mut bytes[..length as usize];
+    crate::random::fill(bytes)?;
+    user_output(s, buffer, length, bytes).map(|_| length as i64)
 }
 
 /// Runs only in the desktop task: frees inactive spaces outside IRQ context.

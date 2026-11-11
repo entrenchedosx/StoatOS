@@ -25,6 +25,7 @@ pub mod human;
 pub mod kv;
 pub mod lineedit;
 pub mod notices;
+pub mod random;
 pub mod ringlog;
 pub mod scroll;
 pub mod textbuf;

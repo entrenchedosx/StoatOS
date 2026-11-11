@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 11;
+pub const ABI_MINOR: u32 = 12;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -90,9 +90,11 @@ pub mod syscall {
     pub const EPOLL_CTL: u64 = 108;
     /// Waits for ready descriptors registered with an epoll instance (ABI 1.11).
     pub const EPOLL_WAIT: u64 = 109;
+    /// Fills a buffer with cryptographically secure random bytes (ABI 1.12).
+    pub const GETRANDOM: u64 = 110;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 53] = [
+    pub const ALL: [(&str, u64); 54] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -146,6 +148,7 @@ pub mod syscall {
         ("EPOLL_CREATE", EPOLL_CREATE),
         ("EPOLL_CTL", EPOLL_CTL),
         ("EPOLL_WAIT", EPOLL_WAIT),
+        ("GETRANDOM", GETRANDOM),
     ];
 }
 
@@ -400,6 +403,8 @@ pub mod feature {
     pub const DESCRIPTOR_PASSING: u64 = 1 << 19;
     /// `EVENTFD`, `EPOLL_CREATE`, `EPOLL_CTL` and `EPOLL_WAIT` (ABI 1.11).
     pub const EVENT_DRIVEN_IO: u64 = 1 << 20;
+    /// `GETRANDOM` returns secure random bytes (ABI 1.12).
+    pub const SECURE_RANDOM: u64 = 1 << 21;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -420,7 +425,8 @@ pub mod feature {
         | UNIX_SOCKETS
         | PROCESS_EXEC
         | DESCRIPTOR_PASSING
-        | EVENT_DRIVEN_IO;
+        | EVENT_DRIVEN_IO
+        | SECURE_RANDOM;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -597,8 +603,8 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 11));
-        assert_eq!(info.features.count_ones(), 21);
+        assert_eq!((info.major, info.minor), (1, 12));
+        assert_eq!(info.features.count_ones(), 22);
     }
 
     #[test]
