@@ -1,0 +1,40 @@
+[package]
+name = "{{name}}"
+version = "0.1.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+# A TigerOS app is a standalone Cargo package: it is not part of any workspace.
+[workspace]
+
+# The app's testable logic lives in a library so it can be unit-tested on the
+# development machine; the TigerOS program in src/main.rs only draws and
+# forwards events.
+[lib]
+name = "{{crate}}_logic"
+path = "src/lib.rs"
+
+[[bin]]
+name = "{{name}}"
+path = "src/main.rs"
+test = false
+bench = false
+
+# The TigerOS SDK, by path (see tiger-app.toml).
+[dependencies]
+tiger-rt = { path = "{{sdk}}/crates/tiger-rt" }
+tiger-ui = { path = "{{sdk}}/crates/tiger-ui" }
+tiger-gfx = { path = "{{sdk}}/crates/tiger-gfx" }
+
+[profile.dev]
+opt-level = 2
+debug = false
+panic = "abort"
+overflow-checks = true
+
+[profile.release]
+opt-level = 3
+lto = false
+debug = false
+panic = "abort"

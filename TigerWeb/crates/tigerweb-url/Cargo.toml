@@ -1,0 +1,10 @@
+[package]
+name = "tigerweb-url"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "URL parsing, normalisation and reference resolution for TigerWeb"
+
+[dependencies]

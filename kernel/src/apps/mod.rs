@@ -8,6 +8,7 @@
 pub mod about;
 pub mod browser;
 pub mod files;
+pub mod installer;
 pub mod notes;
 pub mod remote;
 pub mod settings;
@@ -37,10 +38,24 @@ pub enum AppKind {
     About,
     Status,
     Browser,
+    Installer,
 }
 
 impl AppKind {
-    pub const ALL: [AppKind; 7] =
+    pub const ALL: [AppKind; 8] = [
+        AppKind::Terminal,
+        AppKind::Files,
+        AppKind::Notes,
+        AppKind::Settings,
+        AppKind::About,
+        AppKind::Status,
+        AppKind::Browser,
+        AppKind::Installer,
+    ];
+    /// The applications that get a desktop icon: every built-in except the
+    /// installer, which is opened by Files and the launcher. (Eight icons also
+    /// would not fit in the icon column.)
+    pub const DESKTOP: [AppKind; 7] =
         [AppKind::Terminal, AppKind::Files, AppKind::Notes, AppKind::Settings, AppKind::About, AppKind::Status, AppKind::Browser];
 
     pub fn name(self) -> &'static str {
@@ -52,6 +67,7 @@ impl AppKind {
             Self::About => "Tiger About",
             Self::Status => "Tiger Processes",
             Self::Browser => "Tiger Browser",
+            Self::Installer => "Tiger Apps",
         }
     }
 
@@ -65,6 +81,7 @@ impl AppKind {
             Self::About => "tiger-about",
             Self::Status => "tiger-processes",
             Self::Browser => "tiger-browser",
+            Self::Installer => "tiger-installer",
         }
     }
 
@@ -78,6 +95,7 @@ impl AppKind {
             Self::About => "System information",
             Self::Status => "Processes and userspace messages",
             Self::Browser => "Browse the web",
+            Self::Installer => "Install and remove applications",
         }
     }
 
@@ -90,6 +108,7 @@ impl AppKind {
             Self::About => AppIcon::About,
             Self::Status => AppIcon::Processes,
             Self::Browser => AppIcon::Browser,
+            Self::Installer => AppIcon::Package,
         }
     }
 
@@ -103,6 +122,7 @@ impl AppKind {
             Self::About => Size::new(560, 470),
             Self::Status => Size::new(800, 470),
             Self::Browser => Size::new(980, 640),
+            Self::Installer => Size::new(640, 460),
         }
     }
 
@@ -116,6 +136,7 @@ impl AppKind {
             Self::About => Size::new(480, 380),
             Self::Status => Size::new(460, 260),
             Self::Browser => Size::new(520, 360),
+            Self::Installer => Size::new(520, 380),
         }
     }
 
@@ -129,6 +150,7 @@ impl AppKind {
             Self::About => Box::new(about::About::new()),
             Self::Status => Box::new(status::Status::new()),
             Self::Browser => Box::new(browser::Browser::new(arg)),
+            Self::Installer => Box::new(installer::Installer::new(arg)),
         }
     }
 }

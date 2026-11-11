@@ -1,0 +1,91 @@
+//! {{title}}: a TigerOS window with a button.
+//!
+//! Everything here uses the public SDK: `tiger_rt` (system calls), `tiger_ui`
+//! (windows and events) and `tiger_gfx` (drawing). The loop is the whole
+//! program: wait for events, update state, redraw, present.
+#![no_std]
+#![no_main]
+
+use {{crate}}_logic::Counter;
+use tiger_gfx::color::Color;
+use tiger_gfx::fonts::{INTER_REGULAR_13, INTER_SEMIBOLD_20};
+use tiger_gfx::geom::{Point, Rect};
+use tiger_rt as rt;
+use tiger_ui::input::{Button, Key, PointerKind};
+use tiger_ui::{UiEvent, Window};
+
+rt::entry!(main);
+
+const BUTTON: Rect = Rect { x: 40, y: 150, w: 160, h: 40 };
+
+fn paint(window: &mut Window, counter: &Counter, hover: bool) {
+    let size = window.size();
+    let mut canvas = window.canvas();
+    canvas.clear(Color::rgb(30, 34, 42));
+    canvas.draw_text(&INTER_SEMIBOLD_20, Point::new(40, 36), "{{title}}", Color::WHITE);
+    canvas.draw_text(&INTER_REGULAR_13, Point::new(40, 76), &counter.label(), Color::rgb(198, 204, 216));
+    canvas.draw_text(&INTER_REGULAR_13, Point::new(40, 100), "Click the button, or press Enter. Esc closes.", Color::rgb(150, 158, 174));
+    canvas.fill_rounded_rect(BUTTON, 8, if hover { Color::rgb(240, 180, 70) } else { Color::rgb(232, 166, 54) });
+    canvas.draw_text(&INTER_REGULAR_13, Point::new(BUTTON.x + 44, BUTTON.y + 12), "Click me", Color::rgb(30, 22, 8));
+    canvas.hline(40, size.h - 40, size.w - 80, Color::rgb(68, 74, 86));
+}
+
+fn main() -> ! {
+    // Refuse to run on a system older than the one this was built for.
+    if rt::version() != Ok(rt::ABI_VERSION) {
+        rt::print("{{name}}: unsupported TigerOS interface version\n");
+        rt::exit(1);
+    }
+    // `app_kind::ABOUT` is the window identity for apps without special
+    // privileges: it grants nothing.
+    let mut window = match Window::create("{{title}}", 480, 320, rt::protocol::app_kind::ABOUT) {
+        Ok(window) => window,
+        Err(error) => {
+            rt::print("{{name}}: cannot create a window\n");
+            rt::exit(error.0.unsigned_abs() as usize);
+        }
+    };
+    let mut counter = Counter::default();
+    let mut hover = false;
+    paint(&mut window, &counter, hover);
+    let _ = window.present();
+    rt::print("{{name}} WINDOW 480x320\n");
+    loop {
+        let mut redraw = false;
+        while let Ok(Some(event)) = window.poll_event() {
+            match event {
+                UiEvent::Close => rt::exit(0),
+                UiEvent::Pointer(pointer) => {
+                    let inside = BUTTON.contains(Point::new(pointer.x, pointer.y));
+                    if inside != hover {
+                        hover = inside;
+                        redraw = true;
+                    }
+                    if inside && pointer.kind == PointerKind::ButtonDown(Button::Left) {
+                        counter.click();
+                        rt::print("{{name}} CLICK\n");
+                        redraw = true;
+                    }
+                }
+                UiEvent::Key(key) if key.pressed => match key.key {
+                    Key::Enter => {
+                        counter.click();
+                        redraw = true;
+                    }
+                    Key::Escape => rt::exit(0),
+                    _ => {}
+                },
+                UiEvent::Resized(size) => {
+                    let _ = window.resize_surface(size);
+                    redraw = true;
+                }
+                _ => {}
+            }
+        }
+        if redraw {
+            paint(&mut window, &counter, hover);
+            let _ = window.present();
+        }
+        let _ = window.wait(1000);
+    }
+}

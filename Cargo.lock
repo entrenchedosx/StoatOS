@@ -1167,6 +1167,8 @@ dependencies = [
  "sha2",
  "tiger-gfx",
  "tiger-input",
+ "tiger-pkg",
+ "tiger-protocol",
  "tiger-rt",
  "tiger-ui",
  "tiger-util",
@@ -1217,10 +1219,20 @@ dependencies = [
  "tiger-fd",
  "tiger-gfx",
  "tiger-input",
+ "tiger-pkg",
  "tiger-protocol",
  "tiger-util",
  "tiger-vfs",
  "x86_64",
+]
+
+[[package]]
+name = "tiger-pkg"
+version = "0.4.0"
+dependencies = [
+ "sha2",
+ "tiger-elf",
+ "tiger-vfs",
 ]
 
 [[package]]
@@ -1462,6 +1474,9 @@ dependencies = [
  "rustls-rustcrypto",
  "sha2",
  "tar",
+ "tiger-elf",
+ "tiger-pkg",
+ "tiger-protocol",
  "tiger-vfs",
 ]
 

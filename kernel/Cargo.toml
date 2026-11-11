@@ -40,6 +40,7 @@ tiger-fd = { path = "../crates/tiger-fd" }
 tiger-gfx = { path = "../crates/tiger-gfx" }
 tiger-input = { path = "../crates/tiger-input" }
 tiger-vfs = { path = "../crates/tiger-vfs" }
+tiger-pkg = { path = "../crates/tiger-pkg" }
 tiger-util = { path = "../crates/tiger-util" }
 x86_64 = { version = "0.15.5", default-features = false, features = ["instructions"] }
 linked_list_allocator = { version = "0.10.6", default-features = false }

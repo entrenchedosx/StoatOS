@@ -264,3 +264,7 @@ WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
 
 
 HTTPS: Tiger Browser now loads https:// pages with certificate verification (WORKING AND GUEST-VERIFIED, `cargo xtask browser`, 59 checks including a real internet site and refusal of three bad certificates). `GETRANDOM` (ABI 1.12) is WORKING AND GUEST-VERIFIED; on QEMU default CPUs it is timing-jitter seeded. Firefox/Gecko is still NOT IMPLEMENTED (blocked, see FIREFOX_PORT.md).
+
+
+## Application platform (2.1)
+WORKING AND GUEST-VERIFIED (`cargo xtask apps`, 43 checks): `.tapp` packages, transactional install/upgrade/uninstall with recovery, Tiger Apps window, install from Tiger Files, Terminal `apps/install/uninstall/launch`, installed apps in the launcher and across reboot, and the SDK commands `new-app`, `app-build`, `app-package`, `app-run`. NOT IMPLEMENTED: package signatures, per-app capabilities, desktop icons for installed apps, icons in packages. See APPS.md.

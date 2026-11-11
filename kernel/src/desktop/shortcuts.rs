@@ -99,7 +99,7 @@ impl Shortcuts {
             files: Vec::new(),
             selected_file: None,
             last_file_click: None,
-            app_positions: alloc::vec![None; AppKind::ALL.len()],
+            app_positions: alloc::vec![None; AppKind::DESKTOP.len()],
             file_positions: Vec::new(),
             saved_files: Vec::new(),
             work_area,
@@ -153,7 +153,7 @@ impl Shortcuts {
     }
 
     fn at(&self, p: Point) -> Option<usize> {
-        (0..AppKind::ALL.len()).find(|&i| self.app_rect(i).contains(p))
+        (0..AppKind::DESKTOP.len()).find(|&i| self.app_rect(i).contains(p))
     }
 
     fn load_layout(&mut self) {
@@ -267,7 +267,7 @@ impl Shortcuts {
     /// selection or focus, so it is safe to call from the shell's pointer path.
     pub fn tooltip_at(&self, p: Point) -> Option<(Rect, String)> {
         if let Some(index) = self.at(p) {
-            let kind = AppKind::ALL[index];
+            let kind = AppKind::DESKTOP[index];
             return Some((self.app_rect(index), format!("{} — {}", kind.name(), kind.description())));
         }
         let index = self.file_at(p)?;
@@ -302,7 +302,13 @@ impl Shortcuts {
                     }
                     match icon {
                         Icon::App(index) => {
-                            crate::log::info!("desktop", "started dragging shortcut {} at {},{}", AppKind::ALL[index].name(), old.x, old.y)
+                            crate::log::info!(
+                                "desktop",
+                                "started dragging shortcut {} at {},{}",
+                                AppKind::DESKTOP[index].name(),
+                                old.x,
+                                old.y
+                            )
                         }
                         Icon::File(index) => {
                             crate::log::info!("desktop", "started dragging file icon {} at {},{}", self.files[index].name, old.x, old.y)
@@ -323,7 +329,7 @@ impl Shortcuts {
                     let rect = self.icon_rect(icon);
                     match icon {
                         Icon::App(index) => {
-                            crate::log::info!("desktop", "moved shortcut {} to ({}, {})", AppKind::ALL[index].name(), rect.x, rect.y)
+                            crate::log::info!("desktop", "moved shortcut {} to ({}, {})", AppKind::DESKTOP[index].name(), rect.x, rect.y)
                         }
                         Icon::File(index) => {
                             let name = self.files.get(index).map_or("", |entry| entry.name.as_str());
@@ -392,7 +398,7 @@ impl Shortcuts {
         } else {
             Some(IconDrag { icon: Icon::App(index), start: p, origin: self.app_rect(index).origin(), moved: false })
         };
-        launch.then_some(AppKind::ALL[index])
+        launch.then_some(AppKind::DESKTOP[index])
     }
 
     /// Selects a file icon and, on a second click within the double-click
@@ -438,7 +444,7 @@ impl Shortcuts {
 
     pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
         let mut c = canvas.clipped(clip);
-        for (i, kind) in AppKind::ALL.into_iter().enumerate() {
+        for (i, kind) in AppKind::DESKTOP.into_iter().enumerate() {
             let cell = self.app_rect(i);
             if !cell.intersects(&clip) {
                 continue;

@@ -1,0 +1,281 @@
+//! The developer workflow for third-party TigerOS applications:
+//!
+//! ```text
+//! cargo xtask new-app --name hello-tiger        generate a project
+//! cargo xtask app-build   --path hello-tiger    compile it for TigerOS
+//! cargo xtask app-package --path hello-tiger    make dist/<id>-<version>.tapp
+//! cargo xtask app-run     --path hello-tiger    boot TigerOS, install it, launch it
+//! ```
+//!
+//! A project is an ordinary Cargo package outside the TigerOS workspace. It
+//! builds against the SDK crates (`tiger-rt`, `tiger-ui`, `tiger-gfx`,
+//! `tiger-protocol`) by path, so it needs a TigerOS checkout but never changes
+//! it. `tiger-app.toml` records the SDK location and the ABI the project was
+//! generated for; a project made for a newer ABI than this checkout is refused
+//! with a readable message instead of failing at run time.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tiger_pkg::{Manifest, Version};
+
+use crate::util::{self, Result, err};
+
+const ABI: (u32, u32) = (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR);
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && !name.ends_with('-')
+}
+
+fn title_case(name: &str) -> String {
+    name.split('-')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars.next().map_or(String::new(), |first| first.to_ascii_uppercase().to_string() + chars.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn project_dir(opts: &crate::Options) -> Result<PathBuf> {
+    let dir = opts.native_path.clone().ok_or("this command needs --path <project-directory>")?;
+    let dir = if dir.is_absolute() { dir } else { std::env::current_dir()?.join(dir) };
+    if !dir.join("tiger-app.toml").is_file() {
+        return err(format!(
+            "{} is not a TigerOS app project (no tiger-app.toml); create one with `cargo xtask new-app --name <name>`",
+            dir.display()
+        ));
+    }
+    Ok(dir)
+}
+
+/// `key = value` lines of a project file.
+fn read_kv(path: &Path) -> Result<Vec<(String, String)>> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()))
+        .collect())
+}
+
+fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    kv.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+// --------------------------------------------------------------- new-app
+
+pub fn new_app(opts: &crate::Options) -> Result<()> {
+    let name = opts.native_name.clone().ok_or("new-app needs --name <app-name> (lowercase letters, digits and '-')")?;
+    let dir = match &opts.native_path {
+        Some(path) if path.is_absolute() => path.clone(),
+        Some(path) => std::env::current_dir()?.join(path),
+        None => std::env::current_dir()?.join(&name),
+    };
+    generate(&name, &dir)?;
+    println!("created {}", dir.display());
+    println!("  build:   cargo xtask app-build   --path {}", dir.display());
+    println!("  package: cargo xtask app-package --path {}", dir.display());
+    println!("  run:     cargo xtask app-run     --path {} --tcg", dir.display());
+    println!("  host tests (the app logic in src/lib.rs): cargo test --lib --target <your host triple>");
+    Ok(())
+}
+
+/// Writes a new project into `dir` (which must not exist or be empty).
+pub fn generate(name: &str, dir: &Path) -> Result<()> {
+    let name = name.to_string();
+    if !valid_name(&name) {
+        return err(format!("invalid app name {name:?}: use lowercase letters, digits and '-', starting with a letter"));
+    }
+    if dir.exists() && std::fs::read_dir(&dir)?.next().is_some() {
+        return err(format!("{} already exists and is not empty; nothing was changed", dir.display()));
+    }
+    let sdk = util::repo_root().to_string_lossy().replace('\\', "/");
+    let id = format!("org.example.{name}");
+    let title = title_case(&name);
+    let crate_name = name.replace('-', "_");
+    let fill = |template: &str| -> String {
+        template
+            .replace("{{name}}", &name)
+            .replace("{{crate}}", &crate_name)
+            .replace("{{id}}", &id)
+            .replace("{{title}}", &title)
+            .replace("{{sdk}}", &sdk)
+            .replace("{{abi}}", &format!("{}.{}", ABI.0, ABI.1))
+    };
+    let files: [(&str, &str); 10] = [
+        ("Cargo.toml", include_str!("../templates/app/Cargo.toml.in")),
+        ("build.rs", include_str!("../templates/app/build.rs.in")),
+        (".cargo/config.toml", include_str!("../templates/app/cargo-config.toml.in")),
+        ("tiger-app.toml", include_str!("../templates/app/tiger-app.toml.in")),
+        ("tapp.manifest", include_str!("../templates/app/tapp.manifest.in")),
+        ("src/main.rs", include_str!("../templates/app/main.rs.in")),
+        ("src/lib.rs", include_str!("../templates/app/lib.rs.in")),
+        ("assets/README.txt", include_str!("../templates/app/assets-readme.in")),
+        ("README.md", include_str!("../templates/app/README.md.in")),
+        (".gitignore", "/target\n/dist\n"),
+    ];
+    for (relative, template) in files {
+        let path = dir.join(relative);
+        std::fs::create_dir_all(path.parent().expect("file has a parent"))?;
+        std::fs::write(&path, fill(template))?;
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------- app-build
+
+/// Builds the project and returns its ELF.
+pub fn build_project(dir: &Path, release: bool) -> Result<PathBuf> {
+    let config = read_kv(&dir.join("tiger-app.toml"))?;
+    let name = get(&config, "name").ok_or("tiger-app.toml has no name")?.to_string();
+    if let Some(abi) = get(&config, "abi") {
+        let (major, minor) = abi.split_once('.').ok_or("tiger-app.toml: abi must look like 1.12")?;
+        let wanted: (u32, u32) = (major.parse()?, minor.parse()?);
+        if wanted > ABI {
+            return err(format!(
+                "this project needs TigerOS interface {}.{} but this SDK provides {}.{}; update the TigerOS checkout (git pull) or lower `abi` in tiger-app.toml",
+                wanted.0, wanted.1, ABI.0, ABI.1
+            ));
+        }
+    }
+    let sdk = PathBuf::from(get(&config, "sdk").ok_or("tiger-app.toml has no sdk path")?);
+    if !sdk.join("userspace").join("linker.ld").is_file() {
+        return err(format!(
+            "the SDK path {} is not a TigerOS checkout (no userspace/linker.ld); fix `sdk` in tiger-app.toml",
+            sdk.display()
+        ));
+    }
+    let target = dir.join("target");
+    let mut cmd = Command::new(util::cargo());
+    cmd.current_dir(dir)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_ENCODED_RUSTFLAGS", "-C\x1fforce-frame-pointers=yes\x1f-C\x1frelocation-model=static\x1f-C\x1fcode-model=small")
+        .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        .args(["build", "--target", crate::KERNEL_TARGET, "--bin", &name]);
+    if release {
+        cmd.arg("--release");
+    }
+    util::run(&mut cmd)?;
+    let elf = target.join(crate::KERNEL_TARGET).join(if release { "release" } else { "debug" }).join(&name);
+    let bytes = std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+    tiger_elf::parse(&bytes).map_err(|e| {
+        format!("the built program is not a valid TigerOS executable ({e:?}); check that build.rs links the SDK linker script")
+    })?;
+    println!("built {} ({} KiB)", elf.display(), bytes.len() / 1024);
+    Ok(elf)
+}
+
+pub fn app_build(opts: &crate::Options) -> Result<()> {
+    build_project(&project_dir(opts)?, opts.release).map(|_| ())
+}
+
+// ----------------------------------------------------------- app-package
+
+/// Reads the manifest of a project, filling the executable path and ABI.
+fn project_manifest(dir: &Path) -> Result<(Manifest, String)> {
+    let kv = read_kv(&dir.join("tapp.manifest"))?;
+    let config = read_kv(&dir.join("tiger-app.toml"))?;
+    let name = get(&config, "name").ok_or("tiger-app.toml has no name")?.to_string();
+    let min_abi = match get(&config, "abi") {
+        Some(abi) => {
+            let (major, minor) = abi.split_once('.').ok_or("tiger-app.toml: abi must look like 1.12")?;
+            (major.parse()?, minor.parse()?)
+        }
+        None => ABI,
+    };
+    let manifest = Manifest {
+        id: get(&kv, "id").ok_or("tapp.manifest has no id")?.to_string(),
+        name: get(&kv, "name").ok_or("tapp.manifest has no name")?.to_string(),
+        version: Version::parse(get(&kv, "version").ok_or("tapp.manifest has no version")?)
+            .ok_or("tapp.manifest: version must look like 1.2.3")?,
+        description: get(&kv, "description").unwrap_or("").to_string(),
+        publisher: get(&kv, "publisher").unwrap_or("").to_string(),
+        exec: format!("bin/{name}"),
+        min_abi,
+        capabilities: get(&kv, "capabilities")
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(String::from)
+            .collect(),
+    };
+    Ok((manifest, name))
+}
+
+fn collect_assets(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            return err(format!("{} is a symbolic link; packages contain only regular files", path.display()));
+        }
+        if file_type.is_dir() {
+            collect_assets(root, &path, out)?;
+        } else if path.file_name().is_some_and(|n| n != "README.txt") {
+            let relative = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            out.push((format!("share/{relative}"), std::fs::read(&path)?));
+        }
+    }
+    Ok(())
+}
+
+/// Builds the project and writes its package; returns the package path.
+pub fn package_project(dir: &Path, release: bool) -> Result<PathBuf> {
+    let (manifest, name) = project_manifest(dir)?;
+    let elf = build_project(dir, release)?;
+    let mut files = vec![(manifest.exec.clone(), std::fs::read(&elf)?)];
+    collect_assets(&dir.join("assets"), &dir.join("assets"), &mut files)?;
+    let bytes = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
+    // The same checks the installer runs: a package that this refuses never ships.
+    let package = tiger_pkg::parse(&bytes, ABI).map_err(|e| format!("the package fails validation: {e}"))?;
+    let out = dir.join("dist");
+    std::fs::create_dir_all(&out)?;
+    let path = out.join(format!("{}-{}.tapp", manifest.id, manifest.version));
+    std::fs::write(&path, &bytes)?;
+    println!(
+        "packaged {} {} ({}): {} files, {} KiB, sha256 {}",
+        manifest.name,
+        manifest.version,
+        name,
+        package.files.len(),
+        bytes.len() / 1024,
+        &tiger_pkg::hex(&package.digest)[..16]
+    );
+    println!("package: {}", path.display());
+    println!("This package is unsigned. TigerOS shows it as such; there is no publisher verification yet.");
+    Ok(path)
+}
+
+pub fn app_package(opts: &crate::Options) -> Result<()> {
+    package_project(&project_dir(opts)?, opts.release).map(|_| ())
+}
+
+// --------------------------------------------------------------- app-run
+
+pub fn app_run(opts: &crate::Options) -> Result<()> {
+    let dir = project_dir(opts)?;
+    let package = package_project(&dir, opts.release)?;
+    let (manifest, name) = project_manifest(&dir)?;
+    crate::smoke::run_app_package(
+        package,
+        &manifest.id,
+        &name,
+        opts.tcg,
+        opts.memory_mib.unwrap_or(512),
+        opts.data_mib.unwrap_or(128),
+        opts.release,
+    )
+}

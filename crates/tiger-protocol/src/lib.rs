@@ -57,6 +57,7 @@ pub mod app_kind {
     pub const ABOUT: u32 = 4;
     pub const PROCESSES: u32 = 5;
     pub const BROWSER: u32 = 6;
+    pub const INSTALLER: u32 = 7;
 }
 
 /// Privileges of a process, fixed by the kernel when it is created.
@@ -810,7 +811,7 @@ mod tests {
         assert_eq!(for_app(app_kind::TERMINAL) & SETTINGS, 0);
         assert_eq!(for_app(app_kind::BROWSER), 0, "the browser runs with no privileges");
         assert_eq!(for_app(u32::MAX), 0);
-        for kind in 0..7 {
+        for kind in 0..8 {
             assert_eq!(for_app(kind) & !ALL, 0);
         }
     }

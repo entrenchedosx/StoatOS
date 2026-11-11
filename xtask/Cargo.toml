@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 tiger-vfs = { path = "../crates/tiger-vfs" }
+tiger-pkg = { path = "../crates/tiger-pkg" }
+tiger-elf = { path = "../crates/tiger-elf" }
+tiger-protocol = { path = "../crates/tiger-protocol" }
 # No chrono: FAT timestamps stay fixed so identical inputs give identical images.
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 sha2 = "0.10"

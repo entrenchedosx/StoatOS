@@ -39,6 +39,7 @@ pub enum AppIcon {
     About,
     Processes,
     Browser,
+    Package,
 }
 
 /// Maps the 96-unit design grid onto a square target rectangle.
@@ -194,6 +195,7 @@ fn tile_colors(icon: AppIcon) -> (Color, Color) {
         AppIcon::Processes => (Color::hex(0x6FDDA3), Color::hex(0x1F9361)),
         AppIcon::About => (Color::hex(0xB39CFF), Color::hex(0x5B43C6)),
         AppIcon::Browser => (Color::hex(0x5CC8FF), Color::hex(0x1F5FD6)),
+        AppIcon::Package => (Color::hex(0xF58FB4), Color::hex(0xB42E6B)),
     }
 }
 
@@ -250,6 +252,15 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
                     c.fill_rounded_rect(g.rect(x + dx, 76 - height + dy, 12, height), 2, main);
                 }
                 g.line(c, o(20, 80), o(80, 80), 3, back);
+            }
+            AppIcon::Package => {
+                // A box with a lid and a downward arrow: something to install.
+                c.fill_rounded_rect(g.rect(22 + dx, 40 + dy, 52, 36), (g.size / 16).max(2), main);
+                c.fill_rounded_rect(g.rect(18 + dx, 30 + dy, 60, 14), (g.size / 24).max(1), back);
+                if dx == 0 {
+                    g.line(c, (48, 14), (48, 40), 6, tile_colors(icon).1.with_alpha(230));
+                    g.poly_line(c, &[(38, 32), (48, 42), (58, 32)], 6, tile_colors(icon).1.with_alpha(230));
+                }
             }
             AppIcon::Browser => {
                 // A globe: outer ring, the equator, and two meridian arcs.

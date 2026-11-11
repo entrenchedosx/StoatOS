@@ -11,6 +11,8 @@ pub enum Handler {
     TextEditor,
     /// Run it as a program (a Ring 3 ELF).
     Program,
+    /// An application package (`.tapp`): review and install it.
+    Package,
     /// Nothing is associated with this kind of file.
     Unsupported,
 }
@@ -35,7 +37,9 @@ pub fn by_name(name: &str) -> Option<Handler> {
     let extension = name.rfind('.').filter(|&dot| dot > 0 && dot + 1 < name.len()).map(|dot| &name[dot + 1..]);
     let extension = extension?;
     let matches = |list: &[&str]| list.iter().any(|known| known.eq_ignore_ascii_case(extension));
-    if extension.eq_ignore_ascii_case("elf") {
+    if extension.eq_ignore_ascii_case("tapp") {
+        Some(Handler::Package)
+    } else if extension.eq_ignore_ascii_case("elf") {
         Some(Handler::Program)
     } else if matches(TEXT) {
         Some(Handler::TextEditor)
@@ -85,6 +89,7 @@ mod tests {
         assert_eq!(by_name("main.rs"), Some(Handler::TextEditor));
         assert_eq!(by_name("tiger-notes.elf"), Some(Handler::Program));
         assert_eq!(by_name("PROGRAM.ELF"), Some(Handler::Program));
+        assert_eq!(by_name("hello.TAPP"), Some(Handler::Package));
         assert_eq!(by_name("photo.PNG"), Some(Handler::Unsupported));
         assert_eq!(by_name("archive.tar"), Some(Handler::Unsupported));
     }

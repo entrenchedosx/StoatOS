@@ -13,6 +13,8 @@ tiger-gfx = { path = "../tiger-gfx" }
 tiger-input = { path = "../tiger-input" }
 tiger-util = { path = "../tiger-util" }
 tiger-vfs = { path = "../tiger-vfs" }
+tiger-pkg = { path = "../tiger-pkg" }
+tiger-protocol = { path = "../tiger-protocol" }
 # TLS for the browser: rustls without the standard library, a pure-Rust crypto
 # provider and the Mozilla root list. getrandom is routed to the kernel's GETRANDOM.
 rustls = { version = "0.23", default-features = false, features = ["tls12"] }

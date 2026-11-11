@@ -1,0 +1,478 @@
+//! Tiger Apps: reviews and installs `.tapp` packages and manages the installed
+//! applications.
+//!
+//! Opened with a package path (from Tiger Files, the Terminal or the launcher)
+//! it shows what the package claims to be and asks before touching anything.
+//! Opened without one it lists the installed applications with an Uninstall
+//! button each. All the work is done by `tiger_pkg`, the same code the Terminal
+//! commands use; this file is only the interface.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use tiger_gfx::canvas::Canvas;
+use tiger_gfx::font::Align;
+use tiger_gfx::geom::{Point, Rect};
+use tiger_input::{Button, Key, PointerKind};
+use tiger_pkg::{InstallError, Installed, Replace};
+
+use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
+use crate::ui::theme::{Fonts, palette};
+use crate::ui::widgets::{self, ButtonKind, Interaction};
+
+const ROW_H: i32 = 54;
+const HEADER_H: i32 = 64;
+
+/// What the package on screen turned out to be.
+enum Review {
+    /// A valid package: details to show and the bytes to install.
+    Ready {
+        bytes: Vec<u8>,
+        name: String,
+        id: String,
+        version: String,
+        publisher: String,
+        description: String,
+        size: u64,
+        digest: String,
+        installed: Option<String>,
+    },
+    Invalid(String),
+}
+
+enum Screen {
+    Manage,
+    Review(String, Review),
+    Done { ok: bool, text: String },
+}
+
+pub struct Installer {
+    screen: Screen,
+    apps: Vec<Installed>,
+    broken: Vec<String>,
+    hover: Option<usize>,
+    /// Row waiting for the second click that confirms an uninstall.
+    confirm: Option<usize>,
+    purge: bool,
+    /// Last painted client size; pointer events are window-local and need it.
+    size: tiger_gfx::geom::Size,
+    nonce: u64,
+    notice: Option<(String, String)>,
+}
+
+impl Default for Installer {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+fn abi() -> (u32, u32) {
+    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+}
+
+impl Installer {
+    pub fn new(path: Option<&str>) -> Installer {
+        let mut installer = Installer {
+            screen: Screen::Manage,
+            apps: Vec::new(),
+            broken: Vec::new(),
+            hover: None,
+            confirm: None,
+            purge: false,
+            size: AppKind::Installer.default_size(),
+            nonce: 1,
+            notice: None,
+        };
+        installer.refresh();
+        if let Some(path) = path.filter(|p| !p.is_empty()) {
+            installer.screen = Screen::Review(path.to_string(), Self::review(path));
+        }
+        installer
+    }
+
+    fn refresh(&mut self) {
+        let (apps, broken) = crate::fs::with(|fs| tiger_pkg::list(fs));
+        self.apps = apps;
+        self.broken = broken;
+        self.confirm = None;
+    }
+
+    fn review(path: &str) -> Review {
+        let size = match crate::fs::with(|fs| fs.metadata(path)) {
+            Ok(meta) => meta.size,
+            Err(error) => return Review::Invalid(format!("{path} cannot be read: {error}")),
+        };
+        if size > tiger_pkg::MAX_PACKAGE_BYTES as u64 {
+            return Review::Invalid(String::from("this file is larger than any application package this system accepts"));
+        }
+        let bytes = match crate::fs::with(|fs| fs.read_file(path)) {
+            Ok(bytes) => bytes,
+            Err(error) => return Review::Invalid(format!("{path} cannot be read: {error}")),
+        };
+        match tiger_pkg::parse(&bytes, abi()) {
+            Ok(package) => {
+                let manifest = package.manifest.clone();
+                let installed = crate::fs::with(|fs| tiger_pkg::load(fs, &manifest.id)).map(|app| app.manifest.version.to_string());
+                let size = package.total_bytes();
+                let digest = tiger_pkg::hex(&package.digest);
+                drop(package);
+                Review::Ready {
+                    bytes,
+                    name: manifest.name,
+                    id: manifest.id,
+                    version: manifest.version.to_string(),
+                    publisher: manifest.publisher,
+                    description: manifest.description,
+                    size,
+                    digest,
+                    installed,
+                }
+            }
+            Err(error) => Review::Invalid(error.to_string()),
+        }
+    }
+
+    fn install(&mut self) {
+        let Screen::Review(_, Review::Ready { bytes, name, .. }) = &self.screen else { return };
+        let name = name.clone();
+        let outcome = match tiger_pkg::parse(bytes, abi()) {
+            // Parsed again here: what is installed is what was just validated.
+            Ok(package) => {
+                let nonce = self.nonce;
+                crate::fs::with(|fs| tiger_pkg::install(fs, &package, Replace::Newer, nonce))
+            }
+            Err(error) => Err(InstallError::Package(error)),
+        };
+        self.nonce += 1;
+        self.screen = match outcome {
+            Ok(report) => {
+                crate::log::info!("installer", "installed {} {} ({} bytes)", report.id, report.version, report.bytes);
+                self.notice = Some((String::from("Application installed"), format!("{name} {}", report.version)));
+                let text = match report.replaced {
+                    Some(old) => format!("{name} was updated from {old} to {}. Find it in the launcher.", report.version),
+                    None => format!("{name} {} is installed. Find it in the launcher.", report.version),
+                };
+                Screen::Done { ok: true, text }
+            }
+            Err(error) => {
+                crate::log::info!("installer", "install of {name} failed: {error}");
+                Screen::Done { ok: false, text: format!("{name} was not installed: {error}. Nothing was changed.") }
+            }
+        };
+        self.refresh();
+    }
+
+    fn uninstall(&mut self, index: usize) {
+        let Some(app) = self.apps.get(index) else { return };
+        let (id, name) = (app.manifest.id.clone(), app.manifest.name.clone());
+        let nonce = self.nonce;
+        self.nonce += 1;
+        let purge = self.purge;
+        match crate::fs::with(|fs| tiger_pkg::uninstall(fs, &id, purge, nonce)) {
+            Ok(report) => {
+                crate::log::info!("installer", "uninstalled {id} data_kept={}", report.data_kept);
+                self.notice = Some((
+                    format!("{name} was uninstalled"),
+                    String::from(if report.data_kept { "Its data was kept." } else { "Its data was removed." }),
+                ));
+            }
+            Err(error) => self.notice = Some((format!("Could not uninstall {name}"), error.to_string())),
+        }
+        self.refresh();
+    }
+
+    // ---------------------------------------------------------------- layout
+
+    fn button_rects(&self, size: tiger_gfx::geom::Size) -> (Rect, Rect) {
+        let y = size.h - 56;
+        (Rect::new(size.w - 24 - 120, y, 120, 36), Rect::new(size.w - 24 - 120 - 12 - 100, y, 100, 36))
+    }
+
+    fn row_rect(&self, index: usize, width: i32) -> Rect {
+        Rect::new(20, HEADER_H + 12 + index as i32 * ROW_H, width - 40, ROW_H - 6)
+    }
+
+    fn uninstall_rect(&self, index: usize, width: i32) -> Rect {
+        let row = self.row_rect(index, width);
+        Rect::new(row.right() - 112, row.y + 9, 100, 32)
+    }
+
+    fn purge_rect(&self, size: tiger_gfx::geom::Size) -> Rect {
+        Rect::new(20, size.h - 44, 18, 18)
+    }
+
+    fn click(&mut self, p: Point, size: tiger_gfx::geom::Size) -> bool {
+        match &self.screen {
+            Screen::Manage => {
+                if self.purge_rect(size).outset(4).contains(p) {
+                    self.purge = !self.purge;
+                    return true;
+                }
+                for index in 0..self.apps.len() {
+                    if self.uninstall_rect(index, size.w).contains(p) {
+                        if self.confirm == Some(index) {
+                            self.uninstall(index);
+                        } else {
+                            self.confirm = Some(index);
+                        }
+                        return true;
+                    }
+                }
+                self.confirm = None;
+                true
+            }
+            Screen::Review(_, review) => {
+                let (primary, secondary) = self.button_rects(size);
+                if secondary.contains(p) {
+                    self.screen = Screen::Manage;
+                    return true;
+                }
+                if primary.contains(p) && matches!(review, Review::Ready { .. }) {
+                    self.install();
+                    return true;
+                }
+                false
+            }
+            Screen::Done { .. } => {
+                let (primary, _) = self.button_rects(size);
+                if primary.contains(p) {
+                    self.screen = Screen::Manage;
+                    return true;
+                }
+                false
+            }
+        }
+    }
+}
+
+fn wrap(text: &str, width: i32) -> Vec<String> {
+    let face = Fonts::BODY;
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        if face.text_width(&candidate) > width && !line.is_empty() {
+            lines.push(core::mem::take(&mut line));
+            line = word.to_string();
+        } else {
+            line = candidate;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+impl App for Installer {
+    fn kind(&self) -> AppKind {
+        AppKind::Installer
+    }
+
+    fn title(&self) -> String {
+        String::from("Tiger Apps")
+    }
+
+    fn take_notice(&mut self) -> Option<(String, String)> {
+        self.notice.take()
+    }
+
+    fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
+        match event {
+            AppEvent::Pointer(pointer) => {
+                let size = self.size;
+                let p = Point::new(pointer.x, pointer.y);
+                match pointer.kind {
+                    PointerKind::ButtonDown(Button::Left) => {
+                        if self.click(p, size) {
+                            ctx.invalidate();
+                        }
+                    }
+                    PointerKind::Move => {
+                        let hover = (0..self.apps.len()).find(|&i| self.uninstall_rect(i, size.w).contains(p));
+                        if hover != self.hover {
+                            self.hover = hover;
+                            ctx.invalidate();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            AppEvent::Key(key) if key.pressed => match (&self.screen, key.key) {
+                (Screen::Review(_, Review::Ready { .. }), Key::Enter) => {
+                    self.install();
+                    ctx.invalidate();
+                }
+                (Screen::Review(..) | Screen::Done { .. }, Key::Escape) => {
+                    self.screen = Screen::Manage;
+                    ctx.invalidate();
+                }
+                (Screen::Manage, Key::Escape) => ctx.request(super::Request::CloseWindow),
+                (Screen::Manage, Key::P) => {
+                    self.purge = !self.purge;
+                    ctx.invalidate();
+                }
+                _ => {}
+            },
+            AppEvent::Resized(size) => {
+                self.size = *size;
+                ctx.invalidate();
+            }
+            _ => {}
+        }
+    }
+
+    fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let size = canvas.size();
+        self.size = size;
+        canvas.clear(palette::SURFACE);
+        canvas.fill_rect(Rect::new(0, 0, size.w, HEADER_H), palette::SURFACE_RAISED);
+        canvas.hline(0, HEADER_H, size.w, palette::BORDER);
+        let theme = ctx.theme;
+        let title = match &self.screen {
+            Screen::Manage => "Installed applications",
+            Screen::Review(..) => "Install application",
+            Screen::Done { ok: true, .. } => "Done",
+            Screen::Done { ok: false, .. } => "Installation failed",
+        };
+        canvas.draw_text(Fonts::HEADING, Point::new(20, 16), title, palette::TEXT);
+        match &self.screen {
+            Screen::Manage => {
+                if self.apps.is_empty() && self.broken.is_empty() {
+                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 24), "No applications are installed.", palette::TEXT_DIM);
+                    canvas.draw_text(
+                        Fonts::SMALL,
+                        Point::new(24, HEADER_H + 50),
+                        "Open a .tapp file in Tiger Files to install one.",
+                        palette::TEXT_DIM,
+                    );
+                }
+                for (index, app) in self.apps.iter().enumerate() {
+                    let row = self.row_rect(index, size.w);
+                    if row.bottom() > size.h - 60 {
+                        break;
+                    }
+                    canvas.fill_rounded_rect(row, 8, palette::SURFACE_RAISED);
+                    canvas.draw_text(
+                        Fonts::BODY_MEDIUM,
+                        Point::new(row.x + 14, row.y + 7),
+                        &format!("{}  {}", app.manifest.name, app.manifest.version),
+                        palette::TEXT,
+                    );
+                    let line = format!("{} - {}", app.manifest.id, app.manifest.description);
+                    canvas.draw_text_in(
+                        Fonts::SMALL,
+                        Rect::new(row.x + 14, row.y + 28, row.w - 140, 18),
+                        Align::Left,
+                        &line,
+                        palette::TEXT_DIM,
+                    );
+                    let rect = self.uninstall_rect(index, size.w);
+                    let label = if self.confirm == Some(index) { "Confirm" } else { "Uninstall" };
+                    widgets::button(
+                        canvas,
+                        rect,
+                        label,
+                        if self.confirm == Some(index) { ButtonKind::Primary } else { ButtonKind::Normal },
+                        Interaction::new(self.hover == Some(index), false),
+                        theme,
+                    );
+                }
+                for (i, name) in self.broken.iter().enumerate() {
+                    let y = HEADER_H + 12 + (self.apps.len() + i) as i32 * ROW_H;
+                    if y + 30 < size.h - 60 {
+                        canvas.draw_text(
+                            Fonts::SMALL,
+                            Point::new(24, y),
+                            &format!("{name}: incomplete installation, not launchable"),
+                            palette::DANGER,
+                        );
+                    }
+                }
+                let purge = self.purge_rect(size);
+                canvas.stroke_rounded_rect(purge, 3, 1, palette::BORDER_STRONG);
+                if self.purge {
+                    canvas.fill_rounded_rect(purge.inset(4), 2, theme.accent);
+                }
+                canvas.draw_text(
+                    Fonts::SMALL,
+                    Point::new(purge.right() + 8, purge.y + 2),
+                    "Also delete the application's saved data when uninstalling (P)",
+                    palette::TEXT_DIM,
+                );
+            }
+            Screen::Review(path, review) => match review {
+                Review::Ready { name, id, version, publisher, description, size: bytes, digest, installed, .. } => {
+                    canvas.draw_text(Fonts::HEADING, Point::new(24, HEADER_H + 18), &format!("{name} {version}"), palette::TEXT);
+                    let mut y = HEADER_H + 56;
+                    let mut line = |label: &str, value: &str, color| {
+                        canvas.draw_text(Fonts::SMALL, Point::new(24, y), label, palette::TEXT_DIM);
+                        canvas.draw_text_in(Fonts::BODY, Rect::new(150, y - 3, size.w - 170, 22), Align::Left, value, color);
+                        y += 26;
+                    };
+                    line("Identifier", id, palette::TEXT);
+                    line(
+                        "Publisher",
+                        &if publisher.is_empty() { String::from("(none given)") } else { format!("{publisher} - not verified") },
+                        palette::TEXT,
+                    );
+                    line("Size", &format!("{} KiB", bytes.div_ceil(1024)), palette::TEXT);
+                    line("Checksum", &digest[..32.min(digest.len())], palette::TEXT_DIM);
+                    line("Permissions", "None. Installed apps run with no special privileges.", palette::TEXT);
+                    line("Trust", "Unsigned package: its origin cannot be verified.", palette::DANGER);
+                    if let Some(old) = installed {
+                        line("Installed", &format!("version {old} will be replaced"), palette::TEXT);
+                    }
+                    for text in wrap(description, size.w - 48).into_iter().take(3) {
+                        canvas.draw_text(Fonts::BODY, Point::new(24, y + 6), &text, palette::TEXT);
+                        y += 20;
+                    }
+                    let (primary, secondary) = self.button_rects(size);
+                    widgets::button(
+                        canvas,
+                        primary,
+                        if installed.is_some() { "Update" } else { "Install" },
+                        ButtonKind::Primary,
+                        Interaction::default(),
+                        theme,
+                    );
+                    widgets::button(canvas, secondary, "Cancel", ButtonKind::Normal, Interaction::default(), theme);
+                    canvas.draw_text_in(
+                        Fonts::CAPTION,
+                        Rect::new(24, size.h - 50, size.w - 300, 20),
+                        Align::Left,
+                        path,
+                        palette::TEXT_FAINT,
+                    );
+                }
+                Review::Invalid(why) => {
+                    canvas.draw_text(
+                        Fonts::BODY_MEDIUM,
+                        Point::new(24, HEADER_H + 24),
+                        "This package cannot be installed.",
+                        palette::DANGER,
+                    );
+                    for (i, text) in wrap(why, size.w - 48).into_iter().take(6).enumerate() {
+                        canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 54 + i as i32 * 20), &text, palette::TEXT);
+                    }
+                    let (_, secondary) = self.button_rects(size);
+                    widgets::button(canvas, secondary, "Close", ButtonKind::Normal, Interaction::default(), theme);
+                }
+            },
+            Screen::Done { ok, text } => {
+                canvas.draw_text(
+                    Fonts::BODY_MEDIUM,
+                    Point::new(24, HEADER_H + 24),
+                    if *ok { "Success" } else { "Nothing was installed" },
+                    if *ok { palette::SUCCESS } else { palette::DANGER },
+                );
+                for (i, line) in wrap(text, size.w - 48).into_iter().take(6).enumerate() {
+                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 54 + i as i32 * 20), &line, palette::TEXT);
+                }
+                let (primary, _) = self.button_rects(size);
+                widgets::button(canvas, primary, "OK", ButtonKind::Primary, Interaction::default(), theme);
+            }
+        }
+    }
+}

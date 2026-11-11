@@ -1272,6 +1272,24 @@ pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
     s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, SpawnOptions::plain(path))
 }
 
+/// Starts an installed third-party application by id. The executable is read
+/// from its installation directory on the persistent volume, checked again by
+/// the loader, and runs with no capabilities, like any other spawned program.
+pub fn spawn_installed(id: &str) -> Result<u64, String> {
+    let app =
+        crate::fs::with(|vfs| tiger_pkg::load(vfs, id)).ok_or_else(|| String::from("not installed, or its installation is incomplete"))?;
+    let path = app.exec_path();
+    let meta = crate::fs::with(|vfs| vfs.metadata(&path)).map_err(|error| format!("cannot read the executable: {error}"))?;
+    if meta.size > tiger_pkg::MAX_FILE_BYTES as u64 {
+        return Err(String::from("the executable is larger than this system runs"));
+    }
+    let bytes = crate::fs::with(|vfs| vfs.read_file(&path)).map_err(|error| format!("cannot read the executable: {error}"))?;
+    let mut s = SCHEDULER.expect("scheduler").lock();
+    let pid = s.spawn(&app.manifest.id, &bytes, 0, None, SpawnOptions::plain(&path)).map_err(String::from)?;
+    crate::log::info!("process", "launched installed app {} {} pid={pid}", app.manifest.id, app.manifest.version);
+    Ok(pid)
+}
+
 pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &'static str> {
     let name = kind.executable();
     let bytes = crate::fs::with(|vfs| vfs.read_file(&format!("/bin/{name}.elf"))).map_err(|_| "application executable missing")?;

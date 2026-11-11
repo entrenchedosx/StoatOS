@@ -20,6 +20,8 @@ mod scenario03;
 mod scenario04;
 mod scenario05;
 mod scenario06;
+mod scenario07;
+mod sdk;
 mod smoke;
 mod stress;
 mod util;
@@ -50,6 +52,11 @@ COMMANDS:
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
+    apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
+    new-app     Generate a standalone TigerOS app project (--name hello-tiger [--path dir])
+    app-build   Compile an app project for TigerOS (--path dir)
+    app-package Build an app project and write its .tapp package (--path dir)
+    app-run     Package an app, boot TigerOS, install and launch it (--path dir --tcg)
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
     image       Build the bootable disk image (build/tigeros-<profile>.img)
@@ -195,6 +202,11 @@ fn real_main() -> Result<()> {
             data_mib: opts.data_mib.unwrap_or(128),
         }),
         "native" => native::run(&opts),
+        "apps" => scenario07::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "new-app" => sdk::new_app(&opts),
+        "app-build" => sdk::app_build(&opts),
+        "app-package" => sdk::app_package(&opts),
+        "app-run" => sdk::app_run(&opts),
         "tigermc" => native::tigermc(&opts),
         "data-image" => {
             let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
@@ -547,6 +559,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "tiger-files",
         "tiger-notes",
         "tiger-browser",
+        "tiger-installer",
         "tiger-settings",
         "tiger-about",
         "tiger-processes",
@@ -587,7 +600,8 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
 /// several times larger.
 fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Result<()> {
     let scale: u64 = if release { 1 } else { 2 };
-    let limits: [(&str, u64); 7] = [
+    let limits: [(&str, u64); 8] = [
+        ("tiger-installer", 600),
         ("tiger-notes", 450),
         ("tiger-about", 450),
         ("tiger-processes", 450),

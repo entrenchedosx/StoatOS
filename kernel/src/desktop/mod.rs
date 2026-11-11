@@ -455,6 +455,11 @@ impl Desktop {
             self.launcher.close();
             crate::log::info!("desktop", "launcher closed");
         } else {
+            let installed = crate::fs::with(|vfs| tiger_pkg::list(vfs).0)
+                .into_iter()
+                .map(|app| (app.manifest.id, app.manifest.name, app.manifest.description))
+                .collect();
+            self.launcher.set_installed(installed);
             self.launcher.open();
             self.damage(self.launcher.extent());
             crate::log::info!("desktop", "launcher opened");
@@ -471,6 +476,18 @@ impl Desktop {
                 self.open_app(kind, None, now_ms);
                 let button = self.taskbar.launcher_button();
                 self.damage(button);
+                self.damage(self.taskbar.rect());
+            }
+            Outcome::LaunchInstalled(id) => {
+                crate::log::info!("desktop", "launcher: open installed app {id}");
+                match crate::process::spawn_installed(&id) {
+                    Ok(pid) => crate::log::info!("desktop", "installed app {id} isolated pid={pid}"),
+                    Err(error) => {
+                        self.toasts.push(now_ms, "Application could not start", &alloc::format!("{id}: {error}"));
+                        self.damage(self.toasts.extent());
+                    }
+                }
+                self.damage(self.taskbar.launcher_button());
                 self.damage(self.taskbar.rect());
             }
             Outcome::TigerMc => {

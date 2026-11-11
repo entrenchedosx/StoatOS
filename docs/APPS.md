@@ -1,0 +1,103 @@
+# Installing and writing applications
+
+TigerOS applications are standalone native programs. This page covers both sides: how a person installs and removes
+them, and how a developer makes one. Everything described as *working* is exercised by `cargo xtask apps`, which
+generates a project, builds and packages it, installs it in a booted guest, launches it, updates it, uninstalls it and
+checks it again after a power cycle.
+
+## For users
+
+An application arrives as a `.tapp` package.
+
+* **Tiger Files:** open the folder, double-click the package. *Tiger Apps* opens and shows the application's name,
+  version, identifier, publisher, size, checksum and permissions, then asks **Install** or **Cancel**. A package that is
+  damaged, incomplete, not an executable, or asks for privileges is refused with the reason; nothing is changed.
+* **Launcher:** installed applications appear in the launcher beside the built-in ones. Type part of a name to search.
+* **Terminal:** `apps`, `install file.tapp [--update]`, `launch id`, `uninstall id [--purge]`.
+* **Uninstall in a window:** `open apps` (or launch *Tiger Apps* from the launcher) lists installed applications; click
+  **Uninstall**, then **Confirm**. An application's saved data in `/home/tiger/AppData/<id>/` is kept unless you tick
+  the box (or use `--purge`).
+
+**Packages are unsigned.** The window says so. A checksum proves a package is intact, not who made it, and the
+publisher name is whatever the author typed. Installed applications run with no special privileges whatever they ask
+for: they cannot launch or kill other programs, change desktop settings or power off the machine. Only install
+packages you trust.
+
+## How installation works (and what it guarantees)
+
+Applications live in `/home/tiger/Applications/<id>/` on the persistent volume. There is no registry file: a directory
+is an installed application exactly when it contains a valid `manifest`, which the installer writes **last**, inside
+`/home/tiger/Applications/.staging/`, before renaming the whole directory into place.
+
+* A failed or interrupted install leaves nothing registered. Staging leftovers are removed at the next start; a version
+  set aside by an upgrade that died is put back.
+* An upgrade keeps the working version until the new one is complete. The same version again is refused; an older one
+  is refused unless `--update` is given.
+* Files are read back and re-checked after writing, before the new version replaces the old one.
+* Space is checked before writing starts.
+* Package paths are validated (relative, plain names, no `..`, no links); a package cannot write outside its own
+  directory. The executable must be a static x86-64 ELF the loader accepts, and the system interface version it needs
+  must not be newer than the system's.
+* Limits: 24 MiB per package, 128 files, 16 MiB per file.
+
+The guarantees are tested with failure injection (every possible step of an install and an upgrade failing, with the
+old version required to survive) and with real corrupt, truncated, non-ELF and privileged packages in a booted guest.
+
+## For developers
+
+Prerequisites: a TigerOS checkout (the SDK), Rust with the `x86_64-unknown-none` target, as for building TigerOS.
+
+```text
+cargo xtask new-app --name hello-tiger --path ../hello-tiger     # generate a project
+cargo xtask app-build   --path ../hello-tiger                    # compile for TigerOS
+cargo xtask app-package --path ../hello-tiger                    # dist/<id>-<version>.tapp
+cargo xtask app-run     --path ../hello-tiger --tcg              # boot, install, launch, screenshot
+cd ../hello-tiger && cargo test --lib --target <your host triple> # the app's logic tests
+```
+
+The generated project is an ordinary Cargo package outside the TigerOS workspace. It depends on the SDK crates by path
+(`tiger-rt` system calls, `tiger-ui` windows and events, `tiger-gfx` drawing). Files:
+
+| File | Purpose |
+| --- | --- |
+| `src/main.rs` | the program: window, event loop, drawing |
+| `src/lib.rs` | application logic with unit tests (no system calls), so it can be tested on the host |
+| `tapp.manifest` | `id` (stable), `name`, `version`, `description`, `publisher` |
+| `tiger-app.toml` | SDK location and the interface (ABI) version the project targets |
+| `assets/` | read-only files packaged under `share/` |
+
+`app-build` refuses to run if the project targets a newer ABI than the SDK provides, and if the SDK path is not a
+TigerOS checkout, with a message saying what to change. The package records the oldest system interface the app needs;
+the installer refuses it on an older system.
+
+### What an installed application can do
+
+* Draw into its own window and receive keyboard and mouse events (`tiger_ui::Window`).
+* Read and write files under `/home` and `/tmp`; keep persistent data in `/home/tiger/AppData/<id>/`.
+* Use the network (TCP/UDP, DNS), threads, shared memory, and the other ABI calls in [ABI.md](ABI.md).
+* Print to the system log with `tiger_rt::print` (read it with `cat /sys/kmsg` in the Terminal).
+
+It cannot: launch programs, signal other processes, change settings, power off, or write outside `/home` and `/tmp`.
+These are capabilities and installed applications cannot be granted any; a manifest that lists one is refused.
+
+### Compatibility rules
+
+* Keep `id` stable across releases and raise `version` each time (`major.minor.patch`).
+* Programs are static, no `std`, no libc, no dynamic loading, linked with the SDK's linker script (the generated
+  `build.rs` does this).
+* Use `tiger_rt::version()` at start-up and exit with a clear message if it is not the interface you built for.
+
+## Status
+
+| Capability | Status |
+| --- | --- |
+| `.tapp` format, validation, install, upgrade, uninstall, recovery (`tiger-pkg`) | WORKING AND GUEST-VERIFIED (7 host tests incl. failure injection; `cargo xtask apps`) |
+| Install from Tiger Files, Terminal commands, Tiger Apps window | WORKING AND GUEST-VERIFIED |
+| Installed apps in the launcher, launch from persistent storage, survive reboot | WORKING AND GUEST-VERIFIED |
+| `new-app`, `app-build`, `app-package`, `app-run` | WORKING AND GUEST-VERIFIED |
+| Package signatures, publisher verification, dependency resolution | NOT IMPLEMENTED |
+| Per-app capabilities, permission prompts | NOT IMPLEMENTED (installed apps get none) |
+| Desktop icons / dock pins for installed apps | NOT IMPLEMENTED (launcher only) |
+| Icons in packages | NOT IMPLEMENTED (a generic package icon is shown) |
+| Insufficient-space install in a booted guest | host failure-injection only; not run in a guest |
+| On-device compiler | NOT IMPLEMENTED: applications are built on the host |

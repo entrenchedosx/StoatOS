@@ -1,0 +1,14 @@
+use std::env;
+
+fn main() {
+    // The SDK's linker script places the static executable where the TigerOS
+    // loader expects it. Do not replace it with your own.
+    let script = "{{sdk}}/userspace/linker.ld";
+    println!("cargo:rerun-if-changed={script}");
+    if env::var("TARGET").unwrap_or_default() == "x86_64-unknown-none" {
+        println!("cargo:rustc-link-arg-bins=-T{script}");
+        println!("cargo:rustc-link-arg-bins=-zmax-page-size=0x1000");
+        println!("cargo:rustc-link-arg-bins=--no-dynamic-linker");
+        println!("cargo:rustc-link-arg-bins=--build-id=none");
+    }
+}
