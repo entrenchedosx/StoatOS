@@ -29,6 +29,11 @@ path = "src/tiger_notes.rs"
 test = false
 bench = false
 [[bin]]
+name = "tiger-browser"
+path = "src/tiger_browser.rs"
+test = false
+bench = false
+[[bin]]
 name = "tiger-settings"
 path = "src/tiger_settings.rs"
 test = false

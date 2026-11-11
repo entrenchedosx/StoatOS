@@ -877,3 +877,7 @@ in the audit. The matrix ran once on the final tree with no failures; the
 
 ## 2.0 Firefox port
 No browser tests were run: no browser exists. Only host measurements were taken (see FIREFOX_PORT.md). Kernel and userland are unchanged, so the pass-2 matrix above still describes the tree.
+
+
+## Browser and app-isolation pass (tree at the commit that added Tiger Browser)
+All suites passed on one clean run: fmt, clippy, 425 host tests, ctest 512/128/release 512 (61/61), smoke legacy, smoke02 512/128, ux 512/128, interactions, browser at 512 and 1024 MiB (46/46 each, with reboot), gui-fault, disk-fault, page-fault/stack/OOM injection, visual, nettest (7/7). Earlier runs in this pass failed (128 MiB boot stall from a 13 MB payload because every app executable linked every app; the GUI probe used app kind 6 as invalid); the logs are in build/p3 and build/p4. Boot payload: 8054 KiB before the browser, 12917 KiB with it before the fix; each app now links only its own code (notes 1.4 MB to 0.23 MB) and xtask refuses an over-size app executable.

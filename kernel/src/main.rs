@@ -15,6 +15,7 @@ mod acpi;
 mod apps;
 mod arch;
 mod boot;
+mod browser_net;
 mod clipboard;
 mod desktop;
 mod display;

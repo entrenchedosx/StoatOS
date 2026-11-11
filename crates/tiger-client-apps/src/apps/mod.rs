@@ -12,6 +12,8 @@ use tiger_input::{KeyEvent, PointerEvent};
 
 #[path = "../../../../kernel/src/apps/about.rs"]
 pub mod about;
+#[path = "../../../../kernel/src/apps/browser/mod.rs"]
+pub mod browser;
 #[path = "../../../../kernel/src/apps/files.rs"]
 pub mod files;
 #[path = "../../../../kernel/src/apps/notes.rs"]
@@ -31,9 +33,10 @@ pub enum AppKind {
     Settings,
     About,
     Status,
+    Browser,
 }
 impl AppKind {
-    pub const ALL: [Self; 6] = [Self::Terminal, Self::Files, Self::Notes, Self::Settings, Self::About, Self::Status];
+    pub const ALL: [Self; 7] = [Self::Terminal, Self::Files, Self::Notes, Self::Settings, Self::About, Self::Status, Self::Browser];
     pub fn name(self) -> &'static str {
         match self {
             Self::Terminal => "Tiger Terminal",
@@ -42,6 +45,7 @@ impl AppKind {
             Self::Settings => "Tiger Settings",
             Self::About => "Tiger About",
             Self::Status => "Tiger Processes",
+            Self::Browser => "Tiger Browser",
         }
     }
     pub fn default_size(self) -> Size {
@@ -52,6 +56,7 @@ impl AppKind {
             Self::Settings => Size::new(700, 600),
             Self::About => Size::new(560, 470),
             Self::Status => Size::new(800, 470),
+            Self::Browser => Size::new(980, 640),
         }
     }
     pub fn create(self, arg: Option<&str>) -> Box<dyn App> {
@@ -62,6 +67,7 @@ impl AppKind {
             Self::Settings => Box::new(settings::SettingsApp::new()),
             Self::About => Box::new(about::About::new()),
             Self::Status => Box::new(processes::Processes::new()),
+            Self::Browser => Box::new(browser::Browser::new(arg)),
         }
     }
 }

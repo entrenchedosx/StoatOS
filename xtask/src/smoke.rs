@@ -31,6 +31,8 @@ pub struct Options {
     pub interactions: bool,
     pub ux: bool,
     pub shots: bool,
+    /// Run the Tiger Browser acceptance scenario.
+    pub browser: bool,
     /// Boot the GUI attach-fault build and run the focused failure scenario.
     pub gui_fault: bool,
     /// Boot the disk-stall build: the driver must time out, reset and retry.
@@ -280,7 +282,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     if opts.gui_fault {
         features.push("fault-test-gui-attach");
-    } else if !opts.graphical_apps && !opts.interactions && !opts.ux && !opts.shots {
+    } else if !opts.graphical_apps && !opts.interactions && !opts.ux && !opts.shots && !opts.browser {
         features.push("legacy-desktop");
     }
     let image = match &opts.existing_image {
@@ -311,6 +313,8 @@ pub fn run(opts: &Options) -> Result<()> {
             "ux"
         } else if opts.shots {
             "shots"
+        } else if opts.browser {
+            "browser"
         } else {
             "legacy-desktop"
         }),
@@ -361,6 +365,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None if opts.interactions => crate::scenario03::run(&mut guest, &shots, &mut report, opts.reboot),
         None if opts.ux => crate::scenario04::run(&mut guest, &shots, &mut report, opts.reboot),
         None if opts.shots => crate::scenario05::run(&mut guest, &shots, &mut report),
+        None if opts.browser => crate::scenario06::run(&mut guest, &shots, &mut report),
         None if opts.visual => crate::scenario02::run_visual(&mut guest, &shots, &mut report),
         None if opts.graphical_apps => crate::scenario02::run(&mut guest, &shots, &mut report, opts.reboot),
         None => crate::scenario::run(&mut guest, &shots, &mut report, opts.reboot),
@@ -411,6 +416,8 @@ pub fn run(opts: &Options) -> Result<()> {
             crate::scenario03::run_persistence(&mut guest, &shots, &mut report)
         } else if opts.ux {
             crate::scenario04::run_persistence(&mut guest, &shots, &mut report)
+        } else if opts.browser {
+            crate::scenario06::run_persistence(&mut guest, &shots, &mut report)
         } else if opts.graphical_apps {
             crate::scenario02::run_persistence(&mut guest, &shots, &mut report)
         } else {
