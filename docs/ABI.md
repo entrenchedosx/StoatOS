@@ -916,3 +916,19 @@ It launches each hostile ELF and checks its fault exit code before reporting
 `syscall-test` exits nonzero at its first failed assertion. Build success is not
 a substitute for QEMU execution; actual integration results are recorded in
 STATUS.md and the test logs.
+
+
+## ABI 1.12: secure random bytes
+
+### `GETRANDOM` (110)
+
+`GETRANDOM(buffer, length, flags)` fills `buffer` with cryptographically secure random bytes and returns
+`length`. `length` is 1 to 256 and `flags` must be 0 (`EINVAL` otherwise); a bad pointer is `EFAULT`, and `EAGAIN`
+means the generator has not been seeded yet (it refuses rather than return predictable bytes). Feature bit 21 is
+`SECURE_RANDOM`. The C library's `getrandom()` in `<sys/random.h>` splits larger requests.
+
+The generator is ChaCha20 with fast key erasure (`tiger_util::random`, checked against the RFC 8439 vector). It is
+seeded at boot from `RDRAND` (when the CPU has it), timing jitter of the time-stamp counter and the clocks, and each
+request mixes in fresh `RDRAND`/TSC material. `/sys/random` reports which sources were used. **QEMU's default CPU model
+has no `RDRAND`, so a default QEMU guest is seeded by timing jitter only, which is weaker; boot with `-cpu max` for a
+hardware source.** Guest check: `randtest`.
