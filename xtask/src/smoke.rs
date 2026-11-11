@@ -725,3 +725,36 @@ mod tests {
         assert_eq!(tail_from(log, 3), "b");
     }
 }
+
+/// `cargo xtask app-run`: boots a test image carrying `package`, installs it
+/// from the Terminal, launches it from the launcher's search and reports
+/// whether its window appeared. Implemented by the apps scenario.
+pub fn run_app_package(package: PathBuf, id: &str, name: &str, tcg: bool, memory_mib: u32, data_mib: u32, release: bool) -> Result<()> {
+    crate::scenario07::run_single(package, id, name, tcg, memory_mib, data_mib, release)
+}
+
+/// Starts a QEMU guest on `image` with `data_image` as its persistent disk,
+/// logging the serial console to `serial`.
+pub(crate) fn boot_guest(
+    image: PathBuf,
+    data_image: PathBuf,
+    serial: PathBuf,
+    memory_mib: u32,
+    tcg: bool,
+    absolute_pointer: bool,
+) -> Result<Guest> {
+    let _ = std::fs::remove_file(&serial);
+    let config = qemu::Config {
+        network: true,
+        image,
+        data_image,
+        memory_mib,
+        headless: true,
+        accel: if tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
+        serial: qemu::Serial::File(serial.clone()),
+        qmp_stdio: true,
+        absolute_pointer,
+    };
+    let child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
+    Ok(Guest { child, serial, absolute_pointer })
+}

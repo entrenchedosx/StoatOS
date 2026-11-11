@@ -22,6 +22,8 @@ const ROW_H: i32 = 52;
 const FOOTER_H: i32 = 56;
 const RADIUS: i32 = 14;
 const SHADOW_BLUR: i32 = 24;
+/// Most application rows shown at once. A longer list is searched, not scrolled.
+const MAX_ROWS: usize = 10;
 
 /// A clickable entry of the launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +34,7 @@ pub enum Item {
 }
 
 /// What activating the launcher did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Event consumed; nothing else to do.
     Consumed,
@@ -40,6 +42,8 @@ pub enum Outcome {
     /// still reaches whatever is underneath (except the launcher button).
     Dismissed,
     Launch(AppKind),
+    /// An installed third-party application, by id.
+    LaunchInstalled(String),
     TigerMc,
     Restart,
     Shutdown,
@@ -47,34 +51,39 @@ pub enum Outcome {
 
 /// Optional independent userspace applications do not acquire a built-in app's
 /// capabilities or kernel-hosted implementation merely by appearing here.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Entry {
     Builtin(AppKind),
     TigerMc,
+    Installed { id: String, name: String, description: String },
 }
 impl Entry {
-    fn name(self) -> &'static str {
+    fn name(&self) -> &str {
         match self {
             Self::Builtin(kind) => kind.name(),
             Self::TigerMc => "TigerMC",
+            Self::Installed { name, .. } => name,
         }
     }
-    fn description(self) -> &'static str {
+    fn description(&self) -> &str {
         match self {
             Self::Builtin(kind) => kind.description(),
             Self::TigerMc => "Native world viewer (partial port)",
+            Self::Installed { description, .. } => description,
         }
     }
-    fn icon(self) -> crate::ui::icons::AppIcon {
+    fn icon(&self) -> crate::ui::icons::AppIcon {
         match self {
             Self::Builtin(kind) => kind.icon(),
             Self::TigerMc => crate::ui::icons::AppIcon::Files,
+            Self::Installed { .. } => crate::ui::icons::AppIcon::Package,
         }
     }
-    fn outcome(self) -> Outcome {
+    fn outcome(&self) -> Outcome {
         match self {
-            Self::Builtin(kind) => Outcome::Launch(kind),
+            Self::Builtin(kind) => Outcome::Launch(*kind),
             Self::TigerMc => Outcome::TigerMc,
+            Self::Installed { id, .. } => Outcome::LaunchInstalled(id.clone()),
         }
     }
 }
@@ -88,6 +97,9 @@ pub struct Launcher {
     query: String,
     apps: Vec<Entry>,
     matches: Vec<Entry>,
+    anchor_top: i32,
+    /// Built-in entries; `apps` is these plus the installed applications.
+    base: Vec<Entry>,
 }
 
 impl Launcher {
@@ -97,18 +109,38 @@ impl Launcher {
         if tigermc_installed {
             apps.push(Entry::TigerMc);
         }
-        let height = PADDING + HEADER_H + apps.len() as i32 * ROW_H + FOOTER_H + PADDING;
-        let panel = Rect::new(8, 38.min((anchor_top - height - 10).max(0)), WIDTH, height);
-        Self {
+        let mut launcher = Self {
             open: false,
-            panel,
+            panel: Rect::new(0, 0, WIDTH, 0),
             hover: None,
             selected: 0,
-            shadow: BoxShadow::new(WIDTH, height, SHADOW_BLUR),
+            shadow: BoxShadow::new(WIDTH, 1, SHADOW_BLUR),
             query: String::new(),
-            matches: apps.clone(),
+            matches: Vec::new(),
+            base: apps.clone(),
             apps,
+            anchor_top,
+        };
+        launcher.resize();
+        launcher
+    }
+
+    /// Replaces the installed-application entries and resizes the panel. Called
+    /// when the launcher opens, so a package installed a moment ago is listed.
+    pub fn set_installed(&mut self, installed: Vec<(String, String, String)>) {
+        let mut apps = self.base.clone();
+        for (id, name, description) in installed {
+            apps.push(Entry::Installed { id, name, description });
         }
+        self.apps = apps;
+        self.resize();
+    }
+
+    fn resize(&mut self) {
+        self.matches = self.apps.iter().take(MAX_ROWS).cloned().collect();
+        let height = PADDING + HEADER_H + self.apps.len().min(MAX_ROWS) as i32 * ROW_H + FOOTER_H + PADDING;
+        self.panel = Rect::new(8, 38.min((self.anchor_top - height - 10).max(0)), WIDTH, height);
+        self.shadow = BoxShadow::new(WIDTH, height, SHADOW_BLUR);
     }
 
     pub fn is_open(&self) -> bool {
@@ -128,7 +160,7 @@ impl Launcher {
     pub fn open(&mut self) {
         self.open = true;
         self.query.clear();
-        self.matches = self.apps.clone();
+        self.matches = self.apps.iter().take(MAX_ROWS).cloned().collect();
         self.selected = 0;
         // The keyboard selection is shown as the highlighted row.
         self.hover = Some(Item::App(0));
@@ -178,7 +210,7 @@ impl Launcher {
     fn activate(&mut self, item: Item) -> Outcome {
         self.close();
         match item {
-            Item::App(i) => self.matches.get(i).copied().map_or(Outcome::Consumed, Entry::outcome),
+            Item::App(i) => self.matches.get(i).map_or(Outcome::Consumed, Entry::outcome),
             Item::Restart => Outcome::Restart,
             Item::Shutdown => Outcome::Shutdown,
         }
@@ -279,8 +311,9 @@ impl Launcher {
         self.matches = self
             .apps
             .iter()
-            .copied()
             .filter(|kind| kind.name().to_ascii_lowercase().contains(&query) || kind.description().to_ascii_lowercase().contains(&query))
+            .take(MAX_ROWS)
+            .cloned()
             .collect();
         self.selected = 0;
         self.hover = (!self.matches.is_empty()).then_some(Item::App(0));
@@ -310,7 +343,7 @@ impl Launcher {
         separator(&mut c, header.x, header.bottom() + 2, header.w);
 
         // Application rows.
-        for (i, kind) in self.matches.iter().copied().enumerate() {
+        for (i, kind) in self.matches.iter().enumerate() {
             let row = self.row_rect(i);
             if self.hover == Some(Item::App(i)) {
                 c.fill_rounded_rect(row, 8, palette::SURFACE_HOVER);

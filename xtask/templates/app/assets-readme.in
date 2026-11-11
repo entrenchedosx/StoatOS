@@ -1,0 +1,4 @@
+Files in this directory are packaged read-only into the app, and appear at
+/home/tiger/Applications/{{id}}/share/<path> after installation. (This README is
+not packaged.) Per-app data that must survive upgrades and uninstalls belongs in
+/home/tiger/AppData/{{id}}/ instead; the installer creates that directory.

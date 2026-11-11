@@ -1,0 +1,10 @@
+[package]
+name = "tigerweb-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Core primitives (geometry, colour, limits, text metrics) shared by the TigerWeb engine"
+
+[dependencies]

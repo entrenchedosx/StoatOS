@@ -90,6 +90,10 @@ struct Command {
 
 const COMMANDS: &[Command] = &[
     Command { name: "help", usage: "help [command]", help: "list commands or describe one", run: cmd_help },
+    Command { name: "apps", usage: "apps", help: "list installed applications", run: cmd_apps },
+    Command { name: "install", usage: "install file.tapp [--update]", help: "install an application package", run: cmd_install },
+    Command { name: "uninstall", usage: "uninstall id [--purge]", help: "remove an installed application", run: cmd_uninstall },
+    Command { name: "launch", usage: "launch id", help: "start an installed application", run: cmd_launch },
     Command { name: "clear", usage: "clear", help: "clear the screen (Ctrl+L)", run: cmd_clear },
     Command { name: "echo", usage: "echo [-n] [text...]", help: "print text; redirect with > or >>", run: cmd_echo },
     Command { name: "about", usage: "about", help: "summarise this system", run: cmd_about },
@@ -608,6 +612,133 @@ fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
         None => out.error(format!("open: unknown application {name:?}")),
     }
     Flow::Continue
+}
+
+/* ------------------------------------------------------ installed applications */
+
+fn system_abi() -> (u32, u32) {
+    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+}
+
+fn cmd_apps(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let (apps, broken) = fs::with(|v| tiger_pkg::list(v));
+    crate::log::info!("terminal", "apps: {} installed, {} incomplete", apps.len(), broken.len());
+    if apps.is_empty() && broken.is_empty() {
+        out.line("no applications are installed (install one with: install file.tapp)");
+    }
+    for app in &apps {
+        out.line(format!("{:<28} {:<8} {}", app.manifest.id, app.manifest.version, app.manifest.name));
+    }
+    for name in &broken {
+        out.error(format!("{name}: incomplete installation (not launchable); remove it with: uninstall {name}"));
+    }
+    Flow::Continue
+}
+
+fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let (flags, paths) = flags_long(args);
+    let Some(target) = paths.first() else {
+        out.error("usage: install file.tapp [--update]");
+        return Flow::Continue;
+    };
+    let full = match resolve(shell.cwd, target) {
+        Ok(full) => full,
+        Err(error) => {
+            out.error(format!("install: {error}"));
+            return Flow::Continue;
+        }
+    };
+    match fs::with(|v| v.metadata(&full)) {
+        Ok(meta) if meta.size <= tiger_pkg::MAX_PACKAGE_BYTES as u64 => {}
+        Ok(_) => {
+            out.error("install: that file is larger than any application package this system accepts");
+            return Flow::Continue;
+        }
+        Err(error) => {
+            out.error(format!("install: {full}: {error}"));
+            return Flow::Continue;
+        }
+    }
+    let bytes = match fs::with(|v| v.read_file(&full)) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            out.error(format!("install: {full}: {error}"));
+            return Flow::Continue;
+        }
+    };
+    let package = match tiger_pkg::parse(&bytes, system_abi()) {
+        Ok(package) => package,
+        Err(error) => {
+            out.error(format!("install: {error}"));
+            return Flow::Continue;
+        }
+    };
+    let m = &package.manifest;
+    out.line(format!("{} {} ({}) - unsigned package, publisher not verified", m.name, m.version, m.id));
+    let replace = if flags.contains(&"update") { tiger_pkg::Replace::Always } else { tiger_pkg::Replace::Newer };
+    let nonce = time::uptime_ms();
+    match fs::with(|v| tiger_pkg::install(v, &package, replace, nonce)) {
+        Ok(report) => {
+            crate::log::info!("installer", "installed {} {} ({} bytes)", report.id, report.version, report.bytes);
+            match report.replaced {
+                Some(old) => out.ok(format!("updated {} from {old} to {}", report.id, report.version)),
+                None => out.ok(format!("installed {} {}; start it with: launch {}", report.id, report.version, report.id)),
+            }
+        }
+        Err(error) => out.error(format!("install: {error}. Nothing was changed.")),
+    }
+    Flow::Continue
+}
+
+fn cmd_uninstall(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let (flags, ids) = flags_long(args);
+    let Some(id) = ids.first() else {
+        out.error("usage: uninstall id [--purge]");
+        return Flow::Continue;
+    };
+    let purge = flags.contains(&"purge");
+    let nonce = time::uptime_ms();
+    match fs::with(|v| tiger_pkg::uninstall(v, id, purge, nonce)) {
+        Ok(report) => {
+            crate::log::info!("installer", "uninstalled {} data_kept={}", report.id, report.data_kept);
+            out.ok(format!(
+                "uninstalled {}{}",
+                report.id,
+                if report.data_kept { " (its saved data was kept; use --purge to delete it)" } else { "" }
+            ));
+        }
+        Err(error) => out.error(format!("uninstall: {error}")),
+    }
+    Flow::Continue
+}
+
+fn cmd_launch(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let Some(id) = args.first() else {
+        out.error("usage: launch id");
+        return Flow::Continue;
+    };
+    let Some(app) = fs::with(|v| tiger_pkg::load(v, id)) else {
+        out.error(format!("launch: {id} is not installed (see: apps)"));
+        return Flow::Continue;
+    };
+    match crate::process::spawn_path(&app.exec_path()) {
+        Ok(pid) => out.ok(format!("started {} as PID {pid}", app.manifest.name)),
+        Err(error) => out.error(format!("launch: {error}")),
+    }
+    Flow::Continue
+}
+
+/// Splits `--word` flags from positional arguments.
+fn flags_long(args: &[String]) -> (Vec<&str>, Vec<&String>) {
+    let mut flags = Vec::new();
+    let mut rest = Vec::new();
+    for arg in args {
+        match arg.strip_prefix("--") {
+            Some(flag) => flags.push(flag),
+            None => rest.push(arg),
+        }
+    }
+    (flags, rest)
 }
 
 fn cmd_reboot(_: &[String], shell: &mut Shell, out: &mut Out) -> Flow {

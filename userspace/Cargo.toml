@@ -34,6 +34,11 @@ path = "src/tiger_browser.rs"
 test = false
 bench = false
 [[bin]]
+name = "tiger-installer"
+path = "src/tiger_installer.rs"
+test = false
+bench = false
+[[bin]]
 name = "tiger-settings"
 path = "src/tiger_settings.rs"
 test = false

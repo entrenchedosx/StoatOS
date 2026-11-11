@@ -1,0 +1,60 @@
+//! The logic of {{title}}, free of drawing and system calls so it can be tested
+//! on the development machine:
+//!
+//! ```text
+//! cargo test --lib --target <your host triple>
+//! ```
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+
+/// A counter the window's button increments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counter {
+    pub clicks: u32,
+}
+
+impl Counter {
+    pub fn click(&mut self) {
+        self.clicks = self.clicks.saturating_add(1);
+    }
+
+    pub fn reset(&mut self) {
+        self.clicks = 0;
+    }
+
+    pub fn label(&self) -> String {
+        match self.clicks {
+            0 => String::from("Not clicked yet"),
+            1 => String::from("Clicked once"),
+            n => format!("Clicked {n} times"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicks_are_counted_and_described() {
+        let mut counter = Counter::default();
+        assert_eq!(counter.label(), "Not clicked yet");
+        counter.click();
+        assert_eq!(counter.label(), "Clicked once");
+        counter.click();
+        assert_eq!(counter.label(), "Clicked 2 times");
+        counter.reset();
+        assert_eq!(counter, Counter::default());
+    }
+
+    #[test]
+    fn the_count_saturates_instead_of_overflowing() {
+        let mut counter = Counter { clicks: u32::MAX };
+        counter.click();
+        assert_eq!(counter.clicks, u32::MAX);
+    }
+}

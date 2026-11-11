@@ -150,6 +150,10 @@ pub extern "C" fn kernel_main() -> ! {
     // may need the network immediately, and DHCP runs from the desktop loop.
     net::init();
     process::init();
+    let recovered = fs::with(tiger_pkg::recover);
+    if recovered != 0 {
+        log::info!("installer", "cleaned up {recovered} interrupted installation file set(s)");
+    }
     desktop.open_app(apps::AppKind::Terminal, None, time::uptime_ms());
 
     log::info!("kernel", "boot complete");

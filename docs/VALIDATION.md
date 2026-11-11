@@ -885,3 +885,7 @@ All suites passed on one clean run: fmt, clippy, 425 host tests, ctest 512/128/r
 
 ## HTTPS pass
 `cargo xtask browser --tcg`: 59/59 (valid chain, TLS link and redirect, example.com, expired/wrong-name/unknown-issuer refused with no request reaching the server, plus the earlier 46 checks and reboot persistence). ux at 128 MiB 135/135 with the larger browser binary (boot payload 7089 KiB; the build now fails above 8192 KiB). ctest 128 MiB 62/62 including randtest. Host: 6 TLS handshake tests against a real rustls server, RFC 8439 ChaCha20 vector.
+
+
+## 2.1 application platform pass
+On the final tree: fmt, clippy, 438 host tests (incl. 7 tiger-pkg tests with failure injection), ctest 512 (63/63), smoke legacy, smoke02 512/128, ux 512/128, browser 512/1024, apps (43/43 incl. reboot), gui-fault, disk-fault, page-fault/stack/OOM, visual, nettest all passed. First-run failures kept in build/p6: clippy (3 lints, fixed), ctest 128 and release-512 `lowmem` (0 hog processes), and interactions `closing a window during a drag` (the old S3 suspect). On rerun interactions passed 3/3 and ctest 128 passed 2/2; the root cause of those intermittent first-run failures is NOT established. A found-and-fixed platform bug: the Ring 3 `create_dir_all` could never create directories under /home.

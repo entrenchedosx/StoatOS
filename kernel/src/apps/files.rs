@@ -489,6 +489,11 @@ impl Files {
                 }
                 Err(error) => self.set_status(Tone::Error, format!("Cannot launch {}: {error}", entry.name)),
             },
+            assoc::Handler::Package => {
+                crate::log::info!("files", "open package {full} in Tiger Apps");
+                ctx.open(AppKind::Installer, Some(&full));
+                self.set_status(Tone::Ok, format!("Opened {} in Tiger Apps", entry.name));
+            }
             assoc::Handler::TextEditor => {
                 crate::log::info!("files", "open {full} in Tiger Notes");
                 ctx.open(AppKind::Notes, Some(&full));

@@ -222,6 +222,12 @@ impl UserFs {
         for component in tiger_vfs::path::components(path) {
             current.push('/');
             current.push_str(component);
+            // The kernel refuses to even "create" a protected root such as /home
+            // (EACCES, before it looks whether it exists), so existing
+            // directories are skipped instead of tried.
+            if self.is_dir(&current) {
+                continue;
+            }
             match self.create_dir(&current) {
                 Ok(()) => {}
                 Err(VfsError::AlreadyExists) if self.is_dir(&current) => {}
@@ -357,5 +363,35 @@ mod tests {
         assert_eq!(error(tiger_rt::Error(-28)), VfsError::NoSpace);
         assert_eq!(error(tiger_rt::Error(-5)), VfsError::Io);
         assert_eq!(error(tiger_rt::Error(-30)), VfsError::ReadOnly);
+    }
+}
+
+impl tiger_pkg::Storage for UserFs {
+    fn metadata(&self, path: &str) -> Result<Metadata> {
+        UserFs::metadata(self, path)
+    }
+    fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
+        UserFs::read_dir(self, path)
+    }
+    fn read_file(&self, path: &str) -> Result<Vec<u8>> {
+        UserFs::read_file(self, path)
+    }
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        UserFs::write_file(self, path, data)
+    }
+    fn create_dir_all(&mut self, path: &str) -> Result<()> {
+        UserFs::create_dir_all(self, path)
+    }
+    fn remove(&mut self, path: &str) -> Result<()> {
+        UserFs::remove(self, path)
+    }
+    fn rename(&mut self, old: &str, new: &str) -> Result<()> {
+        UserFs::rename(self, old, new)
+    }
+    fn space(&self, path: &str) -> Result<SpaceInfo> {
+        UserFs::space(self, path)
+    }
+    fn sync(&mut self) -> Result<()> {
+        UserFs::sync(self)
     }
 }
