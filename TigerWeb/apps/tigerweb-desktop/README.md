@@ -28,7 +28,9 @@ cargo run -p tigerweb-desktop -- examples/sample.html
 With no argument, the host opens the bundled `examples/sample.html` if it is
 present, otherwise it renders the embedded copy. A URL or an existing local
 path can be entered in the address bar. Relative local paths resolve against
-the process's current working directory.
+the process's current working directory first, then the executable directory,
+then the TigerWeb workspace root. This also lets `examples/sample.html` work
+when the binary is launched from `target/release` or `apps/tigerweb-desktop`.
 
 If the host cannot create a window (for example on a truly headless machine),
 `minifb` returns an error and the executable exits with that error. This does
@@ -60,10 +62,10 @@ cargo test -p tigerweb-desktop
 ```
 
 They create no window and exercise address-bar navigation and editing, local-file
-versus URL resolution, link hit-testing and navigation, hover cursor/redraw
-behavior, loading/title/error transitions, Back/Forward history and scroll
-restoration, stale-load rejection, in-flight cancellation, scroll clamping and
-scrollbar mapping. A full workspace run is:
+versus URL resolution (including workspace-relative example paths), link
+hit-testing and navigation, hover cursor/redraw behavior, loading/title/error
+transitions, Back/Forward history and scroll restoration, stale-load rejection,
+in-flight cancellation, scroll clamping and scrollbar mapping. A full workspace run is:
 
 ```bash
 cargo test --workspace

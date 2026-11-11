@@ -116,8 +116,11 @@ The explicit `-p tigerweb` is needed for examples and benchmarks because the
 workspace also contains the desktop binary.
 
 You can type a URL or an existing file path into the desktop address bar. Local
-paths are converted to `file:` URLs; bare `localhost:PORT` is treated as HTTP;
-other bare hostnames are treated as HTTPS. Click links in the page to navigate;
+paths are converted to `file:` URLs; relative paths are tried against the
+current directory, the executable directory, and the workspace root, so the
+bundled example opens even when the binary is started from `target/release`.
+Bare `localhost:PORT` is treated as HTTP; other bare hostnames are treated as
+HTTPS. Click links in the page to navigate;
 the pointer changes and the target line is highlighted while hovering. `Ctrl+L`
 focuses the address bar, `Enter` navigates, `Escape` cancels editing or an
 in-flight load, and the arrow/page/home/end keys scroll when the address bar is
