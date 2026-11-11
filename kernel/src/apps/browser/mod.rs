@@ -30,7 +30,7 @@ use self::http::{Cookies, Response};
 use self::layout::{Item, Layout};
 use self::url::Url;
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::browser_net::{Connection, Recv};
+use crate::browser_net::{Connection, Recv, TlsContext};
 use crate::ui::cursor::CursorKind;
 use crate::ui::icons::{self, Glyph};
 use crate::ui::theme::{Fonts, Theme, palette};
@@ -88,6 +88,8 @@ struct Tab {
     focus: Option<usize>,
     status: String,
     failed: bool,
+    /// The page arrived over a TLS connection whose certificate verified.
+    secure: bool,
 }
 
 impl Tab {
@@ -109,6 +111,7 @@ impl Tab {
             focus: None,
             status: String::new(),
             failed: false,
+            secure: false,
         }
     }
 
@@ -142,6 +145,8 @@ pub struct Browser {
     notice: Option<(String, String)>,
     pointer: Point,
     chrome_hover: Option<usize>,
+    /// TLS configuration, built on the first https load.
+    tls: Option<TlsContext>,
 }
 
 // -------------------------------------------------------------- built-in pages
@@ -216,6 +221,7 @@ impl Browser {
             notice: None,
             pointer: Point::new(0, 0),
             chrome_hover: None,
+            tls: None,
         };
         browser.load_profile();
         let start = arg.filter(|a| !a.is_empty()).map_or_else(|| String::from("about:home"), String::from);
@@ -305,19 +311,6 @@ impl Browser {
         match url.scheme.as_str() {
             "about" | "file" => {
                 self.finish_local(url, push_history);
-            }
-            "https" => {
-                let detail = format!(
-                    "Tiger Browser cannot open {} because it has no TLS support yet, and it will not send a secure page over an unencrypted connection.",
-                    url.to_text()
-                );
-                let html = message_page(
-                    "Secure connections are not supported yet",
-                    &detail,
-                    "Use an http:// address, or open the page in another application once HTTPS exists.",
-                );
-                self.show_html(url, &html, push_history);
-                self.tab().failed = true;
             }
             _ => {
                 let tab = self.tab();
@@ -440,6 +433,7 @@ impl Browser {
             tab.fields = fields;
             tab.focus = None;
             tab.title = host_title.clone();
+            tab.secure = url.scheme == "https";
             tab.url = Some(url.clone());
             tab.scroll = 0;
             tab.queued_sheets = queued;
@@ -614,7 +608,24 @@ impl Browser {
         }
         let mut changed = false;
         if fetch.conn.is_none() {
-            match Connection::begin(&fetch.url.host, fetch.url.port) {
+            let secure = fetch.url.scheme == "https";
+            if secure && self.tls.is_none() {
+                match TlsContext::load() {
+                    Ok(context) => {
+                        crate::log::info!(
+                            "browser",
+                            "tls: ready, {} installed root(s) besides the built-in list",
+                            context.roots_installed()
+                        );
+                        self.tls = Some(context);
+                    }
+                    Err(error) => {
+                        self.fail(at, fetch, &error);
+                        return true;
+                    }
+                }
+            }
+            match Connection::begin(&fetch.url.host, fetch.url.port, if secure { self.tls.as_ref() } else { None }) {
                 Ok(conn) => {
                     fetch.conn = Some(conn);
                     self.tabs[at].status = format!("Connecting to {}...", fetch.url.host);
@@ -706,15 +717,28 @@ impl Browser {
         match fetch.purpose {
             Purpose::Page { push_history } => {
                 crate::log::info!("browser", "failed {}: {error}", fetch.url.to_text());
-                let html = message_page(
-                    "This page could not be loaded",
-                    &format!("{}: {error}", fetch.url.to_text()),
-                    "Check the address, the network connection and that the server is running.",
-                );
+                // A certificate or TLS failure is not a network failure: say so, and
+                // never offer a way to continue anyway.
+                let secure_failure = fetch.url.scheme == "https"
+                    && ["certificate", "secure connection", "trustworthy clock", "no certificate"].iter().any(|word| error.contains(word));
+                let html = if secure_failure {
+                    message_page(
+                        "Secure connection failed",
+                        &format!("{}: {error}.", fetch.url.to_text()),
+                        "Tiger Browser will not load a page whose identity it cannot verify, and there is no way to bypass this check.",
+                    )
+                } else {
+                    message_page(
+                        "This page could not be loaded",
+                        &format!("{}: {error}", fetch.url.to_text()),
+                        "Check the address, the network connection and that the server is running.",
+                    )
+                };
                 let saved = self.active;
                 self.active = at;
                 self.show_html(fetch.url, &html, push_history);
                 self.tabs[at].failed = true;
+                self.tabs[at].secure = false;
                 self.active = saved;
             }
             Purpose::Sheet => {
@@ -1425,6 +1449,14 @@ impl Browser {
             let width = Fonts::BODY.text_width(&shown);
             canvas.fill_rect(Rect::new(address.x + 10, address.y + 5, width, address.h - 10), theme.accent.with_alpha(110));
         }
+        if tab.secure {
+            // A padlock at the right end of the address bar: body, then shackle.
+            let lock = Rect::new(address.right() - 24, address.y + 8, 12, 9);
+            canvas.fill_rounded_rect(lock, 2, palette::SUCCESS);
+            canvas.line(Point::new(lock.x + 2, lock.y), Point::new(lock.x + 2, lock.y - 4), palette::SUCCESS);
+            canvas.line(Point::new(lock.right() - 3, lock.y), Point::new(lock.right() - 3, lock.y - 4), palette::SUCCESS);
+            canvas.hline(lock.x + 2, lock.y - 5, lock.w - 4, palette::SUCCESS);
+        }
         let star = self.star_rect();
         let marked = tab.url.as_ref().is_some_and(|u| self.bookmarks.iter().any(|(b, _)| *b == u.without_fragment()));
         let hover = self.chrome_hover == Some(4);
@@ -1462,6 +1494,8 @@ impl Browser {
             tab.status.clone()
         } else if tab.failed {
             String::from("Page could not be shown")
+        } else if tab.secure {
+            String::from("Done - secure connection, certificate verified")
         } else {
             String::from("Done")
         };

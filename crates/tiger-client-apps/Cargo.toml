@@ -13,6 +13,19 @@ tiger-gfx = { path = "../tiger-gfx" }
 tiger-input = { path = "../tiger-input" }
 tiger-util = { path = "../tiger-util" }
 tiger-vfs = { path = "../tiger-vfs" }
+# TLS for the browser: rustls without the standard library, a pure-Rust crypto
+# provider and the Mozilla root list. getrandom is routed to the kernel's GETRANDOM.
+rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc", "tls12", "zeroize"] }
+webpki-roots = "1"
+getrandom = { version = "0.2", features = ["custom"] }
+# Not used directly: enables the portable (no SIMD) SHA-2 for the whole dependency tree.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
+
+[dev-dependencies]
+# The TLS tests run a real server on the host: rustls with the standard library.
+rustls = { version = "0.23", default-features = false, features = ["tls12", "std"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc", "std", "tls12", "zeroize"] }
 
 [lints]
 workspace = true

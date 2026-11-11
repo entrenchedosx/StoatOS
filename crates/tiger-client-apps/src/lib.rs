@@ -16,6 +16,7 @@ pub mod process;
 pub mod runner;
 pub mod sysinfo;
 pub mod time;
+pub mod tls;
 pub use tiger_ui::ui;
 
 pub mod log {

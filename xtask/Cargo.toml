@@ -14,6 +14,9 @@ fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc
 sha2 = "0.10"
 flate2 = "1"
 tar = "0.4"
+# A TLS server for the browser HTTPS fixtures (pure-Rust crypto, no C toolchain).
+rustls = { version = "0.23", default-features = false, features = ["tls12", "std"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc", "std", "tls12", "zeroize"] }
 
 [lints]
 workspace = true

@@ -14,7 +14,7 @@ pub enum Recv {
 pub struct Connection;
 
 impl Connection {
-    pub fn begin(_host: &str, _port: u16) -> Result<Connection, String> {
+    pub fn begin(_host: &str, _port: u16, _secure: Option<&TlsContext>) -> Result<Connection, String> {
         Err(String::from("networking is only available to the isolated Tiger Browser process"))
     }
 
@@ -28,5 +28,18 @@ impl Connection {
 
     pub fn recv(&mut self, _buffer: &mut [u8]) -> Result<Recv, String> {
         Err(String::from("not connected"))
+    }
+}
+
+/// TLS settings. The compatibility desktop has no network, hence no TLS.
+pub struct TlsContext;
+
+impl TlsContext {
+    pub fn roots_installed(&self) -> usize {
+        0
+    }
+
+    pub fn load() -> Result<TlsContext, String> {
+        Err(String::from("secure connections are only available to the isolated Tiger Browser process"))
     }
 }
