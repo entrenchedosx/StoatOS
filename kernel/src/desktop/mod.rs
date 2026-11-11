@@ -23,6 +23,7 @@ use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Region, Size};
 use tiger_input::{Button, InputEvent, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
 use tiger_util::datetime::DateTime;
+use tiger_util::dockpins::{self, PinRecord};
 use tiger_vfs::{VfsError, path};
 
 use crate::apps::{AppKind, Request};
@@ -45,11 +46,20 @@ use toast::Toasts;
 /// Quiet time after the last settings change before they are written to disk.
 const SETTINGS_PERSIST_DELAY_MS: u64 = 500;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuOwner {
     Desktop,
     Window(WindowId),
+    /// A pinned dock entry (by position): its menu offers Unpin.
+    Pin(usize),
+    /// A launcher row: its menu offers Pin or Unpin.
+    Entry(PinRecord),
 }
+
+/// Where the dock's pins are saved (plain text, see `tiger_util::dockpins`).
+const PINS_FILE: &str = "/home/tiger/.dock-pins";
+/// How often installed pins are checked against the installed applications.
+const PIN_CHECK_MS: u64 = 1500;
 
 struct Tooltip {
     label: String,
@@ -94,6 +104,8 @@ pub struct Desktop {
     /// What the Alt+Tab overlay last showed (its rectangle and a signature of
     /// the windows and selection), so only real changes cause repaints.
     switcher_shown: Option<(Rect, u64)>,
+    /// Uptime of the last check that pinned installed applications still exist.
+    pins_checked_ms: u64,
 }
 
 /// Builds an [`Env`] borrowing only the fields it needs, so the window manager
@@ -155,11 +167,94 @@ impl Desktop {
             actions: Vec::new(),
             meta_tap: false,
             switcher_shown: None,
+            pins_checked_ms: 0,
         };
         settings_channel::publish(&desktop.settings, None);
         desktop.damage(desktop.screen);
+        desktop.load_pins();
         desktop.log_layout();
         desktop
+    }
+
+    // ---- dock pins ----
+
+    /// The saved pins, or the defaults when there is no (readable) file.
+    fn saved_pins(&self) -> Vec<PinRecord> {
+        match crate::fs::with(|vfs| vfs.read_file(PINS_FILE)) {
+            Ok(bytes) => dockpins::parse(&String::from_utf8_lossy(&bytes)),
+            Err(_) => dockpins::defaults(),
+        }
+    }
+
+    /// A pin as the dock shows it, or `None` if what it names is gone.
+    fn resolve_pin(record: &PinRecord) -> Option<taskbar::PinEntry> {
+        match record {
+            PinRecord::App(name) => {
+                let kind = AppKind::ALL.into_iter().find(|kind| kind.name() == name)?;
+                Some(taskbar::PinEntry { record: record.clone(), name: name.clone(), kind: Some(kind), icon: None })
+            }
+            PinRecord::Installed(id) => crate::fs::with(|vfs| {
+                let app = tiger_pkg::load(vfs, id)?;
+                let icon = tiger_pkg::load_icon(vfs, id).map(alloc::rc::Rc::new);
+                Some(taskbar::PinEntry { record: record.clone(), name: app.manifest.name, kind: None, icon })
+            }),
+        }
+    }
+
+    /// Reads the pin file, drops pins whose application is gone (and rewrites
+    /// the file without them), and shows the result in the dock.
+    fn load_pins(&mut self) {
+        let wanted = self.saved_pins();
+        let entries: Vec<taskbar::PinEntry> = wanted.iter().filter_map(Self::resolve_pin).collect();
+        if entries.len() != wanted.len() {
+            let kept: Vec<PinRecord> = entries.iter().map(|e| e.record.clone()).collect();
+            crate::log::info!("desktop", "dock: removed {} pin(s) whose application is gone", wanted.len() - kept.len());
+            self.write_pins(&kept);
+        }
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        crate::log::info!("desktop", "dock pins: {}", names.join(", "));
+        self.launcher.set_pinned(entries.iter().map(|e| e.record.clone()).collect());
+        self.taskbar.set_pins(entries);
+        self.wm.touch_tasks();
+        self.damage(self.taskbar.rect());
+    }
+
+    fn write_pins(&self, pins: &[PinRecord]) {
+        if let Err(error) = crate::fs::with(|vfs| vfs.write_file(PINS_FILE, dockpins::serialize(pins).as_bytes())) {
+            crate::log::warn!("desktop", "cannot save the dock pins: {error}");
+        }
+    }
+
+    /// Pins or unpins and saves at once, so a power cut cannot lose the change.
+    fn toggle_pin(&mut self, record: PinRecord, now_ms: u64) {
+        let mut pins: Vec<PinRecord> = self.taskbar.pins().iter().map(|p| p.record.clone()).collect();
+        match dockpins::toggle(&mut pins, &record) {
+            Some(now_pinned) => {
+                self.write_pins(&pins);
+                crate::log::info!("desktop", "dock: {} {}", if now_pinned { "pinned" } else { "unpinned" }, record.key());
+                self.load_pins();
+            }
+            None => {
+                crate::log::info!("desktop", "dock: full, cannot pin {}", record.key());
+                self.toasts.push(now_ms, "Dock is full", "Unpin an application first.");
+                self.damage(self.toasts.extent());
+            }
+        }
+    }
+
+    /// Drops pins of uninstalled applications without waiting for a restart.
+    fn check_pins(&mut self, now_ms: u64) {
+        if now_ms.saturating_sub(self.pins_checked_ms) < PIN_CHECK_MS {
+            return;
+        }
+        self.pins_checked_ms = now_ms;
+        let gone = self.taskbar.pins().iter().any(|pin| match &pin.record {
+            PinRecord::Installed(id) => crate::fs::with(|vfs| tiger_pkg::load(vfs, id)).is_none(),
+            PinRecord::App(_) => false,
+        });
+        if gone {
+            self.load_pins();
+        }
     }
 
     /// Logs the geometry of the shell so external test tooling (and humans
@@ -245,7 +340,7 @@ impl Desktop {
             let anchor = self.taskbar.rect_of(hit, self.wm.windows());
             let label = match hit {
                 TaskbarHit::Launcher => String::from("Open the launcher"),
-                TaskbarHit::App(app) => format!("Launch {}", app.name()),
+                TaskbarHit::Pin(i) => format!("Launch {}", self.taskbar.pins().get(i)?.name),
                 TaskbarHit::Window(id) => {
                     let window = self.wm.windows().iter().find(|w| w.id == id)?;
                     if self.wm.focused() == Some(id) && !window.is_minimized() {
@@ -497,10 +592,16 @@ impl Desktop {
             self.launcher.close();
             crate::log::info!("desktop", "launcher closed");
         } else {
-            let installed = crate::fs::with(|vfs| tiger_pkg::list(vfs).0)
-                .into_iter()
-                .map(|app| (app.manifest.id, app.manifest.name, app.manifest.description))
-                .collect();
+            let installed = crate::fs::with(|vfs| {
+                tiger_pkg::list(vfs)
+                    .0
+                    .into_iter()
+                    .map(|app| {
+                        let icon = tiger_pkg::load_icon(vfs, &app.manifest.id);
+                        (app.manifest.id, app.manifest.name, app.manifest.description, icon)
+                    })
+                    .collect()
+            });
             self.launcher.set_installed(installed);
             self.launcher.open();
             self.damage(self.launcher.extent());
@@ -542,6 +643,15 @@ impl Desktop {
                     }
                 }
                 self.damage(self.taskbar.launcher_button());
+            }
+            Outcome::TogglePin(record) => {
+                self.toggle_pin(record, now_ms);
+                self.damage(self.launcher.panel());
+            }
+            Outcome::PinMenu(record, at) => {
+                let pinned = self.taskbar.pins().iter().any(|p| p.record == record);
+                let label = if pinned { "Unpin from dock" } else { "Pin to dock" };
+                self.open_menu_with(Vec::from([MenuItem::new(label, "")]), at, MenuOwner::Entry(record), "launcher entry");
             }
             Outcome::Restart => self.actions.push(SystemAction::Reboot),
             Outcome::Shutdown => self.actions.push(SystemAction::Shutdown),
@@ -654,10 +764,14 @@ impl Desktop {
         if self.taskbar.contains(p) {
             if ev.kind == PointerKind::ButtonDown(Button::Left) {
                 self.taskbar_click(taskbar_hit, now_ms);
-            } else if ev.kind == PointerKind::ButtonDown(Button::Right)
-                && let Some(TaskbarHit::Window(id)) = taskbar_hit
-            {
-                self.open_window_menu(id, p);
+            } else if ev.kind == PointerKind::ButtonDown(Button::Right) {
+                match taskbar_hit {
+                    Some(TaskbarHit::Window(id)) => self.open_window_menu(id, p),
+                    Some(TaskbarHit::Pin(i)) => {
+                        self.open_menu_with(Vec::from([MenuItem::new("Unpin from dock", "")]), p, MenuOwner::Pin(i), "dock pin")
+                    }
+                    _ => {}
+                }
             }
             return self.sync_cursor(false);
         }
@@ -764,7 +878,15 @@ impl Desktop {
     fn taskbar_click(&mut self, hit: Option<TaskbarHit>, now_ms: u64) {
         match hit {
             Some(TaskbarHit::Launcher) => self.toggle_launcher(),
-            Some(TaskbarHit::App(app)) => self.open_app(app, None, now_ms),
+            Some(TaskbarHit::Pin(i)) => {
+                if let Some(pin) = self.taskbar.pins().get(i).cloned() {
+                    match (pin.kind, &pin.record) {
+                        (Some(kind), _) => self.open_app(kind, None, now_ms),
+                        (None, PinRecord::Installed(id)) => self.run_outcome(Outcome::LaunchInstalled(id.clone()), now_ms),
+                        (None, PinRecord::App(_)) => {}
+                    }
+                }
+            }
             Some(TaskbarHit::Window(id)) => {
                 let (focused, minimized) = self
                     .wm
@@ -803,6 +925,25 @@ impl Desktop {
         crate::log::info!(
             "desktop",
             "context menu: window {id} at ({},{}) rect={},{},{},{}",
+            anchor.x,
+            anchor.y,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h
+        );
+    }
+
+    /// Opens a one-off context menu owned by `owner`.
+    fn open_menu_with(&mut self, items: Vec<MenuItem>, anchor: Point, owner: MenuOwner, what: &str) {
+        let bounds = Rect::new(0, 0, self.screen.w, self.screen.h);
+        self.menu.open(items, anchor, bounds);
+        self.menu_owner = Some(owner);
+        self.damage(self.menu.rect());
+        let rect = self.menu.rect();
+        crate::log::info!(
+            "desktop",
+            "context menu: {what} at ({},{}) rect={},{},{},{}",
             anchor.x,
             anchor.y,
             rect.x,
@@ -875,6 +1016,12 @@ impl Desktop {
                 match owner {
                     Some(MenuOwner::Desktop) => self.activate_desktop_menu(index, now_ms),
                     Some(MenuOwner::Window(id)) => self.activate_window_menu(id, index, now_ms),
+                    Some(MenuOwner::Pin(i)) => {
+                        if let Some(record) = self.taskbar.pins().get(i).map(|p| p.record.clone()) {
+                            self.toggle_pin(record, now_ms);
+                        }
+                    }
+                    Some(MenuOwner::Entry(record)) => self.toggle_pin(record, now_ms),
                     None => {}
                 }
             }
@@ -1032,6 +1179,7 @@ impl Desktop {
         }
         // A window can close while the overlay is up.
         self.refresh_switcher();
+        self.check_pins(now_ms);
         if self.wm.take_tasks_changed() {
             let bar = self.taskbar.rect();
             self.damage(bar);

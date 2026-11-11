@@ -279,7 +279,6 @@ pub fn storage_description() -> String {
     }
 }
 
-
 impl tiger_pkg::Storage for UserFs {
     fn metadata(&self, path: &str) -> Result<Metadata> {
         UserFs::metadata(self, path)

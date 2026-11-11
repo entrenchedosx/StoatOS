@@ -661,6 +661,12 @@ impl WindowManager {
         Some((windows, selected))
     }
 
+    /// The dock changed shape (pins added or removed), so the per-window
+    /// buttons moved: have the desktop log and repaint them.
+    pub fn touch_tasks(&mut self) {
+        self.tasks_changed = true;
+    }
+
     /// Alt was released: the next Alt+Tab starts a fresh gesture.
     pub fn end_switch(&mut self) {
         self.switch = None;

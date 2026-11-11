@@ -40,6 +40,8 @@ pub enum AppIcon {
     Processes,
     Browser,
     Package,
+    Calculator,
+    Help,
 }
 
 /// Maps the 96-unit design grid onto a square target rectangle.
@@ -196,6 +198,8 @@ fn tile_colors(icon: AppIcon) -> (Color, Color) {
         AppIcon::About => (Color::hex(0xB39CFF), Color::hex(0x5B43C6)),
         AppIcon::Browser => (Color::hex(0x5CC8FF), Color::hex(0x1F5FD6)),
         AppIcon::Package => (Color::hex(0xF58FB4), Color::hex(0xB42E6B)),
+        AppIcon::Calculator => (Color::hex(0xFF9E6B), Color::hex(0xC24B1A)),
+        AppIcon::Help => (Color::hex(0xB6E86A), Color::hex(0x4F9A1C)),
     }
 }
 
@@ -269,6 +273,20 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
                 g.line(c, o(48, 18), o(48, 78), 5, back);
                 g.ring(c, 48 + dx, 48 + dy, 14, 4, back);
             }
+            AppIcon::Calculator => {
+                // A display bar above a grid of keys.
+                c.fill_rounded_rect(g.rect(22 + dx, 18 + dy, 52, 16), (g.size / 24).max(1), main);
+                for row in 0..3 {
+                    for col in 0..3 {
+                        g.circle(c, 28 + col * 20 + dx, 48 + row * 14 + dy, 4, if dx == 0 { back } else { main });
+                    }
+                }
+            }
+            AppIcon::Help => {
+                // A question mark: the hook and the dot.
+                g.poly_line(c, &[o(34, 38), o(38, 28), o(50, 24), o(62, 30), o(62, 42), o(50, 52), o(48, 62)], 8, main);
+                g.circle(c, 48 + dx, 76 + dy, 5, main);
+            }
             AppIcon::About => {
                 g.ring(c, 48 + dx, 48 + dy, 30, 6, main);
                 g.circle(c, 48 + dx, 34 + dy, 4, main);
@@ -291,5 +309,27 @@ pub fn draw_logo(c: &mut Canvas, rect: Rect, theme: &Theme) {
     for (dx, top, bottom) in [(-24, 24, 76), (0, 14, 84), (24, 24, 76)] {
         let span = bottom - top;
         g.polygon(c, &[(58 + dx, top), (64 + dx, top + span * 36 / 100), (38 + dx, bottom), (47 + dx, top + span * 44 / 100)], ink);
+    }
+}
+
+/// Draws an RGBA8 image (`width` by `height`, straight alpha) scaled with
+/// nearest neighbour into `rect`. The data was validated when it was loaded,
+/// but the function still checks lengths itself: a short buffer draws nothing
+/// instead of reading out of range. The loop is bounded by `rect`, never by
+/// anything inside the image.
+pub fn draw_rgba(c: &mut Canvas, width: usize, height: usize, rgba: &[u8], rect: Rect) {
+    if rect.w <= 0 || rect.h <= 0 || width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return;
+    }
+    for y in 0..rect.h as usize {
+        let sy = (y * height) / rect.h as usize;
+        for x in 0..rect.w as usize {
+            let sx = (x * width) / rect.w as usize;
+            let at = (sy * width + sx) * 4;
+            let [r, g, b, a] = [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]];
+            if a != 0 {
+                c.put(rect.x + x as i32, rect.y + y as i32, Color::rgba(r, g, b, a));
+            }
+        }
     }
 }

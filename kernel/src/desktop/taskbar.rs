@@ -2,13 +2,16 @@
 //! with the (clearly labelled) uptime and UTC clock.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_util::datetime::{DateTime, MONTH_NAMES};
+use tiger_util::dockpins::PinRecord;
 
 use crate::ui::glass::{self, Material};
 use crate::ui::icons;
@@ -29,7 +32,8 @@ const TRAY_CLOCK_W: i32 = 104;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskbarHit {
     Launcher,
-    App(crate::apps::AppKind),
+    /// A pinned application, by position in the dock.
+    Pin(usize),
     Window(WindowId),
     Tray,
 }
@@ -46,13 +50,15 @@ const MAX_TASK_BUTTONS: usize = 16;
 pub struct TaskRects {
     items: [(WindowId, Rect); MAX_TASK_BUTTONS],
     len: usize,
+    /// Space reserved on the dock's left for the launcher and the pins.
+    lead: i32,
 }
 
 impl TaskRects {
     const BLANK: (WindowId, Rect) = (0, Rect::new(0, 0, 0, 0));
 
-    fn new() -> Self {
-        Self { items: [Self::BLANK; MAX_TASK_BUTTONS], len: 0 }
+    fn new(lead: i32) -> Self {
+        Self { items: [Self::BLANK; MAX_TASK_BUTTONS], len: 0, lead }
     }
 
     pub fn first(&self) -> Option<(WindowId, Rect)> {
@@ -76,8 +82,8 @@ impl TaskRects {
     /// launcher and the two pinned applications on its left.
     fn dock_total(&self) -> i32 {
         match (self.first(), self.last()) {
-            (Some((_, first)), Some((_, last))) => last.right() - first.x + 164,
-            _ => 164,
+            (Some((_, first)), Some((_, last))) => last.right() - first.x + self.lead,
+            _ => self.lead,
         }
     }
 }
@@ -93,13 +99,39 @@ pub struct TaskbarState<'a> {
     pub clock_24h: bool,
 }
 
+/// One pinned application in the dock.
+#[derive(Clone)]
+pub struct PinEntry {
+    pub record: PinRecord,
+    pub name: String,
+    /// The built-in application this opens, if it is one.
+    pub kind: Option<crate::apps::AppKind>,
+    /// The package's icon, if it has a valid one (otherwise a generic icon).
+    pub icon: Option<Rc<tiger_pkg::icon::Icon>>,
+}
+
 pub struct Taskbar {
     bar: Rect,
+    pins: Vec<PinEntry>,
 }
 
 impl Taskbar {
     pub fn new(screen: Size) -> Self {
-        Self { bar: Rect::new(0, screen.h - HEIGHT, screen.w, HEIGHT) }
+        Self { bar: Rect::new(0, screen.h - HEIGHT, screen.w, HEIGHT), pins: Vec::new() }
+    }
+
+    pub fn set_pins(&mut self, pins: Vec<PinEntry>) {
+        self.pins = pins;
+    }
+
+    pub fn pins(&self) -> &[PinEntry] {
+        &self.pins
+    }
+
+    /// Width reserved for the launcher button and the pins: 56 for the
+    /// launcher plus 54 per pin (164 with the two default pins).
+    fn lead(&self) -> i32 {
+        56 + 54 * self.pins.len() as i32
     }
 
     pub fn rect(&self) -> Rect {
@@ -121,7 +153,8 @@ impl Taskbar {
     /// focused window changes. Windows beyond [`MAX_TASK_BUTTONS`] get no button
     /// (the window server's own limit is lower than this array).
     pub fn task_rects(&self, windows: &[Window]) -> TaskRects {
-        let mut rects = TaskRects::new();
+        let lead = self.lead();
+        let mut rects = TaskRects::new(lead);
         let count = windows.len().min(MAX_TASK_BUTTONS);
         if count == 0 {
             return rects;
@@ -129,7 +162,7 @@ impl Taskbar {
         let n = count as i32;
         let start = 12;
         let end = self.bar.w - 12;
-        let width = ((end - start - 164 + BUTTON_GAP) / n - BUTTON_GAP).clamp(MIN_TASK_W, MAX_TASK_W);
+        let width = ((end - start - lead + BUTTON_GAP) / n - BUTTON_GAP).clamp(MIN_TASK_W, MAX_TASK_W);
         // Creation order is window id order; the windows themselves are in
         // stacking order, which changes on every focus. Sorting the small stack
         // array avoids the two heap allocations a collected vector needed.
@@ -138,7 +171,7 @@ impl Taskbar {
             *slot = window.id;
         }
         ids[..count].sort_unstable();
-        let start = (self.bar.w - n * (width + BUTTON_GAP) - 164) / 2 + 164;
+        let start = (self.bar.w - n * (width + BUTTON_GAP) - lead) / 2 + lead;
         let y = self.bar.y + crate::ui::theme::metrics::SPACE;
         for (index, id) in ids[..count].iter().enumerate() {
             rects.items[index] = (*id, Rect::new(start + index as i32 * (width + BUTTON_GAP), y, width, BUTTON_H));
@@ -171,9 +204,9 @@ impl Taskbar {
         if self.dock_launcher(windows).contains(p) || Rect::new(0, 0, 120, PANEL_HEIGHT).contains(p) {
             return Some(TaskbarHit::Launcher);
         }
-        for (i, app) in [crate::apps::AppKind::Files, crate::apps::AppKind::Terminal].into_iter().enumerate() {
+        for i in 0..self.pins.len() {
             if self.pin_rect(windows, i).contains(p) {
-                return Some(TaskbarHit::App(app));
+                return Some(TaskbarHit::Pin(i));
             }
         }
         if let Some((id, _)) = self.task_rects(windows).iter().find(|(_, r)| r.contains(p)) {
@@ -187,7 +220,7 @@ impl Taskbar {
         match hit {
             TaskbarHit::Launcher => self.launcher_button(),
             TaskbarHit::Tray => self.tray(),
-            TaskbarHit::App(app) => self.pin_rect(windows, usize::from(app == crate::apps::AppKind::Terminal)),
+            TaskbarHit::Pin(i) => self.pin_rect(windows, i),
             TaskbarHit::Window(id) => self.task_rects(windows).rect_of(id).unwrap_or_default(),
         }
     }
@@ -240,12 +273,16 @@ impl Taskbar {
             c.fill_rounded_rect(lb, 9, palette::SURFACE_HOVER);
         }
         icons::draw_logo(&mut c, lb.inset(6), theme);
-        for (i, app) in [crate::apps::AppKind::Files, crate::apps::AppKind::Terminal].into_iter().enumerate() {
+        for (i, pin) in self.pins.iter().enumerate() {
             let r = self.pin_rect(state.windows, i);
-            if state.hover == Some(TaskbarHit::App(app)) {
+            if state.hover == Some(TaskbarHit::Pin(i)) {
                 c.fill_rounded_rect(r, 8, palette::SURFACE_HOVER);
             }
-            icons::draw_app_icon(&mut c, app.icon(), r.centered(32, 32), theme);
+            match (&pin.kind, &pin.icon) {
+                (Some(kind), _) => icons::draw_app_icon(&mut c, kind.icon(), r.centered(32, 32), theme),
+                (None, Some(icon)) => icons::draw_rgba(&mut c, icon.width, icon.height, &icon.rgba, r.centered(32, 32)),
+                (None, None) => icons::draw_app_icon(&mut c, icons::AppIcon::Package, r.centered(32, 32), theme),
+            }
         }
         // Window buttons.
         for (id, rect) in tasks.iter() {
