@@ -310,7 +310,7 @@ pub fn run_single(package: PathBuf, id: &str, name: &str, tcg: bool, memory_mib:
             &format!("installer: installed {id}"),
         )?;
         if ok {
-            launch_from_search(&mut d, &name.replace('-', " ").split(' ').next().unwrap_or(name).to_string(), 1)?;
+            launch_from_search(&mut d, name.replace('-', " ").split(' ').next().unwrap_or(name), 1)?;
             let mark = d.mark();
             d.qmp.send_key(&["ret"], 20)?;
             d.expect("the application starts and opens a window", mark, &format!("{name} WINDOW"));

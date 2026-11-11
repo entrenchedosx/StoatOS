@@ -8,8 +8,10 @@ use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Button, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
+use tiger_util::field::Field;
 use tiger_util::scroll;
 use tiger_util::textbuf::{Pos, TextBuffer, TextHistory};
+use tiger_util::textsel;
 use tiger_vfs::path;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
@@ -58,6 +60,44 @@ struct EditRun {
 enum Focus {
     Editor,
     Path,
+    /// The Find, Replace-with and Go-to-line fields of the bar above the editor.
+    Find,
+    Replace,
+    Goto,
+}
+
+/// Which bar is open above the editor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bar {
+    Closed,
+    Find,
+    Replace,
+    Goto,
+}
+
+/// Where the controls of the bar are.
+struct BarRects {
+    find: Rect,
+    replace: Rect,
+    prev: Rect,
+    next: Rect,
+    case: Rect,
+    close: Rect,
+    replace_one: Rect,
+    replace_all: Rect,
+}
+
+/// One display row of the editor: a slice of a line.
+#[derive(Clone, Copy)]
+struct RowDraw {
+    line: usize,
+    /// First and last-plus-one character drawn.
+    start: usize,
+    end: usize,
+    /// First display row of its line (the line number is drawn here).
+    first: bool,
+    /// Last display row of its line.
+    last: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,19 +121,23 @@ struct Layout {
     open: Rect,
     save: Rect,
     path: Rect,
+    /// The Find / Replace / Go to line bar (empty when closed).
+    bar: Rect,
     editor: Rect,
     status: Rect,
 }
 
 impl Layout {
-    fn new(size: Size) -> Self {
+    fn new(size: Size, bar_h: i32) -> Self {
         let y = 7;
+        let top = TOOLBAR_H + bar_h;
         Self {
             new: Rect::new(10, y, 62, 32),
             open: Rect::new(78, y, 62, 32),
             save: Rect::new(146, y, 62, 32),
             path: Rect::new(220, y, (size.w - 230).max(60), 32),
-            editor: Rect::new(0, TOOLBAR_H, size.w, (size.h - TOOLBAR_H - STATUS_H).max(0)),
+            bar: Rect::new(0, TOOLBAR_H, size.w, bar_h),
+            editor: Rect::new(0, top, size.w, (size.h - top - STATUS_H).max(0)),
             status: Rect::new(0, size.h - STATUS_H, size.w, STATUS_H),
         }
     }
@@ -149,6 +193,18 @@ pub struct Notes {
     /// Consecutive clicks on the same position (double click selects a word,
     /// triple click a line).
     click_run: u8,
+    /// Long lines wrap at the window edge instead of scrolling sideways. This
+    /// changes only how the document is drawn, never its text.
+    wrap: bool,
+    /// Display row within `scroll_line` at the top of a wrapped view.
+    scroll_sub: usize,
+    bar: Bar,
+    find: Field,
+    replace: Field,
+    goto: Field,
+    match_case: bool,
+    /// Last Find outcome shown in the bar, e.g. "3 of 12".
+    find_note: String,
 }
 
 impl Notes {
@@ -180,6 +236,14 @@ impl Notes {
             pending_notice: None,
             shift_down: false,
             click_run: 0,
+            wrap: false,
+            scroll_sub: 0,
+            bar: Bar::Closed,
+            find: Field::new(),
+            replace: Field::new(),
+            goto: Field::new(),
+            match_case: false,
+            find_note: String::new(),
         };
         if let Some(arg) = arg {
             notes.path_text = String::from(arg);
@@ -233,6 +297,7 @@ impl Notes {
                 self.path_caret = self.path_text.chars().count();
                 self.scroll_line = 0;
                 self.scroll_col = 0;
+                self.scroll_sub = 0;
                 self.focus = Focus::Editor;
                 self.armed = None;
                 self.set_status(Tone::Ok, format!("Opened {full} ({} bytes)", bytes.len()));
@@ -292,6 +357,7 @@ impl Notes {
         self.last_edit = None;
         self.scroll_line = 0;
         self.scroll_col = 0;
+        self.scroll_sub = 0;
         self.armed = None;
         self.focus = Focus::Editor;
         self.set_status(Tone::Info, "New document. To save it, type a file name in the path box and press Ctrl+S");
@@ -343,21 +409,164 @@ impl Notes {
     }
 
     fn visible_rows(&self) -> usize {
-        let layout = Layout::new(self.size);
+        let layout = self.layout();
         let (_, line_h, _) = self.metrics();
         ((layout.editor.h - 8) / line_h).max(1) as usize
     }
 
     fn visible_cols(&self) -> usize {
-        let layout = Layout::new(self.size);
+        let layout = self.layout();
         let (cell, _, gutter) = self.metrics();
         ((layout.editor.w - gutter - 24) / cell).max(1) as usize
+    }
+
+    fn layout(&self) -> Layout {
+        Layout::new(self.size, self.bar_height())
+    }
+
+    fn bar_height(&self) -> i32 {
+        match self.bar {
+            Bar::Closed => 0,
+            Bar::Find | Bar::Goto => 42,
+            Bar::Replace => 78,
+        }
+    }
+
+    fn bar_rects(&self) -> BarRects {
+        let b = self.layout().bar;
+        let right = self.size.w - 10;
+        let close = Rect::new(right - 28, b.y + 6, 28, 30);
+        let case = Rect::new(close.x - 6 - 40, b.y + 6, 40, 30);
+        let next = Rect::new(case.x - 6 - 58, b.y + 6, 58, 30);
+        let prev = Rect::new(next.x - 6 - 58, b.y + 6, 58, 30);
+        let replace_all = Rect::new(right - 52, b.y + 42, 52, 30);
+        let replace_one = Rect::new(replace_all.x - 6 - 72, b.y + 42, 72, 30);
+        let width = (prev.x.min(replace_one.x) - 16 - 10).max(60);
+        let goto_width = width.min(220);
+        BarRects {
+            find: Rect::new(10, b.y + 5, if self.bar == Bar::Goto { goto_width } else { width }, 32),
+            replace: Rect::new(10, b.y + 41, width, 32),
+            prev,
+            next,
+            case,
+            close,
+            replace_one,
+            replace_all,
+        }
+    }
+
+    /// The display rows of one line: one row per wrapped piece, or one row
+    /// holding the whole line when wrapping is off.
+    fn line_rows(&self, line: usize, cols: usize) -> alloc::vec::Vec<(usize, usize)> {
+        if !self.wrap {
+            return alloc::vec![(0, self.buffer.line(line).len())];
+        }
+        let text: String = self.buffer.line(line).iter().collect();
+        textsel::wrap_rows(&text, cols)
+    }
+
+    /// The display row after `(line, sub)`, if any.
+    fn row_below(&self, (line, sub): (usize, usize), cols: usize) -> Option<(usize, usize)> {
+        if sub + 1 < self.line_rows(line, cols).len() {
+            Some((line, sub + 1))
+        } else if line + 1 < self.buffer.line_count() {
+            Some((line + 1, 0))
+        } else {
+            None
+        }
+    }
+
+    /// The display row before `(line, sub)`, if any.
+    fn row_above(&self, (line, sub): (usize, usize), cols: usize) -> Option<(usize, usize)> {
+        if sub > 0 {
+            Some((line, sub - 1))
+        } else if line > 0 {
+            Some((line - 1, self.line_rows(line - 1, cols).len() - 1))
+        } else {
+            None
+        }
+    }
+
+    /// Display row and offset within it of the caret.
+    fn cursor_row(&self, cols: usize) -> (usize, usize, usize) {
+        let cursor = self.buffer.cursor();
+        let rows = self.line_rows(cursor.line, cols);
+        let (sub, offset) = textsel::locate(&rows, cursor.col);
+        (cursor.line, sub, offset)
+    }
+
+    /// What each visible display row shows, top to bottom.
+    fn visible_row_list(&self, rows: usize, cols: usize) -> alloc::vec::Vec<RowDraw> {
+        let mut list = alloc::vec::Vec::new();
+        let mut at = Some((self.scroll_line.min(self.buffer.line_count() - 1), self.scroll_sub));
+        while let Some((line, sub)) = at {
+            if list.len() >= rows {
+                break;
+            }
+            let pieces = self.line_rows(line, cols);
+            let sub = sub.min(pieces.len() - 1);
+            let (start, end) = pieces[sub];
+            let (start, end) = if self.wrap { (start, end) } else { (self.scroll_col, self.scroll_col + cols + 1) };
+            list.push(RowDraw { line, start, end, first: sub == 0, last: sub + 1 == pieces.len() });
+            at = if sub + 1 < pieces.len() {
+                Some((line, sub + 1))
+            } else if line + 1 < self.buffer.line_count() {
+                Some((line + 1, 0))
+            } else {
+                None
+            };
+        }
+        list
+    }
+
+    /// Moves the top of the view by `rows` display rows (negative = up).
+    fn scroll_rows(&mut self, rows: i32) {
+        let cols = self.visible_cols();
+        if !self.wrap {
+            let max = scroll::max_offset(self.buffer.line_count() as i32, self.visible_rows() as i32);
+            self.scroll_line = (self.scroll_line as i32 + rows).clamp(0, max) as usize;
+            return;
+        }
+        let mut top = (self.scroll_line, self.scroll_sub);
+        for _ in 0..rows.unsigned_abs() {
+            let step = if rows > 0 { self.row_below(top, cols) } else { self.row_above(top, cols) };
+            match step {
+                Some(next) => top = next,
+                None => break,
+            }
+        }
+        (self.scroll_line, self.scroll_sub) = top;
     }
 
     fn ensure_cursor_visible(&mut self) {
         let rows = self.visible_rows();
         let cols = self.visible_cols();
         let cur = self.buffer.cursor();
+        if self.wrap {
+            self.scroll_col = 0;
+            let (line, sub, _) = self.cursor_row(cols);
+            let target = (line, sub);
+            let top = (self.scroll_line, self.scroll_sub);
+            if target < top {
+                (self.scroll_line, self.scroll_sub) = target;
+            } else {
+                // Walk up from the caret by one view; if the current top is
+                // above that point the caret is below the view.
+                let mut new_top = target;
+                for _ in 1..rows {
+                    match self.row_above(new_top, cols) {
+                        Some(up) => new_top = up,
+                        None => break,
+                    }
+                }
+                if new_top > top {
+                    (self.scroll_line, self.scroll_sub) = new_top;
+                }
+            }
+            self.blink = true;
+            return;
+        }
+        self.scroll_sub = 0;
         if cur.line < self.scroll_line {
             self.scroll_line = cur.line;
         } else if cur.line >= self.scroll_line + rows {
@@ -372,12 +581,319 @@ impl Notes {
     }
 
     fn pos_at(&self, p: Point) -> Pos {
-        let layout = Layout::new(self.size);
+        let layout = self.layout();
         let (cell, line_h, gutter) = self.metrics();
         let row = ((p.y - layout.editor.y - 4).max(0) / line_h) as usize;
-        let line = (self.scroll_line + row).min(self.buffer.line_count() - 1);
-        let col = (p.x - gutter - 10 + cell / 2).max(0) / cell;
-        Pos::new(line, (self.scroll_col + col as usize).min(self.buffer.line(line).len()))
+        let list = self.visible_row_list(row + 1, self.visible_cols());
+        let Some(shown) = list.get(row).or(list.last()).copied() else { return Pos::new(0, 0) };
+        let col = ((p.x - gutter - 10 + cell / 2).max(0) / cell) as usize;
+        let len = self.buffer.line(shown.line).len();
+        // A caret at the end of a wrapped row would belong to the next row.
+        let end = if self.wrap && !shown.last { shown.end.saturating_sub(1).max(shown.start) } else { len };
+        Pos::new(shown.line, (shown.start + col).min(end).min(len))
+    }
+
+    /* ------------------------------------------------------ find / replace */
+
+    fn open_bar(&mut self, bar: Bar) {
+        self.bar = bar;
+        self.focus = match bar {
+            Bar::Replace | Bar::Find => Focus::Find,
+            Bar::Goto => Focus::Goto,
+            Bar::Closed => Focus::Editor,
+        };
+        if matches!(bar, Bar::Find | Bar::Replace)
+            && let Some(selected) = self.buffer.selected_text().filter(|t| !t.contains('\n') && !t.is_empty())
+        {
+            self.find.set_text(&selected);
+        }
+        self.find.select_all();
+        if bar == Bar::Goto {
+            self.goto.set_text("");
+        }
+        self.find_note.clear();
+        self.ensure_cursor_visible();
+        crate::log::info!(
+            "notes",
+            "{} bar opened",
+            match bar {
+                Bar::Find => "find",
+                Bar::Replace => "replace",
+                Bar::Goto => "go to line",
+                Bar::Closed => "no",
+            }
+        );
+    }
+
+    fn close_bar(&mut self) {
+        if self.bar != Bar::Closed {
+            crate::log::info!("notes", "find bar closed");
+        }
+        self.bar = Bar::Closed;
+        self.focus = Focus::Editor;
+        self.ensure_cursor_visible();
+    }
+
+    fn matches_in_line(&self, line: usize) -> alloc::vec::Vec<(usize, usize)> {
+        if self.find.is_empty() {
+            return alloc::vec::Vec::new();
+        }
+        let text: String = self.buffer.line(line).iter().collect();
+        textsel::find_all(&text, &self.find.text, !self.match_case)
+    }
+
+    fn all_matches(&self) -> alloc::vec::Vec<(Pos, Pos)> {
+        let mut out = alloc::vec::Vec::new();
+        for line in 0..self.buffer.line_count() {
+            out.extend(self.matches_in_line(line).into_iter().map(|(s, e)| (Pos::new(line, s), Pos::new(line, e))));
+        }
+        out
+    }
+
+    fn select_match(&mut self, (start, end): (Pos, Pos), index: usize, total: usize) {
+        self.buffer.set_cursor(start, false);
+        self.buffer.set_cursor(end, true);
+        self.find_note = format!("{} of {}", index + 1, total);
+        self.last_edit = None;
+        self.ensure_cursor_visible();
+        crate::log::info!("notes", "find: match {} of {} at line={} col={}", index + 1, total, start.line + 1, start.col + 1);
+    }
+
+    /// Selects the first match that starts at or after `from`, wrapping to the first.
+    fn find_from(&mut self, from: Pos) {
+        let matches = self.all_matches();
+        if self.find.is_empty() {
+            self.find_note.clear();
+            return;
+        }
+        if matches.is_empty() {
+            self.find_note = String::from("No matches");
+            crate::log::info!("notes", "find: no matches for {:?}", self.find.text);
+            return;
+        }
+        let index = matches.iter().position(|(s, _)| *s >= from).unwrap_or(0);
+        self.select_match(matches[index], index, matches.len());
+    }
+
+    fn find_step(&mut self, forward: bool) {
+        let cursor = self.buffer.cursor();
+        let (start, end) = self.buffer.selection().unwrap_or((cursor, cursor));
+        if forward {
+            self.find_from(end);
+        } else {
+            let matches = self.all_matches();
+            if matches.is_empty() {
+                return self.find_from(start);
+            }
+            let index = matches.iter().rposition(|(_, e)| *e <= start).unwrap_or(matches.len() - 1);
+            self.select_match(matches[index], index, matches.len());
+        }
+    }
+
+    /// Whether the selection is exactly one match of the current query.
+    fn selection_is_match(&self) -> bool {
+        self.buffer.selection().is_some_and(|(s, e)| s.line == e.line && self.matches_in_line(s.line).contains(&(s.col, e.col)))
+    }
+
+    fn replace_current(&mut self) {
+        if !self.selection_is_match() {
+            return self.find_step(true);
+        }
+        let before = self.buffer.clone();
+        self.buffer.insert_str(&self.replace.text.clone());
+        self.history.record(before, &mut self.buffer);
+        self.last_edit = None;
+        self.armed = None;
+        crate::log::info!("notes", "replaced one match");
+        self.find_from(self.buffer.cursor());
+    }
+
+    fn replace_all(&mut self) {
+        if self.find.is_empty() {
+            return;
+        }
+        let before = self.buffer.clone();
+        let mut total = 0;
+        let mut lines = alloc::vec::Vec::with_capacity(self.buffer.line_count());
+        for line in 0..self.buffer.line_count() {
+            let text: String = self.buffer.line(line).iter().collect();
+            let (new, count) = textsel::replace_all(&text, &self.find.text, &self.replace.text, !self.match_case);
+            total += count;
+            lines.push(new);
+        }
+        if total == 0 {
+            self.find_note = String::from("No matches");
+            return self.set_status(Tone::Info, "Replace all: no matches");
+        }
+        let cursor = self.buffer.cursor();
+        self.buffer = TextBuffer::from_text(&lines.join("\n"));
+        self.buffer.set_cursor(cursor, false);
+        // The whole operation is one undo step.
+        self.history.record(before, &mut self.buffer);
+        self.last_edit = None;
+        self.armed = None;
+        self.find_note = format!("{total} replaced");
+        self.set_status(Tone::Ok, format!("Replaced {total} match(es)"));
+        crate::log::info!("notes", "replace all: {total} replacement(s)");
+        self.ensure_cursor_visible();
+    }
+
+    fn go_to_line(&mut self) {
+        let text = self.goto.text.trim();
+        let total = self.buffer.line_count();
+        match text.parse::<usize>() {
+            Ok(n) if (1..=total).contains(&n) => {
+                self.buffer.set_cursor(Pos::new(n - 1, 0), false);
+                self.close_bar();
+                self.set_status(Tone::Info, format!("Line {n}"));
+                crate::log::info!("notes", "go to line {n}");
+            }
+            _ => {
+                self.set_status(Tone::Error, format!("Enter a line number from 1 to {total}"));
+            }
+        }
+    }
+
+    /// Editing keys shared by the bar's fields. Returns whether the key was used.
+    fn field_key(field: &mut Field, ev: KeyEvent) -> bool {
+        let m = ev.modifiers;
+        let extend = m.shift();
+        if m.ctrl() {
+            match ev.key {
+                Key::A => field.select_all(),
+                Key::C => {
+                    if let Some(text) = field.selected_text() {
+                        clipboard::set(text);
+                    }
+                }
+                Key::X => {
+                    if let Some(text) = field.cut() {
+                        clipboard::set(&text);
+                    }
+                }
+                Key::V => field.insert_str(&clipboard::get()),
+                Key::Left => field.word_left(extend),
+                Key::Right => field.word_right(extend),
+                Key::Backspace => {
+                    field.word_left(true);
+                    field.delete_selection();
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        match ev.key {
+            Key::Left => field.left(extend),
+            Key::Right => field.right(extend),
+            Key::Home => field.home(extend),
+            Key::End => field.end(extend),
+            Key::Backspace => field.backspace(),
+            Key::Delete => field.delete(),
+            _ => {
+                if m.alt() {
+                    return false;
+                }
+                match ev.character.filter(|c| !c.is_control()) {
+                    Some(c) => field.insert_char(c),
+                    None => return false,
+                }
+            }
+        }
+        true
+    }
+
+    fn bar_key(&mut self, ev: KeyEvent) {
+        let m = ev.modifiers;
+        match ev.key {
+            Key::Escape => return self.close_bar(),
+            Key::Tab if self.bar == Bar::Replace => {
+                self.focus = if self.focus == Focus::Find { Focus::Replace } else { Focus::Find };
+                return;
+            }
+            Key::C if m.alt() => {
+                self.match_case = !self.match_case;
+                let from = self.buffer.selection().map_or(self.buffer.cursor(), |(s, _)| s);
+                return self.find_from(from);
+            }
+            Key::Enter | Key::KeypadEnter => {
+                return match self.focus {
+                    Focus::Goto => self.go_to_line(),
+                    Focus::Replace if m.ctrl() => self.replace_all(),
+                    Focus::Replace => self.replace_current(),
+                    _ => self.find_step(!m.shift()),
+                };
+            }
+            Key::F3 => return self.find_step(!m.shift()),
+            _ => {}
+        }
+        let before = self.find.text.clone();
+        let used = match self.focus {
+            Focus::Replace => Self::field_key(&mut self.replace, ev),
+            Focus::Goto => {
+                // Only digits make sense here.
+                if ev.character.is_some_and(|c| !c.is_ascii_digit()) && !m.ctrl() {
+                    return;
+                }
+                Self::field_key(&mut self.goto, ev)
+            }
+            _ => Self::field_key(&mut self.find, ev),
+        };
+        if used && self.focus == Focus::Find && self.find.text != before {
+            // Incremental search: keep the current match while the query still matches there.
+            let from = self.buffer.selection().map_or(self.buffer.cursor(), |(s, _)| s);
+            self.find_from(from);
+        }
+    }
+
+    fn bar_click(&mut self, p: Point) {
+        let r = self.bar_rects();
+        if r.close.contains(p) {
+            return self.close_bar();
+        }
+        if self.bar == Bar::Goto {
+            if r.find.contains(p) {
+                self.focus = Focus::Goto;
+            } else if r.next.contains(p) {
+                self.go_to_line();
+            }
+            return;
+        }
+        if r.find.contains(p) {
+            self.focus = Focus::Find;
+        } else if self.bar == Bar::Replace && r.replace.contains(p) {
+            self.focus = Focus::Replace;
+        } else if r.next.contains(p) {
+            self.find_step(true);
+        } else if r.prev.contains(p) {
+            self.find_step(false);
+        } else if r.case.contains(p) {
+            self.match_case = !self.match_case;
+            let from = self.buffer.selection().map_or(self.buffer.cursor(), |(s, _)| s);
+            self.find_from(from);
+        } else if self.bar == Bar::Replace && r.replace_one.contains(p) {
+            self.replace_current();
+        } else if self.bar == Bar::Replace && r.replace_all.contains(p) {
+            self.replace_all();
+        }
+    }
+
+    /// Up, down, page and line-edge movement by display row while wrapping.
+    fn move_visual(&mut self, delta: isize, extend: bool) {
+        let cols = self.visible_cols();
+        let (line, sub, offset) = self.cursor_row(cols);
+        let mut at = (line, sub);
+        for _ in 0..delta.unsigned_abs() {
+            let step = if delta > 0 { self.row_below(at, cols) } else { self.row_above(at, cols) };
+            match step {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        let rows = self.line_rows(at.0, cols);
+        let (start, end) = rows[at.1.min(rows.len() - 1)];
+        let last = at.1 + 1 >= rows.len();
+        let max = if last { end } else { end.saturating_sub(1).max(start) };
+        self.buffer.set_cursor(Pos::new(at.0, (start + offset).min(max)), extend);
     }
 
     /* -------------------------------------------------------------- input */
@@ -415,13 +931,38 @@ impl Notes {
                     self.path_caret = self.path_text.chars().count();
                     return;
                 }
+                Key::F => return self.open_bar(Bar::Find),
+                Key::H => return self.open_bar(Bar::Replace),
+                Key::G => return self.open_bar(Bar::Goto),
                 _ => {}
             }
+        }
+        // Alt+Z toggles word wrap (the text itself is unchanged).
+        if m.alt() && ev.key == Key::Z && matches!(self.focus, Focus::Editor | Focus::Find | Focus::Replace | Focus::Goto) {
+            return self.toggle_wrap();
         }
         match self.focus {
             Focus::Path => self.path_key(ev),
             Focus::Editor => self.editor_key(ev, ctx),
+            Focus::Find | Focus::Replace | Focus::Goto => self.bar_key(ev),
         }
+    }
+
+    fn toggle_wrap(&mut self) {
+        self.wrap = !self.wrap;
+        self.scroll_col = 0;
+        self.scroll_sub = 0;
+        self.ensure_cursor_visible();
+        let cols = self.visible_cols();
+        let line = self.buffer.cursor().line;
+        crate::log::info!(
+            "notes",
+            "word wrap {}: line {} spans {} display row(s) at {cols} columns",
+            if self.wrap { "on" } else { "off" },
+            line + 1,
+            self.line_rows(line, cols).len()
+        );
+        self.set_status(Tone::Info, if self.wrap { "Word wrap on" } else { "Word wrap off" });
     }
 
     fn path_key(&mut self, ev: KeyEvent) {
@@ -575,6 +1116,24 @@ impl Notes {
         match ev.key {
             Key::Left => self.buffer.move_left(extend),
             Key::Right => self.buffer.move_right(extend),
+            Key::Up if self.wrap => self.move_visual(-1, extend),
+            Key::Down if self.wrap => self.move_visual(1, extend),
+            Key::PageUp if self.wrap => self.move_visual(-rows, extend),
+            Key::PageDown if self.wrap => self.move_visual(rows, extend),
+            Key::Home if self.wrap => {
+                let cols = self.visible_cols();
+                let (line, sub, _) = self.cursor_row(cols);
+                let start = self.line_rows(line, cols)[sub].0;
+                self.buffer.set_cursor(Pos::new(line, start), extend);
+            }
+            Key::End if self.wrap => {
+                let cols = self.visible_cols();
+                let (line, sub, _) = self.cursor_row(cols);
+                let rows_of = self.line_rows(line, cols);
+                let (start, end) = rows_of[sub];
+                let stop = if sub + 1 == rows_of.len() { end } else { end.saturating_sub(1).max(start) };
+                self.buffer.set_cursor(Pos::new(line, stop), extend);
+            }
             Key::Up => self.buffer.move_vertical(-1, extend),
             Key::Down => self.buffer.move_vertical(1, extend),
             Key::PageUp => self.buffer.move_vertical(-rows, extend),
@@ -642,6 +1201,10 @@ impl Notes {
             selected(MenuItem::new("Copy", "Ctrl+C")),
             MenuItem::new("Paste", "Ctrl+V"),
             MenuItem::new("Select all", "Ctrl+A").separated(),
+            MenuItem::new(if self.wrap { "Word wrap: on" } else { "Word wrap: off" }, "Alt+Z").separated(),
+            MenuItem::new("Find", "Ctrl+F"),
+            MenuItem::new("Replace", "Ctrl+H"),
+            MenuItem::new("Go to line", "Ctrl+G"),
         ];
         self.menu.open(items, anchor, Rect::new(0, 0, self.size.w, self.size.h));
         let rect = self.menu.rect();
@@ -660,6 +1223,33 @@ impl Notes {
                     4 => (Key::V, Modifiers::CTRL),
                     _ => (Key::A, Modifiers::CTRL),
                 };
+                match index {
+                    6 => {
+                        return {
+                            self.toggle_wrap();
+                            ctx.invalidate();
+                        };
+                    }
+                    7 => {
+                        return {
+                            self.open_bar(Bar::Find);
+                            ctx.invalidate();
+                        };
+                    }
+                    8 => {
+                        return {
+                            self.open_bar(Bar::Replace);
+                            ctx.invalidate();
+                        };
+                    }
+                    9 => {
+                        return {
+                            self.open_bar(Bar::Goto);
+                            ctx.invalidate();
+                        };
+                    }
+                    _ => {}
+                }
                 self.focus = Focus::Editor;
                 self.editor_key(KeyEvent { key, pressed: true, repeat: false, modifiers, character: None }, ctx);
             }
@@ -671,10 +1261,17 @@ impl Notes {
 
     fn pointer(&mut self, ev: PointerEvent, ctx: &mut AppCtx) {
         let p = Point::new(ev.x, ev.y);
-        let layout = Layout::new(self.size);
+        let layout = self.layout();
         if self.menu.is_open() {
             let outcome = self.menu.on_pointer(ev);
             return self.menu_event(outcome, ctx);
+        }
+        if layout.bar.contains(p) && self.bar != Bar::Closed {
+            if ev.kind == PointerKind::ButtonDown(Button::Left) {
+                self.bar_click(p);
+                self.blink = true;
+            }
+            return ctx.invalidate();
         }
         match ev.kind {
             PointerKind::Move => {
@@ -685,11 +1282,10 @@ impl Notes {
                 if self.selecting && ev.buttons.left() {
                     // Dragging past the top or bottom edge scrolls while extending.
                     let (_, line_h, _) = self.metrics();
-                    if p.y < layout.editor.y && self.scroll_line > 0 {
-                        self.scroll_line -= 1;
+                    if p.y < layout.editor.y {
+                        self.scroll_rows(-1);
                     } else if p.y > layout.editor.bottom() - line_h / 2 {
-                        let max = scroll::max_offset(self.buffer.line_count() as i32, self.visible_rows() as i32);
-                        self.scroll_line = (self.scroll_line + 1).min(max as usize);
+                        self.scroll_rows(1);
                     }
                     let pos = self.pos_at(p);
                     self.buffer.set_cursor(pos, true);
@@ -765,10 +1361,7 @@ impl Notes {
                 }
                 self.pressed = None;
             }
-            PointerKind::Scroll(notches) => {
-                let max = scroll::max_offset(self.buffer.line_count() as i32, self.visible_rows() as i32);
-                self.scroll_line = (self.scroll_line as i32 - notches * 3).clamp(0, max) as usize;
-            }
+            PointerKind::Scroll(notches) => self.scroll_rows(-notches * 3),
             _ => {}
         }
         ctx.invalidate();
@@ -808,7 +1401,7 @@ impl App for Notes {
         if self.close_dialog {
             return CursorKind::Arrow;
         }
-        let layout = Layout::new(self.size);
+        let layout = self.layout();
         if layout.editor.contains(p) || layout.path.contains(p) { CursorKind::IBeam } else { CursorKind::Arrow }
     }
 
@@ -876,7 +1469,7 @@ impl App for Notes {
 
     fn paint(&mut self, canvas: &mut Canvas, ctx: &PaintCtx) {
         self.size = canvas.size();
-        let layout = Layout::new(self.size);
+        let layout = self.layout();
         let theme = ctx.theme;
         canvas.clear(palette::SURFACE);
         self.paint_content(canvas, ctx, &layout);
@@ -921,59 +1514,85 @@ impl Notes {
         let cols = self.visible_cols();
         let cursor = self.buffer.cursor();
         let selection = self.buffer.selection();
+        let (_, cursor_sub, _) = self.cursor_row(cols);
+        let shown = self.visible_row_list(rows, cols);
+        let text_x = gutter + 10;
         let mut view = canvas.clipped(editor);
-        for row in 0..rows {
-            let line = self.scroll_line + row;
-            if line >= self.buffer.line_count() {
-                break;
-            }
+        let mut caret: Option<(i32, i32)> = None;
+        let mut sub_of_line = 0usize;
+        for (row, draw) in shown.iter().enumerate() {
+            let line = draw.line;
             let y = editor.y + 4 + row as i32 * line_h;
             let baseline = y + (line_h + face.cap_height()) / 2;
-            let text_x = gutter + 10;
+            let len = self.buffer.line(line).len();
+            sub_of_line = if draw.first { 0 } else { sub_of_line + 1 };
+            let x_of = |col: usize| text_x + (col as i32 - draw.start as i32) * cell;
 
-            if line == cursor.line && selection.is_none() {
+            if line == cursor.line && selection.is_none() && (!self.wrap || sub_of_line == cursor_sub) {
                 view.fill_rect(Rect::new(gutter + 1, y, editor.w - gutter - 1, line_h), Color::WHITE.with_alpha(9));
             }
-            // Selection highlight for this line.
+            // Other matches of the search, in the rows on screen only.
+            if self.bar != Bar::Closed && !self.find.is_empty() {
+                for (from, to) in self.matches_in_line(line) {
+                    let (from, to) = (from.max(draw.start), to.min(draw.end.min(len)));
+                    if from < to {
+                        let rect = Rect::new(x_of(from).max(gutter + 1), y, (to - from) as i32 * cell, line_h);
+                        view.fill_rect(rect, Color::rgb(227, 179, 65).with_alpha(80));
+                    }
+                }
+            }
+            // Selection highlight for this row.
             if let Some((start, end)) = selection
                 && line >= start.line
                 && line <= end.line
             {
-                let len = self.buffer.line(line).len();
                 let from = if line == start.line { start.col } else { 0 };
                 let to = if line == end.line { end.col } else { len + 1 }; // +1: also mark the line break
-                let x0 = text_x + (from as i32 - self.scroll_col as i32) * cell;
-                let x1 = text_x + (to as i32 - self.scroll_col as i32) * cell;
-                view.fill_rect(Rect::from_ltrb(x0.max(gutter + 1), y, x1.max(gutter + 1), y + line_h), theme.accent.with_alpha(78));
+                let row_end = if draw.last { draw.end.max(len + 1) } else { draw.end };
+                let (from, to) = (from.max(draw.start), to.min(row_end));
+                if from < to {
+                    let rect = Rect::from_ltrb(x_of(from).max(gutter + 1), y, x_of(to).max(gutter + 1), y + line_h);
+                    view.fill_rect(rect, theme.accent.with_alpha(78));
+                }
             }
-            // Line number.
-            let number = format!("{}", line + 1);
-            let nx = gutter - 12 - number.len() as i32 * cell;
-            let num_color = if line == cursor.line { palette::TEXT_DIM } else { palette::TEXT_FAINT };
-            view.draw_text_grid(face, nx, baseline, &number, num_color);
+            // Line number, once per line.
+            if draw.first {
+                let number = format!("{}", line + 1);
+                let nx = gutter - 12 - number.len() as i32 * cell;
+                let num_color = if line == cursor.line { palette::TEXT_DIM } else { palette::TEXT_FAINT };
+                view.draw_text_grid(face, nx, baseline, &number, num_color);
+            }
             // Text, clipped to the editor so long lines do not spill into the gutter.
             let chars = self.buffer.line(line);
-            let visible: String = chars.iter().skip(self.scroll_col).take(cols + 1).collect();
+            let take = if self.wrap { draw.end - draw.start } else { cols + 1 };
+            let visible: String = chars.iter().skip(draw.start).take(take).collect();
             let mut text_view = view.clipped(Rect::new(gutter + 1, editor.y, editor.w - gutter - 1, editor.h));
             text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
+
+            if line == cursor.line && caret.is_none() {
+                let in_row = if self.wrap { sub_of_line == cursor_sub } else { cursor.col >= draw.start && cursor.col <= draw.end };
+                if in_row {
+                    caret = Some((x_of(cursor.col), y));
+                }
+            }
         }
         // Caret.
         if ctx.focused
             && self.focus == Focus::Editor
             && self.blink
-            && cursor.line >= self.scroll_line
-            && cursor.line < self.scroll_line + rows
+            && let Some((x, y)) = caret
+            && x > gutter
         {
-            let x = gutter + 10 + (cursor.col as i32 - self.scroll_col as i32) * cell;
-            let y = editor.y + 4 + (cursor.line - self.scroll_line) as i32 * line_h;
-            if x > gutter {
-                view.fill_rect(Rect::new(x, y + 1, 2, line_h - 2), theme.accent_hi);
-            }
+            view.fill_rect(Rect::new(x, y + 1, 2, line_h - 2), theme.accent_hi);
         }
         // Scrollbar.
         if let Some((start, len)) = scroll::thumb(editor.h - 8, self.buffer.line_count() as i32, rows as i32, self.scroll_line as i32) {
             let track = Rect::new(editor.right() - 10, editor.y + 4, 6, editor.h - 8);
             widgets::scrollbar(&mut view, track, Rect::new(track.x, track.y + start, track.w, len), false, theme);
+        }
+
+        if self.bar != Bar::Closed {
+            self.paint_bar(canvas, ctx, layout);
         }
 
         // Status bar.
@@ -986,10 +1605,11 @@ impl Notes {
             Tone::Error => palette::DANGER,
         };
         let position = format!(
-            "Ln {}, Col {}   {} chars   {}",
+            "Ln {}, Col {}   {} chars   {}{}",
             cursor.line + 1,
             cursor.col + 1,
             self.buffer.char_count(),
+            if self.wrap { "wrap   " } else { "" },
             if self.buffer.is_modified() { "modified" } else { "saved" }
         );
         let pos_w = Fonts::SMALL.text_width(&position) + 24;
@@ -1037,6 +1657,49 @@ impl Notes {
                 );
             }
         }
+    }
+}
+
+impl Notes {
+    fn paint_bar(&self, canvas: &mut Canvas, ctx: &PaintCtx, layout: &Layout) {
+        let theme = ctx.theme;
+        let r = self.bar_rects();
+        canvas.fill_rect(layout.bar, palette::SURFACE_RAISED);
+        canvas.hline(0, layout.bar.bottom() - 1, layout.bar.w, palette::BORDER);
+        let field = |canvas: &mut Canvas, rect: Rect, f: &Field, placeholder: &str, focused: bool| {
+            if let Some((lo, hi)) = f.selection() {
+                let face = Fonts::BODY;
+                let x0 = rect.x + 10 + face.text_width(&f.text[..lo]);
+                let x1 = rect.x + 10 + face.text_width(&f.text[..hi]);
+                canvas.fill_rect(Rect::new(x0, rect.y + 6, (x1 - x0).min(rect.w - 20).max(0), rect.h - 12), theme.accent.with_alpha(70));
+            }
+            widgets::text_input(canvas, rect, &f.text, placeholder, Some(f.caret), focused && ctx.focused && self.blink, theme);
+        };
+        let plain = Interaction::new(false, false);
+        match self.bar {
+            Bar::Goto => {
+                field(canvas, r.find, &self.goto, "Line number", self.focus == Focus::Goto);
+                widgets::button(canvas, r.next, "Go", ButtonKind::Primary, plain, theme);
+            }
+            Bar::Find | Bar::Replace => {
+                field(canvas, r.find, &self.find, "Find", self.focus == Focus::Find);
+                widgets::button(canvas, r.prev, "Prev", ButtonKind::Normal, plain, theme);
+                widgets::button(canvas, r.next, "Next", ButtonKind::Normal, plain, theme);
+                let case_kind = if self.match_case { ButtonKind::Primary } else { ButtonKind::Normal };
+                widgets::button(canvas, r.case, "Aa", case_kind, plain, theme);
+                if self.bar == Bar::Replace {
+                    field(canvas, r.replace, &self.replace, "Replace with", self.focus == Focus::Replace);
+                    widgets::button(canvas, r.replace_one, "Replace", ButtonKind::Normal, plain, theme);
+                    widgets::button(canvas, r.replace_all, "All", ButtonKind::Normal, plain, theme);
+                }
+                if !self.find_note.is_empty() {
+                    let note = Rect::new(r.find.right() - 110, r.find.y, 104, r.find.h);
+                    canvas.draw_text_in(Fonts::SMALL, note, Align::Right, &self.find_note, palette::TEXT_DIM);
+                }
+            }
+            Bar::Closed => {}
+        }
+        widgets::button(canvas, r.close, "x", ButtonKind::Normal, plain, theme);
     }
 }
 
@@ -1109,6 +1772,117 @@ mod tests {
         assert_eq!(notes.buffer.to_text(), "aXb");
         press(&mut notes, &mut settings, now + 40, Key::Z, None, Modifiers::CTRL);
         assert_eq!(notes.buffer.to_text(), "ab");
+    }
+
+    #[test]
+    fn word_wrap_changes_the_layout_and_never_the_text() {
+        let mut notes = Notes::new(None);
+        let text = "the quick brown fox jumps over the lazy dog ".repeat(12);
+        notes.buffer.insert_str(&text);
+        notes.buffer.insert_str("\n\nunicode ünï 日本語 line\n");
+        let before = notes.buffer.to_text();
+        notes.size = Size::new(420, 320);
+        notes.toggle_wrap();
+        assert!(notes.wrap);
+        let cols = notes.visible_cols();
+        let rows = notes.line_rows(0, cols);
+        assert!(rows.len() > 1, "a long line wraps into several rows");
+        assert!(rows.iter().all(|(a, b)| b - a <= cols));
+        assert_eq!(rows.first().unwrap().0, 0);
+        assert_eq!(rows.last().unwrap().1, notes.buffer.line(0).len());
+        assert_eq!(notes.buffer.to_text(), before, "wrapping must not touch the document");
+        notes.toggle_wrap();
+        assert!(notes.line_rows(0, cols).len() == 1);
+        assert_eq!(notes.buffer.to_text(), before);
+    }
+
+    #[test]
+    fn wrapped_view_follows_the_caret_and_moves_by_display_row() {
+        let mut notes = Notes::new(None);
+        notes.size = Size::new(420, 220);
+        notes.toggle_wrap();
+        let paragraph = "alpha beta gamma delta epsilon zeta eta theta iota kappa ".repeat(8);
+        for _ in 0..30 {
+            notes.buffer.insert_str(&paragraph);
+            notes.buffer.insert_str("\n");
+        }
+        notes.buffer.set_cursor(Pos::new(0, 0), false);
+        notes.ensure_cursor_visible();
+        let cols = notes.visible_cols();
+        notes.move_visual(1, false);
+        assert_eq!(notes.buffer.cursor().line, 0, "Down inside a wrapped line stays on that line");
+        assert!(notes.buffer.cursor().col > 0 && notes.buffer.cursor().col <= cols);
+        notes.buffer.set_cursor(Pos::new(29, 40), false);
+        notes.ensure_cursor_visible();
+        let shown = notes.visible_row_list(notes.visible_rows(), cols);
+        let (line, sub, _) = notes.cursor_row(cols);
+        let shown_here = shown.iter().any(|row| row.line == line && row.first == (sub == 0));
+        assert!(shown_here, "the caret's row is on screen");
+        notes.scroll_rows(-1000);
+        assert_eq!((notes.scroll_line, notes.scroll_sub), (0, 0));
+    }
+
+    #[test]
+    fn find_steps_through_matches_and_wraps_around() {
+        let mut notes = Notes::new(None);
+        notes.buffer.insert_str("Foo bar foo\nbaz FOO");
+        notes.open_bar(Bar::Find);
+        notes.find.set_text("foo");
+        notes.find_from(Pos::new(0, 0));
+        assert_eq!(notes.buffer.selected_text().as_deref(), Some("Foo"));
+        assert_eq!(notes.find_note, "1 of 3");
+        notes.find_step(true);
+        assert_eq!(notes.buffer.cursor(), Pos::new(0, 11));
+        notes.find_step(true);
+        assert_eq!(notes.buffer.cursor(), Pos::new(1, 7));
+        notes.find_step(true);
+        assert_eq!(notes.find_note, "1 of 3", "wraps to the first match");
+        notes.find_step(false);
+        assert_eq!(notes.find_note, "3 of 3", "and back to the last");
+        notes.match_case = true;
+        notes.find_from(Pos::new(0, 0));
+        assert_eq!(notes.find_note, "1 of 1");
+        notes.find.set_text("absent");
+        notes.find_from(Pos::new(0, 0));
+        assert_eq!(notes.find_note, "No matches");
+    }
+
+    #[test]
+    fn replace_one_and_all_are_undoable_single_steps() {
+        let mut notes = Notes::new(None);
+        let mut settings = Settings::default();
+        notes.buffer.insert_str("one two one\ntwo one");
+        notes.history = TextHistory::new(&TextBuffer::new());
+        notes.open_bar(Bar::Replace);
+        notes.find.set_text("one");
+        notes.replace.set_text("1");
+        notes.find_from(Pos::new(0, 0));
+        notes.replace_current();
+        assert_eq!(notes.buffer.to_text(), "1 two one\ntwo one");
+        notes.replace_all();
+        assert_eq!(notes.buffer.to_text(), "1 two 1\ntwo 1");
+        assert!(notes.buffer.is_modified());
+        press(&mut notes, &mut settings, 0, Key::Escape, None, Modifiers::empty());
+        assert_eq!(notes.bar, Bar::Closed);
+        press(&mut notes, &mut settings, 10, Key::Z, None, Modifiers::CTRL);
+        assert_eq!(notes.buffer.to_text(), "1 two one\ntwo one", "Replace all undoes in one step");
+        press(&mut notes, &mut settings, 20, Key::Z, None, Modifiers::CTRL);
+        assert_eq!(notes.buffer.to_text(), "one two one\ntwo one");
+    }
+
+    #[test]
+    fn go_to_line_validates_the_number() {
+        let mut notes = Notes::new(None);
+        notes.buffer.insert_str("a\nb\nc");
+        notes.open_bar(Bar::Goto);
+        notes.goto.set_text("9");
+        notes.go_to_line();
+        assert_eq!(notes.bar, Bar::Goto, "an invalid line keeps the bar open");
+        assert!(notes.tone == Tone::Error);
+        notes.goto.set_text("2");
+        notes.go_to_line();
+        assert_eq!(notes.bar, Bar::Closed);
+        assert_eq!(notes.buffer.cursor().line, 1);
     }
 
     #[test]

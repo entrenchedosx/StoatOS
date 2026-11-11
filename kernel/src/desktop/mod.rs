@@ -10,6 +10,7 @@ pub mod launcher;
 pub mod settings;
 pub mod settings_channel;
 pub mod shortcuts;
+pub mod switcher;
 pub mod taskbar;
 pub mod toast;
 
@@ -90,6 +91,9 @@ pub struct Desktop {
     /// Super was pressed and nothing else has been pressed since: releasing
     /// it now is a tap that toggles the launcher.
     meta_tap: bool,
+    /// What the Alt+Tab overlay last showed (its rectangle and a signature of
+    /// the windows and selection), so only real changes cause repaints.
+    switcher_shown: Option<(Rect, u64)>,
 }
 
 /// Builds an [`Env`] borrowing only the fields it needs, so the window manager
@@ -150,6 +154,7 @@ impl Desktop {
             tray_inputs: None,
             actions: Vec::new(),
             meta_tap: false,
+            switcher_shown: None,
         };
         settings_channel::publish(&desktop.settings, None);
         desktop.damage(desktop.screen);
@@ -321,6 +326,43 @@ impl Desktop {
     }
 
     fn on_key(&mut self, ev: KeyEvent, now_ms: u64) {
+        self.on_key_inner(ev, now_ms);
+        self.refresh_switcher();
+    }
+
+    /// Brings the Alt+Tab overlay up to date: repaints it when the window
+    /// list or selection changed, and clears it when the gesture ended.
+    fn refresh_switcher(&mut self) {
+        let now = self.wm.switch_candidates().map(|(windows, selected)| {
+            let mut signature = 0xcbf2_9ce4_8422_2325u64 ^ selected as u64;
+            for w in &windows {
+                for byte in w.title.bytes().chain(w.id.to_le_bytes()).chain([u8::from(w.is_minimized())]) {
+                    signature = (signature ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+            let title = windows.get(selected).map(|w| w.title.clone()).unwrap_or_default();
+            (switcher::extent(self.screen, windows.len()), signature, windows.len(), selected, title)
+        });
+        let shown = now.as_ref().map(|(rect, signature, ..)| (*rect, *signature));
+        if shown == self.switcher_shown {
+            return;
+        }
+        if let Some((rect, _)) = self.switcher_shown {
+            self.damage(rect);
+        }
+        if let Some((rect, _)) = shown {
+            self.damage(rect);
+        }
+        match &now {
+            Some((_, _, count, selected, title)) => {
+                crate::log::info!("desktop", "switcher: {count} window(s), selected {} \"{title}\"", selected + 1)
+            }
+            None => crate::log::info!("desktop", "switcher closed"),
+        }
+        self.switcher_shown = shown;
+    }
+
+    fn on_key_inner(&mut self, ev: KeyEvent, now_ms: u64) {
         self.clear_tooltip();
         // Test-only: a kernel-side chord arms the window-attach fault. Input
         // arrives from the PS/2 driver, so no userspace application can
@@ -988,6 +1030,8 @@ impl Desktop {
         for rect in self.wm.take_damage() {
             self.damage(rect);
         }
+        // A window can close while the overlay is up.
+        self.refresh_switcher();
         if self.wm.take_tasks_changed() {
             let bar = self.taskbar.rect();
             self.damage(bar);
@@ -1102,6 +1146,9 @@ impl Desktop {
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
         self.launcher.paint(&mut c, rect, &self.theme);
         self.toasts.paint(&mut c, rect, &self.theme);
+        if let Some((windows, selected)) = self.wm.switch_candidates() {
+            switcher::paint(&mut c, self.screen, &switcher::View { windows, selected }, &self.theme);
+        }
         // Menus are overlays: they paint above windows, taskbar and toasts.
         self.menu.paint(&mut c, &self.theme);
 

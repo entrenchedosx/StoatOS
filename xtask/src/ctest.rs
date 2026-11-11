@@ -235,6 +235,21 @@ pub fn run(opts: &Options) -> Result<()> {
         for line in guest_lines(&log1).iter().filter(|l| l.contains("FAIL")) {
             println!("  guest: {line}");
         }
+        // A failed assertion names its file and line on the console, not in the
+        // runner's one-line summary; show it, and keep this run's logs under a
+        // name later runs will not overwrite (an intermittent failure's only
+        // evidence is the run that failed).
+        for line in log1.lines().filter(|l| l.contains("check failed") || l.contains("wanted -1 errno") || l.contains("wanted NULL")) {
+            println!("  guest console: {line}");
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let kept = util::build_dir().join(format!("ctest-failed-{stamp}"));
+        if std::fs::create_dir_all(&kept).is_ok() {
+            for name in ["boot1-serial.log", "boot2-serial.log", "result.txt"] {
+                let _ = std::fs::copy(evidence.join(name), kept.join(name));
+            }
+            println!("  failing run's logs kept in {}", kept.display());
+        }
         return err(format!("{failures} C test check(s) failed; evidence in {}", evidence.display()));
     }
     Ok(())

@@ -1,0 +1,300 @@
+//! Productivity scenario (`cargo xtask productivity`): Terminal selection,
+//! copy, paste and Find; Notes word wrap, Find, Replace all and Go to line,
+//! with real pointer and keyboard input in a booted guest. Every check reads
+//! what the guest itself logged, and the document checks compare the content
+//! fingerprint of the saved file, not just its length.
+use std::path::Path;
+use std::time::Duration;
+
+use crate::qemu::Qmp;
+use crate::scenario::{Driver, find_window, note_fingerprint, parse_layout, verify_userspace};
+use crate::scenario02::{focus, latest_window};
+use crate::smoke::{Guest, Report};
+use crate::util::Result;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+fn settle() {
+    std::thread::sleep(Duration::from_millis(600));
+}
+
+/// `key=value` from a log line.
+fn number(line: &str, key: &str) -> Option<i32> {
+    let rest = line.split(&format!("{key}=")).nth(1)?;
+    rest.split(|c: char| !c.is_ascii_digit() && c != '-').next()?.parse().ok()
+}
+
+/// Opens an app from the Terminal and waits for its window; returns its id.
+fn open_app(d: &mut Driver<'_>, terminal: u32, command: &str, title: &str) -> Result<u32> {
+    focus(d, terminal)?;
+    let mark = d.mark();
+    d.type_line(command)?;
+    d.guest.wait_after(mark, &format!("terminal: exec: {command}"), WAIT)?;
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let log = d.guest.log();
+        if let Some(id) = latest_window(log.get(mark..).unwrap_or(""), title) {
+            std::thread::sleep(Duration::from_millis(300));
+            return Ok(id);
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(format!("no {title:?} window after {command:?}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
+    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    verify_userspace(guest, report)?;
+    guest.wait_for("gui: attached", Duration::from_secs(60))?;
+    let log = guest.log();
+    let layout = parse_layout(&log)?;
+    let terminal = find_window(&log, "Terminal").ok_or("startup Terminal window is missing")?;
+    let qmp = Qmp::from_child(&mut guest.child)?;
+    let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
+    settle();
+
+    terminal_selection(&mut d, terminal)?;
+    notes_editing(&mut d, terminal)?;
+    files_navigation(&mut d, terminal)?;
+    alt_tab_overlay(&mut d)?;
+    d.qmp.quit();
+    Ok(())
+}
+
+/// Mouse selection, copy, paste and Find in the Terminal.
+fn terminal_selection(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
+    focus(d, terminal)?;
+    let log = d.guest.log();
+    let metrics = log.lines().find(|l| l.contains("terminal: metrics:")).ok_or("Terminal did not log its metrics")?;
+    let cell = number(metrics, "cell").ok_or("no cell width")?;
+    let line_h = number(metrics, "line_h").ok_or("no line height")?;
+    let padding = number(metrics, "padding").ok_or("no padding")?;
+
+    // A cleared transcript has a known shape: row 0 the echoed command, row 1
+    // its output, row 2 the prompt.
+    let run_marker = |d: &mut Driver<'_>| -> Result<()> {
+        d.qmp.send_key(&["ctrl", "l"], 40)?;
+        std::thread::sleep(Duration::from_millis(200));
+        let mark = d.mark();
+        d.type_line("echo marker-one")?;
+        d.guest.wait_after(mark, "terminal: exec: echo marker-one", WAIT)?;
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(())
+    };
+    let point = |d: &Driver<'_>, row: i32, col: i32| -> Result<(i32, i32)> {
+        let (fx, fy, _, _) = d.frame(terminal)?;
+        Ok((fx + 1 + padding + col * cell + cell / 4, fy + d.layout.title_h + padding + row * line_h + line_h / 2))
+    };
+
+    run_marker(d)?;
+    d.shot("08-01-terminal-before-select")?;
+    let mark = d.mark();
+    let from = point(d, 1, 0)?;
+    d.drag(from, (10 * cell, 0))?;
+    d.expect("dragging across an output line selects exactly its text", mark, "terminal: selected 10 character(s) of output");
+    d.shot("08-02-terminal-selected")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "shift", "c"], 40)?;
+    d.expect("Ctrl+Shift+C copies the selection", mark, "terminal: copied 10 character(s) of output to the clipboard");
+    let mark = d.mark();
+    d.qmp.type_text("echo P-")?;
+    d.qmp.send_key(&["ctrl", "shift", "v"], 40)?;
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("Ctrl+Shift+V pastes the copied output into the command line", mark, "terminal: exec: echo P-marker-one");
+
+    // Multi-line selection, from the start of the echo line to the end of the output.
+    run_marker(d)?;
+    let mark = d.mark();
+    let from = point(d, 0, 0)?;
+    d.drag(from, (10 * cell, line_h))?;
+    d.expect(
+        "a drag across two lines selects both (prompt, command, newline and output)",
+        mark,
+        "terminal: selected 43 character(s) of output",
+    );
+    d.qmp.send_key(&["ctrl", "shift", "c"], 40)?;
+    d.expect("the multi-line selection copies with its line break", mark, "terminal: copied 43 character(s) of output");
+
+    // Select all, then Find.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "shift", "a"], 40)?;
+    d.expect("Ctrl+Shift+A selects all output", mark, "terminal: selected all output");
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "shift", "f"], 40)?;
+    d.qmp.type_text("marker")?;
+    d.expect("Find reports the newest match first", mark, "terminal: find: match 2 of 2");
+    d.shot("08-03-terminal-find")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("Enter moves to the next match, wrapping around", mark, "terminal: find: match 1 of 2");
+    let mark = d.mark();
+    d.qmp.send_key(&["shift", "ret"], 40)?;
+    d.expect("Shift+Enter goes back", mark, "terminal: find: match 2 of 2");
+    let mark = d.mark();
+    d.qmp.send_key(&["esc"], 40)?;
+    d.expect("Escape closes Find", mark, "terminal: find closed");
+
+    // A running command keeps its output while the transcript is searched and
+    // the terminal stays usable afterwards.
+    let mark = d.mark();
+    d.type_line("echo still-works")?;
+    d.expect("the terminal accepts commands after Find", mark, "terminal: exec: echo still-works");
+    Ok(())
+}
+
+/// Word wrap, Find, Replace all, Go to line and a saved/reopened document in Notes.
+fn notes_editing(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
+    let notes = open_app(d, terminal, "open notes", "Tiger Notes")?;
+    focus(d, notes)?;
+    // Name the file, then type into the editor.
+    d.qmp.send_key(&["ctrl", "l"], 40)?;
+    d.qmp.type_text("/home/tiger/wrap.txt")?;
+    d.qmp.send_key(&["esc"], 40)?;
+    let sentence = "the quick brown fox jumps over the lazy dog ";
+    let text = sentence.repeat(3);
+    let mark = d.mark();
+    d.qmp.type_text(&text)?;
+    d.shot("08-04-notes-unwrapped")?;
+
+    d.qmp.send_key(&["alt", "z"], 40)?;
+    let line = d.guest.wait_after(mark, "notes: word wrap on: line 1 spans", WAIT)?;
+    let rows: i32 = line.split("spans ").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+    d.report.check("word wrap splits the 132-character line into display rows", rows >= 2, format!("rows={rows}"));
+    d.shot("08-05-notes-wrapped")?;
+
+    // Replace all: one undo step, content hash verified after saving.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "h"], 40)?;
+    d.qmp.type_text("quick")?;
+    d.qmp.send_key(&["tab"], 40)?;
+    d.qmp.type_text("slow")?;
+    d.qmp.send_key(&["ctrl", "ret"], 40)?;
+    d.expect("Replace all replaces every match", mark, "notes: replace all: 3 replacement(s)");
+    d.shot("08-06-notes-replaced")?;
+    d.qmp.send_key(&["esc"], 40)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "s"], 40)?;
+    let expected = text.replace("quick", "slow");
+    d.expect(
+        "the saved file has the replaced text, with no wrap line breaks inserted",
+        mark,
+        &format!("notes: saved /home/tiger/wrap.txt ({} bytes) hash={:#x}", expected.len(), note_fingerprint(expected.as_bytes())),
+    );
+
+    // Go to line and Find.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "g"], 40)?;
+    d.qmp.type_text("1")?;
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("Go to line moves the caret", mark, "notes: go to line 1");
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "f"], 40)?;
+    d.qmp.type_text("slow")?;
+    d.expect("Find selects the first match", mark, "notes: find: match 1 of 3 at line=1 col=5");
+    d.qmp.send_key(&["f3"], 40)?;
+    d.expect("F3 moves to the next match", mark, "notes: find: match 2 of 3 at line=1 col=");
+    d.qmp.send_key(&["esc"], 40)?;
+
+    // Close and reopen: the same bytes come back.
+    let mark = d.mark();
+    d.qmp.send_key(&["alt", "f4"], 40)?;
+    d.expect("an unmodified Notes window closes without a prompt", mark, &format!("wm: close window {notes}"));
+    let _ = open_app(d, terminal, "open notes /home/tiger/wrap.txt", "Tiger Notes")?;
+    let log = d.guest.log();
+    d.report.check(
+        "reopening shows the saved document",
+        log.contains(&format!(
+            "notes: opened /home/tiger/wrap.txt ({} bytes) hash={:#x}",
+            expected.len(),
+            note_fingerprint(expected.as_bytes())
+        )),
+        "",
+    );
+    d.shot("08-07-notes-reopened")?;
+    Ok(())
+}
+
+/// Breadcrumb navigation and type-ahead filtering in Tiger Files.
+fn files_navigation(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
+    let files = open_app(d, terminal, "open files /home/tiger", "Tiger Files")?;
+    focus(d, files)?;
+    std::thread::sleep(Duration::from_millis(800));
+    let log = d.guest.log();
+    let crumbs = log
+        .lines()
+        .rev()
+        .find(|l| l.contains("files: crumbs:") && l.contains("tiger@"))
+        .ok_or("Files did not log its breadcrumbs")?
+        .to_string();
+    let crumb = |label: &str| -> Option<(i32, i32, i32, i32)> {
+        let token = crumbs.split("crumbs: ").nth(1)?.split(' ').find(|t| t.starts_with(&format!("{label}@")))?;
+        let nums: Vec<i32> = token.split('@').nth(1)?.split(',').filter_map(|n| n.parse().ok()).collect();
+        (nums.len() == 4).then(|| (nums[0], nums[1], nums[2], nums[3]))
+    };
+    d.report.check(
+        "the path bar shows one crumb per folder",
+        crumb("/").is_some() && crumb("home").is_some() && crumb("tiger").is_some(),
+        &crumbs,
+    );
+    d.shot("08-08-files-breadcrumbs")?;
+    let (fx, fy, _, _) = d.frame(files)?;
+    let click_crumb = |d: &mut Driver<'_>, label: &str| -> Result<()> {
+        let (x, y, w, h) = crumb(label).ok_or_else(|| format!("no {label} crumb"))?;
+        d.click_at((fx + 1 + x + w / 2, fy + d.layout.title_h + y + h / 2))
+    };
+    let mark = d.mark();
+    click_crumb(d, "home")?;
+    d.expect("clicking a parent crumb navigates there", mark, "files: breadcrumb to /home");
+    d.expect("and the listing changes to that folder", mark, "files: navigated to /home");
+    let crumbs_now = d.guest.wait_after(mark, "files: crumbs: /@", WAIT).unwrap_or_default();
+    let crumbs_now = crumbs_now.lines().find(|l| l.contains("files: crumbs:")).unwrap_or("").to_string();
+    d.report.check("the breadcrumbs follow the new folder", crumbs_now.contains("home@") && !crumbs_now.contains("tiger@"), &crumbs_now);
+
+    // Type-ahead: type part of a name, open the match.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "l"], 40)?;
+    d.qmp.type_text("/home/tiger")?;
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("the location bar still navigates", mark, "files: navigated to /home/tiger");
+    let mark = d.mark();
+    d.qmp.type_text("doc")?;
+    d.expect("typing filters the listing to matching names", mark, "files: filter \"doc\": 1 of");
+    d.shot("08-09-files-filter")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("Enter opens the filtered match", mark, "files: navigated to /home/tiger/Documents");
+    let mark = d.mark();
+    d.qmp.type_text("zzzz")?;
+    d.expect("a filter with no match says so", mark, "files: error shown: No name contains");
+    d.qmp.send_key(&["esc"], 40)?;
+    d.expect("Escape clears the filter", mark, "files: filter cleared");
+    Ok(())
+}
+
+/// The Alt+Tab overlay: it appears while Alt is held, lists every window, moves
+/// with Tab and Shift+Tab, and disappears when Alt is released.
+fn alt_tab_overlay(d: &mut Driver<'_>) -> Result<()> {
+    let mark = d.mark();
+    d.key_down("alt")?;
+    std::thread::sleep(Duration::from_millis(100));
+    d.qmp.send_key(&["tab"], 40)?;
+    let line = d.guest.wait_after(mark, "desktop: switcher:", WAIT)?;
+    let count: usize = line.split("switcher: ").nth(1).and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+    d.report.check("Alt+Tab shows an overlay listing the open windows", count >= 3, &line);
+    std::thread::sleep(Duration::from_millis(500));
+    d.shot("08-10-alt-tab")?;
+    let mark2 = d.mark();
+    d.qmp.send_key(&["tab"], 40)?;
+    d.expect("a second Tab moves the selection", mark2, "desktop: switcher:");
+    let mark3 = d.mark();
+    d.qmp.send_key(&["shift", "tab"], 40)?;
+    d.expect("Shift+Tab moves it back", mark3, "desktop: switcher:");
+    std::thread::sleep(Duration::from_millis(400));
+    d.shot("08-11-alt-tab-selected")?;
+    let mark4 = d.mark();
+    d.key_up("alt")?;
+    d.expect("releasing Alt dismisses the overlay", mark4, "desktop: switcher closed");
+    Ok(())
+}

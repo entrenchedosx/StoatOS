@@ -28,6 +28,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
+pub mod icon;
+
 use sha2::{Digest, Sha256};
 use tiger_vfs::{NodeKind, VfsError};
 
@@ -104,6 +106,9 @@ pub enum PkgError {
         have: (u32, u32),
     },
     Capability(String),
+    /// The optional `icon.tico` is not a valid icon. The package is refused so
+    /// a damaged image can never reach the launcher.
+    BadIcon(String),
 }
 
 impl fmt::Display for PkgError {
@@ -120,6 +125,7 @@ impl fmt::Display for PkgError {
             Self::AbiTooNew { needed, have } => {
                 write!(f, "the application needs system interface {}.{} but this system provides {}.{}", needed.0, needed.1, have.0, have.1)
             }
+            Self::BadIcon(why) => write!(f, "the application icon is invalid: {why}"),
             Self::Capability(name) => {
                 write!(f, "the application asks for the {name:?} privilege; installed applications cannot be granted any")
             }
@@ -449,6 +455,10 @@ pub fn parse(bytes: &[u8], abi: (u32, u32)) -> Result<Package<'_>, PkgError> {
         Ok(_) => {}
         Err(error) => return Err(PkgError::BadExecutable(format!("{error:?}"))),
     }
+    // The icon is optional; if present it must be exactly the bounded format.
+    if let Some(icon) = files.iter().find(|f| f.path == icon::ICON_FILE) {
+        icon::Icon::parse(icon.data).map_err(|error| PkgError::BadIcon(icon::describe(&error)))?;
+    }
     let mut digest = [0u8; 32];
     digest.copy_from_slice(tail);
     Ok(Package { manifest, files, digest })
@@ -571,6 +581,21 @@ impl Installed {
     pub fn exec_path(&self) -> String {
         format!("{}/{}", self.dir, self.manifest.exec)
     }
+}
+
+/// The application's icon, if it has a valid one. A missing, oversized or
+/// malformed icon file gives `None` (the launcher shows a generic icon); the
+/// file is validated again here because it lives on a writable disk.
+pub fn load_icon(st: &impl Storage, id: &str) -> Option<icon::Icon> {
+    if !valid_id(id) {
+        return None;
+    }
+    let path = format!("{}/{}", app_dir(id), icon::ICON_FILE);
+    let meta = st.metadata(&path).ok()?;
+    if meta.kind != NodeKind::File || meta.size as usize > icon::MAX_BYTES {
+        return None;
+    }
+    icon::Icon::parse(&st.read_file(&path).ok()?).ok()
 }
 
 pub fn app_dir(id: &str) -> String {
@@ -1040,6 +1065,57 @@ mod tests {
             }
             assert!(survived > 5, "the sweep must exercise real failures");
         }
+    }
+
+    fn package_with_icon(icon_bytes: Vec<u8>) -> Vec<u8> {
+        build(&manifest("com.test.iconic", "1.0.0"), &[("bin/hello".to_string(), tiny_elf()), (icon::ICON_FILE.to_string(), icon_bytes)])
+            .unwrap()
+    }
+
+    #[test]
+    fn a_package_may_carry_a_valid_icon_and_old_packages_still_install() {
+        let good = icon::Icon::gradient(32, [250, 190, 60], [200, 90, 20]).encode().unwrap();
+        let bytes = package_with_icon(good.clone());
+        let package = parse(&bytes, (1, 12)).expect("an icon is accepted");
+        let mut fs = vfs(1 << 20);
+        install(&mut fs, &package, Replace::Newer, 1).unwrap();
+        assert!(load_icon(&fs, "com.test.iconic").is_some());
+        // A package from before icons existed has none and installs unchanged.
+        let old = package_bytes("com.test.plain", "1.0.0");
+        install(&mut fs, &parse(&old, (1, 12)).unwrap(), Replace::Newer, 2).unwrap();
+        assert!(load_icon(&fs, "com.test.plain").is_none());
+    }
+
+    #[test]
+    fn a_corrupt_icon_refuses_the_package_before_anything_is_written() {
+        let good = icon::Icon::gradient(32, [1, 2, 3], [4, 5, 6]).encode().unwrap();
+        let mut truncated = good.clone();
+        truncated.truncate(100);
+        let mut bad_magic = good.clone();
+        bad_magic[1] = b'Z';
+        let mut huge = good.clone();
+        huge[6] = 255;
+        huge[7] = 255;
+        for (name, bytes) in [("truncated", truncated), ("magic", bad_magic), ("huge dimensions", huge), ("empty", Vec::new())] {
+            let package = package_with_icon(bytes);
+            let error = parse(&package, (1, 12)).unwrap_err();
+            assert!(matches!(error, PkgError::BadIcon(_)), "{name}: {error:?}");
+            assert!(error.to_string().contains("icon"), "{name}: the message names the icon");
+        }
+    }
+
+    #[test]
+    fn a_damaged_installed_icon_falls_back_instead_of_failing() {
+        let good = icon::Icon::gradient(32, [250, 190, 60], [200, 90, 20]).encode().unwrap();
+        let mut fs = vfs(1 << 20);
+        install(&mut fs, &parse(&package_with_icon(good.clone()), (1, 12)).unwrap(), Replace::Newer, 1).unwrap();
+        let path = format!("{}/{}", app_dir("com.test.iconic"), icon::ICON_FILE);
+        fs.write_file(&path, &good[..20]).unwrap();
+        assert!(load_icon(&fs, "com.test.iconic").is_none(), "damaged on disk: generic icon");
+        fs.write_file(&path, &vec![0u8; icon::MAX_BYTES + 100]).unwrap();
+        assert!(load_icon(&fs, "com.test.iconic").is_none(), "oversized on disk: never read");
+        assert!(load_icon(&fs, "../etc").is_none(), "an invalid id reads nothing");
+        assert!(load(&fs, "com.test.iconic").is_some(), "the application itself is unaffected");
     }
 
     #[test]

@@ -116,6 +116,30 @@ fn terminal_command(d: &mut Driver<'_>, terminal: u32, command: &str) -> Result<
     Ok(())
 }
 
+/// Runs a Terminal command that opens a window and waits for the window
+/// manager to log that new window. A fixed sleep after the command raced the
+/// guest under emulation: `latest_window` then returned the previous window of
+/// the same title (already closed), and the test drove a stale target.
+fn open_window(d: &mut Driver<'_>, terminal: u32, command: &str, title: &str) -> Result<u32> {
+    focus(d, terminal)?;
+    let mark = d.mark();
+    d.type_line(command)?;
+    wait_for(d, mark, &format!("terminal: exec: {command}"), WAIT)?;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let tail = d.guest.log();
+        let tail = tail.get(mark..).unwrap_or("");
+        if let Some(id) = latest_window(tail, title) {
+            std::thread::sleep(Duration::from_millis(150));
+            return Ok(id);
+        }
+        if Instant::now() > deadline {
+            return Err(format!("no {title:?} window opened after {command:?}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn power_off(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     focus(d, terminal)?;
     let mark = d.mark();
@@ -420,8 +444,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
         format!("focused={focused:?}, files={files}"),
     );
 
-    terminal_command(&mut d, terminal, "open settings")?;
-    let settings = latest_window(&d.guest.log(), "Tiger Settings").ok_or("Tiger Settings window is missing")?;
+    let settings = open_window(&mut d, terminal, "open settings", "Tiger Settings")?;
     app_identity(&mut d, settings, "Tiger Settings")?;
     focus(&mut d, settings)?;
     let mark = d.mark();
@@ -515,8 +538,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.drag(from, (blank.0 - from.0, blank.1 - from.1))?;
     d.expect("dropping on empty space is rejected", mark, "files: drop ignored: no folder under pointer");
 
-    terminal_command(&mut d, terminal, "open settings")?;
-    let settings = latest_window(&d.guest.log(), "Tiger Settings").ok_or("second Settings window is missing")?;
+    let settings = open_window(&mut d, terminal, "open settings", "Tiger Settings")?;
     focus(&mut d, settings)?;
     let mark = d.mark();
     let start = d.title_point(settings)?;
@@ -529,6 +551,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     std::thread::sleep(Duration::from_millis(80));
     d.qmp.mouse_button("left", false)?;
     d.expect("closing a window during a drag releases the pointer grab", mark, &format!("wm: close window {settings}"));
+    d.expect(
+        "the window manager logs the grab release for the closed owner",
+        mark,
+        &format!("wm: pointer grab released: owner window {settings} closed"),
+    );
     focus(&mut d, files)?;
     d.click_at(files_row(&d, files, cancel)?)?;
     std::thread::sleep(Duration::from_millis(150));
@@ -551,8 +578,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let from = d.title_point(files)?;
     d.drag(from, (2 - ax, 2 - ay))?;
     let mark = d.mark();
-    terminal_command(&mut d, terminal, "open files")?;
-    let second = latest_window(&d.guest.log(), "Tiger Files").ok_or("second Tiger Files window is missing")?;
+    let second = open_window(&mut d, terminal, "open files", "Tiger Files")?;
     app_identity(&mut d, second, "second Tiger Files")?;
     let _ = wait_listing(&mut d, HOME, mark)?;
     let (bx, by, _, _) = d.frame(second)?;

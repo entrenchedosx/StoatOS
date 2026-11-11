@@ -279,6 +279,37 @@ pub fn storage_description() -> String {
     }
 }
 
+
+impl tiger_pkg::Storage for UserFs {
+    fn metadata(&self, path: &str) -> Result<Metadata> {
+        UserFs::metadata(self, path)
+    }
+    fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
+        UserFs::read_dir(self, path)
+    }
+    fn read_file(&self, path: &str) -> Result<Vec<u8>> {
+        UserFs::read_file(self, path)
+    }
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        UserFs::write_file(self, path, data)
+    }
+    fn create_dir_all(&mut self, path: &str) -> Result<()> {
+        UserFs::create_dir_all(self, path)
+    }
+    fn remove(&mut self, path: &str) -> Result<()> {
+        UserFs::remove(self, path)
+    }
+    fn rename(&mut self, old: &str, new: &str) -> Result<()> {
+        UserFs::rename(self, old, new)
+    }
+    fn space(&self, path: &str) -> Result<SpaceInfo> {
+        UserFs::space(self, path)
+    }
+    fn sync(&mut self) -> Result<()> {
+        UserFs::sync(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,35 +394,5 @@ mod tests {
         assert_eq!(error(tiger_rt::Error(-28)), VfsError::NoSpace);
         assert_eq!(error(tiger_rt::Error(-5)), VfsError::Io);
         assert_eq!(error(tiger_rt::Error(-30)), VfsError::ReadOnly);
-    }
-}
-
-impl tiger_pkg::Storage for UserFs {
-    fn metadata(&self, path: &str) -> Result<Metadata> {
-        UserFs::metadata(self, path)
-    }
-    fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>> {
-        UserFs::read_dir(self, path)
-    }
-    fn read_file(&self, path: &str) -> Result<Vec<u8>> {
-        UserFs::read_file(self, path)
-    }
-    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
-        UserFs::write_file(self, path, data)
-    }
-    fn create_dir_all(&mut self, path: &str) -> Result<()> {
-        UserFs::create_dir_all(self, path)
-    }
-    fn remove(&mut self, path: &str) -> Result<()> {
-        UserFs::remove(self, path)
-    }
-    fn rename(&mut self, old: &str, new: &str) -> Result<()> {
-        UserFs::rename(self, old, new)
-    }
-    fn space(&self, path: &str) -> Result<SpaceInfo> {
-        UserFs::space(self, path)
-    }
-    fn sync(&mut self) -> Result<()> {
-        UserFs::sync(self)
     }
 }
