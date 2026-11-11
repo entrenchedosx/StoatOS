@@ -1043,15 +1043,12 @@ fn resolve_input(input: &str) -> Result<Url, String> {
         if matches!(url.scheme(), "http" | "https" | "file") {
             return Ok(url);
         }
+        if let Some(absolute) = resolve_local_path(trimmed) {
+            return Url::from_file_path_string(&absolute.to_string_lossy()).map_err(|err| err.to_string());
+        }
         return Err(format!("Unsupported scheme '{}'. Use http, https or file.", url.scheme()));
     }
-    let path = Path::new(trimmed);
-    if path.exists() {
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            env::current_dir().map_err(|err| format!("cannot resolve local path: {err}"))?.join(path)
-        };
+    if let Some(absolute) = resolve_local_path(trimmed) {
         return Url::from_file_path_string(&absolute.to_string_lossy()).map_err(|err| err.to_string());
     }
     if !trimmed.contains(' ') {
@@ -1062,7 +1059,29 @@ fn resolve_input(input: &str) -> Result<Url, String> {
             return Url::parse(&format!("https://{trimmed}")).map_err(|err| err.to_string());
         }
     }
-    Err(format!("'{trimmed}' is not a URL or an existing file. Try https://example.com/."))
+    Err(format!(
+        "'{trimmed}' is not a URL or an existing file. Relative files are checked from the current directory, the executable directory, and the TigerWeb workspace. Try https://example.com/."
+    ))
+}
+
+fn resolve_local_path(input: &str) -> Option<PathBuf> {
+    let path = Path::new(input);
+    if path.is_absolute() {
+        return path.exists().then(|| path.to_path_buf());
+    }
+
+    let mut roots = Vec::new();
+    if let Ok(cwd) = env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(directory) = exe.parent() {
+            roots.push(directory.to_path_buf());
+        }
+    }
+    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+
+    roots.into_iter().map(|root| root.join(path)).find(|candidate| candidate.exists())
 }
 
 fn key_to_char(key: Key, shift: bool) -> Option<char> {
@@ -1611,9 +1630,13 @@ mod tests {
         let local = dir.write("local.html", "<title>Local</title>");
 
         assert_eq!(resolve_input(&local.to_string_lossy()).unwrap().scheme(), "file");
+        let forward_slash = local.to_string_lossy().replace('\\', "/");
+        assert_eq!(resolve_input(&forward_slash).unwrap().scheme(), "file");
         assert_eq!(resolve_input("https://example.com/path").unwrap().scheme(), "https");
         assert_eq!(resolve_input("localhost:8080").unwrap().scheme(), "http");
         assert_eq!(resolve_input("example.com").unwrap().scheme(), "https");
+        assert_eq!(resolve_input("examples/sample.html").unwrap().scheme(), "file");
+        assert_eq!(resolve_input("docs/architecture.md").unwrap().scheme(), "file");
         assert!(resolve_input("").is_err());
     }
 }
