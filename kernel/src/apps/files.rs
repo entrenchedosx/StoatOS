@@ -11,6 +11,7 @@ use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 use tiger_util::assoc;
 use tiger_util::lineedit::LineEditor;
+use tiger_util::textsel;
 use tiger_util::{human, scroll};
 use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
 
@@ -54,6 +55,8 @@ enum Target {
     NewFile,
     Delete,
     Location,
+    /// A breadcrumb of the current path (index into `crumb_rects`).
+    Crumb(usize),
     Place(usize),
     SortName,
     SortSize,
@@ -243,6 +246,13 @@ pub struct Files {
     confirm_delete: bool,
     /// A failure to announce as a desktop notification after the current event.
     pending_notice: Option<String>,
+    /// Typed characters narrow the listing to names containing them (case
+    /// insensitive); Escape clears it and leaving the folder resets it.
+    filter: String,
+    /// Entries in the folder before filtering, for the status line.
+    unfiltered: usize,
+    /// The folder whose breadcrumb geometry was last written to the log.
+    crumb_logged: String,
 }
 
 impl Files {
@@ -285,6 +295,9 @@ impl Files {
             properties: None,
             clipboard: None,
             confirm_delete: false,
+            filter: String::new(),
+            unfiltered: 0,
+            crumb_logged: String::new(),
         };
         files.refresh();
         files
@@ -346,6 +359,11 @@ impl Files {
                         })
                         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 });
+                self.unfiltered = entries.len();
+                if !self.filter.is_empty() {
+                    let needle = self.filter.clone();
+                    entries.retain(|entry| !textsel::find_all(&entry.name, &needle, true).is_empty());
+                }
                 self.entries = entries;
                 let names: Vec<&str> = self.entries.iter().map(|entry| entry.name.as_str()).collect();
                 crate::log::info!("files", "listed {} ({} items): {}", self.cwd, names.len(), names.join(", "));
@@ -427,6 +445,7 @@ impl Files {
             self.forward_stack.clear();
         }
         self.cwd = target.to_string();
+        self.filter.clear();
         self.selected = None;
         self.selection.clear();
         self.scroll = 0;
@@ -456,6 +475,55 @@ impl Files {
             self.back_stack.push(self.cwd.clone());
             self.navigate(&next, false);
         }
+    }
+
+    /// Narrows the listing to names containing the typed text and selects the
+    /// first match, so Enter opens it.
+    fn set_filter(&mut self, text: String) {
+        self.filter = text;
+        self.properties = None;
+        self.confirm_delete = false;
+        self.refresh();
+        self.scroll = 0;
+        if self.filter.is_empty() {
+            self.set_status(Tone::Info, format!("{} items", self.entries.len()));
+            crate::log::info!("files", "filter cleared: {} items", self.entries.len());
+            return;
+        }
+        let shown = self.entries.len();
+        let total = self.unfiltered;
+        if shown == 0 {
+            self.selected = None;
+            self.selection.clear();
+            self.update_preview();
+            self.set_status(Tone::Error, format!("No name contains \"{}\"; Backspace edits, Esc clears", self.filter));
+        } else {
+            self.select(Some(0));
+            self.set_status(Tone::Info, format!("Filter \"{}\": {shown} of {total}; Esc clears", self.filter));
+        }
+        crate::log::info!("files", "filter \"{}\": {shown} of {total} items", self.filter);
+    }
+
+    /// The breadcrumb buttons for the current path, with the folder each goes to.
+    /// When the path is too long the leftmost crumbs are replaced by "...".
+    fn crumb_rects(&self, layout: &Layout) -> Vec<(Rect, String, String)> {
+        let crumbs = textsel::crumbs(&self.cwd);
+        let face = Fonts::BODY;
+        let widths: Vec<i32> = crumbs.iter().map(|c| face.text_width(&c.label) + 16).collect();
+        let gap = 14;
+        let avail = layout.path.w - 16 - 28;
+        let start = textsel::first_visible_crumb(&widths, gap, avail);
+        let mut out = Vec::new();
+        let mut x = layout.path.x + 8;
+        if start > 0 {
+            out.push((Rect::new(x, layout.path.y + 4, 28, layout.path.h - 8), String::from("..."), crumbs[start - 1].path.clone()));
+            x += 28 + gap;
+        }
+        for (i, crumb) in crumbs.iter().enumerate().skip(start) {
+            out.push((Rect::new(x, layout.path.y + 4, widths[i], layout.path.h - 8), crumb.label.clone(), crumb.path.clone()));
+            x += widths[i] + gap;
+        }
+        out
     }
 
     fn edit_location(&mut self) {
@@ -563,6 +631,8 @@ impl Files {
     }
 
     fn paste(&mut self) {
+        // New names must not be hidden by a stale filter.
+        self.filter.clear();
         // Always read the central clipboard at paste time: another window may
         // have replaced it, and a stale local cut would delete unrelated files.
         let Some((cut, paths)) = crate::clipboard::get_files() else {
@@ -630,6 +700,8 @@ impl Files {
 
     /// Makes a copy of each selected item next to the original.
     fn duplicate(&mut self) {
+        // New names must not be hidden by a stale filter.
+        self.filter.clear();
         let paths = self.selected_paths();
         if paths.is_empty() {
             return self.set_status(Tone::Info, "Select something to duplicate first");
@@ -715,6 +787,8 @@ impl Files {
     }
 
     fn create_named(&mut self, folder: bool, name: &str) {
+        // New names must not be hidden by a stale filter.
+        self.filter.clear();
         let name = name.trim();
         if name.is_empty() {
             self.mode = Mode::Browse;
@@ -746,6 +820,8 @@ impl Files {
     }
 
     fn rename_named(&mut self, old: &str, name: &str) {
+        // New names must not be hidden by a stale filter.
+        self.filter.clear();
         let name = name.trim();
         if path::validate_name(name).is_err() {
             return self.set_status(Tone::Error, "That name is not valid");
@@ -855,6 +931,12 @@ impl Files {
     fn target_at(&self, layout: &Layout, p: Point) -> Option<Target> {
         if let Some((_, target)) = layout.sort_rects().into_iter().find(|(rect, _)| rect.contains(p)) {
             return Some(target);
+        }
+        if matches!(self.mode, Mode::Browse)
+            && layout.path.contains(p)
+            && let Some(i) = self.crumb_rects(layout).iter().position(|(rect, ..)| rect.contains(p))
+        {
+            return Some(Target::Crumb(i));
         }
         let buttons = [
             (layout.back, Target::Back),
@@ -1172,6 +1254,24 @@ impl Files {
                 _ => {}
             }
         }
+        // Typing narrows the listing; Backspace edits it and Escape clears it.
+        if !ev.modifiers.ctrl() && !ev.modifiers.alt() {
+            if ev.key == Key::Escape && !self.filter.is_empty() {
+                return self.set_filter(String::new());
+            }
+            if ev.key == Key::Backspace && !self.filter.is_empty() {
+                let mut text = self.filter.clone();
+                text.pop();
+                return self.set_filter(text);
+            }
+            if let Some(c) = ev.character.filter(|c| !c.is_control() && *c != '/') {
+                let mut text = self.filter.clone();
+                if text.chars().count() < 64 {
+                    text.push(c);
+                    return self.set_filter(text);
+                }
+            }
+        }
         let rows = Layout::new(self.size).visible_rows().max(1);
         let last = self.entries.len().saturating_sub(1);
         let current = self.selected;
@@ -1236,6 +1336,13 @@ impl Files {
             Target::NewFile => self.begin_naming(false),
             Target::Delete => self.request_delete(),
             Target::Location => self.edit_location(),
+            Target::Crumb(i) => {
+                let layout = Layout::new(self.size);
+                if let Some((_, _, destination)) = self.crumb_rects(&layout).get(i).cloned() {
+                    crate::log::info!("files", "breadcrumb to {destination}");
+                    self.navigate(&destination, true);
+                }
+            }
             Target::Place(i) => self.navigate(PLACES[i].1, true),
             Target::SortName | Target::SortSize | Target::SortType => {
                 let sort = match target {
@@ -1660,6 +1767,7 @@ fn tooltip(target: Target) -> Option<&'static str> {
         Target::NewFile => "New file",
         Target::Delete => "Delete the selected item",
         Target::Location => "Go to a folder (Ctrl+L); Alt+Left/Right moves through history",
+        Target::Crumb(_) => "Go to this folder; click the empty part of the bar to type a path",
         Target::SortName => "Sort by name",
         Target::SortSize => "Sort by size",
         Target::SortType => "Sort by type",
@@ -1694,6 +1802,7 @@ impl App for Files {
                 | Target::NewFile
                 | Target::Delete
                 | Target::Place(_)
+                | Target::Crumb(_)
                 | Target::SortName
                 | Target::SortSize
                 | Target::SortType,
@@ -1790,8 +1899,33 @@ impl App for Files {
             }
         } else {
             widgets::sunken(canvas, layout.path, 6);
-            let crumb = Rect::new(layout.path.x + 12, layout.path.y, layout.path.w - 24, layout.path.h);
-            canvas.draw_text_in(Fonts::BODY, crumb, Align::Left, &self.cwd, palette::TEXT);
+            let crumbs = self.crumb_rects(&layout);
+            if self.crumb_logged != self.cwd {
+                // Automated desktop tests click the breadcrumbs by these positions.
+                let described: Vec<String> =
+                    crumbs.iter().map(|(r, label, _)| format!("{label}@{},{},{},{}", r.x, r.y, r.w, r.h)).collect();
+                crate::log::info!("files", "crumbs: {}", described.join(" "));
+                self.crumb_logged = self.cwd.clone();
+            }
+            let last = crumbs.len().saturating_sub(1);
+            for (i, (rect, label, _)) in crumbs.iter().enumerate() {
+                let hovered = self.hover == Some(Target::Crumb(i));
+                if hovered {
+                    canvas.fill_rounded_rect(*rect, 5, palette::SURFACE_HOVER);
+                }
+                let color = if i == last { palette::TEXT } else { palette::TEXT_DIM };
+                canvas.draw_text_in(Fonts::BODY, *rect, Align::Center, label, color);
+                if i != last {
+                    canvas.draw_text_in(Fonts::BODY, Rect::new(rect.right(), rect.y, 14, rect.h), Align::Center, ">", palette::TEXT_FAINT);
+                }
+            }
+            if !self.filter.is_empty() {
+                let note = format!("filter: {}", self.filter);
+                let width = Fonts::SMALL.text_width(&note) + 16;
+                let tag = Rect::new(layout.path.right() - width - 6, layout.path.y + 6, width, layout.path.h - 12);
+                canvas.fill_rounded_rect(tag, 5, theme.accent.with_alpha(70));
+                canvas.draw_text_in(Fonts::SMALL, tag, Align::Center, &note, palette::TEXT);
+            }
         }
 
         // Sidebar.
@@ -1862,6 +1996,10 @@ impl Files {
             Target::NewFile => (layout.new_file, String::from("New file")),
             Target::Delete => (layout.delete, String::from("Delete the selected item")),
             Target::Location => (layout.path, String::from("Go to a folder (Ctrl+L)")),
+            Target::Crumb(i) => {
+                let (rect, _, destination) = self.crumb_rects(layout).get(i)?.clone();
+                (rect, format!("Go to {destination}"))
+            }
             Target::Place(i) => (layout.place_rect(i), String::from(PLACES.get(i)?.0)),
             Target::SortName => (layout.sort_rects()[0].0, String::from("Sort by name; click again to reverse")),
             Target::SortSize => (layout.sort_rects()[1].0, String::from("Sort by size; click again to reverse")),

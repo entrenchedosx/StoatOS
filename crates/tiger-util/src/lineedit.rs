@@ -117,6 +117,35 @@ impl LineEditor {
         self.cursor = start;
     }
 
+    /// Ctrl+Left: moves to the start of the previous word.
+    pub fn word_left(&mut self) {
+        while self.cursor > 0 && self.buffer[self.cursor - 1] == ' ' {
+            self.cursor -= 1;
+        }
+        while self.cursor > 0 && self.buffer[self.cursor - 1] != ' ' {
+            self.cursor -= 1;
+        }
+    }
+
+    /// Ctrl+Right: moves past the end of the next word.
+    pub fn word_right(&mut self) {
+        while self.cursor < self.buffer.len() && self.buffer[self.cursor] == ' ' {
+            self.cursor += 1;
+        }
+        while self.cursor < self.buffer.len() && self.buffer[self.cursor] != ' ' {
+            self.cursor += 1;
+        }
+    }
+
+    /// Ctrl+Delete: deletes the word after the cursor.
+    pub fn delete_word_forward(&mut self) {
+        self.leave_history();
+        let start = self.cursor;
+        self.word_right();
+        self.buffer.drain(start..self.cursor);
+        self.cursor = start;
+    }
+
     /// Up arrow: recalls the previous history entry.
     pub fn history_prev(&mut self) {
         if self.history.is_empty() {
@@ -189,6 +218,22 @@ mod tests {
         let mut e = LineEditor::new();
         e.insert_str(text);
         e
+    }
+
+    #[test]
+    fn word_movement_and_forward_delete() {
+        let mut e = editor_with("ls  -la /tmp");
+        e.word_left();
+        assert_eq!(e.cursor(), 8);
+        e.word_left();
+        assert_eq!(e.cursor(), 4);
+        e.word_right();
+        assert_eq!(e.cursor(), 7);
+        e.home();
+        e.delete_word_forward();
+        assert_eq!(e.text(), "  -la /tmp");
+        e.word_left();
+        assert_eq!(e.cursor(), 0);
     }
 
     #[test]

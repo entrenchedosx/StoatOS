@@ -21,6 +21,7 @@ mod scenario04;
 mod scenario05;
 mod scenario06;
 mod scenario07;
+mod scenario08;
 mod sdk;
 mod smoke;
 mod stress;
@@ -244,6 +245,11 @@ fn real_main() -> Result<()> {
             options.browser = true;
             smoke::run(&options)
         }
+        "productivity" => {
+            let mut options = opts_for_smoke(&opts, false);
+            options.productivity = true;
+            smoke::run(&options)
+        }
         "gui-fault" => {
             let mut options = opts_for_smoke(&opts, true);
             options.gui_fault = true;
@@ -278,6 +284,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         ux: false,
         shots: false,
         browser: false,
+        productivity: false,
         gui_fault: false,
         disk_fault: false,
         data_mib: o.data_mib.unwrap_or(128),

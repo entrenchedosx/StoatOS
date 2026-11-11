@@ -8,11 +8,12 @@ use alloc::vec::Vec;
 use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
 use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Key, KeyEvent, PointerEvent, PointerKind};
+use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 use tiger_util::cmdline;
 use tiger_util::exec::{MAX_OUTPUT, describe_status};
 use tiger_util::lineedit::LineEditor;
 use tiger_util::scroll;
+use tiger_util::textsel::{self, Pos, Selection};
 use tiger_vfs::{NodeKind, path};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
@@ -106,6 +107,8 @@ const MAX_CAPTURE: usize = 16 * MAX_OUTPUT;
 /// prints without end cannot starve the window's input.
 const PUMP_BYTES: usize = 16 * 1024;
 const BLINK_MS: u64 = 530;
+/// Highlight for Find matches other than the selected one.
+const MATCH_COLOR: Color = Color::hex(0xE3B341);
 
 fn default_vars() -> Vec<(String, String)> {
     [("HOME", HOME), ("USER", "tiger"), ("PATH", "/bin:/home/tiger/bin"), ("TERM", "tiger"), ("SHELL", "/bin/tiger-terminal")]
@@ -114,8 +117,41 @@ fn default_vars() -> Vec<(String, String)> {
         .collect()
 }
 
+/// One visible display row of the last paint, kept so pointer positions map
+/// back to text.
+#[derive(Clone, Copy)]
+struct RowInfo {
+    /// Absolute line number (see `Terminal::base`).
+    line: u64,
+    /// Character offset of the row's first cell within its logical line.
+    start: usize,
+    /// Characters on this row.
+    len: usize,
+    /// Characters in the whole logical line.
+    line_len: usize,
+}
+
+/// The Find bar over the scrollback.
+struct Find {
+    query: String,
+    /// Index into `hits` of the match shown, if any.
+    current: Option<usize>,
+    /// Every match: absolute line, start and end character offsets.
+    hits: Vec<(u64, usize, usize)>,
+}
+
 pub struct Terminal {
     lines: Vec<Line>,
+    /// Absolute number of `lines[0]`: grows as old lines are discarded, so a
+    /// selection or a search hit names the same text for as long as it exists.
+    base: u64,
+    selection: Option<Selection>,
+    /// A mouse selection is being dragged.
+    selecting: bool,
+    last_click: Option<(u64, Pos)>,
+    /// What the last paint drew, top to bottom.
+    row_map: Vec<RowInfo>,
+    find: Option<Find>,
     editor: LineEditor,
     cwd: String,
     vars: Vec<(String, String)>,
@@ -144,6 +180,12 @@ impl Terminal {
     pub fn new() -> Self {
         let mut term = Self {
             lines: Vec::new(),
+            base: 0,
+            selection: None,
+            selecting: false,
+            last_click: None,
+            row_map: Vec::new(),
+            find: None,
             editor: LineEditor::new(),
             cwd: String::from(HOME),
             vars: default_vars(),
@@ -165,6 +207,8 @@ impl Terminal {
         });
         term.lines.push(Line::plain("Type 'help' to list commands, 'about' for system details. Tab completes.", palette::TEXT_DIM));
         term.lines.push(Line::plain("", palette::TERM_TEXT));
+        let (cell, line_h, _, _) = term.metrics();
+        crate::log::info!("terminal", "metrics: cell={cell} line_h={line_h} padding={PADDING}");
         term
     }
 
@@ -208,9 +252,243 @@ impl Terminal {
     }
 
     fn push(&mut self, line: Line) {
+        // A view scrolled up stays on the same text while output arrives.
+        if self.scroll_back > 0 {
+            let (_, _, cols, _) = self.metrics();
+            self.scroll_back += line.char_len().max(1).div_ceil(cols);
+        }
         self.lines.push(line);
         if self.lines.len() > MAX_LINES {
-            self.lines.drain(..self.lines.len() - MAX_LINES);
+            let drop = self.lines.len() - MAX_LINES;
+            self.lines.drain(..drop);
+            self.base += drop as u64;
+        }
+    }
+
+    /// Empties the transcript. Absolute numbering continues, so nothing that
+    /// pointed at the discarded lines can ever match new ones.
+    fn clear_lines(&mut self) {
+        self.base += self.lines.len() as u64;
+        self.lines.clear();
+        self.selection = None;
+        self.selecting = false;
+        self.find = None;
+        self.scroll_back = 0;
+    }
+
+    /// Absolute number of the prompt line (the one after the transcript).
+    fn prompt_abs(&self) -> u64 {
+        self.base + self.lines.len() as u64
+    }
+
+    /// Text of an absolute line, or `None` once it has been discarded. The
+    /// prompt line is the typed prompt plus the text being edited.
+    fn line_string(&self, abs: u64) -> Option<String> {
+        if abs == self.prompt_abs() {
+            let mut text: String = self.input_prefix().iter().map(|s| s.text.as_str()).collect();
+            text.push_str(&self.editor.text());
+            return Some(text);
+        }
+        let index = abs.checked_sub(self.base)? as usize;
+        self.lines.get(index).map(|line| line.spans.iter().map(|s| s.text.as_str()).collect())
+    }
+
+    /// The selected text, exactly as shown (nothing from discarded lines).
+    fn selected_text(&self) -> Option<String> {
+        let selection = self.selection.filter(|s| !s.is_empty())?;
+        let (start, end) = selection.ordered();
+        let texts: Vec<(u64, String)> =
+            (start.line..=end.line.min(self.prompt_abs())).filter_map(|n| Some((n, self.line_string(n)?))).collect();
+        let text = selection.extract(|n| texts.iter().find(|(line, _)| *line == n).map(|(_, text)| text.as_str()));
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn copy_selection(&mut self) -> bool {
+        match self.selected_text() {
+            Some(text) => {
+                clipboard::set(&text);
+                crate::log::info!("terminal", "copied {} character(s) of output to the clipboard", text.chars().count());
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn select_all(&mut self) {
+        let last = self.prompt_abs();
+        let end = self.line_string(last).map_or(0, |t| t.chars().count());
+        self.selection = Some(Selection { anchor: Pos::new(self.base, 0), head: Pos::new(last, end) });
+        crate::log::info!("terminal", "selected all output");
+    }
+
+    /// The text position under a pointer position in the window.
+    fn pos_at(&self, x: i32, y: i32) -> Option<Pos> {
+        let (cell, line_h, _, _) = self.metrics();
+        if self.row_map.is_empty() {
+            return None;
+        }
+        let row = ((y - PADDING).div_euclid(line_h)).clamp(0, self.row_map.len() as i32 - 1) as usize;
+        let info = self.row_map[row];
+        let col = ((x - PADDING).max(0) / cell) as usize;
+        Some(Pos::new(info.line, info.start + col.min(info.len)))
+    }
+
+    /// Selects the word (run of non-space characters) at a position.
+    fn word_at(&self, pos: Pos) -> Option<Selection> {
+        let text = self.line_string(pos.line)?;
+        let chars: Vec<char> = text.chars().collect();
+        let at = pos.col.min(chars.len().saturating_sub(1));
+        if chars.is_empty() || chars[at] == ' ' {
+            return None;
+        }
+        let start = chars[..at].iter().rposition(|c| *c == ' ').map_or(0, |i| i + 1);
+        let end = chars[at..].iter().position(|c| *c == ' ').map_or(chars.len(), |i| at + i);
+        Some(Selection { anchor: Pos::new(pos.line, start), head: Pos::new(pos.line, end) })
+    }
+
+    fn pointer(&mut self, ev: PointerEvent, now_ms: u64) {
+        let (_, line_h, _, rows) = self.metrics();
+        match ev.kind {
+            PointerKind::ButtonDown(Button::Left) => {
+                let Some(pos) = self.pos_at(ev.x, ev.y) else { return };
+                let double = self.last_click.is_some_and(|(at, last)| now_ms.saturating_sub(at) < 450 && last == pos);
+                self.last_click = Some((now_ms, pos));
+                if double && let Some(word) = self.word_at(pos) {
+                    self.selection = Some(word);
+                    self.selecting = false;
+                    return;
+                }
+                self.selection = Some(Selection::new(pos));
+                self.selecting = true;
+            }
+            PointerKind::Move if self.selecting => {
+                // Dragging past an edge scrolls the view a row at a time.
+                if ev.y < PADDING {
+                    self.scroll_back += 1;
+                } else if ev.y > PADDING + rows as i32 * line_h {
+                    self.scroll_back = self.scroll_back.saturating_sub(1);
+                }
+                if let Some(pos) = self.pos_at(ev.x, ev.y)
+                    && let Some(selection) = self.selection.as_mut()
+                {
+                    selection.head = pos;
+                }
+            }
+            PointerKind::ButtonUp(Button::Left) if self.selecting => {
+                self.selecting = false;
+                if self.selection.is_some_and(|s| s.is_empty()) {
+                    self.selection = None;
+                } else if let Some(text) = self.selected_text() {
+                    crate::log::info!("terminal", "selected {} character(s) of output", text.chars().count());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Find ----
+
+    fn open_find(&mut self) {
+        if self.find.is_none() {
+            self.find = Some(Find { query: String::new(), current: None, hits: Vec::new() });
+        }
+    }
+
+    /// Recomputes the hits for the current query and jumps to the nearest one
+    /// at or after `from` (the newest one when `None`).
+    fn refind(&mut self, from: Option<(u64, usize)>) {
+        let Some(find) = self.find.as_ref() else { return };
+        let query = find.query.clone();
+        let mut hits = Vec::new();
+        for abs in self.base..=self.prompt_abs() {
+            if let Some(text) = self.line_string(abs) {
+                hits.extend(textsel::find_all(&text, &query, true).into_iter().map(|(s, e)| (abs, s, e)));
+            }
+        }
+        let current = match from {
+            _ if hits.is_empty() => None,
+            Some(at) => Some(hits.iter().position(|(l, s, _)| (*l, *s) >= at).unwrap_or(0)),
+            None => Some(hits.len() - 1),
+        };
+        if let Some(find) = self.find.as_mut() {
+            find.hits = hits;
+            find.current = current;
+        }
+        self.show_current_hit();
+    }
+
+    fn step_find(&mut self, forward: bool) {
+        let Some(find) = self.find.as_mut() else { return };
+        if find.hits.is_empty() {
+            return;
+        }
+        let n = find.hits.len();
+        let next = match find.current {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None => 0,
+        };
+        find.current = Some(next);
+        self.show_current_hit();
+    }
+
+    /// Selects the current hit and scrolls it into view.
+    fn show_current_hit(&mut self) {
+        let Some((abs, start, end)) = self.find.as_ref().and_then(|f| f.current.and_then(|i| f.hits.get(i).copied())) else {
+            return;
+        };
+        self.selection = Some(Selection { anchor: Pos::new(abs, start), head: Pos::new(abs, end) });
+        let (_, _, cols, rows) = self.metrics();
+        // Rows between the hit and the bottom of the transcript.
+        let mut below = 0usize;
+        for n in abs + 1..=self.prompt_abs() {
+            below += self.line_string(n).map_or(1, |t| t.chars().count().max(1).div_ceil(cols));
+        }
+        let rows_in_line = self.line_string(abs).map_or(1, |t| t.chars().count().max(1).div_ceil(cols));
+        let from_bottom = below + rows_in_line.saturating_sub(1 + start / cols);
+        if from_bottom < self.scroll_back || from_bottom >= self.scroll_back + rows {
+            self.scroll_back = from_bottom.saturating_sub(rows / 2);
+        }
+        crate::log::info!(
+            "terminal",
+            "find: match {} of {}",
+            self.find.as_ref().and_then(|f| f.current).map_or(0, |i| i + 1),
+            self.find.as_ref().map_or(0, |f| f.hits.len())
+        );
+    }
+
+    /// Keys while the Find bar is open. Always consumes the key.
+    fn find_key(&mut self, ev: KeyEvent) {
+        let shift = ev.modifiers.shift();
+        let ctrl = ev.modifiers.ctrl();
+        match ev.key {
+            Key::Escape => {
+                self.find = None;
+                crate::log::info!("terminal", "find closed");
+            }
+            Key::Enter | Key::KeypadEnter => self.step_find(!shift),
+            Key::F if ctrl && shift => {}
+            Key::C if ctrl && shift => {
+                self.copy_selection();
+            }
+            Key::Backspace => {
+                let at = self.find.as_mut().and_then(|f| {
+                    f.query.pop();
+                    f.hits.get(f.current?).map(|(l, s, _)| (*l, *s))
+                });
+                self.refind(at);
+            }
+            Key::PageUp => self.scroll_back = self.scroll_back.saturating_add(self.metrics().3.saturating_sub(1)),
+            Key::PageDown => self.scroll_back = self.scroll_back.saturating_sub(self.metrics().3.saturating_sub(1)),
+            _ => {
+                if !ctrl && let Some(c) = ev.character.filter(|c| !c.is_control()) {
+                    let at = self.find.as_mut().and_then(|f| {
+                        f.query.push(c);
+                        f.hits.get(f.current?).map(|(l, s, _)| (*l, *s))
+                    });
+                    self.refind(at);
+                }
+            }
         }
     }
 
@@ -268,7 +546,7 @@ impl Terminal {
             }
         };
         if flow == Flow::ClearScreen {
-            self.lines.clear();
+            self.clear_lines();
             self.last_status = 0;
             return;
         }
@@ -593,6 +871,45 @@ impl Terminal {
         }
         let (_, _, _, rows) = self.metrics();
         let ctrl = ev.modifiers.ctrl();
+        let shift = ev.modifiers.shift();
+        // Find owns the keyboard while it is open; a running program keeps
+        // running and its output keeps arriving.
+        if self.find.is_some() {
+            self.find_key(ev);
+            return;
+        }
+        // Ctrl+Shift chords are terminal commands, never program input.
+        if ctrl && shift {
+            match ev.key {
+                Key::C => {
+                    self.copy_selection();
+                }
+                Key::V => {
+                    let text = clipboard::get();
+                    // Pasted line breaks must not run commands unseen: they
+                    // become spaces, and the user presses Enter.
+                    let single: String = text.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+                    self.editor.insert_str(single.trim_end());
+                    self.scroll_back = 0;
+                }
+                Key::A => self.select_all(),
+                Key::F => {
+                    self.open_find();
+                    let at = None;
+                    self.refind(at);
+                }
+                _ => return,
+            }
+            return;
+        }
+        if ev.key == Key::Escape && self.selection.is_some() {
+            self.selection = None;
+            return;
+        }
+        // Typing replaces nothing in the transcript, so it only drops the highlight.
+        if !ctrl && (ev.character.is_some() || matches!(ev.key, Key::Enter | Key::KeypadEnter | Key::Backspace)) {
+            self.selection = None;
+        }
         if self.job.is_some() && self.job_key(ev, ctx.now_ms) {
             self.scroll_back = 0;
             self.blink = true;
@@ -600,6 +917,10 @@ impl Terminal {
         }
         if ctrl {
             match ev.key {
+                Key::Left => self.editor.word_left(),
+                Key::Right => self.editor.word_right(),
+                Key::Delete => self.editor.delete_word_forward(),
+                Key::Backspace => self.editor.kill_word(),
                 Key::C => {
                     let mut echo = self.prompt_spans();
                     echo.push(Span::new(self.editor.text(), palette::TERM_TEXT));
@@ -607,7 +928,7 @@ impl Terminal {
                     self.push(Line { spans: echo });
                     self.editor.cancel();
                 }
-                Key::L => self.lines.clear(),
+                Key::L => self.clear_lines(),
                 Key::U => self.editor.kill_to_start(),
                 Key::K => self.editor.kill_to_end(),
                 Key::W => self.editor.kill_word(),
@@ -706,7 +1027,8 @@ impl App for Terminal {
             AppEvent::Pointer(PointerEvent { kind: PointerKind::Scroll(n), .. }) => {
                 self.scroll_back = (self.scroll_back as i32 + n * 3).max(0) as usize;
             }
-            AppEvent::Pointer(_) | AppEvent::PointerLeft => return,
+            AppEvent::Pointer(ev) => self.pointer(ev, ctx.now_ms),
+            AppEvent::PointerLeft => return,
             AppEvent::FocusChanged(focused) => {
                 self.focused = focused;
                 self.blink = true;
@@ -748,24 +1070,35 @@ impl App for Terminal {
 
         // Collect visual rows from the bottom until the view (plus scroll-back) is full.
         let wanted = rows + self.scroll_back;
-        let mut visual: Vec<Vec<Span>> = Vec::new(); // newest first
+        // Newest row first; each carries where its text came from.
+        let mut visual: Vec<(RowInfo, Vec<Span>)> = Vec::new();
         let mut total_rows_before_prompt = 0usize;
         let prompt_rows = wrap(&prompt_line, cols);
         // A caret at the very end of a full row needs one more row.
         let caret_row = caret_index / cols;
         let prompt_rows_count = prompt_rows.len().max(caret_row + 1);
-        for row in prompt_rows.into_iter().rev() {
-            visual.push(row);
+        let prompt_len = prompt_line.char_len();
+        let prompt_abs = self.prompt_abs();
+        let row_info = |abs: u64, rows: &[Vec<Span>], index: usize, line_len: usize| {
+            let start: usize = rows[..index].iter().map(|r| r.iter().map(|s| s.text.chars().count()).sum::<usize>()).sum();
+            let len: usize = rows[index].iter().map(|s| s.text.chars().count()).sum();
+            RowInfo { line: abs, start, len, line_len }
+        };
+        for index in (0..prompt_rows.len()).rev() {
+            visual.push((row_info(prompt_abs, &prompt_rows, index, prompt_len), prompt_rows[index].clone()));
         }
         for _ in visual.len()..prompt_rows_count {
-            visual.insert(0, Vec::new());
+            visual.insert(0, (RowInfo { line: prompt_abs, start: prompt_len, len: 0, line_len: prompt_len }, Vec::new()));
         }
-        for line in self.lines.iter().rev() {
+        for (index, line) in self.lines.iter().enumerate().rev() {
             if visual.len() >= wanted {
                 break;
             }
-            for row in wrap(line, cols).into_iter().rev() {
-                visual.push(row);
+            let abs = self.base + index as u64;
+            let line_rows = wrap(line, cols);
+            let line_len = line.char_len();
+            for i in (0..line_rows.len()).rev() {
+                visual.push((row_info(abs, &line_rows, i, line_len), line_rows[i].clone()));
             }
         }
         // Estimate the total for the scrollbar (cheap upper bound for long scrollback).
@@ -779,12 +1112,37 @@ impl App for Terminal {
         // Visible slice: rows [scroll_back, scroll_back + rows) counted from the
         // bottom, drawn top-down from the padding edge. A short transcript
         // therefore hugs the top like a real terminal; a long one fills the view.
-        let mut y_rows: Vec<&Vec<Span>> = visual.iter().skip(self.scroll_back).take(rows).collect();
+        let mut y_rows: Vec<&(RowInfo, Vec<Span>)> = visual.iter().skip(self.scroll_back).take(rows).collect();
         y_rows.reverse();
+        self.row_map = y_rows.iter().map(|(info, _)| *info).collect();
+        let y_rows: Vec<&Vec<Span>> = y_rows.into_iter().map(|(_, spans)| spans).collect();
         let start_y = PADDING;
         let mut view = canvas.sub(Rect::new(0, 0, self.size.w - SCROLLBAR_W, self.size.h));
+        let selection = self.selection.filter(|s| !s.is_empty());
+        // Matches other than the one selected get a quieter highlight.
+        let hits: &[(u64, usize, usize)] = self.find.as_ref().map_or(&[], |f| f.hits.as_slice());
         for (i, row) in y_rows.iter().enumerate() {
             let y = start_y + i as i32 * line_h;
+            let info = self.row_map[i];
+            let row_end = info.start + info.len;
+            for &(line, from, to) in hits.iter().filter(|h| h.0 == info.line) {
+                let (from, to) = (from.max(info.start), to.min(row_end));
+                if from < to {
+                    let rect = Rect::new(PADDING + (from - info.start) as i32 * cell, y, (to - from) as i32 * cell, line_h);
+                    view.fill_rect(rect, MATCH_COLOR.with_alpha(110));
+                }
+                let _ = line;
+            }
+            if let Some((from, to)) = selection.and_then(|s| s.columns(info.line, info.line_len)) {
+                // The newline column only shows on the last row of its line.
+                let last_row = row_end >= info.line_len;
+                let to = if to > info.line_len && !last_row { row_end } else { to.min(row_end + usize::from(last_row)) };
+                let from = from.max(info.start);
+                if from < to {
+                    let rect = Rect::new(PADDING + (from - info.start) as i32 * cell, y, (to - from) as i32 * cell, line_h);
+                    view.fill_rect(rect, ctx.theme.accent.with_alpha(120));
+                }
+            }
             let baseline = y + (line_h + face.cap_height()) / 2;
             let mut col = 0;
             for span in row.iter() {
@@ -816,6 +1174,23 @@ impl App for Terminal {
         {
             let track = Rect::new(self.size.w - SCROLLBAR_W - 2, PADDING, SCROLLBAR_W - 2, self.size.h - 2 * PADDING);
             crate::ui::widgets::scrollbar(canvas, track, Rect::new(track.x, track.y + start, track.w, len), false, ctx.theme);
+        }
+
+        // Find bar.
+        if let Some(find) = &self.find {
+            let bar = Rect::new(PADDING, 4, self.size.w - 2 * PADDING - SCROLLBAR_W, line_h + 8);
+            canvas.fill_rounded_rect(bar, 6, Color::rgb(34, 44, 58));
+            canvas.stroke_rounded_rect(bar, 6, 1, ctx.theme.accent);
+            let status = if find.query.is_empty() {
+                String::from("type to search")
+            } else if find.hits.is_empty() {
+                String::from("no matches")
+            } else {
+                alloc::format!("{} of {}", find.current.map_or(0, |i| i + 1), find.hits.len())
+            };
+            let text = alloc::format!("Find: {}_   {status}   Enter next, Shift+Enter previous, Esc close", find.query);
+            let baseline = bar.y + 4 + (line_h + face.cap_height()) / 2;
+            canvas.draw_text_grid(face, bar.x + 8, baseline, &text, palette::TERM_TEXT);
         }
     }
 }

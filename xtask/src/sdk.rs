@@ -93,7 +93,7 @@ pub fn generate(name: &str, dir: &Path) -> Result<()> {
     if !valid_name(&name) {
         return err(format!("invalid app name {name:?}: use lowercase letters, digits and '-', starting with a letter"));
     }
-    if dir.exists() && std::fs::read_dir(&dir)?.next().is_some() {
+    if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
         return err(format!("{} already exists and is not empty; nothing was changed", dir.display()));
     }
     let sdk = util::repo_root().to_string_lossy().replace('\\', "/");

@@ -31,6 +31,7 @@ pub struct Options {
     pub interactions: bool,
     pub ux: bool,
     pub shots: bool,
+    pub productivity: bool,
     /// Run the Tiger Browser acceptance scenario.
     pub browser: bool,
     /// Boot the GUI attach-fault build and run the focused failure scenario.
@@ -282,7 +283,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     if opts.gui_fault {
         features.push("fault-test-gui-attach");
-    } else if !opts.graphical_apps && !opts.interactions && !opts.ux && !opts.shots && !opts.browser {
+    } else if !opts.graphical_apps && !opts.interactions && !opts.ux && !opts.shots && !opts.browser && !opts.productivity {
         features.push("legacy-desktop");
     }
     let image = match &opts.existing_image {
@@ -328,6 +329,8 @@ pub fn run(opts: &Options) -> Result<()> {
             "shots"
         } else if opts.browser {
             "browser"
+        } else if opts.productivity {
+            "productivity"
         } else {
             "legacy-desktop"
         }),
@@ -379,6 +382,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None if opts.ux => crate::scenario04::run(&mut guest, &shots, &mut report, opts.reboot),
         None if opts.shots => crate::scenario05::run(&mut guest, &shots, &mut report),
         None if opts.browser => crate::scenario06::run(&mut guest, &shots, &mut report),
+        None if opts.productivity => crate::scenario08::run(&mut guest, &shots, &mut report),
         None if opts.visual => crate::scenario02::run_visual(&mut guest, &shots, &mut report),
         None if opts.graphical_apps => crate::scenario02::run(&mut guest, &shots, &mut report, opts.reboot),
         None => crate::scenario::run(&mut guest, &shots, &mut report, opts.reboot),
@@ -701,30 +705,6 @@ fn wait_native_exit(guest: &mut Guest, pid: u64) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::tail_from;
-
-    #[test]
-    fn tail_is_everything_after_the_offset() {
-        assert_eq!(tail_from("abc\ndef\n", 4), "def\n");
-        assert_eq!(tail_from("abc", 0), "abc");
-        assert_eq!(tail_from("abc", 3), "");
-        assert_eq!(tail_from("abc", 99), "", "offsets past the end are clamped");
-    }
-
-    #[test]
-    fn an_offset_inside_a_character_moves_to_the_next_boundary() {
-        // "é" is two bytes; offset 1 would split it.
-        let log = "é line\nnext line\n";
-        assert!(log.get(1..).is_none(), "the situation this guards against");
-        assert_eq!(tail_from(log, 1), " line\nnext line\n");
-        // A three-byte character split at either interior byte.
-        let log = "a—b";
-        assert_eq!(tail_from(log, 2), "b");
-        assert_eq!(tail_from(log, 3), "b");
-    }
-}
 
 /// `cargo xtask app-run`: boots a test image carrying `package`, installs it
 /// from the Terminal, launches it from the launcher's search and reports
@@ -757,4 +737,29 @@ pub(crate) fn boot_guest(
     };
     let child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     Ok(Guest { child, serial, absolute_pointer })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tail_from;
+
+    #[test]
+    fn tail_is_everything_after_the_offset() {
+        assert_eq!(tail_from("abc\ndef\n", 4), "def\n");
+        assert_eq!(tail_from("abc", 0), "abc");
+        assert_eq!(tail_from("abc", 3), "");
+        assert_eq!(tail_from("abc", 99), "", "offsets past the end are clamped");
+    }
+
+    #[test]
+    fn an_offset_inside_a_character_moves_to_the_next_boundary() {
+        // "é" is two bytes; offset 1 would split it.
+        let log = "é line\nnext line\n";
+        assert!(log.get(1..).is_none(), "the situation this guards against");
+        assert_eq!(tail_from(log, 1), " line\nnext line\n");
+        // A three-byte character split at either interior byte.
+        let log = "a—b";
+        assert_eq!(tail_from(log, 2), "b");
+        assert_eq!(tail_from(log, 3), "b");
+    }
 }

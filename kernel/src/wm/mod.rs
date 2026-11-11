@@ -325,6 +325,7 @@ impl WindowManager {
             // release it and drop any snap outline drawn for that drag.
             self.grab = None;
             self.set_snap_preview(None);
+            crate::log::info!("wm", "pointer grab released: owner window {id} closed");
         }
         if self.hover_window == Some(id) {
             self.hover_window = None;
@@ -644,6 +645,20 @@ impl WindowManager {
                 return;
             }
         }
+    }
+
+    /// The windows an Alt+Tab overlay shows, most recently used first, and the
+    /// index of the one that has focus. `None` outside a switch gesture. Windows
+    /// that closed since the gesture began are dropped, so the list never
+    /// refers to one that no longer exists.
+    pub fn switch_candidates(&self) -> Option<(Vec<&Window>, usize)> {
+        let session = self.switch.as_ref()?;
+        let windows: Vec<&Window> = session.order.iter().filter_map(|id| self.windows.iter().find(|w| w.id == *id)).collect();
+        if windows.is_empty() {
+            return None;
+        }
+        let selected = windows.iter().position(|w| Some(w.id) == self.focus).unwrap_or(0);
+        Some((windows, selected))
     }
 
     /// Alt was released: the next Alt+Tab starts a fresh gesture.
