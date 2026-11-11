@@ -1,6 +1,7 @@
 //! # tigerweb-core
 //!
-//! Small, dependency-free primitives shared by every TigerWeb crate.
+//! Small, dependency-free primitives shared by every TigerWeb crate:
+//! geometry, colours, decoded RGBA images, limits and text metrics.
 //!
 //! The crate deliberately contains no I/O, no platform code and no global
 //! state so that it can be compiled unchanged for TigerOS. Everything in here
@@ -14,10 +15,12 @@
 
 pub mod color;
 pub mod geometry;
+pub mod image;
 pub mod limits;
 pub mod text;
 
 pub use color::Color;
 pub use geometry::{CssPx, Edges, Point, Rect, Size, Viewport};
+pub use image::ImageData;
 pub use limits::{LimitExceeded, LimitKind, ResourceLimits};
 pub use text::TextMeasurer;

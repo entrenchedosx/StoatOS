@@ -1,8 +1,10 @@
 //! Block flow and inline text layout.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
-use tigerweb_core::{CssPx, Edges, LimitExceeded, LimitKind, Rect, ResourceLimits, TextMeasurer, Viewport};
+use tigerweb_core::{CssPx, Edges, ImageData, LimitExceeded, LimitKind, Rect, ResourceLimits, TextMeasurer, Viewport};
 use tigerweb_css::{ComputedStyle, Display, Length, StyledDocument, ROOT_FONT_SIZE};
 use tigerweb_dom::{Dom, NodeId, NodeKind};
 
@@ -38,7 +40,20 @@ pub fn layout_document(
     measurer: &dyn TextMeasurer,
     limits: &ResourceLimits,
 ) -> Result<LayoutTree, LayoutError> {
-    let layouter = Layouter { dom, styles, measurer, limits, tree: LayoutTree::new(viewport), line_count: 0 };
+    let images = HashMap::new();
+    layout_document_with_images(dom, styles, &images, viewport, measurer, limits)
+}
+
+/// Lay out a document with decoded images available for `<img>` elements.
+pub fn layout_document_with_images(
+    dom: &Dom,
+    styles: &StyledDocument,
+    images: &HashMap<NodeId, Arc<ImageData>>,
+    viewport: Viewport,
+    measurer: &dyn TextMeasurer,
+    limits: &ResourceLimits,
+) -> Result<LayoutTree, LayoutError> {
+    let layouter = Layouter { dom, styles, images, measurer, limits, tree: LayoutTree::new(viewport), line_count: 0 };
     layouter.run(viewport)
 }
 
@@ -98,6 +113,46 @@ impl Metrics {
         }
     }
 
+    /// Metrics for a replaced element. Auto width/height use the image's
+    /// intrinsic size; an explicit width with auto height preserves aspect
+    /// ratio, as CSS 2.1 specifies for replaced elements.
+    fn for_image(style: &ComputedStyle, containing_width: CssPx, image: &ImageData) -> Metrics {
+        let font_size = style.font_size;
+        let padding = Edges::new(
+            resolve(style.padding.top, containing_width, font_size),
+            resolve(style.padding.right, containing_width, font_size),
+            resolve(style.padding.bottom, containing_width, font_size),
+            resolve(style.padding.left, containing_width, font_size),
+        );
+        let margin_top = resolve(style.margin.top, containing_width, font_size);
+        let margin_right = resolve(style.margin.right, containing_width, font_size);
+        let margin_bottom = resolve(style.margin.bottom, containing_width, font_size);
+        let margin_left = resolve(style.margin.left, containing_width, font_size);
+
+        let intrinsic_width = image.width() as CssPx;
+        let intrinsic_height = image.height() as CssPx;
+        let specified_width = style.width.resolve(containing_width, font_size, ROOT_FONT_SIZE);
+        // Normal-flow containing-block heights are indefinite in this subset,
+        // so percentage heights are treated as auto for replaced boxes too.
+        let specified_height = match style.height {
+            Length::Percent(_) => None,
+            other => other.resolve(containing_width, font_size, ROOT_FONT_SIZE),
+        };
+        let content_width = specified_width.unwrap_or(intrinsic_width).max(0.0);
+        let content_height = match specified_height {
+            Some(height) => height.max(0.0),
+            None if specified_width.is_some() && intrinsic_width > 0.0 => intrinsic_height * content_width / intrinsic_width,
+            None => intrinsic_height,
+        };
+
+        Metrics {
+            margin: Edges::new(margin_top, margin_right, margin_bottom, margin_left),
+            padding,
+            content_width,
+            fixed_height: Some(content_height.max(0.0)),
+        }
+    }
+
     fn border_width(&self) -> CssPx {
         self.content_width + self.padding.horizontal()
     }
@@ -124,6 +179,7 @@ fn collapse_margins(previous: CssPx, next: CssPx) -> CssPx {
 struct Layouter<'a> {
     dom: &'a Dom,
     styles: &'a StyledDocument,
+    images: &'a HashMap<NodeId, Arc<ImageData>>,
     measurer: &'a dyn TextMeasurer,
     limits: &'a ResourceLimits,
     tree: LayoutTree,
@@ -184,6 +240,34 @@ impl<'a> Layouter<'a> {
         })
     }
 
+    fn layout_image(
+        &mut self,
+        node: NodeId,
+        border_x: CssPx,
+        border_y: CssPx,
+        metrics: &Metrics,
+        style: &ComputedStyle,
+        image: Arc<ImageData>,
+    ) -> Result<LayoutId, LayoutError> {
+        let content_x = border_x + metrics.padding.left;
+        let content_y = border_y + metrics.padding.top;
+        let content_height = metrics.fixed_height.unwrap_or(image.height() as CssPx);
+        let rect = Rect::new(border_x, border_y, metrics.border_width(), metrics.border_height(content_height));
+        let content = Rect::new(content_x, content_y, metrics.content_width, content_height);
+        self.push_node(LayoutNode {
+            node: Some(node),
+            kind: LayoutKind::Image { image },
+            rect,
+            content,
+            font_size: style.font_size,
+            color: style.color,
+            background: style.background_color,
+            decoration: style.text_decoration,
+            padding: metrics.padding,
+            children: Vec::new(),
+        })
+    }
+
     fn layout_children(
         &mut self,
         parent: NodeId,
@@ -201,6 +285,27 @@ impl<'a> Layouter<'a> {
 
         while index < child_ids.len() {
             let child = child_ids[index];
+
+            if let Some(image) = self.images.get(&child).cloned() {
+                index += 1;
+                let Some(style) = self.styles.style(child).copied() else {
+                    continue;
+                };
+                if !style.display.generates_box() {
+                    continue;
+                }
+                let metrics = Metrics::for_image(&style, content_width, &image);
+                let gap = if first_block { metrics.margin.top } else { collapse_margins(previous_margin, metrics.margin.top) };
+                let border_y = cursor + gap;
+                let border_x = content_x + metrics.margin.left;
+                let child_id = self.layout_image(child, border_x, border_y, &metrics, &style, image)?;
+                out.push(child_id);
+                let border_height = self.tree.node(child_id).map(|node| node.rect.height).unwrap_or(0.0);
+                cursor = border_y + border_height;
+                previous_margin = metrics.margin.bottom;
+                first_block = false;
+                continue;
+            }
 
             if self.is_inline_level(child) {
                 let mut group = Vec::new();

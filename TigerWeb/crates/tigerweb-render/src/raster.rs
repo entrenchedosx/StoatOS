@@ -117,6 +117,9 @@ pub fn rasterize_overlay(list: &DisplayList, surface: &mut Surface) {
             DisplayCommand::DrawText { rect, text, color, font_size, decoration } => {
                 rasterizer.draw_text(*rect, text, *color, *font_size, *decoration);
             }
+            DisplayCommand::DrawImage { rect, image } => {
+                rasterizer.draw_image(*rect, image);
+            }
         }
     }
 }
@@ -144,6 +147,44 @@ impl Rasterizer<'_> {
         let y1 = visible.bottom().ceil().min(self.surface.height as f32).max(0.0) as usize;
         for y in y0..y1 {
             for x in x0..x1 {
+                if color.a == 255 {
+                    self.surface.set_pixel(x, y, color);
+                } else {
+                    blend_pixel(self.surface, x, y, color);
+                }
+            }
+        }
+    }
+
+    fn draw_image(&mut self, rect: Rect, image: &tigerweb_core::ImageData) {
+        if image.width() == 0
+            || image.height() == 0
+            || !rect.width.is_finite()
+            || !rect.height.is_finite()
+            || rect.width <= 0.0
+            || rect.height <= 0.0
+        {
+            return;
+        }
+        let clip = match self.clips.last() {
+            Some(clip) => *clip,
+            None => return,
+        };
+        let Some(visible) = rect.intersection(&clip) else {
+            return;
+        };
+        let x0 = visible.x.floor().max(0.0) as usize;
+        let y0 = visible.y.floor().max(0.0) as usize;
+        let x1 = visible.right().ceil().min(self.surface.width as f32).max(0.0) as usize;
+        let y1 = visible.bottom().ceil().min(self.surface.height as f32).max(0.0) as usize;
+        for y in y0..y1 {
+            let v = ((y as f32 + 0.5) - rect.y) / rect.height;
+            for x in x0..x1 {
+                let u = ((x as f32 + 0.5) - rect.x) / rect.width;
+                let color = image.sample_normalized(u, v);
+                if color.a == 0 {
+                    continue;
+                }
                 if color.a == 255 {
                     self.surface.set_pixel(x, y, color);
                 } else {

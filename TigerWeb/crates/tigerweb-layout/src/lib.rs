@@ -15,7 +15,9 @@
 //! ## Not implemented (0.1)
 //!
 //! * No parent-child margin collapsing, floats, positioning, flexbox or grid.
-//! * No inline-block shrink-to-fit, replaced elements (images) or tables.
+//! * No inline-block shrink-to-fit or tables. Decoded images get a block-level
+//!   replaced box with intrinsic/cropped sizing; inline image alignment is not
+//!   implemented.
 //! * No vertical-align/baseline sharing between different font sizes on one
 //!   line; line boxes are top-aligned and sized by the largest line height.
 //! * Percentage heights resolve as `auto` because containing-block heights are
@@ -27,5 +29,5 @@
 mod block;
 mod tree;
 
-pub use block::{layout_document, LayoutError};
+pub use block::{layout_document, layout_document_with_images, LayoutError};
 pub use tree::{LayoutId, LayoutKind, LayoutNode, LayoutTree, ScrollState, TextLine};

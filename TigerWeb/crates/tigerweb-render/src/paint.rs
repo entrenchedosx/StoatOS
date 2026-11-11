@@ -1,5 +1,7 @@
 //! Turn a layout tree into an ordered display list.
 
+use std::sync::Arc;
+
 use tigerweb_core::{Color, Rect};
 use tigerweb_layout::{LayoutId, LayoutKind, LayoutTree};
 
@@ -54,6 +56,12 @@ fn paint_node(tree: &LayoutTree, id: LayoutId, scroll_y: f32, viewport_height: f
                     font_size: node.font_size,
                     decoration: node.decoration,
                 });
+            }
+        }
+        LayoutKind::Image { image } => {
+            let image_rect = node.content.translate(0.0, -scroll_y);
+            if image_rect.width > 0.0 && image_rect.height > 0.0 {
+                list.push(DisplayCommand::DrawImage { rect: image_rect, image: Arc::clone(image) });
             }
         }
         LayoutKind::Block => {

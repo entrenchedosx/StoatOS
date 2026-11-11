@@ -19,7 +19,8 @@ file bytes / HTTP(S) response
             ▼
    tigerweb-html tokenizer ──► tree builder ──► arena DOM
                                                   │
-                     <style> text ──► CSS parser ─┤
+          <style> text / fetched <link> CSS ──────┤
+          fetched <img> PNG bytes ──► decode ─────┤
                                                   ▼
                                    selector matching + cascade + inheritance
                                                   │
@@ -56,11 +57,11 @@ for loading and rendering. The desktop app is one host of that API.
 | `tigerweb-dom` | Arena document, element/text/comment nodes, attributes, tree links, validation, traversal, lookup | HTML syntax |
 | `tigerweb-html` | State-machine tokenizer, entities, raw text/RCDATA, HTML5-subset tree construction, recovery, diagnostics | CSS or layout |
 | `tigerweb-css` | CSS tokenization/parsing, selectors, specificity, UA sheet, cascade, inheritance, computed styles | Fetching stylesheets |
-| `tigerweb-layout` | Layout boxes, block flow, inline text wrapping, margin collapsing, document height, scroll state | Painting or fonts |
-| `tigerweb-render` | Display list, clipping, bitmap font, rasterisation, RGBA conversion | HTML/CSS parsing |
+| `tigerweb-layout` | Layout boxes, block flow, inline text wrapping, margin collapsing, replaced image boxes, document height, scroll state | Painting, fonts, image decoding |
+| `tigerweb-render` | Display list, clipping, bitmap font, image scaling, rasterisation, RGBA conversion | HTML/CSS parsing, image decoding |
 | `tigerweb-net` | HTTP/1.1 request construction, bounded response parsing, redirects, TCP/TLS transport trait | HTML interpretation |
 | `tigerweb-platform` | Clock, filesystem, graphics, input, task-spawner and capability traits; host adapters | Browser policy |
-| `tigerweb` (root) | Facade, `Engine`, `Page`, loading, reflow, paint | Host UI |
+| `tigerweb` (root) | Facade, `Engine`, `Page`, document/subresource loading, PNG decode, reflow, paint | Host UI |
 | `tigerweb-desktop` | minifb window, chrome, input mapping, history, loading states | Engine internals |
 
 The engine dependency graph is acyclic and points downward. `minifb` is a
@@ -72,10 +73,13 @@ include it.
 `Engine::new(EngineConfig)` holds a `Policy`, viewport and font. Important
 operations:
 
-- `render_html(html, url, viewport) -> Page` parses, collects `<style>` sheets,
-  resolves styles, lays out, and records non-fatal diagnostics.
+- `render_html(html, url, viewport) -> Page` parses, collects inline `<style>`
+  sheets, resolves styles, lays out, and records non-fatal diagnostics. With a
+  document URL but no host loader, external stylesheets and images are reported
+  as unfetched diagnostics rather than silently applied.
 - `load(url, filesystem) -> Page` applies policy, reads a file or fetches over
-  HTTP(S), checks status/content type, and renders the body.
+  HTTP(S), then fetches document-ordered stylesheets and images through the same
+  policy and resource budgets before styling, layout and paint.
 - `load_async(url, filesystem)` is a host convenience that runs `load` on a
   thread and returns a channel receiver. A TigerOS host should use its task
   system instead.
@@ -83,9 +87,10 @@ operations:
   reused when the window resizes.
 - `paint(page, scroll)` builds a display list; `render_to_surface` rasterises it.
 
-`Page` owns the DOM, computed styles, layout, title, base URL, diagnostics and
-viewport. It is cloneable so the desktop app can reflow the current page while
-retaining history entries.
+`Page` owns the DOM, computed styles, layout, title, base URL, fetched resources,
+decoded images, diagnostics and viewport. It is cloneable so the desktop app can
+reflow the current page while retaining history entries. Each failed
+subresource is a diagnostic; it never turns the whole page load into an error.
 
 ## Key design decisions
 
@@ -144,8 +149,11 @@ deterministic fixed-advance font. Layout uses CSS pixels (`f32`) throughout.
 Block flow handles auto/fixed widths, horizontal and vertical padding/margins,
 sibling margin collapsing and fixed heights. Inline text is grouped per block,
 wrapped by measured word widths and emitted as text boxes with line rectangles.
-Percentage heights are treated as auto because normal-flow containing blocks
-have indefinite height in this subset. Tables, floats, flex/grid, positioning,
+Decoded images produce block-level replaced boxes: intrinsic size by default,
+explicit CSS width/height when present, and aspect-ratio preservation when only
+width is specified. Inline image alignment is not implemented. Percentage
+heights are treated as auto because normal-flow containing blocks have
+indefinite height in this subset. Tables, floats, flex/grid, positioning,
 borders and inline backgrounds are future work.
 
 Layout IDs are post-order: children are pushed before their parent. Painting
@@ -154,8 +162,9 @@ therefore walks a root and recursively visits children in document order.
 ### Display list and rasterizer
 
 Painting is split from drawing. A `DisplayList` contains `FillRect`,
-`DrawText`, `PushClip` and `PopClip` commands with an ordered command vector and
-document metadata. The rasterizer maintains a clip stack and composites
+`DrawText`, `DrawImage`, `PushClip` and `PopClip` commands with an ordered
+command vector and document metadata. The rasterizer maintains a clip stack,
+scales decoded RGBA images with nearest-neighbour sampling, and composites
 straight-alpha colours into an RGBA8 `Surface`. A host can implement a different
 backend (for example a TigerOS framebuffer) without changing paint logic.
 
@@ -181,10 +190,12 @@ defines `Transport`, whose host implementation uses `std::net` and rustls.
 There is no direct OS access in the engine crates.
 
 `Engine` is immutable after construction (apart from borrowed values passed to
-methods) and can be shared as `Arc<Engine>`. The desktop app loads pages on a
-background thread and polls the channel from its UI loop. The engine does not
-spawn background threads on its own except through the explicit `load_async`
-host convenience. Painting is synchronous on the host's UI thread.
+methods) and can be shared as `Arc<Engine>`. The desktop app loads documents and
+their subresources on a background thread and polls the channel from its UI
+loop. The engine does not spawn background threads on its own except through the
+explicit `load_async` host convenience. Painting is synchronous on the host's UI
+thread. Subresource fetches are sequential in this milestone; caching,
+cancellation and priority scheduling are future work.
 
 ## Desktop shell
 
@@ -225,8 +236,8 @@ See [`performance.md`](performance.md) for measured numbers and caveats.
    TigerOS protection domain with IPC and resource budgets.
 2. **Origin model**: enforce origins for resources, storage and navigation;
    implement CSP parsing/enforcement and a cookie jar with security attributes.
-3. **Resource loading**: external CSS/images with per-origin policy, caching,
-   priority and cancellation.
+3. **Resource loading**: caching, asynchronous priority scheduling,
+   cancellation, per-origin partitioning and CSS `url()`/`@import` dependencies.
 4. **HTML/CSS coverage**: full insertion modes, tables, flex/grid, borders,
    font loading and text shaping.
 5. **Scripting**: a JavaScript engine in an interruptible, isolated runtime with

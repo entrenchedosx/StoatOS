@@ -42,7 +42,7 @@ Defaults from `tigerweb_core::ResourceLimits`:
 | DOM nodes | 100,000 |
 | DOM depth | 256 |
 | Attributes per element | 256 |
-| CSS bytes (all `<style>` sheets) | 2 MiB |
+| CSS bytes (inline and external sheets) | 2 MiB |
 | CSS rules | 10,000 |
 | CSS declarations | 100,000 |
 | Selectors per rule | 64 |
@@ -52,6 +52,10 @@ Defaults from `tigerweb_core::ResourceLimits`:
 | Redirects | 10 |
 | Response header bytes | 64 KiB |
 | Response header count | 100 |
+| Subresources per document | 128 |
+| Total subresource bytes | 32 MiB |
+| Decoded image pixels per image | 4,194,304 |
+| Total decoded image bytes | 64 MiB |
 | Connect timeout | 10 s |
 | Read/write timeout | 15 s |
 
@@ -100,12 +104,17 @@ never silently downgraded to HTTP.
 - HTML/CSS parsers are total and bounded; malformed markup becomes diagnostics
   or replacement characters, never unchecked indexing.
 - DOM mutation APIs validate node identity and tree relationships.
-- Layout consumes only parsed, typed styles and bounded node counts.
+- Layout consumes only parsed, typed styles, bounded node counts and decoded
+  images that passed the pixel/byte limits.
 - Rendering writes only into a host-provided RGBA surface through a display
   list; page content cannot name arbitrary host paths.
 - Text is decoded as UTF-8 lossily; invalid sequences become U+FFFD.
-- External stylesheets are not fetched. This is a functional limitation that
-  also removes a class of resource-loading policy bugs in 0.1.
+- External stylesheets and `<img src>` resources go through the same URL policy
+  as documents. Each fetch is policy-checked, count/byte-budgeted, isolated
+  from the rest of the page on failure, and does not execute content. CSS
+  parsing is bounded; PNG decoding is bounded by response bytes, pixel count
+  and a per-document decoded-image budget. There is no caching or cancellation
+  yet, so a slow subresource delays that document's load.
 
 ### Memory safety and dependencies
 
@@ -118,8 +127,8 @@ Dependency audit: `cargo audit` was **not available** in the development
 environment, so no automated advisory scan was run. This is a recorded gap, not
 a clean bill of health. Add `cargo audit` (or an equivalent advisories check) to
 CI before claiming supply-chain assurance. The dependency set is deliberately
-small: `rustls`, `ring`, `webpki-roots`, `minifb` (desktop only) and `criterion`
-(benchmarks only).
+small: `rustls`, `ring`, `webpki-roots`, `png`, `minifb` (desktop only) and
+`criterion` (benchmarks only).
 
 ## What is not protected yet
 
@@ -133,6 +142,8 @@ small: `rustls`, `ring`, `webpki-roots`, `minifb` (desktop only) and `criterion`
 - **No JavaScript sandbox.** Scripting is absent by design; adding it requires a
   separate security design.
 - **No download or file-write path.**
+- **No image sandbox or image cache quotas.** PNG decode is bounded per image
+  and per document, but there is no shared image cache or cross-page budget.
 - **No permission prompts** because there are no powerful web APIs yet.
 - **No certificate error UI**; failures abort the load.
 - **No memory/idle-CPU quotas per page.**

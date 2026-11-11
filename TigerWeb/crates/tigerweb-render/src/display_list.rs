@@ -1,6 +1,8 @@
 //! Backend-independent draw commands.
 
-use tigerweb_core::{Color, Rect};
+use std::sync::Arc;
+
+use tigerweb_core::{Color, ImageData, Rect};
 use tigerweb_css::TextDecoration;
 
 /// One drawing operation, in CSS pixels, in paint order.
@@ -11,6 +13,8 @@ pub enum DisplayCommand {
     /// Draw a single line of text. The baseline is derived from the font's
     /// ascent and the line box top (`rect.y`).
     DrawText { rect: Rect, text: String, color: Color, font_size: f32, decoration: TextDecoration },
+    /// Draw a decoded image into `rect`, scaling with nearest-neighbour sampling.
+    DrawImage { rect: Rect, image: Arc<ImageData> },
     /// Intersect the clip region with `rect`.
     PushClip { rect: Rect },
     /// Restore the previous clip region.
@@ -59,6 +63,11 @@ impl DisplayList {
     /// Number of text commands.
     pub fn text_count(&self) -> usize {
         self.commands.iter().filter(|command| matches!(command, DisplayCommand::DrawText { .. })).count()
+    }
+
+    /// Number of image commands.
+    pub fn image_count(&self) -> usize {
+        self.commands.iter().filter(|command| matches!(command, DisplayCommand::DrawImage { .. })).count()
     }
 }
 

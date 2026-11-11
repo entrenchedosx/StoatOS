@@ -20,7 +20,8 @@ and the internal compatibility baseline in
 | Arena DOM and safe mutation | DOM tests and parser link validation |
 | CSS parse/cascade/inheritance | CSS unit tests, compatibility baseline |
 | Block/text layout, margins, scrolling | layout tests and geometry compatibility checks |
-| Display list and RGBA rasterizer | render tests, sample PNG, end-to-end tests |
+| Display list and RGBA rasterizer | render tests, sample PNG, image paint tests, end-to-end tests |
+| External CSS and PNG images | six loopback resource-loading tests through `Engine::load` |
 | HTTP/1.1, TLS, redirects, limits | parser tests, mock redirect tests, real loopback test, live HTTPS run |
 | Security policy and resource bounds | security/limit tests and pipeline checks |
 | Desktop shell | compiles and starts; window contents were not visually inspected in automation |
@@ -130,15 +131,20 @@ security policy, desktop shell, tests, benchmarks, docs.
 Exit evidence: all workspace tests pass; release build, formatting and Clippy
 pass; sample page renders; live HTTPS and loopback HTTP verified.
 
-### 0.2 Navigation and resource loading
+### 0.2 Navigation and resource loading — in progress
 
-Deliverables: clickable links, external stylesheets and images, a cancellable
-resource loader, charset decoding, per-origin resource policy, favicon/title
-updates, basic downloads handoff.
+Delivered: document-ordered external stylesheets with base-URL resolution and
+graceful failure; `<img src>` PNG fetch, decode, replaced-box layout and paint;
+subresource count/byte/decode budgets; loopback HTTP integration tests.
 
-Exit gates: resource-loading integration tests (loopback HTTP and local files),
-mixed-content/blocked-scheme tests, no unbounded body/header/resource
-consumption, image/CSS failures produce diagnostics rather than crashes.
+Remaining: clickable links, caching, a cancellable/prioritised resource loader,
+charset decoding, per-origin resource policy, CSS `url()`/`@import`, additional
+image formats, favicon/title updates and basic downloads handoff.
+
+Exit gates are the same: resource-loading integration tests (loopback HTTP and
+local files), mixed-content/blocked-scheme tests, no unbounded body/header/
+resource consumption, image/CSS failures produce diagnostics rather than
+crashes.
 
 ### 0.3 CSS and layout breadth
 
@@ -171,9 +177,9 @@ or subresources.
 
 ### 0.6 Media, fonts and accessibility
 
-Deliverables: image decode/display, audio/video playback, captions, font
-loading/shaping, accessibility tree and platform bridge, IME and keyboard
-navigation.
+Deliverables: additional image formats and colour management, audio/video
+playback, captions, font loading/shaping, accessibility tree and platform
+bridge, IME and keyboard navigation.
 
 Exit gates: media formatting/decoding tests, accessibility tree tests and manual
 assistive-technology checks, font fallback/geometry fixtures.

@@ -23,7 +23,7 @@ as a claim that these capabilities already exist in TigerOS.
 | Keyboard input | Yes | address bar, scrolling |
 | Mouse input | Yes | clicks, wheel scrolling |
 | Heap allocator | Yes | all engine crates |
-| Threads or cooperative tasks | Yes | asynchronous page loading, future resource loading |
+| Threads or cooperative tasks | Yes | asynchronous page and subresource loading |
 
 If any of these is missing, the browser can still be built as a library but
 cannot provide the milestone's usable browsing experience.
@@ -153,6 +153,7 @@ tests for wrong hostnames and untrusted chains.
 | Clock | `std::time::Instant` | `crates/tigerweb-platform/src/lib.rs` |
 | Tasks | one thread per task | `crates/tigerweb-platform/src/lib.rs` |
 | Window/input | minifb | `apps/tigerweb-desktop` |
+| PNG decode | `png` crate in the root engine facade | `src/engine.rs` |
 | PNG output | example-only encoder | `examples/render_page.rs` |
 
 No engine crate imports `minifb`, `std::net`, `std::fs`, `std::thread` or

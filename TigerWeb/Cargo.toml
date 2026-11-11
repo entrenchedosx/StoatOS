@@ -32,6 +32,7 @@ tigerweb-net = { path = "crates/tigerweb-net" }
 tigerweb-platform = { path = "crates/tigerweb-platform" }
 
 rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12", "logging"] }
+png = "0.17"
 webpki-roots = "1"
 minifb = "0.28"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
@@ -56,6 +57,7 @@ tigerweb-layout.workspace = true
 tigerweb-render.workspace = true
 tigerweb-net.workspace = true
 tigerweb-platform.workspace = true
+png.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

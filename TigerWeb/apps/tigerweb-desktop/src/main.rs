@@ -142,6 +142,7 @@ impl App {
     }
 
     fn navigate(&mut self, input: &str) {
+        self.save_current_scroll();
         let url = match resolve_input(input) {
             Ok(url) => url,
             Err(message) => {
@@ -625,7 +626,12 @@ fn resolve_input(input: &str) -> Result<Url, String> {
     }
     let path = Path::new(trimmed);
     if path.exists() {
-        return Url::from_file_path_string(&path.to_string_lossy()).map_err(|err| err.to_string());
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            env::current_dir().map_err(|err| format!("cannot resolve local path: {err}"))?.join(path)
+        };
+        return Url::from_file_path_string(&absolute.to_string_lossy()).map_err(|err| err.to_string());
     }
     if !trimmed.contains(' ') {
         if trimmed.starts_with("localhost") || trimmed.starts_with("127.0.0.1") || trimmed.starts_with("[::1]") {
@@ -781,4 +787,211 @@ fn go_rect(width: f32) -> Rect {
 
 fn address_rect(width: f32) -> Rect {
     Rect::new(160.0, 16.0, (width - 250.0).max(80.0), 32.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    struct TempFile {
+        path: PathBuf,
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new() -> Self {
+            let path =
+                env::temp_dir().join(format!("tigerweb-desktop-test-{}-{}", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::SeqCst)));
+            fs::create_dir_all(&path).expect("create temporary directory");
+            TempDir { path }
+        }
+
+        fn write(&self, name: &str, contents: &str) -> PathBuf {
+            let path = self.path.join(name);
+            fs::write(&path, contents).expect("write temporary page");
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn test_app() -> App {
+        App::new(Arc::new(Engine::new(EngineConfig::development(Viewport::new(800.0, 600.0)))), Arc::new(HostFileSystem::new()))
+    }
+
+    fn wait_for_load(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.poll_load();
+            if app.pending.is_none() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "load did not finish; error: {:?}", app.error);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn load_path(app: &mut App, path: &Path) {
+        app.navigate(&path.to_string_lossy());
+        wait_for_load(app);
+        assert!(app.error.is_none(), "load failed: {:?}", app.error);
+        assert!(app.page.is_some(), "page was not installed");
+    }
+
+    fn page_title(app: &App) -> Option<&str> {
+        app.page.as_ref().and_then(|page| page.title.as_deref())
+    }
+
+    fn chrome_text(app: &App) -> String {
+        app.build_chrome(1180, 820, 718)
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                DisplayCommand::DrawText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn relative_existing_path_resolves_against_current_directory() {
+        let name = format!("tigerweb-relative-{}-{}.html", std::process::id(), NEXT_TEMP.fetch_add(1, Ordering::SeqCst));
+        let path = env::current_dir().expect("current directory").join(&name);
+        fs::write(&path, "<title>Relative path</title>").expect("write temporary page");
+        let temp = TempFile { path };
+
+        let url = resolve_input(&name).expect("relative path should resolve");
+        assert_eq!(url.scheme(), "file");
+        let resolved = tigerweb::platform::file_url_to_path(&url).expect("file URL path");
+        assert_eq!(
+            fs::canonicalize(&resolved).expect("resolve file URL path"),
+            fs::canonicalize(&temp.path).expect("resolve temporary path")
+        );
+    }
+
+    #[test]
+    fn address_bar_navigation_sets_loading_then_page_title() {
+        let dir = TempDir::new();
+        let path = dir.write("first.html", "<html><head><title>First page</title></head><body><p>First</p></body></html>");
+        let mut app = test_app();
+
+        app.navigate(&path.to_string_lossy());
+        assert!(app.loading.is_some());
+        assert!(app.pending.is_some());
+        assert_eq!(app.title, "Loading - TigerWeb");
+        assert!(app.address.starts_with("file:///"));
+
+        wait_for_load(&mut app);
+        assert!(app.loading.is_none());
+        assert!(app.error.is_none());
+        assert_eq!(page_title(&app), Some("First page"));
+        assert_eq!(app.title, "First page - TigerWeb");
+        assert_eq!(app.address, app.page.as_ref().unwrap().url.as_ref().unwrap().to_string());
+    }
+
+    #[test]
+    fn back_and_forward_restore_history_and_scroll() {
+        let dir = TempDir::new();
+        let first =
+            dir.write("first.html", "<html><head><title>Tall page</title></head><body><div style=\"height: 1500px\"></div></body></html>");
+        let second = dir.write("second.html", "<html><head><title>Second page</title></head><body><p>Second</p></body></html>");
+        let mut app = test_app();
+
+        load_path(&mut app, &first);
+        app.scroll_by(120.0);
+        let first_address = app.address.clone();
+        assert!(app.scroll.offset_y >= 120.0);
+
+        load_path(&mut app, &second);
+        assert_eq!(page_title(&app), Some("Second page"));
+        assert!(app.can_back());
+
+        app.go_back();
+        assert_eq!(page_title(&app), Some("Tall page"));
+        assert_eq!(app.address, first_address);
+        assert!((app.scroll.offset_y - 120.0).abs() < 0.1, "scroll was not restored: {}", app.scroll.offset_y);
+        assert!(app.can_forward());
+
+        app.go_forward();
+        assert_eq!(page_title(&app), Some("Second page"));
+    }
+
+    #[test]
+    fn scrolling_is_clamped_to_the_document() {
+        let dir = TempDir::new();
+        let path = dir.write("tall.html", "<html><body><div style=\"height: 1500px\"></div></body></html>");
+        let mut app = test_app();
+        load_path(&mut app, &path);
+
+        app.scroll_by(100.0);
+        assert_eq!(app.scroll.offset_y, 100.0);
+        let max = app.page.as_ref().unwrap().layout.max_scroll_y();
+        assert!(max > 100.0);
+
+        app.scroll_by(f32::MAX);
+        assert!((app.scroll.offset_y - max).abs() < 0.1);
+        app.scroll_by(-f32::MAX);
+        assert_eq!(app.scroll.offset_y, 0.0);
+    }
+
+    #[test]
+    fn invalid_address_sets_error_state_and_error_page() {
+        let mut app = test_app();
+        app.navigate("not a URL with spaces");
+
+        assert!(app.error.is_some());
+        assert!(app.page.is_none());
+        assert!(app.loading.is_none());
+        assert_eq!(app.title, "TigerWeb - error");
+        assert!(chrome_text(&app).contains("This page could not be loaded"));
+    }
+
+    #[test]
+    fn failed_file_load_sets_error_state() {
+        let dir = TempDir::new();
+        let missing = dir.path.join("missing.html");
+        let url = Url::from_file_path_string(&missing.to_string_lossy()).expect("file URL");
+        let mut app = test_app();
+
+        app.navigate(&url.to_string());
+        assert!(app.loading.is_some());
+        wait_for_load(&mut app);
+
+        assert!(app.error.is_some());
+        assert!(app.page.is_none());
+        assert!(app.loading.is_none());
+        assert_eq!(app.title, "TigerWeb - error");
+        assert!(chrome_text(&app).contains("This page could not be loaded"));
+    }
+
+    #[test]
+    fn local_paths_and_bare_hosts_resolve_without_network() {
+        let dir = TempDir::new();
+        let local = dir.write("local.html", "<title>Local</title>");
+
+        assert_eq!(resolve_input(&local.to_string_lossy()).unwrap().scheme(), "file");
+        assert_eq!(resolve_input("https://example.com/path").unwrap().scheme(), "https");
+        assert_eq!(resolve_input("localhost:8080").unwrap().scheme(), "http");
+        assert_eq!(resolve_input("example.com").unwrap().scheme(), "https");
+        assert!(resolve_input("").is_err());
+    }
 }
