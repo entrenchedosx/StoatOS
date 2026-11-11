@@ -1,6 +1,6 @@
 # TigerOS integration requirements
 
-TigerWeb 0.1 was developed on a host OS but is structured so the engine does not
+TigerWeb 0.2 was developed on a host OS but is structured so the engine does not
 depend on it. This document lists what TigerOS must provide before the native
 browser can run, and the order in which to integrate it.
 
@@ -151,15 +151,17 @@ tests for wrong hostnames and untrusted chains.
 | TCP/TLS | `std::net::TcpStream`, rustls | `crates/tigerweb-net/src/transport.rs` |
 | Filesystem | `std::fs` with optional sandbox | `crates/tigerweb-platform/src/lib.rs` |
 | Clock | `std::time::Instant` | `crates/tigerweb-platform/src/lib.rs` |
-| Tasks | one thread per task | `crates/tigerweb-platform/src/lib.rs` |
+| Tasks | one thread per document load; scoped resource worker pool (max four) | `crates/tigerweb-platform/src/lib.rs`, `src/engine.rs` |
 | Window/input | minifb | `apps/tigerweb-desktop` |
 | PNG decode | `png` crate in the root engine facade | `src/engine.rs` |
 | PNG output | example-only encoder | `examples/render_page.rs` |
 
 No engine crate imports `minifb`, `std::net`, `std::fs`, `std::thread` or
-`std::time` for host-specific behavior except through these adapters and the
-documented `load_async` convenience. `std` itself is still used throughout for
-allocation and collections; a `no_std`/alloc port is future work.
+`std::time` for host-specific behavior except through these adapters. The root
+facade uses the documented `load_async` convenience and a scoped four-thread
+subresource pool; a TigerOS port must either provide host threads or replace
+that pool with its native task primitive. `std` itself is still used throughout
+for allocation and collections; a `no_std`/alloc port is future work.
 
 ## Open questions for TigerOS
 

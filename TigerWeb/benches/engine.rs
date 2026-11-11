@@ -2,13 +2,18 @@
 //!
 //! Run with `cargo bench`, record results in `docs/performance.md`.
 
+use std::path::Path;
+
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
 
 use tigerweb::core::{ResourceLimits, Viewport};
 use tigerweb::css::{parse_stylesheet, resolve_styles, user_agent_stylesheet};
 use tigerweb::html::parse_html;
-use tigerweb::layout::layout_document;
+use tigerweb::layout::{layout_document, LayoutKind};
+use tigerweb::platform::{FileSystem, PlatformError};
 use tigerweb::render::BitmapFont;
+use tigerweb::url::Url;
+use tigerweb::{Engine, EngineConfig};
 
 const SAMPLE: &str = include_str!("../examples/sample.html");
 
@@ -39,6 +44,42 @@ fn bench_css_parse(c: &mut Criterion) {
     c.bench_function("css_ua_stylesheet_lookup", |b| b.iter(|| black_box(user_agent_stylesheet()).rules.len()));
 }
 
+struct BenchFileSystem(&'static str);
+
+impl FileSystem for BenchFileSystem {
+    fn read(&self, _path: &Path, max_bytes: usize) -> Result<Vec<u8>, PlatformError> {
+        if self.0.len() > max_bytes {
+            return Err(PlatformError::TooLarge { limit: max_bytes, observed: self.0.len() });
+        }
+        Ok(self.0.as_bytes().to_vec())
+    }
+}
+
+fn bench_link_hit_test(c: &mut Criterion) {
+    let engine = Engine::new(EngineConfig::development(Viewport::new(1180.0, 718.0)));
+    let url = Url::parse("https://example.com/sample.html").unwrap();
+    let page = engine.render_html(SAMPLE, Some(&url), Viewport::new(1180.0, 718.0)).unwrap();
+    let line = page
+        .layout
+        .iter()
+        .find_map(|(_, node)| match &node.kind {
+            LayoutKind::Text { lines } => lines.iter().find(|line| line.text.contains("example.com")).map(|line| line.rect),
+            _ => None,
+        })
+        .expect("sample link line");
+    let point = tigerweb::core::Point::new(line.x + 1.0, line.y + line.height / 2.0);
+    c.bench_function("link_hit_test_sample", |b| b.iter(|| engine.link_at(black_box(&page), black_box(point)).expect("link hit")));
+}
+
+fn bench_navigation(c: &mut Criterion) {
+    let engine = Engine::new(EngineConfig::development(Viewport::new(1180.0, 718.0)));
+    let filesystem = BenchFileSystem(SAMPLE);
+    let url = Url::parse("file:///sample.html").unwrap();
+    c.bench_function("navigation_load_sample_file", |b| {
+        b.iter(|| engine.load(black_box(&url), black_box(&filesystem)).expect("navigation"))
+    });
+}
+
 fn bench_layout(c: &mut Criterion) {
     let limits = ResourceLimits::default();
     let parsed = parse_html(SAMPLE, &limits).unwrap();
@@ -64,5 +105,5 @@ fn bench_layout(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_html_parse, bench_dom_construction, bench_css_parse, bench_layout);
+criterion_group!(benches, bench_html_parse, bench_dom_construction, bench_css_parse, bench_link_hit_test, bench_navigation, bench_layout);
 criterion_main!(benches);

@@ -8,7 +8,7 @@ make a browser secure. This milestone has bounded parsers, strict URL policy,
 verified TLS and no code execution, but it has no renderer sandbox, no
 cross-origin isolation, no CSP enforcement and no JavaScript engine.
 
-Do not use TigerWeb 0.1 as a hardened browser for hostile public content. The
+Do not use TigerWeb 0.2 as a hardened browser for hostile public content. The
 development desktop policy deliberately permits local files and loopback/private
 network targets, which is appropriate only for development.
 
@@ -25,7 +25,7 @@ Assets and adversaries considered:
 - Future JavaScript content attempting to escape its origin or the renderer.
 - Supply-chain compromise in crates used by the browser.
 
-Out of scope for 0.1: local attackers with OS-level access, side channels,
+Out of scope for 0.2: local attackers with OS-level access, side channels,
 hardware attacks, malicious browser extensions, and a full browser exploit
 sandbox.
 
@@ -110,11 +110,13 @@ never silently downgraded to HTTP.
   list; page content cannot name arbitrary host paths.
 - Text is decoded as UTF-8 lossily; invalid sequences become U+FFFD.
 - External stylesheets and `<img src>` resources go through the same URL policy
-  as documents. Each fetch is policy-checked, count/byte-budgeted, isolated
-  from the rest of the page on failure, and does not execute content. CSS
-  parsing is bounded; PNG decoding is bounded by response bytes, pixel count
-  and a per-document decoded-image budget. There is no caching or cancellation
-  yet, so a slow subresource delays that document's load.
+  as documents. Each unique URL is policy-checked, count/byte-budgeted, fetched
+  through a bounded four-worker pool, isolated from the rest of the page on
+  failure, and never executed. CSS parsing is bounded; PNG decoding is bounded
+  by response bytes, pixel count and a per-document decoded-image budget.
+  Duplicate URLs share one body/decode within a document. There is no
+  cross-page cache and no forced interruption of a blocking read already in
+  progress, so a slow subresource can still delay that document's load.
 
 ### Memory safety and dependencies
 
@@ -142,8 +144,9 @@ small: `rustls`, `ring`, `webpki-roots`, `png`, `minifb` (desktop only) and
 - **No JavaScript sandbox.** Scripting is absent by design; adding it requires a
   separate security design.
 - **No download or file-write path.**
-- **No image sandbox or image cache quotas.** PNG decode is bounded per image
-  and per document, but there is no shared image cache or cross-page budget.
+- **No image sandbox or cross-page image cache quotas.** PNG decode is bounded
+  per image and per document, and duplicate same-document images share one
+  allocation, but there is no shared cross-page cache or global budget.
 - **No permission prompts** because there are no powerful web APIs yet.
 - **No certificate error UI**; failures abort the load.
 - **No memory/idle-CPU quotas per page.**

@@ -2,14 +2,15 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tigerweb_core::{Color, ImageData, LimitExceeded, LimitKind, ResourceLimits, Viewport};
 use tigerweb_css::{parse_stylesheet, resolve_styles, CssError, StyledDocument, Stylesheet};
 use tigerweb_dom::Dom;
 use tigerweb_html::{find_base_href, find_title, parse_html, HtmlError};
-use tigerweb_layout::{layout_document_with_images, LayoutError, LayoutTree, ScrollState};
+use tigerweb_layout::{layout_document_with_images, LayoutError, LayoutHit, LayoutTree, ScrollState};
 use tigerweb_net::{HttpClient, NetError};
 use tigerweb_platform::{file_url_to_path, FileSystem, PlatformError};
 use tigerweb_render::{build_display_list_with_background, rasterize, BitmapFont, DisplayList, Surface};
@@ -38,10 +39,19 @@ impl EngineConfig {
 }
 
 /// The kind of subresource fetched for a document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceKind {
     Stylesheet,
     Image,
+}
+
+impl ResourceKind {
+    fn label(self) -> &'static str {
+        match self {
+            ResourceKind::Stylesheet => "external stylesheet",
+            ResourceKind::Image => "image",
+        }
+    }
 }
 
 /// A successfully fetched subresource. Bytes are retained even when this
@@ -74,6 +84,26 @@ pub struct Page {
     /// Decoded images keyed by the originating `<img>` element.
     pub images: HashMap<tigerweb_dom::NodeId, Arc<ImageData>>,
     pub viewport: Viewport,
+}
+
+/// A clickable hyperlink found under a document-space point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkHit {
+    /// The `<a>` element that owns the hit text or replaced box.
+    pub anchor: tigerweb_dom::NodeId,
+    /// The DOM node whose layout box was hit (text node, image, or block).
+    pub node: tigerweb_dom::NodeId,
+    /// The exact painted rectangle in document coordinates.
+    pub rect: tigerweb_core::Rect,
+    /// Fully resolved target URL.
+    pub url: Url,
+}
+
+impl Page {
+    /// Hit-test the laid-out document at a document-space point.
+    pub fn hit_test(&self, point: tigerweb_core::Point) -> Option<LayoutHit> {
+        self.layout.hit_test(point)
+    }
 }
 
 impl fmt::Debug for Page {
@@ -232,19 +262,7 @@ impl Engine {
 
         let base_url =
             url.and_then(|url| find_base_href(&parsed.dom).and_then(|href| url.resolve(&href).ok()).or_else(|| Some(url.clone())));
-        let mut session = fetcher.map(|fetcher| ResourceSession::new(fetcher, limits));
-        let mut images = HashMap::new();
-        let mut decoded_image_bytes = 0usize;
-        let sheets = collect_document_resources(
-            &parsed.dom,
-            base_url.as_ref(),
-            limits,
-            &mut diagnostics,
-            &mut session,
-            &mut images,
-            &mut decoded_image_bytes,
-        );
-        let resources = session.map(ResourceSession::finish).unwrap_or_default();
+        let (sheets, resources, images) = collect_page_resources(&parsed.dom, base_url.as_ref(), limits, &mut diagnostics, fetcher);
         let sheet_refs: Vec<&Stylesheet> = sheets.iter().collect();
         let styles = resolve_styles(&parsed.dom, &sheet_refs, limits)?;
         let layout = layout_document_with_images(&parsed.dom, &styles, &images, viewport, &self.font, limits)?;
@@ -337,6 +355,42 @@ impl Engine {
         rasterize(&list, surface);
     }
 
+    /// Resolve the hyperlink under a document-space point.
+    ///
+    /// The hit is based on the actual layout box (including individual wrapped
+    /// text lines) and walks DOM ancestors to find the nearest `<a href>`.
+    pub fn link_at(&self, page: &Page, point: tigerweb_core::Point) -> Option<LinkHit> {
+        let hit = page.layout.hit_test(point)?;
+        let node = hit.node?;
+        let anchor = std::iter::once(node)
+            .chain(page.dom.ancestors(node))
+            .find(|candidate| page.dom.tag_name(*candidate) == Some("a") && page.dom.attr(*candidate, "href").is_some())?;
+        let href = page.dom.attr(anchor, "href")?.trim();
+        if href.is_empty() {
+            return None;
+        }
+        let url = match page.base_url.as_ref().or(page.url.as_ref()) {
+            Some(base) => base.resolve(href).ok()?,
+            None => Url::parse(href).ok()?,
+        };
+        Some(LinkHit { anchor, node, rect: hit.rect, url })
+    }
+
+    /// Return the document-space scroll offset for a fragment target.
+    ///
+    /// This supports `id="..."` and legacy `<a name="...">` targets. Full
+    /// browser-style scrolling to invisible/positioned anchors is not part of
+    /// the current layout subset.
+    pub fn anchor_scroll_y(&self, page: &Page, fragment: &str) -> Option<f32> {
+        let fragment = fragment.trim();
+        let target = page.dom.get_element_by_id(fragment).or_else(|| {
+            page.dom
+                .descendants(page.dom.document())
+                .find(|node| page.dom.tag_name(*node) == Some("a") && page.dom.attr(*node, "name") == Some(fragment))
+        })?;
+        page.layout.iter().find_map(|(_, layout)| if layout.node == Some(target) { Some(layout.rect.y.max(0.0)) } else { None })
+    }
+
     /// Font metrics used by layout.
     pub fn font(&self) -> &BitmapFont {
         &self.font
@@ -346,7 +400,7 @@ impl Engine {
 /// Fetches one subresource. Implementations are deliberately blocking; hosts
 /// run a complete document load on a worker thread (the desktop app uses
 /// `Engine::load_async`), keeping network waits off the UI thread.
-trait ResourceFetcher {
+trait ResourceFetcher: Sync {
     fn fetch(&self, url: &Url, kind: ResourceKind, max_bytes: usize) -> Result<FetchedResource, EngineError>;
 }
 
@@ -388,65 +442,71 @@ impl ResourceFetcher for DocumentResources<'_> {
     }
 }
 
-/// Per-document subresource budget. It also caps attempted fetches so a page
-/// full of failing URLs cannot cause unbounded work.
-struct ResourceSession<'a> {
-    fetcher: &'a dyn ResourceFetcher,
-    limits: &'a ResourceLimits,
-    resources: Vec<FetchedResource>,
-    total_bytes: usize,
-    attempts: usize,
-    exhausted: bool,
+/// Maximum concurrent subresource workers. The byte and request budgets remain
+/// document-wide; this only bounds the number of blocking network/file reads.
+const MAX_PARALLEL_RESOURCE_FETCHES: usize = 4;
+
+#[derive(Clone)]
+struct ResourceRequest {
+    url: Url,
+    kind: ResourceKind,
+    max_bytes: usize,
 }
 
-impl<'a> ResourceSession<'a> {
-    fn new(fetcher: &'a dyn ResourceFetcher, limits: &'a ResourceLimits) -> Self {
-        ResourceSession { fetcher, limits, resources: Vec::new(), total_bytes: 0, attempts: 0, exhausted: false }
-    }
+enum SheetSource {
+    Inline { sheet: Stylesheet, bytes: usize },
+    External { request: usize, url: Url },
+}
 
-    fn fetch(&mut self, url: &Url, kind: ResourceKind, max_bytes: usize) -> Result<FetchedResource, String> {
-        if self.exhausted {
-            return Err("subresource budget is exhausted".to_string());
-        }
-        if self.attempts >= self.limits.max_subresources {
-            self.exhausted = true;
-            return Err(format!("subresource limit exceeded (limit {})", self.limits.max_subresources));
-        }
-        self.attempts += 1;
+#[derive(Default)]
+struct ResourcePlan {
+    requests: Vec<ResourceRequest>,
+    request_index: HashMap<(Url, ResourceKind), usize>,
+    sheets: Vec<SheetSource>,
+    images: Vec<(tigerweb_dom::NodeId, usize)>,
+}
 
-        let resource = self.fetcher.fetch(url, kind, max_bytes).map_err(|err| err.to_string())?;
-        let total = self.total_bytes.saturating_add(resource.bytes.len());
-        if total > self.limits.max_total_subresource_bytes {
-            self.exhausted = true;
-            return Err(format!(
-                "total subresource byte limit exceeded (limit {}, observed {total})",
-                self.limits.max_total_subresource_bytes
+impl ResourcePlan {
+    fn request(
+        &mut self,
+        url: &Url,
+        kind: ResourceKind,
+        max_bytes: usize,
+        limits: &ResourceLimits,
+        diagnostics: &mut Vec<String>,
+    ) -> Option<usize> {
+        let url = url.without_fragment();
+        let key = (url.clone(), kind);
+        if let Some(index) = self.request_index.get(&key) {
+            return Some(*index);
+        }
+        if self.requests.len() >= limits.max_subresources {
+            diagnostics.push(format!(
+                "{} {} skipped: subresource limit exceeded (limit {})",
+                kind.label(),
+                redact_url(&url),
+                limits.max_subresources
             ));
+            return None;
         }
-        self.total_bytes = total;
-        self.resources.push(resource.clone());
-        Ok(resource)
-    }
-
-    fn finish(self) -> Vec<FetchedResource> {
-        self.resources
+        let index = self.requests.len();
+        self.request_index.insert(key, index);
+        self.requests.push(ResourceRequest { url, kind, max_bytes });
+        Some(index)
     }
 }
 
-/// Collects inline and external stylesheets in document order, fetching image
-/// bytes as it goes. The returned order is the cascade order: later sheets win
-/// ties at equal specificity and origin.
-fn collect_document_resources(
+/// Collect subresource requests in document order, then fetch the unique URLs
+/// on a small worker pool. Results are reassembled in discovery order so CSS
+/// cascade order and `Page::resources` remain deterministic.
+fn collect_page_resources(
     dom: &Dom,
     base_url: Option<&Url>,
     limits: &ResourceLimits,
     diagnostics: &mut Vec<String>,
-    session: &mut Option<ResourceSession<'_>>,
-    images: &mut HashMap<tigerweb_dom::NodeId, Arc<ImageData>>,
-    decoded_image_bytes: &mut usize,
-) -> Vec<Stylesheet> {
-    let mut sheets = Vec::new();
-    let mut total_css = 0usize;
+    fetcher: Option<&dyn ResourceFetcher>,
+) -> (Vec<Stylesheet>, Vec<FetchedResource>, HashMap<tigerweb_dom::NodeId, Arc<ImageData>>) {
+    let mut plan = ResourcePlan::default();
 
     for node in dom.descendants(dom.document()) {
         let Some(tag) = dom.tag_name(node) else {
@@ -460,11 +520,11 @@ fn collect_document_resources(
                     }
                 }
                 let css = dom.text_content(node);
-                total_css = total_css.saturating_add(css.len());
-                if total_css > limits.max_css_bytes {
+                if css.len() > limits.max_css_bytes {
                     diagnostics.push(format!(
-                        "inline stylesheet skipped: CSS byte limit exceeded (limit {}, observed {total_css})",
-                        limits.max_css_bytes
+                        "inline stylesheet skipped: CSS byte limit exceeded (limit {}, observed {})",
+                        limits.max_css_bytes,
+                        css.len()
                     ));
                     continue;
                 }
@@ -473,7 +533,7 @@ fn collect_document_resources(
                         for diagnostic in &sheet.diagnostics {
                             diagnostics.push(format!("CSS @{}: {}", diagnostic.offset, diagnostic.message));
                         }
-                        sheets.push(sheet);
+                        plan.sheets.push(SheetSource::Inline { sheet, bytes: css.len() });
                     }
                     Err(err) => diagnostics.push(format!("inline stylesheet skipped: {err}")),
                 }
@@ -496,33 +556,14 @@ fn collect_document_resources(
                         continue;
                     }
                 };
-                let remaining = limits.max_css_bytes.saturating_sub(total_css);
-                if remaining == 0 {
-                    diagnostics.push(format!("external stylesheet {} skipped: CSS byte limit reached", redact_url(&url)));
-                    continue;
-                }
-                let Some(session) = session.as_mut() else {
+                if fetcher.is_none() {
                     diagnostics.push(format!("external stylesheet {} was not fetched (no resource loader)", redact_url(&url)));
                     continue;
-                };
-                let resource = match session.fetch(&url, ResourceKind::Stylesheet, remaining) {
-                    Ok(resource) => resource,
-                    Err(err) => {
-                        diagnostics.push(format!("external stylesheet {}: {err}", redact_url(&url)));
-                        continue;
-                    }
-                };
-                total_css = total_css.saturating_add(resource.bytes.len());
-                let css = String::from_utf8_lossy(&resource.bytes);
-                match parse_stylesheet(&css, limits) {
-                    Ok(sheet) => {
-                        for diagnostic in &sheet.diagnostics {
-                            diagnostics.push(format!("CSS @{}: {}", diagnostic.offset, diagnostic.message));
-                        }
-                        sheets.push(sheet);
-                    }
-                    Err(err) => diagnostics.push(format!("external stylesheet {}: {err}", redact_url(&url))),
                 }
+                let Some(request) = plan.request(&url, ResourceKind::Stylesheet, limits.max_css_bytes, limits, diagnostics) else {
+                    continue;
+                };
+                plan.sheets.push(SheetSource::External { request, url });
             }
             "img" => {
                 let Some(src) = dom.attr(node, "src") else {
@@ -539,36 +580,181 @@ fn collect_document_resources(
                         continue;
                     }
                 };
-                let Some(session) = session.as_mut() else {
+                if fetcher.is_none() {
                     diagnostics.push(format!("image {} was not fetched (no resource loader)", redact_url(&url)));
                     continue;
-                };
-                match session.fetch(&url, ResourceKind::Image, limits.max_response_bytes) {
-                    Ok(resource) => match decode_png(&resource.bytes, limits) {
-                        Ok(image) => {
-                            let decoded = image.pixels().len();
-                            let total = decoded_image_bytes.saturating_add(decoded);
-                            if total > limits.max_decoded_image_bytes {
-                                diagnostics.push(format!(
-                                    "image {} skipped: decoded image byte limit exceeded (limit {}, observed {total})",
-                                    redact_url(&url),
-                                    limits.max_decoded_image_bytes
-                                ));
-                            } else {
-                                *decoded_image_bytes = total;
-                                images.insert(node, Arc::new(image));
-                            }
-                        }
-                        Err(err) => diagnostics.push(format!("image {}: {err}", redact_url(&url))),
-                    },
-                    Err(err) => diagnostics.push(format!("image {}: {err}", redact_url(&url))),
                 }
+                let Some(request) = plan.request(&url, ResourceKind::Image, limits.max_response_bytes, limits, diagnostics) else {
+                    continue;
+                };
+                plan.images.push((node, request));
             }
             _ => {}
         }
     }
 
-    sheets
+    let outcomes = match fetcher {
+        Some(fetcher) if !plan.requests.is_empty() => fetch_requests_parallel(fetcher, &plan.requests),
+        _ => Vec::new(),
+    };
+
+    let mut accepted: Vec<Option<Arc<FetchedResource>>> = vec![None; plan.requests.len()];
+    let mut total_bytes = 0usize;
+    let mut exhausted = false;
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        let request = &plan.requests[index];
+        match outcome {
+            Ok(resource) => {
+                if exhausted {
+                    diagnostics.push(format!(
+                        "{} {} skipped: subresource budget is exhausted",
+                        request.kind.label(),
+                        redact_url(&request.url)
+                    ));
+                    continue;
+                }
+                let next_total = total_bytes.saturating_add(resource.bytes.len());
+                if next_total > limits.max_total_subresource_bytes {
+                    exhausted = true;
+                    diagnostics.push(format!(
+                        "{} {} skipped: total subresource byte limit exceeded (limit {}, observed {next_total})",
+                        request.kind.label(),
+                        redact_url(&request.url),
+                        limits.max_total_subresource_bytes
+                    ));
+                    continue;
+                }
+                total_bytes = next_total;
+                accepted[index] = Some(Arc::new(resource));
+            }
+            Err(err) => diagnostics.push(format!("{} {}: {err}", request.kind.label(), redact_url(&request.url))),
+        }
+    }
+
+    let resources: Vec<FetchedResource> =
+        accepted.iter().filter_map(|resource| resource.as_ref()).map(|resource| (**resource).clone()).collect();
+    let mut sheets = Vec::new();
+    let mut total_css = 0usize;
+    let mut parsed_external: HashMap<usize, Result<Stylesheet, String>> = HashMap::new();
+    for source in plan.sheets {
+        match source {
+            SheetSource::Inline { sheet, bytes } => {
+                total_css = total_css.saturating_add(bytes);
+                if total_css > limits.max_css_bytes {
+                    diagnostics.push(format!(
+                        "inline stylesheet skipped: CSS byte limit exceeded (limit {}, observed {total_css})",
+                        limits.max_css_bytes
+                    ));
+                    continue;
+                }
+                sheets.push(sheet);
+            }
+            SheetSource::External { request, url } => {
+                let Some(resource) = accepted.get(request).and_then(Option::as_ref).cloned() else {
+                    continue;
+                };
+                let bytes = resource.bytes.len();
+                total_css = total_css.saturating_add(bytes);
+                if total_css > limits.max_css_bytes {
+                    diagnostics.push(format!(
+                        "external stylesheet {} skipped: CSS byte limit exceeded (limit {}, observed {total_css})",
+                        redact_url(&url),
+                        limits.max_css_bytes
+                    ));
+                    continue;
+                }
+                let parsed = parsed_external.entry(request).or_insert_with(|| {
+                    let css = String::from_utf8_lossy(&resource.bytes);
+                    parse_stylesheet(&css, limits).map_err(|err| err.to_string())
+                });
+                match parsed {
+                    Ok(sheet) => {
+                        for diagnostic in &sheet.diagnostics {
+                            diagnostics.push(format!("CSS @{}: {}", diagnostic.offset, diagnostic.message));
+                        }
+                        sheets.push(sheet.clone());
+                    }
+                    Err(err) => diagnostics.push(format!("external stylesheet {}: {err}", redact_url(&url))),
+                }
+            }
+        }
+    }
+
+    let mut images = HashMap::new();
+    let mut decoded_image_bytes = 0usize;
+    let mut image_cache: HashMap<usize, Result<Arc<ImageData>, String>> = HashMap::new();
+    for (node, request) in plan.images {
+        let Some(resource) = accepted.get(request).and_then(Option::as_ref) else {
+            continue;
+        };
+        let request_url = plan.requests[request].url.clone();
+        let result = image_cache
+            .entry(request)
+            .or_insert_with(|| match decode_png(&resource.bytes, limits) {
+                Ok(image) => {
+                    let decoded = image.pixels().len();
+                    let total = decoded_image_bytes.saturating_add(decoded);
+                    if total > limits.max_decoded_image_bytes {
+                        let message =
+                            format!("decoded image byte limit exceeded (limit {}, observed {total})", limits.max_decoded_image_bytes);
+                        diagnostics.push(format!("image {}: {message}", redact_url(&request_url)));
+                        Err(message)
+                    } else {
+                        decoded_image_bytes = total;
+                        Ok(Arc::new(image))
+                    }
+                }
+                Err(err) => {
+                    diagnostics.push(format!("image {}: {err}", redact_url(&request_url)));
+                    Err(err)
+                }
+            })
+            .clone();
+        if let Ok(image) = result {
+            images.insert(node, image);
+        }
+    }
+
+    (sheets, resources, images)
+}
+
+fn fetch_requests_parallel(fetcher: &dyn ResourceFetcher, requests: &[ResourceRequest]) -> Vec<Result<FetchedResource, String>> {
+    if requests.is_empty() {
+        return Vec::new();
+    }
+    if requests.len() == 1 {
+        let request = &requests[0];
+        return vec![fetcher.fetch(&request.url, request.kind, request.max_bytes).map_err(|err| err.to_string())];
+    }
+    let slots: Vec<Option<Result<FetchedResource, String>>> = (0..requests.len()).map(|_| None).collect();
+    let results = Mutex::new(slots);
+    let next = AtomicUsize::new(0);
+    let workers = requests.len().clamp(1, MAX_PARALLEL_RESOURCE_FETCHES);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= requests.len() {
+                    break;
+                }
+                let request = &requests[index];
+                let result = fetcher.fetch(&request.url, request.kind, request.max_bytes).map_err(|err| err.to_string());
+                let mut guard = match results.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                guard[index] = Some(result);
+            });
+        }
+    });
+
+    results
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .into_iter()
+        .map(|result| result.unwrap_or_else(|| Err("resource fetch worker ended unexpectedly".to_string())))
+        .collect()
 }
 
 /// Decode the PNG formats the engine currently supports. The response byte
@@ -702,6 +888,41 @@ mod tests {
     }
 
     #[test]
+    fn link_hit_testing_uses_text_geometry_and_resolves_relative_urls() {
+        let engine = engine();
+        let page = engine
+            .render_html(
+                "<body><p>before <a href=\"../next.html\">next link</a> after</p></body>",
+                Some(&Url::parse("https://example.com/dir/page.html").unwrap()),
+                Viewport::new(400.0, 300.0),
+            )
+            .unwrap();
+        let line = page
+            .layout
+            .iter()
+            .find_map(|(_, node)| match &node.kind {
+                tigerweb_layout::LayoutKind::Text { lines } => lines.iter().find(|line| line.text.contains("next link")).cloned(),
+                _ => None,
+            })
+            .expect("link text line");
+        let point = tigerweb_core::Point::new(line.rect.x + 1.0, line.rect.y + line.rect.height / 2.0);
+        let hit = engine.link_at(&page, point).expect("link hit");
+        assert_eq!(hit.url.to_string(), "https://example.com/next.html");
+        assert_eq!(hit.rect, line.rect);
+        assert_eq!(page.dom.tag_name(hit.anchor), Some("a"));
+        assert!(engine.link_at(&page, tigerweb_core::Point::new(395.0, 295.0)).is_none());
+    }
+
+    #[test]
+    fn anchor_targets_have_a_document_scroll_offset() {
+        let page = engine()
+            .render_html("<body><div style=\"height: 900px\"></div><h2 id=\"target\">Target</h2></body>", None, Viewport::new(400.0, 300.0))
+            .unwrap();
+        let offset = engine().anchor_scroll_y(&page, "target").expect("anchor offset");
+        assert!(offset >= 900.0, "anchor should be below the spacer: {offset}");
+    }
+
+    #[test]
     fn base_href_is_resolved() {
         let page = engine()
             .render_html(
@@ -711,6 +932,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(page.base_url.unwrap().to_string(), "https://example.com/sub/");
+    }
+
+    struct SlowFetcher {
+        active: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ResourceFetcher for SlowFetcher {
+        fn fetch(&self, url: &Url, kind: ResourceKind, _max_bytes: usize) -> Result<FetchedResource, EngineError> {
+            let active = self.active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            self.peak.fetch_max(active, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            self.active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(FetchedResource { url: url.clone(), kind, content_type: None, bytes: Arc::from(vec![1u8, 2, 3]) })
+        }
+    }
+
+    #[test]
+    fn independent_resources_are_fetched_concurrently() {
+        let fetcher = SlowFetcher { active: std::sync::atomic::AtomicUsize::new(0), peak: std::sync::atomic::AtomicUsize::new(0) };
+        let requests: Vec<ResourceRequest> = ["a.css", "b.css", "image.png"]
+            .into_iter()
+            .map(|name| ResourceRequest {
+                url: Url::parse(&format!("https://example.com/{name}")).unwrap(),
+                kind: if name.ends_with("css") { ResourceKind::Stylesheet } else { ResourceKind::Image },
+                max_bytes: 1024,
+            })
+            .collect();
+        let results = fetch_requests_parallel(&fetcher, &requests);
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(Result::is_ok));
+        assert!(fetcher.peak.load(std::sync::atomic::Ordering::SeqCst) >= 2, "resource fetches did not overlap");
     }
 
     #[test]

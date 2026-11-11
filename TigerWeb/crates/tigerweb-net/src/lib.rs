@@ -14,7 +14,7 @@
 //! * A `Transport` trait so a TigerOS TCP/TLS stack can replace the host
 //!   implementation.
 //!
-//! ## Not implemented (0.1)
+//! ## Not implemented (0.2)
 //!
 //! * No HTTP/2, HTTP/3, connection reuse (requests use `Connection: close`),
 //!   cookies, authentication, proxies, caching or content compression.

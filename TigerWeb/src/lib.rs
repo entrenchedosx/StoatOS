@@ -44,7 +44,7 @@ pub use tigerweb_url as url;
 
 mod engine;
 
-pub use engine::{Engine, EngineConfig, EngineError, FetchedResource, Page, ResourceKind};
+pub use engine::{Engine, EngineConfig, EngineError, FetchedResource, LinkHit, Page, ResourceKind};
 
 /// Semantic version of the TigerWeb workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

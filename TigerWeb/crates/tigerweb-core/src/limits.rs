@@ -2,7 +2,7 @@
 //!
 //! Every parser and the network stack accept a [`ResourceLimits`] and refuse
 //! work beyond these bounds instead of allocating until failure. The numbers
-//! are deliberately conservative for a 0.1 engine; the policy type in
+//! are deliberately conservative for a 0.2 engine; the policy type in
 //! `tigerweb-security` can tighten (never loosen beyond compile-time ceilings)
 //! them.
 

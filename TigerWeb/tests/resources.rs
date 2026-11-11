@@ -21,6 +21,7 @@ struct TestResponse {
     content_type: &'static str,
     body: Vec<u8>,
     delay: Duration,
+    location: Option<String>,
 }
 
 impl TestResponse {
@@ -40,8 +41,14 @@ impl TestResponse {
         Self::new(404, "Not Found", "text/plain", b"not found".to_vec())
     }
 
+    fn redirect(location: &str) -> Self {
+        let mut response = Self::new(302, "Found", "text/plain", Vec::new());
+        response.location = Some(location.to_string());
+        response
+    }
+
     fn new(status: u16, reason: &'static str, content_type: &'static str, body: Vec<u8>) -> Self {
-        TestResponse { status, reason, content_type, body, delay: Duration::ZERO }
+        TestResponse { status, reason, content_type, body, delay: Duration::ZERO, location: None }
     }
 
     fn delayed(mut self, delay: Duration) -> Self {
@@ -132,13 +139,17 @@ fn read_request_path(stream: &mut TcpStream) -> String {
 }
 
 fn write_response(stream: &mut TcpStream, response: TestResponse) {
-    let header = format!(
-        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
+    let mut header = format!(
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n",
         response.status,
         response.reason,
         response.body.len(),
         response.content_type
     );
+    if let Some(location) = &response.location {
+        header.push_str(&format!("Location: {location}\r\n"));
+    }
+    header.push_str("\r\n");
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(&response.body);
     let _ = stream.flush();
@@ -363,6 +374,44 @@ fn oversized_stylesheet_is_skipped_without_aborting_the_page() {
     let p = style_for(&page, "p");
     assert_ne!(p.color, Color::rgb(255, 0, 0), "oversized sheet must not be applied");
     assert!(page.dom.first_element_by_tag("p").is_some());
+}
+
+#[test]
+fn repeated_image_url_is_fetched_and_decoded_once() {
+    let png = tiny_png();
+    let server = TestServer::start(move |path, _| match path {
+        "/cache.html" => TestResponse::html("<html><body><img src=\"/same.png\"><img src=\"/same.png\"></body></html>"),
+        "/same.png" => TestResponse::bytes(&png),
+        _ => TestResponse::not_found(),
+    });
+
+    let engine = engine_with(|_| {});
+    let page = load(&server, "/cache.html", &engine);
+
+    assert_eq!(page.resources.len(), 1, "duplicate URL should be fetched once");
+    assert_eq!(page.images.len(), 2, "both image elements should decode to the cached image");
+    let images: Vec<_> = page.images.values().collect();
+    assert!(Arc::ptr_eq(images[0], images[1]), "duplicate images should share one decoded allocation");
+    let requests = server.requests();
+    assert_eq!(requests.iter().filter(|path| path.as_str() == "/same.png").count(), 1);
+}
+
+#[test]
+fn resource_redirect_is_followed_and_final_url_is_recorded() {
+    let server = TestServer::start(|path, _| match path {
+        "/redirect.html" => {
+            TestResponse::html("<html><head><link rel=\"stylesheet\" href=\"/style.css\"></head><body><p>Redirected CSS</p></body></html>")
+        }
+        "/style.css" => TestResponse::redirect("/real.css"),
+        "/real.css" => TestResponse::css("p { color: #123456; }"),
+        _ => TestResponse::not_found(),
+    });
+
+    let page = load(&server, "/redirect.html", &engine_with(|_| {}));
+    assert_eq!(page.resources.len(), 1);
+    assert_eq!(page.resources[0].url.path(), "/real.css");
+    assert_eq!(style_for(&page, "p").color, Color::rgb(0x12, 0x34, 0x56));
+    assert!(server.requests().iter().any(|path| path == "/real.css"));
 }
 
 #[test]

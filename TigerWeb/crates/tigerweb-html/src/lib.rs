@@ -14,7 +14,7 @@
 //! * Raw text for `script`/`style` and RCDATA for `title`/`textarea`.
 //! * Hard limits on document size, node count, depth and attribute count.
 //!
-//! ## What is *not* implemented (by design, for 0.1)
+//! ## What is *not* implemented (by design, for 0.2)
 //!
 //! * No adoption agency algorithm for misnested formatting elements.
 //! * No foster parenting, `<template>` content fragments or `<frameset>`.

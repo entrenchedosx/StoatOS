@@ -2,8 +2,9 @@
 
 ## Status and non-claims
 
-TigerWeb 0.1 is a working foundation: its own HTML/CSS/layout/paint pipeline,
-HTTP/TLS loading, security limits and a native host shell. The long-term target
+TigerWeb 0.2 is a working interactive foundation: its own HTML/CSS/layout/paint
+pipeline, HTTP/TLS loading, clickable links, bounded parallel resource loading,
+security limits and a native host shell. The long-term target
 is a general-purpose browser comparable in role to Microsoft Edge on Windows.
 
 TigerWeb is **not** Edge-compatible today and does not claim modern-site
@@ -21,10 +22,10 @@ and the internal compatibility baseline in
 | CSS parse/cascade/inheritance | CSS unit tests, compatibility baseline |
 | Block/text layout, margins, scrolling | layout tests and geometry compatibility checks |
 | Display list and RGBA rasterizer | render tests, sample PNG, image paint tests, end-to-end tests |
-| External CSS and PNG images | six loopback resource-loading tests through `Engine::load` |
+| External CSS and PNG images | eight loopback resource-loading tests, including duplicate-URL caching and redirects, through `Engine::load` |
 | HTTP/1.1, TLS, redirects, limits | parser tests, mock redirect tests, real loopback test, live HTTPS run |
 | Security policy and resource bounds | security/limit tests and pipeline checks |
-| Desktop shell | compiles and starts; window contents were not visually inspected in automation |
+| Desktop shell | headless navigation/link/hover/scroll/history tests; native window startup smoke test |
 
 ## Long-term architecture
 
@@ -68,7 +69,7 @@ boundaries must exist even if they start as threads/protection domains.
 - **Compositor/GPU path** receives only display lists or shared frame buffers.
   The current software rasterizer remains the reference/fallback.
 
-The 0.1 engine is a single process. Adding scripting without this isolation
+The 0.2 engine is a single process. Adding scripting without this isolation
 would create an unacceptable security architecture; process isolation is a gate
 for the scripting milestone.
 
@@ -95,7 +96,7 @@ for the scripting milestone.
 
 ### Proposed crate growth
 
-The 0.1 crates keep their responsibilities. Future crates should be added only
+The 0.2 crates keep their responsibilities. Future crates should be added only
 when a phase begins, not as empty scaffolding:
 
 | Proposed crate | Phase | Purpose |
@@ -131,20 +132,25 @@ security policy, desktop shell, tests, benchmarks, docs.
 Exit evidence: all workspace tests pass; release build, formatting and Clippy
 pass; sample page renders; live HTTPS and loopback HTTP verified.
 
-### 0.2 Navigation and resource loading — in progress
+### 0.2 Interactive browsing — complete for the documented subset
 
 Delivered: document-ordered external stylesheets with base-URL resolution and
-graceful failure; `<img src>` PNG fetch, decode, replaced-box layout and paint;
-subresource count/byte/decode budgets; loopback HTTP integration tests.
+graceful failure; `<img src>` PNG decode, replaced-box layout and paint; bounded
+parallel subresource fetching with per-document URL deduplication and redirect
+handling; geometry-based link hit-testing, relative resolution, same-page
+fragments, hover feedback and cursor changes; caret-aware address editing;
+Back/Forward with scroll restoration; generation-based stale-load rejection;
+draggable scrollbar; loopback HTTP and headless desktop integration tests.
 
-Remaining: clickable links, caching, a cancellable/prioritised resource loader,
+Remaining for a later resource milestone: a cross-page cache,
+forced cancellation of in-progress blocking reads, priority scheduling,
 charset decoding, per-origin resource policy, CSS `url()`/`@import`, additional
-image formats, favicon/title updates and basic downloads handoff.
+image formats and basic downloads handoff.
 
-Exit gates are the same: resource-loading integration tests (loopback HTTP and
-local files), mixed-content/blocked-scheme tests, no unbounded body/header/
-resource consumption, image/CSS failures produce diagnostics rather than
-crashes.
+Exit gates met: resource-loading integration tests (loopback HTTP and local
+files), link/navigation/history/cancellation tests, bounded async work,
+image/CSS failures produce diagnostics rather than crashes, formatting/Clippy/
+release builds pass.
 
 ### 0.3 CSS and layout breadth
 
