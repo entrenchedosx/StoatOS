@@ -245,6 +245,8 @@ impl Shortcuts {
             }
             crate::fs::with(|v| v.create_dir(&full))?;
             self.refresh();
+            // Creating a folder selects it, so any shortcut highlight goes away.
+            self.selected = None;
             self.selected_file = self.files.iter().position(|entry| entry.name == name);
             crate::log::info!("desktop", "created {full}");
             return Ok(full);
@@ -371,6 +373,11 @@ impl Shortcuts {
     /// application to launch on a double click; `damage` receives changed areas.
     pub fn press(&mut self, p: Point, now_ms: u64, damage: &mut impl FnMut(Rect)) -> Option<AppKind> {
         let hit = self.at(p);
+        // The desktop keeps a single selection, so pressing an application
+        // shortcut drops the highlight from any selected file icon.
+        if let Some(i) = self.selected_file.take() {
+            damage(self.file_rect(i));
+        }
         if hit != self.selected {
             for i in self.selected.into_iter().chain(hit) {
                 damage(self.app_rect(i));
@@ -392,6 +399,11 @@ impl Shortcuts {
     /// interval, returns what should open. `damage` receives changed cells.
     pub fn press_file(&mut self, p: Point, now_ms: u64, damage: &mut impl FnMut(Rect)) -> Option<DesktopOpen> {
         let hit = self.file_at(p);
+        // Pressing the desktop or a file icon clears any selected application
+        // shortcut, so a shortcut and a file can never highlight together.
+        if let Some(i) = self.selected.take() {
+            damage(self.app_rect(i));
+        }
         if hit != self.selected_file {
             for i in self.selected_file.into_iter().chain(hit) {
                 damage(self.file_rect(i));
