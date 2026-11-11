@@ -53,7 +53,7 @@ fn main() -> ! {
         check(create(&malformed) == -22, "create invalid dimensions");
     }
     check(create(&CreateSpec { flags: 1, ..valid }) == -22, "create reserved flags");
-    check(create(&CreateSpec { kind: 6, ..valid }) == -13, "create invalid app identity");
+    check(create(&CreateSpec { kind: 99, ..valid }) == -13, "create invalid app identity");
     let mut bad_title = valid;
     bad_title.title.fill(b'x');
     check(create(&bad_title) == -22, "create unterminated title");

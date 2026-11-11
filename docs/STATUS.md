@@ -257,3 +257,7 @@ has a documented limitation and exec clears pending signals.
 
 ## Firefox port (2.0)
 BLOCKED at assessment: 22.5 GiB free, no Rust std target, no TLS or entropy, no Gecko widget. No browser exists. See FIREFOX_PORT.md.
+
+
+## Tiger Browser (own engine, HTTP only)
+WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid, tables, media queries), forms, cookies, tabs, bookmarks and profile persistence across reboot (cargo xtask browser, 46 checks). NOT IMPLEMENTED: JavaScript, images. See BROWSER.md. This is not Firefox.

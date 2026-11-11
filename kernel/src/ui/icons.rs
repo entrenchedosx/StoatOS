@@ -38,6 +38,7 @@ pub enum AppIcon {
     Settings,
     About,
     Processes,
+    Browser,
 }
 
 /// Maps the 96-unit design grid onto a square target rectangle.
@@ -192,6 +193,7 @@ fn tile_colors(icon: AppIcon) -> (Color, Color) {
         AppIcon::Settings => (Color::hex(0x9AA7C6), Color::hex(0x4A5575)),
         AppIcon::Processes => (Color::hex(0x6FDDA3), Color::hex(0x1F9361)),
         AppIcon::About => (Color::hex(0xB39CFF), Color::hex(0x5B43C6)),
+        AppIcon::Browser => (Color::hex(0x5CC8FF), Color::hex(0x1F5FD6)),
     }
 }
 
@@ -248,6 +250,13 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
                     c.fill_rounded_rect(g.rect(x + dx, 76 - height + dy, 12, height), 2, main);
                 }
                 g.line(c, o(20, 80), o(80, 80), 3, back);
+            }
+            AppIcon::Browser => {
+                // A globe: outer ring, the equator, and two meridian arcs.
+                g.ring(c, 48 + dx, 48 + dy, 30, 6, main);
+                g.line(c, o(18, 48), o(78, 48), 5, back);
+                g.line(c, o(48, 18), o(48, 78), 5, back);
+                g.ring(c, 48 + dx, 48 + dy, 14, 4, back);
             }
             AppIcon::About => {
                 g.ring(c, 48 + dx, 48 + dy, 30, 6, main);

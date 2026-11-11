@@ -18,6 +18,7 @@ mod scenario02;
 mod scenario03;
 mod scenario04;
 mod scenario05;
+mod scenario06;
 mod smoke;
 mod stress;
 mod util;
@@ -57,6 +58,7 @@ COMMANDS:
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
     interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
     shots       Boot, open every application and capture screenshots (no assertions)
+    browser     Drive Tiger Browser from its desktop icon against local HTTP fixtures
     ux          Desktop usability acceptance: terminal, notes, files, window management, input
     gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
     disk-fault  Boot a kernel whose disk stalls and verify timeout, reset and retry
@@ -222,6 +224,11 @@ fn real_main() -> Result<()> {
             options.ux = true;
             smoke::run(&options)
         }
+        "browser" => {
+            let mut options = opts_for_smoke(&opts, false);
+            options.browser = true;
+            smoke::run(&options)
+        }
         "gui-fault" => {
             let mut options = opts_for_smoke(&opts, true);
             options.gui_fault = true;
@@ -255,6 +262,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         interactions: false,
         ux: false,
         shots: false,
+        browser: false,
         gui_fault: false,
         disk_fault: false,
         data_mib: o.data_mib.unwrap_or(128),
@@ -499,6 +507,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "tiger-terminal",
         "tiger-files",
         "tiger-notes",
+        "tiger-browser",
         "tiger-settings",
         "tiger-about",
         "tiger-processes",
@@ -528,7 +537,38 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         }
         apps.push((name, path));
     }
+    check_app_isolation(&apps, release)?;
     Ok(apps)
+}
+
+/// Each desktop application must link only its own code. When every executable
+/// went through `AppKind::create` they all contained every application, and a
+/// seventh app pushed the boot payload past what a 128 MiB guest can load. The
+/// limits are about twice today's sizes: a regression to shared linking is
+/// several times larger.
+fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Result<()> {
+    let scale: u64 = if release { 1 } else { 2 };
+    let limits: [(&str, u64); 7] = [
+        ("tiger-notes", 450),
+        ("tiger-about", 450),
+        ("tiger-processes", 450),
+        ("tiger-settings", 550),
+        ("tiger-files", 700),
+        ("tiger-terminal", 700),
+        ("tiger-browser", 4096),
+    ];
+    for (name, path) in apps {
+        let Some((_, kib)) = limits.iter().find(|(n, _)| n == name) else { continue };
+        let size = std::fs::metadata(path)?.len();
+        if size > kib * 1024 * scale / if release { 2 } else { 1 } {
+            return err(format!(
+                "{name} is {} KiB, over its {} KiB limit: an application executable is linking code it does not own (use runner::run_app with the app's own constructor, not AppKind::create)",
+                size / 1024,
+                kib * scale / if release { 2 } else { 1 }
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn run(opts: &Options) -> Result<()> {

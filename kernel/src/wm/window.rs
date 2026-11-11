@@ -367,12 +367,15 @@ impl Window {
         // tinted. The window surface then goes over it with a compositor-chosen
         // opacity per region: the title bar is the most transparent part, text
         // surfaces the least.
-        let material = if matches!(self.kind, AppKind::Terminal | AppKind::Notes) { Material::Dense } else { Material::Frosted };
+        let material =
+            if matches!(self.kind, AppKind::Terminal | AppKind::Notes | AppKind::Browser) { Material::Dense } else { Material::Frosted };
         glass::frost(&mut view, self.frame, RADIUS, material);
         let title_h = TITLE_HEIGHT.min(self.frame.h);
         let title = Rect::new(self.frame.x, self.frame.y, self.frame.w, title_h);
         let client_alpha = match self.kind {
             AppKind::Terminal => metrics::ALPHA_TERMINAL,
+            // Web pages are drawn by the page, not by the desktop theme: opaque.
+            AppKind::Browser => 255,
             _ => metrics::ALPHA_WINDOW,
         };
         let title_alpha = if self.focused { metrics::ALPHA_TITLE_ACTIVE } else { metrics::ALPHA_TITLE_INACTIVE };

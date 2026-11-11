@@ -7,6 +7,7 @@
 extern crate alloc;
 
 pub mod apps;
+pub mod browser_net;
 pub mod clipboard;
 pub mod desktop;
 pub mod drag;

@@ -3,7 +3,7 @@ use crate::{
     apps::{App, AppCtx, AppEvent, AppKind, PaintCtx, Request},
     desktop::settings::Settings,
 };
-use alloc::{format, string::String};
+use alloc::{boxed::Box, format, string::String};
 use tiger_ui::{UiEvent, Window};
 
 /// The desktop's current settings, or defaults if the kernel cannot supply them.
@@ -52,14 +52,28 @@ fn dispatch(app: &mut dyn App, event: AppEvent, settings: &mut Settings, submitt
     redraw
 }
 
+/// Executes the application `kind` entirely in Ring 3, built by `make` from the
+/// launch argument. Each executable passes its own constructor so that the
+/// linker keeps only that application: going through `AppKind::create` would
+/// pull every application into every executable.
+pub fn run_app<A: App + 'static>(kind: AppKind, make: impl FnOnce(Option<&str>) -> A) -> ! {
+    let argument = launch_argument();
+    run_boxed(kind, Box::new(make(argument.as_deref())), argument)
+}
+
 /// Executes the existing application implementation entirely in Ring 3.
 pub fn run(kind: AppKind) -> ! {
     let argument = launch_argument();
+    let app = kind.create(argument.as_deref());
+    run_boxed(kind, app, argument)
+}
+
+fn run_boxed(kind: AppKind, app: Box<dyn App>, _argument: Option<String>) -> ! {
     let mut settings = fetch_settings();
     // Revision of the newest settings this process has submitted; announcements
     // older than that describe a state it has already replaced.
     let mut submitted = 0u32;
-    let mut app = kind.create(argument.as_deref());
+    let mut app = app;
     let size = kind.default_size();
     let mut window = match Window::create(&app.title(), size.w as u32, size.h as u32, kind as u32) {
         Ok(window) => window,

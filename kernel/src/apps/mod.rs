@@ -6,6 +6,7 @@
 //! trusted secondary applications awaiting migration.
 
 pub mod about;
+pub mod browser;
 pub mod files;
 pub mod notes;
 pub mod remote;
@@ -35,10 +36,12 @@ pub enum AppKind {
     Settings,
     About,
     Status,
+    Browser,
 }
 
 impl AppKind {
-    pub const ALL: [AppKind; 6] = [AppKind::Terminal, AppKind::Files, AppKind::Notes, AppKind::Settings, AppKind::About, AppKind::Status];
+    pub const ALL: [AppKind; 7] =
+        [AppKind::Terminal, AppKind::Files, AppKind::Notes, AppKind::Settings, AppKind::About, AppKind::Status, AppKind::Browser];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -48,6 +51,7 @@ impl AppKind {
             Self::Settings => "Tiger Settings",
             Self::About => "Tiger About",
             Self::Status => "Tiger Processes",
+            Self::Browser => "Tiger Browser",
         }
     }
 
@@ -60,6 +64,7 @@ impl AppKind {
             Self::Settings => "tiger-settings",
             Self::About => "tiger-about",
             Self::Status => "tiger-processes",
+            Self::Browser => "tiger-browser",
         }
     }
 
@@ -72,6 +77,7 @@ impl AppKind {
             Self::Settings => "Appearance and input",
             Self::About => "System information",
             Self::Status => "Processes and userspace messages",
+            Self::Browser => "Browse the web",
         }
     }
 
@@ -83,6 +89,7 @@ impl AppKind {
             Self::Settings => AppIcon::Settings,
             Self::About => AppIcon::About,
             Self::Status => AppIcon::Processes,
+            Self::Browser => AppIcon::Browser,
         }
     }
 
@@ -95,6 +102,7 @@ impl AppKind {
             Self::Settings => Size::new(700, 600),
             Self::About => Size::new(560, 470),
             Self::Status => Size::new(800, 470),
+            Self::Browser => Size::new(980, 640),
         }
     }
 
@@ -107,6 +115,7 @@ impl AppKind {
             Self::Settings => Size::new(560, 560),
             Self::About => Size::new(480, 380),
             Self::Status => Size::new(460, 260),
+            Self::Browser => Size::new(520, 360),
         }
     }
 
@@ -119,6 +128,7 @@ impl AppKind {
             Self::Settings => Box::new(settings::SettingsApp::new()),
             Self::About => Box::new(about::About::new()),
             Self::Status => Box::new(status::Status::new()),
+            Self::Browser => Box::new(browser::Browser::new(arg)),
         }
     }
 }

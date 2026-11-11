@@ -2069,7 +2069,8 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     let mut header = [0u8; 12];
                     s.tasks[leader].space.as_ref().unwrap().copy_in(a, &mut header).map_err(|_| -14i64)?;
                     let kind = u32::from_le_bytes(header[8..12].try_into().unwrap());
-                    if kind >= 6 || s.tasks[leader].app_kind.is_some_and(|identity| identity != kind) {
+                    if kind as usize >= crate::apps::AppKind::ALL.len() || s.tasks[leader].app_kind.is_some_and(|identity| identity != kind)
+                    {
                         return Err(-13);
                     }
                     new_identity = Some(kind);
