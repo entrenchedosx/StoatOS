@@ -1,6 +1,8 @@
 //! Layout tree representation and scrolling.
 
-use tigerweb_core::{Color, Edges, Rect, Size, Viewport};
+use std::sync::Arc;
+
+use tigerweb_core::{Color, Edges, ImageData, Rect, Size, Viewport};
 use tigerweb_dom::NodeId;
 
 use crate::LayoutError;
@@ -35,6 +37,8 @@ pub enum LayoutKind {
     Block,
     /// A text box containing one or more wrapped lines.
     Text { lines: Vec<TextLine> },
+    /// A replaced image box.
+    Image { image: Arc<ImageData> },
 }
 
 /// A layout box.

@@ -28,6 +28,8 @@ pub enum LimitKind {
     TextLines,
     Subresources,
     SubresourceBytes,
+    ImagePixels,
+    DecodedImageBytes,
 }
 
 impl LimitKind {
@@ -50,6 +52,8 @@ impl LimitKind {
             LimitKind::TextLines => "text lines",
             LimitKind::Subresources => "subresources",
             LimitKind::SubresourceBytes => "total subresource bytes",
+            LimitKind::ImagePixels => "image pixels",
+            LimitKind::DecodedImageBytes => "decoded image bytes",
         }
     }
 }
@@ -96,6 +100,8 @@ pub struct ResourceLimits {
     pub max_text_lines: usize,
     pub max_subresources: usize,
     pub max_total_subresource_bytes: usize,
+    pub max_image_pixels: usize,
+    pub max_decoded_image_bytes: usize,
     pub connect_timeout_ms: u64,
     pub read_timeout_ms: u64,
 }
@@ -120,6 +126,8 @@ impl Default for ResourceLimits {
             max_text_lines: 100_000,
             max_subresources: 128,
             max_total_subresource_bytes: 32 * 1024 * 1024,
+            max_image_pixels: 4 * 1024 * 1024,
+            max_decoded_image_bytes: 64 * 1024 * 1024,
             connect_timeout_ms: 10_000,
             read_timeout_ms: 15_000,
         }
@@ -152,6 +160,8 @@ impl ResourceLimits {
             max_text_lines: 32,
             max_subresources: 8,
             max_total_subresource_bytes: 2048,
+            max_image_pixels: 64,
+            max_decoded_image_bytes: 1024,
             connect_timeout_ms: 1_000,
             read_timeout_ms: 1_000,
         }

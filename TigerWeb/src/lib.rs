@@ -25,8 +25,10 @@
 //! ## Honest scope
 //!
 //! This is a foundation milestone, not a modern web browser: there is no
-//! JavaScript, no full HTML5 tree construction, no complete CSS and no
-//! external stylesheet loading. See `README.md`, `docs/architecture.md` and
+//! JavaScript, no full HTML5 tree construction and no complete CSS. External
+//! stylesheets are fetched and participate in the cascade; `<img src>` PNGs are
+//! fetched, decoded and painted as block-level replaced boxes. Only a narrow
+//! resource subset is implemented. See `README.md`, `docs/architecture.md` and
 //! `docs/security.md` for the exact boundaries.
 
 pub use tigerweb_core as core;
@@ -42,7 +44,7 @@ pub use tigerweb_url as url;
 
 mod engine;
 
-pub use engine::{Engine, EngineConfig, EngineError, Page};
+pub use engine::{Engine, EngineConfig, EngineError, FetchedResource, Page, ResourceKind};
 
 /// Semantic version of the TigerWeb workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

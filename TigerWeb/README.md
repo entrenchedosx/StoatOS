@@ -22,12 +22,13 @@ The screenshot above was produced by TigerWeb's own renderer from
 | CSS | Tokenizer, stylesheet/rule/declaration parsing, type/class/ID selectors, descendant and child combinators, specificity, cascade origins and `!important`, inheritance, UA stylesheet |
 | Style properties | `display`, `color`, `background-color`, `font-size`, `width`, `height`, `margin`, `padding`, `text-decoration` (including shorthands and `px`/`em`/`%` values) |
 | Layout | Block formatting, measured text with wrapping, margins and collapsing sibling margins, padding, fixed/auto widths and heights, viewport and document height, vertical scrolling |
-| Rendering | Backend-independent display list (fills, text, clip push/pop), RGBA8 software rasterizer, 95-glyph bitmap font, alpha compositing, underline decoration |
-| Networking | HTTP/1.1 GET over TCP and TLS, strict bounded response parsing (`Content-Length`, chunked, trailers), redirects with policy checks, timeouts, response and header limits |
+| Rendering | Backend-independent display list (fills, text, images, clip push/pop), RGBA8 software rasterizer, nearest-neighbour image scaling, 95-glyph bitmap font, alpha compositing, underline decoration |
+| Resources | External `<link rel=stylesheet>` sheets fetched and cascaded in document order; `<img src>` PNG bytes fetched, decoded into RGBA8, laid out as replaced boxes and painted; `<base>`/RFC 3986 URL resolution; per-resource failures and budgets reported as diagnostics |
+| Networking | HTTP/1.1 GET over TCP and TLS, strict bounded response parsing (`Content-Length`, chunked, trailers), redirects with policy checks, timeouts, response/header/subresource limits |
 | TLS | `rustls` with `ring` and `webpki-roots`, certificate-chain and hostname verification, ALPN restricted to `http/1.1`; no verification-bypass API |
 | Security | Strict/development URL policies, loopback/private-address blocking, bounded parsers, structured security and limit errors, credential redaction |
 | Desktop app | Native host window, address bar, Go, Back/Forward history, page viewport, wheel/keyboard scrolling, title, loading and error states, resize reflow |
-| Quality | 180 passing tests, including 13 standards-derived compatibility checks; loopback socket integration test; real HTTPS verification; Criterion benchmarks; sample-page renderer |
+| Quality | 187 passing tests, including 13 standards-derived compatibility checks and 6 loopback resource-loading checks; loopback socket integration test; real HTTPS verification; Criterion benchmarks; sample-page renderer |
 
 ## What is deliberately not implemented
 
@@ -35,9 +36,15 @@ TigerWeb 0.1 does **not** claim JavaScript, complete HTML5, complete CSS, or
 compatibility with modern websites. In particular:
 
 - No JavaScript engine, DOM scripting, events or forms.
-- No images, media, canvas, SVG or web fonts.
-- No external stylesheets or external resources: `<link rel=stylesheet>` is
-  reported as a diagnostic and not fetched.
+- Image decoding is PNG-only. There is no JPEG, GIF, WebP, SVG, canvas, audio,
+  video, `<picture>`, `srcset` or web-font loading. Images become block-level
+  replaced boxes; inline image alignment, `object-fit` and animated images are
+  not implemented.
+- External resources are limited to `<link rel=stylesheet>` and `<img src>`.
+  There is no CSS `@import` or CSS `url()` fetching, no media-query-gated
+  stylesheet scheduling, no `<script src>`, no caching, no per-resource
+  cancellation and no async priority scheduling. A slow resource delays that
+  document load, though the desktop host runs the whole load off its UI thread.
 - No tables, flexbox, grid, floats, positioning, inline-block, borders,
   border-radius, shadows or transitions.
 - No full HTML5 tree construction: no adoption agency algorithm, foster
@@ -150,10 +157,11 @@ a real WPT harness once scripting exists.
 
 All document and network bytes are treated as untrusted. The engine applies
 hard limits at every stage: 4 MiB documents, 8 MiB responses, 100k DOM nodes,
-depth 256, 2 MiB CSS, 10k rules, 200k layout boxes, 64 KiB headers, 10 redirects
-and explicit connect/read timeouts. The strict policy blocks local files,
-loopback and private-network destinations; the development policy used by the
-desktop sample relaxes only those destination checks.
+depth 256, 2 MiB CSS, 10k rules, 200k layout boxes, 64 KiB headers, 10 redirects,
+128 subresources/32 MiB total subresource bytes, 4M image pixels/64 MiB decoded
+image bytes, and explicit connect/read timeouts. The strict policy blocks local
+files, loopback and private-network destinations; the development policy used
+by the desktop sample relaxes only those destination checks.
 
 TLS verification is always on. Rust's memory safety removes whole classes of
 bugs but does not make the browser secure: there is no renderer sandbox, no
@@ -176,8 +184,9 @@ porting order. TigerOS itself was not modified during this milestone.
 
 1. Harden the content pipeline: fuzzing, dependency audit in CI, renderer
    process/sandbox design, CSP and origin isolation.
-2. Expand the document platform: external CSS, images, forms, charset decoding,
-   more HTML5 tree construction and CSS box features.
+2. Expand the resource platform: asynchronous cancellable loading, caching,
+   CSS `@import`/`url()`, more image formats, forms, charset decoding, more
+   HTML5 tree construction and CSS box features.
 3. Add the JavaScript engine only inside an isolated, interruptible runtime.
 4. Port the platform traits and a native TigerOS window/framebuffer shell.
 5. Add memory/idle-CPU budgets and large-page benchmarks before making

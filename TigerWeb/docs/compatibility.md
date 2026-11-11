@@ -39,6 +39,29 @@ All 13 pass in the 0.1 tree. The general workspace suite also covers parsing,
 limits, HTTP framing, redirects, TLS configuration, rendering and the full
 pipeline; see the README test summary.
 
+## Resource-loading evidence
+
+External resources have a separate loopback-only integration suite:
+
+```bash
+cargo test -p tigerweb --test resources
+```
+
+The six checks use a local HTTP server (`127.0.0.1:0`) and assert through the
+public `Engine::load` API:
+
+| Check | Observable result |
+|-------|-------------------|
+| External CSS with `<base>` | Relative and absolute URLs resolve; document-order cascade changes computed colour, font size, layout and paint |
+| Missing stylesheet | HTTP 404 becomes a diagnostic; the page still lays out and paints its text |
+| Timed-out stylesheet | Read timeout becomes a diagnostic; the page still renders |
+| Oversized stylesheet | The CSS/subresource byte limit skips the sheet; the page still renders |
+| Subresource budget | Count/total-byte limits stop further fetches without aborting the document |
+| PNG image | Bytes are fetched, decoded, laid out as a replaced box and rasterized into the surface |
+
+These are regression checks for the subset above. They are not WPT results and
+say nothing about modern-site compatibility.
+
 ## Supported subset
 
 This is a functional matrix, not a conformance percentage.
@@ -46,10 +69,11 @@ This is a functional matrix, not a conformance percentage.
 | Area | Supported now | Not supported |
 |------|---------------|---------------|
 | HTML | elements, attributes, text, comments, doctype, entities, raw text/RCDATA, implicit structure, common auto-closing, basic recovery | full HTML5 insertion modes, adoption agency, foster parenting, templates, foreign content, forms, scripting |
-| CSS syntax | rules, declarations, type/class/ID selectors, descendant/child combinators, specificity, cascade, inheritance, `!important`, UA sheet | attribute/pseudo selectors, pseudo-elements, media queries, custom properties, animations, layers |
+| CSS syntax | rules, declarations, type/class/ID selectors, descendant/child combinators, specificity, cascade, inheritance, `!important`, UA sheet | attribute/pseudo selectors, pseudo-elements, media queries, custom properties, animations, layers, `@import` |
 | CSS properties | `display`, `color`, `background-color`, `font-size`, `width`, `height`, `margin`, `padding`, `text-decoration` | borders, backgrounds, positioning, flex/grid, tables, transforms, transitions |
-| Layout | block flow, inline text wrapping, margin collapsing, padding, auto/fixed dimensions, vertical scrolling | inline formatting contexts in full, floats, tables, flex/grid, writing modes, fragmentation |
-| Rendering | rectangles, text, clipping, underlines, alpha | images, filters, transforms, compositing, font shaping/loading |
+| External resources | `<link rel=stylesheet>` fetched and cascaded in document order; `<img src>` PNG fetched, decoded and painted; RFC 3986/`<base>` resolution; per-resource failure diagnostics and budgets | CSS `url()`/`@import`, JPEG/GIF/WebP/SVG, `srcset`/`<picture>`, caching, cancellation, media-query-gated loading |
+| Layout | block flow, inline text wrapping, margin collapsing, padding, auto/fixed dimensions, block replaced images, vertical scrolling | inline formatting contexts in full, inline image alignment, floats, tables, flex/grid, writing modes, fragmentation |
+| Rendering | rectangles, text, clipping, underlines, alpha, nearest-neighbour image scaling | filters, transforms, compositing, image interpolation, font shaping/loading |
 | URL | http/https/file, percent encoding, IPv4/IPv6 hosts, dot segments, relative resolution | IDNA, `data:`, `blob:`, `about:`, custom schemes |
 | Networking | HTTP/1.1 GET, Content-Length/chunked, redirects, TLS verification, limits | HTTP/2/3, compression, keep-alive, cookies, proxies, auth, caching |
 | Security | URL policy, loopback/private blocking, size/depth limits, typed errors | sandbox/site isolation, CSP enforcement, permissions, storage controls |
