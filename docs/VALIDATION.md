@@ -881,3 +881,7 @@ No browser tests were run: no browser exists. Only host measurements were taken 
 
 ## Browser and app-isolation pass (tree at the commit that added Tiger Browser)
 All suites passed on one clean run: fmt, clippy, 425 host tests, ctest 512/128/release 512 (61/61), smoke legacy, smoke02 512/128, ux 512/128, interactions, browser at 512 and 1024 MiB (46/46 each, with reboot), gui-fault, disk-fault, page-fault/stack/OOM injection, visual, nettest (7/7). Earlier runs in this pass failed (128 MiB boot stall from a 13 MB payload because every app executable linked every app; the GUI probe used app kind 6 as invalid); the logs are in build/p3 and build/p4. Boot payload: 8054 KiB before the browser, 12917 KiB with it before the fix; each app now links only its own code (notes 1.4 MB to 0.23 MB) and xtask refuses an over-size app executable.
+
+
+## HTTPS pass
+`cargo xtask browser --tcg`: 59/59 (valid chain, TLS link and redirect, example.com, expired/wrong-name/unknown-issuer refused with no request reaching the server, plus the earlier 46 checks and reboot persistence). ux at 128 MiB 135/135 with the larger browser binary (boot payload 7089 KiB; the build now fails above 8192 KiB). ctest 128 MiB 62/62 including randtest. Host: 6 TLS handshake tests against a real rustls server, RFC 8439 ChaCha20 vector.

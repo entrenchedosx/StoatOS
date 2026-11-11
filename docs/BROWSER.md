@@ -5,8 +5,8 @@ Chromium or WebKit**: the HTML parser, CSS engine, layout engine, HTTP client an
 this repository. It runs as an isolated Ring 3 program (`/bin/tiger-browser.elf`), is installed in the OS image,
 has a desktop icon and a dock entry like the other applications, and starts with a double click.
 
-It is a real browser for simple, mostly static websites that are served over plain HTTP. It is **not** a modern
-web browser: there is no JavaScript and no HTTPS, so most of today's internet will not work in it. The
+It is a real browser for simple, mostly static websites, over HTTP and verified HTTPS. It is **not** a modern
+web browser: there is no JavaScript and no image decoding, so most of today's internet will not look right in it. The
 [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
 
 ## What works (guest-verified by `cargo xtask browser`)
@@ -24,14 +24,14 @@ web browser: there is no JavaScript and no HTTPS, so most of today's internet wi
 | Back, forward, reload, stop (Esc), address bar with select-all, bookmarks (Ctrl+D) | WORKING AND GUEST-VERIFIED (back, new tab, bookmark); forward and reload IMPLEMENTED BUT UNTESTED |
 | Scrolling: wheel, Page Up/Down, Space, arrows, Home/End, scrollbar | Page Down WORKING AND GUEST-VERIFIED; the rest IMPLEMENTED BUT UNTESTED |
 | Profile persistence (bookmarks, visited pages, cookies in `/home/.tiger-browser`) | WORKING AND GUEST-VERIFIED across a full power cycle |
+| **HTTPS**: TLS 1.2 and 1.3 (rustls with the pure-Rust RustCrypto provider), certificates verified against the Mozilla root list plus DER roots in `/etc/ssl/certs`, hostname and IP checks, expiry checked against the system clock; failures give a "Secure connection failed" page with the reason and **no way to continue** | WORKING AND GUEST-VERIFIED: a valid chain, a link and an http-to-https redirect over TLS, a real internet site (example.com, verified against the built-in roots), and refusal of an expired, a wrong-name and an unknown-issuer certificate (with no request sent to those servers) |
+| Secure random numbers for TLS from the kernel (`GETRANDOM`, ABI 1.12) | WORKING AND GUEST-VERIFIED (`randtest`); see the entropy caveat below |
 | `file://` and built-in `about:home` / `about:blank` pages | `about:home` verified; `file://` IMPLEMENTED BUT UNTESTED |
 
 ## What does not work
 
 * **JavaScript: NOT IMPLEMENTED.** Scripts are ignored. Pages that need JavaScript to show content will be empty
   or broken. DOM events, `<noscript>` fallbacks, timers and `fetch` do not exist.
-* **HTTPS and TLS: NOT IMPLEMENTED.** An `https://` address shows an explicit "not supported" page and sends
-  nothing. TigerOS has no TLS library, no certificate store and no entropy source yet.
 * **Images: NOT IMPLEMENTED.** `<img>` draws a labelled placeholder box. There is no PNG/JPEG/GIF/SVG decoder.
 * **Fonts:** only the bundled Inter (several sizes, regular and semibold) and JetBrains Mono faces, at the sizes
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
@@ -43,6 +43,21 @@ web browser: there is no JavaScript and no HTTPS, so most of today's internet wi
   handshake and the response are non-blocking, so the window keeps painting while a page arrives.
 * Only the active tab loads; a background tab resumes when it is brought to the front.
 
+## HTTPS and entropy: what is and is not guaranteed
+
+* Certificates are always verified; there is no "proceed anyway", no way to disable it, and a computer whose clock is
+  unset (before 2025) refuses every certificate rather than guess.
+* Pages loaded over HTTPS show a padlock in the address bar. Mixed content is not an issue yet because pages cannot
+  load subresources other than stylesheets.
+* Only TLS 1.2/1.3 with the RustCrypto suites are offered; there is no session resumption, no OCSP/CRL revocation
+  checking and no HSTS or certificate transparency. The root list is compiled in (`webpki-roots`) and extended by
+  `/etc/ssl/certs/*.der`; it is updated only by rebuilding.
+* The random numbers behind TLS come from `GETRANDOM`. On hardware with `RDRAND` the generator is seeded from it. **On
+  QEMU's default CPU model there is no `RDRAND`, so the guest is seeded from timing jitter only** (`/sys/random` says
+  which); that is weaker than a hardware source. For anything that matters, run with `-cpu max` (or real hardware).
+* The cryptography is the unaudited pure-Rust RustCrypto code and runs without constant-time guarantees in this
+  freestanding build (portable backends only). Treat it as a working client, not a hardened one.
+
 ## Security notes
 
 The browser runs with **no capabilities** (`for_app(BROWSER) == 0`): it cannot launch processes, kill other
@@ -50,13 +65,13 @@ processes, change settings or power off the machine. It has its own address spac
 pointer validation of every Ring 3 program. It executes no web-supplied code (there is no JavaScript), so page
 content cannot run anything; the parsers are bounded (at most 60,000 nodes, 150,000 display items, 8 MiB per
 response, 256 nesting levels) and are unit-tested against malformed input. Cookies are scoped by host and a
-server cannot set a cookie for an unrelated domain. HTTP is unencrypted, so anything sent over it, including
-form fields, cookies and passwords, is readable on the network. Do not use it for anything sensitive.
+server cannot set a cookie for an unrelated domain. Plain `http://` is unencrypted, so anything sent over it, including
+form fields, cookies and passwords, is readable on the network; use `https://` for anything sensitive, and note the
+entropy caveat above.
 
 ## Using it
 
-Double-click **Tiger Browser** on the desktop (or the launcher, or `open browser` is not provided; use the
-icon). Type an address in the bar and press Enter; a bare host such as `10.0.2.2:8081/` gets `http://`.
+Double-click **Tiger Browser** on the desktop (or start it from the launcher). Type an address in the bar and press Enter; a bare host such as `10.0.2.2:8081/` gets `http://`.
 
 | Keys | Action |
 | --- | --- |
@@ -106,7 +121,7 @@ The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 
 ## Next steps, in order of value
 
-1. A TLS library with certificate validation (needs `getrandom`, trusted time and a CA bundle).
+1. (done) TLS with certificate validation. Next: HSTS, revocation, session resumption.
 2. Image decoding (PNG and JPEG) and image fetching.
 3. A JavaScript engine (a small interpreter first) and a DOM binding, with the same-origin and sandbox rules.
 4. `flex-wrap`, floats, positioning, `:hover`, a text-selection and find-in-page UI.

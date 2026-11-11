@@ -261,3 +261,6 @@ BLOCKED at assessment: 22.5 GiB free, no Rust std target, no TLS or entropy, no 
 
 ## Tiger Browser (own engine, HTTP only)
 WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid, tables, media queries), forms, cookies, tabs, bookmarks and profile persistence across reboot (cargo xtask browser, 46 checks). NOT IMPLEMENTED: JavaScript, images. See BROWSER.md. This is not Firefox.
+
+
+HTTPS: Tiger Browser now loads https:// pages with certificate verification (WORKING AND GUEST-VERIFIED, `cargo xtask browser`, 59 checks including a real internet site and refusal of three bad certificates). `GETRANDOM` (ABI 1.12) is WORKING AND GUEST-VERIFIED; on QEMU default CPUs it is timing-jitter seeded. Firefox/Gecko is still NOT IMPLEMENTED (blocked, see FIREFOX_PORT.md).

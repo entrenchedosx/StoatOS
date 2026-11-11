@@ -448,6 +448,15 @@ pub fn build_image_with_resources(
     let profile = if release { "release" } else { "debug" };
     let path = out_dir.join(output_name.map_or_else(|| format!("tigeros-{profile}.img"), str::to_string));
     std::fs::write(&path, &disk)?;
+    // A 128 MiB guest boots only while kernel plus initramfs stay small: 8.3 MiB
+    // boots (the ctest image), 12.9 MiB did not. Fail the build before it ships an image that
+    // silently stops booting there.
+    let payload_kib = (boot_kernel.len() + initramfs.len()) / 1024;
+    if payload_kib > PAYLOAD_BUDGET_KIB && !release {
+        return err(format!(
+            "boot payload is {payload_kib} KiB, over the {PAYLOAD_BUDGET_KIB} KiB budget at which 128 MiB guests still boot; shrink an application (each must link only its own code) before adding more"
+        ));
+    }
     std::fs::write(out_dir.join("initramfs.tar"), &initramfs)?;
     println!(
         "kernel {} KiB (boot ELF {} KiB, saved {} KiB), initramfs {} KiB, boot payload {} KiB, image {} MiB",
@@ -463,13 +472,40 @@ pub fn build_image_with_resources(
 
 /// Userspace uses the same freestanding core but a low-address ELF linker script.
 /// Keep artifacts separate so changing kernel code-model flags cannot reuse them.
+/// Largest debug boot payload (kernel plus initramfs) known to boot at 128 MiB with margin.
+const PAYLOAD_BUDGET_KIB: usize = 10240;
+
 pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     let root = util::repo_root();
     let target = root.join("target").join("userspace");
     let mut cmd = Command::new(util::cargo());
     cmd.current_dir(&root)
         .env("CARGO_TARGET_DIR", &target)
-        .env("CARGO_ENCODED_RUSTFLAGS", "-C\x1fforce-frame-pointers=yes\x1f-C\x1frelocation-model=static\x1f-C\x1fcode-model=small")
+        // The cryptography crates behind the browser's TLS pick SIMD backends by CPU
+        // feature at run time. The freestanding target has no SSE and compiling
+        // those backends crashes rustc, so every one is forced to portable code.
+        .env(
+            "CARGO_ENCODED_RUSTFLAGS",
+            [
+                "-C",
+                "force-frame-pointers=yes",
+                "-C",
+                "relocation-model=static",
+                "-C",
+                "code-model=small",
+                "--cfg",
+                "aes_force_soft",
+                "--cfg",
+                "polyval_force_soft",
+                "--cfg",
+                "poly1305_force_soft",
+                "--cfg",
+                "chacha20_force_soft",
+                "--cfg",
+                "curve25519_dalek_backend=\"serial\"",
+            ]
+            .join("\x1f"),
+        )
         // The distributed target's core bitcode uses the kernel code model.
         // Keep native object linking for low-address userspace: LLVM fat LTO
         // rejects merging core's kernel model with the application's small one.
