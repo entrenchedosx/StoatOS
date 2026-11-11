@@ -60,6 +60,15 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
     corrupt[middle] ^= 0x5a;
     add(format!("{PACKAGES}/corrupt.tapp"), corrupt);
     add(format!("{PACKAGES}/truncated.tapp"), v1_bytes[..v1_bytes.len() * 6 / 10].to_vec());
+    // A package whose icon file is damaged (cut short): refused whole, nothing installed.
+    let parsed = tiger_pkg::parse(&v1_bytes, (1, 12)).map_err(|e| e.to_string())?;
+    let mut with_bad_icon: Vec<(String, Vec<u8>)> = parsed.files.iter().map(|f| (f.path.clone(), f.data.to_vec())).collect();
+    for file in &mut with_bad_icon {
+        if file.0 == tiger_pkg::icon::ICON_FILE {
+            file.1.truncate(40);
+        }
+    }
+    add(format!("{PACKAGES}/badicon.tapp"), tiger_pkg::build(&parsed.manifest, &with_bad_icon).map_err(|e| e.to_string())?);
     let manifest = |capabilities: Vec<String>| tiger_pkg::Manifest {
         id: "org.example.bad".to_string(),
         name: "Bad".to_string(),
@@ -164,6 +173,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         ("truncated", "the package is incomplete"),
         ("notelf", "cannot run on TigerOS"),
         ("privileged", "asks for the"),
+        ("badicon", "icon is invalid"),
     ] {
         type_command(&mut d, terminal, &format!("install {PACKAGES}/{name}.tapp"), &format!("the {name} package is refused: {why}"), why)?;
     }
@@ -190,8 +200,23 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     d.shot("a02-installer-done")?;
     type_command(&mut d, terminal, "apps", "the application is registered", "apps: 1 installed, 0 incomplete")?;
 
-    // 3. Launch it from the launcher's search, and use its window.
+    // 3. The launcher shows the package's own icon; Ctrl+P pins it to the dock;
+    // Enter launches it, and its window works.
     launch_from_search(&mut d, "hello", 1)?;
+    std::thread::sleep(Duration::from_millis(600));
+    let shot = d.shot("a03a-launcher-icon")?;
+    let (icon_x, icon_y) = (d.layout.launcher_row0.0 - 138, d.layout.launcher_row0.1);
+    let [r, g, b] = shot.pixel(icon_x as usize, icon_y as usize);
+    d.report.check(
+        "the launcher row shows the package's orange icon, not the generic one",
+        r > 180 && (90..200).contains(&g) && b < 110,
+        format!("pixel at ({icon_x},{icon_y}) = {r},{g},{b}"),
+    );
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "p"], 40)?;
+    d.expect("Ctrl+P in the launcher pins the application to the dock", mark, &format!("desktop: dock: pinned {ID}"));
+    d.expect("the dock shows the new pin after the defaults", mark, "desktop: dock pins: Tiger Files, Tiger Terminal, Hello Tiger");
+    std::thread::sleep(Duration::from_millis(500));
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 20)?;
     d.expect("the launcher starts the installed application", mark, &format!("launcher: open installed app {ID}"));
@@ -237,11 +262,12 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     let mark = d.mark();
     d.click_at(uninstall)?;
     d.expect("the second click confirms the uninstall", mark, &format!("installer: uninstalled {ID}"));
+    d.expect("the dock drops the pin of the uninstalled application", mark, "desktop: dock: removed 1 pin(s) whose application is gone");
     type_command(&mut d, terminal, "apps", "the application is gone from the registry", "apps: 0 installed, 0 incomplete")?;
     launch_from_search(&mut d, "hello", 0)?;
     tap(&mut d, "esc")?;
 
-    // 6. Reinstall, then power off for the persistence check.
+    // 6. Reinstall, pin it again, then power off for the persistence check.
     type_command(
         &mut d,
         terminal,
@@ -249,6 +275,11 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         "the application can be installed again",
         &format!("installer: installed {ID} 0.1.0"),
     )?;
+    launch_from_search(&mut d, "hello", 1)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "p"], 40)?;
+    d.expect("the application is pinned again", mark, &format!("desktop: dock: pinned {ID}"));
+    tap(&mut d, "esc")?;
     type_command(&mut d, terminal, "shutdown", "the guest powers off cleanly", "powering off")?;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while d.guest.child.try_wait()?.is_none() && std::time::Instant::now() < deadline {
@@ -277,6 +308,12 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
     d.shot("a05-after-reboot")?;
     let log = d.guest.log();
     d.report.check("the interrupted-install recovery pass found nothing to clean", !log.contains("cleaned up"), "");
+    d.report.check(
+        "the dock pin survived the reboot",
+        log.contains("desktop: dock pins: Tiger Files, Tiger Terminal, Hello Tiger"),
+        log.lines().filter(|l| l.contains("dock pins")).collect::<Vec<_>>().join(" | "),
+    );
+    d.shot("a06-dock-after-reboot")?;
     Ok(())
 }
 

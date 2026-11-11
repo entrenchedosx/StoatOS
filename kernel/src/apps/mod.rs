@@ -7,7 +7,9 @@
 
 pub mod about;
 pub mod browser;
+pub mod calculator;
 pub mod files;
+pub mod help;
 pub mod installer;
 pub mod notes;
 pub mod remote;
@@ -39,10 +41,12 @@ pub enum AppKind {
     Status,
     Browser,
     Installer,
+    Calculator,
+    Help,
 }
 
 impl AppKind {
-    pub const ALL: [AppKind; 8] = [
+    pub const ALL: [AppKind; 10] = [
         AppKind::Terminal,
         AppKind::Files,
         AppKind::Notes,
@@ -51,6 +55,8 @@ impl AppKind {
         AppKind::Status,
         AppKind::Browser,
         AppKind::Installer,
+        AppKind::Calculator,
+        AppKind::Help,
     ];
     /// The applications that get a desktop icon: every built-in except the
     /// installer, which is opened by Files and the launcher. (Eight icons also
@@ -68,6 +74,8 @@ impl AppKind {
             Self::Status => "Tiger Processes",
             Self::Browser => "Tiger Browser",
             Self::Installer => "Tiger Apps",
+            Self::Calculator => "Tiger Calculator",
+            Self::Help => "Tiger Help",
         }
     }
 
@@ -82,6 +90,8 @@ impl AppKind {
             Self::Status => "tiger-processes",
             Self::Browser => "tiger-browser",
             Self::Installer => "tiger-installer",
+            Self::Calculator => "tiger-calculator",
+            Self::Help => "tiger-help",
         }
     }
 
@@ -96,6 +106,8 @@ impl AppKind {
             Self::Status => "Processes and userspace messages",
             Self::Browser => "Browse the web",
             Self::Installer => "Install and remove applications",
+            Self::Calculator => "Arithmetic with parentheses",
+            Self::Help => "Shortcuts, guides and troubleshooting",
         }
     }
 
@@ -109,6 +121,8 @@ impl AppKind {
             Self::Status => AppIcon::Processes,
             Self::Browser => AppIcon::Browser,
             Self::Installer => AppIcon::Package,
+            Self::Calculator => AppIcon::Calculator,
+            Self::Help => AppIcon::Help,
         }
     }
 
@@ -123,6 +137,8 @@ impl AppKind {
             Self::Status => Size::new(800, 470),
             Self::Browser => Size::new(980, 640),
             Self::Installer => Size::new(640, 460),
+            Self::Calculator => Size::new(330, 470),
+            Self::Help => Size::new(860, 520),
         }
     }
 
@@ -137,6 +153,8 @@ impl AppKind {
             Self::Status => Size::new(460, 260),
             Self::Browser => Size::new(520, 360),
             Self::Installer => Size::new(520, 380),
+            Self::Calculator => Size::new(280, 380),
+            Self::Help => Size::new(560, 320),
         }
     }
 
@@ -151,6 +169,8 @@ impl AppKind {
             Self::Status => Box::new(status::Status::new()),
             Self::Browser => Box::new(browser::Browser::new(arg)),
             Self::Installer => Box::new(installer::Installer::new(arg)),
+            Self::Calculator => Box::new(calculator::Calculator::new(arg)),
+            Self::Help => Box::new(help::Help::new(arg)),
         }
     }
 }

@@ -9,69 +9,117 @@ use tiger_gfx::canvas::Canvas;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
 use tiger_input::{Button as PointerButton, Key, KeyEvent, PointerEvent, PointerKind};
+use tiger_util::field::Field;
 
 pub fn label(canvas: &mut Canvas<'_>, rect: Rect, text: &str) {
     canvas.draw_text_in(Fonts::BODY, rect, Align::Left, text, palette::TEXT);
 }
 
-/// UTF-8-safe single-line field model; callers own focus and selection policy.
+/// A single-line text field: UTF-8 text with a caret, selection, word
+/// movement and clipboard shortcuts. The editing lives in
+/// [`tiger_util::field::Field`] (shared with the system applications and unit
+/// tested there); this adds keyboard handling, the system clipboard and
+/// painting. `text`, `caret` and `anchor` are reachable through `Deref`.
 #[derive(Clone, Debug, Default)]
 pub struct TextField {
-    pub text: String,
-    pub caret: usize,
+    pub field: Field,
     pub focused: bool,
 }
+
+impl core::ops::Deref for TextField {
+    type Target = Field;
+    fn deref(&self) -> &Field {
+        &self.field
+    }
+}
+
+impl core::ops::DerefMut for TextField {
+    fn deref_mut(&mut self) -> &mut Field {
+        &mut self.field
+    }
+}
+
 impl TextField {
+    /// Handles a key without touching the clipboard. Returns whether the key
+    /// was used (so the caller can pass unused keys on).
     pub fn on_key(&mut self, event: KeyEvent) -> bool {
+        self.handle(event, false)
+    }
+
+    /// Like [`on_key`](Self::on_key), and also handles Ctrl+C, Ctrl+X and
+    /// Ctrl+V through the system clipboard.
+    pub fn on_key_clip(&mut self, event: KeyEvent) -> bool {
+        self.handle(event, true)
+    }
+
+    fn handle(&mut self, event: KeyEvent, clipboard: bool) -> bool {
         if !self.focused || !event.pressed {
             return false;
         }
-        self.caret = self.caret.min(self.text.len());
-        while !self.text.is_char_boundary(self.caret) {
-            self.caret -= 1;
+        let extend = event.modifiers.shift();
+        if event.modifiers.ctrl() {
+            match event.key {
+                Key::A => self.field.select_all(),
+                Key::Left => self.field.word_left(extend),
+                Key::Right => self.field.word_right(extend),
+                Key::Backspace => {
+                    self.field.word_left(true);
+                    self.field.delete_selection();
+                }
+                Key::C if clipboard => {
+                    if let Some(text) = self.field.selected_text() {
+                        let _ = tiger_rt::clipboard_set(text);
+                    }
+                }
+                Key::X if clipboard => {
+                    if let Some(text) = self.field.cut() {
+                        let _ = tiger_rt::clipboard_set(&text);
+                    }
+                }
+                Key::V if clipboard => {
+                    let mut buffer = [0u8; 1024];
+                    if let Ok(n) = tiger_rt::clipboard_get(&mut buffer) {
+                        let n = n.min(buffer.len());
+                        // A clipboard cut in the middle of a character is trimmed, never trusted.
+                        let text = match core::str::from_utf8(&buffer[..n]) {
+                            Ok(text) => text,
+                            Err(error) => core::str::from_utf8(&buffer[..error.valid_up_to()]).unwrap_or(""),
+                        };
+                        self.field.insert_str(text);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
         }
         match event.key {
-            Key::Home => self.caret = 0,
-            Key::End => self.caret = self.text.len(),
-            Key::Left => {
-                if self.caret > 0 {
-                    self.caret = self.text[..self.caret].char_indices().next_back().map_or(0, |(i, _)| i);
-                }
-            }
-            Key::Right => {
-                if self.caret < self.text.len() {
-                    self.caret += self.text[self.caret..].chars().next().unwrap().len_utf8();
-                }
-            }
-            Key::Backspace => {
-                if self.caret > 0 {
-                    let start = self.text[..self.caret].char_indices().next_back().map_or(0, |(i, _)| i);
-                    self.text.drain(start..self.caret);
-                    self.caret = start;
-                }
-            }
-            Key::Delete => {
-                if self.caret < self.text.len() {
-                    let end = self.caret + self.text[self.caret..].chars().next().unwrap().len_utf8();
-                    self.text.drain(self.caret..end);
-                }
-            }
+            Key::Home => self.field.home(extend),
+            Key::End => self.field.end(extend),
+            Key::Left => self.field.left(extend),
+            Key::Right => self.field.right(extend),
+            Key::Backspace => self.field.backspace(),
+            Key::Delete => self.field.delete(),
             _ => {
-                if event.modifiers.ctrl() || event.modifiers.alt() {
+                if event.modifiers.alt() {
                     return false;
                 }
-                if let Some(ch) = event.character.filter(|ch| !ch.is_control()) {
-                    self.text.insert(self.caret, ch);
-                    self.caret += ch.len_utf8();
-                } else {
-                    return false;
+                match event.character.filter(|ch| !ch.is_control()) {
+                    Some(ch) => self.field.insert_char(ch),
+                    None => return false,
                 }
             }
         }
         true
     }
+
     pub fn paint(&self, canvas: &mut Canvas<'_>, rect: Rect, placeholder: &str, theme: &Theme) {
-        widgets::text_input(canvas, rect, &self.text, placeholder, self.focused.then_some(self.caret), self.focused, theme);
+        if let Some((lo, hi)) = self.field.selection() {
+            let face = Fonts::BODY;
+            let x0 = rect.x + 10 + face.text_width(&self.field.text[..lo]);
+            let x1 = rect.x + 10 + face.text_width(&self.field.text[..hi]);
+            canvas.fill_rect(Rect::new(x0, rect.y + 6, (x1 - x0).min(rect.w - 20).max(0), rect.h - 12), theme.accent.with_alpha(70));
+        }
+        widgets::text_input(canvas, rect, &self.field.text, placeholder, self.focused.then_some(self.field.caret), self.focused, theme);
     }
 }
 

@@ -1,5 +1,6 @@
 //! The launcher (start menu): application list and power actions.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -8,6 +9,7 @@ use tiger_gfx::color::Color;
 use tiger_gfx::geom::{Point, Rect};
 use tiger_gfx::shadow::BoxShadow;
 use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
+use tiger_util::dockpins::PinRecord;
 
 use crate::apps::AppKind;
 use crate::ui::glass::{self, Material};
@@ -18,12 +20,12 @@ use crate::ui::widgets::{ButtonKind, Interaction, button, separator};
 const WIDTH: i32 = 352;
 const PADDING: i32 = 10;
 const HEADER_H: i32 = 62;
-const ROW_H: i32 = 52;
+const ROW_H: i32 = 46;
 const FOOTER_H: i32 = 56;
 const RADIUS: i32 = 14;
 const SHADOW_BLUR: i32 = 24;
 /// Most application rows shown at once. A longer list is searched, not scrolled.
-const MAX_ROWS: usize = 10;
+const MAX_ROWS: usize = 12;
 
 /// A clickable entry of the launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +47,10 @@ pub enum Outcome {
     /// An installed third-party application, by id.
     LaunchInstalled(String),
     TigerMc,
+    /// Pin or unpin an entry (Ctrl+P on the highlighted row).
+    TogglePin(PinRecord),
+    /// Right-click on an entry: the desktop shows its pin menu at the point.
+    PinMenu(PinRecord, Point),
     Restart,
     Shutdown,
 }
@@ -55,7 +61,7 @@ pub enum Outcome {
 enum Entry {
     Builtin(AppKind),
     TigerMc,
-    Installed { id: String, name: String, description: String },
+    Installed { id: String, name: String, description: String, icon: Option<Rc<tiger_pkg::icon::Icon>> },
 }
 impl Entry {
     fn name(&self) -> &str {
@@ -79,6 +85,14 @@ impl Entry {
             Self::Installed { .. } => crate::ui::icons::AppIcon::Package,
         }
     }
+    /// How the dock stores a pin for this entry (TigerMC cannot be pinned).
+    fn record(&self) -> Option<PinRecord> {
+        match self {
+            Self::Builtin(kind) => Some(PinRecord::App(String::from(kind.name()))),
+            Self::TigerMc => None,
+            Self::Installed { id, .. } => Some(PinRecord::Installed(id.clone())),
+        }
+    }
     fn outcome(&self) -> Outcome {
         match self {
             Self::Builtin(kind) => Outcome::Launch(*kind),
@@ -100,6 +114,8 @@ pub struct Launcher {
     anchor_top: i32,
     /// Built-in entries; `apps` is these plus the installed applications.
     base: Vec<Entry>,
+    /// What the dock currently has pinned, shown as a marker on the rows.
+    pinned: Vec<PinRecord>,
 }
 
 impl Launcher {
@@ -120,6 +136,7 @@ impl Launcher {
             base: apps.clone(),
             apps,
             anchor_top,
+            pinned: Vec::new(),
         };
         launcher.resize();
         launcher
@@ -127,10 +144,10 @@ impl Launcher {
 
     /// Replaces the installed-application entries and resizes the panel. Called
     /// when the launcher opens, so a package installed a moment ago is listed.
-    pub fn set_installed(&mut self, installed: Vec<(String, String, String)>) {
+    pub fn set_installed(&mut self, installed: Vec<(String, String, String, Option<tiger_pkg::icon::Icon>)>) {
         let mut apps = self.base.clone();
-        for (id, name, description) in installed {
-            apps.push(Entry::Installed { id, name, description });
+        for (id, name, description, icon) in installed {
+            apps.push(Entry::Installed { id, name, description, icon: icon.map(Rc::new) });
         }
         self.apps = apps;
         self.resize();
@@ -145,6 +162,11 @@ impl Launcher {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Tells the launcher what is pinned so rows can show it.
+    pub fn set_pinned(&mut self, pinned: Vec<PinRecord>) {
+        self.pinned = pinned;
     }
 
     /// The menu panel (without its shadow).
@@ -233,6 +255,13 @@ impl Launcher {
                 }
                 Outcome::Consumed
             }
+            PointerKind::ButtonDown(Button::Right) => match self.item_at(p) {
+                Some(Item::App(i)) => match self.matches.get(i).and_then(Entry::record) {
+                    Some(record) => Outcome::PinMenu(record, p),
+                    None => Outcome::Consumed,
+                },
+                _ => Outcome::Consumed,
+            },
             PointerKind::ButtonDown(Button::Left) => match self.item_at(p) {
                 Some(item) => {
                     damage(self.extent());
@@ -282,6 +311,11 @@ impl Launcher {
                 }
                 damage(self.extent());
                 return self.activate(Item::App(self.selected));
+            }
+            Key::P if ev.modifiers.ctrl() => {
+                if let Some(record) = self.matches.get(self.selected).and_then(Entry::record) {
+                    return Outcome::TogglePin(record);
+                }
             }
             Key::Backspace => {
                 if ev.modifiers.ctrl() {
@@ -349,9 +383,18 @@ impl Launcher {
                 c.fill_rounded_rect(row, 8, palette::SURFACE_HOVER);
                 c.fill_rounded_rect(Rect::new(row.x, row.y + 10, 3, row.h - 20), 1, theme.accent);
             }
-            icons::draw_app_icon(&mut c, kind.icon(), Rect::new(row.x + 10, row.y + (row.h - 36) / 2, 36, 36), theme);
-            c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 58, row.y + 8), kind.name(), palette::TEXT);
-            c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 26), kind.description(), palette::TEXT_DIM);
+            let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 36) / 2, 36, 36);
+            match kind {
+                Entry::Installed { icon: Some(icon), .. } => icons::draw_rgba(&mut c, icon.width, icon.height, &icon.rgba, icon_rect),
+                _ => icons::draw_app_icon(&mut c, kind.icon(), icon_rect, theme),
+            }
+            c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 58, row.y + 5), kind.name(), palette::TEXT);
+            c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 23), kind.description(), palette::TEXT_DIM);
+            if kind.record().is_some_and(|record| self.pinned.contains(&record)) {
+                let tag = Rect::new(row.right() - 54, row.y + (row.h - 18) / 2, 46, 18);
+                c.fill_rounded_rect(tag, 5, theme.accent.with_alpha(60));
+                c.draw_text_in(Fonts::CAPTION, tag, tiger_gfx::font::Align::Center, "Pinned", palette::TEXT);
+            }
         }
         if self.matches.is_empty() {
             let row = self.row_rect(0);

@@ -411,7 +411,7 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     drop(guest); // release all handles to the disk before starting another VM
     let mut second_boot_run = false;
-    if opts.fault.is_none() && !opts.gui_fault && !opts.visual && !opts.shots && report.failures() == 0 {
+    if opts.fault.is_none() && !opts.gui_fault && !opts.visual && !opts.shots && !opts.productivity && report.failures() == 0 {
         let serial = build.join("smoke-reboot-serial.log");
         let _ = std::fs::remove_file(&serial);
         let config = qemu::Config {
@@ -704,7 +704,6 @@ fn wait_native_exit(guest: &mut Guest, pid: u64) -> Result<()> {
     guest.wait_for(&format!("process: reaped pid={pid} tigermc freed_frames="), Duration::from_secs(30))?;
     Ok(())
 }
-
 
 /// `cargo xtask app-run`: boots a test image carrying `package`, installs it
 /// from the Terminal, launches it from the launcher's search and reports

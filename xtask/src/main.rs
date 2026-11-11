@@ -567,6 +567,8 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "tiger-notes",
         "tiger-browser",
         "tiger-installer",
+        "tiger-calculator",
+        "tiger-help",
         "tiger-settings",
         "tiger-about",
         "tiger-processes",
@@ -607,8 +609,10 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
 /// several times larger.
 fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Result<()> {
     let scale: u64 = if release { 1 } else { 2 };
-    let limits: [(&str, u64); 8] = [
+    let limits: [(&str, u64); 10] = [
         ("tiger-installer", 600),
+        ("tiger-calculator", 450),
+        ("tiger-help", 500),
         ("tiger-notes", 450),
         ("tiger-about", 450),
         ("tiger-processes", 450),

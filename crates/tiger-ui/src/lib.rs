@@ -10,6 +10,10 @@ pub use tiger_protocol as protocol;
 use tiger_protocol::{CreateSpec, Event, event_kind};
 use tiger_rt::{Error, Result};
 pub mod controls;
+pub mod dialog;
+pub mod picker;
+pub mod progress;
+pub mod tabs;
 pub mod ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -126,6 +126,10 @@ pub fn generate(name: &str, dir: &Path) -> Result<()> {
         std::fs::create_dir_all(path.parent().expect("file has a parent"))?;
         std::fs::write(&path, fill(template))?;
     }
+    // A starter icon in the TigerOS icon format (see docs/APPS.md); replace it
+    // with your own 16..64 pixel RGBA image encoded the same way.
+    let icon = tiger_pkg::icon::Icon::gradient(48, [250, 190, 60], [200, 90, 20]);
+    std::fs::write(dir.join(tiger_pkg::icon::ICON_FILE), icon.encode().map_err(|e| format!("cannot encode the starter icon: {e}"))?)?;
     Ok(())
 }
 
@@ -238,6 +242,14 @@ pub fn package_project(dir: &Path, release: bool) -> Result<PathBuf> {
     let elf = build_project(dir, release)?;
     let mut files = vec![(manifest.exec.clone(), std::fs::read(&elf)?)];
     collect_assets(&dir.join("assets"), &dir.join("assets"), &mut files)?;
+    // An optional icon at the project root. It is checked here with the same
+    // code the installer uses, so a bad icon is reported before anything ships.
+    let icon_path = dir.join(tiger_pkg::icon::ICON_FILE);
+    if icon_path.is_file() {
+        let icon = std::fs::read(&icon_path)?;
+        tiger_pkg::icon::Icon::parse(&icon).map_err(|e| format!("{} is not a valid icon: {e}", icon_path.display()))?;
+        files.push((tiger_pkg::icon::ICON_FILE.to_string(), icon));
+    }
     let bytes = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
     // The same checks the installer runs: a package that this refuses never ships.
     let package = tiger_pkg::parse(&bytes, ABI).map_err(|e| format!("the package fails validation: {e}"))?;

@@ -59,6 +59,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     notes_editing(&mut d, terminal)?;
     files_navigation(&mut d, terminal)?;
     alt_tab_overlay(&mut d)?;
+    utilities(&mut d, terminal)?;
     d.qmp.quit();
     Ok(())
 }
@@ -296,5 +297,58 @@ fn alt_tab_overlay(d: &mut Driver<'_>) -> Result<()> {
     let mark4 = d.mark();
     d.key_up("alt")?;
     d.expect("releasing Alt dismisses the overlay", mark4, "desktop: switcher closed");
+    Ok(())
+}
+
+/// Tiger Calculator (keyboard and mouse) and Tiger Help (search and navigation).
+fn utilities(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
+    let calc = open_app(d, terminal, "open calculator", "Tiger Calculator")?;
+    focus(d, calc)?;
+    let mark = d.mark();
+    d.qmp.type_text("2+3*4")?;
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("the calculator applies operator precedence", mark, "calculator: 2+3*4 = 14");
+    d.shot("08-12-calculator")?;
+    // Mouse: 7 * 6 =, using the button grid (4 columns by 5 rows).
+    let (fx, fy, _, _) = d.frame(calc)?;
+    let (origin_x, origin_y) = (fx + 1, fy + d.layout.title_h);
+    let (w, h) = (330, 470);
+    let (area_x, area_y, area_w, area_h) = (14, 104 + 14, w - 28, h - 104 - 28);
+    let (key_w, key_h) = ((area_w - 24) / 4, (area_h - 32) / 5);
+    let button =
+        |row: i32, col: i32| (origin_x + area_x + col * (key_w + 8) + key_w / 2, origin_y + area_y + row * (key_h + 8) + key_h / 2);
+    d.qmp.send_key(&["esc"], 40)?;
+    let mark = d.mark();
+    for (row, col) in [(1, 0), (2, 3), (2, 2), (4, 2)] {
+        d.click_at(button(row, col))?;
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    d.expect("clicking 7, x, 6 and = calculates 42", mark, "calculator: 7*6 = 42");
+    d.qmp.send_key(&["esc"], 40)?;
+    let mark = d.mark();
+    d.qmp.type_text("8/0")?;
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("dividing by zero reports an error instead of a number", mark, "calculator: error: Cannot divide by zero");
+    d.shot("08-13-calculator-error")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["alt", "f4"], 40)?;
+    d.expect("the calculator closes", mark, &format!("wm: close window {calc}"));
+
+    let help = open_app(d, terminal, "open help", "Tiger Help")?;
+    focus(d, help)?;
+    d.expect("Tiger Help opens on its first topic with all topics listed", 0, "help: topic \"Getting started\" (1 of 9)");
+    d.shot("08-14-help")?;
+    let mark = d.mark();
+    d.qmp.type_text("wrap")?;
+    d.expect("searching narrows the topics", mark, "help: search \"wrap\" -> 1 topic(s)");
+    d.expect("and selects the matching one", mark, "help: topic \"Tiger Notes\" (1 of 1)");
+    d.shot("08-15-help-search")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["esc"], 40)?;
+    d.expect("Escape clears the search", mark, "help: search \"\" -> 9 topic(s)");
+    let (fx, fy, _, _) = d.frame(help)?;
+    let mark = d.mark();
+    d.click_at((fx + 1 + 110, fy + d.layout.title_h + 56 + 30 + 14))?;
+    d.expect("clicking a topic opens it", mark, "help: topic \"Desktop shortcuts\" (2 of 9)");
     Ok(())
 }

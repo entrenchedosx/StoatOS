@@ -58,6 +58,8 @@ pub mod app_kind {
     pub const PROCESSES: u32 = 5;
     pub const BROWSER: u32 = 6;
     pub const INSTALLER: u32 = 7;
+    pub const CALCULATOR: u32 = 8;
+    pub const HELP: u32 = 9;
 }
 
 /// Privileges of a process, fixed by the kernel when it is created.

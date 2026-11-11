@@ -39,6 +39,16 @@ path = "src/tiger_installer.rs"
 test = false
 bench = false
 [[bin]]
+name = "tiger-calculator"
+path = "src/tiger_calculator.rs"
+test = false
+bench = false
+[[bin]]
+name = "tiger-help"
+path = "src/tiger_help.rs"
+test = false
+bench = false
+[[bin]]
 name = "tiger-settings"
 path = "src/tiger_settings.rs"
 test = false

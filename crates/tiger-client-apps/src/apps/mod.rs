@@ -14,8 +14,12 @@ use tiger_input::{KeyEvent, PointerEvent};
 pub mod about;
 #[path = "../../../../kernel/src/apps/browser/mod.rs"]
 pub mod browser;
+#[path = "../../../../kernel/src/apps/calculator.rs"]
+pub mod calculator;
 #[path = "../../../../kernel/src/apps/files.rs"]
 pub mod files;
+#[path = "../../../../kernel/src/apps/help.rs"]
+pub mod help;
 #[path = "../../../../kernel/src/apps/installer.rs"]
 pub mod installer;
 #[path = "../../../../kernel/src/apps/notes.rs"]
@@ -37,10 +41,22 @@ pub enum AppKind {
     Status,
     Browser,
     Installer,
+    Calculator,
+    Help,
 }
 impl AppKind {
-    pub const ALL: [Self; 8] =
-        [Self::Terminal, Self::Files, Self::Notes, Self::Settings, Self::About, Self::Status, Self::Browser, Self::Installer];
+    pub const ALL: [Self; 10] = [
+        Self::Terminal,
+        Self::Files,
+        Self::Notes,
+        Self::Settings,
+        Self::About,
+        Self::Status,
+        Self::Browser,
+        Self::Installer,
+        Self::Calculator,
+        Self::Help,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Terminal => "Tiger Terminal",
@@ -51,6 +67,8 @@ impl AppKind {
             Self::Status => "Tiger Processes",
             Self::Browser => "Tiger Browser",
             Self::Installer => "Tiger Apps",
+            Self::Calculator => "Tiger Calculator",
+            Self::Help => "Tiger Help",
         }
     }
     pub fn default_size(self) -> Size {
@@ -63,6 +81,8 @@ impl AppKind {
             Self::Status => Size::new(800, 470),
             Self::Browser => Size::new(980, 640),
             Self::Installer => Size::new(640, 460),
+            Self::Calculator => Size::new(330, 470),
+            Self::Help => Size::new(860, 520),
         }
     }
     pub fn create(self, arg: Option<&str>) -> Box<dyn App> {
@@ -75,6 +95,8 @@ impl AppKind {
             Self::Status => Box::new(processes::Processes::new()),
             Self::Browser => Box::new(browser::Browser::new(arg)),
             Self::Installer => Box::new(installer::Installer::new(arg)),
+            Self::Calculator => Box::new(calculator::Calculator::new(arg)),
+            Self::Help => Box::new(help::Help::new(arg)),
         }
     }
 }

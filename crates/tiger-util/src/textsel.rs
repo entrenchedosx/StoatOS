@@ -189,6 +189,33 @@ pub fn first_visible_crumb(widths: &[i32], gap: i32, avail: i32) -> usize {
     start.min(widths.len().saturating_sub(1))
 }
 
+/// Searches `(title, body)` topics for every whitespace-separated word of
+/// `query` (case-insensitive). Returns topic indices, best first: a word in the
+/// title counts five times a word in the body, and ties keep document order. An
+/// empty query returns every topic in order.
+pub fn search_topics(topics: &[(&str, &str)], query: &str) -> Vec<usize> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut scored: Vec<(usize, usize)> = Vec::new();
+    for (index, (title, body)) in topics.iter().enumerate() {
+        let mut score = 0;
+        let mut all = true;
+        for word in &words {
+            let in_title = find_all(title, word, true).len();
+            let in_body = find_all(body, word, true).len();
+            if in_title + in_body == 0 {
+                all = false;
+                break;
+            }
+            score += in_title * 5 + in_body.min(5);
+        }
+        if all {
+            scored.push((score, index));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, index)| index).collect()
+}
+
 /// Splits one logical line into display rows of at most `cols` characters
 /// (plus one trailing space that may hang past the edge), breaking after
 /// spaces where a word fits and in the middle of a word only when the word
@@ -357,6 +384,20 @@ mod tests {
         assert_eq!(first_visible_crumb(&widths, 10, 149), 3);
         assert_eq!(first_visible_crumb(&widths, 10, 5), 3, "the current folder always stays");
         assert_eq!(first_visible_crumb(&[], 10, 100), 0);
+    }
+
+    #[test]
+    fn topic_search_ranks_titles_and_needs_every_word() {
+        let topics = [
+            ("Files", "Browse folders. Copy and paste files."),
+            ("Terminal", "Run commands. Files can be listed with ls."),
+            ("Notes", "Edit text"),
+        ];
+        assert_eq!(search_topics(&topics, ""), [0, 1, 2]);
+        assert_eq!(search_topics(&topics, "files"), [0, 1], "a title match ranks first");
+        assert_eq!(search_topics(&topics, "FILES ls"), [1]);
+        assert_eq!(search_topics(&topics, "files zebra"), Vec::<usize>::new());
+        assert_eq!(search_topics(&topics, "  edit  "), [2]);
     }
 
     #[test]

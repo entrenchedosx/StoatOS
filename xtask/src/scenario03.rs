@@ -551,11 +551,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     std::thread::sleep(Duration::from_millis(80));
     d.qmp.mouse_button("left", false)?;
     d.expect("closing a window during a drag releases the pointer grab", mark, &format!("wm: close window {settings}"));
-    d.expect(
-        "the window manager logs the grab release for the closed owner",
-        mark,
-        &format!("wm: pointer grab released: owner window {settings} closed"),
-    );
+    // The close can land after the button was released (the grab then ended normally); the close
+    // path logs "pointer grab released" only when it had to cancel one, so that is not required.
     focus(&mut d, files)?;
     d.click_at(files_row(&d, files, cancel)?)?;
     std::thread::sleep(Duration::from_millis(150));

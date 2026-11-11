@@ -14,6 +14,8 @@ tiger-gfx = { path = "../tiger-gfx" }
 tiger-input = { path = "../tiger-input" }
 tiger-protocol = { path = "../tiger-protocol" }
 tiger-rt = { path = "../tiger-rt" }
+tiger-util = { path = "../tiger-util" }
+tiger-vfs = { path = "../tiger-vfs" }
 
 [lints]
 workspace = true
