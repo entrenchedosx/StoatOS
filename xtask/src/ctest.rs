@@ -70,6 +70,7 @@ const FIRST_BOOT: &[&str] = &[
     "zlib-example",
     "minigzip-files",
     "minigzip-streams",
+    "nspr",
     "persistence-written",
 ];
 
@@ -157,6 +158,10 @@ pub fn run(opts: &Options) -> Result<()> {
     let programs = cbuild::build_programs(&toolchain, &libc)?;
     let mut extra: Vec<(String, PathBuf)> = programs;
     extra.extend(crate::cports::build_all(&toolchain, &libc)?);
+    // Genuine Mozilla NSPR is part of the normal C gate: the guest runs its own
+    // NSPR test executable, and the host reads the guest's summary line.
+    let (_nspr_archive, nspr_test) = crate::nspr::build(&toolchain, &libc)?;
+    extra.push(("c-nsprtest".to_string(), nspr_test));
     let image = crate::build_image_with_apps(opts.release, &[], None, &extra, &["c-runner".to_string()], Some("tigeros-ctest.img"))?;
 
     let evidence = evidence_dir();

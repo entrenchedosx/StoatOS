@@ -71,6 +71,12 @@ int sigaction(int number, const struct sigaction *action, struct sigaction *prev
 int sigprocmask(int how, const sigset_t *set, sigset_t *previous);
 int raise(int number);
 int kill(pid_t pid, int number);
+/* TigerOS has process-wide signal disposition and no per-thread delivery:
+ * pthread_kill reports ENOSYS rather than pretending to signal a thread. */
+int pthread_kill(unsigned long thread, int number);
+/* There is no queued per-thread signal state to wait on; sigwait reports
+ * ENOSYS. NSPR's GC suspend path does not use this on TigerOS. */
+int sigwait(const sigset_t *set, int *number);
 
 static inline int sigemptyset(sigset_t *set)
 {

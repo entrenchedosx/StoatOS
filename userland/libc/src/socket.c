@@ -138,6 +138,19 @@ int setsockopt(int fd, int level, int option, const void *value, socklen_t lengt
     return -1;
 }
 
+int getsockopt(int fd, int level, int option, void *value, socklen_t *length)
+{
+    (void)fd;
+    (void)level;
+    (void)option;
+    (void)value;
+    (void)length;
+    /* ABI 1.2 has no GETSOCKOPT call. SO_ERROR in particular must not return a
+     * fabricated 0: a nonblocking connect could have failed. */
+    errno = ENOPROTOOPT;
+    return -1;
+}
+
 int poll(struct pollfd *fds, nfds_t count, int timeout_ms)
 {
     if (!fds && count) {

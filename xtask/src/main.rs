@@ -11,6 +11,7 @@ mod image;
 mod limine;
 mod native;
 mod nettest;
+mod nspr;
 mod prune;
 mod qemu;
 mod scenario;
@@ -47,6 +48,7 @@ COMMANDS:
     cbuild      Build the C library and C programs with clang and lld
     cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
+    nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
@@ -185,6 +187,7 @@ fn real_main() -> Result<()> {
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
         }),
+        "nspr" => nspr::run(&nspr::Options { tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) }),
         "ctest" => ctest::run(&ctest::Options {
             release: opts.release,
             tcg: opts.tcg,

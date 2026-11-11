@@ -18,6 +18,11 @@ __BEGIN_DECLS
 #define O_NONBLOCK 04000
 #define O_DIRECTORY 0200000
 #define O_CLOEXEC 02000000
+/* Synchronous writes are not a kernel feature: open() refuses O_SYNC with
+ * EOPNOTSUPP rather than accepting a flag that would not flush anything. */
+#define O_SYNC 04010000
+#define O_FSYNC O_SYNC
+#define O_DSYNC 010000
 
 #define F_DUPFD 0
 #define F_GETFD 1
@@ -25,6 +30,24 @@ __BEGIN_DECLS
 #define F_GETFL 3
 #define F_SETFL 4
 #define FD_CLOEXEC 1
+
+/* POSIX record locking is declared so portable software compiles. The kernel
+ * has no record-lock manager, so fcntl(F_SETLK/F_SETLKW) fails with EINVAL
+ * instead of reporting a lock that does not exist. */
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
+#define F_SETLK 6
+#define F_SETLKW 7
+#define F_GETLK 5
+
+struct flock {
+    short l_type;
+    short l_whence;
+    off_t l_start;
+    off_t l_len;
+    pid_t l_pid;
+};
 
 int open(const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);

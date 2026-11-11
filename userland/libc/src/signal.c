@@ -72,3 +72,17 @@ int raise(int number)
 {
     return kill(getpid(), number);
 }
+
+int pthread_kill(unsigned long thread, int number)
+{
+    (void)thread;
+    (void)number;
+    return ENOSYS;
+}
+
+int sigwait(const sigset_t *set, int *number)
+{
+    (void)set;
+    (void)number;
+    return ENOSYS;
+}

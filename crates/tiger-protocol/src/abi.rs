@@ -636,7 +636,7 @@ mod tests {
         let mut generation = 0u32;
         for _ in 0..=(net::SOCKET_GENERATION_MASK as u64 * 2 + 8) {
             generation = net::next_socket_generation(generation);
-            assert!(generation >= 1 && generation <= net::SOCKET_GENERATION_MASK);
+            assert!((1..=net::SOCKET_GENERATION_MASK).contains(&generation));
             for slot in [0u32, 0xff] {
                 assert_eq!((generation << 8 | slot) & 0x8000_0000, 0, "generation {generation:#x} aliases the AF_UNIX flag");
             }

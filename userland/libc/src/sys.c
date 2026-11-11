@@ -52,6 +52,12 @@ int pipe(int fds[2])
 
 int open(const char *path, int flags, ...)
 {
+    if (flags & O_SYNC) {
+        /* There is no per-descriptor synchronous-write mode. Returning success
+         * while not flushing would be a false guarantee. */
+        errno = EOPNOTSUPP;
+        return -1;
+    }
     return (int)__tiger_result(SYS(TIGER_SYS_OPEN, path, strlen(path), flags, 0));
 }
 
@@ -261,6 +267,7 @@ int sched_yield(void)
 long sysconf(int name)
 {
     switch (name) {
+    case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN:
         return 1; /* the kernel runs on one CPU */
     case _SC_PAGESIZE:

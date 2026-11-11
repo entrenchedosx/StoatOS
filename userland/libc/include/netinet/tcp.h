@@ -1,0 +1,27 @@
+#ifndef _NETINET_TCP_H
+#define _NETINET_TCP_H
+
+#include <tiger/cdefs.h>
+__BEGIN_DECLS
+
+/* TCP option numbers understood by the socket-option source. The TigerOS
+ * kernel's setsockopt supports only SOL_SOCKET timeouts and SO_REUSEADDR, so
+ * setting any TCP option reports ENOPROTOOPT rather than pretending to change
+ * transport behaviour. */
+#define TCP_NODELAY 1
+#define TCP_MAXSEG 2
+#define TCP_CORK 3
+#define TCP_KEEPIDLE 4
+#define TCP_KEEPINTVL 5
+#define TCP_KEEPCNT 6
+#define TCP_SYNCNT 7
+#define TCP_LINGER2 8
+#define TCP_DEFER_ACCEPT 9
+#define TCP_WINDOW_CLAMP 10
+#define TCP_INFO 11
+#define TCP_QUICKACK 12
+
+
+__END_DECLS
+
+#endif
