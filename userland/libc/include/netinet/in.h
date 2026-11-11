@@ -26,6 +26,13 @@ struct sockaddr_in {
     unsigned char sin_zero[8];
 };
 
+/* Multicast membership structure. TigerOS has no multicast routing, so the
+ * socket-option calls that use it report ENOPROTOOPT. */
+struct ip_mreq {
+    struct in_addr imr_multiaddr;
+    struct in_addr imr_interface;
+};
+
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 static inline uint16_t tiger_htons(uint16_t value)
 {

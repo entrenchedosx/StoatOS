@@ -21,6 +21,8 @@ __BEGIN_DECLS
 #define _SC_CLK_TCK 2
 #define _SC_OPEN_MAX 4
 #define _SC_PAGESIZE 30
+#define _SC_PAGE_SIZE _SC_PAGESIZE
+#define _SC_NPROCESSORS_CONF 83
 #define _SC_NPROCESSORS_ONLN 84
 
 extern char **environ;
@@ -46,6 +48,12 @@ int fsync(int fd);
 int fdatasync(int fd);
 void sync(void);
 pid_t getpid(void);
+uid_t getuid(void);
+uid_t geteuid(void);
+gid_t getgid(void);
+gid_t getegid(void);
+int getpagesize(void);
+int gethostname(char *name, size_t size);
 unsigned int sleep(unsigned int seconds);
 int usleep(useconds_t microseconds);
 _Noreturn void _exit(int status);

@@ -870,6 +870,16 @@ static void test_minigzip_streams(void)
            hash == original, packed_size);
 }
 
+static void test_nspr(void)
+{
+    Capture c;
+    int ran = run("nsprtest", NULL, NULL, NULL, -1, &c) == 0;
+    int ok = ran && c.status == 0 && contains(&c, "nspr: SUMMARY pass=28 fail=0") && contains(&c, "nspr: DONE");
+    char why[300];
+    explain(&c, why, sizeof why);
+    report("nspr", ok, "%s", why);
+}
+
 static void test_persistence(void)
 {
     int exists = access(PERSIST_FILE, F_OK) == 0;
@@ -971,6 +981,7 @@ int main(void)
         test_zlib_example();
         test_minigzip_files();
         test_minigzip_streams();
+        test_nspr();
         test_persistence();
     }
     printf("ctest: SUMMARY pass=%d fail=%d\n", passed, failed);

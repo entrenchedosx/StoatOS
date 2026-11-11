@@ -21,6 +21,17 @@ struct sockaddr {
 
 #define AF_UNIX 1
 #define AF_INET 2
+
+/* Protocol-family aliases; POSIX software uses both spellings. */
+#define PF_UNSPEC AF_UNSPEC
+#define PF_UNIX AF_UNIX
+#define PF_INET AF_INET
+#define PF_INET6 AF_INET6
+
+/* Defined for source compatibility and for portable address-formatting code.
+ * TigerOS has no IPv6 stack: socket(AF_INET6, ...) is refused by the kernel with
+ * EAFNOSUPPORT and no IPv6 address can be resolved or connected. */
+#define AF_INET6 10
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
 #define SOCK_RAW 3
@@ -33,8 +44,17 @@ struct sockaddr {
 #define SOL_SOCKET 1
 #define SO_REUSEADDR 2
 #define SO_ERROR 4
+#define SO_SNDBUF 7
+#define SO_RCVBUF 8
+#define SO_KEEPALIVE 9
+#define SO_LINGER 13
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
+
+struct linger {
+    int l_onoff;
+    int l_linger;
+};
 
 #define SHUT_RD 0
 #define SHUT_WR 1
@@ -104,6 +124,9 @@ int shutdown(int fd, int how);
 int getsockname(int fd, struct sockaddr *address, socklen_t *length);
 int getpeername(int fd, struct sockaddr *address, socklen_t *length);
 int setsockopt(int fd, int level, int option, const void *value, socklen_t length);
+/* The kernel does not expose getsockopt. Calling it reports ENOPROTOOPT; it
+ * never invents SO_ERROR success for a connection that may have failed. */
+int getsockopt(int fd, int level, int option, void *value, socklen_t *length);
 
 
 __END_DECLS
