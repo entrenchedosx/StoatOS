@@ -7,3 +7,6 @@
 Cargo.lock.bak
 .vscode/
 .idea/
+.freebuff/
+# Local Minecraft profile and save data, not TigerMC source.
+/TigerMC/%USERPROFILE%/
