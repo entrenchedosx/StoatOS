@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "tigerweb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "png",
@@ -912,11 +912,11 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "tigerweb-css"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tigerweb-core",
  "tigerweb-dom",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "minifb",
  "tigerweb",
@@ -940,14 +940,14 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-dom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tigerweb-core",
 ]
 
 [[package]]
 name = "tigerweb-html"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tigerweb-core",
  "tigerweb-dom",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-layout"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tigerweb-core",
  "tigerweb-css",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustls",
  "tigerweb-core",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tigerweb-core",
  "tigerweb-url",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tigerweb-core",
  "tigerweb-css",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-security"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tigerweb-core",
  "tigerweb-url",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "tigerweb-url"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "tinytemplate"

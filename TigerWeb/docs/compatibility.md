@@ -35,9 +35,9 @@ the crate unit tests and end-to-end pipeline tests.
 | 12 | RFC 3986 relative/network-path resolution; active schemes rejected | URL |
 | 13 | Strict policy blocks file, loopback and private destinations | Security |
 
-All 13 pass in the 0.1 tree. The general workspace suite also covers parsing,
-limits, HTTP framing, redirects, TLS configuration, rendering and the full
-pipeline; see the README test summary.
+All 13 pass in the 0.2 tree. The general workspace suite also covers parsing,
+limits, HTTP framing, redirects, TLS configuration, rendering, link hit-testing,
+resource concurrency/caching and the full pipeline; see the README test summary.
 
 ## Resource-loading evidence
 
@@ -47,7 +47,7 @@ External resources have a separate loopback-only integration suite:
 cargo test -p tigerweb --test resources
 ```
 
-The six checks use a local HTTP server (`127.0.0.1:0`) and assert through the
+The eight checks use a local HTTP server (`127.0.0.1:0`) and assert through the
 public `Engine::load` API:
 
 | Check | Observable result |
@@ -58,6 +58,8 @@ public `Engine::load` API:
 | Oversized stylesheet | The CSS/subresource byte limit skips the sheet; the page still renders |
 | Subresource budget | Count/total-byte limits stop further fetches without aborting the document |
 | PNG image | Bytes are fetched, decoded, laid out as a replaced box and rasterized into the surface |
+| Duplicate image URL | One fetch and one decoded `Arc<ImageData>` are shared by both image elements |
+| Redirected stylesheet | The redirect is followed, the final URL is recorded, and the redirected CSS applies |
 
 These are regression checks for the subset above. They are not WPT results and
 say nothing about modern-site compatibility.
@@ -71,7 +73,7 @@ This is a functional matrix, not a conformance percentage.
 | HTML | elements, attributes, text, comments, doctype, entities, raw text/RCDATA, implicit structure, common auto-closing, basic recovery | full HTML5 insertion modes, adoption agency, foster parenting, templates, foreign content, forms, scripting |
 | CSS syntax | rules, declarations, type/class/ID selectors, descendant/child combinators, specificity, cascade, inheritance, `!important`, UA sheet | attribute/pseudo selectors, pseudo-elements, media queries, custom properties, animations, layers, `@import` |
 | CSS properties | `display`, `color`, `background-color`, `font-size`, `width`, `height`, `margin`, `padding`, `text-decoration` | borders, backgrounds, positioning, flex/grid, tables, transforms, transitions |
-| External resources | `<link rel=stylesheet>` fetched and cascaded in document order; `<img src>` PNG fetched, decoded and painted; RFC 3986/`<base>` resolution; per-resource failure diagnostics and budgets | CSS `url()`/`@import`, JPEG/GIF/WebP/SVG, `srcset`/`<picture>`, caching, cancellation, media-query-gated loading |
+| External resources | `<link rel=stylesheet>` cascaded in document order; `<img src>` PNG decoded and painted; bounded parallel fetch, per-document URL dedupe, redirect final URLs, RFC 3986/`<base>` resolution, per-resource failure diagnostics and budgets | CSS `url()`/`@import`, JPEG/GIF/WebP/SVG, `srcset`/`<picture>`, cross-page caching, forced cancellation, media-query-gated loading |
 | Layout | block flow, inline text wrapping, margin collapsing, padding, auto/fixed dimensions, block replaced images, vertical scrolling | inline formatting contexts in full, inline image alignment, floats, tables, flex/grid, writing modes, fragmentation |
 | Rendering | rectangles, text, clipping, underlines, alpha, nearest-neighbour image scaling | filters, transforms, compositing, image interpolation, font shaping/loading |
 | URL | http/https/file, percent encoding, IPv4/IPv6 hosts, dot segments, relative resolution | IDNA, `data:`, `blob:`, `about:`, custom schemes |
@@ -80,7 +82,7 @@ This is a functional matrix, not a conformance percentage.
 
 ## Why WPT is not integrated yet
 
-Most WPT tests require a JavaScript-capable harness and DOM APIs. TigerWeb 0.1
+Most WPT tests require a JavaScript-capable harness and DOM APIs. TigerWeb 0.2
 has no scripting engine, so running those tests would produce meaningless
 failures or skipped results. Cherry-picking a handful of JavaScript-free tests
 and calling it "WPT compliance" would misrepresent progress.

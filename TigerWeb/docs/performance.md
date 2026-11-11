@@ -26,6 +26,10 @@ Corpus:
   1180x800 viewport with the bundled bitmap font.
 - `pipeline_parse_style_layout`: parse + style + layout from scratch for the
   sample.
+- `link_hit_test_sample`: layout hit-test and relative URL resolution for the
+  sample's `example.com` link.
+- `navigation_load_sample_file`: `Engine::load` from an in-memory `file:` source,
+  measuring file read + HTML parse + style + layout. Network/TLS is excluded.
 
 ## Results
 
@@ -40,6 +44,8 @@ interval. Medians are bold.
 | `css_ua_stylesheet_lookup` | 1.088 ns | **1.106 ns** | 1.124 ns |
 | `layout_sample_1180x800` | 17.85 µs | **18.19 µs** | 18.56 µs |
 | `pipeline_parse_style_layout` | 119.10 µs | **122.59 µs** | 126.26 µs |
+| `link_hit_test_sample` | 506.57 ns | **520.31 ns** | 532.56 ns |
+| `navigation_load_sample_file` | 155.55 µs | **158.44 µs** | 161.28 µs |
 
 Raw Criterion output is reproducible with the command above. Individual runs
 vary with host load and CPU frequency; a previous run of the same code measured
@@ -57,15 +63,30 @@ constants.
   500-node case), but the benchmark is too small to establish asymptotic claims.
 - The UA stylesheet access benchmark (1.1 ns) only measures returning a reference
   to a cached stylesheet, not selector matching.
+- Link hit-testing plus relative URL resolution is about 0.52 µs on the sample.
+  This is the per-frame hover cost for one pointer position, not a full-page
+  hit-test benchmark.
+- File navigation through the complete engine path is about 158 µs for this
+  3.1 KiB sample on this host. It is a local, in-memory-file measurement and
+  excludes DNS, TCP, TLS and HTTP latency.
 
 These results demonstrate that the foundation has no accidental super-linear
 behavior on this small page. They are **not** claims about large real-world
 documents, complex selector sets, font shaping, image-heavy pages, JavaScript,
 network throughput, memory usage or idle CPU.
 
+## Memory and redraw checks
+
+- A loopback test with two `<img>` elements pointing at the same URL verifies
+  that one body/decode is performed and both DOM nodes share the same
+  `Arc<ImageData>` allocation.
+- A headless desktop test verifies that an unchanged hover position does not set
+  the redraw flag, and that clearing an already-empty hover state is a no-op.
+- These are behavioral checks, not allocator or RSS measurements.
+
 ## What is not measured
 
-- Memory use per page or per crate.
+- Allocator-level memory use per page or per crate.
 - Idle CPU / power while the desktop window is open.
 - Painting and rasterization throughput (the PNG example is not a benchmark).
 - Large or adversarial documents, CSS selector-heavy pages, and deep trees.
@@ -73,8 +94,8 @@ network throughput, memory usage or idle CPU.
 - TigerOS performance; all numbers are from the Windows host.
 
 Before making production performance claims, add benchmarks for full-page paint,
-large DOM/CSS corpora, memory high-water marks, input-to-paint latency, idle
-resource use and the TigerOS target.
+large DOM/CSS corpora, memory high-water marks, input-to-paint latency, network
+navigation, idle resource use and the TigerOS target.
 
 ## Reproducing
 

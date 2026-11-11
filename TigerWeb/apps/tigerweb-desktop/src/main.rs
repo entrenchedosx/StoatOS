@@ -10,15 +10,16 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
-use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use minifb::{CursorStyle, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
 use tigerweb::core::{Color, Point, Rect, Viewport};
 use tigerweb::css::TextDecoration;
 use tigerweb::layout::ScrollState;
 use tigerweb::platform::{FileSystem, HostFileSystem};
 use tigerweb::render::{rasterize_overlay, BitmapFont, DisplayCommand, DisplayList, Surface};
+use tigerweb::security::redact_url;
 use tigerweb::url::Url;
-use tigerweb::{Engine, EngineConfig, EngineError, Page};
+use tigerweb::{Engine, EngineConfig, EngineError, LinkHit, Page};
 
 const EMBEDDED_SAMPLE: &str = include_str!("../../../examples/sample.html");
 const START_WIDTH: usize = 1180;
@@ -30,6 +31,8 @@ const CHROME_BG: Color = Color::rgb(18, 23, 34);
 const TOOLBAR_BG: Color = Color::rgb(24, 32, 46);
 const STATUS_BG: Color = Color::rgb(15, 20, 28);
 const BUTTON_BG: Color = Color::rgb(52, 64, 84);
+const BUTTON_HOVER: Color = Color::rgb(71, 85, 105);
+const BUTTON_PRESSED: Color = Color::rgb(14, 116, 144);
 const BUTTON_DISABLED: Color = Color::rgb(34, 42, 56);
 const FIELD_BG: Color = Color::rgb(240, 243, 248);
 const TEXT_COLOR: Color = Color::rgb(226, 232, 240);
@@ -39,7 +42,7 @@ const ERROR_COLOR: Color = Color::rgb(220, 38, 38);
 const PAGE_BG: Color = Color::rgb(255, 255, 255);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut window = Window::new("TigerWeb 0.1", START_WIDTH, START_HEIGHT, WindowOptions { resize: true, ..WindowOptions::default() })?;
+    let mut window = Window::new("TigerWeb 0.2", START_WIDTH, START_HEIGHT, WindowOptions { resize: true, ..WindowOptions::default() })?;
 
     let engine =
         Arc::new(Engine::new(EngineConfig::development(Viewport::new(START_WIDTH as f32, (START_HEIGHT - TOOLBAR_H - STATUS_H) as f32))));
@@ -53,6 +56,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let size = window.get_size();
         app.handle_keys(&window);
         app.handle_mouse(&window, size.0, size.1);
+        let cursor = app.desired_cursor();
+        if cursor != app.last_cursor {
+            window.set_cursor_style(cursor);
+            app.last_cursor = cursor;
+        }
         app.poll_load();
         if size != app.last_size {
             app.dirty = true;
@@ -75,10 +83,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+struct LoadJob {
+    generation: u64,
+    receiver: Receiver<Result<Page, EngineError>>,
+}
+
+enum LoadMessage {
+    Finished { generation: u64, page: Result<Box<Page>, EngineError> },
+    Disconnected(u64),
+}
+
+#[derive(Clone)]
 struct HistoryEntry {
     page: Arc<Page>,
     scroll: ScrollState,
     address: String,
+}
+
+#[derive(Clone, Copy)]
+struct Scrollbar {
+    track: Rect,
+    thumb: Rect,
+    max_scroll: f32,
 }
 
 struct App {
@@ -88,16 +114,28 @@ struct App {
     scroll: ScrollState,
     history: Vec<HistoryEntry>,
     index: usize,
-    pending: Option<Receiver<Result<Page, EngineError>>>,
+    pending: Option<LoadJob>,
+    pending_fragment: Option<String>,
+    /// Incremented whenever a navigation starts or is cancelled. A result from
+    /// an older job can never replace a newer page.
+    generation: u64,
     loading: Option<String>,
     error: Option<String>,
     address: String,
+    address_caret: usize,
+    address_before_edit: String,
     editing: bool,
     select_all: bool,
     mouse_down: bool,
+    mouse_x: f32,
+    mouse_y: f32,
+    hover_link: Option<Url>,
+    hover_rect: Option<Rect>,
+    scrollbar_drag: Option<f32>,
     dirty: bool,
     last_size: (usize, usize),
     title: String,
+    last_cursor: CursorStyle,
 }
 
 impl App {
@@ -110,15 +148,25 @@ impl App {
             history: Vec::new(),
             index: 0,
             pending: None,
+            pending_fragment: None,
+            generation: 0,
             loading: None,
             error: None,
             address: String::new(),
+            address_caret: 0,
+            address_before_edit: String::new(),
             editing: false,
             select_all: false,
             mouse_down: false,
+            mouse_x: -1.0,
+            mouse_y: -1.0,
+            hover_link: None,
+            hover_rect: None,
+            scrollbar_drag: None,
             dirty: true,
             last_size: (0, 0),
-            title: "TigerWeb 0.1".to_string(),
+            title: "TigerWeb 0.2".to_string(),
+            last_cursor: CursorStyle::Arrow,
         }
     }
 
@@ -146,68 +194,101 @@ impl App {
         let url = match resolve_input(input) {
             Ok(url) => url,
             Err(message) => {
+                self.cancel_pending();
                 self.error = Some(message);
                 self.page = None;
-                self.loading = None;
-                self.pending = None;
+                self.set_address(input.to_string());
                 self.editing = false;
+                self.clear_hover();
                 self.title = "TigerWeb - error".to_string();
                 self.dirty = true;
                 return;
             }
         };
 
-        self.address = url.to_string();
+        self.cancel_pending();
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.pending_fragment = url.fragment().map(str::to_string);
+        self.set_address(url.to_string());
         self.loading = Some(url.to_string());
         self.error = None;
         self.editing = false;
+        self.clear_hover();
         self.title = "Loading - TigerWeb".to_string();
-        self.pending = Some(self.engine.clone().load_async(url, self.filesystem.clone()));
+        let receiver = self.engine.clone().load_async(url, self.filesystem.clone());
+        self.pending = Some(LoadJob { generation, receiver });
         self.dirty = true;
     }
 
+    fn cancel_pending(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = None;
+        self.pending_fragment = None;
+        self.loading = None;
+        if self.title == "Loading - TigerWeb" {
+            self.title = "TigerWeb 0.2".to_string();
+        }
+    }
+
     fn poll_load(&mut self) {
-        let Some(receiver) = &self.pending else {
+        let received = self.pending.as_ref().and_then(|job| match job.receiver.try_recv() {
+            Ok(result) => Some(LoadMessage::Finished { generation: job.generation, page: result.map(Box::new) }),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(LoadMessage::Disconnected(job.generation)),
+        });
+        let Some(received) = received else {
             return;
         };
-        match receiver.try_recv() {
-            Ok(Ok(page)) => {
-                self.finish_page(page);
-                self.pending = None;
-            }
-            Ok(Err(err)) => {
+        self.pending = None;
+        match received {
+            LoadMessage::Finished { generation, page } if generation == self.generation => match page {
+                Ok(page) => self.finish_page(*page),
+                Err(err) => {
+                    self.loading = None;
+                    self.page = None;
+                    self.error = Some(err.to_string());
+                    self.title = "TigerWeb - error".to_string();
+                    self.clear_hover();
+                    self.dirty = true;
+                }
+            },
+            LoadMessage::Disconnected(generation) if generation == self.generation => {
                 self.loading = None;
-                self.pending = None;
-                self.page = None;
-                self.error = Some(err.to_string());
+                self.error = Some("the loading task ended unexpectedly".to_string());
                 self.title = "TigerWeb - error".to_string();
                 self.dirty = true;
             }
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                self.loading = None;
-                self.pending = None;
-                self.error = Some("the loading task ended unexpectedly".to_string());
-                self.dirty = true;
-            }
+            // A superseded job must not replace a newer page or error state.
+            _ => {}
         }
     }
 
     fn finish_page(&mut self, page: Page) {
-        let address = page.url.as_ref().map(|url| url.to_string()).unwrap_or_else(|| "tigerweb:sample".to_string());
+        let fragment = self.pending_fragment.take();
+        let mut address = page.url.as_ref().map(|url| url.to_string()).unwrap_or_else(|| "tigerweb:sample".to_string());
+        if let (Some(url), Some(fragment)) = (page.url.as_ref(), fragment.as_ref()) {
+            address = url.with_fragment(Some(fragment.clone())).to_string();
+        }
         let page = Arc::new(page);
         self.page = Some(page.clone());
         self.scroll = ScrollState::default();
+        if let Some(fragment) = fragment.as_deref() {
+            if let Some(offset) = self.engine.anchor_scroll_y(&page, fragment) {
+                self.scroll.scroll_to(offset, &page.layout);
+            }
+        }
         self.error = None;
         self.loading = None;
         self.editing = false;
+        self.set_address(address.clone());
+        self.clear_hover();
 
         if !self.history.is_empty() {
             self.history.truncate(self.index + 1);
         }
-        self.history.push(HistoryEntry { page: page.clone(), scroll: ScrollState::default(), address: address.clone() });
+        self.history.push(HistoryEntry { page: page.clone(), scroll: self.scroll, address });
         self.index = self.history.len() - 1;
-        self.address = address;
         self.title = format!("{} - TigerWeb", page.title.clone().unwrap_or_else(|| "Untitled".to_string()));
         self.dirty = true;
     }
@@ -216,6 +297,7 @@ impl App {
         if self.index == 0 {
             return;
         }
+        self.cancel_pending();
         self.save_current_scroll();
         self.index -= 1;
         self.restore_history();
@@ -225,6 +307,7 @@ impl App {
         if self.index + 1 >= self.history.len() {
             return;
         }
+        self.cancel_pending();
         self.save_current_scroll();
         self.index += 1;
         self.restore_history();
@@ -237,17 +320,46 @@ impl App {
     }
 
     fn restore_history(&mut self) {
-        if let Some(entry) = self.history.get(self.index) {
-            self.page = Some(entry.page.clone());
+        if let Some(entry) = self.history.get(self.index).cloned() {
+            self.page = Some(entry.page);
             self.scroll = entry.scroll;
-            self.address = entry.address.clone();
+            self.set_address(entry.address);
             self.error = None;
             self.loading = None;
             self.editing = false;
+            self.clear_hover();
             if let Some(page) = &self.page {
                 self.scroll.clamp(&page.layout);
                 self.title = format!("{} - TigerWeb", page.title.clone().unwrap_or_else(|| "Untitled".to_string()));
             }
+            if self.last_size.0 > 0 {
+                let page_height = self.page_viewport_height(self.last_size.1) as usize;
+                if self
+                    .page
+                    .as_ref()
+                    .map(|page| {
+                        page.viewport.width != self.last_size.0 as f32
+                            || page.viewport.height != self.page_viewport_height(self.last_size.1)
+                    })
+                    .unwrap_or(false)
+                {
+                    self.reflow(self.last_size.0, page_height);
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn set_address(&mut self, address: String) {
+        self.address = address;
+        self.address_caret = self.address.chars().count();
+        self.select_all = false;
+    }
+
+    fn clear_hover(&mut self) {
+        if self.hover_link.is_some() || self.hover_rect.is_some() {
+            self.hover_link = None;
+            self.hover_rect = None;
             self.dirty = true;
         }
     }
@@ -263,7 +375,238 @@ impl App {
     fn scroll_by(&mut self, delta: f32) {
         if let Some(page) = &self.page {
             self.scroll.scroll_by(delta, &page.layout);
+            self.save_current_scroll();
             self.dirty = true;
+            if self.last_size.0 > 0 {
+                self.update_hover(self.mouse_x, self.mouse_y, self.last_size.0, self.last_size.1);
+            }
+        }
+    }
+
+    fn begin_address_edit(&mut self, select_all: bool) {
+        if !self.editing {
+            self.address_before_edit = self.address.clone();
+        }
+        self.editing = true;
+        self.select_all = select_all;
+        self.address_caret = if select_all { 0 } else { self.address.chars().count() };
+        self.dirty = true;
+    }
+
+    fn cancel_address_edit(&mut self) {
+        self.editing = false;
+        self.select_all = false;
+        self.address = self.address_before_edit.clone();
+        self.address_caret = self.address.chars().count();
+        self.dirty = true;
+    }
+
+    fn address_byte_index(&self, char_index: usize) -> usize {
+        self.address.char_indices().nth(char_index).map(|(index, _)| index).unwrap_or(self.address.len())
+    }
+
+    fn move_address_caret(&mut self, delta: isize) {
+        let length = self.address.chars().count();
+        self.address_caret = if self.select_all {
+            if delta < 0 {
+                0
+            } else {
+                length
+            }
+        } else {
+            (self.address_caret as isize + delta).clamp(0, length as isize) as usize
+        };
+        self.select_all = false;
+        self.dirty = true;
+    }
+
+    fn move_address_caret_to(&mut self, char_index: usize) {
+        self.address_caret = char_index.min(self.address.chars().count());
+        self.select_all = false;
+        self.dirty = true;
+    }
+
+    fn insert_address_char(&mut self, ch: char) {
+        if self.select_all {
+            self.address.clear();
+            self.address_caret = 0;
+            self.select_all = false;
+        }
+        let index = self.address_byte_index(self.address_caret);
+        self.address.insert(index, ch);
+        self.address_caret += 1;
+        self.dirty = true;
+    }
+
+    fn backspace_address(&mut self) {
+        if self.select_all {
+            self.address.clear();
+            self.address_caret = 0;
+            self.select_all = false;
+            self.dirty = true;
+            return;
+        }
+        if self.address_caret == 0 {
+            return;
+        }
+        let start = self.address_byte_index(self.address_caret - 1);
+        let end = self.address_byte_index(self.address_caret);
+        self.address.replace_range(start..end, "");
+        self.address_caret -= 1;
+        self.dirty = true;
+    }
+
+    fn delete_address(&mut self) {
+        if self.select_all {
+            self.address.clear();
+            self.address_caret = 0;
+            self.select_all = false;
+            self.dirty = true;
+            return;
+        }
+        if self.address_caret >= self.address.chars().count() {
+            return;
+        }
+        let start = self.address_byte_index(self.address_caret);
+        let end = self.address_byte_index(self.address_caret + 1);
+        self.address.replace_range(start..end, "");
+        self.dirty = true;
+    }
+
+    fn link_at_screen(&self, x: f32, y: f32, width: usize, height: usize) -> Option<LinkHit> {
+        let page = self.page.as_ref()?;
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let page_bottom = height.saturating_sub(STATUS_H) as f32;
+        if y < TOOLBAR_H as f32 || y >= page_bottom || x < 0.0 {
+            return None;
+        }
+        let page_height = height.saturating_sub(TOOLBAR_H + STATUS_H).max(1);
+        if let Some(scrollbar) = self.scrollbar(width, page_height) {
+            let scrollbar_hit = Rect::new(scrollbar.track.x - 6.0, scrollbar.track.y, scrollbar.track.width + 12.0, scrollbar.track.height);
+            if scrollbar_hit.contains_point(Point::new(x, y)) {
+                return None;
+            }
+        }
+        let document_point = Point::new(x, y - TOOLBAR_H as f32 + self.scroll.offset_y);
+        self.engine.link_at(page, document_point)
+    }
+
+    fn update_hover(&mut self, x: f32, y: f32, width: usize, height: usize) {
+        let hit = self.link_at_screen(x, y, width, height);
+        let url = hit.as_ref().map(|hit| hit.url.clone());
+        let rect = hit.as_ref().map(|hit| hit.rect);
+        if self.hover_link != url || self.hover_rect != rect {
+            self.hover_link = url;
+            self.hover_rect = rect;
+            self.dirty = true;
+        }
+    }
+
+    fn desired_cursor(&self) -> CursorStyle {
+        if self.editing {
+            CursorStyle::Ibeam
+        } else if self.hover_link.is_some() {
+            CursorStyle::OpenHand
+        } else {
+            CursorStyle::Arrow
+        }
+    }
+
+    fn follow_link(&mut self, url: Url) {
+        if let Some(page) = self.page.clone() {
+            if let Some(current) = page.url.as_ref() {
+                if current.without_fragment() == url.without_fragment() {
+                    if let Some(fragment) = url.fragment() {
+                        if fragment.is_empty() {
+                            self.scroll.scroll_to(0.0, &page.layout);
+                        } else if let Some(offset) = self.engine.anchor_scroll_y(&page, fragment) {
+                            self.scroll.scroll_to(offset, &page.layout);
+                        }
+                        let target = url.to_string();
+                        self.set_address(target.clone());
+                        if let Some(entry) = self.history.get_mut(self.index) {
+                            entry.address = target;
+                        }
+                        self.save_current_scroll();
+                        self.dirty = true;
+                        return;
+                    }
+                }
+            }
+        }
+        self.navigate(&url.to_string());
+    }
+
+    fn scrollbar(&self, width: usize, page_height: usize) -> Option<Scrollbar> {
+        self.page.as_ref().and_then(|page| scrollbar_for(page, self.scroll, width, page_height))
+    }
+
+    fn drag_scrollbar(&mut self, y: f32, width: usize, page_height: usize) {
+        let Some(grab) = self.scrollbar_drag else {
+            return;
+        };
+        let Some(page) = self.page.clone() else {
+            return;
+        };
+        let Some(scrollbar) = scrollbar_for(&page, self.scroll, width, page_height) else {
+            return;
+        };
+        let offset = scrollbar_offset_for_y(&scrollbar, y - grab);
+        self.scroll.scroll_to(offset, &page.layout);
+        self.save_current_scroll();
+        self.dirty = true;
+    }
+
+    fn try_scrollbar_click(&mut self, x: f32, y: f32, width: usize, page_height: usize) -> bool {
+        let Some(page) = self.page.clone() else {
+            return false;
+        };
+        let Some(scrollbar) = scrollbar_for(&page, self.scroll, width, page_height) else {
+            return false;
+        };
+        let hit_area = Rect::new(scrollbar.track.x - 6.0, scrollbar.track.y, scrollbar.track.width + 12.0, scrollbar.track.height);
+        if !hit_area.contains_point(Point::new(x, y)) {
+            return false;
+        }
+        let grab = if scrollbar.thumb.contains_point(Point::new(x, y)) { y - scrollbar.thumb.y } else { scrollbar.thumb.height / 2.0 };
+        self.scrollbar_drag = Some(grab.clamp(0.0, scrollbar.thumb.height.max(1.0)));
+        self.drag_scrollbar(y, width, page_height);
+        true
+    }
+
+    fn click_at(&mut self, x: f32, y: f32, width: usize, height: usize) {
+        let point = Point::new(x, y);
+        if back_rect().contains_point(point) {
+            self.go_back();
+            return;
+        }
+        if forward_rect().contains_point(point) {
+            self.go_forward();
+            return;
+        }
+        if go_rect(width as f32).contains_point(point) {
+            let address = self.address.clone();
+            self.navigate(&address);
+            return;
+        }
+        if address_rect(width as f32).contains_point(point) {
+            self.begin_address_edit(true);
+            return;
+        }
+        if y <= TOOLBAR_H as f32 || y >= height.saturating_sub(STATUS_H) as f32 {
+            return;
+        }
+        let page_height = height.saturating_sub(TOOLBAR_H + STATUS_H).max(1);
+        if self.try_scrollbar_click(x, y, width, page_height) {
+            return;
+        }
+        self.editing = false;
+        self.select_all = false;
+        self.dirty = true;
+        if let Some(hit) = self.link_at_screen(x, y, width, height) {
+            self.follow_link(hit.url);
         }
     }
 
@@ -280,14 +623,28 @@ impl App {
 
         for key in pressed {
             if control && key == Key::L {
-                self.editing = true;
+                self.begin_address_edit(true);
+                continue;
+            }
+            if control && key == Key::A && self.editing {
                 self.select_all = true;
+                self.address_caret = 0;
                 self.dirty = true;
                 continue;
             }
             if key == Key::Escape {
-                self.editing = false;
-                self.dirty = true;
+                if self.editing {
+                    self.cancel_address_edit();
+                } else if self.pending.is_some() {
+                    self.cancel_pending();
+                    self.title = self
+                        .page
+                        .as_ref()
+                        .and_then(|page| page.title.clone())
+                        .map(|title| format!("{title} - TigerWeb"))
+                        .unwrap_or_else(|| "TigerWeb 0.2".to_string());
+                    self.dirty = true;
+                }
                 continue;
             }
             if key == Key::Enter {
@@ -297,28 +654,15 @@ impl App {
             }
             if self.editing {
                 match key {
-                    Key::Backspace => {
-                        if self.select_all {
-                            self.address.clear();
-                            self.select_all = false;
-                        } else {
-                            self.address.pop();
-                        }
-                        self.dirty = true;
-                    }
-                    Key::Delete => {
-                        self.address.clear();
-                        self.select_all = false;
-                        self.dirty = true;
-                    }
+                    Key::Backspace => self.backspace_address(),
+                    Key::Delete => self.delete_address(),
+                    Key::Left => self.move_address_caret(-1),
+                    Key::Right => self.move_address_caret(1),
+                    Key::Home => self.move_address_caret_to(0),
+                    Key::End => self.move_address_caret_to(usize::MAX),
                     _ => {
                         if let Some(ch) = key_to_char(key, shift) {
-                            if self.select_all {
-                                self.address.clear();
-                                self.select_all = false;
-                            }
-                            self.address.push(ch);
-                            self.dirty = true;
+                            self.insert_address_char(ch);
                         }
                     }
                 }
@@ -342,32 +686,34 @@ impl App {
         let down = window.get_mouse_down(MouseButton::Left);
         let clicked = down && !self.mouse_down;
         self.mouse_down = down;
-        let width_f = width as f32;
 
         if let Some((x, y)) = position {
+            self.mouse_x = x;
+            self.mouse_y = y;
             let wheel = window.get_scroll_wheel().map(|(_, vertical)| vertical).unwrap_or(0.0);
-            if wheel != 0.0 && y > TOOLBAR_H as f32 && (y as usize) < height - STATUS_H {
+            if wheel != 0.0 && y > TOOLBAR_H as f32 && (y as usize) < height.saturating_sub(STATUS_H) {
                 self.scroll_by(-wheel * 60.0);
             }
 
             if clicked {
-                let point = Point::new(x, y);
-                if back_rect().contains_point(point) {
-                    self.go_back();
-                } else if forward_rect().contains_point(point) {
-                    self.go_forward();
-                } else if go_rect(width_f).contains_point(point) {
-                    let address = self.address.clone();
-                    self.navigate(&address);
-                } else if address_rect(width_f).contains_point(point) {
-                    self.editing = true;
-                    self.select_all = true;
-                    self.dirty = true;
-                } else if y > TOOLBAR_H as f32 && y < (height - STATUS_H) as f32 {
-                    self.editing = false;
-                    self.dirty = true;
-                }
+                self.click_at(x, y, width, height);
             }
+
+            if down && self.scrollbar_drag.is_some() {
+                let page_height = height.saturating_sub(TOOLBAR_H + STATUS_H).max(1);
+                self.drag_scrollbar(y, width, page_height);
+                self.clear_hover();
+            } else {
+                self.update_hover(x, y, width, height);
+            }
+        } else {
+            self.mouse_x = -1.0;
+            self.mouse_y = -1.0;
+            self.clear_hover();
+        }
+
+        if !down {
+            self.scrollbar_drag = None;
         }
     }
 
@@ -437,7 +783,14 @@ impl App {
         list.push(DisplayCommand::PushClip { rect: address_inner });
         let advance = BitmapFont::advance_width(16.0);
         let max_chars = (address_inner.width / advance).floor().max(1.0) as usize;
-        let shown = fit_text(&self.address, max_chars, self.editing);
+        let (shown, caret_chars) = if self.editing {
+            editable_text_window(&self.address, self.address_caret, max_chars)
+        } else {
+            (fit_text(&self.address, max_chars, false), 0)
+        };
+        if self.editing && self.select_all {
+            list.push(DisplayCommand::FillRect { rect: address_inner, color: Color::rgba(56, 189, 248, 70) });
+        }
         list.push(DisplayCommand::DrawText {
             rect: Rect::new(address_inner.x, address_inner.y, address_inner.width, 20.0),
             text: shown.clone(),
@@ -446,10 +799,18 @@ impl App {
             decoration: TextDecoration::None,
         });
         if self.editing {
-            let caret_x = address_inner.x + shown.chars().count() as f32 * advance + 1.0;
+            let caret_x = address_inner.x + caret_chars as f32 * advance + 1.0;
             list.push(DisplayCommand::FillRect { rect: Rect::new(caret_x, address_inner.y, 2.0, 18.0), color: ACCENT });
         }
         list.push(DisplayCommand::PopClip);
+
+        if self.loading.is_some() {
+            list.push(DisplayCommand::FillRect {
+                rect: Rect::new(0.0, TOOLBAR_H as f32 - 3.0, width_f, 3.0),
+                color: Color::rgba(56, 189, 248, 55),
+            });
+            list.push(DisplayCommand::FillRect { rect: Rect::new(0.0, TOOLBAR_H as f32 - 3.0, width_f * 0.28, 3.0), color: ACCENT });
+        }
 
         let title = self.page.as_ref().and_then(|page| page.title.clone()).unwrap_or_else(|| {
             if self.loading.is_some() {
@@ -457,7 +818,7 @@ impl App {
             } else if self.error.is_some() {
                 "Error".to_string()
             } else {
-                "TigerWeb 0.1".to_string()
+                "TigerWeb 0.2".to_string()
             }
         });
         push_text(&mut list, 12.0, 52.0, 13.0, &title, MUTED);
@@ -471,7 +832,7 @@ impl App {
                 format!("Ready - {diagnostics} non-fatal diagnostic(s)")
             }
         } else {
-            "TigerWeb 0.1".to_string()
+            "TigerWeb 0.2".to_string()
         };
         let note_width = text_width(&note, 13.0);
         push_text(
@@ -497,9 +858,21 @@ impl App {
             push_text(&mut list, 24.0, TOOLBAR_H as f32 + 62.0, 15.0, "Loading the start page...", Color::rgb(70, 80, 96));
         }
 
+        if let Some(link_rect) = self.hover_rect {
+            let page_rect = Rect::new(0.0, TOOLBAR_H as f32, width_f, page_height as f32);
+            let screen_rect = link_rect.translate(0.0, TOOLBAR_H as f32 - self.scroll.offset_y);
+            if let Some(visible) = screen_rect.intersection(&page_rect) {
+                list.push(DisplayCommand::FillRect { rect: visible, color: Color::rgba(56, 189, 248, 28) });
+                let bar = Rect::new(visible.x, (visible.bottom() - 2.0).max(page_rect.y), visible.width, 2.0);
+                list.push(DisplayCommand::FillRect { rect: bar, color: Color::rgba(56, 189, 248, 130) });
+            }
+        }
+
         if let Some(page) = &self.page {
             let status = if let Some(url) = &self.loading {
                 format!("Loading {url}")
+            } else if let Some(link) = &self.hover_link {
+                format!("Link: {}", redact_url(link))
             } else {
                 format!(
                     "{}  |  {} CSS px tall  |  scroll {:.0}",
@@ -508,30 +881,43 @@ impl App {
                     self.scroll.offset_y
                 )
             };
+            let max_chars = ((width_f - 24.0) / BitmapFont::advance_width(12.0)).floor().max(8.0) as usize;
+            let status = fit_text(&status, max_chars, false);
             push_text(&mut list, 12.0, (height - STATUS_H) as f32 + 5.0, 12.0, &status, MUTED);
         }
 
-        if let Some(page) = &self.page {
-            let max_scroll = page.layout.max_scroll_y();
-            if max_scroll > 0.0 {
-                let track = Rect::new(width_f - 9.0, TOOLBAR_H as f32 + 2.0, 6.0, page_height as f32 - 4.0);
-                list.push(DisplayCommand::FillRect { rect: track, color: Color::rgba(15, 20, 28, 40) });
-                let visible_ratio = (page_height as f32 / page.layout.document_height()).clamp(0.05, 1.0);
-                let thumb_height = (track.height * visible_ratio).max(24.0);
-                let ratio = (self.scroll.offset_y / max_scroll).clamp(0.0, 1.0);
-                let thumb_y = track.y + ratio * (track.height - thumb_height);
-                list.push(DisplayCommand::FillRect {
-                    rect: Rect::new(track.x, thumb_y, track.width, thumb_height),
-                    color: Color::rgba(56, 189, 248, 170),
-                });
-            }
+        if let Some(scrollbar) = self.scrollbar(width, page_height) {
+            list.push(DisplayCommand::FillRect { rect: scrollbar.track, color: Color::rgba(15, 20, 28, 40) });
+            let hovered = scrollbar.track.contains_point(Point::new(self.mouse_x, self.mouse_y));
+            list.push(DisplayCommand::FillRect {
+                rect: scrollbar.thumb,
+                color: if hovered || self.scrollbar_drag.is_some() {
+                    Color::rgba(125, 211, 252, 220)
+                } else {
+                    Color::rgba(56, 189, 248, 170)
+                },
+            });
         }
 
         list
     }
 
     fn push_button(&self, list: &mut DisplayList, rect: Rect, label: &str, enabled: bool) {
-        list.push(DisplayCommand::FillRect { rect, color: if enabled { BUTTON_BG } else { BUTTON_DISABLED } });
+        let hovered = enabled && rect.contains_point(Point::new(self.mouse_x, self.mouse_y));
+        let pressed = hovered && self.mouse_down;
+        let fill = if pressed {
+            BUTTON_PRESSED
+        } else if hovered {
+            BUTTON_HOVER
+        } else if enabled {
+            BUTTON_BG
+        } else {
+            BUTTON_DISABLED
+        };
+        list.push(DisplayCommand::FillRect { rect, color: fill });
+        if hovered {
+            list.push(DisplayCommand::FillRect { rect: Rect::new(rect.x, rect.bottom() - 2.0, rect.width, 2.0), color: ACCENT });
+        }
         let text_w = text_width(label, 14.0);
         let x = rect.x + ((rect.width - text_w) / 2.0).max(4.0);
         let y = rect.y + ((rect.height - BitmapFont::line_height_for(14.0)) / 2.0).max(0.0);
@@ -571,6 +957,41 @@ fn push_text(list: &mut DisplayList, x: f32, y: f32, font_size: f32, text: &str,
 
 fn text_width(text: &str, font_size: f32) -> f32 {
     text.chars().count() as f32 * BitmapFont::advance_width(font_size)
+}
+
+fn editable_text_window(text: &str, caret: usize, max_chars: usize) -> (String, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return (text.to_string(), caret.min(chars.len()));
+    }
+    let start = chars.len().saturating_sub(max_chars);
+    let shown: String = chars[start..].iter().collect();
+    (shown, caret.saturating_sub(start).min(max_chars))
+}
+
+fn scrollbar_for(page: &Page, scroll: ScrollState, width: usize, page_height: usize) -> Option<Scrollbar> {
+    let max_scroll = page.layout.max_scroll_y();
+    if max_scroll <= 0.0 || page_height == 0 {
+        return None;
+    }
+    let track = Rect::new(width as f32 - 9.0, TOOLBAR_H as f32 + 2.0, 6.0, page_height as f32 - 4.0);
+    if track.height <= 0.0 {
+        return None;
+    }
+    let visible_ratio = (page_height as f32 / page.layout.document_height()).clamp(0.05, 1.0);
+    let thumb_height = (track.height * visible_ratio).max(24.0).min(track.height);
+    let ratio = (scroll.offset_y / max_scroll).clamp(0.0, 1.0);
+    let thumb_y = track.y + ratio * (track.height - thumb_height);
+    Some(Scrollbar { track, thumb: Rect::new(track.x, thumb_y, track.width, thumb_height), max_scroll })
+}
+
+fn scrollbar_offset_for_y(scrollbar: &Scrollbar, thumb_top: f32) -> f32 {
+    let travel = (scrollbar.track.height - scrollbar.thumb.height).max(0.0);
+    if travel <= 0.0 {
+        return 0.0;
+    }
+    let top = thumb_top.clamp(scrollbar.track.y, scrollbar.track.y + travel);
+    ((top - scrollbar.track.y) / travel * scrollbar.max_scroll).clamp(0.0, scrollbar.max_scroll)
 }
 
 fn fit_text(text: &str, max_chars: usize, tail: bool) -> String {
@@ -794,7 +1215,9 @@ mod tests {
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
+    use tigerweb::layout::LayoutKind;
 
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -858,6 +1281,16 @@ mod tests {
 
     fn page_title(app: &App) -> Option<&str> {
         app.page.as_ref().and_then(|page| page.title.as_deref())
+    }
+
+    fn text_line(page: &Page, needle: &str) -> Rect {
+        page.layout
+            .iter()
+            .find_map(|(_, node)| match &node.kind {
+                LayoutKind::Text { lines } => lines.iter().find(|line| line.text.contains(needle)).map(|line| line.rect),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text line containing {needle:?}"))
     }
 
     fn chrome_text(app: &App) -> String {
@@ -981,6 +1414,195 @@ mod tests {
         assert!(app.loading.is_none());
         assert_eq!(app.title, "TigerWeb - error");
         assert!(chrome_text(&app).contains("This page could not be loaded"));
+    }
+
+    #[test]
+    fn clicking_a_link_navigates_to_its_resolved_relative_url() {
+        let dir = TempDir::new();
+        let first = dir.write(
+            "first.html",
+            "<html><head><title>First page</title></head><body><p><a href=\"next.html\">Next page</a></p></body></html>",
+        );
+        dir.write("next.html", "<html><head><title>Next page</title></head><body><p>Arrived</p></body></html>");
+        let mut app = test_app();
+        load_path(&mut app, &first);
+
+        let line = text_line(app.page.as_ref().unwrap(), "Next page");
+        let x = line.x + 2.0;
+        let y = TOOLBAR_H as f32 + line.y + line.height / 2.0;
+        assert!(app.link_at_screen(x, y, 800, 600).is_some(), "link should be hit-testable");
+        app.update_hover(x, y, 800, 600);
+        assert!(app.hover_link.is_some());
+        assert_eq!(app.desired_cursor(), CursorStyle::OpenHand);
+
+        app.click_at(x, y, 800, 600);
+        assert!(app.loading.is_some(), "click should start navigation");
+        wait_for_load(&mut app);
+
+        assert!(app.error.is_none());
+        assert_eq!(page_title(&app), Some("Next page"));
+        assert!(app.can_back());
+        assert!(app.address.ends_with("next.html"));
+    }
+
+    #[test]
+    fn same_document_fragment_link_scrolls_without_reloading() {
+        let dir = TempDir::new();
+        let page_path = dir.write(
+            "fragment.html",
+            "<html><body><p><a href=\"#target\">Jump to target</a></p>\
+             <div style=\"height: 1200px\"></div>\
+             <h2 id=\"target\">Target</h2></body></html>",
+        );
+        let mut app = test_app();
+        load_path(&mut app, &page_path);
+        let line = text_line(app.page.as_ref().unwrap(), "Jump to target");
+        let x = line.x + 2.0;
+        let y = TOOLBAR_H as f32 + line.y + line.height / 2.0;
+
+        app.click_at(x, y, 800, 600);
+
+        assert!(app.pending.is_none(), "fragment navigation should stay on the current document");
+        assert!(app.loading.is_none());
+        assert!(app.scroll.offset_y > 500.0);
+        assert!(app.address.ends_with("#target"));
+    }
+
+    #[test]
+    fn hover_uses_layout_geometry_and_clears_off_link() {
+        let dir = TempDir::new();
+        let page_path = dir.write("hover.html", "<html><body><p><a href=\"/target\">Hover target</a></p><p>Plain text</p></body></html>");
+        let mut app = test_app();
+        load_path(&mut app, &page_path);
+        let line = text_line(app.page.as_ref().unwrap(), "Hover target");
+        let x = line.x + 2.0;
+        let y = TOOLBAR_H as f32 + line.y + line.height / 2.0;
+
+        app.update_hover(x, y, 800, 600);
+        assert!(app.hover_link.is_some());
+        assert!(app.hover_rect.is_some());
+        assert_eq!(app.desired_cursor(), CursorStyle::OpenHand);
+
+        app.update_hover(400.0, 500.0, 800, 600);
+        assert!(app.hover_link.is_none());
+        assert_eq!(app.desired_cursor(), CursorStyle::Arrow);
+
+        app.begin_address_edit(true);
+        assert_eq!(app.desired_cursor(), CursorStyle::Ibeam);
+    }
+
+    #[test]
+    fn unchanged_hover_state_does_not_request_unnecessary_redraws() {
+        let dir = TempDir::new();
+        let page_path = dir.write("idle.html", "<body><p><a href=\"/target\">Idle link</a></p></body>");
+        let mut app = test_app();
+        load_path(&mut app, &page_path);
+        let line = text_line(app.page.as_ref().unwrap(), "Idle link");
+        let x = line.x + 2.0;
+        let y = TOOLBAR_H as f32 + line.y + line.height / 2.0;
+
+        app.dirty = false;
+        app.update_hover(x, y, 800, 600);
+        assert!(app.dirty, "first hover change should repaint");
+        app.dirty = false;
+        app.update_hover(x, y, 800, 600);
+        assert!(!app.dirty, "unchanged hover must not repaint");
+        app.clear_hover();
+        assert!(app.dirty, "leaving the link should repaint");
+        app.dirty = false;
+        app.clear_hover();
+        assert!(!app.dirty, "clearing empty hover must not repaint");
+    }
+
+    #[test]
+    fn stale_load_result_cannot_replace_a_newer_page() {
+        let mut app = test_app();
+        let current = app.engine.render_html("<title>Current page</title><p>Current</p>", None, Viewport::new(800.0, 600.0)).unwrap();
+        app.page = Some(Arc::new(current));
+        app.title = "Current page - TigerWeb".to_string();
+        app.generation = 2;
+
+        let stale = app.engine.render_html("<title>Stale page</title><p>Stale</p>", None, Viewport::new(800.0, 600.0)).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        app.pending = Some(LoadJob { generation: 1, receiver });
+        sender.send(Ok(stale)).unwrap();
+        app.poll_load();
+
+        assert!(app.pending.is_none());
+        assert_eq!(page_title(&app), Some("Current page"));
+        assert_eq!(app.title, "Current page - TigerWeb");
+    }
+
+    #[test]
+    fn back_cancels_an_in_flight_navigation() {
+        let dir = TempDir::new();
+        let first = dir.write("first.html", "<title>First</title><p>First</p>");
+        let second = dir.write("second.html", "<title>Second</title><p>Second</p>");
+        let mut app = test_app();
+        load_path(&mut app, &first);
+        load_path(&mut app, &second);
+
+        app.navigate("http://127.0.0.1:1/never");
+        assert!(app.pending.is_some());
+        assert!(app.loading.is_some());
+        app.go_back();
+
+        assert!(app.pending.is_none());
+        assert!(app.loading.is_none());
+        assert!(app.error.is_none());
+        assert_eq!(page_title(&app), Some("First"));
+    }
+
+    #[test]
+    fn address_editing_uses_a_caret_and_restores_on_cancel() {
+        let mut app = test_app();
+        app.set_address("abcd".to_string());
+        app.begin_address_edit(false);
+        app.move_address_caret(-2);
+        app.insert_address_char('X');
+        assert_eq!(app.address, "abXcd");
+        assert_eq!(app.address_caret, 3);
+        app.backspace_address();
+        assert_eq!(app.address, "abcd");
+        app.delete_address();
+        assert_eq!(app.address, "abd");
+        app.move_address_caret_to(0);
+        app.insert_address_char('>');
+        assert_eq!(app.address, ">abd");
+        app.cancel_address_edit();
+        assert_eq!(app.address, "abcd");
+        assert!(!app.editing);
+    }
+
+    #[test]
+    fn editable_address_window_keeps_the_caret_visible() {
+        let (shown, caret) = editable_text_window("0123456789", 10, 5);
+        assert_eq!(shown, "56789");
+        assert_eq!(caret, 5);
+        let (shown, caret) = editable_text_window("0123456789", 3, 5);
+        assert_eq!(shown, "56789");
+        assert_eq!(caret, 0);
+        let (shown, caret) = editable_text_window("abc", 2, 8);
+        assert_eq!(shown, "abc");
+        assert_eq!(caret, 2);
+    }
+
+    #[test]
+    fn scrollbar_maps_track_position_to_document_offset() {
+        let dir = TempDir::new();
+        let path = dir.write("tall.html", "<body><div style=\"height: 1500px\"></div></body>");
+        let mut app = test_app();
+        load_path(&mut app, &path);
+        let page = app.page.clone().unwrap();
+        let scrollbar = scrollbar_for(&page, app.scroll, 800, 600).expect("scrollbar");
+        assert!(scrollbar.max_scroll > 0.0);
+        assert_eq!(scrollbar_offset_for_y(&scrollbar, scrollbar.track.y), 0.0);
+        assert!((scrollbar_offset_for_y(&scrollbar, scrollbar.track.bottom() - 2.0) - scrollbar.max_scroll).abs() < 0.01);
+
+        app.scrollbar_drag = Some(scrollbar.thumb.height / 2.0);
+        app.drag_scrollbar(scrollbar.track.bottom() - 2.0, 800, 600);
+        assert!((app.scroll.offset_y - scrollbar.max_scroll).abs() < 0.01);
+        assert_eq!(app.scrollbar_drag, Some(scrollbar.thumb.height / 2.0));
     }
 
     #[test]

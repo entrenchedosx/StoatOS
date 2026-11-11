@@ -37,11 +37,19 @@ not affect `cargo build` or `cargo test`; those commands do not create a window.
 ## What the GUI does
 
 - native window with toolbar and status bar
-- address bar, Go, Back, and Forward controls
-- local-file and HTTP(S) navigation
-- background page loading with loading, ready, title, and error states
+- caret-aware address bar with select-all, Backspace/Delete, Home/End and
+  left/right movement; `Ctrl+L` focuses and selects the address
+- Go, Back, and Forward controls with hover/pressed feedback
+- local-file and HTTP(S) navigation, including relative links and same-page
+  fragments
+- clickable page links resolved against the current document URL; hovering
+  highlights the target line, shows the redacted target in the status bar and
+  changes the pointer to a hand cursor
+- background page loading with loading, ready, title, and error states; stale
+  results from an older navigation are discarded by generation
 - vertical keyboard and mouse-wheel scrolling
-- viewport resize reflow
+- clickable/draggable scrollbar with proportional thumb
+- viewport resize reflow, including restoring history pages at the new size
 
 ## Automated desktop checks
 
@@ -51,9 +59,11 @@ The desktop crate has headless unit tests for the state machine:
 cargo test -p tigerweb-desktop
 ```
 
-They create no window and exercise address-bar navigation, local-file versus
-URL resolution, loading/title/error transitions, Back/Forward history and
-scroll restoration, and scroll clamping. A full workspace run is:
+They create no window and exercise address-bar navigation and editing, local-file
+versus URL resolution, link hit-testing and navigation, hover cursor/redraw
+behavior, loading/title/error transitions, Back/Forward history and scroll
+restoration, stale-load rejection, in-flight cancellation, scroll clamping and
+scrollbar mapping. A full workspace run is:
 
 ```bash
 cargo test --workspace

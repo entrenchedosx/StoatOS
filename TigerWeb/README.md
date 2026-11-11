@@ -2,10 +2,10 @@
 
 A pure-Rust web browser and browser-engine foundation for **TigerOS**.
 
-TigerWeb 0.1 is an implemented foundation, not a Chrome replacement. It parses,
-styles, lays out, paints, loads and scrolls real HTML pages through its own
-pipeline, with no Chromium, Electron, CEF, WebKit or system webview anywhere in
-the dependency graph.
+TigerWeb 0.2 is an interactive foundation, not a Chrome replacement. It parses,
+styles, lays out, paints, loads, links and scrolls real HTML pages through its
+own pipeline, with no Chromium, Electron, CEF, WebKit or system webview anywhere
+in the dependency graph.
 
 ![TigerWeb rendering the bundled sample page](docs/sample.png)
 
@@ -23,16 +23,16 @@ The screenshot above was produced by TigerWeb's own renderer from
 | Style properties | `display`, `color`, `background-color`, `font-size`, `width`, `height`, `margin`, `padding`, `text-decoration` (including shorthands and `px`/`em`/`%` values) |
 | Layout | Block formatting, measured text with wrapping, margins and collapsing sibling margins, padding, fixed/auto widths and heights, viewport and document height, vertical scrolling |
 | Rendering | Backend-independent display list (fills, text, images, clip push/pop), RGBA8 software rasterizer, nearest-neighbour image scaling, 95-glyph bitmap font, alpha compositing, underline decoration |
-| Resources | External `<link rel=stylesheet>` sheets fetched and cascaded in document order; `<img src>` PNG bytes fetched, decoded into RGBA8, laid out as replaced boxes and painted; `<base>`/RFC 3986 URL resolution; per-resource failures and budgets reported as diagnostics |
+| Resources | External `<link rel=stylesheet>` sheets cascaded in document order; `<img src>` PNG bytes decoded into RGBA8 and painted as replaced boxes; bounded parallel fetching, per-document URL deduplication, redirect-aware final URLs, `<base>`/RFC 3986 resolution, per-resource diagnostics and budgets |
 | Networking | HTTP/1.1 GET over TCP and TLS, strict bounded response parsing (`Content-Length`, chunked, trailers), redirects with policy checks, timeouts, response/header/subresource limits |
 | TLS | `rustls` with `ring` and `webpki-roots`, certificate-chain and hostname verification, ALPN restricted to `http/1.1`; no verification-bypass API |
 | Security | Strict/development URL policies, loopback/private-address blocking, bounded parsers, structured security and limit errors, credential redaction |
-| Desktop app | Native host window, address bar, Go, Back/Forward history, page viewport, wheel/keyboard scrolling, title, loading and error states, resize reflow |
-| Quality | 187 passing tests, including 13 standards-derived compatibility checks and 6 loopback resource-loading checks; loopback socket integration test; real HTTPS verification; Criterion benchmarks; sample-page renderer |
+| Desktop app | Native host window, caret-editing address bar, clickable links with hover feedback and cursor changes, Go, Back/Forward history with scroll restore, draggable scrollbar, loading/error states, wheel/keyboard scrolling, resize reflow, generation-tagged stale-load rejection |
+| Quality | Full workspace test suite, including 13 standards-derived compatibility checks and 8 loopback resource-loading checks; headless desktop state-machine tests; loopback socket integration test; real HTTPS verification; Criterion benchmarks; sample-page renderer |
 
 ## What is deliberately not implemented
 
-TigerWeb 0.1 does **not** claim JavaScript, complete HTML5, complete CSS, or
+TigerWeb 0.2 does **not** claim JavaScript, complete HTML5, complete CSS, or
 compatibility with modern websites. In particular:
 
 - No JavaScript engine, DOM scripting, events or forms.
@@ -42,9 +42,11 @@ compatibility with modern websites. In particular:
   not implemented.
 - External resources are limited to `<link rel=stylesheet>` and `<img src>`.
   There is no CSS `@import` or CSS `url()` fetching, no media-query-gated
-  stylesheet scheduling, no `<script src>`, no caching, no per-resource
-  cancellation and no async priority scheduling. A slow resource delays that
-  document load, though the desktop host runs the whole load off its UI thread.
+  stylesheet scheduling, no `<script src>` and no cross-page resource cache.
+  Duplicate URLs are coalesced within one document, and up to four subresources
+  are fetched at once; a slow resource still delays that document's load. The
+  desktop host invalidates stale document results, but blocking reads already in
+  progress are not forcibly interrupted.
 - No tables, flexbox, grid, floats, positioning, inline-block, borders,
   border-radius, shadows or transitions.
 - No full HTML5 tree construction: no adoption agency algorithm, foster
@@ -115,9 +117,11 @@ workspace also contains the desktop binary.
 
 You can type a URL or an existing file path into the desktop address bar. Local
 paths are converted to `file:` URLs; bare `localhost:PORT` is treated as HTTP;
-other bare hostnames are treated as HTTPS. `Ctrl+L` focuses the address bar,
-`Enter` navigates, `Escape` leaves the field, and the arrow/page/home/end keys
-scroll when the address bar is not focused.
+other bare hostnames are treated as HTTPS. Click links in the page to navigate;
+the pointer changes and the target line is highlighted while hovering. `Ctrl+L`
+focuses the address bar, `Enter` navigates, `Escape` cancels editing or an
+in-flight load, and the arrow/page/home/end keys scroll when the address bar is
+not focused. The scrollbar can be clicked or dragged.
 
 ## Measured performance
 
@@ -134,11 +138,15 @@ Criterion confidence interval with the median in bold in
 | UA stylesheet access | 1.09 - **1.11** - 1.12 ns |
 | Layout of sample at 1180x800 | 17.85 - **18.19** - 18.56 µs |
 | Parse + style + layout pipeline | 119.1 - **122.6** - 126.3 µs |
+| Link hit-test + URL resolution on sample | 506.6 - **520.3** - 532.6 ns |
+| File navigation of sample (read + parse + style + layout) | 155.6 - **158.4** - 161.3 µs |
 
 These numbers are specific to this host and this small corpus. They are not
 claims about general web performance; large documents, pathological CSS and
-network latency are not represented. Memory usage and idle CPU were not
-measured in this milestone.
+network latency are not represented. Navigation above uses an in-memory file
+system and excludes network/TLS time. Duplicate image resources are verified to
+share one decoded allocation; allocator-level memory high-water marks and idle
+CPU were not profiled.
 
 ## Compatibility evidence
 

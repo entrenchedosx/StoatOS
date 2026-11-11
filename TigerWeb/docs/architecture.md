@@ -2,8 +2,8 @@
 
 ## Scope
 
-This document describes TigerWeb 0.1, a foundation for a browser on TigerOS. It
-is a real engine, but a deliberately small one. The architecture is chosen so
+This document describes TigerWeb 0.2, an interactive foundation for a browser
+on TigerOS. It is a real engine, but a deliberately small one. The architecture is chosen so
 that parsers, style, layout and painting can grow without replacing the host
 integration boundary.
 
@@ -78,11 +78,17 @@ operations:
   document URL but no host loader, external stylesheets and images are reported
   as unfetched diagnostics rather than silently applied.
 - `load(url, filesystem) -> Page` applies policy, reads a file or fetches over
-  HTTP(S), then fetches document-ordered stylesheets and images through the same
-  policy and resource budgets before styling, layout and paint.
+  HTTP(S), then collects document-ordered stylesheets and images, deduplicates
+  their URLs, fetches up to four at a time through the same policy and resource
+  budgets, then styles, lays out and prepares the page for paint.
+- `link_at(page, document_point)` performs geometry-based link hit-testing and
+  resolves the nearest `<a href>` against the document base URL.
+- `anchor_scroll_y(page, fragment)` maps `id`/`name` fragment targets to a
+  document-space scroll offset.
 - `load_async(url, filesystem)` is a host convenience that runs `load` on a
-  thread and returns a channel receiver. A TigerOS host should use its task
-  system instead.
+  thread and returns a channel receiver. The desktop host tags each result with
+  a navigation generation so an older result cannot replace a newer page. A
+  TigerOS host should use its task system instead.
 - `reflow(page, viewport)` re-runs layout only; DOM and computed styles are
   reused when the window resizes.
 - `paint(page, scroll)` builds a display list; `render_to_surface` rasterises it.
@@ -158,6 +164,9 @@ borders and inline backgrounds are future work.
 
 Layout IDs are post-order: children are pushed before their parent. Painting
 therefore walks a root and recursively visits children in document order.
+Hit-testing does not rely on vector order: text-line hits win over containing
+blocks, and among box hits the smallest containing box wins. This gives links
+their wrapped line geometry instead of a loose union rectangle.
 
 ### Display list and rasterizer
 
@@ -190,26 +199,32 @@ defines `Transport`, whose host implementation uses `std::net` and rustls.
 There is no direct OS access in the engine crates.
 
 `Engine` is immutable after construction (apart from borrowed values passed to
-methods) and can be shared as `Arc<Engine>`. The desktop app loads documents and
-their subresources on a background thread and polls the channel from its UI
-loop. The engine does not spawn background threads on its own except through the
-explicit `load_async` host convenience. Painting is synchronous on the host's UI
-thread. Subresource fetches are sequential in this milestone; caching,
-cancellation and priority scheduling are future work.
+methods) and can be shared as `Arc<Engine>`. The desktop app loads documents on
+a background thread and polls the channel from its UI loop. A document's unique
+subresources are fetched through a scoped worker pool capped at four threads,
+with document-wide count/byte budgets enforced when results are reassembled in
+discovery order. Painting is synchronous on the host's UI thread. Duplicate URLs
+share fetches within one document; there is no cross-page cache, priority
+scheduler or forced interruption of an in-progress blocking read. The desktop
+host rejects stale document results by generation.
 
 ## Desktop shell
 
 `apps/tigerweb-desktop` owns all UI policy:
 
 - minifb window with a fixed toolbar and status bar;
-- address bar with a caret, selection-on-focus and URL/path resolution;
-- Back/Forward history storing page, scroll position and address;
-- Go button and Enter navigation;
-- mouse wheel and keyboard scrolling;
-- loading state with a background fetch;
+- address bar with caret movement, select-all, selection-on-focus, cancel and
+  URL/path resolution;
+- clickable hyperlinks resolved against the page base URL, including same-page
+  fragment scrolling;
+- hover highlighting, open-hand cursor feedback and target URL in the status bar;
+- Back/Forward history storing page, scroll position and address, with
+  generation-based cancellation of an in-flight navigation;
+- Go button, Enter navigation and hover/pressed button feedback;
+- mouse wheel, keyboard and draggable-scrollbar scrolling;
+- loading state with a background fetch and a progress strip;
 - error page with the attempted URL and message;
-- resize handling that reflows the page;
-- a simple scrollbar and page title.
+- resize handling that reflows the page.
 
 The chrome is painted through the same display list/rasterizer as page content,
 then composited over the page surface. The engine knows nothing about minifb,
@@ -225,7 +240,11 @@ window dimensions or keyboard events.
 - Painting does not repaint while idle; the desktop loop sleeps when there is
   nothing to do and only redraws on input, loading completion or resize.
 - Page loading is off the UI thread so the window remains responsive.
-- Network requests use `Connection: close` in 0.1; connection reuse is future
+- Unique subresources fetch concurrently (bounded at four), and duplicate URLs
+  share one fetched body and one decoded image allocation per document.
+- Hover updates compare the resolved link and rectangle before marking the UI
+  dirty; idle frames do not repaint.
+- Network requests use `Connection: close` in 0.2; connection reuse is future
   work, not claimed.
 
 See [`performance.md`](performance.md) for measured numbers and caveats.

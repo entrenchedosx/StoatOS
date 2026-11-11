@@ -12,7 +12,7 @@
 //! * Viewport-relative document height and clamped scrolling.
 //! * Hard limits on layout boxes and produced text lines.
 //!
-//! ## Not implemented (0.1)
+//! ## Not implemented (0.2)
 //!
 //! * No parent-child margin collapsing, floats, positioning, flexbox or grid.
 //! * No inline-block shrink-to-fit or tables. Decoded images get a block-level
@@ -30,4 +30,4 @@ mod block;
 mod tree;
 
 pub use block::{layout_document, layout_document_with_images, LayoutError};
-pub use tree::{LayoutId, LayoutKind, LayoutNode, LayoutTree, ScrollState, TextLine};
+pub use tree::{LayoutHit, LayoutId, LayoutKind, LayoutNode, LayoutTree, ScrollState, TextLine};
