@@ -629,12 +629,15 @@ fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Resul
         ("tiger-installer", 600),
         ("tiger-calculator", 450),
         ("tiger-help", 500),
-        ("tiger-notes", 450),
+        // 2.3: Notes owns the native file picker and the discard dialog (release 269 KiB, was under 225).
+        ("tiger-notes", 600),
         ("tiger-about", 450),
         ("tiger-processes", 450),
         ("tiger-settings", 550),
         ("tiger-files", 700),
-        ("tiger-terminal", 700),
+        // 2.3: the Terminal gained its own context menu and a Find bar that
+        // reserves rows (release build measured 361 KiB, was under 350).
+        ("tiger-terminal", 760),
         ("tiger-browser", 4096),
     ];
     for (name, path) in apps {

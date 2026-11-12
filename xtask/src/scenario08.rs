@@ -4,7 +4,7 @@
 //! what the guest itself logged, and the document checks compare the content
 //! fingerprint of the saved file, not just its length.
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, note_fingerprint, parse_layout, verify_userspace};
@@ -59,6 +59,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     notes_editing(&mut d, terminal)?;
     files_navigation(&mut d, terminal)?;
     alt_tab_overlay(&mut d)?;
+    desktop_menu(&mut d)?;
     system_monitor(&mut d, terminal)?;
     utilities(&mut d, terminal)?;
     d.qmp.quit();
@@ -551,4 +552,49 @@ fn system_monitor(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.expect("Ctrl+Tab cycles back to the process table", mark, "processes: tab Processes");
     d.click_at(d.title_button(win, 0)?)?;
     Ok(())
+}
+
+/// The desktop's right-click menu opens a Terminal.
+fn desktop_menu(d: &mut Driver<'_>) -> Result<()> {
+    let mark = d.mark();
+    // Far right, clear of every window the scenario has opened.
+    d.right_click_at((d.layout.screen_w - 40, 300))?;
+    let line = d.guest.wait_after(mark, "context menu: desktop at", WAIT)?;
+    let v: Vec<i32> = line
+        .split("rect=")
+        .nth(1)
+        .unwrap_or("")
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    if v.len() != 4 {
+        d.report.check("the desktop menu logged its rectangle", false, line);
+        return Ok(());
+    }
+    d.shot("08-16-desktop-menu")?;
+    // Entries: New folder, Refresh, icons, wallpaper, Open Terminal (separated), Open Settings.
+    let mark = d.mark();
+    d.click_at((v[0] + v[2] / 2, v[1] + 4 + 4 * 28 + 9 + 14))?;
+    d.expect("the desktop menu chooses Open Terminal", mark, "context menu: chose entry 4");
+    let opened = {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if log_has_terminal(&d.guest.log(), mark) {
+                break true;
+            }
+            if Instant::now() > deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    d.report.check("and a new Terminal window opens", opened, "");
+    Ok(())
+}
+
+fn log_has_terminal(log: &str, mark: usize) -> bool {
+    log.get(mark..).unwrap_or("").lines().any(|l| l.contains("wm: open window") && l.contains("Terminal"))
 }

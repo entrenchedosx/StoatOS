@@ -286,10 +286,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ctrl", "v"], 40)?;
     d.qmp.send_key(&["ret"], 40)?;
     d.shot("04-05-notes-edited")?;
-    // Save As: choose a name in the path box, then Ctrl+S.
+    // Save As (since 2.3 a native picker): type a name, press Enter.
     d.qmp.send_key(&["ctrl", "shift", "s"], 40)?;
+    d.guest.wait_after(mark, "notes: picker opened: save", Duration::from_secs(20))?;
+    d.qmp.send_key(&["ctrl", "a"], 40)?;
     d.qmp.type_text("ux-notes.txt")?;
-    d.qmp.send_key(&["ctrl", "s"], 40)?;
+    d.qmp.send_key(&["ret"], 40)?;
     d.expect(
         "A3 Save As writes the typed text to the chosen name",
         mark,

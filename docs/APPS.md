@@ -45,12 +45,15 @@ old version required to survive) and with real corrupt, truncated, non-ELF and p
 
 ## For developers
 
+The step-by-step guide, the TigerUI controls and the debugging workflow are in [SDK.md](SDK.md).
+
 Prerequisites: a TigerOS checkout (the SDK), Rust with the `x86_64-unknown-none` target, as for building TigerOS.
 
 ```text
 cargo xtask new-app --name hello-tiger --path ../hello-tiger     # generate a project
 cargo xtask app-build   --path ../hello-tiger                    # compile for TigerOS
 cargo xtask app-package --path ../hello-tiger                    # dist/<id>-<version>.tapp
+cargo xtask app-validate --path ../hello-tiger/dist/<id>-<version>.tapp   # check a package without installing it
 cargo xtask app-run     --path ../hello-tiger --tcg              # boot, install, launch, screenshot
 cd ../hello-tiger && cargo test --lib --target <your host triple> # the app's logic tests
 ```
@@ -97,7 +100,9 @@ These are capabilities and installed applications cannot be granted any; a manif
 | `new-app`, `app-build`, `app-package`, `app-run` | WORKING AND GUEST-VERIFIED |
 | Package signatures, publisher verification, dependency resolution | NOT IMPLEMENTED |
 | Per-app capabilities, permission prompts | NOT IMPLEMENTED (installed apps get none) |
-| Desktop icons / dock pins for installed apps | NOT IMPLEMENTED (launcher only) |
-| Icons in packages | NOT IMPLEMENTED (a generic package icon is shown) |
-| Insufficient-space install in a booted guest | host failure-injection only; not run in a guest |
+| Dock pins for installed apps (`/home/tiger/.dock-pins`, survive reboot) | WORKING AND GUEST-VERIFIED (`cargo xtask apps`, `productivity`) |
+| Desktop icons for installed apps | NOT IMPLEMENTED (launcher and dock only) |
+| Optional `icon.tico` in packages (16..64 px RGBA), corrupt icon refuses the package | WORKING AND GUEST-VERIFIED |
+| Insufficient-space install on a nearly full 8 MiB disposable disk: upgrade and new app refused, old version still runs, no space leaked, registry consistent after reboot | GUEST-VERIFIED (`cargo xtask diskfull`). The installer checks space *before* writing, so this exercises that check; a write that fails half-way is covered by host failure injection only. Crash consistency across power loss is NOT claimed. |
+| `new-app --template viewer|multiwindow|prefs`, `app-validate` | WORKING; templates GUEST-VERIFIED (`cargo xtask sdk`), see [SDK.md](SDK.md) |
 | On-device compiler | NOT IMPLEMENTED: applications are built on the host |
