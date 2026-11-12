@@ -15,6 +15,8 @@ use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Key, KeyEvent, PointerKind};
 use tiger_ui::controls::{Button, ButtonEvent, ListEvent, ListView, TextField};
+use tiger_ui::progress::Progress;
+use tiger_ui::tabs::{TabBar, TabEvent};
 use tiger_util::human;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
@@ -23,6 +25,7 @@ use crate::ui::widgets::ButtonKind;
 
 const PAD: i32 = 16;
 const HEADER_HEIGHT: i32 = 66;
+const TAB_HEIGHT: i32 = 30;
 const ROW_HEIGHT: i32 = 26;
 const WORKER: &str = "/bin/tiger-status.elf";
 
@@ -91,6 +94,8 @@ pub fn describe_state(raw: &str) -> String {
     }
 }
 
+const COLUMN_TITLES: [&str; 6] = ["PID", "Name", "State", "Parent", "Memory", "Switches"];
+
 /// A key press without Ctrl or Alt held.
 fn plain(key: &KeyEvent) -> bool {
     !key.modifiers.ctrl() && !key.modifiers.alt()
@@ -108,6 +113,117 @@ pub fn explain_error(code: i64) -> &'static str {
     }
 }
 
+/// The column the process table is ordered by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortKey {
+    Pid,
+    Name,
+    State,
+    Parent,
+    Memory,
+    Switches,
+}
+
+impl SortKey {
+    /// Table column order: PID, Name, State, Parent, Memory, Switches.
+    pub fn from_column(index: usize) -> Option<Self> {
+        [Self::Pid, Self::Name, Self::State, Self::Parent, Self::Memory, Self::Switches].get(index).copied()
+    }
+}
+
+/// Orders the rows. Ties fall back to the PID so the order is stable between refreshes.
+pub fn sort_rows(rows: &mut [ProcessRow], key: SortKey, ascending: bool) {
+    rows.sort_by(|a, b| {
+        let order = match key {
+            SortKey::Pid => a.pid.cmp(&b.pid),
+            SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortKey::State => describe_state(&a.state).cmp(&describe_state(&b.state)),
+            SortKey::Parent => a.parent.cmp(&b.parent),
+            SortKey::Memory => a.frames.cmp(&b.frames),
+            SortKey::Switches => a.switches.cmp(&b.switches),
+        };
+        let order = if ascending { order } else { order.reverse() };
+        order.then(a.pid.cmp(&b.pid))
+    });
+}
+
+/// Physical memory as the kernel reports it in `/sys/meminfo`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemInfo {
+    pub frame_size: u64,
+    pub total_frames: u64,
+    pub free_frames: u64,
+}
+
+impl MemInfo {
+    pub fn total_bytes(&self) -> u64 {
+        self.total_frames.saturating_mul(self.frame_size)
+    }
+    pub fn free_bytes(&self) -> u64 {
+        self.free_frames.saturating_mul(self.frame_size)
+    }
+    pub fn used_bytes(&self) -> u64 {
+        self.total_bytes().saturating_sub(self.free_bytes())
+    }
+}
+
+/// The text after `label` on its line, trimmed.
+pub fn field<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| line.trim_start().strip_prefix(label)).map(str::trim)
+}
+
+fn leading_number(text: &str) -> Option<u64> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+/// Reads frame size and counts. Refuses a reply that is missing a field or
+/// has more free than total frames, so the display never shows nonsense.
+pub fn parse_meminfo(text: &str) -> Option<MemInfo> {
+    let info = MemInfo {
+        frame_size: leading_number(field(text, "Frame size:")?)?,
+        total_frames: leading_number(field(text, "Frames total:")?)?,
+        free_frames: leading_number(field(text, "Frames free:")?)?,
+    };
+    (info.frame_size != 0 && info.free_frames <= info.total_frames).then_some(info)
+}
+
+/// What the System tab shows; every value is read from the kernel, none is estimated.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemView {
+    pub memory: Option<MemInfo>,
+    pub uptime: String,
+    pub version: String,
+    pub cpu_model: String,
+    pub cpu_vendor: String,
+    pub cpu_features: String,
+    pub hypervisor: String,
+    /// (mount, total bytes, used bytes, persistent)
+    pub volumes: Vec<(&'static str, u64, u64, bool)>,
+}
+
+impl SystemView {
+    pub fn read() -> Self {
+        let cpu = crate::sysinfo::cpuinfo_text();
+        let line = |label: &str| field(&cpu, label).unwrap_or("unknown").into();
+        let mut volumes = Vec::new();
+        for mount in ["/", "/home"] {
+            if let Ok(space) = crate::fs::with(|v| v.space(mount)) {
+                volumes.push((mount, space.total_bytes, space.used_bytes, space.persistent));
+            }
+        }
+        Self {
+            memory: parse_meminfo(&crate::sysinfo::meminfo_text()),
+            uptime: crate::sysinfo::uptime_text().lines().next().unwrap_or("unknown").into(),
+            version: crate::sysinfo::version_line(),
+            cpu_model: line("Model name:"),
+            cpu_vendor: line("Vendor:"),
+            cpu_features: line("Features:"),
+            hypervisor: line("Hypervisor:"),
+            volumes,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Layout {
     columns: Rect,
@@ -121,13 +237,14 @@ struct Layout {
 
 fn layout(size: Size) -> Layout {
     let width = (size.w - 2 * PAD).max(0);
-    let list_height = (size.h - 98 - 214).max(78);
-    let list = Rect::new(PAD, 98, width, list_height);
+    let top = HEADER_HEIGHT + TAB_HEIGHT;
+    let list_height = (size.h - (top + 32) - 214).max(78);
+    let list = Rect::new(PAD, top + 32, width, list_height);
     let buttons_y = list.bottom() + 8;
     let messages_top = buttons_y + 30 + 34;
     let input = Rect::new(PAD, (size.h - 66).max(messages_top), width, 30);
     Layout {
-        columns: Rect::new(PAD, 74, width, 24),
+        columns: Rect::new(PAD, top + 8, width, 24),
         list,
         end: Rect::new(PAD, buttons_y, 130, 30),
         worker: Rect::new(PAD + 140, buttons_y, 190, 30),
@@ -164,6 +281,11 @@ pub struct Processes {
     started: Vec<u64>,
     /// The process whose End request is waiting for a second press.
     confirm_end: Option<u64>,
+    tabs: TabBar,
+    sort: (SortKey, bool),
+    system: SystemView,
+    /// Window size for which the control positions were last logged.
+    logged_size: Size,
 }
 
 impl Default for Processes {
@@ -186,15 +308,25 @@ impl Processes {
             size: AppKind::Status.default_size(),
             started: Vec::new(),
             confirm_end: None,
+            tabs: TabBar::new(&["Processes", "System"]),
+            sort: (SortKey::Pid, true),
+            system: SystemView::default(),
+            logged_size: Size::new(0, 0),
         };
         app.refresh();
         app
     }
 
     fn refresh(&mut self) -> bool {
-        let rows = parse_table(&crate::process::snapshot());
+        let mut rows = parse_table(&crate::process::snapshot());
+        sort_rows(&mut rows, self.sort.0, self.sort.1);
         let messages = parse_messages(&crate::process::messages());
-        let changed = rows != self.rows || messages != self.messages;
+        let mut changed = rows != self.rows || messages != self.messages;
+        if self.tabs.selected() == 1 {
+            let system = SystemView::read();
+            changed |= system != self.system;
+            self.system = system;
+        }
         self.rows = rows;
         self.messages = messages;
         // The selection follows the process, not the row number.
@@ -248,6 +380,34 @@ impl Processes {
         self.refresh();
     }
 
+    /// Writes the values the System tab shows, so they can be compared with the kernel's own records.
+    fn log_system(&mut self) {
+        if self.tabs.selected() != 1 {
+            return;
+        }
+        self.system = SystemView::read();
+        if let Some(mem) = self.system.memory {
+            crate::log::info!(
+                "processes",
+                "system: frames_total={} frames_free={} frame_size={} processes={} uptime=[{}]",
+                mem.total_frames,
+                mem.free_frames,
+                mem.frame_size,
+                self.rows.len(),
+                self.system.uptime
+            );
+        }
+    }
+
+    /// Orders the table by column `index`; choosing the same column again reverses it.
+    fn sort_by_column(&mut self, index: usize) {
+        let Some(key) = SortKey::from_column(index) else { return };
+        self.sort = if self.sort.0 == key { (key, !self.sort.1) } else { (key, true) };
+        self.notice = format!("Sorted by {} ({})", COLUMN_TITLES[index], if self.sort.1 { "ascending" } else { "descending" });
+        crate::log::info!("processes", "sorted by {} {}", COLUMN_TITLES[index], if self.sort.1 { "ascending" } else { "descending" });
+        self.refresh();
+    }
+
     fn select_pid(&mut self, pid: u64) {
         self.refresh();
         if let Some(index) = self.rows.iter().position(|row| row.pid == pid) {
@@ -278,6 +438,88 @@ impl Processes {
             self.select_index(index);
         }
         self.end.enabled = self.selected().is_some_and(|row| row.pid != 0 && !row.state.starts_with("Terminated"));
+    }
+}
+
+impl Processes {
+    /// The System tab: memory, uptime, kernel, processor and storage, as reported.
+    fn paint_system(&self, canvas: &mut Canvas, ctx: &PaintCtx) {
+        let size = canvas.size();
+        let view = &self.system;
+        let theme = ctx.theme;
+        let total_width = (size.w - 2 * PAD).max(0);
+        // Two columns when there is room, otherwise one long column.
+        let two = total_width >= 640;
+        let col_w = if two { total_width / 2 - 8 } else { total_width };
+        let top = HEADER_HEIGHT + TAB_HEIGHT + 14;
+        let heading = |canvas: &mut Canvas, x: i32, y: i32, text: &str| {
+            canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(x, y), text, theme.accent);
+        };
+        let line = |canvas: &mut Canvas, x: i32, y: i32, label: &str, value: &str| {
+            canvas.draw_text(Fonts::SMALL, Point::new(x, y + 2), label, palette::TEXT_FAINT);
+            let cell = Rect::new(x + 104, y - 2, (col_w - 104).max(0), 18);
+            let fitted = Fonts::BODY.ellipsize(value, cell.w);
+            canvas.draw_text_in(Fonts::BODY, cell, Align::Left, &fitted, palette::TEXT);
+        };
+        let bar_w = (col_w - 104).clamp(0, 300);
+
+        // Left column: memory, then storage.
+        let x = PAD;
+        let mut y = top;
+        heading(canvas, x, y, "Memory");
+        y += 22;
+        match view.memory {
+            Some(mem) => {
+                line(canvas, x, y, "Total RAM", &human::bytes(mem.total_bytes()));
+                line(canvas, x, y + 20, "In use", &human::bytes(mem.used_bytes()));
+                line(canvas, x, y + 40, "Free", &human::bytes(mem.free_bytes()));
+                let mut bar = Progress::new(mem.total_frames);
+                bar.set(mem.total_frames - mem.free_frames);
+                bar.paint(canvas, Rect::new(x + 104, y + 62, bar_w, 10), 0, theme);
+                y += 94;
+            }
+            None => {
+                line(canvas, x, y, "Total RAM", "the kernel's memory report could not be read");
+                y += 30;
+            }
+        }
+        let storage_x = x;
+        heading(canvas, storage_x, y, "Storage");
+        y += 22;
+        for (mount, total, used, persistent) in &view.volumes {
+            let kind = if *persistent { "persistent disk" } else { "memory (lost at power-off)" };
+            let text = if *total == 0 {
+                format!("{kind}: capacity not reported")
+            } else {
+                format!("{} of {} used", human::bytes(*used), human::bytes(*total))
+            };
+            line(canvas, storage_x, y, mount, &text);
+            canvas.draw_text(Fonts::CAPTION, Point::new(storage_x + 104, y + 18), kind, palette::TEXT_FAINT);
+            if *total != 0 {
+                let mut bar = Progress::new(*total);
+                bar.set(*used);
+                bar.paint(canvas, Rect::new(storage_x + 104, y + 34, bar_w, 8), 0, theme);
+            }
+            y += 56;
+        }
+        let left_bottom = y;
+
+        // Right column (or below the left one when narrow): system and processor.
+        let (rx, mut ry) = if two { (PAD + total_width / 2 + 8, top) } else { (PAD, left_bottom) };
+        heading(canvas, rx, ry, "System");
+        ry += 22;
+        line(canvas, rx, ry, "Kernel", &view.version);
+        line(canvas, rx, ry + 20, "Uptime", &view.uptime);
+        line(canvas, rx, ry + 40, "Processes", &format!("{} listed", self.rows.len()));
+        let private: u64 = self.rows.iter().map(ProcessRow::memory_bytes).sum();
+        line(canvas, rx, ry + 60, "Process memory", &format!("{} private, all processes", human::bytes(private)));
+        ry += 94;
+        heading(canvas, rx, ry, "Processor");
+        ry += 22;
+        line(canvas, rx, ry, "Model", &view.cpu_model);
+        line(canvas, rx, ry + 20, "Vendor", &format!("{} (hypervisor: {})", view.cpu_vendor, view.hypervisor));
+        line(canvas, rx, ry + 40, "Features", &view.cpu_features);
+        line(canvas, rx, ry + 60, "CPU usage", "not measured (no per-process CPU time in the kernel)");
     }
 }
 
@@ -315,6 +557,33 @@ impl App for Processes {
             }
             AppEvent::Pointer(pointer) => {
                 let mut redraw = false;
+                let strip = Rect::new(0, HEADER_HEIGHT, self.size.w, TAB_HEIGHT);
+                match self.tabs.on_pointer(strip, pointer) {
+                    TabEvent::None => {}
+                    TabEvent::Changed => redraw = true,
+                    TabEvent::Selected(index) => {
+                        crate::log::info!("processes", "tab {}", ["Processes", "System"][index.min(1)]);
+                        self.log_system();
+                        self.refresh();
+                        redraw = true;
+                    }
+                }
+                if self.tabs.selected() == 1 {
+                    if redraw || matches!(pointer.kind, PointerKind::Move) {
+                        ctx.invalidate();
+                    }
+                    return;
+                }
+                if pointer.kind == PointerKind::ButtonDown(tiger_input::Button::Left)
+                    && lay.columns.contains(Point::new(pointer.x, pointer.y))
+                {
+                    let cols = columns(lay.columns.w);
+                    let x = pointer.x - lay.columns.x;
+                    if let Some(index) = cols.iter().position(|(start, width)| x >= *start && x < start + width) {
+                        self.sort_by_column(index);
+                        redraw = true;
+                    }
+                }
                 match self.list.on_pointer(lay.list, pointer, self.rows.len(), ctx.now_ms) {
                     ListEvent::Ignored => {}
                     ListEvent::Changed | ListEvent::Activated(_) => {
@@ -340,6 +609,15 @@ impl App for Processes {
                 }
             }
             AppEvent::Key(key) if key.pressed => {
+                if let TabEvent::Selected(index) = self.tabs.on_key(key, false) {
+                    crate::log::info!("processes", "tab {}", ["Processes", "System"][index.min(1)]);
+                    self.log_system();
+                    self.refresh();
+                    return ctx.invalidate();
+                }
+                if self.tabs.selected() == 1 {
+                    return;
+                }
                 match key.key {
                     Key::Delete if plain(&key) => self.end_selected(),
                     Key::R if key.modifiers.ctrl() => self.start_worker(),
@@ -371,13 +649,40 @@ impl App for Processes {
         let summary = format!("{} processes · {} private memory", self.rows.len(), human::bytes(memory));
         canvas.draw_text(Fonts::SMALL, Point::new(PAD + 2, 40), &summary, palette::TEXT_DIM);
         canvas.hline(0, HEADER_HEIGHT, size.w, palette::BORDER);
+        let strip = Rect::new(0, HEADER_HEIGHT, size.w, TAB_HEIGHT);
+        self.tabs.paint(canvas, strip, ctx.theme);
+        if size != self.logged_size {
+            self.logged_size = size;
+            let cols = columns(lay.columns.w);
+            let mut text = String::new();
+            for (i, title) in COLUMN_TITLES.iter().enumerate() {
+                text += &format!(" {title}@{},{},{},{}", lay.columns.x + cols[i].0, lay.columns.y, cols[i].1, lay.columns.h);
+            }
+            let tabs = self.tabs.rects(strip);
+            crate::log::info!(
+                "processes",
+                "controls: columns:{text} tabs: Processes@{},{},{},{} System@{},{},{},{}",
+                tabs[0].x,
+                tabs[0].y,
+                tabs[0].w,
+                tabs[0].h,
+                tabs[1].x,
+                tabs[1].y,
+                tabs[1].w,
+                tabs[1].h
+            );
+        }
+        if self.tabs.selected() == 1 {
+            return self.paint_system(canvas, ctx);
+        }
 
         let cols = columns(lay.columns.w);
-        let titles = ["PID", "Name", "State", "Parent", "Memory", "Switches"];
-        for (i, title) in titles.iter().enumerate() {
+        for (i, title) in COLUMN_TITLES.iter().enumerate() {
             let align = if matches!(i, 0 | 3 | 4 | 5) { Align::Right } else { Align::Left };
             let cell = Rect::new(lay.columns.x + cols[i].0 + 6, lay.columns.y, cols[i].1 - 12, lay.columns.h);
-            canvas.draw_text_in(Fonts::SMALL, cell, align, title, palette::TEXT_FAINT);
+            let sorted = SortKey::from_column(i) == Some(self.sort.0);
+            let label = if sorted { format!("{title} {}", if self.sort.1 { "^" } else { "v" }) } else { String::from(*title) };
+            canvas.draw_text_in(Fonts::SMALL, cell, align, &label, if sorted { ctx.theme.accent } else { palette::TEXT_FAINT });
         }
         canvas.hline(lay.columns.x, lay.columns.bottom(), lay.columns.w, palette::BORDER);
 
@@ -538,6 +843,32 @@ mod tests {
             }
             assert!(x >= width.min(400) - 1);
         }
+    }
+
+    #[test]
+    fn sorting_orders_by_column_and_breaks_ties_by_pid() {
+        let mut rows = parse_table(TABLE);
+        sort_rows(&mut rows, SortKey::Memory, false);
+        assert_eq!(rows.iter().map(|r| r.pid).collect::<Vec<_>>(), [4, 0, 7], "largest first; equal frames keep PID order");
+        sort_rows(&mut rows, SortKey::Name, true);
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["desktop", "tiger-notes", "worker a"]);
+        sort_rows(&mut rows, SortKey::Pid, false);
+        assert_eq!(rows.iter().map(|r| r.pid).collect::<Vec<_>>(), [7, 4, 0]);
+        assert_eq!(SortKey::from_column(4), Some(SortKey::Memory));
+        assert_eq!(SortKey::from_column(6), None);
+    }
+
+    #[test]
+    fn meminfo_is_parsed_and_nonsense_is_refused() {
+        let text = "Usable RAM:       479 MiB\nFrame size:       4096 bytes\nFrames total:     122600\nFrames free:      100000 (390 MiB)\nFrames used:      22600 (88 MiB)\n";
+        let info = parse_meminfo(text).unwrap();
+        assert_eq!(info, MemInfo { frame_size: 4096, total_frames: 122600, free_frames: 100000 });
+        assert_eq!(info.used_bytes(), 22600 * 4096);
+        assert_eq!(field(text, "Usable RAM:"), Some("479 MiB"));
+        assert!(parse_meminfo("Frame size: 4096 bytes\nFrames total: 10\nFrames free: 11\n").is_none(), "more free than total");
+        assert!(parse_meminfo("Frames total: 10\nFrames free: 5\n").is_none(), "missing frame size");
+        assert!(parse_meminfo("Frame size: 0 bytes\nFrames total: 10\nFrames free: 5\n").is_none());
+        assert!(parse_meminfo("").is_none());
     }
 
     #[test]

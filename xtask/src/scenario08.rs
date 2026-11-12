@@ -59,6 +59,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     notes_editing(&mut d, terminal)?;
     files_navigation(&mut d, terminal)?;
     alt_tab_overlay(&mut d)?;
+    system_monitor(&mut d, terminal)?;
     utilities(&mut d, terminal)?;
     d.qmp.quit();
     Ok(())
@@ -442,5 +443,65 @@ fn utilities(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     let mark = d.mark();
     d.click_at((fx + 1 + 110, fy + d.layout.title_h + 56 + 30 + 14))?;
     d.expect("clicking a topic opens it", mark, "help: topic \"Desktop shortcuts\" (2 of 9)");
+    Ok(())
+}
+
+/// The `x,y,w,h` of `label@` in a logged control list.
+fn control_rect(line: &str, label: &str) -> Option<[i32; 4]> {
+    let rest = line.split(&format!(" {label}@")).nth(1)?;
+    let v: Vec<i32> = rest.split_whitespace().next()?.split(',').filter_map(|n| n.parse().ok()).collect();
+    (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+}
+
+/// Tiger Processes: sortable columns, the System tab, and its numbers compared
+/// with the kernel's own boot record.
+fn system_monitor(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
+    let mark = d.mark();
+    let win = open_app(d, terminal, "open processes", "Tiger Processes")?;
+    focus(d, win)?;
+    let line = d.guest.wait_after(mark, "processes: controls: columns:", WAIT)?;
+    let (fx, fy, _, _) = d.frame(win)?;
+    let origin = (fx + 1, fy + d.layout.title_h);
+    let centre = |r: [i32; 4]| (origin.0 + r[0] + r[2] / 2, origin.1 + r[1] + r[3] / 2);
+    let column = |name: &str| control_rect(&line, name).ok_or_else(|| format!("no {name} column logged"));
+    d.shot("08-13-processes")?;
+
+    let mark = d.mark();
+    d.click_at(centre(column("Memory")?))?;
+    d.expect("clicking the Memory header sorts ascending", mark, "processes: sorted by Memory ascending");
+    d.click_at(centre(column("Memory")?))?;
+    d.expect("clicking it again reverses the order", mark, "processes: sorted by Memory descending");
+    d.click_at(centre(column("Name")?))?;
+    d.expect("another column sorts by that column", mark, "processes: sorted by Name ascending");
+    d.shot("08-14-processes-sorted")?;
+
+    let mark = d.mark();
+    let system = control_rect(&line, "System").ok_or("no System tab logged")?;
+    d.click_at(centre(system))?;
+    d.expect("clicking the System tab shows it", mark, "processes: tab System");
+    let reported = d.guest.wait_after(mark, "processes: system: frames_total=", WAIT)?;
+    d.shot("08-15-system-tab")?;
+    let log = d.guest.log();
+    let boot_frames: i64 = log
+        .lines()
+        .find(|l| l.contains("INFO  frames: ") && l.contains("frames tracked"))
+        .and_then(|l| l.split(" MiB usable RAM, ").nth(1)?.split_whitespace().next()?.parse().ok())
+        .ok_or("no boot frame count in the log")?;
+    let field = |key: &str| number(&reported, key).map(i64::from);
+    // `number` parses i32; the total fits.
+    d.report.check(
+        "the System tab's RAM total equals the kernel's boot record",
+        field("frames_total") == Some(boot_frames),
+        format!("tab={:?} boot={boot_frames}", field("frames_total")),
+    );
+    let free = field("frames_free").unwrap_or(-1);
+    d.report.check("free memory is plausible (between zero and the total)", free > 0 && free < boot_frames, format!("free={free}"));
+    d.report.check("the frame size is 4096", field("frame_size") == Some(4096), "");
+    d.report.check("uptime is reported", reported.contains("uptime=[") && reported.contains("seconds"), reported.clone());
+
+    // Back to the table; the tab key chord works too.
+    d.qmp.send_key(&["ctrl", "tab"], 60)?;
+    d.expect("Ctrl+Tab cycles back to the process table", mark, "processes: tab Processes");
+    d.click_at(d.title_button(win, 0)?)?;
     Ok(())
 }
