@@ -18,6 +18,7 @@ pub mod sysinfo;
 pub mod time;
 pub mod tls;
 pub use tiger_ui::ui;
+pub use tiger_ui::{controls, dialog, picker};
 
 pub mod log {
     pub use crate::client_info as info;

@@ -16,6 +16,8 @@ use tiger_vfs::path;
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
+use crate::dialog::{Dialog, DialogEvent};
+use crate::picker::{FilePicker, PickerEntry, PickerEvent, PickerFs, PickerMode};
 use crate::ui::cursor::CursorKind;
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, palette};
@@ -30,6 +32,38 @@ const TAB_WIDTH: usize = 4;
 const DOUBLE_CLICK_MS: u64 = 450;
 /// Typing pauses longer than this start a new undo step.
 const UNDO_PAUSE_MS: u64 = 1200;
+
+/// The file system as the shared picker sees it.
+struct NotesFs;
+
+impl PickerFs for NotesFs {
+    fn list(&self, dir: &str) -> Result<alloc::vec::Vec<PickerEntry>, String> {
+        crate::fs::with(|vfs| vfs.read_dir(dir))
+            .map(|entries| {
+                entries.into_iter().map(|e| PickerEntry { name: e.name, is_dir: e.kind == tiger_vfs::NodeKind::Directory }).collect()
+            })
+            .map_err(|e| format!("Cannot read {dir}: {e}"))
+    }
+    fn is_dir(&self, path: &str) -> bool {
+        crate::fs::with(|vfs| vfs.is_dir(path))
+    }
+    fn exists(&self, path: &str) -> bool {
+        crate::fs::with(|vfs| vfs.exists(path))
+    }
+}
+
+/// A modal window layer over the editor: the file picker or a confirmation.
+enum Modal {
+    Picker {
+        picker: FilePicker,
+        save: bool,
+    },
+    /// Opening `path` would discard unsaved edits.
+    Discard {
+        dialog: Dialog,
+        path: String,
+    },
+}
 
 /// An action that needs a second press because it would lose data.
 #[derive(Clone, PartialEq, Eq)]
@@ -184,6 +218,7 @@ pub struct Notes {
     armed: Option<Armed>,
     close_dialog: bool,
     close_discard: bool,
+    modal: Option<Modal>,
     menu: ContextMenu,
     last_edit: Option<EditRun>,
     /// A failure to announce as a desktop notification after the current event.
@@ -230,6 +265,7 @@ impl Notes {
             last_click: None,
             armed: None,
             close_dialog: false,
+            modal: None,
             close_discard: false,
             menu: ContextMenu::default(),
             last_edit: None,
@@ -312,8 +348,8 @@ impl Notes {
             return self.set_status(Tone::Error, "Enter a valid file path first");
         };
         if self.path_text.trim().ends_with('/') || crate::fs::with(|vfs| vfs.is_dir(&full)) {
-            self.focus = Focus::Path;
-            return self.set_status(Tone::Error, "Type a file name after the folder path, then save");
+            // No file name yet: choose one in the picker rather than failing.
+            return self.open_picker(true);
         }
         // Saving under a different name must not silently replace another file.
         let other_file_exists = self.file.as_deref() != Some(full.as_str()) && crate::fs::with(|vfs| vfs.exists(&full));
@@ -915,16 +951,10 @@ impl Notes {
         // Shortcuts that work in both fields.
         if m.ctrl() {
             match ev.key {
-                Key::S if m.shift() => {
-                    // Save As: choose the path, then save to it.
-                    self.focus = Focus::Path;
-                    self.path_selected = false;
-                    self.path_caret = self.path_text.chars().count();
-                    self.set_status(Tone::Info, "Save As: edit the path above, then press Ctrl+S");
-                    return;
-                }
+                Key::S if m.shift() => return self.open_picker(true),
                 Key::S => return self.save(),
                 Key::N => return self.new_document(),
+                Key::O if m.shift() => return self.open_picker(false),
                 Key::O | Key::L => {
                     self.focus = Focus::Path;
                     self.path_selected = true;
@@ -1354,6 +1384,7 @@ impl Notes {
                 if self.pressed == released_on {
                     match released_on {
                         Some(Target::New) => self.new_document(),
+                        Some(Target::Open) if self.path_text.trim().ends_with('/') => self.open_picker(false),
                         Some(Target::Open) => self.open_path(),
                         Some(Target::Save) => self.save(),
                         _ => {}
@@ -1370,6 +1401,160 @@ impl Notes {
 
 fn content_hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(14_695_981_039_346_656_037u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(1_099_511_628_211))
+}
+
+impl Notes {
+    /* ------------------------------------------------------ modal layer */
+
+    /// Opens the shared file picker: "Open" or "Save As".
+    fn open_picker(&mut self, save: bool) {
+        let start = self
+            .file
+            .as_deref()
+            .and_then(|f| path::split_parent(f).map(|(dir, _)| String::from(dir)))
+            .unwrap_or_else(|| String::from(HOME));
+        let mode = if save { PickerMode::SaveFile } else { PickerMode::OpenFile };
+        let mut picker = FilePicker::new(&NotesFs, mode, &start, &[]);
+        if save && let Some((_, name)) = self.file.as_deref().and_then(path::split_parent) {
+            picker.name.field.set_text(name);
+        }
+        self.menu.close();
+        self.selecting = false;
+        let (_, body, cancel, _) = self.picker_layout();
+        let list = picker.list_rect(body);
+        let names: alloc::vec::Vec<String> =
+            picker.entries().iter().take(40).map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name.clone() }).collect();
+        crate::log::info!(
+            "notes",
+            "picker opened: {} in {} cancel={},{},{},{} list={},{},{},{} entries=[{}]",
+            if save { "save" } else { "open" },
+            picker.dir(),
+            cancel.x,
+            cancel.y,
+            cancel.w,
+            cancel.h,
+            list.x,
+            list.y,
+            list.w,
+            list.h,
+            names.join("|")
+        );
+        self.modal = Some(Modal::Picker { picker, save });
+    }
+
+    /// The picker panel, the picker body, and the Cancel and confirm buttons.
+    fn picker_layout(&self) -> (Rect, Rect, Rect, Rect) {
+        let w = (self.size.w - 24).clamp(240, 560);
+        let h = (self.size.h - 24).clamp(200, 380);
+        let panel = Rect::new((self.size.w - w) / 2, (self.size.h - h) / 2, w, h);
+        let body = Rect::new(panel.x + 16, panel.y + 44, w - 32, h - 44 - 60);
+        let confirm = Rect::new(panel.right() - 16 - 96, panel.bottom() - 16 - 32, 96, 32);
+        let cancel = Rect::new(confirm.x - 8 - 96, confirm.y, 96, 32);
+        (panel, body, cancel, confirm)
+    }
+
+    fn modal_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
+        let Some(modal) = self.modal.take() else { return };
+        let screen = Rect::new(0, 0, self.size.w, self.size.h);
+        let (_, body, cancel_btn, confirm_btn) = self.picker_layout();
+        match modal {
+            Modal::Picker { mut picker, save } => {
+                let outcome = match *event {
+                    AppEvent::Key(ev) => picker.on_key(&NotesFs, ev),
+                    AppEvent::Pointer(ev) => {
+                        let at = Point::new(ev.x, ev.y);
+                        if ev.kind == PointerKind::ButtonUp(Button::Left) && cancel_btn.contains(at) {
+                            PickerEvent::Cancelled
+                        } else if ev.kind == PointerKind::ButtonUp(Button::Left) && confirm_btn.contains(at) {
+                            picker.confirm(&NotesFs)
+                        } else {
+                            let list = picker.list_rect(body);
+                            picker.on_pointer(&NotesFs, list, ev, ctx.now_ms)
+                        }
+                    }
+                    _ => PickerEvent::None,
+                };
+                match outcome {
+                    PickerEvent::Cancelled => {
+                        crate::log::info!("notes", "picker cancelled: document unchanged");
+                        self.set_status(Tone::Info, "Cancelled: nothing was opened or saved");
+                    }
+                    PickerEvent::Chosen(full) => {
+                        crate::log::info!("notes", "picker chose {full} ({})", if save { "save" } else { "open" });
+                        self.picker_chosen(full, save);
+                    }
+                    PickerEvent::Changed | PickerEvent::None => self.modal = Some(Modal::Picker { picker, save }),
+                }
+            }
+            Modal::Discard { mut dialog, path } => {
+                let outcome = match *event {
+                    AppEvent::Key(ev) => dialog.on_key(ev),
+                    AppEvent::Pointer(ev) => dialog.on_pointer(screen, ev),
+                    _ => DialogEvent::None,
+                };
+                match outcome {
+                    DialogEvent::Chosen(1) => {
+                        crate::log::info!("notes", "discard dialog: discard and open");
+                        self.armed = Some(Armed::Open(path));
+                        self.open_path();
+                    }
+                    DialogEvent::Chosen(_) => {
+                        crate::log::info!("notes", "discard dialog: kept editing");
+                        self.set_status(Tone::Info, "Kept your unsaved changes");
+                    }
+                    DialogEvent::Changed | DialogEvent::None => self.modal = Some(Modal::Discard { dialog, path }),
+                }
+            }
+        }
+        ctx.invalidate();
+    }
+
+    fn picker_chosen(&mut self, full: String, save: bool) {
+        self.path_text = full.clone();
+        self.path_caret = full.chars().count();
+        self.path_selected = false;
+        if save {
+            // The picker already warned before replacing an existing file.
+            if self.file.as_deref() != Some(full.as_str()) && crate::fs::with(|vfs| vfs.exists(&full)) {
+                self.armed = Some(Armed::Overwrite(full));
+            }
+            return self.save();
+        }
+        if self.buffer.is_modified() {
+            let name = full.rsplit('/').next().unwrap_or("the file");
+            let message = format!("Opening {name} replaces the document you are editing.");
+            let dialog = Dialog::confirm("Discard unsaved changes?", &message, "Discard and open", "Keep editing");
+            self.modal = Some(Modal::Discard { dialog, path: full });
+        } else {
+            self.open_path();
+        }
+    }
+
+    fn paint_modal(&mut self, canvas: &mut Canvas, theme: &crate::ui::theme::Theme) {
+        let screen = Rect::new(0, 0, self.size.w, self.size.h);
+        let (panel, body, cancel, confirm) = self.picker_layout();
+        match self.modal.as_mut() {
+            Some(Modal::Picker { picker, save }) => {
+                canvas.fill_rect(screen, Color::BLACK.with_alpha(140));
+                canvas.fill_rounded_rect(panel, 10, palette::SURFACE_RAISED);
+                canvas.stroke_rounded_rect(panel, 10, 1, palette::BORDER_STRONG);
+                let title = if *save { "Save As" } else { "Open file" };
+                canvas.draw_text_in(
+                    Fonts::HEADING,
+                    Rect::new(panel.x + 16, panel.y + 10, panel.w - 32, 28),
+                    Align::Left,
+                    title,
+                    palette::TEXT,
+                );
+                picker.paint(canvas, body, theme);
+                widgets::button(canvas, cancel, "Cancel", ButtonKind::Normal, Interaction::new(false, false), theme);
+                let label = if *save { "Save" } else { "Open" };
+                widgets::button(canvas, confirm, label, ButtonKind::Primary, Interaction::new(false, false), theme);
+            }
+            Some(Modal::Discard { dialog, .. }) => dialog.paint(canvas, screen, theme),
+            None => {}
+        }
+    }
 }
 
 impl App for Notes {
@@ -1398,7 +1583,7 @@ impl App for Notes {
     }
 
     fn cursor_at(&self, p: Point) -> CursorKind {
-        if self.close_dialog {
+        if self.close_dialog || self.modal.is_some() {
             return CursorKind::Arrow;
         }
         let layout = self.layout();
@@ -1433,6 +1618,13 @@ impl App for Notes {
                     ctx.invalidate();
                     return;
                 }
+                _ => {}
+            }
+        }
+        if self.modal.is_some() {
+            match *event {
+                AppEvent::Key(_) | AppEvent::Pointer(_) => return self.modal_event(event, ctx),
+                AppEvent::PointerLeft | AppEvent::Drag { .. } => return,
                 _ => {}
             }
         }
@@ -1474,6 +1666,7 @@ impl App for Notes {
         canvas.clear(palette::SURFACE);
         self.paint_content(canvas, ctx, &layout);
         self.menu.paint(canvas, theme);
+        self.paint_modal(canvas, theme);
     }
 }
 

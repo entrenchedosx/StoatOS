@@ -17,7 +17,22 @@ mod arch;
 mod boot;
 mod browser_net;
 mod clipboard;
+fn clip_set(text: &str) {
+    clipboard::set(text);
+}
+fn clip_get(buffer: &mut [u8]) -> usize {
+    let text = clipboard::get();
+    let n = text.len().min(buffer.len());
+    buffer[..n].copy_from_slice(&text.as_bytes()[..n]);
+    n
+}
+#[path = "../../crates/tiger-ui/src/controls.rs"]
+#[allow(dead_code)]
+mod controls;
 mod desktop;
+#[path = "../../crates/tiger-ui/src/dialog.rs"]
+#[allow(dead_code)]
+mod dialog;
 mod display;
 mod drag;
 mod drivers;
@@ -32,6 +47,9 @@ mod memory;
 mod net;
 mod panic;
 mod panic_screen;
+#[path = "../../crates/tiger-ui/src/picker.rs"]
+#[allow(dead_code)]
+mod picker;
 mod power;
 mod process;
 mod random;

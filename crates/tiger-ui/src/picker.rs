@@ -325,12 +325,17 @@ impl FilePicker {
         }
     }
 
+    /// Where the list is drawn inside `bounds` (pass this to [`Self::on_pointer`]).
+    pub fn list_rect(&self, bounds: Rect) -> Rect {
+        let footer = 34 + if self.error.is_some() { 22 } else { 0 };
+        Rect::new(bounds.x, bounds.y + 32, bounds.w, (bounds.h - 32 - footer).max(0))
+    }
+
     /// Draws the folder path, list, name box and error line in `bounds`.
     pub fn paint(&mut self, canvas: &mut Canvas<'_>, bounds: Rect, theme: &Theme) {
         let path_rect = Rect::new(bounds.x, bounds.y, bounds.w, 28);
         canvas.draw_text_in(Fonts::BODY_MEDIUM, path_rect, Align::Left, &self.dir, palette::TEXT);
-        let footer = 34 + if self.error.is_some() { 22 } else { 0 };
-        let list = Rect::new(bounds.x, bounds.y + 32, bounds.w, (bounds.h - 32 - footer).max(0));
+        let list = self.list_rect(bounds);
         canvas.fill_rounded_rect(list, 6, palette::SURFACE_SUNKEN);
         self.list.clamp(self.entries.len(), list.h);
         for index in self.list.visible_rows(self.entries.len(), list.h) {
