@@ -1,0 +1,155 @@
+//! The logic of {{title}}: turning a file's bytes into lines and scrolling
+//! through them. No drawing and no system calls, so it is tested on the
+//! development machine:
+//!
+//! ```text
+//! cargo test --lib --target <your host triple>
+//! ```
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Largest file the viewer loads.
+pub const MAX_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// The path names a folder.
+    IsFolder,
+    /// The file is larger than [`MAX_BYTES`].
+    TooLarge(usize),
+    /// The file contains NUL bytes, so it is not text.
+    Binary,
+}
+
+impl LoadError {
+    pub fn message(&self) -> String {
+        match self {
+            Self::IsFolder => String::from("That is a folder, not a file"),
+            Self::TooLarge(n) => alloc::format!("{n} bytes is more than the {MAX_BYTES} byte limit"),
+            Self::Binary => String::from("This looks like a binary file, not text"),
+        }
+    }
+}
+
+/// A text file split into lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Document {
+    pub name: String,
+    pub bytes: usize,
+    lines: Vec<String>,
+    /// Number of byte sequences that were not valid UTF-8 and were replaced.
+    pub replaced: usize,
+}
+
+impl Document {
+    pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Self, LoadError> {
+        if bytes.len() > MAX_BYTES {
+            return Err(LoadError::TooLarge(bytes.len()));
+        }
+        if bytes.contains(&0) {
+            return Err(LoadError::Binary);
+        }
+        let text = String::from_utf8_lossy(bytes);
+        let replaced = text.matches('\u{fffd}').count();
+        let mut lines: Vec<String> = text.lines().map(|l| l.replace('\t', "    ")).collect();
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        Ok(Self { name: String::from(name), bytes: bytes.len(), lines, replaced })
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Up to `rows` lines starting at `top`.
+    pub fn visible(&self, top: usize, rows: usize) -> &[String] {
+        let start = top.min(self.lines.len());
+        &self.lines[start..(start + rows).min(self.lines.len())]
+    }
+}
+
+/// The first visible line, kept inside the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Scroll {
+    pub top: usize,
+}
+
+impl Scroll {
+    fn max_top(total: usize, rows: usize) -> usize {
+        total.saturating_sub(rows.max(1))
+    }
+
+    pub fn by(&mut self, delta: isize, total: usize, rows: usize) {
+        let moved = if delta < 0 { self.top.saturating_sub(delta.unsigned_abs()) } else { self.top.saturating_add(delta as usize) };
+        self.top = moved.min(Self::max_top(total, rows));
+    }
+
+    pub fn home(&mut self) {
+        self.top = 0;
+    }
+
+    pub fn end(&mut self, total: usize, rows: usize) {
+        self.top = Self::max_top(total, rows);
+    }
+
+    /// Keeps the position valid after the window is resized.
+    pub fn clamp(&mut self, total: usize, rows: usize) {
+        self.top = self.top.min(Self::max_top(total, rows));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_split_into_lines_and_tabs_expanded() {
+        let doc = Document::from_bytes("a.txt", b"one\n\ttwo\r\nthree").unwrap();
+        assert_eq!(doc.line_count(), 3);
+        assert_eq!(doc.visible(0, 10), ["one", "    two", "three"]);
+        assert_eq!(doc.visible(2, 10), ["three"]);
+        assert!(doc.visible(9, 10).is_empty());
+    }
+
+    #[test]
+    fn empty_files_show_one_empty_line() {
+        assert_eq!(Document::from_bytes("e", b"").unwrap().line_count(), 1);
+    }
+
+    #[test]
+    fn binary_and_oversized_files_are_refused_with_a_reason() {
+        assert_eq!(Document::from_bytes("b", b"ab\0cd"), Err(LoadError::Binary));
+        let big = alloc::vec![b'x'; MAX_BYTES + 1];
+        assert_eq!(Document::from_bytes("big", &big), Err(LoadError::TooLarge(MAX_BYTES + 1)));
+        assert!(LoadError::Binary.message().contains("binary"));
+    }
+
+    #[test]
+    fn invalid_utf8_is_replaced_and_counted() {
+        let doc = Document::from_bytes("u", &[b'o', b'k', 0xff, 0xfe, b'!']).unwrap();
+        assert_eq!(doc.replaced, 2);
+    }
+
+    #[test]
+    fn scrolling_stays_inside_the_document() {
+        let mut s = Scroll::default();
+        s.by(-5, 100, 10);
+        assert_eq!(s.top, 0);
+        s.by(7, 100, 10);
+        assert_eq!(s.top, 7);
+        s.end(100, 10);
+        assert_eq!(s.top, 90);
+        s.by(50, 100, 10);
+        assert_eq!(s.top, 90);
+        s.clamp(40, 10);
+        assert_eq!(s.top, 30, "a shorter document or taller window pulls the view back");
+        let mut short = Scroll { top: 5 };
+        short.clamp(3, 10);
+        assert_eq!(short.top, 0);
+    }
+}

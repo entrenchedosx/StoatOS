@@ -20,6 +20,7 @@ pub mod controls;
 pub mod dialog;
 pub mod picker;
 pub mod progress;
+pub mod rtfs;
 pub mod tabs;
 pub mod ui;
 

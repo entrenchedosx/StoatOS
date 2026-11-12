@@ -17,7 +17,7 @@ use tiger_vfs::path;
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
 use crate::dialog::{Dialog, DialogEvent};
-use crate::picker::{FilePicker, PickerEntry, PickerEvent, PickerFs, PickerMode};
+use crate::picker::{PickerEntry, PickerEvent, PickerFs, PickerModal, PickerMode};
 use crate::ui::cursor::CursorKind;
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, palette};
@@ -55,7 +55,7 @@ impl PickerFs for NotesFs {
 /// A modal window layer over the editor: the file picker or a confirmation.
 enum Modal {
     Picker {
-        picker: FilePicker,
+        picker: PickerModal,
         save: bool,
     },
     /// Opening `path` would discard unsaved edits.
@@ -1406,6 +1406,10 @@ fn content_hash(bytes: &[u8]) -> u64 {
 impl Notes {
     /* ------------------------------------------------------ modal layer */
 
+    fn screen(&self) -> Rect {
+        Rect::new(0, 0, self.size.w, self.size.h)
+    }
+
     /// Opens the shared file picker: "Open" or "Save As".
     fn open_picker(&mut self, save: bool) {
         let start = self
@@ -1414,21 +1418,21 @@ impl Notes {
             .and_then(|f| path::split_parent(f).map(|(dir, _)| String::from(dir)))
             .unwrap_or_else(|| String::from(HOME));
         let mode = if save { PickerMode::SaveFile } else { PickerMode::OpenFile };
-        let mut picker = FilePicker::new(&NotesFs, mode, &start, &[]);
+        let mut picker = PickerModal::new(&NotesFs, mode, &start, &[], if save { "Save As" } else { "Open file" });
         if save && let Some((_, name)) = self.file.as_deref().and_then(path::split_parent) {
-            picker.name.field.set_text(name);
+            picker.picker.name.set_text(name);
         }
         self.menu.close();
         self.selecting = false;
-        let (_, body, cancel, _) = self.picker_layout();
-        let list = picker.list_rect(body);
+        let (_, body, cancel, _) = PickerModal::layout(self.screen());
+        let list = picker.picker.list_rect(body);
         let names: alloc::vec::Vec<String> =
-            picker.entries().iter().take(40).map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name.clone() }).collect();
+            picker.picker.entries().iter().take(40).map(|e| if e.is_dir { format!("{}/", e.name) } else { e.name.clone() }).collect();
         crate::log::info!(
             "notes",
             "picker opened: {} in {} cancel={},{},{},{} list={},{},{},{} entries=[{}]",
             if save { "save" } else { "open" },
-            picker.dir(),
+            picker.picker.dir(),
             cancel.x,
             cancel.y,
             cancel.w,
@@ -1442,36 +1446,14 @@ impl Notes {
         self.modal = Some(Modal::Picker { picker, save });
     }
 
-    /// The picker panel, the picker body, and the Cancel and confirm buttons.
-    fn picker_layout(&self) -> (Rect, Rect, Rect, Rect) {
-        let w = (self.size.w - 24).clamp(240, 560);
-        let h = (self.size.h - 24).clamp(200, 380);
-        let panel = Rect::new((self.size.w - w) / 2, (self.size.h - h) / 2, w, h);
-        let body = Rect::new(panel.x + 16, panel.y + 44, w - 32, h - 44 - 60);
-        let confirm = Rect::new(panel.right() - 16 - 96, panel.bottom() - 16 - 32, 96, 32);
-        let cancel = Rect::new(confirm.x - 8 - 96, confirm.y, 96, 32);
-        (panel, body, cancel, confirm)
-    }
-
     fn modal_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
         let Some(modal) = self.modal.take() else { return };
-        let screen = Rect::new(0, 0, self.size.w, self.size.h);
-        let (_, body, cancel_btn, confirm_btn) = self.picker_layout();
+        let screen = self.screen();
         match modal {
             Modal::Picker { mut picker, save } => {
                 let outcome = match *event {
                     AppEvent::Key(ev) => picker.on_key(&NotesFs, ev),
-                    AppEvent::Pointer(ev) => {
-                        let at = Point::new(ev.x, ev.y);
-                        if ev.kind == PointerKind::ButtonUp(Button::Left) && cancel_btn.contains(at) {
-                            PickerEvent::Cancelled
-                        } else if ev.kind == PointerKind::ButtonUp(Button::Left) && confirm_btn.contains(at) {
-                            picker.confirm(&NotesFs)
-                        } else {
-                            let list = picker.list_rect(body);
-                            picker.on_pointer(&NotesFs, list, ev, ctx.now_ms)
-                        }
-                    }
+                    AppEvent::Pointer(ev) => picker.on_pointer(&NotesFs, screen, ev, ctx.now_ms),
                     _ => PickerEvent::None,
                 };
                 match outcome {
@@ -1531,26 +1513,9 @@ impl Notes {
     }
 
     fn paint_modal(&mut self, canvas: &mut Canvas, theme: &crate::ui::theme::Theme) {
-        let screen = Rect::new(0, 0, self.size.w, self.size.h);
-        let (panel, body, cancel, confirm) = self.picker_layout();
+        let screen = self.screen();
         match self.modal.as_mut() {
-            Some(Modal::Picker { picker, save }) => {
-                canvas.fill_rect(screen, Color::BLACK.with_alpha(140));
-                canvas.fill_rounded_rect(panel, 10, palette::SURFACE_RAISED);
-                canvas.stroke_rounded_rect(panel, 10, 1, palette::BORDER_STRONG);
-                let title = if *save { "Save As" } else { "Open file" };
-                canvas.draw_text_in(
-                    Fonts::HEADING,
-                    Rect::new(panel.x + 16, panel.y + 10, panel.w - 32, 28),
-                    Align::Left,
-                    title,
-                    palette::TEXT,
-                );
-                picker.paint(canvas, body, theme);
-                widgets::button(canvas, cancel, "Cancel", ButtonKind::Normal, Interaction::new(false, false), theme);
-                let label = if *save { "Save" } else { "Open" };
-                widgets::button(canvas, confirm, label, ButtonKind::Primary, Interaction::new(false, false), theme);
-            }
+            Some(Modal::Picker { picker, .. }) => picker.paint(canvas, screen, theme),
             Some(Modal::Discard { dialog, .. }) => dialog.paint(canvas, screen, theme),
             None => {}
         }

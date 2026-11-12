@@ -1,0 +1,145 @@
+//! {{title}}: keeps its settings in `/home/tiger/AppData/{{id}}/settings.conf`,
+//! the persistent data directory every installed app may use. Settings are
+//! restored at start-up and saved after every change. Uses only the public SDK.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+
+use tiger_gfx::color::Color;
+use tiger_gfx::font::Align;
+use tiger_gfx::geom::{Point, Rect};
+use tiger_rt as rt;
+use tiger_ui::controls::TextField;
+use tiger_ui::input::{Button, Key, PointerKind};
+use tiger_ui::ui::theme::{Fonts, Theme, palette};
+use tiger_ui::ui::widgets::{self, ButtonKind, Interaction};
+use tiger_ui::{UiEvent, Window};
+use {{crate}}_logic::Prefs;
+
+rt::entry!(main);
+
+const DATA_DIR: &str = "/home/tiger/AppData/{{id}}";
+const FILE: &str = "/home/tiger/AppData/{{id}}/settings.conf";
+const TEMP: &str = "/home/tiger/AppData/{{id}}/settings.conf.tmp";
+
+const ACCENT_BUTTON: Rect = Rect { x: 24, y: 110, w: 190, h: 36 };
+const NOTE_FIELD: Rect = Rect { x: 24, y: 190, w: 400, h: 32 };
+
+fn load() -> Prefs {
+    let mut bytes = vec![0u8; 4096];
+    match rt::read_file(FILE, &mut bytes) {
+        Ok(n) => {
+            bytes.truncate(n.min(4096));
+            Prefs::parse(&String::from_utf8_lossy(&bytes))
+        }
+        // No file yet is the normal first run; anything else is reported and defaults are used.
+        Err(error) if error.0 == -2 => Prefs::default(),
+        Err(error) => {
+            rt::print(&format!("{{name}} PREFS read failed: error {}; using defaults\n", error.0));
+            Prefs::default()
+        }
+    }
+}
+
+/// Writes a temporary file and renames it over the real one, so a failure
+/// part-way never leaves half a settings file.
+fn save(prefs: &Prefs) -> Result<(), String> {
+    // The directory may already exist; only a later failure matters.
+    let _ = rt::mkdir("/home/tiger/AppData");
+    let _ = rt::mkdir(DATA_DIR);
+    rt::write_file(TEMP, prefs.serialize().as_bytes()).map_err(|e| format!("write failed: error {}", e.0))?;
+    rt::rename(TEMP, FILE).map_err(|e| format!("rename failed: error {}", e.0))
+}
+
+fn persist(prefs: &Prefs, status: &mut String) {
+    match save(prefs) {
+        Ok(()) => {
+            rt::print(&format!("{{name}} PREFS SAVED accent={} launches={} note={}\n", prefs.accent, prefs.launches, prefs.note));
+            *status = String::from("Saved");
+        }
+        Err(why) => {
+            rt::print(&format!("{{name}} PREFS SAVE FAILED {why}\n"));
+            *status = format!("Could not save: {why}");
+        }
+    }
+}
+
+fn paint(window: &mut Window, prefs: &Prefs, note: &TextField, status: &str) {
+    let size = window.size();
+    let theme = Theme::from_rgb(prefs.accent_rgb());
+    let mut canvas = window.canvas();
+    canvas.clear(palette::SURFACE);
+    canvas.fill_rect(Rect::new(0, 0, size.w, 6), Color::hex(prefs.accent_rgb()));
+    canvas.draw_text_in(Fonts::HEADING, Rect::new(24, 20, size.w - 48, 30), Align::Left, "{{title}}", palette::TEXT);
+    let line = format!("Started {} time(s). Accent: {}.", prefs.launches, prefs.accent_name());
+    canvas.draw_text_in(Fonts::BODY, Rect::new(24, 64, size.w - 48, 24), Align::Left, &line, palette::TEXT_DIM);
+    widgets::button(&mut canvas, ACCENT_BUTTON, "Next accent colour", ButtonKind::Primary, Interaction::new(false, false), &theme);
+    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, 164, size.w - 48, 20), Align::Left, "A note to keep (saved when you press Enter):", palette::TEXT_DIM);
+    note.paint(&mut canvas, NOTE_FIELD, "Type a note", &theme);
+    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, size.h - 28, size.w - 48, 20), Align::Left, status, palette::TEXT_FAINT);
+}
+
+fn main() -> ! {
+    if rt::version() != Ok(rt::ABI_VERSION) {
+        rt::print("{{name}}: unsupported TigerOS interface version\n");
+        rt::exit(1);
+    }
+    let mut prefs = load();
+    prefs.launches = prefs.launches.saturating_add(1);
+    rt::print(&format!("{{name}} PREFS LOADED launches={} accent={} note={}\n", prefs.launches, prefs.accent, prefs.note));
+    let mut status = String::from("Ready");
+    persist(&prefs, &mut status);
+    let mut note = TextField { focused: true, ..TextField::default() };
+    note.set_text(&prefs.note);
+
+    let mut window = match Window::create("{{title}}", 460, 290, rt::protocol::app_kind::ABOUT) {
+        Ok(window) => window,
+        Err(error) => {
+            rt::print("{{name}}: cannot create a window\n");
+            rt::exit(error.0.unsigned_abs() as usize);
+        }
+    };
+    paint(&mut window, &prefs, &note, &status);
+    let _ = window.present();
+    rt::print("{{name}} WINDOW 460x290\n");
+    loop {
+        let mut redraw = false;
+        while let Ok(Some(event)) = window.poll_event() {
+            match event {
+                UiEvent::Close => rt::exit(0),
+                UiEvent::Pointer(pointer) if pointer.kind == PointerKind::ButtonDown(Button::Left) => {
+                    let at = Point::new(pointer.x, pointer.y);
+                    if ACCENT_BUTTON.contains(at) {
+                        prefs.next_accent();
+                        persist(&prefs, &mut status);
+                        redraw = true;
+                    }
+                }
+                UiEvent::Key(key) if key.pressed => match key.key {
+                    Key::Enter => {
+                        prefs.set_note(&note.text);
+                        persist(&prefs, &mut status);
+                        redraw = true;
+                    }
+                    Key::Escape => rt::exit(0),
+                    _ => redraw |= note.on_key_clip(key),
+                },
+                UiEvent::Resized(size) => {
+                    let _ = window.resize_surface(size);
+                    redraw = true;
+                }
+                _ => {}
+            }
+        }
+        if redraw {
+            paint(&mut window, &prefs, &note, &status);
+            let _ = window.present();
+        }
+        let _ = window.wait(1000);
+    }
+}

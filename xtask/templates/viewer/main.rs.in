@@ -1,0 +1,221 @@
+//! {{title}}: opens a text file chosen in the native file picker and shows it
+//! with scrolling. Everything here is the public SDK: `tiger_rt` (system
+//! calls), `tiger_ui` (windows, events, the file picker) and `tiger_gfx`.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+
+use tiger_gfx::font::Align;
+use tiger_gfx::geom::{Point, Rect, Size};
+use tiger_rt as rt;
+use tiger_ui::input::{Button, Key, PointerKind};
+use tiger_ui::picker::{PickerEvent, PickerMode, PickerModal};
+use tiger_ui::rtfs::{RtFs, describe};
+use tiger_ui::ui::theme::{Fonts, Theme, palette};
+use tiger_ui::ui::widgets::{self, ButtonKind, Interaction};
+use tiger_ui::{UiEvent, Window};
+use {{crate}}_logic::{Document, MAX_BYTES, Scroll};
+
+rt::entry!(main);
+
+const TOP_BAR: i32 = 44;
+const STATUS: i32 = 26;
+const LINE_H: i32 = 18;
+const OPEN_BUTTON: Rect = Rect { x: 10, y: 6, w: 96, h: 32 };
+
+struct Viewer {
+    document: Option<Document>,
+    error: Option<String>,
+    scroll: Scroll,
+    picker: Option<PickerModal>,
+}
+
+impl Viewer {
+    fn rows(size: Size) -> usize {
+        ((size.h - TOP_BAR - STATUS) / LINE_H).max(1) as usize
+    }
+
+    /// Loads `path`, keeping the current document if anything goes wrong.
+    fn load(&mut self, path: &str) {
+        match read(path) {
+            Ok(document) => {
+                rt::print(&format!("{{name}} OPENED {path} {} bytes {} lines\n", document.bytes, document.line_count()));
+                self.document = Some(document);
+                self.error = None;
+                self.scroll.home();
+            }
+            Err(why) => {
+                rt::print(&format!("{{name}} ERROR {path}: {why}\n"));
+                self.error = Some(format!("{path}: {why}"));
+            }
+        }
+    }
+
+    fn open_picker(&mut self) {
+        let dir = self.document.as_ref().and_then(|d| d.name.rsplit_once('/')).map(|(dir, _)| dir);
+        let start = match dir {
+            Some("") => "/",
+            Some(dir) => dir,
+            None => "/home/tiger",
+        };
+        // Only text-like files are offered: this list is the picker's file-type filter.
+        let filter = ["txt", "md", "log", "toml", "rs", "c", "h", "json", "cfg"];
+        self.picker = Some(PickerModal::new(&RtFs, PickerMode::OpenFile, start, &filter, "Open a text file"));
+        rt::print("{{name}} PICKER OPEN\n");
+    }
+}
+
+fn read(path: &str) -> Result<Document, String> {
+    let info = rt::stat(path).map_err(describe)?;
+    if info.kind == 1 {
+        return Err(String::from("that is a folder"));
+    }
+    if info.size as usize > MAX_BYTES {
+        return Err(format!("{} bytes is more than the {MAX_BYTES} byte limit", info.size));
+    }
+    let mut bytes = vec![0u8; info.size as usize];
+    let n = rt::read_file(path, &mut bytes).map_err(describe)?;
+    bytes.truncate(n);
+    Document::from_bytes(path, &bytes).map_err(|e| e.message())
+}
+
+fn paint(window: &mut Window, viewer: &mut Viewer, theme: &Theme) {
+    let size = window.size();
+    let screen = Rect::new(0, 0, size.w, size.h);
+    let mut canvas = window.canvas();
+    canvas.clear(palette::SURFACE);
+    widgets::button(&mut canvas, OPEN_BUTTON, "Open...", ButtonKind::Primary, Interaction::new(false, false), theme);
+    let title = viewer.document.as_ref().map_or("No file open (Ctrl+O)", |d| d.name.as_str());
+    canvas.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(OPEN_BUTTON.right() + 12, 6, size.w - 130, 32), Align::Left, title, palette::TEXT);
+    let body = Rect::new(0, TOP_BAR, size.w, size.h - TOP_BAR - STATUS);
+    canvas.fill_rect(body, palette::SURFACE_SUNKEN);
+    let rows = Viewer::rows(size);
+    if let Some(doc) = &viewer.document {
+        viewer.scroll.clamp(doc.line_count(), rows);
+        for (i, line) in doc.visible(viewer.scroll.top, rows).iter().enumerate() {
+            let y = TOP_BAR + i as i32 * LINE_H;
+            canvas.draw_text(Fonts::MONO, Point::new(10, y + 2), line, palette::TEXT);
+        }
+    } else {
+        canvas.draw_text_in(Fonts::BODY, body.inset(16), Align::Left, "Press Ctrl+O or click Open to choose a file.", palette::TEXT_DIM);
+    }
+    let status = match (&viewer.error, &viewer.document) {
+        (Some(error), _) => error.clone(),
+        (None, Some(doc)) => {
+            let note = if doc.replaced > 0 { "   some bytes were not valid UTF-8" } else { "" };
+            format!("Line {} of {}   {} bytes{note}", viewer.scroll.top + 1, doc.line_count(), doc.bytes)
+        }
+        _ => String::from("Ready"),
+    };
+    let color = if viewer.error.is_some() { palette::DANGER } else { palette::TEXT_DIM };
+    canvas.draw_text_in(Fonts::SMALL, Rect::new(10, size.h - STATUS, size.w - 20, STATUS), Align::Left, &status, color);
+    if let Some(modal) = viewer.picker.as_mut() {
+        modal.paint(&mut canvas, screen, theme);
+    }
+}
+
+fn main() -> ! {
+    if rt::version() != Ok(rt::ABI_VERSION) {
+        rt::print("{{name}}: unsupported TigerOS interface version\n");
+        rt::exit(1);
+    }
+    let mut window = match Window::create("{{title}}", 640, 440, rt::protocol::app_kind::ABOUT) {
+        Ok(window) => window,
+        Err(error) => {
+            rt::print("{{name}}: cannot create a window\n");
+            rt::exit(error.0.unsigned_abs() as usize);
+        }
+    };
+    let theme = Theme::default();
+    let mut viewer = Viewer { document: None, error: None, scroll: Scroll::default(), picker: None };
+    paint(&mut window, &mut viewer, &theme);
+    let _ = window.present();
+    rt::print("{{name}} WINDOW 640x440\n");
+    loop {
+        let mut redraw = false;
+        while let Ok(Some(event)) = window.poll_event() {
+            let now_ms = rt::time_ms() as u64;
+            let size = window.size();
+            let screen = Rect::new(0, 0, size.w, size.h);
+            let rows = Viewer::rows(size);
+            // While the picker is open it receives every key and click.
+            if let Some(modal) = viewer.picker.as_mut() {
+                let outcome = match event {
+                    UiEvent::Key(key) => modal.on_key(&RtFs, key),
+                    UiEvent::Pointer(pointer) => modal.on_pointer(&RtFs, screen, pointer, now_ms),
+                    UiEvent::Close => rt::exit(0),
+                    UiEvent::Resized(new) => {
+                        let _ = window.resize_surface(new);
+                        PickerEvent::Changed
+                    }
+                    _ => PickerEvent::None,
+                };
+                match outcome {
+                    PickerEvent::Chosen(path) => {
+                        viewer.picker = None;
+                        viewer.load(&path);
+                        redraw = true;
+                    }
+                    PickerEvent::Cancelled => {
+                        viewer.picker = None;
+                        rt::print("{{name}} PICKER CANCELLED\n");
+                        redraw = true;
+                    }
+                    PickerEvent::Changed => redraw = true,
+                    PickerEvent::None => {}
+                }
+                continue;
+            }
+            match event {
+                UiEvent::Close => rt::exit(0),
+                UiEvent::Pointer(pointer) => match pointer.kind {
+                    PointerKind::ButtonDown(Button::Left) if OPEN_BUTTON.contains(Point::new(pointer.x, pointer.y)) => {
+                        viewer.open_picker();
+                        redraw = true;
+                    }
+                    PointerKind::Scroll(notches) => {
+                        if let Some(doc) = &viewer.document {
+                            viewer.scroll.by(-3 * notches as isize, doc.line_count(), rows);
+                            redraw = true;
+                        }
+                    }
+                    _ => {}
+                },
+                UiEvent::Key(key) if key.pressed => {
+                    let total = viewer.document.as_ref().map_or(0, Document::line_count);
+                    let before = viewer.scroll.top;
+                    match key.key {
+                        Key::O if key.modifiers.ctrl() => viewer.open_picker(),
+                        Key::Escape => rt::exit(0),
+                        Key::Up => viewer.scroll.by(-1, total, rows),
+                        Key::Down => viewer.scroll.by(1, total, rows),
+                        Key::PageUp => viewer.scroll.by(-(rows as isize), total, rows),
+                        Key::PageDown => viewer.scroll.by(rows as isize, total, rows),
+                        Key::Home => viewer.scroll.home(),
+                        Key::End => viewer.scroll.end(total, rows),
+                        _ => continue,
+                    }
+                    if viewer.scroll.top != before {
+                        rt::print(&format!("{{name}} SCROLL top={}\n", viewer.scroll.top));
+                    }
+                    redraw = true;
+                }
+                UiEvent::Resized(new) => {
+                    let _ = window.resize_surface(new);
+                    redraw = true;
+                }
+                _ => {}
+            }
+        }
+        if redraw {
+            paint(&mut window, &mut viewer, &theme);
+            let _ = window.present();
+        }
+        let _ = window.wait(1000);
+    }
+}
