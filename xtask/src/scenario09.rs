@@ -77,7 +77,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     if report.failures() > 0 { err("the SDK scenario failed") } else { Ok(()) }
 }
 
-fn type_command(d: &mut Driver<'_>, terminal: u32, line: &str, label: &str, expected: &str) -> Result<bool> {
+pub(crate) fn type_command(d: &mut Driver<'_>, terminal: u32, line: &str, label: &str, expected: &str) -> Result<bool> {
     focus(d, terminal)?;
     let mark = d.mark();
     d.type_line(line)?;
@@ -86,7 +86,14 @@ fn type_command(d: &mut Driver<'_>, terminal: u32, line: &str, label: &str, expe
 
 /// Starts an installed app from the Terminal; returns the log mark, the
 /// process id and the window ids whose title contains `title` (in open order).
-fn launch(d: &mut Driver<'_>, terminal: u32, id: &str, ready: &str, title: &str, windows: usize) -> Result<(usize, u32, Vec<u32>)> {
+pub(crate) fn launch(
+    d: &mut Driver<'_>,
+    terminal: u32,
+    id: &str,
+    ready: &str,
+    title: &str,
+    windows: usize,
+) -> Result<(usize, u32, Vec<u32>)> {
     focus(d, terminal)?;
     let mark = d.mark();
     d.type_line(&format!("launch {id}"))?;
@@ -120,18 +127,18 @@ fn launch(d: &mut Driver<'_>, terminal: u32, id: &str, ready: &str, title: &str,
 }
 
 /// Window content origin on the screen.
-fn origin(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
+pub(crate) fn origin(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
     let (x, y, _, _) = d.frame(window)?;
     Ok((x + 1, y + d.layout.title_h))
 }
 
-fn click_in(d: &mut Driver<'_>, window: u32, p: (i32, i32)) -> Result<()> {
+pub(crate) fn click_in(d: &mut Driver<'_>, window: u32, p: (i32, i32)) -> Result<()> {
     let (ox, oy) = origin(d, window)?;
     d.click_at((ox + p.0, oy + p.1))
 }
 
 /// The number after `key=` in the last line containing `needle` after `mark`.
-fn value_after(d: &Driver<'_>, mark: usize, needle: &str, key: &str) -> Option<i64> {
+pub(crate) fn value_after(d: &Driver<'_>, mark: usize, needle: &str, key: &str) -> Option<i64> {
     let log = d.guest.log();
     let line = log.get(mark..)?.lines().rev().find(|l| l.contains(needle))?;
     line.split(&format!("{key}=")).nth(1)?.split(|c: char| !c.is_ascii_digit() && c != '-').next()?.parse().ok()
