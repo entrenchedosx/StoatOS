@@ -961,7 +961,8 @@ impl Desktop {
             MenuItem::new("Refresh", ""),
             icons,
             MenuItem::new("Change wallpaper", ""),
-            MenuItem::new("Open Settings", "").separated(),
+            MenuItem::new("Open Terminal", "").separated(),
+            MenuItem::new("Open Settings", ""),
         ]);
         let bounds = self.menu_bounds();
         self.menu.open(items, anchor, bounds);
@@ -1048,7 +1049,8 @@ impl Desktop {
                 self.settings.wallpaper = styles[(current + 1) % styles.len()];
                 self.apply_settings(now_ms);
             }
-            4 => self.open_app(AppKind::Settings, None, now_ms),
+            4 => self.open_app(AppKind::Terminal, None, now_ms),
+            5 => self.open_app(AppKind::Settings, None, now_ms),
             _ => {}
         }
     }

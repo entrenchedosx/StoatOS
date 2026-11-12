@@ -13,7 +13,6 @@
 //! Under TCG (software emulation) these are not real-hardware numbers and are
 //! not extrapolated to any. Each measurement lists its sample count; a
 //! distribution is summarised by minimum, median, 95th percentile and maximum.
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
@@ -224,7 +223,6 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
         "not measured: Terminal scroll latency, file-navigation latency, Notes typing latency (the guest logs no start/end for them)"
             .to_string(),
     );
-    let _ = PathBuf::new();
     Ok(())
 }
 
