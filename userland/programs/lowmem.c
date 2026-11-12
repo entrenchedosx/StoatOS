@@ -11,6 +11,7 @@
  */
 #include "check.h"
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <sys/wait.h>
 #include <tiger/tiger.h>
@@ -102,6 +103,13 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "hog") == 0) {
         return hog();
     }
+    if (argc > 1 && strcmp(argv[1], "sleeper") == 0) {
+        printf("ready\n");
+        fflush(stdout);
+        for (;;) {
+            sleep(1); /* until killed */
+        }
+    }
     long frames_before = free_frames();
     CHECK(frames_before > 0);
 
@@ -163,18 +171,35 @@ int main(int argc, char **argv)
     /* A refusal at the process limit must be ENOMEM, not a crash; at this
      * memory pressure the kernel's reserve may still allow one small process,
      * which is equally safe and is cleaned up here. */
+    /* Two distinct cases, never satisfied by one another:
+     * 1. natural exit: a short-lived child must finish by itself with status 0
+     *    (no kill is sent, so 137 would be a failure);
+     * 2. forced termination: a child that is proven alive by a ready handshake
+     *    and then sleeps forever must end with exactly 137 after one kill. */
     char *hello_argv[] = {"c-hello", NULL};
     pid_t extra = tiger_spawnv("/bin/c-hello.elf", hello_argv, no_environment, NULL, NULL, 0);
     if (extra < 0) {
         CHECK(errno == ENOMEM);
     } else {
-        tiger_syscall(TIGER_SYS_KILL_28, extra, 0, 0, 0);
         int status = 0;
-        /* c-hello is tiny: it may already have finished (status 0) before the
-         * kill arrived. Either outcome is correct; the test used to demand 137
-         * and failed intermittently (evidence: line 173 in a kept run log). */
-        CHECK(waitpid(extra, &status, 0) == extra && (WEXITSTATUS(status) == 137 || WEXITSTATUS(status) == 0));
+        CHECK(waitpid(extra, &status, 0) == extra && WEXITSTATUS(status) == 0);
     }
+    char *sleeper_argv[] = {"c-lowmem", "sleeper", NULL};
+    int sp[2];
+    CHECK(pipe(sp) == 0);
+    struct tiger_fd_map smap = {.child = 1, .parent = sp[1]};
+    pid_t sleeper = tiger_spawnv("/bin/c-lowmem.elf", sleeper_argv, no_environment, NULL, &smap, 1);
+    close(sp[1]);
+    if (sleeper < 0) {
+        CHECK(errno == ENOMEM);
+    } else {
+        char ready[8] = {0};
+        CHECK(read(sp[0], ready, sizeof ready - 1) > 0 && strncmp(ready, "ready", 5) == 0); /* it is running */
+        CHECK(kill(sleeper, 9) == 0);
+        int status = 0;
+        CHECK(waitpid(sleeper, &status, 0) == sleeper && WEXITSTATUS(status) == 137);
+    }
+    close(sp[0]);
 
     /* A reservation larger than the arena limit fails cleanly even while the
      * machine is out of frames (no touch, so no OOM kill). */
