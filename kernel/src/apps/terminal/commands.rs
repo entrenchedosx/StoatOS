@@ -627,6 +627,7 @@ fn cmd_apps(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
         out.line("no applications are installed (install one with: install file.tapp)");
     }
     for app in &apps {
+        crate::log::info!("terminal", "apps: {} {}", app.manifest.id, app.manifest.version);
         out.line(format!("{:<28} {:<8} {}", app.manifest.id, app.manifest.version, app.manifest.name));
     }
     for name in &broken {
@@ -685,7 +686,10 @@ fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
                 None => out.ok(format!("installed {} {}; start it with: launch {}", report.id, report.version, report.id)),
             }
         }
-        Err(error) => out.error(format!("install: {error}. Nothing was changed.")),
+        Err(error) => {
+            crate::log::info!("installer", "install of {} failed: {error}", package.manifest.id);
+            out.error(format!("install: {error}. Nothing was changed."));
+        }
     }
     Flow::Continue
 }
@@ -707,7 +711,10 @@ fn cmd_uninstall(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
                 if report.data_kept { " (its saved data was kept; use --purge to delete it)" } else { "" }
             ));
         }
-        Err(error) => out.error(format!("uninstall: {error}")),
+        Err(error) => {
+            crate::log::info!("installer", "uninstall of {id} failed: {error}");
+            out.error(format!("uninstall: {error}"));
+        }
     }
     Flow::Continue
 }

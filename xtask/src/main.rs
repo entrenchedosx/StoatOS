@@ -23,6 +23,7 @@ mod scenario06;
 mod scenario07;
 mod scenario08;
 mod scenario09;
+mod scenario10;
 mod sdk;
 mod smoke;
 mod stress;
@@ -55,6 +56,7 @@ COMMANDS:
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
+    diskfull    Install on a nearly full disposable 8 MiB disk: refused upgrades, intact old version, reboot
     sdk         External SDK apps scenario: file viewer (picker), multi-window, persistent prefs, reboot
     new-app     Generate a standalone app project (--name hello-tiger [--path dir] [--template counter|viewer|multiwindow|prefs])
     app-build   Compile an app project for TigerOS (--path dir)
@@ -210,6 +212,7 @@ fn real_main() -> Result<()> {
         "native" => native::run(&opts),
         "apps" => scenario07::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "diskfull" => scenario10::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "new-app" => sdk::new_app(&opts),
         "app-build" => sdk::app_build(&opts),
         "app-package" => sdk::app_package(&opts),
@@ -481,7 +484,7 @@ pub fn build_image_with_resources(
     // boots (the ctest image), 12.9 MiB did not. Fail the build before it ships an image that
     // silently stops booting there.
     let payload_kib = (boot_kernel.len() + initramfs.len()) / 1024;
-    if payload_kib > PAYLOAD_BUDGET_KIB && !release {
+    if payload_kib > PAYLOAD_BUDGET_KIB && !release && !LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed) {
         return err(format!(
             "boot payload is {payload_kib} KiB, over the {PAYLOAD_BUDGET_KIB} KiB budget at which 128 MiB guests still boot; shrink an application (each must link only its own code) before adding more"
         ));
@@ -503,6 +506,9 @@ pub fn build_image_with_resources(
 /// Keep artifacts separate so changing kernel code-model flags cannot reuse them.
 /// Largest debug boot payload (kernel plus initramfs) known to boot at 128 MiB with margin.
 const PAYLOAD_BUDGET_KIB: usize = 10240;
+/// Set by test scenarios that deliberately ship large fixture files and boot
+/// with 512 MiB; the budget protects 128 MiB guests of the product image.
+pub static LARGE_PAYLOAD_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     let root = util::repo_root();
