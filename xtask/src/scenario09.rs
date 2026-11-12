@@ -74,6 +74,9 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     }
     println!("\n{} checks, {} failed", report.rows.len(), report.failures());
     println!("evidence: {}", evidence.display());
+    if report.failures() == 0 {
+        util::remove_disposable_images(&evidence);
+    }
     if report.failures() > 0 { err("the SDK scenario failed") } else { Ok(()) }
 }
 

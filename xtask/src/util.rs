@@ -38,10 +38,57 @@ pub struct ValidationLock {
     path: PathBuf,
 }
 
+/// Free bytes on the volume holding `path`, or `None` if it cannot be determined.
+pub fn free_disk_bytes(path: &Path) -> Option<u64> {
+    let text = if cfg!(windows) {
+        let drive: String = path.to_string_lossy().trim_start_matches(r"\?\").chars().take(1).collect();
+        let script = format!("[System.IO.DriveInfo]::new('{drive}').AvailableFreeSpace");
+        let out = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
+        let out = Command::new("df").args(["-Pk"]).arg(path).output().ok()?;
+        let line = String::from_utf8_lossy(&out.stdout).lines().nth(1)?.to_string();
+        let kib: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+        return Some(kib * 1024);
+    };
+    text.parse().ok()
+}
+
+/// Least free space a QEMU validation run may start with (GiB); `TIGEROS_MIN_FREE_GIB` overrides it.
+const MIN_FREE_GIB: f64 = 1.5;
+
+/// Refuses to start a guest run on a nearly full disk, where it would fail half way with a
+/// confusing "not enough space" error and could damage the evidence it was producing.
+pub fn require_free_space() -> Result<()> {
+    let need_gib = std::env::var("TIGEROS_MIN_FREE_GIB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(MIN_FREE_GIB);
+    let Some(free) = free_disk_bytes(&build_dir()) else { return Ok(()) };
+    let free_gib = free as f64 / (1024.0 * 1024.0 * 1024.0);
+    if free_gib < need_gib {
+        return err(format!(
+            "only {free_gib:.2} GiB free where the build directory lives; a validation run needs {need_gib:.1} GiB. Run `cargo xtask prune` (dry run) and review its plan, or free space another way"
+        ));
+    }
+    Ok(())
+}
+
+/// Removes the raw guest disk images directly inside `dir` after a passing run. Logs, results and
+/// screenshots stay: they are the evidence; the images are regenerable and large.
+pub fn remove_disposable_images(dir: &Path) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "img") && path.is_file() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
 impl ValidationLock {
     pub fn acquire() -> Result<Self> {
         let build = build_dir();
         fs::create_dir_all(&build)?;
+        require_free_space()?;
         let path = build.join(".validation-running");
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(_) => Ok(Self { path }),

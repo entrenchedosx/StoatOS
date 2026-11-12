@@ -59,6 +59,7 @@ COMMANDS:
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
+    lint        Format check plus Clippy on the supported targets (host crates, kernel, userspace)
     bootlimit   Show the 128 MiB boot-memory limit: oversized initramfs fails in Limine, budget-sized boots
     diskfull    Install on a nearly full disposable 8 MiB disk: refused upgrades, intact old version, reboot
     sdk         External SDK apps scenario: file viewer (picker), multi-window, persistent prefs, reboot
@@ -219,6 +220,7 @@ fn real_main() -> Result<()> {
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "diskfull" => scenario10::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "bootlimit" => scenario12::run(opts.release, opts.tcg),
+        "lint" => lint(),
         "new-app" => sdk::new_app(&opts),
         "app-build" => sdk::app_build(&opts),
         "app-package" => sdk::app_package(&opts),
@@ -337,6 +339,36 @@ fn framebuffer_config(source: &str, resolution: Option<(u32, u32)>) -> Result<St
         return err("Limine configuration has no resolution entry");
     }
     Ok(output)
+}
+
+/// The supported lint gates, each on the target it is meant for.
+///
+/// `cargo clippy --workspace` is deliberately not among them. It compiles the freestanding
+/// kernel for the *host*, and the host-only `std` feature that `xtask` enables on `sha2` is
+/// unified into that build, which fails with "duplicate lang item `panic_impl`". The kernel
+/// built for its own target has no `std` (`cargo tree -p tiger-kernel --target
+/// x86_64-unknown-none -e features -i sha2`), so this is an unsupported invocation, not a
+/// kernel defect.
+fn lint() -> Result<()> {
+    let root = util::repo_root();
+    let steps: [(&str, Vec<&str>); 5] = [
+        ("formatting", vec!["fmt", "--all", "--", "--check"]),
+        ("host crates and xtask (default members)", vec!["clippy", "--all-targets", "--", "-D", "warnings"]),
+        ("kernel (x86_64-unknown-none)", vec!["clippy", "-p", "tiger-kernel", "--target", KERNEL_TARGET, "--", "-D", "warnings"]),
+        (
+            "kernel with the legacy desktop (x86_64-unknown-none)",
+            vec!["clippy", "-p", "tiger-kernel", "--target", KERNEL_TARGET, "--features", "legacy-desktop", "--", "-D", "warnings"],
+        ),
+        ("userspace (x86_64-unknown-none)", vec!["clippy", "-p", "tiger-userspace", "--target", KERNEL_TARGET, "--", "-D", "warnings"]),
+    ];
+    for (name, args) in steps {
+        println!("lint: {name}");
+        let mut cmd = Command::new(util::cargo());
+        cmd.current_dir(&root).args(args);
+        util::run(&mut cmd)?;
+    }
+    println!("lint: all gates clean");
+    Ok(())
 }
 
 fn doctor() -> Result<()> {

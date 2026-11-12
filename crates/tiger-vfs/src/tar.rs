@@ -154,14 +154,13 @@ pub fn unpack(archive: &[u8], fs: &mut dyn FileSystem) -> Result<UnpackStats, Ta
 /// The member is stored in the file system without the suffix.
 pub const COMPRESSED_SUFFIX: &str = ".z";
 
+/// Decompresses one member; `None` means the data is damaged.
+pub type Inflate<'a> = dyn Fn(&[u8]) -> Option<Vec<u8>> + 'a;
+
 /// Like [`unpack`], and members named `*.z` are passed to `inflate` and stored without the
 /// suffix. Only one member is ever decompressed at a time, so the extra memory needed is the
 /// size of the largest file, not of the archive.
-pub fn unpack_with(
-    archive: &[u8],
-    fs: &mut dyn FileSystem,
-    inflate: Option<&dyn Fn(&[u8]) -> Option<Vec<u8>>>,
-) -> Result<UnpackStats, TarError> {
+pub fn unpack_with(archive: &[u8], fs: &mut dyn FileSystem, inflate: Option<&Inflate<'_>>) -> Result<UnpackStats, TarError> {
     let mut stats = UnpackStats::default();
     for entry in entries(archive)? {
         match entry.kind {

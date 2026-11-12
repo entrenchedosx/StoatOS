@@ -110,6 +110,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     std::fs::write(&report_path, lines.join("\n") + "\n")?;
     println!("\n{}", lines.join("\n"));
     println!("\nreport: {}", report_path.display());
+    util::remove_disposable_images(&evidence);
     Ok(())
 }
 

@@ -571,16 +571,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     // Put the source at the top-left, then open a second Files window and put
     // it at x=600. The source rows remain visible on the left while window B
     // is the topmost target on the right.
-    let (ax, ay, _, _) = d.frame(files)?;
-    let from = d.title_point(files)?;
-    d.drag(from, (2 - ax, 2 - ay))?;
+    d.drag_window_to(files, 2, 2)?;
     let mark = d.mark();
     let second = open_window(&mut d, terminal, "open files", "Tiger Files")?;
     app_identity(&mut d, second, "second Tiger Files")?;
     let _ = wait_listing(&mut d, HOME, mark)?;
-    let (bx, by, _, _) = d.frame(second)?;
-    let from = d.title_point(second)?;
-    d.drag(from, (600 - bx, 2 - by))?;
+    d.drag_window_to(second, 600, 2)?;
     focus(&mut d, second)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "l"], 40)?;
