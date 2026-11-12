@@ -53,7 +53,7 @@ from any image.
 | kernel boot ELF + initramfs | 9605 KiB | 5380 KiB |
 | 128 MiB boot | hangs in Limine | boots, C tests 63/63 |
 
-Cost: unpacking the compressed archive takes extra boot time in the guest (measured in `docs/PERFORMANCE_2_3_1.md`).
+Cost: inflating the programs at unpack time did not produce a measurable boot-time change. Guest-clock time to "desktop ready" (TCG, debug, 512 MiB, kernel log time stamps from the `interactions` serial logs): 0.79-1.19 s in 8 runs after the change, 0.88-1.06 s in 3 runs before it. Small samples in the same noise range.
 
 ## Regression protection
 

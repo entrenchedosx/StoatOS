@@ -889,3 +889,42 @@ All suites passed on one clean run: fmt, clippy, 425 host tests, ctest 512/128/r
 
 ## 2.1 application platform pass
 On the final tree: fmt, clippy, 438 host tests (incl. 7 tiger-pkg tests with failure injection), ctest 512 (63/63), smoke legacy, smoke02 512/128, ux 512/128, browser 512/1024, apps (43/43 incl. reboot), gui-fault, disk-fault, page-fault/stack/OOM, visual, nettest all passed. First-run failures kept in build/p6: clippy (3 lints, fixed), ctest 128 and release-512 `lowmem` (0 hog processes), and interactions `closing a window during a drag` (the old S3 suspect). On rerun interactions passed 3/3 and ctest 128 passed 2/2; the root cause of those intermittent first-run failures is NOT established. A found-and-fixed platform bug: the Ring 3 `create_dir_all` could never create directories under /home.
+
+## 2.3.1 stability recovery
+
+Supported lint gates (`cargo xtask lint` runs all of them):
+
+```text
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings                                         # host crates and xtask (default members)
+cargo clippy -p tiger-kernel --target x86_64-unknown-none -- -D warnings          # kernel
+cargo clippy -p tiger-kernel --target x86_64-unknown-none --features legacy-desktop -- -D warnings
+cargo clippy -p tiger-userspace --target x86_64-unknown-none -- -D warnings       # userspace
+```
+
+`cargo clippy --workspace` is **not supported**: it compiles the freestanding kernel for the host, where the `std`
+feature that xtask enables on `sha2` is unified into the kernel's dependency graph and fails with `duplicate lang item
+panic_impl`. The kernel built for its own target has no `std` (`cargo tree -p tiger-kernel --target x86_64-unknown-none
+-e features -i sha2`). The command passed in 0.4 and stopped being valid when the kernel gained the `tiger-pkg`
+dependency.
+
+128 MiB boot failure: see [BOOT_MEMORY.md](BOOT_MEMORY.md). `cargo xtask bootlimit` reproduces and guards it.
+
+Matrix on the final tree (logs in `build/p12/`): lint, host tests (`cargo xtask test`), debug and release builds, cbuild,
+bootlimit 4/4, ctest 63/63 in all of debug 512 x3, debug 128 x3, release 512 x2, release 128 x2, smoke legacy 94,
+smoke02 150 (512 and 128), ux 135 (512 and 128), browser 59 (512 and 1024), productivity 80, apps 52, sdk 48,
+diskfull 30, gui-fault 47, disk-fault 151, page-fault/stack/OOM injection 8 each, visual 5, nettest 7.
+
+Known intermittent results (not hidden):
+
+* `interactions`: 113/113 in most runs, but fails intermittently in the cross-window drag stage (Files window B at
+  x=600 overlaps the source window, which is raised by the click on its row; the guest also sometimes lags the harness).
+  History in `build/validation`: about 7 failures in 30 recorded runs before 2.3.1, 2 of 6 and 2 of 6 in two repeat series
+  today. The harness now waits for a dragged window to reach its new position (`Driver::drag_window_to`). The flake
+  remains; moving window B off the source breaks the later Size-header step, which needs it at x=600.
+* Boot self-test `userspace: verified` occasionally never prints (worker-a is preempted only once in its 350 ms because
+  the host stalled the guest timer). Seen before 2.3.1 as well (`ux` run 9). The scenario then fails at boot.
+* `nettest` depends on the host's DNS (one lookup of example.com); one run failed with a timeout and passed on re-run.
+
+Host free space is checked before every QEMU run (`TIGEROS_MIN_FREE_GIB`, default 1.5 GiB) and passing runs delete
+their own raw guest disks.

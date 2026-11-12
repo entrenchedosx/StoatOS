@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::smoke::{Guest, Report, Screenshot};
-use crate::util::{self, Result};
+use crate::util::{self, Result, err};
 
 /// Geometry of the shell, as logged by the kernel.
 #[derive(Debug, Clone)]
@@ -216,6 +216,29 @@ impl Driver<'_> {
         self.qmp.mouse_button("left", false)?;
         std::thread::sleep(Duration::from_millis(80));
         Ok(())
+    }
+
+    /// Drags a window by its title bar so its top-left corner is at `(x, y)`, then waits until the guest
+    /// has logged that position. A bare `drag` returns after the button release, but the guest may
+    /// not have processed the move yet; computing later pointer positions from the stale frame sent
+    /// a cross-window drop to the wrong place in about one run in five.
+    pub(crate) fn drag_window_to(&mut self, id: u32, x: i32, y: i32) -> Result<()> {
+        // The window manager keeps a window's title bar below the top panel.
+        let y = y.max(self.layout.panel_h);
+        let (fx, fy, _, _) = self.frame(id)?;
+        let from = self.title_point(id)?;
+        self.drag(from, (x - fx, y - fy))?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let (nx, ny, _, _) = self.frame(id)?;
+            if (nx - x).abs() <= 2 && (ny - y).abs() <= 2 {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return err(format!("window {id} did not reach ({x}, {y}) after being dragged; the guest last logged ({nx}, {ny})"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     pub(crate) fn type_line(&mut self, text: &str) -> Result<()> {
