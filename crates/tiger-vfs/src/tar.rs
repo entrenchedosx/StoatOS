@@ -30,8 +30,6 @@ pub enum TarError {
     InvalidPath,
     /// Unpacking into the filesystem failed.
     Fs(VfsError),
-    /// A member marked as compressed could not be decompressed.
-    Decompress,
 }
 
 impl fmt::Display for TarError {
@@ -43,7 +41,6 @@ impl fmt::Display for TarError {
             Self::Unsupported => f.write_str("unsupported tar feature"),
             Self::InvalidPath => f.write_str("invalid member path"),
             Self::Fs(e) => write!(f, "filesystem error: {e}"),
-            Self::Decompress => f.write_str("a compressed member is damaged"),
         }
     }
 }
@@ -65,11 +62,14 @@ pub struct TarEntry<'a> {
 }
 
 /// Counts reported by [`unpack`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnpackStats {
     pub directories: usize,
     pub files: usize,
     pub bytes: usize,
+    /// Compressed members that were skipped, with the reason. The rest of the archive is still
+    /// unpacked; the caller decides whether a missing file is fatal.
+    pub damaged: Vec<(String, InflateError)>,
 }
 
 fn parse_octal(field: &[u8]) -> Result<u64, TarError> {
@@ -154,14 +154,97 @@ pub fn unpack(archive: &[u8], fs: &mut dyn FileSystem) -> Result<UnpackStats, Ta
 /// The member is stored in the file system without the suffix.
 pub const COMPRESSED_SUFFIX: &str = ".z";
 
-/// Decompresses one member; `None` means the data is damaged.
-pub type Inflate<'a> = dyn Fn(&[u8]) -> Option<Vec<u8>> + 'a;
+/// Why a compressed member was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InflateError {
+    /// Not a valid zlib stream: bad header, bad deflate data, checksum mismatch or truncated input.
+    Corrupt,
+    /// The stream is valid but expands past the allowed size (a decompression bomb, or a limit set
+    /// too low).
+    TooLarge,
+    /// Bytes follow the end of the zlib stream, so the member is not exactly what the builder wrote.
+    TrailingData,
+    /// The output buffer could not be allocated.
+    OutOfMemory,
+}
 
-/// Like [`unpack`], and members named `*.z` are passed to `inflate` and stored without the
-/// suffix. Only one member is ever decompressed at a time, so the extra memory needed is the
+impl fmt::Display for InflateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Corrupt => "not a valid zlib stream",
+            Self::TooLarge => "expands past the size limit",
+            Self::TrailingData => "data follows the end of the zlib stream",
+            Self::OutOfMemory => "out of memory for the decompressed data",
+        })
+    }
+}
+
+/// Decompresses a zlib stream into a new buffer of at most `max_output` bytes.
+///
+/// The whole input must be exactly one stream (header, deflate data and a verified Adler-32). The
+/// output buffer is grown with `try_reserve`, so a failed allocation is an error, not a panic; the
+/// only infallible allocation is the decompressor's own fixed state of a few KiB.
+pub fn inflate_zlib(data: &[u8], max_output: usize) -> Result<Vec<u8>, InflateError> {
+    use miniz_oxide::inflate::TINFLStatus;
+    use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
+
+    fn grow(out: &mut Vec<u8>, new_len: usize) -> Result<(), InflateError> {
+        out.try_reserve_exact(new_len.saturating_sub(out.len())).map_err(|_| InflateError::OutOfMemory)?;
+        out.resize(new_len, 0);
+        Ok(())
+    }
+
+    let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    let mut out: Vec<u8> = Vec::new();
+    grow(&mut out, data.len().saturating_mul(2).clamp(4096, max_output.max(1)).min(max_output))?;
+    let mut state = alloc::boxed::Box::<DecompressorOxide>::default();
+    let mut input = data;
+    let mut written = 0usize;
+    loop {
+        let (status, used, produced) = decompress(&mut state, input, &mut out, written, flags);
+        written += produced;
+        if used > input.len() || written > out.len() {
+            return Err(InflateError::Corrupt);
+        }
+        input = &input[used..];
+        match status {
+            TINFLStatus::Done => {
+                if !input.is_empty() {
+                    return Err(InflateError::TrailingData);
+                }
+                out.truncate(written);
+                return Ok(out);
+            }
+            TINFLStatus::HasMoreOutput => {
+                if out.len() >= max_output {
+                    return Err(InflateError::TooLarge);
+                }
+                let new_len = out.len().saturating_mul(2).min(max_output);
+                grow(&mut out, new_len)?;
+            }
+            _ => return Err(InflateError::Corrupt),
+        }
+    }
+}
+
+/// Limits applied to compressed members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InflateLimits {
+    /// Largest decompressed size of one member.
+    pub member_bytes: usize,
+    /// Largest total decompressed size of all members, so many small bombs cannot exhaust memory.
+    pub total_bytes: usize,
+}
+
+/// Like [`unpack`], and members named `*.z` are inflated (see [`inflate_zlib`]) and stored without
+/// the suffix. Only one member is ever decompressed at a time, so the extra memory needed is the
 /// size of the largest file, not of the archive.
-pub fn unpack_with(archive: &[u8], fs: &mut dyn FileSystem, inflate: Option<&Inflate<'_>>) -> Result<UnpackStats, TarError> {
+///
+/// A member that cannot be inflated is skipped and listed in [`UnpackStats::damaged`]; nothing else
+/// in the archive is affected. Structural archive errors still fail the whole call.
+pub fn unpack_with(archive: &[u8], fs: &mut dyn FileSystem, limits: Option<InflateLimits>) -> Result<UnpackStats, TarError> {
     let mut stats = UnpackStats::default();
+    let mut inflated_total = 0usize;
     for entry in entries(archive)? {
         match entry.kind {
             NodeKind::Directory => {
@@ -169,8 +252,20 @@ pub fn unpack_with(archive: &[u8], fs: &mut dyn FileSystem, inflate: Option<&Inf
                 stats.directories += 1;
             }
             NodeKind::File => {
-                let (target, decoded) = match (inflate, entry.path.strip_suffix(COMPRESSED_SUFFIX)) {
-                    (Some(inflate), Some(name)) => (name, Some(inflate(entry.data).ok_or(TarError::Decompress)?)),
+                let (target, decoded) = match (limits, entry.path.strip_suffix(COMPRESSED_SUFFIX)) {
+                    (Some(limits), Some(name)) => {
+                        let room = limits.total_bytes.saturating_sub(inflated_total).min(limits.member_bytes);
+                        match inflate_zlib(entry.data, room) {
+                            Ok(bytes) => {
+                                inflated_total = inflated_total.saturating_add(bytes.len());
+                                (name, Some(bytes))
+                            }
+                            Err(reason) => {
+                                stats.damaged.push((entry.path.clone(), reason));
+                                continue;
+                            }
+                        }
+                    }
                     _ => (entry.path.as_str(), None),
                 };
                 if let Some((parent, _)) = path::split_parent(target) {
@@ -284,31 +379,122 @@ mod tests {
     use super::*;
     use crate::ramfs::RamFs;
 
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        miniz_oxide::deflate::compress_to_vec_zlib(data, 6)
+    }
+
+    const LIMITS: InflateLimits = InflateLimits { member_bytes: 1 << 20, total_bytes: 4 << 20 };
+
     #[test]
     fn compressed_members_are_stored_decoded_and_others_untouched() {
+        let program: Vec<u8> = (0..30_000u32).map(|i| (i * 7 % 251) as u8).collect();
         let mut b = Builder::new();
-        b.add_file("/bin/prog.elf.z", 0o755, b"PACKED").unwrap();
+        b.add_file("/bin/prog.elf.z", 0o755, &zlib(&program)).unwrap();
+        b.add_file("/bin/empty.elf.z", 0o755, &zlib(b"")).unwrap();
         b.add_file("/etc/plain", 0o644, b"as is").unwrap();
         let archive = b.finish();
-        // A stand-in codec: "PACKED" decodes to a longer body.
-        let inflate = |data: &[u8]| (data == b"PACKED").then(|| b"the real program bytes".to_vec());
         let mut fs = RamFs::new();
-        let stats = unpack_with(&archive, &mut fs, Some(&inflate)).unwrap();
-        assert_eq!(stats.files, 2);
-        assert_eq!(fs.read_file("/bin/prog.elf").unwrap(), b"the real program bytes");
+        let stats = unpack_with(&archive, &mut fs, Some(LIMITS)).unwrap();
+        assert_eq!(stats.files, 3);
+        assert!(stats.damaged.is_empty());
+        assert_eq!(fs.read_file("/bin/prog.elf").unwrap(), program);
+        assert_eq!(fs.read_file("/bin/empty.elf").unwrap(), b"");
         assert_eq!(fs.read_file("/etc/plain").unwrap(), b"as is");
         assert!(fs.read_file("/bin/prog.elf.z").is_err());
-        // Damaged data is an error, not a silently empty file.
-        let mut b = Builder::new();
-        b.add_file("/x.z", 0o644, b"garbage").unwrap();
-        let mut fs = RamFs::new();
-        assert_eq!(unpack_with(&b.finish(), &mut fs, Some(&inflate)), Err(TarError::Decompress));
-        // Without a codec the suffix is just part of the name.
+        // Without limits there is no codec: the suffix is just part of the name.
         let mut fs = RamFs::new();
         let mut b = Builder::new();
         b.add_file("/y.z", 0o644, b"raw").unwrap();
         unpack(&b.finish(), &mut fs).unwrap();
         assert_eq!(fs.read_file("/y.z").unwrap(), b"raw");
+    }
+
+    #[test]
+    fn round_trips_many_shapes_byte_for_byte() {
+        let mut seed = 0x1234_5678u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for len in [0usize, 1, 2, 255, 256, 4095, 4096, 4097, 20_000, 70_000] {
+            let random: Vec<u8> = (0..len).map(|_| next()).collect();
+            let runs: Vec<u8> = (0..len).map(|i| (i / 97) as u8).collect();
+            for data in [random, runs] {
+                assert_eq!(inflate_zlib(&zlib(&data), 1 << 20).unwrap(), data, "length {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_members_are_skipped_and_named_and_the_rest_still_unpacks() {
+        let good = zlib(&[5u8; 5000]);
+        let mut truncated = zlib(&(0..9000u32).map(|i| (i % 253) as u8).collect::<Vec<_>>());
+        truncated.truncate(truncated.len() / 2);
+        let mut flipped = zlib(&(0..9000u32).map(|i| (i % 253) as u8).collect::<Vec<_>>());
+        let middle = flipped.len() / 2;
+        flipped[middle] ^= 0x10;
+        let mut trailing = zlib(b"complete stream");
+        trailing.push(0);
+        let mut b = Builder::new();
+        b.add_file("/bin/a-good.elf.z", 0o755, &good).unwrap();
+        b.add_file("/bin/b-truncated.elf.z", 0o755, &truncated).unwrap();
+        b.add_file("/bin/c-flipped.elf.z", 0o755, &flipped).unwrap();
+        b.add_file("/bin/d-garbage.elf.z", 0o755, b"this is not zlib at all").unwrap();
+        b.add_file("/bin/e-empty.elf.z", 0o755, b"").unwrap();
+        b.add_file("/bin/f-trailing.elf.z", 0o755, &trailing).unwrap();
+        b.add_file("/bin/g-good.elf.z", 0o755, &good).unwrap();
+        let mut fs = RamFs::new();
+        let stats = unpack_with(&b.finish(), &mut fs, Some(LIMITS)).unwrap();
+        let names: Vec<(&str, InflateError)> = stats.damaged.iter().map(|(n, e)| (n.as_str(), *e)).collect();
+        assert_eq!(
+            names,
+            [
+                ("/bin/b-truncated.elf.z", InflateError::Corrupt),
+                ("/bin/c-flipped.elf.z", InflateError::Corrupt),
+                ("/bin/d-garbage.elf.z", InflateError::Corrupt),
+                ("/bin/e-empty.elf.z", InflateError::Corrupt),
+                ("/bin/f-trailing.elf.z", InflateError::TrailingData),
+            ]
+        );
+        // The good members around them are intact, and no damaged member left a partial file.
+        assert_eq!(fs.read_file("/bin/a-good.elf").unwrap(), [5u8; 5000]);
+        assert_eq!(fs.read_file("/bin/g-good.elf").unwrap(), [5u8; 5000]);
+        for name in ["b-truncated", "c-flipped", "d-garbage", "e-empty", "f-trailing"] {
+            assert!(fs.read_file(&alloc::format!("/bin/{name}.elf")).is_err(), "{name} must not exist");
+        }
+        assert_eq!(stats.files, 2);
+    }
+
+    #[test]
+    fn decompression_bombs_are_bounded_per_member_and_in_total() {
+        let bomb = zlib(&vec![0u8; 4 << 20]);
+        assert!(bomb.len() < 8 * 1024, "the test needs a high ratio: {}", bomb.len());
+        assert_eq!(inflate_zlib(&bomb, 64 * 1024), Err(InflateError::TooLarge));
+        assert_eq!(inflate_zlib(&bomb, (4 << 20) - 1), Err(InflateError::TooLarge));
+        assert_eq!(inflate_zlib(&bomb, 4 << 20).map(|v| v.len()), Ok(4 << 20));
+        // Each member alone is allowed; together they pass the total.
+        let part = zlib(&vec![1u8; 40 * 1024]);
+        let mut b = Builder::new();
+        for n in 0..4 {
+            b.add_file(&alloc::format!("/p{n}.elf.z"), 0o755, &part).unwrap();
+        }
+        let limits = InflateLimits { member_bytes: 64 * 1024, total_bytes: 100 * 1024 };
+        let mut fs = RamFs::new();
+        let stats = unpack_with(&b.finish(), &mut fs, Some(limits)).unwrap();
+        assert_eq!(stats.files, 2);
+        let reasons: Vec<InflateError> = stats.damaged.iter().map(|(_, e)| *e).collect();
+        assert_eq!(reasons, [InflateError::TooLarge, InflateError::TooLarge]);
+        assert!(stats.bytes <= limits.total_bytes);
+    }
+
+    #[test]
+    fn every_truncation_of_a_stream_is_rejected_never_a_short_success() {
+        let data: Vec<u8> = (0..3000u32).map(|i| (i % 13) as u8).collect();
+        let stream = zlib(&data);
+        for cut in 0..stream.len() {
+            assert!(inflate_zlib(&stream[..cut], 1 << 20).is_err(), "cut at {cut} of {}", stream.len());
+        }
+        assert_eq!(inflate_zlib(&stream, 1 << 20).unwrap(), data);
     }
 
     #[test]
@@ -339,7 +525,7 @@ mod tests {
         let archive = b.finish();
         let mut fs = RamFs::new();
         let stats = unpack(&archive, &mut fs).unwrap();
-        assert_eq!(stats, UnpackStats { directories: 1, files: 1, bytes: 2 });
+        assert_eq!(stats, UnpackStats { directories: 1, files: 1, bytes: 2, damaged: Vec::new() });
         assert_eq!(fs.read_file("/home/tiger/readme.txt").unwrap(), b"hi");
         assert_eq!(fs.metadata("/tmp").unwrap().kind, NodeKind::Directory);
     }

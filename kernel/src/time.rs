@@ -142,6 +142,12 @@ pub fn tick_hz() -> u64 {
     (pit::BASE_HZ + u64::from(pit::RELOAD) / 2) / u64::from(pit::RELOAD)
 }
 
+/// Whether the calibrated TSC has replaced the tick counter as the clock (the tick counter was
+/// seen lagging; see [`uptime_us`]).
+pub fn tsc_is_clock() -> bool {
+    TSC_IS_CLOCK.load(Ordering::Relaxed)
+}
+
 /// Microseconds the tick counter alone accounts for.
 fn tick_micros() -> u64 {
     let t = u128::from(ticks());

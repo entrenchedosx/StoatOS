@@ -20,6 +20,55 @@ pub enum DnsError {
     NoAnswer,
 }
 
+/// Time to wait for a reply to one transmission before sending the query again.
+pub const ATTEMPT_MS: u64 = 1_500;
+/// Transmissions of one query (the first plus retries). Three attempts of 1.5 s fit inside the
+/// 5 s the `RESOLVE` system call waits, so the caller sees this module's error, not its own timeout.
+pub const ATTEMPTS: u8 = 3;
+
+/// What an outstanding query should do next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The current transmission is still within its time.
+    Wait,
+    /// Send the same query again.
+    Resend,
+    /// Every attempt timed out.
+    GiveUp,
+}
+
+/// Decides the next step from how many times the query was sent and how long ago the latest send was.
+pub fn next_step(sent: u8, since_last_send_ms: u64) -> Step {
+    if since_last_send_ms < ATTEMPT_MS {
+        Step::Wait
+    } else if sent < ATTEMPTS {
+        Step::Resend
+    } else {
+        Step::GiveUp
+    }
+}
+
+/// How one received datagram is treated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// The answer to the outstanding query.
+    Answer(Answer),
+    /// Not a reply to this query (another query's id): ignored, the wait continues. A stray or
+    /// forged packet must not be able to end a lookup.
+    Ignore,
+    /// The server answered this query, but with an error or an unusable packet.
+    Fail(DnsError),
+}
+
+/// Classifies a datagram that arrived from the configured server for query `query_id`.
+pub fn classify(query_id: u16, bytes: &[u8]) -> Reply {
+    match parse_response(query_id, bytes) {
+        Ok(answer) => Reply::Answer(answer),
+        Err(DnsError::WrongId) => Reply::Ignore,
+        Err(error) => Reply::Fail(error),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Answer {
     pub address: [u8; 4],
@@ -176,6 +225,34 @@ mod tests {
         assert_eq!(parse_response(0x1234, &packet[..20]), Err(DnsError::Malformed));
         // Truncated rdata.
         assert_eq!(parse_response(0x1234, &packet[..packet.len() - 1]), Err(DnsError::Malformed));
+    }
+
+    #[test]
+    fn attempts_are_bounded_and_spaced() {
+        assert_eq!(next_step(1, 0), Step::Wait);
+        assert_eq!(next_step(1, ATTEMPT_MS - 1), Step::Wait);
+        assert_eq!(next_step(1, ATTEMPT_MS), Step::Resend);
+        assert_eq!(next_step(2, ATTEMPT_MS), Step::Resend);
+        assert_eq!(next_step(ATTEMPTS, ATTEMPT_MS - 1), Step::Wait);
+        assert_eq!(next_step(ATTEMPTS, ATTEMPT_MS), Step::GiveUp);
+        // The whole schedule stays inside the system call's 5 s wait.
+        assert!(u64::from(ATTEMPTS) * ATTEMPT_MS < 5_000);
+    }
+
+    #[test]
+    fn a_reply_for_another_query_is_ignored_not_fatal() {
+        let mut packet = [0u8; 12];
+        packet[0..2].copy_from_slice(&9u16.to_be_bytes());
+        packet[2..4].copy_from_slice(&0x8180u16.to_be_bytes());
+        assert_eq!(classify(10, &packet), Reply::Ignore);
+        // The same bytes for the right query are an error (no answer), which does end the lookup.
+        assert_eq!(classify(9, &packet), Reply::Fail(DnsError::NoAnswer));
+        // A server error for the right query ends it too; a runt or a query-shaped packet is unusable.
+        packet[2..4].copy_from_slice(&0x8183u16.to_be_bytes());
+        assert_eq!(classify(9, &packet), Reply::Fail(DnsError::Server(3)));
+        assert_eq!(classify(9, &packet[..5]), Reply::Fail(DnsError::Malformed));
+        packet[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
+        assert_eq!(classify(9, &packet), Reply::Fail(DnsError::Malformed));
     }
 
     #[test]

@@ -38,7 +38,7 @@ fn menu_item_point(rect: LogRect, index: usize, separator: usize) -> (i32, i32) 
     (rect.0 + rect.2 / 2, rect.1 + 4 + index as i32 * 28 + separators * 9 + 14)
 }
 
-fn latest_listing(log: &str, cwd: &str) -> Option<Vec<String>> {
+pub(crate) fn latest_listing(log: &str, cwd: &str) -> Option<Vec<String>> {
     log.lines().rev().find_map(|line| {
         let rest = line.split("files: listed ").nth(1)?;
         let (path, tail) = rest.split_once(" (")?;
@@ -51,7 +51,7 @@ fn latest_listing(log: &str, cwd: &str) -> Option<Vec<String>> {
     })
 }
 
-fn wait_listing(d: &mut Driver<'_>, cwd: &str, from: usize) -> Result<Vec<String>> {
+pub(crate) fn wait_listing(d: &mut Driver<'_>, cwd: &str, from: usize) -> Result<Vec<String>> {
     let deadline = Instant::now() + WAIT;
     loop {
         let log = d.guest.log();
@@ -65,7 +65,7 @@ fn wait_listing(d: &mut Driver<'_>, cwd: &str, from: usize) -> Result<Vec<String
     }
 }
 
-fn files_row(d: &Driver<'_>, window: u32, index: usize) -> Result<(i32, i32)> {
+pub(crate) fn files_row(d: &Driver<'_>, window: u32, index: usize) -> Result<(i32, i32)> {
     let (x, y, _, _) = d.frame(window)?;
     // Toolbar 48 px, column header 28 px, 30 px rows; the list starts after the
     // 150 px sidebar and is 1 px inside the window border.
@@ -107,7 +107,7 @@ fn focus_window(d: &mut Driver<'_>, window: u32) -> Result<()> {
     d.click_at((x + 300, y + d.layout.title_h / 2)).map(|_| ())
 }
 
-fn terminal_command(d: &mut Driver<'_>, terminal: u32, command: &str) -> Result<()> {
+pub(crate) fn terminal_command(d: &mut Driver<'_>, terminal: u32, command: &str) -> Result<()> {
     focus(d, terminal)?;
     let mark = d.mark();
     d.type_line(command)?;
@@ -120,7 +120,7 @@ fn terminal_command(d: &mut Driver<'_>, terminal: u32, command: &str) -> Result<
 /// manager to log that new window. A fixed sleep after the command raced the
 /// guest under emulation: `latest_window` then returned the previous window of
 /// the same title (already closed), and the test drove a stale target.
-fn open_window(d: &mut Driver<'_>, terminal: u32, command: &str, title: &str) -> Result<u32> {
+pub(crate) fn open_window(d: &mut Driver<'_>, terminal: u32, command: &str, title: &str) -> Result<u32> {
     focus(d, terminal)?;
     let mark = d.mark();
     d.type_line(command)?;
@@ -568,15 +568,22 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.qmp.send_key(&["f5"], 40)?;
     let dropped = wait_listing(&mut d, DROP, mark)?;
 
-    // Put the source at the top-left, then open a second Files window and put
-    // it at x=600. The source rows remain visible on the left while window B
-    // is the topmost target on the right.
+    // Put the source at the top-left, then open a second Files window directly to its right so the
+    // two windows do not overlap (B runs off the right edge, but every point used stays on screen).
+    // B is moved back to x=600 before the column-header checks below, which are laid out for that.
     d.drag_window_to(files, 2, 2)?;
     let mark = d.mark();
     let second = open_window(&mut d, terminal, "open files", "Tiger Files")?;
     app_identity(&mut d, second, "second Tiger Files")?;
     let _ = wait_listing(&mut d, HOME, mark)?;
-    d.drag_window_to(second, 600, 2)?;
+    let (source_x, _, source_w, _) = d.frame(files)?;
+    d.drag_window_to(second, source_x + source_w + 2, 2)?;
+    let (second_x, _, _, _) = d.frame(second)?;
+    d.report.check(
+        "the source and destination Files windows do not overlap",
+        source_x + source_w <= second_x,
+        format!("source x={source_x} width {source_w}, destination x={second_x}"),
+    );
     focus(&mut d, second)?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "l"], 40)?;
@@ -602,12 +609,27 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
         target_listing.iter().any(|name| name == "xwin-move.txt"),
         format!("{target_listing:?}"),
     );
-    let source_listing = wait_listing(&mut d, DROP, mark)?;
-    d.report.check(
-        "the cross-window move removes the source file",
-        !source_listing.iter().any(|name| name == "xwin-move.txt"),
-        format!("{source_listing:?}"),
-    );
+    // The source window re-lists when the desktop ends the drag, which is after the destination
+    // reports the drop finished. Wait for that state, not for "some listing after the drag".
+    let source_listing: Vec<String>;
+    let removed = {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let log = d.guest.log();
+            if let Some(list) = latest_listing(tail_from(&log, mark), DROP)
+                && !list.iter().any(|name| name == "xwin-move.txt")
+            {
+                source_listing = list;
+                break true;
+            }
+            if Instant::now() >= deadline {
+                source_listing = latest_listing(tail_from(&log, mark), DROP).unwrap_or_default();
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    d.report.check("the cross-window move removes the source file", removed, format!("{source_listing:?}"));
     d.shot("03-07-cross-window-move")?;
 
     // Ctrl-drag is a copy across windows, not a move.
@@ -678,6 +700,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
 
     // The column headers are real controls: clicking Size sorts and clicking it
     // again reverses the order without changing selection or the VFS.
+    // Restore the destination window to the position this section's header coordinates assume.
+    d.drag_window_to(second, 600, 2)?;
     let (bx, by, bw, _) = d.frame(second)?;
     let client_width = bw - 2;
     // The redesigned browser shows details only in wide windows. Keep the

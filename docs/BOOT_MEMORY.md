@@ -65,3 +65,21 @@ Cost: inflating the programs at unpack time did not produce a measurable boot-ti
   128 MiB with `High memory allocator: Out of memory`, the same image must boot at 512 MiB, and an initramfs of exactly the
   budget must boot at 128 MiB. If Limine or OVMF change so the first case boots, the scenario fails and the constants
   should be re-measured.
+
+## Audit of the decompression path (2.3.2)
+
+`tiger-vfs::tar::inflate_zlib` / `unpack_with` (called by `kernel/src/fs.rs`) were reviewed and hardened. The kernel no
+longer calls `miniz_oxide` itself; the decoder lives in `tiger-vfs`, where it is unit-tested on the host.
+
+| Question | Answer |
+| --- | --- |
+| Format validation | The member must be exactly one zlib stream: header parsed, deflate data, Adler-32 verified. Bytes after the end of the stream are rejected (`TrailingData`). |
+| Size limits | 16 MiB per member (`MAX_MEMBER_BYTES`) and 64 MiB for all members together (`MAX_INFLATED_TOTAL_BYTES`, new). Before this, many members could each expand to 16 MiB and exhaust memory. |
+| Decompression bombs | A 4 MiB run of zeros packs into under 8 KiB; it is refused when the limit is below its size and accepted exactly at it (tested), and four 40 KiB members against a 100 KiB total stop after two. |
+| Allocation failure | The output buffer grows with `try_reserve_exact`; failure is `OutOfMemory` for that member, not a panic. The decompressor's own state (a few KiB) is an ordinary allocation. A real allocation failure was **not** forced in a test. |
+| Integer overflow | Sizes use saturating arithmetic and `min`; the consumed/produced counts reported by the decoder are checked against the buffers; the tar header parser already used `checked_add`. |
+| Truncated and corrupt data | Every truncation of a stream (all prefix lengths), a flipped bit, garbage, an empty member and trailing data are rejected (unit tests). |
+| Silent program deletion | Before: a damaged member aborted the whole unpack with an error log and every later member silently went missing. Now the member is skipped, nothing is written under either name, `UnpackStats::damaged` lists it and the kernel logs `initramfs member <path> skipped: <reason>`; all other members are unpacked. |
+| Kernel panic on bad optional content | `cargo xtask bootlimit` boots (128 MiB) an image with a deliberately damaged `.z` member: it reaches the desktop and the log names the member. A damaged **required** program (for example `/bin/worker-a.elf`) still stops the boot at "loading bundled userspace ELF", after the log line that names the cause; that is intended. |
+| Byte-for-byte integrity | `round_trips_many_shapes_byte_for_byte` (random and run-length data, 10 sizes from 0 to 70 000 bytes), and `cargo xtask image` now unpacks every finished initramfs with the kernel's own unpacker and compares **every program and file with its source bytes** before writing the image (the encoder is `flate2`, the decoder `miniz_oxide`). |
+| Boot-size protection | Unchanged (`MODULE_BUDGET_KIB`, `PAYLOAD_BUDGET_KIB`, `bootlimit`). |

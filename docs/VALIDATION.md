@@ -928,3 +928,31 @@ Known intermittent results (not hidden):
 
 Host free space is checked before every QEMU run (`TIGEROS_MIN_FREE_GIB`, default 1.5 GiB) and passing runs delete
 their own raw guest disks.
+
+## 2.3.2 reliability
+
+Details: [DND.md](DND.md) (cross-window drag), [BOOT_SELFTEST.md](BOOT_SELFTEST.md) (`userspace: verified`),
+[NETWORKING.md](NETWORKING.md) (DNS fixture), [BOOT_MEMORY.md](BOOT_MEMORY.md) (decompression audit).
+New commands: `cargo xtask dnd` (`TIGEROS_DND_ROUNDS`), `bootstress` (`TIGEROS_BOOTS`, `TIGEROS_BOOT_DATA_MIB`),
+`dnstest`. Every harness timeout now keeps the serial log under `build/failures/` (newest 24) and reports the guest clock.
+
+Matrix on the final tree (logs in `build/p13/`, `summary.txt`): fmt, lint, 527 host tests, debug and release builds,
+cbuild, bootlimit, ctest 63/63 (debug 512, debug 128 x2, release 512, release 128), smoke 94, smoke02 150 (512 and 128),
+ux 135 (512 and 128), interactions 114, dnd 27, browser-512 59, productivity 80, apps 52, sdk 48, diskfull 30,
+gui-fault 47, disk-fault 151, page-fault / stack / OOM injection 8 each, visual 5, dnstest 27, nettest 7.
+Stress (bounded samples, not guarantees): 20 cold boots at 128 MiB and 10 at 512 MiB all verified; 30 dnd rounds
+(45 checks) passed; interactions 4 further runs, 114/114 each.
+
+First-run failure, kept: `browser-1024` failed once ("the browser has a window"). Cause: a harness race (the check read
+the window list before the window manager logged the window); the check now waits for the window. Rerun with the
+fixed harness: 59/59. After the matrix, xtask-only edits were made (browser wait, `bootlimit` damaged-member check) and
+only `lint`, `xtask test`, `bootlimit` (7/7) and `browser --mem 1024` were rerun.
+
+Not verified: the coarse-host-timer stall end to end (not reproducible on demand); a real allocation failure in the
+decompressor; a forged DNS reply from another source; the guest on real hardware.
+
+TigerMC: commit 2840d47 had added `incremental = false` and `debug = false` for dependencies to the dev profile of
+`TigerMC/Cargo.toml`. `TigerMC/docs/build-times.md` measures dev incremental builds, so that change slowed a workflow the
+project tracks, and dependency line tables are what its backtraces rely on. It only affected build settings (not
+output, profiles or saves). It is reverted; world saves are untouched. If `TigerMC/target` grows again, `cargo clean`
+or a local `CARGO_INCREMENTAL=0` achieves the same without changing the project.

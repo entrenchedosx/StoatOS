@@ -29,10 +29,8 @@ const STANDARD_DIRS: [&str; 6] = ["/tmp", "/etc", "/home", "/home/tiger", "/home
 /// Largest executable the initramfs may carry once decompressed (a sanity bound, not a quota).
 const MAX_MEMBER_BYTES: usize = 16 * 1024 * 1024;
 
-/// Decompresses one `*.z` member of the initramfs (zlib). `None` means the data is damaged.
-fn inflate_member(data: &[u8]) -> Option<alloc::vec::Vec<u8>> {
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, MAX_MEMBER_BYTES).ok()
-}
+/// Total decompressed size allowed for all `*.z` members together.
+const MAX_INFLATED_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
 /// Builds the root filesystem and mounts `/sys`. Requires the heap.
 /// Returns the number of files unpacked from the initramfs.
@@ -43,9 +41,18 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         crate::accounting::INITRAMFS_BYTES.store(archive.len() as u64, core::sync::atomic::Ordering::Relaxed);
     }
     match initramfs {
-        Some(archive) => match tar::unpack_with(archive, &mut root, Some(&inflate_member)) {
+        Some(archive) => match tar::unpack_with(
+            archive,
+            &mut root,
+            Some(tar::InflateLimits { member_bytes: MAX_MEMBER_BYTES, total_bytes: MAX_INFLATED_TOTAL_BYTES }),
+        ) {
             Ok(stats) => {
                 files = stats.files;
+                // A member that would not inflate is left out, not half-written; say which, so a
+                // later "loading bundled userspace ELF" failure points at its cause.
+                for (member, reason) in &stats.damaged {
+                    crate::log::error!("vfs", "initramfs member {member} skipped: {reason}");
+                }
                 crate::log::info!(
                     "vfs",
                     "initramfs unpacked: {} files, {} directories, {} bytes",

@@ -218,6 +218,15 @@ impl Driver<'_> {
         Ok(())
     }
 
+    /// A flick: press, move and release with no pause between the events, the way a fast user (or a
+    /// busy guest that processes input late) produces them. Callers wait on guest state afterwards.
+    pub(crate) fn drag_fast(&mut self, from: (i32, i32), delta: (i32, i32)) -> Result<()> {
+        self.goto(from)?;
+        self.qmp.mouse_button("left", true)?;
+        self.move_by(from, delta)?;
+        self.qmp.mouse_button("left", false)
+    }
+
     /// Drags a window by its title bar so its top-left corner is at `(x, y)`, then waits until the guest
     /// has logged that position. A bare `drag` returns after the button release, but the guest may
     /// not have processed the move yet; computing later pointer positions from the stale frame sent
@@ -578,10 +587,12 @@ pub(crate) fn verify_userspace(guest: &mut Guest, report: &mut Report) -> Result
             .find_map(|line| line.split(&format!("{name} status=0 preemptions=")).nth(1)?.split_whitespace().next()?.parse::<u64>().ok())
     };
     let (a, b) = (preemptions("worker-a").unwrap_or(0), preemptions("worker-b").unwrap_or(0));
+    // The same criterion the kernel applies (tiger_util::selftest); see docs/BOOT_SELFTEST.md.
+    let verdict = tiger_util::selftest::preemption_verdict(a, b);
     report.check(
         "both workers receive fair timer preemption",
-        a >= 2 && b >= 2 && a.min(b) * 2 >= a.max(b),
-        format!("worker-a={a}, worker-b={b}"),
+        verdict.passed(),
+        format!("worker-a={a}, worker-b={b} ({})", verdict.describe()),
     );
     Ok(())
 }

@@ -31,6 +31,7 @@ pub mod notices;
 pub mod random;
 pub mod ringlog;
 pub mod scroll;
+pub mod selftest;
 pub mod textbuf;
 pub mod textsel;
 pub mod waitqueue;

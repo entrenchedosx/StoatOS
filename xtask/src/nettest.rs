@@ -128,7 +128,24 @@ pub fn run(opts: &Options) -> Result<()> {
     };
     check("boot completed", boot_error.is_none(), boot_error.unwrap_or_default());
     check("guest ICMP", log.contains("nettest: PASS icmp"), String::new());
-    check("guest DNS", log.contains("nettest: PASS dns"), String::new());
+    // The public-name lookup depends on the host's resolver, which this test does not control, so a
+    // timeout there is reported as unavailable, not as a guest failure (any other DNS error still
+    // fails). TIGEROS_REQUIRE_EXTERNAL_DNS=1 makes the timeout fail too. The guest resolver's own
+    // behaviour is tested deterministically by `cargo xtask dnstest`.
+    let dns_ok = log.contains("nettest: PASS dns");
+    let dns_unavailable = log.contains("nettest: EXTERNAL-UNAVAILABLE dns");
+    let require_external = std::env::var("TIGEROS_REQUIRE_EXTERNAL_DNS").is_ok_and(|v| v == "1");
+    check(
+        "guest DNS through the host resolver (external, optional)",
+        dns_ok || (dns_unavailable && !require_external),
+        if dns_ok {
+            String::new()
+        } else if dns_unavailable {
+            String::from("UNAVAILABLE: the host resolver gave no answer within the guest's retry schedule (not a guest failure)")
+        } else {
+            String::from("the guest reported a DNS failure other than a timeout")
+        },
+    );
     check("guest HTTP", log.contains("nettest: PASS http"), String::new());
     check("guest summary has no failures", log.contains("nettest: SUMMARY fail=0"), String::new());
     check("no kernel exception or panic", !log.contains("KERNEL EXCEPTION") && !log.contains("KERNEL PANIC"), String::new());

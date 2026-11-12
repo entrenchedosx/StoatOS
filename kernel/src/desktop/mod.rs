@@ -674,6 +674,15 @@ impl Desktop {
 
     fn route_pointer(&mut self, ev: PointerEvent, now_ms: u64) {
         let p = Point::new(ev.x, ev.y);
+        crate::drag::note_pointer(
+            ev.x,
+            ev.y,
+            match ev.kind {
+                PointerKind::ButtonDown(Button::Left) => Some(true),
+                PointerKind::ButtonUp(Button::Left) => Some(false),
+                _ => None,
+            },
+        );
         let old_preview = self.drag_preview_rect();
         let old_highlight = self.wm.drag_highlight();
         if p != self.pointer {
@@ -1142,6 +1151,10 @@ impl Desktop {
         if notices_changed {
             let extent = self.toasts.extent();
             self.damage(extent);
+        }
+        self.wm.poll_drag(&mut env!(self, now_ms), &mut self.actions);
+        if let Some(p) = self.wm.take_desktop_drop() {
+            self.finish_desktop_drop(p, now_ms);
         }
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
         // A pending tooltip is the only thing here that the clock changes: it

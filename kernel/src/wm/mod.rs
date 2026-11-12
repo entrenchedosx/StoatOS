@@ -114,6 +114,9 @@ pub struct WindowManager {
     /// Set when the primary button was released over the desktop: the shell
     /// takes the payload and completes the operation.
     desktop_drop: Option<Point>,
+    /// The source of a cross-window drop whose DRAG_END is held until the destination process
+    /// reports it finished handling the drop: source window, time of the drop, copy flag.
+    pending_end: Option<(WindowId, u64, bool)>,
     /// Set when anything the taskbar shows (window list, focus, titles) changed.
     tasks_changed: bool,
     /// Test-only one-shot: the next native window attachment is refused. Only a
@@ -146,6 +149,7 @@ impl WindowManager {
             drag_target: None,
             drag_source: None,
             desktop_drop: None,
+            pending_end: None,
             tasks_changed: false,
             #[cfg(feature = "fault-test-gui-attach")]
             attach_fault_armed: false,
@@ -853,6 +857,16 @@ impl WindowManager {
                             actions,
                         );
                         crate::log::info!("wm", "drag entered window {id}");
+                        crate::log::info!(
+                            "dnd",
+                            "#{} target window={id} local=({}, {}) pointer=({}, {}) stack={}",
+                            crate::drag::sequence(),
+                            local.x,
+                            local.y,
+                            p.x,
+                            p.y,
+                            self.stack_summary()
+                        );
                     }
                     self.drag_target = target_id;
                 }
@@ -870,6 +884,16 @@ impl WindowManager {
                 }
             }
             PointerKind::ButtonUp(Button::Left) => {
+                crate::log::info!(
+                    "dnd",
+                    "#{} release at ({}, {}) target={:?} source={:?} stack={}",
+                    crate::drag::sequence(),
+                    p.x,
+                    p.y,
+                    self.drag_target,
+                    self.drag_source,
+                    self.stack_summary()
+                );
                 if let Some(target) = self.drag_target.take() {
                     let Some(index) = self.index_of(target) else {
                         self.cancel_external_drag(env);
@@ -889,7 +913,13 @@ impl WindowManager {
                         actions,
                     );
                     if let Some(source) = source {
-                        self.deliver_to(source, &AppEvent::Drag { phase: crate::apps::DragPhase::End, x: 0, y: 0, copy }, env, actions);
+                        if handle.is_some() {
+                            // The destination is another process: its handler may not have run yet.
+                            // Ending the source now let it re-list before the move had happened.
+                            self.pending_end = Some((source, env.now_ms, copy));
+                        } else {
+                            self.deliver_to(source, &AppEvent::Drag { phase: crate::apps::DragPhase::End, x: 0, y: 0, copy }, env, actions);
+                        }
                     }
                     self.grab = None;
                     // The destination is a separate Ring 3 process; keep the
@@ -897,6 +927,13 @@ impl WindowManager {
                     // hit-test result.
                     self.cursor = CursorKind::Busy;
                     crate::log::info!("wm", "drag dropped on window {target}");
+                    crate::log::info!(
+                        "dnd",
+                        "#{} DROP delivered to window {target} at ({}, {})",
+                        crate::drag::sequence(),
+                        point.x,
+                        point.y
+                    );
                 } else {
                     // The desktop (or the taskbar's cancel path) completes this
                     // after this call. Keep the grab until it does so no stale
@@ -907,6 +944,57 @@ impl WindowManager {
             }
             _ => {}
         }
+    }
+
+    /// Stacking order, bottom to top, with each frame: the first thing to read when a drop went to
+    /// the wrong window. Bounded by the window count.
+    fn stack_summary(&self) -> alloc::string::String {
+        use alloc::string::String;
+        use core::fmt::Write;
+        let mut out = String::from("[");
+        for (i, w) in self.windows.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let f = w.frame;
+            let _ = write!(out, "{}@{},{} {}x{}{}", w.id, f.x, f.y, f.w, f.h, if w.is_minimized() { " min" } else { "" });
+        }
+        out.push(']');
+        out
+    }
+
+    /// Longest the source waits for a destination to report that it finished a drop.
+    const DROP_ACK_TIMEOUT_MS: u64 = 1500;
+
+    /// Delivers the held DRAG_END once the destination reports completion, a new drag starts, or the
+    /// destination stays silent past the bound (a hung destination must not strand the source).
+    fn flush_pending_end(&mut self, env: &mut Env, actions: &mut Vec<SystemAction>) {
+        let Some((source, since, copy)) = self.pending_end else { return };
+        let acked = crate::drag::take_drop_done();
+        let waited = env.now_ms.saturating_sub(since);
+        let new_drag = crate::drag::is_dragging();
+        if !(acked || new_drag || waited > Self::DROP_ACK_TIMEOUT_MS) {
+            return;
+        }
+        self.pending_end = None;
+        crate::log::info!(
+            "dnd",
+            "#{} DRAG_END to source window {source}: {}",
+            crate::drag::sequence(),
+            if acked {
+                "destination finished the drop"
+            } else if new_drag {
+                "another drag started"
+            } else {
+                "destination did not report within the bound"
+            }
+        );
+        self.deliver_to(source, &AppEvent::Drag { phase: crate::apps::DragPhase::End, x: 0, y: 0, copy }, env, actions);
+    }
+
+    /// Per-frame drag bookkeeping.
+    pub fn poll_drag(&mut self, env: &mut Env, actions: &mut Vec<SystemAction>) {
+        self.flush_pending_end(env, actions);
     }
 
     /// Cancels the kernel drag, notifies both ends and releases pointer capture.
