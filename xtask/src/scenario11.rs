@@ -1,0 +1,233 @@
+//! Responsiveness and resource measurements (`cargo xtask perf`).
+//!
+//! Everything is measured inside the supported QEMU environment and says so.
+//! Two clocks are used and never mixed in one number:
+//!
+//! * **guest** durations are differences between kernel log time stamps of two
+//!   lines the guest wrote itself (for example the Terminal logging that it
+//!   ran `open notes`, and the window manager logging the new window);
+//! * **host** durations are wall-clock time on the machine running QEMU, used
+//!   only where the guest has no log line for the start of the interval (boot
+//!   and key presses), and they include QMP and polling overhead.
+//!
+//! Under TCG (software emulation) these are not real-hardware numbers and are
+//! not extrapolated to any. Each measurement lists its sample count; a
+//! distribution is summarised by minimum, median, 95th percentile and maximum.
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crate::qemu::Qmp;
+use crate::scenario::{Driver, find_window, parse_layout};
+use crate::scenario08::{open_app, settle};
+use crate::smoke::{Guest, Report};
+use crate::util::{self, Result};
+
+const PACKAGES: &str = "/usr/share/packages";
+const BOOTS: usize = 3;
+const LAUNCHES: usize = 5;
+const INSTALLS: usize = 5;
+const SWITCHES: usize = 10;
+
+/// Kernel time stamp of a log line, in milliseconds.
+fn stamp_ms(line: &str) -> Option<f64> {
+    let inner = line.strip_prefix('[')?.split(']').next()?;
+    Some(inner.trim().parse::<f64>().ok()? * 1000.0)
+}
+
+fn first_line_after<'a>(log: &'a str, from: usize, needle: &str) -> Option<&'a str> {
+    log.get(from..)?.lines().find(|l| l.contains(needle))
+}
+
+#[derive(Clone, Debug, Default)]
+struct Samples(Vec<f64>);
+
+impl Samples {
+    fn push(&mut self, v: f64) {
+        self.0.push(v);
+    }
+    fn summary(&self) -> String {
+        if self.0.is_empty() {
+            return String::from("no samples");
+        }
+        let mut v = self.0.clone();
+        v.sort_by(|a, b| a.total_cmp(b));
+        let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+        format!("n={} min={:.1} median={:.1} p95={:.1} max={:.1}", v.len(), v[0], at(0.5), at(0.95), v[v.len() - 1])
+    }
+}
+
+pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
+    let _lock = util::ValidationLock::acquire()?;
+    // One small package for the installer measurement.
+    let dir = util::build_dir().join("perf-e2e");
+    let _ = std::fs::remove_dir_all(&dir);
+    let project = dir.join("perf-app");
+    crate::sdk::generate_with("perf-app", &project, "prefs")?;
+    let package = std::fs::read(crate::sdk::package_project(&project, release)?)?;
+    let resources = vec![(format!("{PACKAGES}/perf.tapp"), package.clone())];
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-perf.img"), &resources)?;
+    let evidence = util::build_dir().join("validation").join("perf");
+    let _ = std::fs::remove_dir_all(&evidence);
+    std::fs::create_dir_all(evidence.join("screenshots"))?;
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!(
+        "configuration: {} build, {} MiB RAM, {}, 1280x800, 128 MiB data disk, package {} KiB",
+        if release { "release" } else { "debug" },
+        memory_mib,
+        if tcg { "TCG (software emulation)" } else { "accel auto (TCG if no hardware acceleration is available)" },
+        package.len() / 1024
+    ));
+
+    // ---- cold boots ----
+    let mut boot_host = Samples::default();
+    let mut boot_guest = Samples::default();
+    for n in 0..BOOTS {
+        let data = evidence.join(format!("boot{n}.img"));
+        crate::image::ensure_data_image_mib(&data, 128)?;
+        let started = Instant::now();
+        let mut guest = crate::smoke::boot_guest(image.clone(), data, evidence.join(format!("boot{n}.log")), memory_mib, tcg, false)?;
+        guest.wait_for("desktop ready", Duration::from_secs(180))?;
+        let host_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let log = guest.log();
+        let guest_ms = log.lines().find(|l| l.contains("desktop ready")).and_then(stamp_ms).unwrap_or(0.0);
+        boot_host.push(host_ms);
+        boot_guest.push(guest_ms);
+        let _ = guest.child.kill();
+        let _ = guest.child.wait();
+    }
+    lines.push(format!("cold boot to desktop ready, host wall clock incl. QEMU start (ms): {}", boot_host.summary()));
+    lines.push(format!("cold boot to desktop ready, guest kernel clock (ms): {}", boot_guest.summary()));
+
+    // ---- one long session for the rest ----
+    let data = evidence.join("session.img");
+    crate::image::ensure_data_image_mib(&data, 128)?;
+    let mut guest = crate::smoke::boot_guest(image, data, evidence.join("session.log"), memory_mib, tcg, false)?;
+    let outcome = session(&mut guest, &evidence, &mut lines);
+    let _ = guest.child.kill();
+    let _ = guest.child.wait();
+    outcome?;
+
+    let report_path = evidence.join("perf.txt");
+    std::fs::write(&report_path, lines.join("\n") + "\n")?;
+    println!("\n{}", lines.join("\n"));
+    println!("\nreport: {}", report_path.display());
+    Ok(())
+}
+
+fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String>) -> Result<()> {
+    guest.wait_for("desktop ready", Duration::from_secs(180))?;
+    guest.wait_for("gui: attached", Duration::from_secs(60))?;
+    let log = guest.log();
+    let layout = parse_layout(&log)?;
+    let terminal = find_window(&log, "Terminal").ok_or("startup Terminal window is missing")?;
+    let qmp = Qmp::from_child(&mut guest.child)?;
+    let mut report = Report { rows: Vec::new() };
+    let mut d = Driver { guest, qmp, layout, shots: evidence.join("screenshots"), report: &mut report };
+    settle();
+
+    // ---- application launch latency and private memory ----
+    let apps = [
+        ("open notes", "Tiger Notes", "tiger-notes"),
+        ("open files", "Tiger Files", "tiger-files"),
+        ("open calculator", "Tiger Calculator", "tiger-calculator"),
+        ("open help", "Tiger Help", "tiger-help"),
+        ("open settings", "Tiger Settings", "tiger-settings"),
+        ("open processes", "Tiger Processes", "tiger-processes"),
+    ];
+    for (command, title, process) in apps {
+        let mut latency = Samples::default();
+        let mut memory = Samples::default();
+        for _ in 0..LAUNCHES {
+            let mark = d.mark();
+            let win = open_app(&mut d, terminal, command, title)?;
+            let log = d.guest.log();
+            let typed = first_line_after(&log, mark, &format!("terminal: exec: {command}")).and_then(stamp_ms);
+            let opened = first_line_after(&log, mark, &format!("wm: open window {win} ")).and_then(stamp_ms);
+            if let (Some(a), Some(b)) = (typed, opened) {
+                latency.push(b - a);
+            }
+            // Close it and read how many frames the process gave back.
+            let close_mark = d.mark();
+            d.click_at(d.title_button(win, 0)?)?;
+            let reaped = d.guest.wait_after(close_mark, &format!(" {process} freed_frames="), Duration::from_secs(20))?;
+            if let Some(frames) =
+                reaped.split("freed_frames=").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<f64>().ok())
+            {
+                memory.push(frames * 4.0);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        lines.push(format!("launch {command}: Terminal runs the command -> window opened, guest clock (ms): {}", latency.summary()));
+        lines.push(format!("memory returned when {process} exits, frames x 4 KiB (KiB): {}", memory.summary()));
+    }
+
+    // ---- installer completion ----
+    let mut install = Samples::default();
+    focus_terminal(&mut d, terminal)?;
+    d.type_line(&format!("install {PACKAGES}/perf.tapp"))?;
+    std::thread::sleep(Duration::from_secs(3));
+    for _ in 0..INSTALLS {
+        let mark = d.mark();
+        d.type_line(&format!("install {PACKAGES}/perf.tapp --update"))?;
+        d.guest.wait_after(mark, "installer: installed org.example.perf-app", Duration::from_secs(60))?;
+        let log = d.guest.log();
+        let typed = first_line_after(&log, mark, "terminal: exec: install").and_then(stamp_ms);
+        let done = first_line_after(&log, mark, "installer: installed org.example.perf-app").and_then(stamp_ms);
+        if let (Some(a), Some(b)) = (typed, done) {
+            install.push(b - a);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    lines.push(format!("install of a small package: Terminal runs the command -> installed, guest clock (ms): {}", install.summary()));
+
+    // ---- window switching (host wall clock; the guest logs no key time) ----
+    let mut switch = Samples::default();
+    for command in ["open notes", "open files"] {
+        let title = if command == "open notes" { "Tiger Notes" } else { "Tiger Files" };
+        open_app(&mut d, terminal, command, title)?;
+    }
+    for _ in 0..SWITCHES {
+        let mark = d.mark();
+        let started = Instant::now();
+        d.qmp.send_key(&["alt", "tab"], 20)?;
+        loop {
+            if d.guest.log().get(mark..).is_some_and(|t| t.contains("desktop: switcher:")) {
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(10) {
+                return Err("Alt+Tab never produced a switcher log line".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        switch.push(started.elapsed().as_secs_f64() * 1000.0);
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    lines.push(format!(
+        "Alt+Tab: key sent over QMP -> switcher logged, HOST wall clock incl. QMP and 5 ms polling (ms): {}",
+        switch.summary()
+    ));
+
+    // ---- frame composition, from the desktop's own periodic log ----
+    let log = d.guest.log();
+    let mut means = Samples::default();
+    let mut maxes = Samples::default();
+    for line in log.lines().filter(|l| l.contains("desktop: compose:")) {
+        let number = |key: &str| line.split(key).nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<f64>().ok());
+        if let (Some(mean), Some(max)) = (number("mean "), number("max ")) {
+            means.push(mean);
+            maxes.push(max);
+        }
+    }
+    lines.push(format!("frame composition, mean per 2 s window as logged by the desktop (us): {}", means.summary()));
+    lines.push(format!("frame composition, worst frame per 2 s window (us): {}", maxes.summary()));
+    lines.push(
+        "not measured: Terminal scroll latency, file-navigation latency, Notes typing latency (the guest logs no start/end for them)"
+            .to_string(),
+    );
+    let _ = PathBuf::new();
+    Ok(())
+}
+
+fn focus_terminal(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
+    crate::scenario02::focus(d, terminal)
+}
