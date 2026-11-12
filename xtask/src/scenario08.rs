@@ -202,7 +202,7 @@ fn notes_editing(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 40)?;
     d.expect("an unmodified Notes window closes without a prompt", mark, &format!("wm: close window {notes}"));
-    let _ = open_app(d, terminal, "open notes /home/tiger/wrap.txt", "Tiger Notes")?;
+    let notes = open_app(d, terminal, "open notes /home/tiger/wrap.txt", "Tiger Notes")?;
     let log = d.guest.log();
     d.report.check(
         "reopening shows the saved document",
@@ -214,6 +214,98 @@ fn notes_editing(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
         "",
     );
     d.shot("08-07-notes-reopened")?;
+    notes_picker(d, notes, &expected)
+}
+
+/// The shared file picker inside Notes: cancel changes nothing, Save As writes
+/// the chosen name, Open asks before discarding edits. Pointer and keyboard.
+fn notes_picker(d: &mut Driver<'_>, notes: u32, original: &str) -> Result<()> {
+    focus(d, notes)?;
+    d.qmp.send_key(&["ctrl", "home"], 40)?;
+    d.qmp.type_text("X")?;
+    let edited = format!("X{original}");
+
+    // Cancel with Escape: nothing is written.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "shift", "s"], 60)?;
+    d.expect("Ctrl+Shift+S opens the Save As picker", mark, "notes: picker opened: save in /home/tiger");
+    d.shot("08-08-notes-save-picker")?;
+    d.qmp.send_key(&["esc"], 60)?;
+    d.expect("Escape cancels the picker", mark, "notes: picker cancelled: document unchanged");
+    std::thread::sleep(Duration::from_millis(200));
+    let wrote = d.guest.log().get(mark..).unwrap_or("").contains("notes: saved ");
+    d.report.check("a cancelled Save As writes nothing", !wrote, "");
+
+    // Cancel with the pointer on the Cancel button.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "shift", "s"], 60)?;
+    let line = d.guest.wait_after(mark, "notes: picker opened: save", WAIT)?;
+    let rect = |key: &str| -> Option<[i32; 4]> {
+        let v: Vec<i32> =
+            line.split(&format!("{key}=")).nth(1)?.split_whitespace().next()?.split(',').filter_map(|n| n.parse().ok()).collect();
+        (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+    };
+    let cancel = rect("cancel").ok_or("picker did not log its Cancel button")?;
+    let (fx, fy, _, _) = d.frame(notes)?;
+    let origin = (fx + 1, fy + d.layout.title_h);
+    d.click_at((origin.0 + cancel[0] + cancel[2] / 2, origin.1 + cancel[1] + cancel[3] / 2))?;
+    d.expect("clicking Cancel closes the picker", mark, "notes: picker cancelled: document unchanged");
+    let wrote = d.guest.log().get(mark..).unwrap_or("").contains("notes: saved ");
+    d.report.check("clicking Cancel writes nothing", !wrote, "");
+
+    // Save As with a typed name.
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "shift", "s"], 60)?;
+    d.guest.wait_after(mark, "notes: picker opened: save", WAIT)?;
+    d.qmp.send_key(&["ctrl", "a"], 40)?;
+    d.qmp.type_text("picked.txt")?;
+    d.qmp.send_key(&["ret"], 60)?;
+    d.expect("Enter in the picker chooses the typed name", mark, "notes: picker chose /home/tiger/picked.txt (save)");
+    d.expect(
+        "Save As writes the document to the chosen file (content hash)",
+        mark,
+        &format!("notes: saved /home/tiger/picked.txt ({} bytes) hash={:#x}", edited.len(), note_fingerprint(edited.as_bytes())),
+    );
+
+    // Open with unsaved edits: the Discard dialog protects them.
+    d.qmp.send_key(&["ctrl", "home"], 40)?;
+    d.qmp.type_text("Y")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "shift", "o"], 60)?;
+    let line = d.guest.wait_after(mark, "notes: picker opened: open", WAIT)?;
+    let list = line
+        .split("list=")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .map(|r| r.split(',').filter_map(|n| n.parse::<i32>().ok()).collect::<Vec<_>>())
+        .filter(|v| v.len() == 4)
+        .ok_or("picker did not log its list")?;
+    let names = line.split("entries=[").nth(1).and_then(|r| r.split(']').next()).unwrap_or("");
+    let row = names.split('|').position(|n| n == "wrap.txt").ok_or("wrap.txt is not listed in the picker")?;
+    d.shot("08-09-notes-open-picker")?;
+    let (fx, fy, _, _) = d.frame(notes)?;
+    d.double_click_at((fx + 1 + list[0] + 40, fy + d.layout.title_h + list[1] + row as i32 * 28 + 14))?;
+    d.expect("double-clicking a file chooses it", mark, "notes: picker chose /home/tiger/wrap.txt (open)");
+    std::thread::sleep(Duration::from_millis(300));
+    d.shot("08-10-notes-discard-dialog")?;
+    d.qmp.send_key(&["esc"], 60)?;
+    d.expect("Escape in the dialog keeps editing", mark, "notes: discard dialog: kept editing");
+    let replaced = d.guest.log().get(mark..).unwrap_or("").contains("notes: opened ");
+    d.report.check("keeping the edits did not open the file", !replaced, "");
+
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "shift", "o"], 60)?;
+    d.guest.wait_after(mark, "notes: picker opened: open", WAIT)?;
+    d.qmp.type_text("wrap.txt")?;
+    d.qmp.send_key(&["ret"], 60)?;
+    d.expect("the typed name chooses the file", mark, "notes: picker chose /home/tiger/wrap.txt (open)");
+    d.qmp.send_key(&["ret"], 60)?;
+    d.expect("Enter on the default button discards and opens", mark, "notes: discard dialog: discard and open");
+    d.expect(
+        "the original document is back (content hash)",
+        mark,
+        &format!("notes: opened /home/tiger/wrap.txt ({} bytes) hash={:#x}", original.len(), note_fingerprint(original.as_bytes())),
+    );
     Ok(())
 }
 

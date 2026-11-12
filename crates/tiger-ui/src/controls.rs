@@ -68,18 +68,18 @@ impl TextField {
                 }
                 Key::C if clipboard => {
                     if let Some(text) = self.field.selected_text() {
-                        let _ = tiger_rt::clipboard_set(text);
+                        crate::clip_set(text);
                     }
                 }
                 Key::X if clipboard => {
                     if let Some(text) = self.field.cut() {
-                        let _ = tiger_rt::clipboard_set(&text);
+                        crate::clip_set(&text);
                     }
                 }
                 Key::V if clipboard => {
                     let mut buffer = [0u8; 1024];
-                    if let Ok(n) = tiger_rt::clipboard_get(&mut buffer) {
-                        let n = n.min(buffer.len());
+                    {
+                        let n = crate::clip_get(&mut buffer).min(buffer.len());
                         // A clipboard cut in the middle of a character is trimmed, never trusted.
                         let text = match core::str::from_utf8(&buffer[..n]) {
                             Ok(text) => text,

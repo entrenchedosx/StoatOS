@@ -9,6 +9,13 @@ pub use tiger_input as input;
 pub use tiger_protocol as protocol;
 use tiger_protocol::{CreateSpec, Event, event_kind};
 use tiger_rt::{Error, Result};
+/// Clipboard access for the shared controls (the kernel build provides its own).
+pub(crate) fn clip_set(text: &str) {
+    let _ = tiger_rt::clipboard_set(text);
+}
+pub(crate) fn clip_get(buffer: &mut [u8]) -> usize {
+    tiger_rt::clipboard_get(buffer).unwrap_or(0)
+}
 pub mod controls;
 pub mod dialog;
 pub mod picker;
