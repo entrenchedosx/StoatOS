@@ -48,13 +48,35 @@ pub fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Packs every file below `dir` into a ustar archive (sorted, so deterministic).
+/// Programs at least this large are stored zlib-compressed in the initramfs (as `<name>.z`) and
+/// inflated by the kernel one at a time when it unpacks the archive. This keeps the boot module
+/// small enough for a 128 MiB guest (docs/BOOT_MEMORY.md).
+const COMPRESS_FROM_BYTES: usize = 8 * 1024;
+
+fn deflate(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(data).expect("writing to memory");
+    encoder.finish().expect("finishing an in-memory stream")
+}
+
+/// The size a program occupies in the initramfs.
+pub fn packed_len(path: &str, data: &[u8]) -> usize {
+    if path.ends_with(".elf") && data.len() >= COMPRESS_FROM_BYTES { deflate(data).len() } else { data.len() }
+}
+
+/// Packs every file below `dir` into a ustar archive (sorted, so deterministic). Executables
+/// go in compressed (see [`COMPRESS_FROM_BYTES`]).
 pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)], extra_files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     let mut builder = tar::Builder::new();
     walk(dir, dir, &mut builder)?;
     builder.add_dir("/bin", 0o755).map_err(|e| format!("/bin: {e}"))?;
     for (path, data) in apps {
-        builder.add_file(path, 0o755, data).map_err(|e| format!("{path}: {e}"))?;
+        if path.ends_with(".elf") && data.len() >= COMPRESS_FROM_BYTES {
+            builder.add_file(&format!("{path}{}", tar::COMPRESSED_SUFFIX), 0o755, &deflate(data)).map_err(|e| format!("{path}: {e}"))?;
+        } else {
+            builder.add_file(path, 0o755, data).map_err(|e| format!("{path}: {e}"))?;
+        }
     }
     for (path, data) in extra_files {
         builder.add_file(path, 0o644, data).map_err(|e| format!("{path}: {e}"))?;
@@ -302,6 +324,29 @@ mod tests {
         tiger_vfs::tar::unpack(&archive, &mut fs).unwrap();
         use tiger_vfs::FileSystem;
         assert_eq!(fs.read_file("/bin/test.elf").unwrap(), elf);
+    }
+
+    #[test]
+    fn large_programs_are_packed_and_round_trip_through_the_kernel_unpacker() {
+        use std::io::Read;
+        use tiger_vfs::FileSystem;
+        let dir = crate::util::repo_root().join("assets/initramfs");
+        // Compressible and above the threshold, so it is stored as `.z`.
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let small = b"ELFsmall".to_vec();
+        let archive =
+            build_initramfs(&dir, &[("/bin/big.elf".into(), big.clone()), ("/bin/small.elf".into(), small.clone())], &[]).unwrap();
+        assert!(archive.len() < big.len() / 2, "the archive must hold the packed form: {} bytes", archive.len());
+        assert_eq!(packed_len("/bin/small.elf", &small), small.len());
+        let inflate = |data: &[u8]| {
+            let mut out = Vec::new();
+            flate2::read::ZlibDecoder::new(data).read_to_end(&mut out).ok().map(|_| out)
+        };
+        let mut fs = tiger_vfs::ramfs::RamFs::with_capacity(4 * 1024 * 1024);
+        tar::unpack_with(&archive, &mut fs, Some(&inflate)).unwrap();
+        assert_eq!(fs.read_file("/bin/big.elf").unwrap(), big);
+        assert_eq!(fs.read_file("/bin/small.elf").unwrap(), small);
+        assert!(fs.read_file("/bin/big.elf.z").is_err());
     }
 
     #[test]

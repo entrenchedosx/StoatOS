@@ -46,6 +46,12 @@ fn note_free_count(free: usize) {
 /// hold the bitmap itself.
 pub fn init(boot: &BootInfo) {
     let regions = boot.memory_map.regions();
+    // The map is the first thing to read when a small-RAM boot misbehaves:
+    // Limine fails to load a module that needs more contiguous memory than
+    // any one region offers (see docs/BOOT_MEMORY.md).
+    for r in regions {
+        crate::log::debug!("memory", "map {:#011x}-{:#011x} {:>8} KiB {}", r.base, r.end(), r.length / 1024, r.kind.name());
+    }
     let top = regions.iter().filter(|r| r.kind == RegionKind::Usable).map(|r| r.end()).max().expect("firmware reported no usable memory");
     let frames = (top / PAGE_SIZE) as usize;
     let words = FrameBitmap::words_needed(frames);

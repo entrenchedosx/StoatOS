@@ -1,0 +1,67 @@
+# Boot memory at 128 MiB
+
+TigerOS must boot with 128 MiB of RAM. Until 2.3.1 the debug test image stopped there **inside the bootloader**:
+the serial log showed only `BdsDxe: starting Boot0001` and the kernel never printed a line.
+
+## What was observed (all with QEMU, TCG, UEFI/OVMF, Limine 12.9.6)
+
+* Limine's own diagnostics (`serial: yes`, `verbose: yes`) show the real failure:
+
+  ```
+  limine: Loading module `boot():/boot/initramfs.tar`...
+  PANIC: High memory allocator: Out of memory
+  ```
+
+* The kernel is loaded first and succeeds; the failure is the allocation for the **initramfs module**.
+* Release image, 128 MiB, padded with a file so only the initramfs size changes (kernel unchanged, boot ELF 2150 KiB):
+
+  | initramfs | result |
+  | --- | --- |
+  | 6255 KiB (unpadded) | boots |
+  | 7055 KiB | boots |
+  | 7135 KiB | boots |
+  | 7195 KiB | **stops in Limine** |
+  | 7255 KiB | **stops in Limine** |
+
+  The boundary lies between 7135 and 7195 KiB, which is the size of the one free hole the kernel's memory map
+  shows between 1 MiB and 8 MiB (`0x100000-0x800000`, 7168 KiB). In the passing 128 MiB release boot the module sits at
+  the top of that hole (`0x1e4000-0x800000`) and the kernel at `0x1819000`.
+* The same 7278 KiB debug initramfs boots at 132+ MiB guests (138, 144, 160 MiB tried; 135 MiB passes, 132 does not), where
+  Limine finds a larger block (`0x17a4000-0x21ed000`, 10 532 KiB). Boot loads at 512 MiB are unaffected.
+* Splitting the initramfs into two modules did **not** help (tried, then reverted): the 128 MiB guest has one usable hole
+  of about 7 MiB, and the second module did not fit next to the first (debug 3339 KiB + 3939 KiB hung as before).
+* Limine's `quiet: yes` was tried and changed nothing. (A `--resolution 640x480` run also hung, but it was not confirmed that the harness applied it, so no conclusion is drawn about resolution.)
+
+**Conclusion (what is proven and what is inferred).** Proven: at 128 MiB Limine fails with an out-of-memory panic in the
+module allocator once the initramfs (plus kernel) passes the measured threshold, the same image boots with more RAM, and
+reducing the initramfs restores the boot. Inferred, not proven: the exact set of free blocks Limine sees (the kernel can
+only show the map *after* the handoff, which is what the log lines below record). Limine's allocator source was not read.
+
+`memory: map ...` DEBUG lines in the kernel log now print the memory map at boot, so a passing run shows where Limine put
+the kernel and the modules.
+
+## Fix
+
+Programs in the initramfs are stored **zlib-compressed** (`/bin/x.elf.z`, any `.elf` of 8 KiB or more). The kernel
+(`tiger-vfs::tar::unpack_with`, `miniz_oxide`) inflates each member into the RAM filesystem as it unpacks the archive, so
+only one program is ever decompressed at a time and the files in `/bin` are byte-identical to before. Nothing was removed
+from any image.
+
+| Debug test image (ctest) | Before | After |
+| --- | --- | --- |
+| initramfs | 7278 KiB | 3029 KiB |
+| kernel boot ELF + initramfs | 9605 KiB | 5380 KiB |
+| 128 MiB boot | hangs in Limine | boots, C tests 63/63 |
+
+Cost: unpacking the compressed archive takes extra boot time in the guest (measured in `docs/PERFORMANCE_2_3_1.md`).
+
+## Regression protection
+
+* `cargo xtask image` (every image build) refuses a debug or release image whose initramfs exceeds `MODULE_BUDGET_KIB`
+  (6656 KiB, measured threshold 7168 KiB minus 512 KiB margin) or whose kernel plus initramfs exceeds
+  `PAYLOAD_BUDGET_KIB` (9216 KiB, measured pass 9285 KiB, fail 9345 KiB). The error lists the largest programs, as packed.
+  Images that deliberately ship large fixtures and boot with 512 MiB set `LARGE_PAYLOAD_OK` and skip the check.
+* `cargo xtask bootlimit` reproduces the mechanism with Limine's own diagnostics: an initramfs of 7600 KiB must stop at
+  128 MiB with `High memory allocator: Out of memory`, the same image must boot at 512 MiB, and an initramfs of exactly the
+  budget must boot at 128 MiB. If Limine or OVMF change so the first case boots, the scenario fails and the constants
+  should be re-measured.

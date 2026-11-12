@@ -26,6 +26,14 @@ static STORAGE_TEXT: Once<String> = Once::new();
 /// Directories every system has, whether or not the initramfs provides them.
 const STANDARD_DIRS: [&str; 6] = ["/tmp", "/etc", "/home", "/home/tiger", "/home/tiger/Desktop", "/usr"];
 
+/// Largest executable the initramfs may carry once decompressed (a sanity bound, not a quota).
+const MAX_MEMBER_BYTES: usize = 16 * 1024 * 1024;
+
+/// Decompresses one `*.z` member of the initramfs (zlib). `None` means the data is damaged.
+fn inflate_member(data: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, MAX_MEMBER_BYTES).ok()
+}
+
 /// Builds the root filesystem and mounts `/sys`. Requires the heap.
 /// Returns the number of files unpacked from the initramfs.
 pub fn init(initramfs: Option<&[u8]>) -> usize {
@@ -35,7 +43,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         crate::accounting::INITRAMFS_BYTES.store(archive.len() as u64, core::sync::atomic::Ordering::Relaxed);
     }
     match initramfs {
-        Some(archive) => match tar::unpack(archive, &mut root) {
+        Some(archive) => match tar::unpack_with(archive, &mut root, Some(&inflate_member)) {
             Ok(stats) => {
                 files = stats.files;
                 crate::log::info!(
