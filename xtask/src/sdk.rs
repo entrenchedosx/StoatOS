@@ -78,8 +78,9 @@ pub fn new_app(opts: &crate::Options) -> Result<()> {
         Some(path) => std::env::current_dir()?.join(path),
         None => std::env::current_dir()?.join(&name),
     };
-    generate(&name, &dir)?;
-    println!("created {}", dir.display());
+    let template = opts.native_template.clone().unwrap_or_else(|| String::from("counter"));
+    generate_with(&name, &dir, &template)?;
+    println!("created {} from the {template} template", dir.display());
     println!("  build:   cargo xtask app-build   --path {}", dir.display());
     println!("  package: cargo xtask app-package --path {}", dir.display());
     println!("  run:     cargo xtask app-run     --path {} --tcg", dir.display());
@@ -87,8 +88,47 @@ pub fn new_app(opts: &crate::Options) -> Result<()> {
     Ok(())
 }
 
-/// Writes a new project into `dir` (which must not exist or be empty).
+/// The starter templates: name, one-line description, main and lib sources.
+pub const TEMPLATES: [(&str, &str); 4] = [
+    ("counter", "a window with a button (the smallest app)"),
+    ("viewer", "a text viewer using the native file picker, scrolling and read errors"),
+    ("multiwindow", "several independent windows; closing one keeps the others"),
+    ("prefs", "settings saved in the app's persistent data directory"),
+];
+
+fn template_sources(template: &str) -> Result<(&'static str, &'static str, &'static str)> {
+    Ok(match template {
+        "counter" => (include_str!("../templates/app/main.rs.in"), include_str!("../templates/app/lib.rs.in"), "A TigerOS application."),
+        "viewer" => (
+            include_str!("../templates/viewer/main.rs.in"),
+            include_str!("../templates/viewer/lib.rs.in"),
+            "Opens and scrolls text files chosen in the file picker.",
+        ),
+        "multiwindow" => (
+            include_str!("../templates/multiwindow/main.rs.in"),
+            include_str!("../templates/multiwindow/lib.rs.in"),
+            "Several independent windows in one program.",
+        ),
+        "prefs" => (
+            include_str!("../templates/prefs/main.rs.in"),
+            include_str!("../templates/prefs/lib.rs.in"),
+            "Keeps its settings in the persistent data directory.",
+        ),
+        other => {
+            let names: Vec<&str> = TEMPLATES.iter().map(|t| t.0).collect();
+            return err(format!("unknown template {other:?}; choose one of: {}", names.join(", ")));
+        }
+    })
+}
+
+/// Writes a new project from the default template.
 pub fn generate(name: &str, dir: &Path) -> Result<()> {
+    generate_with(name, dir, "counter")
+}
+
+/// Writes a new project into `dir` (which must not exist or be empty).
+pub fn generate_with(name: &str, dir: &Path, template: &str) -> Result<()> {
+    let (main_source, lib_source, description) = template_sources(template)?;
     let name = name.to_string();
     if !valid_name(&name) {
         return err(format!("invalid app name {name:?}: use lowercase letters, digits and '-', starting with a letter"));
@@ -115,8 +155,8 @@ pub fn generate(name: &str, dir: &Path) -> Result<()> {
         (".cargo/config.toml", include_str!("../templates/app/cargo-config.toml.in")),
         ("tiger-app.toml", include_str!("../templates/app/tiger-app.toml.in")),
         ("tapp.manifest", include_str!("../templates/app/tapp.manifest.in")),
-        ("src/main.rs", include_str!("../templates/app/main.rs.in")),
-        ("src/lib.rs", include_str!("../templates/app/lib.rs.in")),
+        ("src/main.rs", main_source),
+        ("src/lib.rs", lib_source),
         ("assets/README.txt", include_str!("../templates/app/assets-readme.in")),
         ("README.md", include_str!("../templates/app/README.md.in")),
         (".gitignore", "/target\n/dist\n"),
@@ -124,7 +164,11 @@ pub fn generate(name: &str, dir: &Path) -> Result<()> {
     for (relative, template) in files {
         let path = dir.join(relative);
         std::fs::create_dir_all(path.parent().expect("file has a parent"))?;
-        std::fs::write(&path, fill(template))?;
+        let mut text = fill(template);
+        if relative == "tapp.manifest" {
+            text = text.replace("description = A TigerOS application.", &format!("description = {description}"));
+        }
+        std::fs::write(&path, text)?;
     }
     // A starter icon in the TigerOS icon format (see docs/APPS.md); replace it
     // with your own 16..64 pixel RGBA image encoded the same way.
@@ -154,6 +198,26 @@ pub fn build_project(dir: &Path, release: bool) -> Result<PathBuf> {
         return err(format!(
             "the SDK path {} is not a TigerOS checkout (no userspace/linker.ld); fix `sdk` in tiger-app.toml",
             sdk.display()
+        ));
+    }
+    // Missing pieces are reported by name, before a long build fails with a
+    // compiler message that does not say what to do.
+    for krate in ["tiger-rt", "tiger-ui", "tiger-gfx"] {
+        if !sdk.join("crates").join(krate).join("Cargo.toml").is_file() {
+            return err(format!(
+                "the SDK at {} has no crates/{krate}: the checkout is incomplete or too old; update it (git pull) or fix `sdk` in tiger-app.toml",
+                sdk.display()
+            ));
+        }
+    }
+    if let Ok(output) = Command::new("rustup").args(["target", "list", "--installed"]).output()
+        && output.status.success()
+        && !String::from_utf8_lossy(&output.stdout).lines().any(|l| l.trim() == crate::KERNEL_TARGET)
+    {
+        return err(format!(
+            "the Rust target {} is not installed; TigerOS applications are built for it. Run: rustup target add {}",
+            crate::KERNEL_TARGET,
+            crate::KERNEL_TARGET
         ));
     }
     let target = dir.join("target");
@@ -273,6 +337,61 @@ pub fn package_project(dir: &Path, release: bool) -> Result<PathBuf> {
 
 pub fn app_package(opts: &crate::Options) -> Result<()> {
     package_project(&project_dir(opts)?, opts.release).map(|_| ())
+}
+
+// ----------------------------------------------------------- app-validate
+
+/// What to do about each way a package can be wrong.
+fn package_hint(error: &tiger_pkg::PkgError) -> &'static str {
+    use tiger_pkg::PkgError::*;
+    match error {
+        NotAPackage => "Pass a .tapp file made by `cargo xtask app-package`.",
+        Truncated | Corrupt | FileCorrupt(_) => {
+            "The file is damaged. Copy or download it again, or rebuild it with `cargo xtask app-package`."
+        }
+        TooLarge => "Packages are limited to 24 MiB with at most 128 files of 16 MiB each; remove large assets.",
+        Manifest(_) => "Fix tapp.manifest (id, name, version as 1.2.3, one key = value per line) and package again.",
+        BadPath(_) => "Package paths must be relative plain names; remove links and `..` from assets/.",
+        BadExecutable(_) => "Build with `cargo xtask app-build` (static x86-64, SDK linker script); a host build will not run.",
+        AbiTooNew { .. } => "Lower `abi` in tiger-app.toml if you do not use the newer calls, or run a newer TigerOS.",
+        Capability(_) => "Installed apps cannot be granted privileges: remove `capabilities` from tapp.manifest.",
+        BadIcon(_) => "icon.tico must be 16..64 pixel RGBA in the TigerOS icon format (the generated starter shows how).",
+    }
+}
+
+/// Checks a package with the installer's own code, without installing it.
+pub fn app_validate(opts: &crate::Options) -> Result<()> {
+    let path = opts.native_path.clone().ok_or("app-validate needs --path <package.tapp>")?;
+    if path.is_dir() {
+        return err(format!("{} is a folder; pass a .tapp file (build one with `cargo xtask app-package --path {0}`)", path.display()));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    println!("package: {} ({} KiB)", path.display(), bytes.len().div_ceil(1024));
+    let package = match tiger_pkg::parse(&bytes, ABI) {
+        Ok(package) => package,
+        Err(error) => {
+            println!("INVALID: {error}");
+            println!("hint: {}", package_hint(&error));
+            return err("the package is not valid");
+        }
+    };
+    let m = &package.manifest;
+    println!("id:          {}", m.id);
+    println!("name:        {} {}", m.name, m.version);
+    println!("publisher:   {}", if m.publisher.is_empty() { "(none given)" } else { &m.publisher });
+    println!("description: {}", m.description);
+    println!("needs ABI:   {}.{} (this SDK provides {}.{})", m.min_abi.0, m.min_abi.1, ABI.0, ABI.1);
+    println!("capabilities: {}", if m.capabilities.is_empty() { "none".to_string() } else { m.capabilities.join(", ") });
+    println!("files:       {} ({} KiB installed)", package.files.len(), package.total_bytes().div_ceil(1024));
+    for file in &package.files {
+        println!("  {:<28} {:>8} bytes  sha256 {}", file.path, file.data.len(), &tiger_pkg::hex(&file.sha256)[..12]);
+    }
+    let icon = package.files.iter().find(|f| f.path == tiger_pkg::icon::ICON_FILE);
+    println!("icon:        {}", if icon.is_some() { "present and valid" } else { "none (the launcher shows a generic icon)" });
+    println!("sha256:      {}", tiger_pkg::hex(&package.digest));
+    println!("VALID: it passes the checks the installer runs (format, checksums, paths, manifest, executable, ABI, privileges, icon).");
+    println!("This package is unsigned. A valid package is intact and well-formed; it does not prove who made it.");
+    Ok(())
 }
 
 // --------------------------------------------------------------- app-run

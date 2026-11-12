@@ -1,0 +1,140 @@
+//! {{title}}: several independent windows in one program. Each window has its
+//! own state; closing one leaves the others running, and the program exits
+//! when the last one closes. Uses only the public SDK.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::vec::Vec;
+
+use tiger_gfx::font::Align;
+use tiger_gfx::geom::{Point, Rect};
+use tiger_rt as rt;
+use tiger_ui::input::{Button, Key, PointerKind};
+use tiger_ui::ui::theme::{Fonts, Theme, palette};
+use tiger_ui::ui::widgets::{self, ButtonKind, Interaction};
+use tiger_ui::{UiEvent, Window};
+use {{crate}}_logic::{MAX_WINDOWS, Panels};
+
+rt::entry!(main);
+
+const CLICK_BUTTON: Rect = Rect { x: 24, y: 96, w: 150, h: 36 };
+const NEW_BUTTON: Rect = Rect { x: 24, y: 144, w: 150, h: 36 };
+
+struct Open {
+    window: Window,
+    focused: bool,
+}
+
+fn open_window(panels: &mut Panels, windows: &mut Vec<Open>) {
+    if panels.len() >= MAX_WINDOWS {
+        rt::print("{{name}} LIMIT reached\n");
+        return;
+    }
+    let title = format!("{{title}} {}", panels.len() + 1);
+    match Window::create(&title, 360, 230, rt::protocol::app_kind::ABOUT) {
+        Ok(window) => {
+            let id = window.handle();
+            if let Some(panel) = panels.open(id) {
+                rt::print(&format!("{{name}} WINDOW {id} OPENED number={}\n", panel.number));
+            }
+            windows.push(Open { window, focused: true });
+        }
+        Err(error) => rt::print(&format!("{{name}} cannot create a window: error {}\n", error.0)),
+    }
+}
+
+fn paint(open: &mut Open, panels: &Panels, theme: &Theme) {
+    let id = open.window.handle();
+    let Some(panel) = panels.get(id) else { return };
+    let size = open.window.size();
+    let mut canvas = open.window.canvas();
+    canvas.clear(palette::SURFACE);
+    canvas.draw_text_in(Fonts::HEADING, Rect::new(24, 16, size.w - 48, 30), Align::Left, &format!("Window {}", panel.number), palette::TEXT);
+    let line = format!("Clicks in this window: {}", panel.clicks);
+    canvas.draw_text_in(Fonts::BODY, Rect::new(24, 56, size.w - 48, 24), Align::Left, &line, palette::TEXT_DIM);
+    widgets::button(&mut canvas, CLICK_BUTTON, "Count a click", ButtonKind::Primary, Interaction::new(false, false), theme);
+    widgets::button(&mut canvas, NEW_BUTTON, "New window", ButtonKind::Normal, Interaction::new(false, false), theme);
+    let note = if open.focused { "Focused" } else { "Not focused" };
+    canvas.draw_text_in(Fonts::SMALL, Rect::new(24, size.h - 30, size.w - 48, 20), Align::Left, note, palette::TEXT_FAINT);
+}
+
+fn main() -> ! {
+    if rt::version() != Ok(rt::ABI_VERSION) {
+        rt::print("{{name}}: unsupported TigerOS interface version\n");
+        rt::exit(1);
+    }
+    let theme = Theme::default();
+    let mut panels = Panels::default();
+    let mut windows: Vec<Open> = Vec::new();
+    open_window(&mut panels, &mut windows);
+    open_window(&mut panels, &mut windows);
+    if windows.is_empty() {
+        rt::exit(1);
+    }
+    for open in &mut windows {
+        paint(open, &panels, &theme);
+        let _ = open.window.present();
+    }
+    loop {
+        let mut redraw: Vec<usize> = Vec::new();
+        let mut spawn = false;
+        let mut closed: Vec<usize> = Vec::new();
+        for open in &mut windows {
+            let id = open.window.handle();
+            while let Ok(Some(event)) = open.window.poll_event() {
+                match event {
+                    UiEvent::Close => closed.push(id),
+                    UiEvent::FocusChanged(focused) => {
+                        open.focused = focused;
+                        redraw.push(id);
+                    }
+                    UiEvent::Resized(size) => {
+                        let _ = open.window.resize_surface(size);
+                        redraw.push(id);
+                    }
+                    UiEvent::Pointer(pointer) if pointer.kind == PointerKind::ButtonDown(Button::Left) => {
+                        let at = Point::new(pointer.x, pointer.y);
+                        if CLICK_BUTTON.contains(at) {
+                            if let Some(total) = panels.click(id) {
+                                rt::print(&format!("{{name}} WINDOW {id} CLICK total={total}\n"));
+                            }
+                            redraw.push(id);
+                        } else if NEW_BUTTON.contains(at) {
+                            spawn = true;
+                        }
+                    }
+                    UiEvent::Key(key) if key.pressed && key.key == Key::N && key.modifiers.ctrl() => spawn = true,
+                    UiEvent::Key(key) if key.pressed && key.key == Key::Escape => closed.push(id),
+                    _ => {}
+                }
+            }
+        }
+        // Closing one window drops only its Window object (which destroys it).
+        for id in closed {
+            if let Some(at) = windows.iter().position(|o| o.window.handle() == id) {
+                windows.remove(at);
+                let remaining = panels.close(id);
+                rt::print(&format!("{{name}} WINDOW {id} CLOSED remaining={remaining}\n"));
+            }
+        }
+        if windows.is_empty() {
+            rt::print("{{name}} EXIT no windows left\n");
+            rt::exit(0);
+        }
+        if spawn {
+            open_window(&mut panels, &mut windows);
+            redraw.extend(windows.last().map(|o| o.window.handle()));
+        }
+        for open in &mut windows {
+            if redraw.contains(&open.window.handle()) {
+                paint(open, &panels, &theme);
+                let _ = open.window.present();
+            }
+        }
+        // Any event for this process wakes the wait; the short timeout bounds latency otherwise.
+        let _ = windows[0].window.wait(100);
+    }
+}

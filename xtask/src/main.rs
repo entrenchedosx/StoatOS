@@ -22,6 +22,7 @@ mod scenario05;
 mod scenario06;
 mod scenario07;
 mod scenario08;
+mod scenario09;
 mod sdk;
 mod smoke;
 mod stress;
@@ -54,9 +55,11 @@ COMMANDS:
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
-    new-app     Generate a standalone TigerOS app project (--name hello-tiger [--path dir])
+    sdk         External SDK apps scenario: file viewer (picker), multi-window, persistent prefs, reboot
+    new-app     Generate a standalone app project (--name hello-tiger [--path dir] [--template counter|viewer|multiwindow|prefs])
     app-build   Compile an app project for TigerOS (--path dir)
     app-package Build an app project and write its .tapp package (--path dir)
+    app-validate Check a .tapp package without installing it (--path file.tapp)
     app-run     Package an app, boot TigerOS, install and launch it (--path dir --tcg)
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
@@ -126,6 +129,7 @@ struct Options {
     abs_pointer: bool,
     native_path: Option<PathBuf>,
     native_name: Option<String>,
+    native_template: Option<String>,
     native_assets: Option<PathBuf>,
     native_run: bool,
     prune_apply: bool,
@@ -159,6 +163,7 @@ fn real_main() -> Result<()> {
             "--build-caches" => opts.prune_build_caches = true,
             "--path" => opts.native_path = Some(args.next().ok_or("--path needs a directory")?.into()),
             "--name" => opts.native_name = Some(args.next().ok_or("--name needs a value")?),
+            "--template" => opts.native_template = Some(args.next().ok_or("--template needs counter, viewer, multiwindow or prefs")?),
             "--assets" => opts.native_assets = Some(args.next().ok_or("--assets needs a directory")?.into()),
             "--data-image" => opts.data_image = Some(args.next().ok_or("--data-image needs a path")?.into()),
             "--existing-image" => opts.existing_image = Some(args.next().ok_or("--existing-image needs a path")?.into()),
@@ -204,9 +209,11 @@ fn real_main() -> Result<()> {
         }),
         "native" => native::run(&opts),
         "apps" => scenario07::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "new-app" => sdk::new_app(&opts),
         "app-build" => sdk::app_build(&opts),
         "app-package" => sdk::app_package(&opts),
+        "app-validate" => sdk::app_validate(&opts),
         "app-run" => sdk::app_run(&opts),
         "tigermc" => native::tigermc(&opts),
         "data-image" => {

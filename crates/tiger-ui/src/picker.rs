@@ -363,6 +363,96 @@ impl FilePicker {
     }
 }
 
+/// A [`FilePicker`] in a centred panel with a title and Cancel / confirm
+/// buttons, drawn over a dimmed window. It owns the pointer and the keyboard
+/// while it is open: the application stops sending events to what is underneath.
+pub struct PickerModal {
+    pub picker: FilePicker,
+    title: String,
+    pressed: Option<bool>,
+}
+
+impl PickerModal {
+    pub fn new(fs: &impl PickerFs, mode: PickerMode, start: &str, filter: &[&str], title: &str) -> Self {
+        Self { picker: FilePicker::new(fs, mode, start, filter), title: String::from(title), pressed: None }
+    }
+
+    /// The panel, the picker body, the Cancel button and the confirm button for
+    /// a window of size `screen`.
+    pub fn layout(screen: Rect) -> (Rect, Rect, Rect, Rect) {
+        let w = (screen.w - 24).clamp(240, 560);
+        let h = (screen.h - 24).clamp(200, 380);
+        let panel = Rect::new(screen.x + (screen.w - w) / 2, screen.y + (screen.h - h) / 2, w, h);
+        let body = Rect::new(panel.x + 16, panel.y + 44, w - 32, h - 44 - 60);
+        let confirm = Rect::new(panel.right() - 16 - 96, panel.bottom() - 16 - 32, 96, 32);
+        let cancel = Rect::new(confirm.x - 8 - 96, confirm.y, 96, 32);
+        (panel, body, cancel, confirm)
+    }
+
+    pub fn on_key(&mut self, fs: &impl PickerFs, ev: KeyEvent) -> PickerEvent {
+        self.picker.on_key(fs, ev)
+    }
+
+    /// Pointer events: a press and release on the same button chooses it.
+    pub fn on_pointer(&mut self, fs: &impl PickerFs, screen: Rect, ev: PointerEvent, now_ms: u64) -> PickerEvent {
+        use tiger_gfx::geom::Point;
+        use tiger_input::{Button, PointerKind};
+        let (_, body, cancel, confirm) = Self::layout(screen);
+        let at = Point::new(ev.x, ev.y);
+        let over = if cancel.contains(at) {
+            Some(false)
+        } else if confirm.contains(at) {
+            Some(true)
+        } else {
+            None
+        };
+        match ev.kind {
+            PointerKind::ButtonDown(Button::Left) if over.is_some() => {
+                self.pressed = over;
+                PickerEvent::Changed
+            }
+            PointerKind::ButtonUp(Button::Left) if self.pressed.is_some() => {
+                let pressed = self.pressed.take();
+                match (pressed, over) {
+                    (Some(a), Some(b)) if a == b => {
+                        if a {
+                            self.picker.confirm(fs)
+                        } else {
+                            PickerEvent::Cancelled
+                        }
+                    }
+                    _ => PickerEvent::Changed,
+                }
+            }
+            _ => {
+                let list = self.picker.list_rect(body);
+                self.picker.on_pointer(fs, list, ev, now_ms)
+            }
+        }
+    }
+
+    pub fn paint(&mut self, canvas: &mut Canvas<'_>, screen: Rect, theme: &Theme) {
+        use tiger_gfx::color::Color;
+        use widgets::{ButtonKind, Interaction};
+        let (panel, body, cancel, confirm) = Self::layout(screen);
+        canvas.fill_rect(screen, Color::BLACK.with_alpha(140));
+        canvas.fill_rounded_rect(panel, 10, palette::SURFACE_RAISED);
+        canvas.stroke_rounded_rect(panel, 10, 1, palette::BORDER_STRONG);
+        canvas.draw_text_in(
+            Fonts::HEADING,
+            Rect::new(panel.x + 16, panel.y + 10, panel.w - 32, 28),
+            Align::Left,
+            &self.title,
+            palette::TEXT,
+        );
+        self.picker.paint(canvas, body, theme);
+        let state = |on: bool| Interaction::new(false, self.pressed == Some(on));
+        widgets::button(canvas, cancel, "Cancel", ButtonKind::Normal, state(false), theme);
+        let label = if self.picker.mode() == PickerMode::SaveFile { "Save" } else { "Open" };
+        widgets::button(canvas, confirm, label, ButtonKind::Primary, state(true), theme);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

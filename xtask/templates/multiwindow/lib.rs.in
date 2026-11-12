@@ -1,0 +1,117 @@
+//! The logic of {{title}}: a set of independent windows, each with its own
+//! state. Closing one removes only that window's state. No drawing and no
+//! system calls, so it is tested on the development machine:
+//!
+//! ```text
+//! cargo test --lib --target <your host triple>
+//! ```
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+/// Most windows open at once.
+pub const MAX_WINDOWS: usize = 4;
+
+/// What one window remembers. Nothing is shared between panels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Panel {
+    /// The window handle the system gave this panel.
+    pub id: usize,
+    /// 1-based creation number, shown in the title.
+    pub number: u32,
+    pub clicks: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct Panels {
+    panels: Vec<Panel>,
+    created: u32,
+}
+
+impl Panels {
+    /// Registers a new window. Refuses beyond [`MAX_WINDOWS`].
+    pub fn open(&mut self, id: usize) -> Option<&Panel> {
+        if self.panels.len() >= MAX_WINDOWS || self.panels.iter().any(|p| p.id == id) {
+            return None;
+        }
+        self.created += 1;
+        self.panels.push(Panel { id, number: self.created, clicks: 0 });
+        self.panels.last()
+    }
+
+    /// Forgets one window and returns how many remain.
+    pub fn close(&mut self, id: usize) -> usize {
+        self.panels.retain(|p| p.id != id);
+        self.panels.len()
+    }
+
+    pub fn get(&self, id: usize) -> Option<&Panel> {
+        self.panels.iter().find(|p| p.id == id)
+    }
+
+    /// Counts a click in the window `id` only; returns its new total.
+    pub fn click(&mut self, id: usize) -> Option<u32> {
+        let panel = self.panels.iter_mut().find(|p| p.id == id)?;
+        panel.clicks = panel.clicks.saturating_add(1);
+        Some(panel.clicks)
+    }
+
+    pub fn len(&self) -> usize {
+        self.panels.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.panels.is_empty()
+    }
+
+    pub fn ids(&self) -> Vec<usize> {
+        self.panels.iter().map(|p| p.id).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_panel_counts_on_its_own() {
+        let mut panels = Panels::default();
+        panels.open(10);
+        panels.open(11);
+        assert_eq!(panels.click(10), Some(1));
+        assert_eq!(panels.click(10), Some(2));
+        assert_eq!(panels.click(11), Some(1));
+        assert_eq!(panels.get(10).unwrap().clicks, 2);
+        assert_eq!(panels.click(99), None, "an unknown window changes nothing");
+    }
+
+    #[test]
+    fn closing_one_window_keeps_the_others() {
+        let mut panels = Panels::default();
+        panels.open(1);
+        panels.open(2);
+        panels.open(3);
+        panels.click(3);
+        assert_eq!(panels.close(2), 2);
+        assert_eq!(panels.ids(), [1, 3]);
+        assert_eq!(panels.get(3).unwrap().clicks, 1, "the survivor kept its state");
+        assert_eq!(panels.close(2), 2, "closing twice is harmless");
+        assert_eq!(panels.close(1), 1);
+        assert_eq!(panels.close(3), 0);
+        assert!(panels.is_empty(), "the program exits when the last window closes");
+    }
+
+    #[test]
+    fn the_window_count_is_limited_and_numbers_are_not_reused() {
+        let mut panels = Panels::default();
+        for id in 0..MAX_WINDOWS {
+            assert!(panels.open(id).is_some());
+        }
+        assert!(panels.open(100).is_none());
+        panels.close(0);
+        assert_eq!(panels.open(100).unwrap().number, MAX_WINDOWS as u32 + 1);
+        assert!(panels.open(100).is_none(), "the same handle cannot be registered twice");
+    }
+}

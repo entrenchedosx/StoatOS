@@ -1,0 +1,127 @@
+//! The logic of {{title}}: preferences kept in a small text file. Parsing is
+//! forgiving (a damaged or older file never stops the program) and the text
+//! written is the same text that is read back. No system calls, so it is
+//! tested on the development machine:
+//!
+//! ```text
+//! cargo test --lib --target <your host triple>
+//! ```
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+
+/// Accent colours the user can cycle through: name and 0xRRGGBB.
+pub const ACCENTS: [(&str, u32); 4] = [("Amber", 0xE8A636), ("Ocean", 0x3D8BFD), ("Mint", 0x3FB950), ("Rose", 0xE5484D)];
+
+/// Version written to the file, so a future layout can be told apart.
+pub const FORMAT: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    /// Index into [`ACCENTS`].
+    pub accent: usize,
+    /// How many times the program has been started.
+    pub launches: u32,
+    /// A note the user keeps between runs (never longer than [`Prefs::NOTE_MAX`] characters).
+    pub note: String,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { accent: 0, launches: 0, note: String::new() }
+    }
+}
+
+impl Prefs {
+    pub const NOTE_MAX: usize = 60;
+
+    pub fn accent_rgb(&self) -> u32 {
+        ACCENTS[self.accent % ACCENTS.len()].1
+    }
+
+    pub fn accent_name(&self) -> &'static str {
+        ACCENTS[self.accent % ACCENTS.len()].0
+    }
+
+    pub fn next_accent(&mut self) {
+        self.accent = (self.accent + 1) % ACCENTS.len();
+    }
+
+    /// Sets the note, cut to the limit on a character boundary and without line breaks.
+    pub fn set_note(&mut self, text: &str) {
+        self.note = text.chars().filter(|c| !c.is_control()).take(Self::NOTE_MAX).collect();
+    }
+
+    /// The file contents.
+    pub fn serialize(&self) -> String {
+        format!("format={FORMAT}\naccent={}\nlaunches={}\nnote={}\n", self.accent, self.launches, self.note)
+    }
+
+    /// Reads a file. Unknown keys, bad numbers and out-of-range values are
+    /// ignored and leave the default, so damaged data never blocks start-up.
+    pub fn parse(text: &str) -> Self {
+        let mut prefs = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            match key.trim() {
+                "accent" => {
+                    if let Ok(n) = value.trim().parse::<usize>()
+                        && n < ACCENTS.len()
+                    {
+                        prefs.accent = n;
+                    }
+                }
+                "launches" => prefs.launches = value.trim().parse().unwrap_or(0),
+                "note" => prefs.set_note(value),
+                _ => {}
+            }
+        }
+        prefs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_written_is_read_back() {
+        let mut p = Prefs { accent: 2, launches: 7, note: String::new() };
+        p.set_note("remember the milk");
+        assert_eq!(Prefs::parse(&p.serialize()), p);
+    }
+
+    #[test]
+    fn damaged_files_fall_back_to_defaults_per_field() {
+        let p = Prefs::parse("accent=99\nlaunches=lots\nnote=ok\nunknown=1\ngarbage line\n");
+        assert_eq!(p.accent, 0);
+        assert_eq!(p.launches, 0);
+        assert_eq!(p.note, "ok");
+        assert_eq!(Prefs::parse(""), Prefs::default());
+        assert_eq!(Prefs::parse("\u{0}\u{1}binary"), Prefs::default());
+    }
+
+    #[test]
+    fn notes_are_limited_and_single_line() {
+        let mut p = Prefs::default();
+        p.set_note(&"x".repeat(500));
+        assert_eq!(p.note.chars().count(), Prefs::NOTE_MAX);
+        p.set_note("a\nb\tc");
+        assert_eq!(p.note, "abc");
+        p.set_note(&"\u{e9}".repeat(70));
+        assert_eq!(p.note.chars().count(), Prefs::NOTE_MAX, "limits count characters, not bytes");
+    }
+
+    #[test]
+    fn the_accent_cycles() {
+        let mut p = Prefs::default();
+        for _ in 0..ACCENTS.len() {
+            p.next_accent();
+        }
+        assert_eq!(p.accent, 0);
+        assert_eq!(p.accent_name(), "Amber");
+    }
+}
