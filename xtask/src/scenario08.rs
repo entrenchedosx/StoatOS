@@ -127,6 +127,13 @@ fn terminal_selection(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.qmp.send_key(&["ctrl", "shift", "f"], 40)?;
     d.qmp.type_text("marker")?;
     d.expect("Find reports the newest match first", mark, "terminal: find: match 2 of 2");
+    let bar = d.guest.wait_after(mark, "terminal: find bar: bottom=", WAIT)?;
+    let (bottom, top) = (number(&bar, "bottom").unwrap_or(0), number(&bar, "output_top").unwrap_or(0));
+    d.report.check(
+        "the Find bar does not cover the output (output starts below the bar)",
+        top >= bottom,
+        format!("bar bottom={bottom} output top={top}"),
+    );
     d.shot("08-03-terminal-find")?;
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 40)?;
@@ -143,6 +150,46 @@ fn terminal_selection(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     let mark = d.mark();
     d.type_line("echo still-works")?;
     d.expect("the terminal accepts commands after Find", mark, "terminal: exec: echo still-works");
+
+    // Word movement on the command line: Ctrl+Left twice lands before "two".
+    let mark = d.mark();
+    d.qmp.type_text("echo one two three")?;
+    d.qmp.send_key(&["ctrl", "left"], 40)?;
+    d.qmp.send_key(&["ctrl", "left"], 40)?;
+    d.qmp.type_text("X")?;
+    d.qmp.send_key(&["ctrl", "right"], 40)?;
+    d.qmp.type_text("Y")?;
+    d.qmp.send_key(&["ret"], 40)?;
+    d.expect("Ctrl+Left and Ctrl+Right move the caret by words", mark, "terminal: exec: echo one XtwoY three");
+
+    // The context menu: Select all from a right click.
+    let mark = d.mark();
+    let (fx, fy, _, _) = d.frame(terminal)?;
+    d.right_click_at((fx + 200, fy + d.layout.title_h + 60))?;
+    let line = d.guest.wait_after(mark, "terminal: context menu opened rect=", WAIT)?;
+    d.shot("08-03b-terminal-menu")?;
+    let v: Vec<i32> = line
+        .split("rect=")
+        .nth(1)
+        .unwrap_or("")
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    if v.len() == 4 {
+        // Entries: Copy, Paste, Select all (separated), Find, Clear (separated).
+        let (ox, oy) = (fx + 1, fy + d.layout.title_h);
+        let select_all = (ox + v[0] + v[2] / 2, oy + v[1] + 4 + 2 * 28 + 9 + 14);
+        let mark = d.mark();
+        d.click_at(select_all)?;
+        d.expect("the context menu's Select all selects the whole transcript", mark, "terminal: context menu chose entry 2");
+        d.expect("and the transcript is selected", mark, "terminal: selected all output");
+    } else {
+        d.report.check("the context menu logged its rectangle", false, line);
+    }
+    d.qmp.send_key(&["esc"], 40)?;
     Ok(())
 }
 

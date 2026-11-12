@@ -19,6 +19,7 @@ use tiger_vfs::{NodeKind, path};
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::clipboard;
 use crate::ui::cursor::CursorKind;
+use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, palette};
 use commands::{Flow, Out, Shell};
 
@@ -152,6 +153,7 @@ pub struct Terminal {
     /// What the last paint drew, top to bottom.
     row_map: Vec<RowInfo>,
     find: Option<Find>,
+    menu: ContextMenu,
     editor: LineEditor,
     cwd: String,
     vars: Vec<(String, String)>,
@@ -186,6 +188,7 @@ impl Terminal {
             last_click: None,
             row_map: Vec::new(),
             find: None,
+            menu: ContextMenu::default(),
             editor: LineEditor::new(),
             cwd: String::from(HOME),
             vars: default_vars(),
@@ -217,8 +220,19 @@ impl Terminal {
         let cell = face.cell_width();
         let line_h = face.line_height + 2;
         let cols = ((self.size.w - 2 * PADDING - SCROLLBAR_W) / cell).max(8) as usize;
-        let rows = ((self.size.h - 2 * PADDING + 4) / line_h).max(1) as usize;
+        let rows = ((self.size.h - 2 * PADDING + 4 - self.find_inset(line_h)) / line_h).max(1) as usize;
         (cell, line_h, cols, rows)
+    }
+
+    /// Height the Find bar occupies above the output while it is open, so it
+    /// never covers a row of the transcript.
+    fn find_inset(&self, line_h: i32) -> i32 {
+        if self.find.is_some() { line_h + 12 } else { 0 }
+    }
+
+    /// Where the first output row is drawn.
+    fn top_pad(&self) -> i32 {
+        PADDING + self.find_inset(Fonts::MONO.line_height + 2)
     }
 
     fn display_cwd(&self) -> String {
@@ -327,7 +341,7 @@ impl Terminal {
         if self.row_map.is_empty() {
             return None;
         }
-        let row = ((y - PADDING).div_euclid(line_h)).clamp(0, self.row_map.len() as i32 - 1) as usize;
+        let row = ((y - self.top_pad()).div_euclid(line_h)).clamp(0, self.row_map.len() as i32 - 1) as usize;
         let info = self.row_map[row];
         let col = ((x - PADDING).max(0) / cell) as usize;
         Some(Pos::new(info.line, info.start + col.min(info.len)))
@@ -349,6 +363,7 @@ impl Terminal {
     fn pointer(&mut self, ev: PointerEvent, now_ms: u64) {
         let (_, line_h, _, rows) = self.metrics();
         match ev.kind {
+            PointerKind::ButtonDown(Button::Right) => self.open_menu(Point::new(ev.x, ev.y)),
             PointerKind::ButtonDown(Button::Left) => {
                 let Some(pos) = self.pos_at(ev.x, ev.y) else { return };
                 let double = self.last_click.is_some_and(|(at, last)| now_ms.saturating_sub(at) < 450 && last == pos);
@@ -363,9 +378,9 @@ impl Terminal {
             }
             PointerKind::Move if self.selecting => {
                 // Dragging past an edge scrolls the view a row at a time.
-                if ev.y < PADDING {
+                if ev.y < self.top_pad() {
                     self.scroll_back += 1;
-                } else if ev.y > PADDING + rows as i32 * line_h {
+                } else if ev.y > self.top_pad() + rows as i32 * line_h {
                     self.scroll_back = self.scroll_back.saturating_sub(1);
                 }
                 if let Some(pos) = self.pos_at(ev.x, ev.y)
@@ -386,11 +401,57 @@ impl Terminal {
         }
     }
 
+    // ---- Context menu ----
+
+    fn open_menu(&mut self, anchor: Point) {
+        let has_selection = self.selection.is_some_and(|s| !s.is_empty());
+        let copy = MenuItem::new("Copy", "Ctrl+Shift+C");
+        let items = alloc::vec![
+            if has_selection { copy } else { copy.disabled() },
+            MenuItem::new("Paste", "Ctrl+Shift+V"),
+            MenuItem::new("Select all", "Ctrl+Shift+A").separated(),
+            MenuItem::new("Find", "Ctrl+Shift+F"),
+            MenuItem::new("Clear", "Ctrl+L").separated(),
+        ];
+        self.menu.open(items, anchor, Rect::new(0, 0, self.size.w, self.size.h));
+        let rect = self.menu.rect();
+        crate::log::info!("terminal", "context menu opened rect={},{},{},{}", rect.x, rect.y, rect.w, rect.h);
+    }
+
+    fn paste_from_clipboard(&mut self) {
+        let text = clipboard::get();
+        // Pasted line breaks must not run commands unseen: they become spaces,
+        // and the user presses Enter.
+        let single: String = text.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+        self.editor.insert_str(single.trim_end());
+        self.scroll_back = 0;
+    }
+
+    fn menu_event(&mut self, event: MenuEvent) {
+        if let MenuEvent::Chosen(index) = event {
+            crate::log::info!("terminal", "context menu chose entry {index}");
+            match index {
+                0 => {
+                    self.copy_selection();
+                }
+                1 => self.paste_from_clipboard(),
+                2 => self.select_all(),
+                3 => {
+                    self.open_find();
+                    self.refind(None);
+                }
+                _ => self.clear_lines(),
+            }
+        }
+    }
+
     // ---- Find ----
 
     fn open_find(&mut self) {
         if self.find.is_none() {
             self.find = Some(Find { query: String::new(), current: None, hits: Vec::new() });
+            let line_h = Fonts::MONO.line_height + 2;
+            crate::log::info!("terminal", "find bar: bottom={} output_top={}", 4 + line_h + 8, self.top_pad());
         }
     }
 
@@ -884,14 +945,7 @@ impl Terminal {
                 Key::C => {
                     self.copy_selection();
                 }
-                Key::V => {
-                    let text = clipboard::get();
-                    // Pasted line breaks must not run commands unseen: they
-                    // become spaces, and the user presses Enter.
-                    let single: String = text.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
-                    self.editor.insert_str(single.trim_end());
-                    self.scroll_back = 0;
-                }
+                Key::V => self.paste_from_clipboard(),
                 Key::A => self.select_all(),
                 Key::F => {
                     self.open_find();
@@ -1022,6 +1076,26 @@ impl App for Terminal {
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
+        if self.menu.is_open() {
+            match *event {
+                AppEvent::Pointer(ev) if !matches!(ev.kind, PointerKind::Scroll(_)) => {
+                    let outcome = self.menu.on_pointer(ev);
+                    self.menu_event(outcome);
+                    return ctx.invalidate();
+                }
+                AppEvent::Key(ev) => {
+                    let outcome = self.menu.on_key(ev);
+                    if outcome == MenuEvent::Ignored {
+                        self.menu.close();
+                    } else {
+                        self.menu_event(outcome);
+                    }
+                    return ctx.invalidate();
+                }
+                AppEvent::FocusChanged(false) => self.menu.close(),
+                _ => {}
+            }
+        }
         match *event {
             AppEvent::Key(ev) => self.key(ev, ctx),
             AppEvent::Pointer(PointerEvent { kind: PointerKind::Scroll(n), .. }) => {
@@ -1116,7 +1190,7 @@ impl App for Terminal {
         y_rows.reverse();
         self.row_map = y_rows.iter().map(|(info, _)| *info).collect();
         let y_rows: Vec<&Vec<Span>> = y_rows.into_iter().map(|(_, spans)| spans).collect();
-        let start_y = PADDING;
+        let start_y = self.top_pad();
         let mut view = canvas.sub(Rect::new(0, 0, self.size.w - SCROLLBAR_W, self.size.h));
         let selection = self.selection.filter(|s| !s.is_empty());
         // Matches other than the one selected get a quieter highlight.
@@ -1192,5 +1266,6 @@ impl App for Terminal {
             let baseline = bar.y + 4 + (line_h + face.cap_height()) / 2;
             canvas.draw_text_grid(face, bar.x + 8, baseline, &text, palette::TERM_TEXT);
         }
+        self.menu.paint(canvas, ctx.theme);
     }
 }
