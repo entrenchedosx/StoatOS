@@ -24,6 +24,7 @@ mod scenario07;
 mod scenario08;
 mod scenario09;
 mod scenario10;
+mod scenario11;
 mod sdk;
 mod smoke;
 mod stress;
@@ -56,6 +57,7 @@ COMMANDS:
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
+    perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
     diskfull    Install on a nearly full disposable 8 MiB disk: refused upgrades, intact old version, reboot
     sdk         External SDK apps scenario: file viewer (picker), multi-window, persistent prefs, reboot
     new-app     Generate a standalone app project (--name hello-tiger [--path dir] [--template counter|viewer|multiwindow|prefs])
@@ -212,6 +214,7 @@ fn real_main() -> Result<()> {
         "native" => native::run(&opts),
         "apps" => scenario07::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "diskfull" => scenario10::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "new-app" => sdk::new_app(&opts),
         "app-build" => sdk::app_build(&opts),

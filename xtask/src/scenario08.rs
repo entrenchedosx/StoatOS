@@ -12,9 +12,9 @@ use crate::scenario02::{focus, latest_window};
 use crate::smoke::{Guest, Report};
 use crate::util::Result;
 
-const WAIT: Duration = Duration::from_secs(20);
+pub(crate) const WAIT: Duration = Duration::from_secs(20);
 
-fn settle() {
+pub(crate) fn settle() {
     std::thread::sleep(Duration::from_millis(600));
 }
 
@@ -25,7 +25,7 @@ fn number(line: &str, key: &str) -> Option<i32> {
 }
 
 /// Opens an app from the Terminal and waits for its window; returns its id.
-fn open_app(d: &mut Driver<'_>, terminal: u32, command: &str, title: &str) -> Result<u32> {
+pub(crate) fn open_app(d: &mut Driver<'_>, terminal: u32, command: &str, title: &str) -> Result<u32> {
     focus(d, terminal)?;
     let mark = d.mark();
     d.type_line(command)?;
