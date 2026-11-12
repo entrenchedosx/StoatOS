@@ -8,9 +8,62 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+
 use tiger_protocol::file_transfer;
 
 use crate::sync::SpinLock;
+
+/// Pointer state as the window system last saw it. The source application starts a drag with a
+/// system call *after* it has processed a pointer move, so the real button may already be up by
+/// the time `begin` runs (docs/DND.md). These let `begin` notice that instead of leaving a drag
+/// that no button release will ever end.
+static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
+static POINTER_X: AtomicI32 = AtomicI32::new(0);
+static POINTER_Y: AtomicI32 = AtomicI32::new(0);
+/// The destination window whose DROP event the client has read but not yet finished handling
+/// (handle + 1; 0 = none). The client handles events synchronously, so its *next* event read
+/// proves the handler returned: that is the completion signal sent on to the source.
+static DROP_TAKEN: AtomicU64 = AtomicU64::new(0);
+/// Set when the destination finished handling the drop.
+static DROP_DONE: AtomicBool = AtomicBool::new(false);
+/// Sequence number of the drag, to correlate the `dnd:` diagnostic lines.
+static SEQUENCE: AtomicU32 = AtomicU32::new(0);
+
+/// Records every pointer event the shell routes.
+pub fn note_pointer(x: i32, y: i32, left: Option<bool>) {
+    POINTER_X.store(x, Ordering::Relaxed);
+    POINTER_Y.store(y, Ordering::Relaxed);
+    if let Some(down) = left {
+        LEFT_DOWN.store(down, Ordering::Relaxed);
+    }
+}
+
+pub fn pointer() -> (i32, i32) {
+    (POINTER_X.load(Ordering::Relaxed), POINTER_Y.load(Ordering::Relaxed))
+}
+
+pub fn sequence() -> u32 {
+    SEQUENCE.load(Ordering::Relaxed)
+}
+
+/// Called for every event read by window `handle`. `popped` is the kind of the event it just took,
+/// if the queue was not empty. See [`DROP_TAKEN`].
+pub fn note_event_read(handle: u64, popped: Option<u32>) {
+    if DROP_TAKEN.load(Ordering::Acquire) == handle + 1 {
+        DROP_TAKEN.store(0, Ordering::Release);
+        DROP_DONE.store(true, Ordering::Release);
+        crate::log::info!("dnd", "#{} destination {handle} finished handling the drop", SEQUENCE.load(Ordering::Relaxed));
+    }
+    if popped == Some(tiger_protocol::event_kind::DROP) {
+        DROP_TAKEN.store(handle + 1, Ordering::Release);
+    }
+}
+
+/// Returns true once when the destination finished handling the last drop.
+pub fn take_drop_done() -> bool {
+    DROP_DONE.swap(false, Ordering::AcqRel)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -43,8 +96,19 @@ pub fn begin(_pid: u64, handle: u64, payload: &str, copy: bool) -> Result<(), i6
     }
     let mut state = DRAG.lock();
     if state.as_ref().is_some_and(|drag| drag.phase == Phase::Dragging) {
+        crate::log::warn!("dnd", "begin refused: a drag is already live (source={:?})", state.as_ref().map(|d| d.source_handle));
         return Err(-16);
     }
+    let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
+    let late = !LEFT_DOWN.load(Ordering::Relaxed);
+    let (x, y) = pointer();
+    crate::log::info!(
+        "dnd",
+        "#{seq} begin source={handle} copy={copy} items={} left_down={} pointer=({x}, {y}){}",
+        paths.len(),
+        !late,
+        if late { " LATE: the button was already released when the source started the drag (not resolved; see docs/DND.md)" } else { "" }
+    );
     *state = Some(Drag { source_handle: handle, copy, paths, payload: String::from(payload), destination: None, phase: Phase::Dragging });
     Ok(())
 }
@@ -77,6 +141,8 @@ pub fn set_destination(handle: Option<u64>) {
 /// until the next drag starts, so an event delivered after the pointer release
 /// cannot race a cleared kernel object.
 pub fn finish_drop(target: u64) {
+    DROP_TAKEN.store(0, Ordering::Release);
+    DROP_DONE.store(false, Ordering::Release);
     if let Some(drag) = DRAG.lock().as_mut() {
         drag.destination = Some(target);
         drag.phase = Phase::Dropped;

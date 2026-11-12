@@ -92,6 +92,42 @@ The harness also checks that the host server received a request, so a host-side
 request alone cannot pass the test. Evidence is written to
 `build/nettest/serial.log` and `build/nettest/result.txt`.
 
+### Resolver behaviour and the local DNS fixture (2.3.2)
+
+`nettest` resolves `example.com` through QEMU's DNS proxy and the host's own resolver, which that test does not
+control; a lookup there sometimes timed out. That check is now labelled **external and optional**: a timeout is
+reported as `UNAVAILABLE` (not a guest failure) unless `TIGEROS_REQUIRE_EXTERNAL_DNS=1`, and any other error still
+fails. Resolver correctness is tested deterministically by `cargo xtask dnstest`: a UDP server on the host loopback
+plays the resolver (the guest has a static address and `dns=10.0.2.2`, `dns_port=<fixture port>` in
+`/etc/network.conf`), the guest program `c-dnstest` resolves 12 scripted names, and both sides are compared. No
+public network is involved.
+
+What the guest resolver does, as tested (27 checks, `build/validation/dnstest/results.txt`):
+
+| Name | Fixture behaviour | Guest result | Fixture saw |
+| --- | --- | --- | --- |
+| `ok.test` | answers `192.0.2.10` | address, 171 ms; the second lookup is served from the guest cache in 0 ms | 1 query |
+| `nx.test` | NXDOMAIN | `ENOENT` | 1 |
+| `noanswer.test` | NOERROR, no records | `ENOENT` | 1 |
+| `servfail.test` / `refused.test` | rcode 2 / 5 | `EIO` / `ECONNREFUSED` | 1 each |
+| `bad.test` | right id, truncated body | `EIO` at once | 1 |
+| `wrongid.test` | a reply with another id (and a wrong address), then the real one | the real address; the stray is ignored | 1 |
+| `slow.test` | answers after 700 ms | address after 704 ms, no retry | 1 |
+| `late.test` | answers after 2100 ms | address after 2098 ms (the retry was sent, the first reply still counts) | 2 |
+| `lose1.test` / `lose2.test` | drops the first 1 / 2 queries | address after 1.5 s / 3.0 s | 2 / 3 |
+| `dead.test` | never answers | `ETIMEDOUT` after 4510 ms | exactly 3 |
+
+Before 2.3.2 the resolver sent one query and gave up after 2 s: a lost query or a slow upstream failed the lookup,
+a reply carrying another query's id ended it with `EIO`, a datagram from a source other than the configured server
+was accepted, and NXDOMAIN was reported as `ECONNREFUSED`. It now sends the same query up to 3 times (1.5 s apart,
+inside the 5 s the `RESOLVE` system call waits; `dns::next_step`), ignores replies with another id and datagrams from
+any source but the configured server, and maps NXDOMAIN to `ENOENT`, REFUSED to `ECONNREFUSED` and other server
+errors to `EIO`. Mutation check: with the attempt count set to 1, 8 of the 27 checks fail (`late`, `lose1`, `lose2`,
+`dead`). Unit tests for the retry schedule and the reply classification are in `kernel/src/net/dns.rs`.
+
+Not tested end to end: a forged reply from another *source address or port* (QEMU's user network only forwards
+replies of flows the guest opened, so the fixture cannot inject one); that check is by code reading only.
+
 ## Limits (explicit)
 
 - IPv4 only. IPv6 is not implemented.

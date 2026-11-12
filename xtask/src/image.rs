@@ -81,7 +81,35 @@ pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)], extra_files: &[(S
     for (path, data) in extra_files {
         builder.add_file(path, 0o644, data).map_err(|e| format!("{path}: {e}"))?;
     }
-    Ok(builder.finish())
+    let archive = builder.finish();
+    verify_round_trip(&archive, apps, extra_files)?;
+    Ok(archive)
+}
+
+/// Unpacks the finished archive with the kernel's own unpacker and compares every program and
+/// extra file with its source bytes. A packing or decompression defect fails the image build,
+/// not a boot.
+fn verify_round_trip(archive: &[u8], apps: &[(String, Vec<u8>)], extra_files: &[(String, Vec<u8>)]) -> Result<()> {
+    use tiger_vfs::FileSystem;
+    let mut fs = tiger_vfs::ramfs::RamFs::new();
+    let limits = tar::InflateLimits { member_bytes: 16 << 20, total_bytes: 64 << 20 };
+    let stats = tar::unpack_with(archive, &mut fs, Some(limits)).map_err(|e| format!("initramfs does not unpack: {e}"))?;
+    if let Some((member, reason)) = stats.damaged.first()
+        && !crate::ALLOW_DAMAGED_MEMBERS.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return err(format!("initramfs member {member} does not inflate: {reason}"));
+    }
+    for (path, data) in apps.iter().chain(extra_files) {
+        // A member that was deliberately packed damaged (bootlimit) is not expected back.
+        if stats.damaged.iter().any(|(member, _)| member == path) {
+            continue;
+        }
+        let back = fs.read_file(path).map_err(|e| format!("{path} missing after unpacking: {e}"))?;
+        if back != *data {
+            return err(format!("{path} differs after the initramfs round trip ({} bytes in, {} out)", data.len(), back.len()));
+        }
+    }
+    Ok(())
 }
 
 /// Creates an empty writable disk once. Existing content is never truncated,
@@ -328,7 +356,6 @@ mod tests {
 
     #[test]
     fn large_programs_are_packed_and_round_trip_through_the_kernel_unpacker() {
-        use std::io::Read;
         use tiger_vfs::FileSystem;
         let dir = crate::util::repo_root().join("assets/initramfs");
         // Compressible and above the threshold, so it is stored as `.z`.
@@ -338,12 +365,12 @@ mod tests {
             build_initramfs(&dir, &[("/bin/big.elf".into(), big.clone()), ("/bin/small.elf".into(), small.clone())], &[]).unwrap();
         assert!(archive.len() < big.len() / 2, "the archive must hold the packed form: {} bytes", archive.len());
         assert_eq!(packed_len("/bin/small.elf", &small), small.len());
-        let inflate = |data: &[u8]| {
-            let mut out = Vec::new();
-            flate2::read::ZlibDecoder::new(data).read_to_end(&mut out).ok().map(|_| out)
-        };
+        // The encoder here is flate2; the decoder is the kernel's own (miniz_oxide), so the two
+        // implementations are checked against each other.
         let mut fs = tiger_vfs::ramfs::RamFs::with_capacity(4 * 1024 * 1024);
-        tar::unpack_with(&archive, &mut fs, Some(&inflate)).unwrap();
+        let stats =
+            tar::unpack_with(&archive, &mut fs, Some(tar::InflateLimits { member_bytes: 16 << 20, total_bytes: 64 << 20 })).unwrap();
+        assert!(stats.damaged.is_empty(), "{:?}", stats.damaged);
         assert_eq!(fs.read_file("/bin/big.elf").unwrap(), big);
         assert_eq!(fs.read_file("/bin/small.elf").unwrap(), small);
         assert!(fs.read_file("/bin/big.elf.z").is_err());

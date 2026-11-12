@@ -17,7 +17,7 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, parse_layout, verify_userspace};
@@ -241,8 +241,19 @@ fn logged_point(d: &Driver<'_>, window: u32, from: usize, prefix: &str) -> Resul
     Ok((fx + 1 + x.parse::<i32>()?, fy + d.layout.title_h + y.parse::<i32>()?))
 }
 
+/// The browser's window id. The app logs that it runs before the window manager logs its window, so
+/// this waits (bounded) for the window line instead of reading the log once.
 fn browser_window(d: &Driver<'_>) -> Option<u32> {
-    crate::scenario02::latest_window(&d.guest.log(), "Browser")
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(id) = crate::scenario02::latest_window(&d.guest.log(), "Browser") {
+            return Some(id);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {

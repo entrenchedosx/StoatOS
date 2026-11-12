@@ -38,7 +38,6 @@ const UDP_PAYLOAD: usize = 8 * 1536;
 const ICMP_METADATA: usize = 8;
 const ICMP_PAYLOAD: usize = 8 * 1536;
 const DNS_CACHE: usize = 8;
-const DNS_TIMEOUT_MS: u64 = 2_000;
 const DNS_ERROR_HOLD_MS: u64 = 1_000;
 const GOAL_ADDRESS: u8 = 2; // AF_INET
 const SOCK_STREAM: u64 = 1;
@@ -218,7 +217,10 @@ struct DnsPending {
     name: [u8; dns::MAX_NAME + 1],
     name_len: usize,
     handle: SocketHandle,
+    /// When the latest transmission was sent.
     started_ms: u64,
+    /// Transmissions so far (the first is attempt 1).
+    sends: u8,
 }
 
 struct DnsState {
@@ -1031,31 +1033,72 @@ impl Network {
         let handle = self.sockets.add(socket);
         let mut stored = [0u8; dns::MAX_NAME + 1];
         stored[..name.len()].copy_from_slice(name.as_bytes());
-        self.dns.pending = Some(DnsPending { id, name: stored, name_len: name.len(), handle, started_ms: now });
+        self.dns.pending = Some(DnsPending { id, name: stored, name_len: name.len(), handle, started_ms: now, sends: 1 });
         let _ = self.tick();
         Ok(())
     }
 
     fn dns_tick(&mut self) -> bool {
         let Some(pending) = self.dns.pending.as_ref() else { return false };
-        let (handle, id, sent) = (pending.handle, pending.id, pending.started_ms);
+        let (handle, id, sent, sends) = (pending.handle, pending.id, pending.started_ms, pending.sends);
         let now = crate::time::uptime_ms();
         let mut answer = None;
         let mut failure = None;
+        let server = self.config.dns[0];
+        let server_port = self.config.dns_port;
         {
             let socket = self.sockets.get_mut::<udp::Socket>(handle);
             let mut buffer = [0u8; dns::MAX_PACKET];
-            match socket.recv_slice(&mut buffer) {
-                Ok((length, _)) => match dns::parse_response(id, &buffer[..length]) {
-                    Ok(parsed) => answer = Some(parsed),
-                    Err(error) => failure = Some(error),
-                },
-                Err(udp::RecvError::Truncated) => failure = Some(dns::DnsError::Malformed),
-                Err(udp::RecvError::Exhausted) => {}
+            // Drain everything that arrived: strays do not end the wait, so keep reading.
+            loop {
+                match socket.recv_slice(&mut buffer) {
+                    Ok((length, meta)) => {
+                        // Only the configured server may answer; a datagram from anywhere else is ignored.
+                        let from_server =
+                            matches!(meta.endpoint.addr, IpAddress::Ipv4(a) if Some(a) == server) && meta.endpoint.port == server_port;
+                        if !from_server {
+                            continue;
+                        }
+                        match dns::classify(id, &buffer[..length]) {
+                            dns::Reply::Answer(parsed) => {
+                                answer = Some(parsed);
+                                break;
+                            }
+                            dns::Reply::Ignore => {}
+                            dns::Reply::Fail(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                    Err(udp::RecvError::Truncated) => {
+                        failure = Some(dns::DnsError::Malformed);
+                        break;
+                    }
+                    Err(udp::RecvError::Exhausted) => break,
+                }
             }
         }
-        if answer.is_none() && failure.is_none() && now.saturating_sub(sent) < DNS_TIMEOUT_MS {
-            return false;
+        if answer.is_none() && failure.is_none() {
+            match dns::next_step(sends, now.saturating_sub(sent)) {
+                dns::Step::Wait => return false,
+                dns::Step::Resend => {
+                    // The query or its reply was lost (or the server is slow): send the same query again
+                    // on the same socket, so a late reply to the first transmission still counts.
+                    let mut query = [0u8; dns::MAX_PACKET];
+                    let pending = self.dns.pending.as_mut().expect("pending checked above");
+                    let name = core::str::from_utf8(&pending.name[..pending.name_len]).unwrap_or("");
+                    if let (Some(server), Some(length)) = (server, dns::build_query(id, name, &mut query)) {
+                        let socket = self.sockets.get_mut::<udp::Socket>(handle);
+                        let _ = socket.send_slice(&query[..length], IpEndpoint::new(IpAddress::Ipv4(server), server_port));
+                    }
+                    pending.sends += 1;
+                    pending.started_ms = now;
+                    crate::log::info!("net", "DNS no reply to {}; retrying (attempt {} of {})", name, pending.sends, dns::ATTEMPTS);
+                    return true;
+                }
+                dns::Step::GiveUp => {}
+            }
         }
         let pending = self.dns.pending.take().expect("pending checked above");
         let _ = self.sockets.remove(pending.handle);
@@ -1091,7 +1134,11 @@ impl Network {
             );
         } else {
             let code = match failure {
-                Some(dns::DnsError::Server(_)) => ECONNREFUSED,
+                // NXDOMAIN is "no such host", not a refused connection; REFUSED is the refusal; the
+                // rest (FORMERR, SERVFAIL, NOTIMP...) are failures of the server.
+                Some(dns::DnsError::Server(3)) => ENOENT,
+                Some(dns::DnsError::Server(5)) => ECONNREFUSED,
+                Some(dns::DnsError::Server(_)) => EIO,
                 Some(dns::DnsError::NoAnswer) => ENOENT,
                 Some(dns::DnsError::WrongId) | Some(dns::DnsError::Malformed) => EIO,
                 None => ETIMEDOUT,

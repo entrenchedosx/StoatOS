@@ -171,9 +171,45 @@ pub(crate) struct Guest {
     pub(crate) absolute_pointer: bool,
 }
 
+/// Failure logs kept at most; the oldest are removed beyond this so repeated runs cannot fill the disk.
+const MAX_KEPT_FAILURE_LOGS: usize = 24;
+
 impl Guest {
     pub(crate) fn log(&self) -> String {
         std::fs::read(&self.serial).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+    }
+
+    /// Copies the serial log to `build/failures/` (bounded in number) and returns what a timeout error
+    /// should add: the guest's own clock at its last log line, the kernel's self-test diagnostic if it
+    /// printed one, and where the log was kept. The guest clock against the host time tells a stalled
+    /// guest from a missing marker.
+    pub(crate) fn failure_context(&self, log: &str, what: &str) -> String {
+        let last_stamp = log.lines().rev().find_map(|l| l.strip_prefix('[')?.split(']').next()?.trim().parse::<f64>().ok());
+        let mut text = match last_stamp {
+            Some(t) => format!("guest clock at its last log line: {t:.1} s"),
+            None => String::from("the guest logged nothing with a time stamp"),
+        };
+        if let Some(line) = log.lines().find(|l| l.contains("userspace not verified after")) {
+            text += &format!("; kernel self-test diagnostic: {}", line.split("selftest:").nth(1).unwrap_or(line).trim());
+        }
+        let dir = util::build_dir().join("failures");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let slug: String = what.chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+            let kept = dir.join(format!("{stamp}-{slug}.log"));
+            if std::fs::write(&kept, log).is_ok() {
+                text += &format!("; serial log kept at {}", kept.display());
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    let mut files: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+                    files.sort();
+                    let excess = files.len().saturating_sub(MAX_KEPT_FAILURE_LOGS);
+                    for old in files.into_iter().take(excess) {
+                        let _ = std::fs::remove_file(old);
+                    }
+                }
+            }
+        }
+        text
     }
 
     pub(crate) fn wait_for(&mut self, needle: &str, timeout: Duration) -> Result<()> {
@@ -187,10 +223,17 @@ impl Guest {
                 return err(format!("native TigerMC reported failure before {needle:?}"));
             }
             if let Some(status) = self.child.try_wait()? {
-                return err(format!("QEMU exited ({status}) before {needle:?} appeared in the serial log"));
+                return err(format!(
+                    "QEMU exited ({status}) before {needle:?} appeared in the serial log; {}",
+                    self.failure_context(&log, needle)
+                ));
             }
             if Instant::now() >= deadline {
-                return err(format!("timed out waiting for {needle:?} in the serial log"));
+                return err(format!(
+                    "timed out after {:.0} s waiting for {needle:?} in the serial log; {}",
+                    timeout.as_secs_f64(),
+                    self.failure_context(&log, needle)
+                ));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -227,15 +270,16 @@ impl Guest {
                 return Ok(tail.to_string());
             }
             if let Some(status) = self.child.try_wait()? {
-                return err(format!("QEMU exited ({status}) while waiting for {needle:?}"));
+                return err(format!("QEMU exited ({status}) while waiting for {needle:?}; {}", self.failure_context(&log, needle)));
             }
             if Instant::now() >= deadline {
                 let last: Vec<&str> = tail.lines().rev().take(4).collect();
                 return err(format!(
-                    "timed out after {:.0} s waiting for {needle:?} (searched {} of {} log bytes; last lines, newest first: {last:?})",
+                    "timed out after {:.0} s waiting for {needle:?} (searched {} of {} log bytes; last lines, newest first: {last:?}); {}",
                     started.elapsed().as_secs_f64(),
                     tail.len(),
-                    log.len()
+                    log.len(),
+                    self.failure_context(&log, needle)
                 ));
             }
             std::thread::sleep(Duration::from_millis(50));

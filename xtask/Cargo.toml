@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 tiger-vfs = { path = "../crates/tiger-vfs" }
+tiger-util = { path = "../crates/tiger-util" }
 tiger-pkg = { path = "../crates/tiger-pkg" }
 tiger-elf = { path = "../crates/tiger-elf" }
 tiger-protocol = { path = "../crates/tiger-protocol" }

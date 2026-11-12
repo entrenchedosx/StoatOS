@@ -307,7 +307,11 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
             }
             let mut server = SERVER.lock();
             let w = owned(&mut server, pid, a)?;
-            let Some(event) = w.events.front() else { return Ok(0) };
+            let Some(event) = w.events.front() else {
+                crate::drag::note_event_read(a, None);
+                return Ok(0);
+            };
+            let popped_kind = event.kind;
             let words =
                 [event.kind, event.flags, event.a as u32, event.b as u32, event.c as u32, event.d as u32, event.text, event.reserved];
             let mut bytes = [0u8; 32];
@@ -316,6 +320,7 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
             }
             space.copy_out(b, &bytes).map_err(|_| EFAULT)?;
             w.events.pop_front();
+            crate::drag::note_event_read(a, Some(popped_kind));
             Ok(1)
         }
         20 => {

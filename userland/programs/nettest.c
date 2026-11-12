@@ -91,11 +91,19 @@ static int test_ping(void)
 
 static int test_dns(void)
 {
+    /* This is the optional external check: it resolves a public name through the host's own resolver,
+     * which this test does not control. Only a timeout is reported as "unavailable" (the host has no
+     * working upstream, or it was slow); any other failure is a real one. Resolver correctness is
+     * tested deterministically, against a local fixture, by `cargo xtask dnstest`. */
     struct hostent *host = gethostbyname("example.com");
     if (!host) {
         char detail[64];
         snprintf(detail, sizeof detail, "errno=%d", errno);
-        result("dns", 0, detail);
+        if (errno == ETIMEDOUT) {
+            printf("nettest: EXTERNAL-UNAVAILABLE dns %s (no answer from the host resolver)\n", detail);
+        } else {
+            result("dns", 0, detail);
+        }
         return 0;
     }
     char address[INET_ADDRSTRLEN];

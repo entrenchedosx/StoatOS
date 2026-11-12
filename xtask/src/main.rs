@@ -26,6 +26,9 @@ mod scenario09;
 mod scenario10;
 mod scenario11;
 mod scenario12;
+mod scenario13;
+mod scenario14;
+mod scenario15;
 mod sdk;
 mod smoke;
 mod stress;
@@ -60,6 +63,9 @@ COMMANDS:
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
     lint        Format check plus Clippy on the supported targets (host crates, kernel, userspace)
+    dnstest     Deterministic local DNS fixture: answers, NXDOMAIN, delays, drops, retries, malformed replies
+    bootstress  Repeated cold boots (TIGEROS_BOOTS, default 10) with the self-test outcome classified
+    dnd         Cross-window drag and drop between two non-overlapping Files windows, paced and flick rounds
     bootlimit   Show the 128 MiB boot-memory limit: oversized initramfs fails in Limine, budget-sized boots
     diskfull    Install on a nearly full disposable 8 MiB disk: refused upgrades, intact old version, reboot
     sdk         External SDK apps scenario: file viewer (picker), multi-window, persistent prefs, reboot
@@ -220,6 +226,9 @@ fn real_main() -> Result<()> {
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "diskfull" => scenario10::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "bootlimit" => scenario12::run(opts.release, opts.tcg),
+        "dnstest" => scenario15::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(128)),
+        "bootstress" => scenario14::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(128)),
+        "dnd" => scenario13::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "lint" => lint(),
         "new-app" => sdk::new_app(&opts),
         "app-build" => sdk::app_build(&opts),
@@ -552,6 +561,9 @@ pub const PAYLOAD_BUDGET_KIB: usize = 9216;
 /// Set by `bootlimit` so Limine reports its own failures on the serial line.
 pub static LIMINE_VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static LARGE_PAYLOAD_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set only by `bootlimit`, which deliberately packs a damaged compressed member to show that the
+/// kernel skips it. Every other image build refuses a member that does not inflate.
+pub static ALLOW_DAMAGED_MEMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Refuses an image a 128 MiB guest cannot load. On failure it lists the programs that take
 /// the most room in the initramfs (their size after compression), so growth can be traced.

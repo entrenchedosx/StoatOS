@@ -67,6 +67,27 @@ fn boot_outcome(image: &std::path::Path, memory_mib: u32, evidence: &std::path::
     Ok(result)
 }
 
+/// Boots an image and returns its serial log once the desktop is ready (or the boot fails or times out).
+fn boot_to_desktop(image: &std::path::Path, memory_mib: u32, evidence: &std::path::Path, name: &str, tcg: bool) -> Result<String> {
+    let data = evidence.join(format!("{name}.img"));
+    crate::image::ensure_data_image_mib(&data, 16)?;
+    let mut guest =
+        crate::smoke::boot_guest(image.to_path_buf(), data.clone(), evidence.join(format!("{name}.log")), memory_mib, tcg, false)?;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut text = String::new();
+    while Instant::now() < deadline {
+        text = strip_escapes(&guest.log());
+        if text.contains("desktop ready") || text.contains("PANIC:") || text.contains("KERNEL PANIC") || text.contains("KERNEL EXCEPTION") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let _ = guest.child.kill();
+    let _ = guest.child.wait();
+    let _ = std::fs::remove_file(&data);
+    Ok(text)
+}
+
 pub fn run(release: bool, tcg: bool) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
     let evidence = util::build_dir().join("validation").join("bootlimit");
@@ -113,7 +134,37 @@ pub fn run(release: bool, tcg: bool) -> Result<()> {
     let (ok, what) = boot_outcome(&budget_image, 128, &evidence, "budget-128", tcg)?;
     report.check(&format!("initramfs of {budget_actual} KiB (the budget) boots at 128 MiB"), ok, &what);
 
+    // Optional content that is damaged must not stop the boot: the kernel skips the member and names it.
+    crate::ALLOW_DAMAGED_MEMBERS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let damaged = crate::build_image_with_resources(
+        release,
+        &[],
+        None,
+        &[],
+        &[],
+        Some("tigeros-bootlimit-damaged.img"),
+        &[(String::from("/usr/share/damaged-test.bin.z"), b"this is not a zlib stream".to_vec())],
+    )?;
+    crate::ALLOW_DAMAGED_MEMBERS.store(false, std::sync::atomic::Ordering::Relaxed);
+    let log = boot_to_desktop(&damaged, 128, &evidence, "damaged-128", tcg)?;
+    report.check(
+        "an image with a damaged compressed member still boots to the desktop at 128 MiB",
+        log.contains("desktop ready") && !log.contains("KERNEL PANIC") && !log.contains("KERNEL EXCEPTION"),
+        "",
+    );
+    report.check(
+        "the kernel names the skipped member and the reason",
+        log.contains("initramfs member /usr/share/damaged-test.bin.z skipped: not a valid zlib stream"),
+        "",
+    );
+    report.check(
+        "the damaged member is not unpacked under either name",
+        log.contains("initramfs unpacked:") && !log.contains("damaged-test.bin: "),
+        "",
+    );
+
     for image in [
+        "tigeros-bootlimit-damaged.img",
         "tigeros-bootlimit-base.img",
         &format!("tigeros-bootlimit-{OVER_KIB}.img"),
         &format!("tigeros-bootlimit-{}.img", crate::MODULE_BUDGET_KIB),

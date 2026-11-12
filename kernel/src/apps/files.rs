@@ -234,7 +234,6 @@ pub struct Files {
     pending_toggle: Option<usize>,
     drag_start: Option<(Point, usize)>,
     drag: Option<Drag>,
-    refresh_after_drag: bool,
     /// Folder row under an external drag; painted but never given focus.
     external_target: Option<usize>,
     /// Target and time at which the pointer entered it, for delayed tooltips.
@@ -287,7 +286,6 @@ impl Files {
             pending_toggle: None,
             drag_start: None,
             drag: None,
-            refresh_after_drag: false,
             external_target: None,
             hover_since: None,
             tooltip_painted: false,
@@ -1465,8 +1463,10 @@ impl Files {
             }
             DragPhase::End => {
                 self.external_target = None;
+                // The desktop sends this only after the destination finished the drop, so the
+                // directory is already in its final state: no deferred refresh, no race.
                 if self.drag.take().is_some() {
-                    self.refresh_after_drag = true;
+                    self.refresh();
                 }
             }
             DragPhase::Drop => {
@@ -1814,7 +1814,7 @@ impl App for Files {
     fn tick_interval_ms(&self) -> Option<u64> {
         if !matches!(self.mode, Mode::Browse) {
             Some(530)
-        } else if self.refresh_after_drag || self.hover_since.is_some() && !self.tooltip_painted {
+        } else if self.hover_since.is_some() && !self.tooltip_painted {
             Some(80)
         } else {
             None
@@ -1842,13 +1842,6 @@ impl App for Files {
             }
             AppEvent::Tick => {
                 self.blink = !self.blink;
-                if self.refresh_after_drag {
-                    // The destination is a separate process, so its Drop handler
-                    // may commit after DRAG_END reaches us. Refresh on a later
-                    // turn instead of logging a stale source directory.
-                    self.refresh_after_drag = false;
-                    self.refresh();
-                }
                 let due = self.hover_since.is_some_and(|(_, since)| ctx.now_ms.saturating_sub(since) >= 600);
                 if !matches!(self.mode, Mode::Browse) || due && !self.tooltip_painted {
                     ctx.invalidate();
