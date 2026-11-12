@@ -25,6 +25,7 @@ mod scenario08;
 mod scenario09;
 mod scenario10;
 mod scenario11;
+mod scenario12;
 mod sdk;
 mod smoke;
 mod stress;
@@ -58,6 +59,7 @@ COMMANDS:
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
+    bootlimit   Show the 128 MiB boot-memory limit: oversized initramfs fails in Limine, budget-sized boots
     diskfull    Install on a nearly full disposable 8 MiB disk: refused upgrades, intact old version, reboot
     sdk         External SDK apps scenario: file viewer (picker), multi-window, persistent prefs, reboot
     new-app     Generate a standalone app project (--name hello-tiger [--path dir] [--template counter|viewer|multiwindow|prefs])
@@ -216,6 +218,7 @@ fn real_main() -> Result<()> {
         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "diskfull" => scenario10::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "bootlimit" => scenario12::run(opts.release, opts.tcg),
         "new-app" => sdk::new_app(&opts),
         "app-build" => sdk::app_build(&opts),
         "app-package" => sdk::app_package(&opts),
@@ -462,7 +465,11 @@ pub fn build_image_with_resources(
         extra_files.push(("/etc/startup-apps".to_string(), list));
     }
     let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &extra_files)?;
-    let conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
+    let mut conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
+    if LIMINE_VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
+        // Limine's own diagnostics on the serial line (used by `bootlimit` to recognise its failures).
+        conf = conf.replace("serial: no", "serial: yes").replace("verbose: no", "verbose: yes");
+    }
     let kernel = std::fs::read(&elf)?;
     let boot_kernel = image::boot_elf(&kernel)?;
     let efi_bytes = std::fs::read(&efi)?;
@@ -483,15 +490,10 @@ pub fn build_image_with_resources(
     let profile = if release { "release" } else { "debug" };
     let path = out_dir.join(output_name.map_or_else(|| format!("tigeros-{profile}.img"), str::to_string));
     std::fs::write(&path, &disk)?;
-    // A 128 MiB guest boots only while kernel plus initramfs stay small: 8.3 MiB
-    // boots (the ctest image), 12.9 MiB did not. Fail the build before it ships an image that
-    // silently stops booting there.
-    let payload_kib = (boot_kernel.len() + initramfs.len()) / 1024;
-    if payload_kib > PAYLOAD_BUDGET_KIB && !release && !LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed) {
-        return err(format!(
-            "boot payload is {payload_kib} KiB, over the {PAYLOAD_BUDGET_KIB} KiB budget at which 128 MiB guests still boot; shrink an application (each must link only its own code) before adding more"
-        ));
-    }
+    // At 128 MiB the memory Limine can load the kernel and initramfs into is small
+    // and fragmented (docs/BOOT_MEMORY.md). Refuse to build an image that a 128 MiB
+    // guest cannot load, and name the executables responsible.
+    check_boot_modules(&initramfs, boot_kernel.len(), &app_bytes, LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed))?;
     std::fs::write(out_dir.join("initramfs.tar"), &initramfs)?;
     println!(
         "kernel {} KiB (boot ELF {} KiB, saved {} KiB), initramfs {} KiB, boot payload {} KiB, image {} MiB",
@@ -507,11 +509,37 @@ pub fn build_image_with_resources(
 
 /// Userspace uses the same freestanding core but a low-address ELF linker script.
 /// Keep artifacts separate so changing kernel code-model flags cannot reuse them.
-/// Largest debug boot payload (kernel plus initramfs) known to boot at 128 MiB with margin.
-const PAYLOAD_BUDGET_KIB: usize = 10240;
+/// Largest initramfs (the one boot module, as loaded) a 128 MiB guest loads with margin.
+/// Measured: 7135 KiB boots, 7195 KiB stops in the bootloader; 6656 KiB leaves 512 KiB.
+pub const MODULE_BUDGET_KIB: usize = 6656;
+/// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
+/// does not); 9216 KiB keeps a margin.
+pub const PAYLOAD_BUDGET_KIB: usize = 9216;
 /// Set by test scenarios that deliberately ship large fixture files and boot
-/// with 512 MiB; the budget protects 128 MiB guests of the product image.
+/// with 512 MiB; the budgets protect 128 MiB guests of the product image.
+/// Set by `bootlimit` so Limine reports its own failures on the serial line.
+pub static LIMINE_VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static LARGE_PAYLOAD_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Refuses an image a 128 MiB guest cannot load. On failure it lists the programs that take
+/// the most room in the initramfs (their size after compression), so growth can be traced.
+fn check_boot_modules(initramfs: &[u8], kernel_bytes: usize, apps: &[(String, Vec<u8>)], large_ok: bool) -> Result<()> {
+    if large_ok {
+        return Ok(());
+    }
+    let total_kib = (initramfs.len() + kernel_bytes) / 1024;
+    if initramfs.len() / 1024 > MODULE_BUDGET_KIB || total_kib > PAYLOAD_BUDGET_KIB {
+        let mut sizes: Vec<(&str, usize)> = apps.iter().map(|(p, d)| (p.as_str(), image::packed_len(p, d))).collect();
+        sizes.sort_by_key(|(_, k)| std::cmp::Reverse(*k));
+        let top: Vec<String> = sizes.iter().take(6).map(|(p, k)| format!("{p} {} KiB", k / 1024)).collect();
+        return err(format!(
+            "boot payload too large for a 128 MiB guest: initramfs {} KiB (limit {MODULE_BUDGET_KIB}), kernel plus initramfs {total_kib} KiB (limit {PAYLOAD_BUDGET_KIB}); Limine stops with \"High memory allocator: Out of memory\" before the kernel starts (docs/BOOT_MEMORY.md). Largest programs as packed: {}",
+            initramfs.len() / 1024,
+            top.join(", ")
+        ));
+    }
+    Ok(())
+}
 
 pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     let root = util::repo_root();

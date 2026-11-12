@@ -30,6 +30,8 @@ pub enum TarError {
     InvalidPath,
     /// Unpacking into the filesystem failed.
     Fs(VfsError),
+    /// A member marked as compressed could not be decompressed.
+    Decompress,
 }
 
 impl fmt::Display for TarError {
@@ -41,6 +43,7 @@ impl fmt::Display for TarError {
             Self::Unsupported => f.write_str("unsupported tar feature"),
             Self::InvalidPath => f.write_str("invalid member path"),
             Self::Fs(e) => write!(f, "filesystem error: {e}"),
+            Self::Decompress => f.write_str("a compressed member is damaged"),
         }
     }
 }
@@ -144,6 +147,21 @@ pub fn entries(archive: &[u8]) -> Result<Vec<TarEntry<'_>>, TarError> {
 
 /// Unpacks an archive into `fs`, creating parent directories as needed.
 pub fn unpack(archive: &[u8], fs: &mut dyn FileSystem) -> Result<UnpackStats, TarError> {
+    unpack_with(archive, fs, None)
+}
+
+/// Suffix the build tooling appends to a member whose body is zlib-compressed.
+/// The member is stored in the file system without the suffix.
+pub const COMPRESSED_SUFFIX: &str = ".z";
+
+/// Like [`unpack`], and members named `*.z` are passed to `inflate` and stored without the
+/// suffix. Only one member is ever decompressed at a time, so the extra memory needed is the
+/// size of the largest file, not of the archive.
+pub fn unpack_with(
+    archive: &[u8],
+    fs: &mut dyn FileSystem,
+    inflate: Option<&dyn Fn(&[u8]) -> Option<Vec<u8>>>,
+) -> Result<UnpackStats, TarError> {
     let mut stats = UnpackStats::default();
     for entry in entries(archive)? {
         match entry.kind {
@@ -152,12 +170,17 @@ pub fn unpack(archive: &[u8], fs: &mut dyn FileSystem) -> Result<UnpackStats, Ta
                 stats.directories += 1;
             }
             NodeKind::File => {
-                if let Some((parent, _)) = path::split_parent(&entry.path) {
+                let (target, decoded) = match (inflate, entry.path.strip_suffix(COMPRESSED_SUFFIX)) {
+                    (Some(inflate), Some(name)) => (name, Some(inflate(entry.data).ok_or(TarError::Decompress)?)),
+                    _ => (entry.path.as_str(), None),
+                };
+                if let Some((parent, _)) = path::split_parent(target) {
                     create_dir_all(fs, parent)?;
                 }
-                fs.write_file(&entry.path, entry.data)?;
+                let body = decoded.as_deref().unwrap_or(entry.data);
+                fs.write_file(target, body)?;
                 stats.files += 1;
-                stats.bytes += entry.data.len();
+                stats.bytes += body.len();
             }
         }
     }
@@ -261,6 +284,33 @@ fn split_name(name: &str) -> Result<(&str, &str), TarError> {
 mod tests {
     use super::*;
     use crate::ramfs::RamFs;
+
+    #[test]
+    fn compressed_members_are_stored_decoded_and_others_untouched() {
+        let mut b = Builder::new();
+        b.add_file("/bin/prog.elf.z", 0o755, b"PACKED").unwrap();
+        b.add_file("/etc/plain", 0o644, b"as is").unwrap();
+        let archive = b.finish();
+        // A stand-in codec: "PACKED" decodes to a longer body.
+        let inflate = |data: &[u8]| (data == b"PACKED").then(|| b"the real program bytes".to_vec());
+        let mut fs = RamFs::new();
+        let stats = unpack_with(&archive, &mut fs, Some(&inflate)).unwrap();
+        assert_eq!(stats.files, 2);
+        assert_eq!(fs.read_file("/bin/prog.elf").unwrap(), b"the real program bytes");
+        assert_eq!(fs.read_file("/etc/plain").unwrap(), b"as is");
+        assert!(fs.read_file("/bin/prog.elf.z").is_err());
+        // Damaged data is an error, not a silently empty file.
+        let mut b = Builder::new();
+        b.add_file("/x.z", 0o644, b"garbage").unwrap();
+        let mut fs = RamFs::new();
+        assert_eq!(unpack_with(&b.finish(), &mut fs, Some(&inflate)), Err(TarError::Decompress));
+        // Without a codec the suffix is just part of the name.
+        let mut fs = RamFs::new();
+        let mut b = Builder::new();
+        b.add_file("/y.z", 0o644, b"raw").unwrap();
+        unpack(&b.finish(), &mut fs).unwrap();
+        assert_eq!(fs.read_file("/y.z").unwrap(), b"raw");
+    }
 
     #[test]
     fn builder_and_reader_roundtrip() {
