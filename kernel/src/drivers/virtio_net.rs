@@ -662,6 +662,9 @@ fn enable_msix(pci: Pci) -> bool {
 
 fn interrupt() {
     INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+    // Packet arrival timing feeds the entropy accumulator (lock-free: this is
+    // interrupt context and must not touch the generator's lock).
+    crate::random::stir(crate::time::tsc_now());
     RX_PENDING.store(true, Ordering::Release);
     let io = IO_BASE.load(Ordering::Relaxed);
     if io != 0 {

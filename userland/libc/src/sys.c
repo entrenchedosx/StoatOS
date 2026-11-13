@@ -368,28 +368,29 @@ int system(const char *command)
     return -1;
 }
 
+/* WAIT4 (ABI 1.13): pid > 0 waits for that child, pid <= 0 for any child, and
+ * WNOHANG returns 0 when none has finished. The kernel reports the POSIX wait
+ * status, so WIFEXITED/WEXITSTATUS/WIFSIGNALED/WTERMSIG work as usual; a crash
+ * (page fault, invalid opcode) arrives as WIFSIGNALED with the corresponding
+ * signal. */
 pid_t waitpid(pid_t pid, int *status, int options)
 {
-    if (pid <= 0 || options != 0) {
-        errno = ENOSYS; /* only waiting for one named child exists */
+    if (options & ~WNOHANG) {
+        errno = EINVAL;
         return -1;
     }
-    long raw = SYS(TIGER_SYS_WAIT_13, pid, 0, 0, 0);
+    int local = 0;
+    long raw = SYS(TIGER_SYS_WAIT4, pid, status ? status : &local, options, 0);
     if (raw < 0) {
-        errno = raw == -2 ? ECHILD : (int)-raw;
+        errno = (int)-raw;
         return -1;
     }
-    if (status) {
-        *status = (int)((raw & 0xff) << 8);
-    }
-    return pid;
+    return (pid_t)raw;
 }
 
 pid_t wait(int *status)
 {
-    (void)status;
-    errno = ENOSYS;
-    return -1;
+    return waitpid(-1, status, 0);
 }
 
 /* ---- directories ---- */
@@ -478,8 +479,9 @@ static char *pack_strings(char *const vector[], size_t count, char *out)
     return out;
 }
 
-pid_t tiger_spawnv(const char *path, char *const argv[], char *const envp[], const char *cwd, const struct tiger_fd_map *map,
-                   size_t map_count)
+/* Shared body of SPAWNV and SANDBOX_SPAWN: one wire block, two entry points. */
+static pid_t spawn_common(long number, const char *path, char *const argv[], char *const envp[], const char *cwd,
+                          const struct tiger_fd_map *map, size_t map_count, const char *root)
 {
     if (!envp) {
         envp = environ;
@@ -506,9 +508,21 @@ pid_t tiger_spawnv(const char *path, char *const argv[], char *const envp[], con
         .map = (uint64_t)map,
         .map_count = map_count,
     };
-    long raw = SYS(TIGER_SYS_SPAWNV, &spec, sizeof spec, 0, 0);
+    long raw = root ? SYS(number, &spec, sizeof spec, root, strlen(root)) : SYS(number, &spec, sizeof spec, 0, 0);
     free(blocks);
     return (pid_t)__tiger_result(raw);
+}
+
+pid_t tiger_spawnv(const char *path, char *const argv[], char *const envp[], const char *cwd, const struct tiger_fd_map *map,
+                   size_t map_count)
+{
+    return spawn_common(TIGER_SYS_SPAWNV, path, argv, envp, cwd, map, map_count, NULL);
+}
+
+pid_t tiger_spawn_sandbox(const char *path, char *const argv[], char *const envp[], const char *cwd,
+                          const struct tiger_fd_map *map, size_t map_count, const char *root)
+{
+    return spawn_common(TIGER_SYS_SANDBOX_SPAWN, path, argv, envp, cwd, map, map_count, root);
 }
 
 int posix_spawn_file_actions_init(posix_spawn_file_actions_t *actions)

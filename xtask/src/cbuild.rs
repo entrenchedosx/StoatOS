@@ -551,6 +551,12 @@ pub fn build_programs(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String,
     build_programs_where(toolchain, libc, |_| true)
 }
 
+/// Builds only the named programs. A scenario that needs a handful of test
+/// programs should not pack every program into its boot image.
+pub fn build_named(toolchain: &Toolchain, libc: &Libc, names: &[&str]) -> Result<Vec<(String, PathBuf)>> {
+    build_programs_where(toolchain, libc, |name| names.contains(&name))
+}
+
 fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str) -> bool) -> Result<Vec<(String, PathBuf)>> {
     let obj_dir = output_dir().join("obj");
     let mut built = Vec::new();

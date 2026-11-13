@@ -10,6 +10,28 @@ use tiger_util::human;
 
 use crate::{arch, boot, memory, time};
 
+/// Machine-readable results of the boot self-tests, for `/sys/selftest`. The
+/// kernel log ring is small and rolls over during boot; a test that needs to
+/// prove a boot self-test ran must not depend on finding its line in `dmesg`.
+static SELFTESTS: crate::sync::SpinLock<Option<String>> = crate::sync::SpinLock::new("selftests", None);
+
+/// Records one successful boot self-test. Called only after the check passed.
+pub fn record_selftest(name: &str, detail: &str) {
+    let mut tests = SELFTESTS.lock();
+    let text = tests.get_or_insert_with(String::new);
+    text.push_str(name);
+    text.push_str(" ok");
+    if !detail.is_empty() {
+        text.push_str(": ");
+        text.push_str(detail);
+    }
+    text.push('\n');
+}
+
+pub fn selftest_text() -> String {
+    SELFTESTS.lock().clone().unwrap_or_default()
+}
+
 /// Compile-time build description.
 pub struct Build;
 

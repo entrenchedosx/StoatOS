@@ -25,9 +25,8 @@ use crate::sync::SpinLock;
 
 /// Process IDs of kernel threads start here, far above any user PID.
 const KERNEL_PID_BASE: u64 = 0x4000_0000;
-/// The filesystem worker runs the whole VFS and copy-on-write code path; the
-/// idle thread only halts.
-const WORKER_STACK_BYTES: usize = 256 * 1024;
+/// The idle thread only halts; the filesystem worker uses a guarded static
+/// stack from `arch::stack`.
 const IDLE_STACK_BYTES: usize = 16 * 1024;
 /// Sentinel returned by a system call that finished by queueing a job: the
 /// result arrives later, written by the worker.
@@ -50,6 +49,8 @@ pub(super) enum FsOutcome {
     /// Start a process with arguments, environment, working directory and
     /// descriptors (SPAWNV); return its PID.
     SpawnV { name: String, image: Vec<u8>, options: SpawnOptions },
+    /// Start a restricted child (SANDBOX_SPAWN); return its PID.
+    SandboxSpawn { name: String, image: Vec<u8>, options: SpawnOptions, policy: super::sandbox::Policy },
     /// Replace the waiting process's image (EXECVE); returns 0.
     Exec { name: String, image: Vec<u8>, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: Option<String> },
     /// Bind a freshly opened object to the lowest free descriptor (OPEN).
@@ -198,13 +199,22 @@ pub fn irq_tail(frame: &mut TrapFrame) {
 }
 
 impl Scheduler {
-    /// Creates a kernel thread running `entry` on its own stack. It starts runnable.
+    /// Creates a kernel thread on a heap-allocated stack (the idle thread only:
+    /// its stack is never deep). General kernel threads use
+    /// [`Scheduler::spawn_kernel_at`] with a static, guarded stack instead.
     fn spawn_kernel(&mut self, name: &str, entry: fn() -> !, stack_bytes: usize) -> usize {
         let stack: &'static mut [u8] = Box::leak(alloc::vec![0u8; stack_bytes].into_boxed_slice());
         let top = (stack.as_ptr() as u64 + stack.len() as u64) & !0xf;
+        self.spawn_kernel_at(name, entry, top)
+    }
+
+    /// Creates a kernel thread whose stack top is supplied by the caller. The
+    /// stack must stay alive for as long as the task exists; the static pool in
+    /// `arch::stack` guarantees that and gives every entry a guard page.
+    fn spawn_kernel_at(&mut self, name: &str, entry: fn() -> !, stack_top: u64) -> usize {
         // Enter as if called: a return-address slot (never used) keeps the
         // stack aligned the way compiled code expects at function entry.
-        let frame = TrapFrame::kernel(entry as usize as u64, top - 8);
+        let frame = TrapFrame::kernel(entry as usize as u64, (stack_top & !0xf) - 8);
         let pid = KERNEL_PID_BASE + self.tasks.len() as u64;
         self.tasks.push(Task::kernel(pid, name, frame));
         self.tasks.len() - 1
@@ -242,8 +252,117 @@ impl Scheduler {
 /// Creates the idle and filesystem-worker threads. Called once at start-up.
 pub(super) fn start_threads(s: &mut Scheduler) {
     s.idle = s.spawn_kernel("kidle", idle_thread, IDLE_STACK_BYTES);
-    s.worker = s.spawn_kernel("kfs", fs_worker, WORKER_STACK_BYTES);
+    // The filesystem worker is the deepest kernel call path in the system; it
+    // gets a static 64 KiB stack with a guard page below it, so an overrun
+    // faults instead of corrupting the heap.
+    let top = crate::arch::stack::thread_stack(FS_STACK_SLOT).expect("filesystem worker stack").top();
+    s.worker = s.spawn_kernel_at("kfs", fs_worker, top);
 }
+
+// --------------------------------------------------------------------------
+// General kernel threads
+//
+// A bounded pool of kernel threads, each on a static 64 KiB stack with an
+// unmapped guard page. They are what a driver or subsystem uses when work must
+// sleep (the shared system-call stack cannot). A thread exits by returning to
+// its trampoline, which marks the slot finished and parks the task; `join`
+// retires the task so the stack and scheduler entry can be reused. Nothing is
+// freed by a thread that is still executing: reuse happens only after a join
+// observed the finished state.
+
+/// Slot 0 is the filesystem worker. The rest are the general pool.
+const FS_STACK_SLOT: usize = 0;
+pub const MAX_KERNEL_WORKERS: usize = crate::arch::stack::THREAD_STACK_COUNT;
+const WORKER_FREE: u8 = 0;
+const WORKER_RUNNING: u8 = 1;
+const WORKER_FINISHED: u8 = 2;
+
+static WORKER_STATE: [core::sync::atomic::AtomicU8; MAX_KERNEL_WORKERS] =
+    [const { core::sync::atomic::AtomicU8::new(WORKER_FREE) }; MAX_KERNEL_WORKERS];
+static WORKER_TASK: [core::sync::atomic::AtomicUsize; MAX_KERNEL_WORKERS] =
+    [const { core::sync::atomic::AtomicUsize::new(usize::MAX) }; MAX_KERNEL_WORKERS];
+static WORKER_ENTRY: [core::sync::atomic::AtomicUsize; MAX_KERNEL_WORKERS] =
+    [const { core::sync::atomic::AtomicUsize::new(0) }; MAX_KERNEL_WORKERS];
+
+/// Starts `entry` on a kernel thread. Returns its slot, or `None` when the pool
+/// is exhausted or the scheduler is not running yet. The caller must eventually
+/// call [`join_worker`] or the slot stays reserved.
+pub fn spawn_worker(name: &'static str, entry: fn()) -> Option<usize> {
+    if !ENABLED.load(Ordering::Acquire) {
+        return None;
+    }
+    let slot = (1..MAX_KERNEL_WORKERS)
+        .find(|&slot| WORKER_STATE[slot].compare_exchange(WORKER_FREE, WORKER_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok())?;
+    WORKER_ENTRY[slot].store(entry as usize, Ordering::Release);
+    let stack = crate::arch::stack::thread_stack(slot)?;
+    let scheduler = SCHEDULER.get()?;
+    let index = scheduler.lock().spawn_kernel_at(name, WORKER_TRAMPOLINES[slot], stack.top());
+    WORKER_TASK[slot].store(index, Ordering::Release);
+    Some(slot)
+}
+
+/// Waits up to `timeout_ms` for the worker to return. On success the scheduler
+/// entry is retired and the slot is free for another thread.
+pub fn join_worker(slot: usize, timeout_ms: u64) -> bool {
+    if slot == 0 || slot >= MAX_KERNEL_WORKERS {
+        return false;
+    }
+    let deadline = crate::time::uptime_ms().saturating_add(timeout_ms);
+    loop {
+        if WORKER_STATE[slot].load(Ordering::Acquire) == WORKER_FINISHED {
+            let task = WORKER_TASK[slot].swap(usize::MAX, Ordering::AcqRel);
+            if let Some(s) = SCHEDULER.get()
+                && let Some(entry) = s.lock().tasks.get_mut(task)
+            {
+                entry.state = State::Terminated(0);
+            }
+            WORKER_ENTRY[slot].store(0, Ordering::Release);
+            WORKER_STATE[slot].store(WORKER_FREE, Ordering::Release);
+            return true;
+        }
+        if crate::time::uptime_ms() >= deadline {
+            return false;
+        }
+        sleep_kernel_ms(2);
+    }
+}
+
+fn worker_main(slot: usize) -> ! {
+    let address = WORKER_ENTRY[slot].load(Ordering::Acquire);
+    if address != 0 {
+        // SAFETY: spawn_worker stored a `fn()` value; only this trampoline and
+        // the matching slot read it, once, before the state changes.
+        let entry: fn() = unsafe { core::mem::transmute::<usize, fn()>(address) };
+        entry();
+    }
+    WORKER_STATE[slot].store(WORKER_FINISHED, Ordering::Release);
+    // Park until join retires this task. Sleeping (rather than spinning) means a
+    // finished worker never consumes CPU.
+    loop {
+        crate::arch::disable_interrupts();
+        prepare_kernel_sleep(u64::MAX);
+        kernel_yield();
+    }
+}
+
+macro_rules! worker_trampoline {
+    ($name:ident, $slot:expr) => {
+        fn $name() -> ! {
+            worker_main($slot)
+        }
+    };
+}
+
+worker_trampoline!(worker_1, 1);
+worker_trampoline!(worker_2, 2);
+worker_trampoline!(worker_3, 3);
+worker_trampoline!(worker_4, 4);
+worker_trampoline!(worker_5, 5);
+fn worker_reserved() -> ! {
+    panic!("kernel worker slot 0 is the filesystem worker")
+}
+
+static WORKER_TRAMPOLINES: [fn() -> !; MAX_KERNEL_WORKERS] = [worker_reserved, worker_1, worker_2, worker_3, worker_4, worker_5];
 
 fn idle_thread() -> ! {
     loop {
@@ -315,6 +434,19 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
             Ok(child) => child as i64,
             Err(error) => {
                 crate::log::warn!("process", "cannot start {name}: {error}");
+                super::posix::spawn_error_code(error)
+            }
+        },
+        FsOutcome::SandboxSpawn { name, image, options, policy } => match s.spawn(&name, &image, pid, None, options) {
+            Ok(child) => match s.apply_sandbox(child, policy) {
+                Ok(()) => child as i64,
+                Err(error) => {
+                    crate::log::error!("sandbox", "child {child} cannot be confined: {error}");
+                    -12
+                }
+            },
+            Err(error) => {
+                crate::log::warn!("process", "cannot start restricted {name}: {error}");
                 super::posix::spawn_error_code(error)
             }
         },

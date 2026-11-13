@@ -191,7 +191,7 @@ static void pipes(void)
     }
     int status = 0;
     CHECK(waitpid(child, &status, 0) == child);
-    CHECK(WEXITSTATUS(status) == 141); /* 128 + SIGPIPE */
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGPIPE);
     CHECK(signal(SIGPIPE, SIG_DFL) != SIG_ERR);
 
     /* MSG_NOSIGNAL suppresses the signal per call (TOS-1.2-N2): the flag used to
@@ -221,7 +221,7 @@ static void pipes(void)
         }
         int outcome = 0;
         CHECK(waitpid(sender, &outcome, 0) == sender);
-        CHECK(WEXITSTATUS(outcome) == (variant == 2 ? 141 : 0));
+        CHECK(variant == 2 ? (WIFSIGNALED(outcome) && WTERMSIG(outcome) == SIGPIPE) : (WIFEXITED(outcome) && WEXITSTATUS(outcome) == 0));
     }
 
     /* MSG_DONTWAIT makes one call non-blocking on a blocking descriptor. */

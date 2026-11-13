@@ -61,7 +61,8 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
     add(format!("{PACKAGES}/corrupt.tapp"), corrupt);
     add(format!("{PACKAGES}/truncated.tapp"), v1_bytes[..v1_bytes.len() * 6 / 10].to_vec());
     // A package whose icon file is damaged (cut short): refused whole, nothing installed.
-    let parsed = tiger_pkg::parse(&v1_bytes, (1, 12)).map_err(|e| e.to_string())?;
+    let abi = (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR);
+    let parsed = tiger_pkg::parse(&v1_bytes, abi).map_err(|e| e.to_string())?;
     let mut with_bad_icon: Vec<(String, Vec<u8>)> = parsed.files.iter().map(|f| (f.path.clone(), f.data.to_vec())).collect();
     for file in &mut with_bad_icon {
         if file.0 == tiger_pkg::icon::ICON_FILE {

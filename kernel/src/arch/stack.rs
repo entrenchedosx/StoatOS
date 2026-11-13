@@ -51,8 +51,21 @@ impl<const N: usize> Default for KernelStack<N> {
     }
 }
 
+/// Kernel-thread stacks owned by the scheduler, each with a guard page. They
+/// live in `.bss`, so the on-disk kernel image does not grow. Slot 0 is the
+/// filesystem worker; the others are the general kernel-thread pool.
+pub const THREAD_STACK_COUNT: usize = 6;
+pub const THREAD_STACK_BYTES: usize = 64 * 1024;
+
+static THREAD_STACKS: [KernelStack<THREAD_STACK_BYTES>; THREAD_STACK_COUNT] = [const { KernelStack::new() }; THREAD_STACK_COUNT];
+
+/// One stack from the kernel-thread pool.
+pub fn thread_stack(index: usize) -> Option<&'static KernelStack<THREAD_STACK_BYTES>> {
+    THREAD_STACKS.get(index)
+}
+
 /// Maximum number of statically registered guard pages.
-pub const MAX_GUARDS: usize = 8;
+pub const MAX_GUARDS: usize = 16;
 
 /// Collects the guard-page addresses of all static kernel stacks.
 ///
@@ -68,6 +81,10 @@ pub fn static_guard_pages() -> ([u64; MAX_GUARDS], usize) {
         super::gdt::user_entry_stack().guard_base(),
     ] {
         out[n] = guard;
+        n += 1;
+    }
+    for stack in &THREAD_STACKS {
+        out[n] = stack.guard_base();
         n += 1;
     }
     (out, n)

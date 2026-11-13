@@ -186,7 +186,7 @@ pub fn send_to(s: &mut Scheduler, target: usize, signal: u32) -> Result<(), i64>
     }
     if signal == SIGKILL {
         s.tasks[target].signals.pending &= !bit(SIGKILL);
-        s.end_group(target, death_status(SIGKILL));
+        s.end_group_signal(target, death_status(SIGKILL), SIGKILL);
         return Ok(());
     }
     let action = s.tasks[target].signals.actions[signal as usize];
@@ -197,7 +197,7 @@ pub fn send_to(s: &mut Scheduler, target: usize, signal: u32) -> Result<(), i64>
         if default_action(signal) == DefaultAction::Ignore {
             return Ok(());
         }
-        s.end_group(target, death_status(signal));
+        s.end_group_signal(target, death_status(signal), signal);
         return Ok(());
     }
     s.tasks[target].signals.pending |= bit(signal);
@@ -259,7 +259,7 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
         let mask = bit(signal);
         if signal == SIGKILL {
             s.tasks[leader].signals.pending &= !mask;
-            s.end_group(task, death_status(SIGKILL));
+            s.end_group_signal(task, death_status(SIGKILL), SIGKILL);
             return Delivery::Fatal;
         }
         let action = s.tasks[leader].signals.actions[signal as usize];
@@ -269,12 +269,12 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
         }
         if action.handler == SIG_DFL {
             s.tasks[leader].signals.pending &= !mask;
-            s.end_group(task, death_status(signal));
+            s.end_group_signal(task, death_status(signal), signal);
             return Delivery::Fatal;
         }
         if !s.tasks[leader].space.as_ref().is_some_and(|space| space.is_executable(action.handler)) {
             s.tasks[leader].signals.pending &= !mask;
-            s.end_group(task, death_status(signal));
+            s.end_group_signal(task, death_status(signal), signal);
             return Delivery::Fatal;
         }
 
@@ -298,7 +298,7 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
         let total = FRAME_BYTES + 8;
         let Some(base) = saved.rsp.checked_sub(total as u64 + 8).map(|value| (value & !15) | 8) else {
             s.tasks[leader].signals.pending &= !mask;
-            s.end_group(task, death_status(signal));
+            s.end_group_signal(task, death_status(signal), signal);
             return Delivery::Fatal;
         };
         let cannot_push = {
@@ -316,7 +316,7 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
         };
         if cannot_push {
             s.tasks[leader].signals.pending &= !mask;
-            s.end_group(task, death_status(signal));
+            s.end_group_signal(task, death_status(signal), signal);
             return Delivery::Fatal;
         }
 

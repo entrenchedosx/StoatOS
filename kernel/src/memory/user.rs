@@ -215,6 +215,11 @@ pub struct AddressSpace {
     shared: Vec<SharedMapping>,
     /// Next address the anonymous arena will hand out.
     mmap_next: u64,
+    /// Largest number of committed private data frames this space may hold.
+    /// `u64::MAX` means no per-process limit. A restricted process receives a
+    /// finite quota from its sandbox policy; a commit beyond it fails the same
+    /// way physical exhaustion does, so the faulting process dies alone.
+    frame_quota: Cell<u64>,
 }
 
 fn page_pte(phys: u64, prot: Prot) -> u64 {
@@ -241,6 +246,7 @@ impl AddressSpace {
             vmas: Vec::new(),
             shared: Vec::new(),
             mmap_next: MMAP_BASE,
+            frame_quota: Cell::new(u64::MAX),
         };
         // Every process can return from a signal handler: the trampoline is a
         // fixed read-execute page mapped before any user code can run.
@@ -251,6 +257,24 @@ impl AddressSpace {
 
     pub fn root(&self) -> u64 {
         self.root
+    }
+
+    /// Committed private data frames, excluding page tables.
+    pub fn committed_frames(&self) -> u64 {
+        self.data_frames.get()
+    }
+
+    /// Applies a per-process committed-frame quota; `u64::MAX` removes it.
+    pub fn set_frame_quota(&mut self, frames: u64) {
+        self.frame_quota.set(frames);
+    }
+
+    pub fn frame_quota(&self) -> u64 {
+        self.frame_quota.get()
+    }
+
+    fn within_quota(&self) -> bool {
+        self.data_frames.get() < self.frame_quota.get()
     }
 
     /// Frames this space owns right now: page tables plus committed data pages.
@@ -292,6 +316,7 @@ impl AddressSpace {
             vmas: self.vmas.clone(),
             shared: Vec::new(),
             mmap_next: self.mmap_next,
+            frame_quota: Cell::new(self.frame_quota.get()),
         };
         // A shared file/object VMA owns one mapping reference. The child needs
         // its own reference for every cloned VMA.
@@ -752,6 +777,11 @@ impl AddressSpace {
         if value & PRESENT != 0 {
             return Ok(value & ADDRESS);
         }
+        // The process's own quota is checked before the global allocator: a
+        // content process must not take the whole machine down with it.
+        if !self.within_quota() {
+            return Err("process memory quota exhausted");
+        }
         let frame = frames::alloc_user_zeroed().ok_or("out of user frames")?;
         let phys = frame.start_address().as_u64();
         // SAFETY: owned entry, non-overlapping page, W^X enforced by `Prot`.
@@ -765,6 +795,9 @@ impl AddressSpace {
     /// Replaces a COW leaf with a private copy of its frame. The old frame is
     /// returned to the allocator only when the last address space releases it.
     fn cow_copy(&self, virt: u64, entry: *mut u64, old: u64, prot: Prot) -> Result<u64, &'static str> {
+        if !self.within_quota() {
+            return Err("process memory quota exhausted");
+        }
         let frame = frames::alloc_user_zeroed().ok_or("out of user frames")?;
         let phys = frame.start_address().as_u64();
         let old_phys = old & ADDRESS;
@@ -1047,6 +1080,32 @@ impl AddressSpace {
             }
         }
         self.merge_adjacent();
+        Ok(())
+    }
+
+    /// Discards the committed private pages of a dynamic mapping while keeping
+    /// the reservation (`MADV_DONTNEED`). The next access faults in a fresh
+    /// zeroed page, so this returns memory to the allocator without changing the
+    /// address range a JIT or allocator reserved. Shared mappings are refused:
+    /// their pages belong to another owner, and discarding them would change what
+    /// a peer observes.
+    pub fn discard(&mut self, start: u64, pages: u64) -> Result<(), &'static str> {
+        let end = start.checked_add(pages.checked_mul(PAGE).ok_or("range overflow")?).ok_or("range overflow")?;
+        if pages == 0 || !start.is_multiple_of(PAGE) || !self.covered_dynamic(start, end) {
+            return Err("range is not mapped");
+        }
+        let mut addr = start;
+        while addr < end {
+            let Some(index) = self.vma_index(addr) else { return Err("range is not mapped") };
+            let vma = self.vmas[index];
+            if matches!(vma.kind, VmaKind::Shared { .. } | VmaKind::SharedFile { .. }) {
+                return Err("shared mapping cannot be discarded");
+            }
+            addr = vma.end.min(end);
+        }
+        // Only the leaves are cleared: the VMA keeps the range reserved with its
+        // protection, so the next touch commits a fresh zeroed page.
+        self.free_pages(start, pages);
         Ok(())
     }
 

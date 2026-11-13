@@ -1,0 +1,250 @@
+# Firefox requirements matrix
+
+**This file is the permanent tracking document for the TigerOS/Mozilla Firefox
+port.** It covers all seven phases, not only the phase that produced it. Later
+development sessions must update the affected rows, with evidence, rather than
+starting a new checklist.
+
+Last updated: 12 November 2026 (Phase 1 — kernel, memory, process, IPC and
+security foundations).
+
+## How to read this
+
+Status values, used strictly:
+
+| Status | Meaning |
+| --- | --- |
+| `GUEST-VERIFIED` | Exercised by a program running in the QEMU guest, with a result recorded in `docs/VALIDATION.md` or the suite named in the row. |
+| `PARTIAL` | Real implementation with stated limits; some required behaviour is absent or unverified. |
+| `HOST-TESTED ONLY` | Unit-tested on the host, never exercised in the guest. |
+| `IMPLEMENTED BUT UNTESTED` | Code exists and compiles; no test has run. |
+| `MISSING` | No implementation. |
+| `BLOCKED` | Work cannot proceed because of an external dependency (host tools, disk, unavailable hardware), not merely unstarted work. |
+
+A syscall existing, or a name appearing in a header, is never enough for
+`GUEST-VERIFIED`. The final Firefox port is a project-level goal: **no row may
+claim Firefox itself is ready until phase 6 and 7 rows are green.**
+
+## Phase map
+
+1. Kernel, memory and process foundations.
+2. Native application compatibility: libc, POSIX, C++, Rust target, dynamic
+   linking.
+3. Networking, TLS and internet infrastructure.
+4. Graphics, fonts, desktop input and multimedia.
+5. Mozilla dependencies: NSPR, NSS, SpiderMonkey, Gecko platform adaptation.
+6. Actual Firefox compilation, native execution and TigerGlass integration.
+7. Full browser functionality, sandboxing, media, compatibility, production
+   hardening.
+
+## 1. Kernel, memory and process foundations
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| KRN-001 | Higher-half kernel, own page tables, kernel/user separation | `kernel/src/memory/paging.rs`, `arch/gdt.rs` | Kernel in higher half, per-process CR3, supervisor-only kernel mappings, guard-page kernel stacks, IST for #DF/NMI/#MC | No KPTI-equivalent for kernel data; kernel and user share the same PGD | `memory/paging.rs`, `arch/gdt.rs` | GUEST-VERIFIED | `smoke`, `syscall-test`, `ff-jit` (signal isolation); self-test checks section permissions | Meltdown-class isolation not addressed (single-CPU, emulated target today) | 1, 7 |
+| KRN-002 | CPU exceptions and diagnostic report | `arch/idt.rs`, `fatal.rs` | IDT, TSS, IST stacks; fault report with CR2/RIP, serial and screen | No recovery of kernel faults inside drivers | `arch/idt.rs`, `fatal.rs` | GUEST-VERIFIED | `--fault pagefault/stack-overflow/oom`, crash containment tests | Kernel faults remain fatal by design | 1 |
+| KRN-003 | General kernel-thread facility with guarded stacks, sleep/wake, join, reuse | `arch/stack.rs`, `process/ksched.rs` | Static pool of 6 × 64 KiB stacks each with an unmapped guard page; spawn/sleep/wake/return/join and slot reuse; filesystem worker moved onto a guarded stack | No priority, no cancellation, no per-thread names registry; pool is fixed at 6 | `arch/stack.rs`, `process/ksched.rs` | GUEST-VERIFIED | Boot self-test `kernel threads: ok` (spawn, sleep/wake, join, reuse, guard registration), recorded in `/sys/selftest` and read by `ff-runner` | Fixed pool size; no dynamic growth | 1 |
+| KRN-004 | Blocking system calls without holding the shared kernel stack | `process.rs`, `process/ksched.rs` | Only filesystem calls are handed to a worker; sockets restart the trap and sleep; syscalls run with interrupts off | No preemptible syscall execution, no per-task kernel stacks; a long non-filesystem syscall still runs to completion with IF=0 | `process.rs::syscall` | PARTIAL | `ff-ipc` backpressure and blocking waits; `iowait` | Architectural limit before serious networking/TLS work | 1, 3 |
+| KRN-005 | Multiple CPUs (SMP) | — | Boot CPU only | Everything: startup, locks, per-CPU data, IPIs | — | MISSING | — | Deliberately not attempted; partial SMP is worse than a stable UP kernel | 7 |
+| KRN-006 | IOAPIC routing and LAPIC timer | `arch/pic.rs`, `arch/apic.rs` | Legacy PIC + PIT, LAPIC virtual wire for legacy IRQs | No IOAPIC programming, no LAPIC timer, no per-device routing beyond the one MSI-X disk | `arch/pic.rs` | MISSING | — | Blocks reliable device interrupts on real hardware and q35 without the virtual wire | 1, 7 |
+| KRN-007 | MSI/MSI-X | `drivers/virtio_blk.rs` | Hand-programmed MSI-X entry for virtio-blk only | No generic MSI infrastructure, no MSI (non-X), no other devices | `drivers/virtio_blk.rs` | PARTIAL | Disk self-test + `disk-fault`; 42k+ interrupts under load | Generic PCI/MSI layer required for GPU, audio, modern NIC | 4, 7 |
+| KRN-008 | Preemptive scheduling and context switching | `process.rs::switch`, `pick` | Round-robin, 4-tick quantum, wake preference, per-thread FPU state, trap-return switching | No priorities, no deadline scheduling, no CPU affinity, no accounting beyond switch counts | `process.rs` | GUEST-VERIFIED | `platform-demo`, `threads`, `ff-stress` waves, preemption counters | Fairness under mixed loads not measured | 1 |
+| KRN-009 | Reliable timer interrupts and wakeups | `time.rs`, `process/ksched.rs` | PIT 1 kHz, TSC fallback when ticks are lost, timed sleeps woken on tick | No per-CPU timer, no high-resolution timer queue; wakeups have tick granularity | `time.rs` | PARTIAL | Boot timer self-test, `nanosleep_20ms_error` measurement in `ff-stress` | TCG coalescing is compensated, not fixed; real hardware unmeasured | 1 |
+| KRN-010 | High-resolution monotonic time | `time.rs` | Calibrated TSC, `CLOCK_MONOTONIC` microseconds, monotonic clamp | No `clock_nanosleep` absolute deadlines, no vDSO | `time.rs` | GUEST-VERIFIED | `misc`, `ff-stress` timings, `benchmarks` | Wall clock has no NTP discipline | 1, 3 |
+| KRN-011 | Machine-check/NMI containment | `arch/gdt.rs`, `fatal.rs` | IST stacks and handlers | No recovery policy | `arch/gdt.rs` | PARTIAL | Stack-overflow fault test | Hardware MCE untested | 7 |
+
+## 2. Memory
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| MEM-001 | Per-process address spaces and demand paging | `memory/user.rs` | 128 TiB lower half, 256 VMAs, lazy anonymous/file mappings, zero-fill on fault, guard gaps, per-space teardown | Fixed VMA cap, no large-page user mappings, no swap | `memory/user.rs` | GUEST-VERIFIED | `vmtest`, `mmaptest`, `ff-stress` | VMA cap will be hit by Gecko's mapping patterns | 1 |
+| MEM-002 | W^X enforcement | `memory/user.rs`, `process.rs` | `Prot` rejects write+execute; `mprotect` refuses RWX with `EACCES`; every PTE built through `page_pte` | No per-process "no execute" policy inheritance beyond PTE flags; no SMEP/SMAP use | `memory/user.rs` | GUEST-VERIFIED | `ff-jit` (RW→RX call, RWX refused, signal on write to RX) | — | 1 |
+| MEM-003 | JIT-compatible executable memory | `process.rs::memory_call`, `mmap_call` | Private RW mapping → write code → `mprotect(RX)` → execute → drop X and patch → RX again; no RWX window; x86-64 instruction cache is coherent | No dual-mapped (W^X alias) allocator, no `PROT_EXEC`-only pool, no explicit `__builtin___clear_cache` contract | `memory/user.rs::protect` | GUEST-VERIFIED | `ff-jit` executes generated x86-64 code | A dual-mapping design with explicit ownership would be needed for high-frequency patching | 1, 5 |
+| MEM-004 | Copy-on-write fork | `memory/user.rs::fork_copy` | PTE-level COW with COW reference counting, VMA clone, shared file/object references retained, quota inherited | Single-threaded fork only | `memory/user.rs` | GUEST-VERIFIED | `forktest`, `ff-stress` 40 fork/COW cycles | No multithreaded fork (POSIX allows restricting it, Firefox avoids it) | 1 |
+| MEM-005 | Coherent shared file mappings | `memory/page_cache.rs`, `user.rs` | Path-keyed page cache (64 MiB), shared mappings across processes, `msync`/`fsync` writeback, writable requires writable fd | No inode identity: rename/unlink/truncate of a mapped path return `EBUSY`; 64 MiB cap | `memory/page_cache.rs` | GUEST-VERIFIED | `cachetest`, `ff-ipc` shared object | Needs inode-based identity to behave like a real filesystem | 1, 2 |
+| MEM-006 | `MAP_PRIVATE` file mapping semantics | `user.rs::map_file_contents` | Eager private snapshot, no writeback | Not lazy, not coherent with subsequent file writes, 64 MiB limit | `memory/user.rs` | PARTIAL | `mmaptest` | Firefox maps libraries and data files privately at scale | 1 |
+| MEM-007 | `madvise` | `process.rs::madvise_call` | `MADV_DONTNEED` discards private committed pages, keeping the reservation; hints accepted; `MADV_FREE` refused honestly | No `MADV_FREE`, no huge-page advice, no readahead | `memory/user.rs::discard` | GUEST-VERIFIED | `ff-jit` (release, re-zero, error cases) | — | 1 |
+| MEM-008 | `mremap` | — | — | Entire call | — | MISSING | — | glibc/SpiderMonkey arena growth patterns | 2 |
+| MEM-009 | Mapping/resource limits and accounting | `user.rs` quota, `process.rs` | Per-space committed-frame quota (used by sandbox), 256 VMA cap, 16 GiB arena cap, frame statistics | No global per-user accounting, no `RLIMIT_AS`/`RLIMIT_DATA` interface | `memory/user.rs` | PARTIAL | `ff-sandbox` quota kill, `lowmem` | Real limits API for ports | 1, 2 |
+| MEM-010 | Memory exhaustion containment | `memory/frames.rs`, fault path | Fault-time OOM kills only the faulting process; kernel reserve; quota fail is the same path | Page-cache exhaustion policy is retention-biased | `memory/frames.rs` | GUEST-VERIFIED | `lowmem`, `ff-sandbox` hog | — | 1 |
+| MEM-011 | Guard pages for user stacks | `user.rs`, `process.rs` | Main and thread stack windows separated by unmapped gaps; overflow faults are contained | No explicit `PROT_NONE` guard page below every thread stack (relies on window layout) | `process.rs` | PARTIAL | Crash `stack-overflow` test | Firefox worker stacks are large; verify layout per stack | 1 |
+| MEM-012 | Address-space size and fragmentation | `user.rs` | 128 TiB window, first-fit VMA list, split/merge | 256 VMA cap, no compaction | `user.rs` | PARTIAL | `vmtest` | Long-running browser fragmentation | 1, 7 |
+
+## 3. Processes, threads and scheduling
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| PRC-001 | Process creation (`SPAWNV`) | `process.rs::spawn`, `posix.rs` | Bounded static ELF load, argv/env/cwd/fd map, full validation before commit | Static linking only, no `posix_spawn` attributes beyond fd actions | `process/posix.rs` | GUEST-VERIFIED | `spawn-failures`, `ff-stress` 45 spawns | — | 1 |
+| PRC-002 | `fork` | `process.rs::fork_process` | COW private memory, shared descriptions/offsets, signal dispositions, TLS template | Leader-only, single-threaded | `process.rs` | GUEST-VERIFIED | `forktest`, `ff-stress` | — | 1 |
+| PRC-003 | `execve` and failed-exec atomicity | `process.rs::exec_process` | New image loaded and validated before the commit point; old space retired safely; `CLOEXEC` honoured | Cannot exec from a multithreaded process; no shebang | `process.rs` | GUEST-VERIFIED | `execve` test, `spawn-failures` | — | 1 |
+| PRC-004 | `wait`/`waitpid`, any child, nonblocking, POSIX status | `process.rs::wait4_call`, libc | `WAIT4` (ABI 1.13): specific or any child, `WNOHANG`, ECHILD, POSIX status incl. signal death mapping | No job control (`WUNTRACED`/`WCONTINUED`), no process groups | `process.rs` | GUEST-VERIFIED | `ff-ipc` (`waitpid(-1,WNOHANG)`, SIGKILL status), `ff-sandbox`, `ff-stress` | — | 1 |
+| PRC-005 | Orphans and parent exit | `process.rs::end_group` | Children reparented to pid 0; no dangling parent; exit status retained until collected | No init/subreaper adoption and reaping; zombie of pid 0 is never collected | `process.rs` | PARTIAL | `many-processes`, `ff-ipc` | Firefox content processes must be reaped by their parent; a crashed parent needs a reaper | 1 |
+| PRC-006 | PID/handle generation safety | `process.rs` | Monotonic PID/TID (never reused until wrap), descriptor generation in `tiger-fd`, socket generation | `waitpid` by numeric PID only; no pidfd; no process generation token | `process.rs`, `crates/tiger-fd` | PARTIAL | `fdtest`, `descriptor-cleanup-*` | pidfd-style handles for race-free supervision | 1, 7 |
+| PRC-007 | Capability inheritance restrictions | `process.rs::spawn`, `fork_process` | Spawn/fork children start with no capabilities; app identity is only set by the desktop launcher | No capability protocol for brokers beyond fd passing | `process.rs` | GUEST-VERIFIED | `cap-test`, `ff-sandbox` | — | 1 |
+| PRC-008 | Kernel-enforced process classes | `process/sandbox.rs`, `SANDBOX_SPAWN` | Restricted class: private root, read allowlist, no spawn/exec, no signals to others, frame and thread quotas, inherited by fork; trusted class unaffected | No seccomp-style syscall filter, no per-handle rights reduction, no broker service, no namespace/mount isolation | `process/sandbox.rs` | GUEST-VERIFIED | `ff-sandbox` (18 escape attempts denied, quota kill, thread limit) | Full Fission isolation needs syscall filtering, broker IPC and per-handle rights | 1, 7 |
+| PRC-009 | Per-process resource limits | `user.rs` quota, `process.rs` thread/file caps | Frame quota for restricted processes; 128 fds, 64 threads, 128 processes | No `getrlimit`/`setrlimit`, no CPU-time limits, no per-process IPC queue budget | `process.rs` | PARTIAL | `ff-sandbox`, `ff-stress` | — | 1, 6 |
+| THR-001 | Thread create/exit/join | `process.rs` | THREAD_CREATE/EXIT/JOIN/GETTID, private stack and TLS, FPU state, slot reuse | 64 per process | `process.rs` | GUEST-VERIFIED | `threads`, `pthreads`, `platform-demo`, `ff-stress` | — | 1 |
+| THR-002 | Detached threads | libc `pthread` | — | `pthread_detach`, detached-at-create | `userland/libc/src/pthread.c` | MISSING | — | Needed by Gecko thread pools | 2 |
+| THR-003 | Thread-local storage | `process.rs` | Initial-exec `PT_TLS`, per-thread FS base, 16 KiB slots | No dynamic TLS (`__tls_get_addr`), no TLS destructors, no FSGSBASE | `process.rs` | GUEST-VERIFIED | `platform-demo`, `ff-stress` TLS check | Dynamic TLS is required by NSS/Gecko shared libraries | 2 |
+| THR-004 | Thread cancellation | — | — | `pthread_cancel`, cleanup handlers, deferred cancellation | — | MISSING | — | — | 2, 7 |
+| THR-005 | Per-thread signal masks and `pthread_kill` | — | Masks are process-wide | Per-thread blocked mask and directed signals | `process/signal.rs` | MISSING | — | NSPR uses thread-directed signalling | 2 |
+| SYNC-001 | Futex | `process.rs` | Wait/wake on aligned words, 64 waiters, timed wait | No PI futex, no robust list | `process.rs` | GUEST-VERIFIED | `platform-demo`, `pthreads` | Robust futexes needed for crash-safe mutexes | 2, 7 |
+| SYNC-002 | Process-shared synchronisation | — | Only private futexes and shared memory | `PTHREAD_PROCESS_SHARED` mutexes/condvars | — | MISSING | — | — | 2, 7 |
+| SCH-001 | Priority and starvation control | `process.rs` | Round robin only | Priorities, nice, real-time classes | — | MISSING | — | Not needed until a real browser workload is measurable | 7 |
+| SCH-002 | Scheduler fairness under load | `process.rs` | Wake preference, round robin, one-shot hints | No measurement of fairness | `process.rs` | PARTIAL | `ff-stress` waves complete; fairness not measured | Compare browser-like load before changing the scheduler | 1, 7 |
+
+## 4. IPC and shared resources
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| IPC-001 | Unix-domain stream sockets, `socketpair` | `process/sockets.rs`, `local.rs` | AF_UNIX stream sockets, bounds, partial transfers, EOF, generation-safe ids | No `SOCK_SEQPACKET`, no `sendmsg` timestamps/creds, no `shutdown` subtleties beyond tested | `process/local.rs` | GUEST-VERIFIED | `unixsockettest`, `ff-ipc` | SOCK_SEQPACKET is useful for Gecko IPC; datagram exists for UDP only | 1 |
+| IPC-002 | Descriptor passing (`SCM_RIGHTS`) | `process/local.rs` | Passing files/sockets, reference counting, queue-held refs released on close | No rights reduction on receipt; no `MSG_PEEK` with fds | `process/local.rs` | GUEST-VERIFIED | `fdpass`, `ff-ipc` (child→parent) | Rights masking for broker hand-off | 1, 7 |
+| IPC-003 | Pipes | `tiger-fd` | Blocking/nonblocking, EOF, `EPIPE`, 4 KiB buffer, 64 system-wide | No `splice`/`vmsplice`, no pipe resizing | `crates/tiger-fd` | GUEST-VERIFIED | `pipeline`, `stdin-pipe`, `ff-ipc` backpressure | — | 1 |
+| IPC-004 | Named shared memory | `memory/shm.rs` | 16 objects, 32 MiB each, lazy shared frames, descriptor+mapping refs, unlink lifetime | No file sealing, no POSIX shared memory names on a filesystem | `memory/shm.rs` | GUEST-VERIFIED | `shmtest`, `ff-ipc`, `ff-stress` | — | 1 |
+| IPC-005 | `poll`, `epoll`, `eventfd` | `process/event.rs` | Level/edge/oneshot, counters, timeouts, cross-process wakeups | No `EPOLLEXCLUSIVE`, no `signalfd`/`timerfd`/`inotify` | `process/event.rs` | GUEST-VERIFIED | `iowait`, `ff-ipc` eventfd wake, `ff-stress` | `timerfd` is likely needed by libevent/NSPR polling | 1, 2 |
+| IPC-006 | Bounded queues, backpressure, partial transfer | sockets/pipes | Buffers bounded; nonblocking `EAGAIN`; restartable trap on partial | No per-process IPC quota | `process/local.rs` | GUEST-VERIFIED | `ff-ipc` fill-until-EAGAIN and drain | — | 1 |
+| IPC-007 | Peer crash recovery | sockets, process exit | EOF and `EPIPE`/`SIGPIPE`, descriptors released on exit/crash/kill | Pipe and socket queue memory reclaimed only with owner teardown | `process.rs::end_group` | GUEST-VERIFIED | `descriptor-cleanup-*`, `ff-ipc` crash child | — | 1 |
+| IPC-008 | Generation-safe handle reuse | `tiger-fd`, `shm`, sockets | Descriptor ids internally generation-tagged; socket ids generation-tagged; stale numeric fd returns EBADF | No exported handle token; SCM_RIGHTS gives a plain descriptor in the receiver | `crates/tiger-fd` | PARTIAL | `fdtest`, `fdpass` stale cases | Handle-rights model for the sandbox broker | 1, 7 |
+
+## 5. Filesystem and storage
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| FS-001 | POSIX file API subset | libc, `tiger-fd`, VFS | open/close/read/write/lseek/fstat/dup/dup2/fcntl/readdir/stat/mkdir/rename/truncate/sync | No symlinks, hard links, `O_TMPFILE`, `mmap` by offset over 64 MiB, `fchmod`, `utime` | `userland/libc/src/sys.c` | PARTIAL | `fileio`, `fdtest`, `ff-ipc` | Gecko profile code uses more of this surface | 2 |
+| FS-002 | Durable writes and flush | `fs.rs`, COW FS | Synchronous flush on mutation, `fsync`/`fdatasync`, persistence across reboot | No directory-entry durability model, no torn-write recovery | `fs.rs` | PARTIAL | `persistence-written`, `cachetest` | Crash consistency is a project-level gap | 7 |
+| FS-003 | Users, permissions, ownership | — | A single implicit user; write policy limits userspace to `/home` and `/tmp` | `chmod`/`chown`/`umask`, setuid, ACLs | — | MISSING | — | Profiles and downloads need per-user separation | 7 |
+| FS-004 | Stable file identity | VFS | Path-keyed cache | inode numbers, rename/unlink while mapped, hard links | VFS | MISSING | — | Page-cache identity and `fstat` inode for SQLite (places/history) | 1, 2 |
+| FS-005 | Extended attributes / locking | — | — | `flock`, `fcntl` locks, xattrs | — | MISSING | — | Firefox profile locking (`lock` file) uses `fcntl` locks | 2, 6 |
+
+## 6. Networking, TLS and internet infrastructure
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| NET-001 | IPv4 TCP/UDP/ICMP | `net/mod.rs`, `process/sockets.rs` | TCP client/server, UDP, ICMP, retries, DNS resolver | No raw sockets restrictions beyond tested; window/scale options limited | `net/mod.rs` | GUEST-VERIFIED | `nettest`, `dnstest`, Tiger Browser HTTPS run | HTTP/2 and modern congestion control not present | 3 |
+| NET-002 | DNS | `net/dns.rs` | A-record resolver, retries, timeouts, malformed-reply rejection, fixture tests | No AAAA, CNAME chains beyond tested, DNSSEC | `net/dns.rs` | GUEST-VERIFIED | `dnstest`, `nslookup` | IPv6/DNSSEC for modern web | 3 |
+| NET-003 | IPv6 | — | — | Entire stack | — | MISSING | — | Many sites are IPv6-first | 3 |
+| NET-004 | TLS and certificate validation | Tiger Browser's own TLS stack | TLS client used by Tiger Browser; verifies certificates; refuses bad certs | That is not NSS and not usable by Gecko; no client certs, OCSP, TLS 1.3 parity claim | `TigerWeb` (separate project) | PARTIAL | `cargo xtask browser` HTTPS checks (not this kernel's suite) | Gecko requires NSS; TigerWeb's stack is not a substitute | 3, 5 |
+| NET-005 | Socket options and async readiness | sockets | `SO_REUSEADDR`, `SO_ERROR`, timeouts, `TCP_NODELAY`, poll/epoll | `SO_REUSEPORT`, `TCP_KEEPALIVE`, `accept4`, `SOCK_NONBLOCK` at create | `process/sockets.rs` | PARTIAL | `nettest`, `iowait` | NSPR/Necko option coverage | 3 |
+| NET-006 | HTTP/2, QUIC | — | — | Entire protocols | — | MISSING | — | Necko supplies HTTP/2; QUIC needs UDP GSO or userspace implementation | 3, 6 |
+| NET-007 | Network stack robustness | `net/mod.rs` | Bounds-checked parsing, retransmission, DNS fuzz fixture, hostile client tests | No fuzzing of TCP state machine | `net/mod.rs` | PARTIAL | `dnstest`, `nettest`, hostile clients | Production hardening | 7 |
+
+## 7. Graphics, fonts, input and multimedia
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| GRF-001 | Framebuffer, compositor, windows | `display.rs`, `wm/`, `gui.rs` | Software compositor, shared-memory surfaces, damage tracking, tigerGlass effects | No GPU, no scaled/HiDPI, one 32-bpp format seen in a device | `wm/` | GUEST-VERIFIED | `smoke`, `smoke02`, screenshots | Firefox needs a widget backend on top of this, not X11/Wayland | 4, 6 |
+| GRF-002 | 2D acceleration | — | CPU raster only | GPU or blitter | — | MISSING | — | Optional but needed for usable video/scrolling | 7 |
+| GRF-003 | Input: keyboard, pointer, focus | `drivers/ps2.rs`, `input.rs`, `wm/` | PS/2 and vmmouse, keymap, pointer events, focus, drag/drop | USB HID, touch, IME, dead keys, non-US layouts, pointer lock | `input.rs` | PARTIAL | `smoke`, `ux`, `interactions` | Real hardware and IME | 4 |
+| GRF-004 | Fonts and text shaping | bitmap font in `tiger-gfx` | Fixed bitmap text | TrueType/OpenType, HarfBuzz shaping, bidi, complex scripts, fontconfig | — | MISSING | — | Gecko requires shaping; a bitmap font is not a browser font stack | 4, 5 |
+| GRF-005 | Image decoding | Tiger Browser's own decoders | PNG/JPEG in TigerWeb (separate) | libjpeg-turbo/libpng/libwebp integration in the OS ABI | — | MISSING | — | Firefox bundles its own decoders but needs SIMD/thread support and memory | 4, 5 |
+| MED-001 | Audio output | — | — | Device driver, mixer, cubeb backend | — | MISSING | — | HTML audio/video | 4, 7 |
+| MED-002 | Video decode | — | — | Codec libraries, hardware or optimised software decode, YUV surfaces | — | MISSING | — | Modern web video | 7 |
+| MED-003 | Clipboard and drag/drop for content | `clipboard.rs`, `drag.rs` | Text and file clipboard, cross-window drag | HTML clipboard flavours, images | `clipboard.rs` | PARTIAL | `smoke02`, `interactions` | — | 4, 6 |
+
+## 8. Native application compatibility (phase 2)
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| POSIX-001 | C library | `userland/libc` | Substantial subset: stdio, malloc, strings, file/socket/thread APIs, new ABI 1.13 additions | ISO C/POSIX conformance gaps: locales, wide chars, `iconv`, many math functions, `select` semantics, `syslog` | `userland/libc` | PARTIAL | `ctest` 63 checks, NSPR suite | Ports pull in much more than the current subset | 2 |
+| POSIX-002 | libm | `libc/src/math.c` | `trunc`, `floor`, `ceil`, `round` plus a few helpers | Almost all of libm: `sqrt`, `pow`, `sin`, `exp`, `log`, `fmod`, `nextafter`, etc. | `userland/libc/src/math.c` | PARTIAL | `misc`, `cxxrt` | Gecko's layout and JS numerics need a real libm | 2 |
+| POSIX-003 | C++ runtime | LLVM libc++ 22.1.8, static | Containers, strings, smart pointers, atomics, mutex, virtual dispatch; static constructors/destructors | Exceptions, RTTI/unwinding, iostream, locales, `<filesystem>`, `<random>` | `userland/cxx`, `userland/libc++` build | PARTIAL | `cxxrt` | Gecko uses exceptions and RTTI heavily | 2, 5 |
+| POSIX-004 | Dynamic linking | — | Static ELF only (ET_EXEC) | PIE, shared objects, `dlopen`, dynamic TLS, symbol versioning, lazy binding | ELF loader | MISSING | — | NSS, libxul and many system libs are shared objects or require PIE | 2, 5 |
+| POSIX-005 | Rust target / `std` | — | `no_std` freestanding target for `x86_64-unknown-none`; userspace crates built with a custom spec | A real `x86_64-tigeros` target with `std`, PAL (threads, fs, net, time, env, random), unwinding | — | MISSING | — | Modern Firefox requires Rust components; `std` is the central phase-2 blocker | 2, 5 |
+| POSIX-006 | pthreads | libc | create/join/exit, mutex (3 kinds), condvar, once, keys, rwlock, barrier, spin, semaphore, TLS | Detach, cancel, process-shared objects, robust mutexes, per-thread signals | `userland/libc/src/pthread.c` | PARTIAL | `pthreads`, `pthread_exit` | — | 2 |
+| POSIX-007 | `select` and readiness compatibility | libc | `select` implemented over poll; poll/epoll native | `pselect`, signal masks | `userland/libc/src/select.c` | PARTIAL | NSPR tests | — | 2 |
+| POSIX-008 | C++ exceptions and unwinding | — | — | `__cxa_throw`, `.eh_frame`/`.gcc_except_table` unwinder, `_Unwind_*`, TLS-based exception state | — | MISSING | — | Required for Gecko/SpiderMonkey error paths | 2, 5 |
+| POSIX-009 | System call surface for ports | ABI 1.13 | 116 calls; fork/exec/wait4/madvise/sandbox/entropy/status | `mremap`, `getrlimit`, `sigaltstack`, `sigpending`, `sigsuspend`, `timerfd`, `signalfd`, `preadv/pwritev`, `getdents64` (readdir exists), `futex` robust list | `docs/ABI.md` | PARTIAL | `ctest`, `firefox-foundation` | Grown from real port requirements, not from POSIX name-matching | 2 |
+| POSIX-010 | Time zone / locale data | — | UTC only | `TZ`, `localtime`, locale collation | — | MISSING | — | Intl in SpiderMonkey/Firefox | 2, 5 |
+
+## 9. Mozilla dependencies and platform adaptation (phase 5)
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| MOZ-001 | NSPR | `userland/ports/nspr` | Genuine NSPR 4.35 compiled and running: threads, locks, condvars, TLS, time, timers, file I/O, sockets, polling, errors | Not integrated into a Gecko build; no shared library | `userland/ports/nspr` | GUEST-VERIFIED | `nspr: SUMMARY pass=28 fail=0`, in `ctest` | Phase 5 build integration | 5 |
+| MOZ-002 | NSS / TLS for Gecko | — | No NSS | NSS build, freebl (SHA/AES/RSA/ECC), certificate store, trust database, PKCS#11, OCSP | — | MISSING | — | Phase 5; also needs entropy certification and file locking | 5 |
+| MOZ-003 | SpiderMonkey | `browser_net`? no — no JS engine in OS | Firefox 52.9 source pinned and extracted; configure never ran; no JS shell exists | A modern SpiderMonkey build (Rust + C++), JIT executable memory, ICU/Intl, threading, `std` | `build/ext` (git-ignored) | BLOCKED | — | Host autoconf/m4 bootstrap for 52 ESR; modern SM needs phase-2 Rust target first | 5 |
+| MOZ-004 | Gecko platform/XPCOM | — | Nothing | XPCOM, widget backend for TigerGlass, compositor integration, prefs, profile service | — | MISSING | — | — | 5, 6 |
+| MOZ-005 | Necko | — | — | Mozilla's networking layer over NSPR/NSS sockets | — | MISSING | — | — | 5, 6 |
+| MOZ-006 | Rust-based Mozilla components (style, mp4parse, etc.) | — | — | Rust target + std + crate build | — | MISSING | — | Phase 2 Rust target | 5 |
+| MOZ-007 | ICU / Intl | — | — | ICU data, locale, Unicode collation | — | MISSING | — | Modern Firefox requires ICU | 5 |
+| MOZ-008 | Mozilla build system adaptation | — | — | `mozconfig` for a TigerOS target, clang/lld sysroot, `old-configure`/`configure` integration without faking `__linux__` | — | MISSING | — | — | 6 |
+
+## 10. Firefox compilation and desktop integration (phase 6)
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| FF-001 | Genuine modern Firefox source cross-compiles | — | — | Everything | — | MISSING | — | Phases 2–5 | 6 |
+| FF-002 | Firefox binary runs natively on the TigerOS kernel | — | — | Everything | — | MISSING | — | — | 6 |
+| FF-003 | Launch from TigerGlass (desktop icon, double-click) | `.tapp` platform, launcher | Platform can install and launch native packages; no browser to launch | The actual browser package | `kernel/src/apps`, SDK | PARTIAL | `apps`, `sdk` | Depends on FF-001/002 | 6 |
+| FF-004 | Multiprocess architecture (parent + content processes) | New sandbox foundation | Kernel can start restricted processes with private roots and quotas; launcher is not a Firefox parent process | A real broker protocol, per-content-process handles, process-per-site policy | `process/sandbox.rs` | PARTIAL | `ff-sandbox`, `ff-ipc` | Phase 6 integration; syscall filtering and handle rights | 6, 7 |
+| FF-005 | Profile, cookies, bookmarks, downloads persist | `/home` COW FS | Files persist across reboot; Tiger Browser uses this | Firefox profile semantics, locking, SQLite I/O patterns | `fs.rs` | PARTIAL | `persistence-*` | SQLite needs `fcntl` locks, `fsync`, inode identity | 6 |
+| FF-006 | HTTPS certificate validation in Firefox | — | TigerWeb has its own verified TLS; NSS absent | NSS-backed certificate validation | — | MISSING | — | Phase 5 | 6 |
+| FF-007 | Media playback in Firefox | — | — | Audio/video device layers | — | MISSING | — | Phase 4 | 6, 7 |
+
+## 11. Production hardening (phase 7)
+
+| ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| SEC-001 | Content-process sandbox sufficient for untrusted web content | `process/sandbox.rs` | Path confinement, no spawn/exec, signal restriction, quotas; hostile tests | Syscall allowlist/filter, per-handle rights reduction, brokered services, namespace isolation, JIT memory policy per process | `process/sandbox.rs` | PARTIAL | `ff-sandbox` | Real Fission requires more than path confinement; documented gap | 7 |
+| SEC-002 | Address-space layout randomisation | — | Fixed layout windows | ASLR for stack, heap, mmap, PIE base | — | MISSING | — | Entropy architecture exists; layout is fixed | 7 |
+| SEC-003 | Crash isolation of system components | `fatal.rs`, process containment | User processes contained; kernel-hosted desktop/compositor/drivers remain fatal | Driver/compositor restart | `fatal.rs` | PARTIAL | Fault tests | Large architectural change | 7 |
+| SEC-004 | Secure entropy for TLS | `random.rs` | ChaCha20 DRBG with key erasure; RDRAND when present; conservative jitter credit; `/sys/random` and `RANDOM_INFO` distinguish ready from strong | A hardware/device entropy source on CPUs without RDRAND; no entropy certification | `random.rs` | PARTIAL | `randtest`, `ff-runner` checks `/sys/random` strength fields | QEMU's default CPU has no RDRAND: strength is reported as weak, not hidden | 3, 7 |
+| SEC-005 | Updates and security maintenance | `.tapp` platform | Transactional install/upgrade/uninstall | Signed packages, update channel, rollback policy | `kernel/src/apps/installer.rs` | PARTIAL | `apps`, `diskfull` | Firefox security updates must be deliverable | 7 |
+| SEC-006 | Crash reporting / diagnostics for the browser | `log.rs`, fatal screen | Kernel log ring, dmesg, serial, fatal screen | Per-process crash dumps, symbolised stacks | `log.rs` | PARTIAL | Fault tests | — | 7 |
+
+## Phase 1 evidence (12 November 2026)
+
+`cargo xtask firefox-foundation --tcg --mem 1024`: **PASS, 24 host checks, 0 failures**, guest
+`ff: SUMMARY pass=11 fail=0`. The guest programs are `ff-jit` (W^X, `MADV_DONTNEED`, isolated SIGSEGV),
+`ff-ipc` (two processes, descriptor passing, shared memory, eventfd/epoll, backpressure, crash EOF,
+reclamation), `ff-sandbox` (18 denied escape attempts, quota kill, 8-thread limit, brokered handles,
+fork inheritance) and `ff-stress` (40 fork/COW cycles; 15 waves x 3 processes x 4 threads; shared
+memory; 8 MiB fault cost; counters reclaimed), plus `/sys` surface and kernel-log checks.
+
+Measured in that suite (QEMU TCG, debug kernel, 1024 MiB, not hardware): fork/COW median 448 us
+(n=40), spawn median 1.52 ms (n=45), `pthread_create` median 360 us (n=4), 20 ms sleep error median
+3.15 ms (n=10), UNIX socket 97.0 MiB/s (one 4 MiB run), shared-memory notify 10.2 ms (one run).
+Exact numbers and their limits are in `docs/VALIDATION.md`.
+
+Regression runs on the changed tree: lint, 531 host tests, debug and release kernels, cbuild, ctest
+63/63 (debug 512 and 128; release 512 and 128), the foundation suite, smoke (94 checks), smoke02
+(150), ux (135), interactions (114), apps (52), sdk (48), browser (59), nettest (7), diskfull (30),
+gui-fault (47), disk-fault (151), visual (5) and the three fault injections (8 checks each). `bootlimit` measured a real cost of this phase: the Phase 1 kernel reduced the module
+budget that still boots at 128 MiB from 6656 KiB to 3328 KiB (the product initramfs is about 2.5 MiB;
+the 128 MiB product boot still passes). This headroom loss is a Phase 2 investigation item, not a
+claim that 128 MiB support regressed.
+
+## Current summary (honest)
+
+* Phase 1 foundations: substantially implemented and guest-verified in the new
+  `cargo xtask firefox-foundation` suite (processes, threads, W^X/JIT memory,
+  IPC, sandbox denial, quota containment, reclamation, timings). Kernel-level
+  gaps remain: SMP, IOAPIC/LAPIC timer, blocking syscalls outside the filesystem
+  worker, VMA cap, mremap.
+* Phase 2 is the next real wall: no dynamic linking, no C++ exceptions/RTTI, no
+  Rust `std` target, an incomplete libm and libc. **Nothing in the Firefox
+  build can start before the Rust target and a real libc/libm exist.**
+* Phase 3: IPv4 TCP/UDP/DNS work; NSS is absent and TigerWeb's TLS is not a
+  Mozilla component.
+* Phase 4: no font shaping, no audio, no video, no GPU. Gecko cannot render text
+  without a shaping stack.
+* Phases 5–7: NSPR is the only genuine Mozilla component running; SpiderMonkey
+  is source-only and blocked; Gecko and Firefox are not started.
+
+**Firefox readiness: not ready, and this document does not claim otherwise.**
+The kernel now has the multiprocess, memory, IPC and confinement foundations a
+browser needs; the user-space compatibility layer and Mozilla build are the
+dominant remaining work.
+
+## Update rules for later sessions
+
+1. Change a row only with evidence: name the suite or test that ran, and add
+   the result to `docs/VALIDATION.md`.
+2. Never upgrade `PARTIAL` to `GUEST-VERIFIED` because a syscall exists or a
+   program compiled.
+3. Record new blockers in the row that discovered them, not in a chat log.
+4. When a phase adds new required behaviour, add a row; do not renumber
+   existing IDs.
+5. The project is complete only when every mandatory row in phases 1–7 is
+   `GUEST-VERIFIED` and the Firefox acceptance criteria in
+   `docs/FIREFOX_PORT.md` hold on real hardware.

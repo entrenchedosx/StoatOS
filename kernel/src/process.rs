@@ -31,10 +31,14 @@ mod event;
 mod ksched;
 pub(crate) mod local;
 mod posix;
+pub(crate) mod sandbox;
 mod signal;
 mod sockets;
 use ksched::{DEFERRED, FsOutcome, IN_IDLE};
-pub use ksched::{can_sleep, current_task, irq_tail, kernel_yield, prepare_kernel_sleep, sleep_kernel_ms, wake_kernel, yield_trap};
+pub use ksched::{
+    MAX_KERNEL_WORKERS, can_sleep, current_task, irq_tail, join_worker, kernel_yield, prepare_kernel_sleep, sleep_kernel_ms, spawn_worker,
+    wake_kernel, yield_trap,
+};
 
 /// The task table holds processes, their threads and the two kernel threads.
 /// Process slots are limited separately so threads cannot starve process launch.
@@ -187,6 +191,10 @@ struct Task {
     stdin: [u8; 256],
     stdin_len: usize,
     waited: bool,
+    /// Signal that ended the process, if it was not a normal exit. This is kept
+    /// separately from the exit status because `exit(134)` and a SIGABRT death
+    /// both have the historical status 134; WAIT4 must not guess from the code.
+    wait_signal: Option<u32>,
     app_kind: Option<u32>,
     /// Privileges granted by whoever created the process; see `tiger_protocol::caps`.
     caps: u32,
@@ -216,6 +224,10 @@ struct Task {
     /// Dispositions, pending set and blocked mask. Leader-only; sibling threads
     /// read and write their process's state through the leader.
     signals: signal::SignalState,
+    /// Present only on a restricted content process (leader-only). The policy
+    /// is checked by path lookups, process creation and signalling; there is no
+    /// call that removes or widens it.
+    sandbox: Option<sandbox::Policy>,
     /// The saved trap was rewound to re-execute `int 0x80`; if a signal is
     /// delivered instead, the return path must move past the instruction and
     /// report EINTR.
@@ -253,6 +265,7 @@ impl Task {
             stdin: [0; 256],
             stdin_len: 0,
             waited: false,
+            wait_signal: None,
             app_kind: None,
             caps: 0,
             had_window: false,
@@ -269,6 +282,7 @@ impl Task {
             cwd: String::new(),
             net_deadline: 0,
             signals: signal::SignalState::new(),
+            sandbox: None,
             restart_syscall: false,
         }
     }
@@ -685,6 +699,7 @@ impl Scheduler {
             stdin: [0; 256],
             stdin_len: 0,
             waited: false,
+            wait_signal: None,
             // Only the desktop's own launcher assigns an identity and capabilities;
             // an executable's name or a window request can never confer either.
             app_kind: identity.map(|(kind, _)| kind),
@@ -703,6 +718,7 @@ impl Scheduler {
             cwd: options.cwd,
             net_deadline: 0,
             signals: signal::SignalState::new(),
+            sandbox: None,
             restart_syscall: false,
         };
         crate::log::info!(
@@ -718,6 +734,26 @@ impl Scheduler {
             self.tasks.push(task);
         }
         Ok(pid)
+    }
+
+    /// Applies a sandbox policy to a freshly created child. The child's address
+    /// space receives the frame budget immediately, its capability set is empty
+    /// and it has no launcher identity, so nothing but the policy grants it
+    /// authority. Called after `spawn` succeeded, before the child can run
+    /// (both run under the scheduler lock).
+    fn apply_sandbox(&mut self, pid: u64, policy: sandbox::Policy) -> Result<(), &'static str> {
+        let index = self.tasks.iter().position(|t| t.leader && t.pid == pid && t.space.is_some()).ok_or("child disappeared")?;
+        let limit = policy.frame_limit;
+        let root = policy.root.clone();
+        if let Some(space) = self.tasks[index].space.as_mut() {
+            space.set_frame_quota(limit);
+        }
+        self.tasks[index].sandbox = Some(policy);
+        self.tasks[index].caps = 0;
+        self.tasks[index].app_kind = None;
+        self.tasks[index].cwd = root;
+        crate::log::info!("sandbox", "pid={pid} restricted root={} frame_limit={limit}", self.tasks[index].cwd);
+        Ok(())
     }
 
     /// Copies the caller into a new process with COW private pages and shared
@@ -790,6 +826,7 @@ impl Scheduler {
             stdin,
             stdin_len,
             waited: false,
+            wait_signal: None,
             // A forked child is not the desktop-launched application identity;
             // it must not inherit a window or elevated launcher capability.
             app_kind: None,
@@ -808,6 +845,9 @@ impl Scheduler {
             cwd,
             net_deadline: 0,
             signals,
+            // A forked child of a content process is a content process too:
+            // forking must not be an escape from the policy.
+            sandbox: self.tasks[parent].sandbox.clone(),
             restart_syscall: false,
         };
         let index = match slot {
@@ -972,6 +1012,11 @@ impl Scheduler {
         self.end_group(self.current, status);
     }
 
+    /// Ends a process group because a signal's default action was taken.
+    fn end_group_signal(&mut self, index: usize, status: i64, signal: u32) {
+        self.end_group_with(index, status, Some(signal));
+    }
+
     /// Returns the leader task (the one that owns the address space) for any
     /// task in a Ring 3 process.
     fn leader_index(&self, index: usize) -> Option<usize> {
@@ -993,12 +1038,17 @@ impl Scheduler {
     /// terminated placeholder until the desktop reaps it, so a joiner can never
     /// observe a live task whose CR3 has been freed.
     fn end_group(&mut self, index: usize, status: i64) {
+        self.end_group_with(index, status, None);
+    }
+
+    fn end_group_with(&mut self, index: usize, status: i64, wait_signal: Option<u32>) {
         let pid = self.tasks[index].pid;
         let Some(leader) = self.leader_index(index) else { return };
         if self.tasks[leader].space.is_none() {
             return;
         }
         self.tasks[leader].state = State::Terminated(status);
+        self.tasks[leader].wait_signal = wait_signal;
         crate::log::info!(
             "process",
             "exit pid={} {} status={status} preemptions={} threads={}",
@@ -1009,6 +1059,7 @@ impl Scheduler {
         );
         for t in self.tasks.iter_mut().filter(|t| t.user && t.pid == pid) {
             t.state = State::Terminated(status);
+            t.wait_signal = wait_signal;
         }
         self.tasks[leader].live_threads = 0;
         self.tasks[leader].thread_slots = 0;
@@ -1042,7 +1093,25 @@ impl Scheduler {
             waiter.frame.as_mut().expect("blocked waiter frame").rax = status as u64;
             waiter.state = State::Runnable;
         });
-        if let Some(index) = first_waiter
+        // A WAIT4 waiter collects the status itself, so it must re-execute the
+        // trap rather than resume with a value in rax. Both the per-child event
+        // and the any-child event are woken by this exit.
+        let mut first_wait4 = None;
+        for event in [WAIT4_EVENT_BASE + pid, ANY_CHILD] {
+            self.waiters.wake_all(event, |waiter| {
+                let index = waiter as usize;
+                let waiter = &mut tasks[index];
+                waiter.state = State::Runnable;
+                if let Some(frame) = waiter.frame.as_mut() {
+                    frame.rip = frame.rip.wrapping_sub(2);
+                    frame.rax = tiger_protocol::abi::syscall::WAIT4;
+                }
+                waiter.restart_syscall = true;
+                first_wait4.get_or_insert(index);
+            });
+        }
+        let preferred = first_waiter.or(first_wait4);
+        if let Some(index) = preferred
             && self.tasks[index].state == State::Runnable
         {
             self.prefer = Some(index);
@@ -1106,6 +1175,11 @@ impl Scheduler {
         let t = &self.tasks[leader];
         if t.live_threads as usize >= MAX_THREADS_PER_PROCESS {
             return Err(-12);
+        }
+        // A restricted process has a lower thread budget: a content process
+        // cannot fill the global task table and starve the rest of the system.
+        if t.sandbox.as_ref().is_some_and(|policy| t.live_threads >= policy.thread_limit) {
+            return Err(-11);
         }
         let Some(slot) = (1..MAX_THREADS_PER_PROCESS).find(|slot| t.thread_slots & (1 << slot) == 0) else {
             return Err(-12);
@@ -1400,7 +1474,7 @@ pub fn kill(pid: u64) -> Result<(), &'static str> {
     if matches!(s.tasks[index].state, State::Terminated(_)) {
         return Err("process already terminated");
     }
-    s.end_group(index, 137);
+    s.end_group_signal(index, 137, signal::SIGKILL);
     Ok(())
 }
 
@@ -1488,7 +1562,7 @@ pub fn fault(frame: &mut TrapFrame) {
         Some(FaultOutcome::Resolved) => return,
         Some(FaultOutcome::OutOfMemory) => {
             crate::log::warn!("process", "page fault cannot be backed: pid={} {} cr2={:#x}", s.tasks[i].pid, s.tasks[i].name, cr2);
-            s.end_group(i, 137);
+            s.end_group_signal(i, 137, signal::SIGKILL);
             s.switch(frame, false);
             return;
         }
@@ -1526,7 +1600,8 @@ pub fn fault(frame: &mut TrapFrame) {
         // diagnostic only and no user pointer is dereferenced.
         unsafe { Msr::new(IA32_FS_BASE).read() }
     );
-    s.end_group(i, 128 + i64::from(frame.vector()));
+    let wait_signal = signal::hardware_signal(frame.vector()).unwrap_or(signal::SIGSEGV);
+    s.end_group_signal(i, 128 + i64::from(frame.vector()), wait_signal);
     s.switch(frame, false);
 }
 
@@ -1557,7 +1632,20 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     // Normalize before VFS dispatch. Relative paths resolve from the process's
     // working directory, which starts as /home/tiger and changes with CHDIR.
     let cwd = s.leader_index(s.current).map_or(DEFAULT_CWD, |leader| s.tasks[leader].cwd.as_str());
-    tiger_vfs::path::normalize(cwd, text).map_err(|_| -22)
+    let path = tiger_vfs::path::normalize(cwd, text).map_err(|_| -22)?;
+    // A restricted content process may name only its own tree (plus the small
+    // read-only information allowlist). The check uses the normalised path, so
+    // a `..` component cannot reach outside the root.
+    match current_sandbox(s) {
+        Some(policy) if !policy.permits_read(&path) => Err(EACCES),
+        _ => Ok(path),
+    }
+}
+
+/// The sandbox policy of the running process, if it is restricted.
+fn current_sandbox(s: &Scheduler) -> Option<&sandbox::Policy> {
+    let leader = s.leader_index(s.current)?;
+    s.tasks[leader].sandbox.as_ref()
 }
 
 /// A path the caller wants to create, change or delete. Unprivileged
@@ -1565,7 +1653,13 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
 /// and the system configuration are not theirs to replace.
 fn user_mutable_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     let path = user_path(s, ptr, len)?;
-    if tiger_vfs::path::user_may_modify(&path) { Ok(path) } else { Err(EACCES) }
+    if !tiger_vfs::path::user_may_modify(&path) {
+        return Err(EACCES);
+    }
+    match current_sandbox(s) {
+        Some(policy) if !policy.permits_write(&path) => Err(EACCES),
+        _ => Ok(path),
+    }
 }
 
 /// Fails with `EPERM` unless the running process holds `capability`.
@@ -1917,6 +2011,11 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             101 => s.fork_process(leader, frame).map(|pid| pid as i64),
             102 | 104 | 105 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             110 => random_call(&mut s, a, b, c),
+            111 => madvise_call(&mut s, leader, a, b, c),
+            112 => posix::sandbox_spawn(&mut s, i, leader, [a, b, c, d]),
+            113 => sandbox_info_call(&s, leader, a, b, c, d),
+            114 => random_info_call(&s, a, b),
+            115 => wait4_call(&mut s, i, leader, [a, b, c, d], &mut flow),
             106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),
@@ -2213,6 +2312,12 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     return Err(-13);
                 }
                 let target = s.tasks.iter().position(|t| t.leader && t.pid == a).ok_or(-2i64)?;
+                // A restricted process may signal only itself, whatever the
+                // capability table says. This is separate from capabilities so
+                // a mistake in the launcher cannot turn it into process control.
+                if s.tasks[leader].sandbox.is_some() && target != leader {
+                    return Err(EPERM);
+                }
                 if matches!(s.tasks[target].state, State::Terminated(_)) {
                     // A terminated leader remains as a status holder until its
                     // parent collects it. Killing it again is not a successful
@@ -2488,6 +2593,158 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     }
 }
 
+/// `MADVISE(addr, length, advice)`. Only the advices that change real kernel
+/// state are accepted: `MADV_DONTNEED` discards committed private pages of a
+/// dynamic mapping while keeping the reservation, which is what a JavaScript
+/// engine needs to hand freed nursery memory back without unmapping it. The
+/// pure hints are accepted as no-ops; `MADV_FREE`'s lazy semantics are not
+/// implemented and are refused rather than silently made destructive.
+fn madvise_call(s: &mut Scheduler, leader: usize, addr: u64, length: u64, advice: u64) -> Result<i64, i64> {
+    use tiger_protocol::abi::{advice as adv, errno};
+    const PAGE: u64 = 4096;
+    if length == 0 || !addr.is_multiple_of(PAGE) || !length.is_multiple_of(PAGE) {
+        return Err(errno::EINVAL);
+    }
+    match advice {
+        adv::MADV_NORMAL | adv::MADV_RANDOM | adv::MADV_SEQUENTIAL | adv::MADV_WILLNEED => Ok(0),
+        adv::MADV_DONTNEED => {
+            let space = s.tasks[leader].space.as_mut().ok_or(errno::EINVAL)?;
+            space.discard(addr, length / PAGE).map(|()| 0).map_err(|_| errno::EINVAL)
+        }
+        adv::MADV_FREE => Err(errno::EOPNOTSUPP),
+        _ => Err(errno::EINVAL),
+    }
+}
+
+/// `SANDBOX_INFO(info, 64, root_buffer, root_capacity)`: reports the caller's
+/// class, quota and root. Returns the root path length (no terminator).
+fn sandbox_info_call(s: &Scheduler, leader: usize, info_ptr: u64, info_len: u64, root_ptr: u64, root_capacity: u64) -> Result<i64, i64> {
+    use tiger_protocol::abi::{self, SANDBOX_INFO_BYTES, SandboxInfo, sandbox_flag};
+    if info_len != SANDBOX_INFO_BYTES as u64 || root_capacity > abi::SANDBOX_ROOT_MAX as u64 {
+        return Err(abi::errno::EINVAL);
+    }
+    let space = s.tasks[leader].space.as_ref().ok_or(abi::errno::EFAULT)?;
+    if !space.validate(info_ptr, SANDBOX_INFO_BYTES, true) {
+        return Err(abi::errno::EFAULT);
+    }
+    if root_capacity != 0 && (root_ptr == 0 || !space.validate(root_ptr, root_capacity as usize, true)) {
+        return Err(abi::errno::EFAULT);
+    }
+    let task = &s.tasks[leader];
+    let (class, flags, frame_limit, thread_limit, root) = match &task.sandbox {
+        Some(policy) => (abi::SANDBOX_RESTRICTED, policy.flags(), policy.frame_limit, policy.thread_limit as u64, policy.root.as_str()),
+        None => (
+            abi::SANDBOX_TRUSTED,
+            sandbox_flag::MAY_SPAWN | sandbox_flag::MAY_READ_SYSTEM_INFO | sandbox_flag::MAY_USE_WINDOW,
+            u64::MAX,
+            MAX_THREADS_PER_PROCESS as u64,
+            "",
+        ),
+    };
+    let info = SandboxInfo {
+        class,
+        flags,
+        frame_limit,
+        frames_committed: task.space.as_ref().map_or(0, AddressSpace::committed_frames),
+        thread_limit,
+        live_threads: task.live_threads as u64,
+        root_bytes: root.len() as u64,
+        reserved: 0,
+    };
+    let bytes = info.to_bytes();
+    s.tasks[leader].space.as_ref().unwrap().copy_out(info_ptr, &bytes).map_err(|_| abi::errno::EFAULT)?;
+    let written = (root.len() as u64).min(root_capacity);
+    if written != 0 {
+        s.tasks[leader].space.as_ref().unwrap().copy_out(root_ptr, &root.as_bytes()[..written as usize]).map_err(|_| abi::errno::EFAULT)?;
+    }
+    Ok(root.len() as i64)
+}
+
+/// `RANDOM_INFO(info, 64)`.
+fn random_info_call(s: &Scheduler, info_ptr: u64, info_len: u64) -> Result<i64, i64> {
+    use tiger_protocol::abi::{RANDOM_INFO_BYTES, errno};
+    if info_len != RANDOM_INFO_BYTES as u64 {
+        return Err(errno::EINVAL);
+    }
+    user_output(s, info_ptr, info_len, &crate::random::info().to_bytes()).map(|_| 0)
+}
+
+/// The wait-queue event used by `WAIT4(-1, ...)`: no real PID can equal it.
+const ANY_CHILD: u64 = u64::MAX;
+/// `WAIT4`'s per-child event. It is deliberately distinct from a bare PID: the
+/// legacy `WAIT` (13) reports its result in `rax`, while `WAIT4` re-executes so
+/// it can collect a POSIX status, and one wake-up path must not do the other's
+/// job.
+const WAIT4_EVENT_BASE: u64 = 1 << 62;
+
+/// `WAIT4(pid, status_ptr, options, reserved)`: collects one child.
+///
+/// `pid > 0` waits for that child, `pid <= 0` for any child. `WNOHANG` returns 0
+/// when nothing has finished instead of blocking. The returned status uses the
+/// POSIX encoding: `code << 8` for a normal exit, the signal number for a
+/// process the kernel ended with a signal.
+fn wait4_call(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4], flow: &mut posix::Flow) -> Result<i64, i64> {
+    use tiger_protocol::abi::{self, errno};
+    let pid = a[0] as i64;
+    let options = a[2];
+    if a[3] != 0 || options & !abi::WNOHANG != 0 {
+        return Err(errno::EINVAL);
+    }
+    if a[1] != 0 {
+        let space = s.tasks[leader].space.as_ref().ok_or(errno::EFAULT)?;
+        if !space.validate(a[1], 4, true) {
+            return Err(errno::EFAULT);
+        }
+    }
+    let parent = s.tasks[leader].pid;
+    let matches = |task: &Task| task.leader && task.parent == parent && (pid <= 0 || task.pid == pid as u64);
+    if pid > 0 && !s.tasks.iter().any(|t| t.leader && t.parent == parent && t.pid == pid as u64) {
+        return Err(errno::ECHILD);
+    }
+    let found = s.tasks.iter().position(|t| matches(t) && matches!(t.state, State::Terminated(_)) && !t.waited);
+    if let Some(index) = found {
+        let status = match s.tasks[index].state {
+            State::Terminated(status) => status,
+            _ => unreachable!(),
+        };
+        let wait_signal = s.tasks[index].wait_signal;
+        s.tasks[index].waited = true;
+        let child = s.tasks[index].pid;
+        write_wait_status(s, leader, a[1], encode_wait_status(status, wait_signal))?;
+        return Ok(child as i64);
+    }
+    if options & abi::WNOHANG != 0 {
+        return Ok(0);
+    }
+    // Blocking: a specific PID has its own queue event and ANY_CHILD wakes on
+    // any child's exit. The exit path re-executes this call so the collection
+    // logic above runs against fresh state.
+    let event = if pid > 0 { WAIT4_EVENT_BASE + pid as u64 } else { ANY_CHILD };
+    s.waiters.wait(i as u64, event).map_err(|_| errno::EAGAIN)?;
+    s.tasks[i].state = State::Waiting(event);
+    flow.restart = true;
+    Err(DEFERRED)
+}
+
+fn write_wait_status(s: &Scheduler, leader: usize, ptr: u64, status: i32) -> Result<(), i64> {
+    if ptr == 0 {
+        return Ok(());
+    }
+    let bytes = status.to_le_bytes();
+    s.tasks[leader].space.as_ref().ok_or(-14i64)?.copy_out(ptr, &bytes).map_err(|_| -14i64)
+}
+
+/// Encodes a collected child's termination the way POSIX callers expect. The
+/// kernel records the signal that ended the process separately from the
+/// historical `128 + signal` exit status, so `exit(134)` and a SIGABRT death
+/// cannot be confused.
+fn encode_wait_status(raw: i64, wait_signal: Option<u32>) -> i32 {
+    match wait_signal {
+        Some(signal) => tiger_protocol::abi::wait_status_signal(signal as i32),
+        None => tiger_protocol::abi::wait_status_exit(raw.clamp(0, 255) as i32),
+    }
+}
+
 /// `GETRANDOM(buffer, length, flags)`: fills the buffer with secure random
 /// bytes. At most [`crate::random::MAX_REQUEST`] bytes per call, no flags;
 /// `EAGAIN` if the generator has not been seeded.
@@ -2647,6 +2904,79 @@ pub fn frames_by_task() -> Vec<(u64, String, usize)> {
 /// Open descriptions and pipes, for `/sys/files`. Best effort like
 /// [`frames_by_task`]: a caller that already holds the scheduler lock gets a
 /// placeholder instead of a deadlock.
+static KT_COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn kt_work_0() {
+    KT_COUNTS[0].fetch_add(1, Ordering::SeqCst);
+    ksched::sleep_kernel_ms(5);
+    KT_COUNTS[0].fetch_add(1, Ordering::SeqCst);
+}
+
+fn kt_work_1() {
+    KT_COUNTS[1].fetch_add(1, Ordering::SeqCst);
+    ksched::sleep_kernel_ms(2);
+    KT_COUNTS[1].fetch_add(1, Ordering::SeqCst);
+}
+
+fn kt_work_reuse() {
+    KT_COUNTS[2].fetch_add(1, Ordering::SeqCst);
+}
+
+/// Boot self-test of the general kernel-thread pool: two threads start, sleep,
+/// wake, return and are joined; a retired slot is then reused. It also proves
+/// the guarded stacks are registered with the page-fault diagnostics. Running
+/// at boot means a regression fails loudly rather than surfacing later as a
+/// mysterious hang inside a driver.
+pub fn kernel_thread_selftest() {
+    let first = spawn_worker("ktest-a", kt_work_0).expect("kernel-thread pool exhausted at boot");
+    let second = spawn_worker("ktest-b", kt_work_1).expect("kernel-thread pool exhausted at boot");
+    assert!(join_worker(first, 3_000), "kernel thread ktest-a did not finish");
+    assert!(join_worker(second, 3_000), "kernel thread ktest-b did not finish");
+    assert_eq!(KT_COUNTS[0].load(Ordering::SeqCst), 2, "ktest-a did not sleep and resume");
+    assert_eq!(KT_COUNTS[1].load(Ordering::SeqCst), 2, "ktest-b did not sleep and resume");
+    for slot in 0..MAX_KERNEL_WORKERS {
+        let guard = crate::arch::stack::thread_stack(slot).expect("thread stack pool").guard_base();
+        assert!(crate::arch::stack::is_guard_page(guard), "kernel thread stack {slot} has no registered guard page");
+    }
+    let reused = spawn_worker("ktest-reuse", kt_work_reuse).expect("retired kernel-thread slot was not reusable");
+    assert!(join_worker(reused, 3_000), "reused kernel thread did not finish");
+    assert_eq!(KT_COUNTS[2].load(Ordering::SeqCst), 1);
+    crate::log::info!(
+        "selftest",
+        "kernel threads: ok (spawn, sleep/wake, exit, join and slot reuse on {} guarded stacks)",
+        MAX_KERNEL_WORKERS
+    );
+    crate::sysinfo::record_selftest("kernel-threads", "spawn, sleep/wake, exit, join and slot reuse on guarded static stacks");
+}
+
+/// One line per live process and its kernel-enforced class, for `/sys/sandbox`.
+/// A test can therefore verify confinement by reading the same state the kernel
+/// uses, instead of trusting a log line from the application under test.
+pub fn sandbox_text() -> String {
+    let Some(s) = SCHEDULER.get().and_then(|s| s.try_lock()) else {
+        return "unavailable\n".to_string();
+    };
+    let mut text = String::from("PID CLASS ROOT FRAMES LIMIT THREADS\n");
+    for task in s.tasks.iter().filter(|t| t.leader && t.space.is_some() && !matches!(t.state, State::Terminated(_))) {
+        let space = task.space.as_ref().unwrap();
+        match &task.sandbox {
+            Some(policy) => {
+                text += &format!(
+                    "{} restricted {} {} {} {} {}\n",
+                    task.pid,
+                    policy.root,
+                    space.committed_frames(),
+                    space.frame_quota(),
+                    task.live_threads,
+                    policy.thread_limit
+                )
+            }
+            None => text += &format!("{} trusted - {} - {} -\n", task.pid, space.committed_frames(), task.live_threads),
+        }
+    }
+    text
+}
+
 pub fn files_text() -> String {
     let Some(s) = SCHEDULER.get().and_then(|s| s.try_lock()) else {
         return "unavailable

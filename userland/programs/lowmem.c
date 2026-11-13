@@ -197,7 +197,7 @@ int main(int argc, char **argv)
         CHECK(read(sp[0], ready, sizeof ready - 1) > 0 && strncmp(ready, "ready", 5) == 0); /* it is running */
         CHECK(kill(sleeper, 9) == 0);
         int status = 0;
-        CHECK(waitpid(sleeper, &status, 0) == sleeper && WEXITSTATUS(status) == 137);
+        CHECK(waitpid(sleeper, &status, 0) == sleeper && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
     }
     close(sp[0]);
 
@@ -208,14 +208,14 @@ int main(int argc, char **argv)
     /* Give it all back. */
     if (oom) {
         int status = 0;
-        CHECK(waitpid(oom_pid, &status, 0) == oom_pid && WEXITSTATUS(status) == 137);
+        CHECK(waitpid(oom_pid, &status, 0) == oom_pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
     }
     for (int i = 0; i < hog_count; i++) {
         tiger_syscall(TIGER_SYS_KILL_28, hogs[i], 0, 0, 0);
     }
     for (int i = 0; i < hog_count; i++) {
         int status = 0;
-        CHECK(waitpid(hogs[i], &status, 0) == hogs[i] && WEXITSTATUS(status) == 137);
+        CHECK(waitpid(hogs[i], &status, 0) == hogs[i] && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
         close(pipes[i]);
     }
     usleep(300000); /* the desktop reclaims the address spaces shortly after */
