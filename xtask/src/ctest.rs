@@ -156,7 +156,10 @@ pub fn run(opts: &Options) -> Result<()> {
     println!("C toolchain: {}", toolchain.describe());
     let libc = cbuild::build_libc(&toolchain)?;
     let programs = cbuild::build_programs(&toolchain, &libc)?;
-    let mut extra: Vec<(String, PathBuf)> = programs;
+    // The C++ ABI acceptance program is exercised by `firefox-runtime` at its
+    // larger runtime memory budget; keeping its exception tables out of this
+    // image preserves the 128 MiB base payload budget.
+    let mut extra: Vec<(String, PathBuf)> = programs.into_iter().filter(|(name, _)| name != "c-rt-cxx").collect();
     extra.extend(crate::cports::build_all(&toolchain, &libc)?);
     // Genuine Mozilla NSPR is part of the normal C gate: the guest runs its own
     // NSPR test executable, and the host reads the guest's summary line.

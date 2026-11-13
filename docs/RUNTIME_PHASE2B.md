@@ -108,13 +108,17 @@ rather than assuming glibc `ld.so` compatibility.
 - `cargo xtask test` — PASS.
 - `cargo xtask firefox-runtime --tcg --mem 1024` — PASS, 7 programs, 125 checks.
 - `cargo xtask bootlimit` — PASS, 7 checks, including the 128 MiB budget image.
+- `cargo xtask ctest --tcg` — PASS, 63 checks over two boots (512 MiB test image;
+  `rt-cxx` is excluded from this image so its exception tables do not consume the
+  128 MiB base payload budget; the runtime suite still runs it at 1024 MiB).
+- `cargo xtask nspr --run --tcg` — PASS, 28 checks, genuine Mozilla NSPR 4.35.
 - `cargo xtask smoke --mem 128 --tcg --release` — 78 checks, 1 failure: the
   second-boot persistence scenario timed out waiting for `userspace: verified`
   (kernel diagnostic: workers/fault/GUI/platform true, `preemption=Unfair`);
   the desktop itself booted.
 - `cargo xtask smoke --mem 128 --tcg` (debug kernel) — Limine does not load the
   debug boot payload at 128 MiB (no kernel serial output). Release boots.
-- NSPR/apps/UX/networking/diskfull/browser gates were not re-run in this pass.
+- apps/UX/networking/diskfull/browser gates were not re-run in this pass.
 
 ## Outstanding phase 2 blockers
 
