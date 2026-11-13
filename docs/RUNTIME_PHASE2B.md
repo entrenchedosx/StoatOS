@@ -93,14 +93,34 @@ Fetch command (the source tree is ignored under `build/`):
 
 `cargo xtask firefox-runtime` fails explicitly if that tree is absent.
 
-## Mozilla — BLOCKED / NOT IMPLEMENTED
+## Mozilla — BLOCKED (configure probe only)
 
-No modern Mozilla source revision was fetched or compiled in this pass. The only
-Mozilla tree present is the obsolete Firefox 52.9.0esr Python 2 build. NSPR 4.35
-remains the genuine Mozilla C library exercised by the existing `nspr` gate.
-Gecko and SpiderMonkey have **not** executed on TigerOS. A modern probe must
-identify its Rust `std` and C++ requirements against the partial platform above
-rather than assuming glibc `ld.so` compatibility.
+A modern probe used `mozilla/gecko-dev` commit `5836a062726f715fda621338a17b51aff30d0a8c`
+(2025-07-08), sparse-checked out to `js/src`, `js/public`, `mfbt`, `config`,
+`build`, `python` and `third_party/python` (about 583 MiB). No Gecko or
+SpiderMonkey binary was produced and neither engine executed.
+
+Exact configure sequence on the host:
+
+1. Unpatched `build/autoconf/config.sub` rejects `x86_64-unknown-tigeros`:
+   `Invalid configuration ... OS 'tigeros' not recognized`.
+2. After adding `tigeros*` to `config.sub`, `build/moz.configure/init.configure`
+   rejects it: `Unknown OS: tigeros`.
+3. After adding a canonical `TigerOS` branch there, mozbuild rejects the value:
+   `'TigerOS' is not a valid value for Kernel` (the `OS` and `Kernel` enums and
+   their preprocessor tables in `mozbuild/configure/constants.py` need entries).
+4. With those local probe entries added, configure reaches the compiler check and
+   stops with `Target C compiler target kernel (unknown) does not match --target
+   kernel (TigerOS)`: clang maps `--target=x86_64-tigeros` but does not predefine
+   `__TigerOS__`, and the TigerOS freestanding target is `x86_64-unknown-none-elf`,
+   not the `x86_64-tigeros` triple Gecko derives.
+
+So the first real port task is a supported clang target triple and predefined OS
+macro (plus matching Rust target plumbing), not a source-level compile fix. These
+changes were made only in the ignored `build/ext/gecko-dev` probe tree and are not
+part of the TigerOS commit. The Rust `std` and C++ ABI requirements above were not
+reached. NSPR 4.35 remains the genuine Mozilla C library exercised by the existing
+`nspr` gate.
 
 ## Regression evidence
 
@@ -112,13 +132,24 @@ rather than assuming glibc `ld.so` compatibility.
   `rt-cxx` is excluded from this image so its exception tables do not consume the
   128 MiB base payload budget; the runtime suite still runs it at 1024 MiB).
 - `cargo xtask nspr --run --tcg` — PASS, 28 checks, genuine Mozilla NSPR 4.35.
+- `cargo xtask apps --tcg` — PASS, 52 checks (install, launch, update, uninstall,
+  reboot persistence).
+- `cargo xtask browser --tcg` — PASS, 59 checks (HTTP/HTTPS, certificates,
+  redirect, profile persistence, relaunch).
+- `cargo xtask nettest --tcg` — PASS, 7 checks (ICMP, DNS, TCP, HTTP).
+- `cargo xtask ux --tcg` — PASS, 135 checks.
+- `cargo xtask diskfull --tcg` — PASS, 30 checks.
+- `cargo xtask disk-fault --tcg` — PASS, 151 checks.
+- `cargo xtask gui-fault --tcg` — 47 checks; first run timed out waiting for the
+  stress probe's child window under Full Glass (20 s), clean retry passed 47/47.
+  This is TCG timing, not an ABI failure; it remains a flaky gate.
 - `cargo xtask smoke --mem 128 --tcg --release` — 78 checks, 1 failure: the
   second-boot persistence scenario timed out waiting for `userspace: verified`
   (kernel diagnostic: workers/fault/GUI/platform true, `preemption=Unfair`);
   the desktop itself booted.
 - `cargo xtask smoke --mem 128 --tcg` (debug kernel) — Limine does not load the
   debug boot payload at 128 MiB (no kernel serial output). Release boots.
-- apps/UX/networking/diskfull/browser gates were not re-run in this pass.
+- `smoke02`, `interactions` and `bootstress` were not run in this pass.
 
 ## Outstanding phase 2 blockers
 
@@ -127,6 +158,8 @@ rather than assuming glibc `ld.so` compatibility.
 2. Loader symbol versioning/GNU hash/`PT_INTERP` decision and constructor/destructor
    ordering beyond the current in-process model.
 3. SQLite durability across a real reboot and cross-process locking tests.
-4. Modern Mozilla build probe and actual Gecko/SpiderMonkey execution.
-5. Full regression matrix (apps, UX, browser, networking, diskfull, fault
-   injection) and the debug-kernel 128 MiB boot payload.
+4. A first-class clang target triple and OS predefine for TigerOS, then Gecko
+   configure support (`config.sub`, mozbuild OS/Kernel enums) and an actual
+   SpiderMonkey/Gecko build and execution.
+5. Remaining regression work: `smoke02`, `interactions`, `bootstress`, the
+   second-boot 128 MiB smoke timeout, and the debug-kernel 128 MiB payload.
