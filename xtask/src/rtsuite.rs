@@ -25,10 +25,10 @@ pub struct Options {
 }
 
 /// Test sources whose `rt_check` calls define the expected PASS lines.
-const TEST_SOURCES: &[&str] = &["userland/dynprograms", "userland/programs/rt"];
+const TEST_SOURCES: &[&str] = &["userland/dynprograms", "userland/programs/rt", "userland/rust/rt-rust/src"];
 
 /// Programs started by `rt-runner` (static) in addition to the dynamic ones.
-const STATIC_TESTS: &[&str] = &["rt-libm", "rt-posix"];
+const STATIC_TESTS: &[&str] = &["rt-cxx", "rt-libm", "rt-posix"];
 
 fn evidence_dir() -> PathBuf {
     util::build_dir().join("firefox-runtime")
@@ -83,7 +83,7 @@ fn expected_checks() -> Result<Vec<String>> {
             }
         }
         files.sort();
-        for file in files.iter().filter(|f| f.extension().is_some_and(|e| e == "c" || e == "cpp")) {
+        for file in files.iter().filter(|f| f.extension().is_some_and(|e| e == "c" || e == "cpp" || e == "rs")) {
             let text = std::fs::read_to_string(file)?;
             let mut rest = text.as_str();
             while let Some(at) = rest.find("rt_check(\"") {
@@ -181,6 +181,8 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut names = vec!["rt-runner".to_string()];
     names.extend(STATIC_TESTS.iter().map(|s| s.to_string()));
     programs.extend(cbuild::build_named(&toolchain, &libc, STATIC_TESTS)?);
+    programs.push(("c-rust-std".to_string(), cbuild::build_rust_std(&toolchain, &libc)?));
+    programs.push(cbuild::build_sqlite(&toolchain, &libc)?);
     let dynamic = cbuild::build_dynamic(&toolchain, &libc)?;
     programs.extend(dynamic.programs.iter().cloned());
 
@@ -195,6 +197,10 @@ pub fn run(opts: &Options) -> Result<()> {
     // A perfectly valid library in a writable directory: it must still be refused.
     resources.push(("/tmp/libplug.so".into(), std::fs::read(&plug.1)?));
 
+    // The runtime suite boots with a larger guest (1 GiB by default), so the
+    // 128 MiB Limine payload ceiling does not apply to this image. The base OS
+    // image remains under the limit and is checked by its own gates.
+    crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let expected = expected_checks()?;
     println!("firefox-runtime suite: {} MiB guest, {} test programs, {} checks", opts.memory_mib, programs.len() - 1, expected.len());
     let image = crate::build_image_with_resources(

@@ -18,6 +18,7 @@ struct timezone {
 };
 
 int gettimeofday(struct timeval *restrict result, void *restrict timezone);
+int utimes(const char *path, const struct timeval times[2]);
 
 
 __END_DECLS

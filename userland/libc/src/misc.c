@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 char *strerror(int number)
@@ -68,6 +69,40 @@ int strerror_r(int number, char *buffer, size_t size)
     }
     strcpy(buffer, text);
     return 0;
+}
+
+ssize_t readlink(const char *path, char *buffer, size_t size)
+{
+    (void)path;
+    (void)buffer;
+    (void)size;
+    errno = EINVAL;
+    return -1;
+}
+
+int fchmod(int fd, mode_t mode)
+{
+    (void)fd;
+    (void)mode;
+    errno = ENOSYS;
+    return -1;
+}
+
+int utimes(const char *path, const struct timeval times[2])
+{
+    (void)path;
+    (void)times;
+    errno = ENOSYS;
+    return -1;
+}
+
+int fchown(int fd, uid_t owner, gid_t group)
+{
+    (void)fd;
+    (void)owner;
+    (void)group;
+    errno = ENOSYS;
+    return -1;
 }
 
 char *setlocale(int category, const char *locale)
