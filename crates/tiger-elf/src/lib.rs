@@ -109,7 +109,10 @@ pub fn parse(data: &[u8]) -> Result<Executable<'_>, Error> {
     for i in 0..count {
         let ph = table + i * 56;
         let kind = u32_at(data, ph)?;
-        if kind == 2 || kind == 3 {
+        // PT_INTERP is refused: the kernel never launches an interpreter. A
+        // PT_DYNAMIC segment is only data inside a writable LOAD segment; the
+        // in-process dynamic linker (userland/libc/src/dlfcn.c) consumes it.
+        if kind == 3 {
             return Err(Error::Unsupported);
         }
         if kind == 0x6474_e551 {
@@ -330,6 +333,19 @@ mod tests {
         let tls = e.tls.unwrap();
         assert_eq!((tls.vaddr, tls.memory_size, tls.align), (0x60_0000, 24, 16));
         assert_eq!(tls.data, &[0u8; 8]);
+    }
+
+    #[test]
+    fn pt_dynamic_is_data_but_pt_interp_is_refused() {
+        // A dynamically linked executable carries PT_DYNAMIC inside a LOAD
+        // segment; the in-process dynamic linker consumes it, so the kernel
+        // loader accepts it. An interpreter request is never honoured.
+        let mut b = image();
+        b[56..58].copy_from_slice(&2u16.to_le_bytes());
+        b[120..124].copy_from_slice(&2u32.to_le_bytes());
+        assert!(parse(&b).is_ok());
+        b[120..124].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(parse(&b).unwrap_err(), Error::Unsupported);
     }
 
     #[test]

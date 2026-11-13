@@ -16,6 +16,10 @@ extern void (*__init_array_end[])(void);
 extern void (*__fini_array_start[])(void);
 extern void (*__fini_array_end[])(void);
 
+/* Present only in programs that link the dynamic loader (dlfcn.c). */
+extern void __tiger_dl_init_main(void) __attribute__((weak));
+extern void __tiger_dl_fini(void) __attribute__((weak));
+
 static void run_init_array(void)
 {
     for (void (**entry)(void) = __init_array_start; entry < __init_array_end; entry++) {
@@ -40,6 +44,9 @@ _Noreturn void __tiger_start(long *sp)
     int argc = (int)sp[0];
     char **argv = (char **)(sp + 1);
     environ = argv + argc + 1;
+    if (__tiger_dl_init_main) {
+        __tiger_dl_init_main(); /* load and bind DT_NEEDED libraries before any constructor */
+    }
     run_init_array();
     exit(main(argc, argv, environ));
 }
@@ -100,6 +107,9 @@ _Noreturn void exit(int status)
         __cxa_finalize(NULL); /* destructors of C++ statics */
     }
     run_fini_array();
+    if (__tiger_dl_fini) {
+        __tiger_dl_fini();
+    }
     __stdio_flush_all();
     __tiger_exit(status);
 }

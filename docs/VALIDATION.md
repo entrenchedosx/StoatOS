@@ -1044,3 +1044,38 @@ while 3584 KiB boots. The declared budget is therefore lowered to 3328 KiB (512 
 boots still pass, but the reduced headroom is unexplained in detail and is a Phase 2 investigation item (the
 static guarded kernel-thread stacks and sandbox state enlarged the boot image; the exact Limine placement effect
 was not isolated).
+
+## Firefox runtime suite (Phase 2, ABI 1.14, 13 November 2026)
+
+Command: `cargo xtask firefox-runtime --mem 1024` (debug kernel, QEMU auto accelerator, 1024 MiB). Final result:
+**PASS, 95 guest checks, 99 harness rows, 0 failures**; programs `dyntest` (38), `rt-libm` (30), `rt-posix` (27). Evidence:
+`build/firefox-runtime/{result.txt,guest-lines.txt,serial.log}`. Preserved first-run failures: three runs where the whole
+`rt-libm` program timed out (the compiler had turned the `|x| >= 0.5` branch of `asin` into `jmp .`, because `sqrt`
+lowered to a call to itself; fixed with `-fno-math-errno` and by making `cbuild` rebuild when its own flags change) and
+one run with `libm-rounding-modes` failing, split into isolated checks afterwards. Suite regression gates for this phase are
+recorded in the section below as they were run.
+
+### Phase 2 regression matrix (13 November 2026, tree with the Phase 2 changes, QEMU 11.1 on Windows)
+
+All commands exactly as run; every one exited 0 on the final tree unless a first-run failure is listed.
+
+| Gate | Result |
+| --- | --- |
+| `cargo xtask lint` | clean (rustfmt, clippy `-D warnings` for host crates, kernel, userspace). First two runs failed on formatting, a clippy `cloned_ref_to_slice_refs` and a doc-list indentation in `filelock.rs`; fixed. |
+| `cargo xtask test` | pass |
+| `cargo xtask ctest --mem 512` / `--mem 128` / `--release --mem 512` | 63 checks, 0 failures each. **First run of 512 and 128 failed** two checks (`abi-info`, `arguments-environment-cwd`): `runner.c` hard-codes the ABI minor and it had moved 13 → 14; the test was updated, nothing else changed. |
+| `cargo xtask firefox-foundation --tcg --mem 1024` | 24 checks, 0 failures, run twice. **First run failed `ff-stress`** ("kernel reports every wave child"): a timing race that predates this phase (a wave child can exit before the parent counts them). Fixed by gating the children on a pipe; two consecutive passes afterwards. |
+| `cargo xtask firefox-runtime` (auto accelerator, and `--tcg`) | 95 guest checks, 99 harness rows, 0 failures, both configurations; also passed inside the matrix run. |
+| `cargo xtask nspr --run` | NSPR 4.35 `pass=28 fail=0`, rebuilt against the new libc (`-fno-math-errno`, new headers). The NSPR guest test still uses the old `dlfcn` probe path; it was not re-linked against the new loader. |
+| `smoke`, `smoke02`, `ux`, `interactions`, `apps`, `sdk`, `browser`, `diskfull`, `nettest`, `gui-fault`, `disk-fault` | pass |
+| `smoke --tcg --fault pagefault` / `stack-overflow` / `oom` | pass |
+| `cargo xtask bootlimit` | 7 checks, 0 failures: a 3328 KiB initramfs (the budget) still boots at 128 MiB. |
+
+Not run: `perf`, `dnd`, `bootstress`, `stress`, `visual`, `shots`; there is no separate "productivity" command in this
+tree. A mistyped `run --headless --fault pagefault` entry in the first batch was stopped by hand and re-run correctly
+as `smoke --tcg --fault pagefault`. Nothing was verified on WHPX or real hardware.
+
+Boot payload (product image): kernel 9819 KiB (boot ELF 2395 KiB), initramfs 2474 KiB, boot payload 4869 KiB. The
+unexplained Limine headroom regression recorded in docs/BOOT_MEMORY.md was **not investigated** in this phase; no
+applications or libraries were added to the initramfs (shared libraries are only in the test image), and the existing
+budget scenario still passes.

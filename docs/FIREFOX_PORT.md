@@ -77,7 +77,7 @@ was defined to bypass a platform check, and no Mozilla test was reported as pass
 | Genuine NSPR runtime | NSPR 4.35 linked and 28/28 guest checks pass | GUEST-VERIFIED |
 | libc interfaces used by NSPR | Implemented and exercised by NSPR | GUEST-VERIFIED |
 | C++ exceptions/RTTI/unwinding | Not implemented; libc++ built without them | NOT IMPLEMENTED |
-| Dynamic linker, shared objects, dynamic TLS, `dlopen` | Static linkage only; `dlopen` is a stub sufficient for NSPR's probe | NOT IMPLEMENTED |
+| Dynamic linker, shared objects, dynamic TLS, `dlopen` | In-process ELF64 linker (docs/DYNAMIC_LINKING.md): shared objects, `dlopen`/`dlsym`, TLS GUEST-VERIFIED in `dyntest`; no `PT_INTERP`/PIE. NSPR's own tests have not been re-linked against it yet (NSPR still builds with the old stub) | PARTIAL |
 | libm | Only a small subset exists | PARTIAL |
 | Wide characters, locale, iconv | Not implemented | NOT IMPLEMENTED |
 | SpiderMonkey target configuration | Source present, no target mapping or configure | NOT STARTED |
@@ -115,3 +115,9 @@ was defined to bypass a platform check, and no Mozilla test was reported as pass
 | Gecko compilation/execution | NOT STARTED |
 | Firefox frontend and desktop launcher | NOT STARTED |
 | Full Firefox acceptance tests | NOT RUN |
+
+## Phase 2 update (13 November 2026)
+
+See docs/RUNTIME_PHASE2.md for the status of every runtime area. In short: dynamic linking, a real libm, advisory file
+locks and the POSIX gaps are guest-verified by `cargo xtask firefox-runtime`; C++ exceptions/unwinding and Rust `std`
+are **not implemented** and their exact blockers are listed there; no Mozilla source was compiled in this phase.

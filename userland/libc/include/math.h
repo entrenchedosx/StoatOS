@@ -2,13 +2,13 @@
 #define _MATH_H
 
 /*
- * TigerOS has no math library yet. This header gives:
- *  - the classification macros and constants (printf, scanf and strtod need them),
- *  - fabs, sqrt and copysign as inline functions over the compiler builtins, which
- *    the CPU implements with single instructions (they are real, not stubs),
- *  - declarations of the rest of the C99 functions, so that C++ headers such as
- *    <cmath> compile. These have NO definitions: a program that calls one fails to
- *    link instead of getting a wrong answer.
+ * libm: the double and float functions come from musl 1.2.5 (MIT, vendored in
+ * userland/libm, see docs/LIBM.md); fabs, sqrt and copysign are inline over the
+ * compiler builtins. The long double variants are declared (C++ headers need
+ * them) but NOT defined: a program that calls one fails to link. Results are
+ * correctly handled for NaN, infinities and signed zeros; floating-point
+ * exceptions are raised in MXCSR (<fenv.h>) and errno is not set
+ * (math_errhandling is MATH_ERREXCEPT).
  */
 #ifdef __cplusplus
 extern "C" {
@@ -21,6 +21,17 @@ extern "C" {
 #define NAN __builtin_nanf("")
 #define M_PI 3.14159265358979323846
 #define M_E 2.7182818284590452354
+#define M_LOG2E 1.4426950408889634074
+#define M_LOG10E 0.43429448190325182765
+#define M_LN2 0.69314718055994530942
+#define M_LN10 2.30258509299404568402
+#define M_PI_2 1.57079632679489661923
+#define M_PI_4 0.78539816339744830962
+#define M_1_PI 0.31830988618379067154
+#define M_2_PI 0.63661977236758134308
+#define M_2_SQRTPI 1.12837916709551257390
+#define M_SQRT2 1.41421356237309504880
+#define M_SQRT1_2 0.70710678118654752440
 
 #define FP_NAN 0
 #define FP_INFINITE 1
@@ -31,7 +42,7 @@ extern "C" {
 #define FP_ILOGBNAN (-2147483647 - 1)
 #define MATH_ERRNO 1
 #define MATH_ERREXCEPT 2
-#define math_errhandling 0
+#define math_errhandling MATH_ERREXCEPT
 
 typedef float float_t;
 typedef double double_t;
@@ -87,6 +98,23 @@ double remquo(double, double, int *); float remquof(float, float, int *); long d
 double fma(double, double, double); float fmaf(float, float, float); long double fmal(long double, long double, long double);
 double nan(const char *); float nanf(const char *); long double nanl(const char *);
 double nexttoward(double, long double); float nexttowardf(float, long double); long double nexttowardl(long double, long double);
+
+void sincos(double, double *, double *);
+void sincosf(float, float *, float *);
+double exp10(double);
+float exp10f(float);
+double lgamma_r(double, int *);
+float lgammaf_r(float, int *);
+double j0(double); double j1(double); double jn(int, double);
+double y0(double); double y1(double); double yn(int, double);
+double scalb(double, double);
+float scalbf(float, float);
+float j0f(float); float j1f(float); float jnf(int, float);
+float y0f(float); float y1f(float); float ynf(int, float);
+double significand(double); float significandf(float);
+int finite(double); int finitef(float);
+int __fpclassify(double); int __fpclassifyf(float); int __signbit(double); int __signbitf(float);
+extern int signgam;
 
 #ifdef __cplusplus
 }

@@ -31,9 +31,10 @@ __BEGIN_DECLS
 #define F_SETFL 4
 #define FD_CLOEXEC 1
 
-/* POSIX record locking is declared so portable software compiles. The kernel
- * has no record-lock manager, so fcntl(F_SETLK/F_SETLKW) fails with EINVAL
- * instead of reporting a lock that does not exist. */
+/* Advisory record locks (ABI 1.14, FILE_LOCK). Owned by the open file
+ * description and the process; released when the description's last descriptor
+ * closes or the process ends. F_SETLKW is the non-blocking kernel call retried
+ * with a short sleep. l_whence must be SEEK_SET, SEEK_CUR or SEEK_END. */
 #define F_RDLCK 0
 #define F_WRLCK 1
 #define F_UNLCK 2

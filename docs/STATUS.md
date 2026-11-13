@@ -13,6 +13,10 @@ accelerator run falls back to TCG because WHPX access is denied (0x80070005) in 
 session; current changes are **not verified on WHPX or physical hardware**.
 [VALIDATION.md](VALIDATION.md) records the exact configurations and evidence.
 
+## Phase 2 native runtime (13 November 2026)
+
+See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader), libm (musl), advisory file locks (ABI 1.14), `mkstemp`/`pread` and friends are **WORKING** and guest-verified by `cargo xtask firefox-runtime` (95 checks). C++ exceptions/RTTI and Rust `std` are **NOT IMPLEMENTED**. Firefox is not ported.
+
 ## Boot and kernel
 
 | Feature | Status | Evidence / limits |

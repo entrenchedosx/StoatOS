@@ -71,6 +71,13 @@ int creat(const char *path, mode_t mode)
  * F_SETFL changes only O_APPEND and O_NONBLOCK. */
 int fcntl(int fd, int command, ...)
 {
+    if (command == F_GETLK || command == F_SETLK || command == F_SETLKW) {
+        va_list arguments;
+        va_start(arguments, command);
+        struct flock *lock = va_arg(arguments, struct flock *);
+        va_end(arguments);
+        return __record_lock(fd, command, lock);
+    }
     long argument = 0;
     if (command == F_DUPFD || command == F_SETFD || command == F_SETFL) {
         va_list arguments;

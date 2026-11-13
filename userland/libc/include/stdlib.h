@@ -28,6 +28,8 @@ _Noreturn void exit(int status);
 _Noreturn void _Exit(int status);
 int atexit(void (*function)(void));
 char *getenv(const char *name);
+int mkstemp(char *pattern);
+char *mkdtemp(char *pattern);
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
 int putenv(char *entry);

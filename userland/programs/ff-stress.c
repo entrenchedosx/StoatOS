@@ -152,7 +152,7 @@ static void *worker_thread(void *argument)
     return ok ? NULL : (void *)2;
 }
 
-static int child_work(void)
+static int child_work(int gate)
 {
     pthread_t threads[THREADS_PER_CHILD];
     for (int i = 0; i < THREADS_PER_CHILD; i++) {
@@ -177,6 +177,14 @@ static int child_work(void)
     own[64 * 1024 - 1] = 0x88;
     int value = own[0] + own[64 * 1024 - 1];
     munmap((void *)own, 64 * 1024);
+    if (gate >= 0) {
+        /* Stay alive until the parent has counted every wave child: without
+         * this the check "kernel reports every wave child" raced with children
+         * that finished before the parent's third spawn returned. */
+        char byte;
+        (void)read(gate, &byte, 1);
+        close(gate);
+    }
     return value == 0xff ? 0 : 6;
 }
 
@@ -218,7 +226,7 @@ static volatile int cow_page = 1;
 int main(int argc, char **argv)
 {
     if (argc >= 2 && strcmp(argv[1], "work") == 0) {
-        return child_work();
+        return child_work(argc >= 3 ? atoi(argv[2]) : -1);
     }
     if (argc >= 2 && strcmp(argv[1], "stream") == 0) {
         return child_stream(atoi(argv[2]));
@@ -267,16 +275,21 @@ int main(int argc, char **argv)
     int spawn_count = 0;
     for (int wave = 0; wave < WAVES; wave++) {
         pid_t children[CHILDREN_PER_WAVE];
+        int gate[2];
+        check(pipe(gate) == 0, "wave gate pipe");
+        struct tiger_fd_map gate_map[1] = {{.child = 3, .parent = gate[0]}};
         for (int c = 0; c < CHILDREN_PER_WAVE; c++) {
-            char *argv_child[] = {(char *)CHILD, "work", NULL};
+            char *argv_child[] = {(char *)CHILD, "work", "3", NULL};
             long long started = now_us();
-            children[c] = tiger_spawnv(CHILD, argv_child, env, "/tmp", NULL, 0);
+            children[c] = tiger_spawnv(CHILD, argv_child, env, "/tmp", gate_map, 1);
             long long ended = now_us();
             check(children[c] > 0, "spawn wave child");
             spawn_samples[spawn_count++] = ended - started;
         }
+        close(gate[0]);
         int live = process_count_named("c-ff-stress");
         check(live == processes_before + CHILDREN_PER_WAVE, "kernel reports every wave child");
+        close(gate[1]); /* releases the children: their gate read returns EOF */
         int reaped = 0;
         while (reaped < CHILDREN_PER_WAVE) {
             int status = 0;

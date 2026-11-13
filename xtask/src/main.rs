@@ -6,6 +6,7 @@
 mod cbuild;
 mod cports;
 mod ctest;
+mod elfinspect;
 mod ffoundation;
 mod gui_fault;
 mod image;
@@ -15,6 +16,7 @@ mod nettest;
 mod nspr;
 mod prune;
 mod qemu;
+mod rtsuite;
 mod scenario;
 mod scenario02;
 mod scenario03;
@@ -57,9 +59,11 @@ COMMANDS:
     users       Build standalone Rust userspace ELF applications
     fetch-libcxx  Fetch the pinned LLVM libc++ sources (about 50 MiB) used for C++ programs
     cbuild      Build the C library and C programs with clang and lld
+    elf-inspect Report how TigerOS would load an ELF (--path file): type, needed libraries, relocations, TLS, refusals
     cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
     firefox-foundation  Boot QEMU and run the kernel/browser-foundation guest suite (--mem, default 1024)
+    firefox-runtime  Boot QEMU and run the phase 2 native runtime suite: dynamic linking, libc, libm (--mem, default 1024)
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
@@ -207,6 +211,7 @@ fn real_main() -> Result<()> {
             }
         }),
         "cbuild" => cbuild::run(),
+        "elf-inspect" => elfinspect::run(opts.native_path.as_deref().ok_or("elf-inspect needs --path <file>")?),
         "fetch-libcxx" => cbuild::fetch_libcxx(),
         "cports" => cports::run(),
         "nettest" => nettest::run(&nettest::Options {
@@ -227,6 +232,12 @@ fn real_main() -> Result<()> {
             tcg: opts.tcg,
             // Deliberately larger than the 128 MiB product boot: the suite fills
             // a content-process quota and runs repeated multi-process waves.
+            memory_mib: opts.memory_mib.unwrap_or(1024),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
+        "firefox-runtime" => rtsuite::run(&rtsuite::Options {
+            release: opts.release,
+            tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(1024),
             data_mib: opts.data_mib.unwrap_or(128),
         }),

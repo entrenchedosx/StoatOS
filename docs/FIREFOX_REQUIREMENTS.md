@@ -5,8 +5,8 @@ port.** It covers all seven phases, not only the phase that produced it. Later
 development sessions must update the affected rows, with evidence, rather than
 starting a new checklist.
 
-Last updated: 12 November 2026 (Phase 1 — kernel, memory, process, IPC and
-security foundations).
+Last updated: 13 November 2026 (Phase 2 — native runtime: dynamic linking, libm, file
+locking; Rust `std` and C++ exceptions remain open — see `docs/RUNTIME_PHASE2.md`).
 
 ## How to read this
 
@@ -85,7 +85,7 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | PRC-009 | Per-process resource limits | `user.rs` quota, `process.rs` thread/file caps | Frame quota for restricted processes; 128 fds, 64 threads, 128 processes | No `getrlimit`/`setrlimit`, no CPU-time limits, no per-process IPC queue budget | `process.rs` | PARTIAL | `ff-sandbox`, `ff-stress` | — | 1, 6 |
 | THR-001 | Thread create/exit/join | `process.rs` | THREAD_CREATE/EXIT/JOIN/GETTID, private stack and TLS, FPU state, slot reuse | 64 per process | `process.rs` | GUEST-VERIFIED | `threads`, `pthreads`, `platform-demo`, `ff-stress` | — | 1 |
 | THR-002 | Detached threads | libc `pthread` | — | `pthread_detach`, detached-at-create | `userland/libc/src/pthread.c` | MISSING | — | Needed by Gecko thread pools | 2 |
-| THR-003 | Thread-local storage | `process.rs` | Initial-exec `PT_TLS`, per-thread FS base, 16 KiB slots | No dynamic TLS (`__tls_get_addr`), no TLS destructors, no FSGSBASE | `process.rs` | GUEST-VERIFIED | `platform-demo`, `ff-stress` TLS check | Dynamic TLS is required by NSS/Gecko shared libraries | 2 |
+| THR-003 | Thread-local storage | `process.rs` | Initial-exec `PT_TLS`, per-thread FS base, 16 KiB slots | Dynamic TLS for shared libraries now exists (`__tls_get_addr`, GUEST-VERIFIED in `dyntest`; blocks are not freed at thread exit); still no TLS destructors, no FSGSBASE | `process.rs` | GUEST-VERIFIED | `platform-demo`, `ff-stress` TLS check | Dynamic TLS is required by NSS/Gecko shared libraries | 2 |
 | THR-004 | Thread cancellation | — | — | `pthread_cancel`, cleanup handlers, deferred cancellation | — | MISSING | — | — | 2, 7 |
 | THR-005 | Per-thread signal masks and `pthread_kill` | — | Masks are process-wide | Per-thread blocked mask and directed signals | `process/signal.rs` | MISSING | — | NSPR uses thread-directed signalling | 2 |
 | SYNC-001 | Futex | `process.rs` | Wait/wake on aligned words, 64 waiters, timed wait | No PI futex, no robust list | `process.rs` | GUEST-VERIFIED | `platform-demo`, `pthreads` | Robust futexes needed for crash-safe mutexes | 2, 7 |
@@ -114,7 +114,7 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | FS-002 | Durable writes and flush | `fs.rs`, COW FS | Synchronous flush on mutation, `fsync`/`fdatasync`, persistence across reboot | No directory-entry durability model, no torn-write recovery | `fs.rs` | PARTIAL | `persistence-written`, `cachetest` | Crash consistency is a project-level gap | 7 |
 | FS-003 | Users, permissions, ownership | — | A single implicit user; write policy limits userspace to `/home` and `/tmp` | `chmod`/`chown`/`umask`, setuid, ACLs | — | MISSING | — | Profiles and downloads need per-user separation | 7 |
 | FS-004 | Stable file identity | VFS | Path-keyed cache | inode numbers, rename/unlink while mapped, hard links | VFS | MISSING | — | Page-cache identity and `fstat` inode for SQLite (places/history) | 1, 2 |
-| FS-005 | Extended attributes / locking | — | — | `flock`, `fcntl` locks, xattrs | — | MISSING | — | Firefox profile locking (`lock` file) uses `fcntl` locks | 2, 6 |
+| FS-005 | Extended attributes / locking | `kernel/src/process/filelock.rs` | Advisory `fcntl` record locks and `flock` (ABI 1.14): range split, release on close/exit, blocking via libc retry | Mandatory locks, xattrs, inode identity (locks are path-keyed), kernel-side blocking/wakeup | `docs/ABI.md` | PARTIAL | `rt-posix` (GUEST-VERIFIED) | SQLite not yet run | 2, 6 |
 
 ## 6. Networking, TLS and internet infrastructure
 
@@ -145,15 +145,15 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 
 | ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| POSIX-001 | C library | `userland/libc` | Substantial subset: stdio, malloc, strings, file/socket/thread APIs, new ABI 1.13 additions | ISO C/POSIX conformance gaps: locales, wide chars, `iconv`, many math functions, `select` semantics, `syslog` | `userland/libc` | PARTIAL | `ctest` 63 checks, NSPR suite | Ports pull in much more than the current subset | 2 |
-| POSIX-002 | libm | `libc/src/math.c` | `trunc`, `floor`, `ceil`, `round` plus a few helpers | Almost all of libm: `sqrt`, `pow`, `sin`, `exp`, `log`, `fmod`, `nextafter`, etc. | `userland/libc/src/math.c` | PARTIAL | `misc`, `cxxrt` | Gecko's layout and JS numerics need a real libm | 2 |
-| POSIX-003 | C++ runtime | LLVM libc++ 22.1.8, static | Containers, strings, smart pointers, atomics, mutex, virtual dispatch; static constructors/destructors | Exceptions, RTTI/unwinding, iostream, locales, `<filesystem>`, `<random>` | `userland/cxx`, `userland/libc++` build | PARTIAL | `cxxrt` | Gecko uses exceptions and RTTI heavily | 2, 5 |
-| POSIX-004 | Dynamic linking | — | Static ELF only (ET_EXEC) | PIE, shared objects, `dlopen`, dynamic TLS, symbol versioning, lazy binding | ELF loader | MISSING | — | NSS, libxul and many system libs are shared objects or require PIE | 2, 5 |
-| POSIX-005 | Rust target / `std` | — | `no_std` freestanding target for `x86_64-unknown-none`; userspace crates built with a custom spec | A real `x86_64-tigeros` target with `std`, PAL (threads, fs, net, time, env, random), unwinding | — | MISSING | — | Modern Firefox requires Rust components; `std` is the central phase-2 blocker | 2, 5 |
+| POSIX-001 | C library | `userland/libc`, `userland/libm` | Substantial subset plus phase 2: `fcntl` record locks, `flock`, `mkstemp`, `mkdtemp`, `pread`/`pwrite`, `<fenv.h>`, `<endian.h>`, `dlopen` family | Locales, wide chars, `iconv`, `statvfs`, `fchmod`, `realpath`, `readlink`, `syslog`, `pselect`; `pread`/`pwrite` are not atomic (no positional-I/O syscall) | `userland/libc/src/{flock,tempfile,fenv,dlfcn}.c` | PARTIAL | `ctest`, NSPR suite, `rt-posix` (27 checks) | Ports pull in more than this subset | 2 |
+| POSIX-002 | libm | `userland/libm` (musl 1.2.5, vendored) | All double and float C99 functions listed in `docs/LIBM.md`; `<fenv.h>` over MXCSR; built with `-fno-math-errno` | `long double` variants (declared, undefined), `<complex.h>`, errno reporting | `docs/LIBM.md` | GUEST-VERIFIED | `rt-libm` 30 checks incl. NaN/inf/±0/subnormals, ULP bounds, exceptions, four rounding modes, 4-thread reproducibility | `long double` for C++ `<cmath>` overloads | 2 |
+| POSIX-003 | C++ runtime | LLVM libc++ 22.1.8, static | Containers, strings, smart pointers, atomics, mutex, virtual dispatch; static constructors/destructors (unchanged in phase 2) | Exceptions, RTTI/unwinding, iostream, locales, `<filesystem>`, `<random>`, `std::thread` guest test not added | `userland/cxx`, `docs/RUNTIME_PHASE2.md` | PARTIAL | `cxxrt` (pre-existing) | Needs libunwind + libcxxabi + `.eh_frame` handling (RUNTIME_PHASE2.md) | 2, 5 |
+| POSIX-004 | Dynamic linking | `userland/libc/src/dlfcn.c`, `crates/tiger-elf` | In-process ELF64 linker: shared objects, `DT_NEEDED` chain, `RELATIVE/64/GLOB_DAT/JUMP_SLOT/COPY/DTPMOD64/DTPOFF64`, general-dynamic TLS, constructors/destructors, `dlopen/dlsym/dlclose/dlerror` with refcounts, search restricted to `/lib` and `/usr/lib`, 12 hostile-input rejections | **No `PT_INTERP` / `ld-tigeros.so`**; no PIE executables; no `dl_iterate_phdr`/`dladdr`; no lazy binding, symbol versioning, `DT_GNU_HASH`, IFUNC, initial-exec TLS in libraries; no shared library pages between processes | `docs/DYNAMIC_LINKING.md` | GUEST-VERIFIED (within stated limits) | `dyntest` 38 checks | PIE/`PT_INTERP` for stock dynamic ELF; unwinder needs `dl_iterate_phdr` | 2, 5 |
+| POSIX-005 | Rust target / `std` | `userland/rust/x86_64-unknown-tigeros.json` | Custom target spec (static ET_EXEC, SSE2, no red zone, panic=abort, local-exec TLS, W^X-safe linker flags); `core`+`alloc`+`compiler_builtins` build and link for it with `-Zbuild-std` (needs `RUSTC_BOOTSTRAP=1` on the stable 1.99.1 toolchain) | Everything for `std`: `sys/pal/tigeros` patch set, libc shim, a pinned nightly decision; no Rust program was executed in the guest | `docs/RUNTIME_PHASE2.md` | COMPILED ONLY (core/alloc); `std` BLOCKED | none in guest | Platform layer patch set; unwinding is blocked on POSIX-008 | 2, 5 |
 | POSIX-006 | pthreads | libc | create/join/exit, mutex (3 kinds), condvar, once, keys, rwlock, barrier, spin, semaphore, TLS | Detach, cancel, process-shared objects, robust mutexes, per-thread signals | `userland/libc/src/pthread.c` | PARTIAL | `pthreads`, `pthread_exit` | — | 2 |
 | POSIX-007 | `select` and readiness compatibility | libc | `select` implemented over poll; poll/epoll native | `pselect`, signal masks | `userland/libc/src/select.c` | PARTIAL | NSPR tests | — | 2 |
-| POSIX-008 | C++ exceptions and unwinding | — | — | `__cxa_throw`, `.eh_frame`/`.gcc_except_table` unwinder, `_Unwind_*`, TLS-based exception state | — | MISSING | — | Required for Gecko/SpiderMonkey error paths | 2, 5 |
-| POSIX-009 | System call surface for ports | ABI 1.13 | 116 calls; fork/exec/wait4/madvise/sandbox/entropy/status | `mremap`, `getrlimit`, `sigaltstack`, `sigpending`, `sigsuspend`, `timerfd`, `signalfd`, `preadv/pwritev`, `getdents64` (readdir exists), `futex` robust list | `docs/ABI.md` | PARTIAL | `ctest`, `firefox-foundation` | Grown from real port requirements, not from POSIX name-matching | 2 |
+| POSIX-008 | C++ exceptions and unwinding | — | — | `libunwind` sources (not fetched), `libcxxabi`, `.eh_frame` retention, `dl_iterate_phdr`, per-thread exception globals | `docs/RUNTIME_PHASE2.md` | NOT IMPLEMENTED | — | Required for Gecko/SpiderMonkey error paths | 2, 5 |
+| POSIX-009 | System call surface for ports | ABI 1.14 | 117 calls; adds `FILE_LOCK` (116) | `mremap`, `getrlimit`, `sigaltstack`, `sigpending`, `sigsuspend`, `timerfd`, `signalfd`, `preadv/pwritev`, positional I/O, `statvfs`, robust futex | `docs/ABI.md` | PARTIAL | `ctest`, `firefox-foundation`, `rt-posix` | Grown from real port requirements, not from POSIX name-matching | 2 |
 | POSIX-010 | Time zone / locale data | — | UTC only | `TZ`, `localtime`, locale collation | — | MISSING | — | Intl in SpiderMonkey/Firefox | 2, 5 |
 
 ## 9. Mozilla dependencies and platform adaptation (phase 5)
@@ -213,6 +213,15 @@ gui-fault (47), disk-fault (151), visual (5) and the three fault injections (8 c
 budget that still boots at 128 MiB from 6656 KiB to 3328 KiB (the product initramfs is about 2.5 MiB;
 the 128 MiB product boot still passes). This headroom loss is a Phase 2 investigation item, not a
 claim that 128 MiB support regressed.
+
+## Phase 2 evidence (13 November 2026)
+
+`cargo xtask firefox-runtime --mem 1024` (debug kernel, QEMU auto accelerator): **PASS, 95 guest checks (99 harness rows), 0 failures** across
+`dyntest` (38), `rt-libm` (30) and `rt-posix` (27). Evidence: `build/firefox-runtime/{result.txt,guest-lines.txt,serial.log}`.
+First-run failures are preserved in `build/firefox-runtime-failed-*` (three consecutive runs lost the whole libm program
+to an infinite loop that was traced to `sqrt` lowering to a call to itself without `-fno-math-errno`; one run showed
+a `libm-rounding-modes` check failing, which was a test-construction problem in a compound check and was split into three
+isolated checks that now pass). Docs: `docs/DYNAMIC_LINKING.md`, `docs/LIBM.md`, `docs/RUNTIME_PHASE2.md`.
 
 ## Current summary (honest)
 

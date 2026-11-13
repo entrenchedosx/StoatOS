@@ -4,10 +4,15 @@
 #include <tiger/cdefs.h>
 __BEGIN_DECLS
 
-/* POSIX advisory whole-file locking (flock) is not implemented: the kernel has
- * no record-lock state and no cross-process lock manager. The include exists so
- * software that merely includes <sys/file.h> compiles; calls would need a real
- * implementation rather than a success that locks nothing. */
+/* flock: advisory whole-file locks owned by the open file description
+ * (ABI 1.14). LOCK_NB makes a conflict return -1 with EWOULDBLOCK; without it
+ * the call retries until the lock is free. */
+#define LOCK_SH 1
+#define LOCK_EX 2
+#define LOCK_NB 4
+#define LOCK_UN 8
+
+int flock(int fd, int operation);
 
 
 __END_DECLS
