@@ -45,6 +45,11 @@ int truncate(const char *path, off_t length);
  * regular-file descriptors report EINVAL rather than pretending. */
 int ftruncate(int fd, off_t length);
 int fsync(int fd);
+/* TigerOS has no symbolic links: readlink reports EINVAL. fchmod/fchown
+ * report ENOSYS until the kernel exposes descriptor-based ownership. */
+ssize_t readlink(const char *path, char *buffer, size_t size);
+int fchmod(int fd, mode_t mode);
+int fchown(int fd, uid_t owner, gid_t group);
 ssize_t pread(int fd, void *buffer, size_t count, off_t offset);
 ssize_t pwrite(int fd, const void *buffer, size_t count, off_t offset);
 int fdatasync(int fd);

@@ -27,6 +27,8 @@
 #include "lock.h"
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <dlfcn.h>
+#include <link.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,7 +66,7 @@ typedef struct {
     uint64_t module, offset;
 } TlsIndex;
 
-enum { PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_TLS = 7, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552 };
+
 enum {
     DT_NULL = 0, DT_NEEDED = 1, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
     DT_RELAENT = 9, DT_STRSZ = 10, DT_SYMENT = 11, DT_INIT = 12, DT_FINI = 13, DT_REL = 17, DT_TEXTREL = 22, DT_JMPREL = 23,
@@ -81,7 +83,9 @@ enum { STT_OBJECT = 1, STT_FUNC = 2, STT_TLS = 6, STT_GNU_IFUNC = 10 };
 #define MAX_SEGMENTS 8
 #define MAX_DEPS 16
 #define MAX_OBJECTS 48
+#define MAX_PHDRS 24
 #define MAX_TLS_MODULES 32
+#define MAIN_LOAD_BASE 0x400000UL
 #define MAX_DEPTH 8
 
 struct segment {
@@ -110,6 +114,11 @@ struct dso {
     int ndeps;
     struct segment segs[MAX_SEGMENTS];
     int nsegs;
+    /* The object's own program headers, kept for dl_iterate_phdr so an
+     * unwinder can find PT_GNU_EH_FRAME in the executable and in every loaded
+     * object. p_vaddr stays relative; dlpi_addr supplies the load bias. */
+    Phdr phdrs[MAX_PHDRS];
+    int nphdr;
     size_t relro_start, relro_end;
     /* PT_TLS */
     const void *tls_image;
@@ -731,6 +740,10 @@ static struct dso *load_object(const char *request, int depth)
         fail("%s: not an ELF64 little-endian object", path);
         goto bad;
     }
+    if (eh.phnum > MAX_PHDRS) {
+        fail("%s: more than %d program headers", path, MAX_PHDRS);
+        goto bad;
+    }
     if (eh.type != 3 || eh.machine != 62 || eh.version != 1 || eh.ehsize != sizeof eh || eh.phentsize != sizeof(Phdr)) {
         fail("%s: not an x86-64 shared object (ET_DYN)", path);
         goto bad;
@@ -744,6 +757,8 @@ static struct dso *load_object(const char *request, int depth)
         fail("%s: cannot read program headers", path);
         goto bad;
     }
+    memcpy(d->phdrs, ph, (size_t)eh.phnum * sizeof(Phdr));
+    d->nphdr = (int)eh.phnum;
 
     /* Extent of the PT_LOAD segments and their final protections. */
     uint64_t lo = UINT64_MAX, hi = 0;
@@ -915,11 +930,26 @@ bad:
 
 void __tiger_dl_init_main(void)
 {
-    if (!_DYNAMIC || main_ready) {
+    if (main_ready) {
         return;
     }
     main_ready = 1;
     struct dso *m = &main_dso;
+    /* The kernel loads ET_EXEC images at 0x400000 with the ELF header in the
+     * first read-only LOAD page, so the executable's own program headers are
+     * reachable without a file lookup. */
+    const Ehdr *self = (const Ehdr *)MAIN_LOAD_BASE;
+    if (memcmp(self->ident, "\x7f" "ELF\x02\x01\x01", 7) == 0 && self->phnum <= MAX_PHDRS &&
+        self->phentsize == sizeof(Phdr)) {
+        const Phdr *ph = (const Phdr *)(MAIN_LOAD_BASE + self->phoff);
+        memcpy(m->phdrs, ph, (size_t)self->phnum * sizeof(Phdr));
+        m->nphdr = (int)self->phnum;
+    }
+    /* A static executable has no PT_DYNAMIC, but its program headers are
+     * still the only way an unwinder can find its PT_GNU_EH_FRAME. */
+    if (!_DYNAMIC) {
+        return;
+    }
     size_t count = 0;
     while (_DYNAMIC[count].tag != DT_NULL && count < 256) {
         count++;
@@ -1061,6 +1091,79 @@ int dlclose(void *handle)
     }
     __runlock(&dl_lock);
     return result;
+}
+
+int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void *data)
+{
+    if (!callback) {
+        return 0;
+    }
+    /* The unwinder may run before (or without) the start-up hook that loads
+     * DT_NEEDED objects. The executable's own headers are needed either way. */
+    if (main_dso.nphdr == 0) {
+        const Ehdr *self = (const Ehdr *)MAIN_LOAD_BASE;
+        if (memcmp(self->ident, "\x7f" "ELF\x02\x01\x01", 7) == 0 && self->phnum <= MAX_PHDRS &&
+            self->phentsize == sizeof(Phdr)) {
+            memcpy(main_dso.phdrs, (const void *)(MAIN_LOAD_BASE + self->phoff), (size_t)self->phnum * sizeof(Phdr));
+            main_dso.nphdr = (int)self->phnum;
+        }
+    }
+    __rlock(&dl_lock);
+    int result = 0;
+    for (struct dso *d = dso_head; d; d = d->next) {
+        struct dl_phdr_info info;
+        memset(&info, 0, sizeof info);
+        info.dlpi_addr = d->is_main ? 0 : (Elf64_Addr)d->base;
+        info.dlpi_name = d->is_main ? "" : d->path;
+        info.dlpi_phdr = (const Elf64_Phdr *)d->phdrs;
+        info.dlpi_phnum = (Elf64_Half)d->nphdr;
+        info.dlpi_adds = 0;
+        info.dlpi_subs = 0;
+        result = callback(&info, sizeof info, data);
+        if (result != 0) {
+            break;
+        }
+    }
+    __runlock(&dl_lock);
+    return result;
+}
+
+int dladdr(const void *address, Dl_info *info)
+{
+    if (!info) {
+        return 0;
+    }
+    memset(info, 0, sizeof *info);
+    uintptr_t target = (uintptr_t)address;
+    __rlock(&dl_lock);
+    int found = 0;
+    for (struct dso *d = dso_head; d && !found; d = d->next) {
+        if (!d->symtab || !d->strtab) {
+            continue;
+        }
+        uintptr_t base = d->is_main ? 0 : (uintptr_t)d->base;
+        const Sym *best = NULL;
+        for (size_t i = 1; i < d->nsym; i++) {
+            const Sym *s = &d->symtab[i];
+            if (s->shndx == 0 || (s->info & 0xf) == 3 || s->value == 0) {
+                continue;
+            }
+            uintptr_t at = base + (uintptr_t)s->value;
+            if (at <= target && target < at + (s->size ? (uintptr_t)s->size : 1)) {
+                best = s;
+                break;
+            }
+        }
+        if (best) {
+            info->dli_fname = d->is_main ? "" : d->path;
+            info->dli_fbase = (void *)base;
+            info->dli_sname = d->strtab + best->name;
+            info->dli_saddr = (void *)(base + (uintptr_t)best->value);
+            found = 1;
+        }
+    }
+    __runlock(&dl_lock);
+    return found;
 }
 
 char *dlerror(void)

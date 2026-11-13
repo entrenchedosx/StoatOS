@@ -173,22 +173,49 @@ fn compile_with(toolchain: &Toolchain, job: &Compile<'_>, pic: bool) -> Result<(
     } else {
         cmd.args(COMMON_FLAGS);
     }
-    let cxx = job.source.extension().is_some_and(|e| e == "cpp");
+    let extension = job.source.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let cxx = extension == "cpp";
     if cxx {
-        // The real libc++ headers, configured for TigerOS by `write_cxx_site`. No
-        // exceptions and no RTTI (the engines this is for are built that way too);
-        // hardening is on and aborts, so an out-of-range access cannot be silent.
-        cmd.args(["-std=c++20", "-fno-exceptions", "-fno-rtti", "-nostdinc++"]);
+        // The real libc++ headers, configured for TigerOS by `write_cxx_site`.
+        // Exceptions and RTTI are part of the C++ ABI Firefox's own C++ code
+        // needs, so they are on for both the runtime and user programs.
+        cmd.args(["-std=c++20", "-fexceptions", "-frtti", "-funwind-tables", "-nostdinc++"]);
         if job.strict {
             cmd.args(["-Wall", "-Wextra", "-Werror"]);
         }
         cmd.arg("-isystem").arg(cxx_site_dir()).arg("-isystem").arg(libcxx_root().join("libcxx/include"));
-        if job.source.starts_with(libcxx_root()) {
+        cmd.arg("-I").arg(libcxx_root().join("libunwind/include"));
+        cmd.arg("-I").arg(libcxx_root().join("libunwind/src"));
+        cmd.arg("-I").arg(libcxx_root().join("libcxxabi/include"));
+        if job.source.starts_with(libcxx_root().join("libcxx")) {
             // Building libc++ itself.
-            cmd.args(["-D_LIBCPP_BUILDING_LIBRARY", "-D_POSIX_TIMERS=200809L", "-Wno-#warnings"]);
+            // libc++ is built against libc++abi in this archive: its exception
+            // and new-handler implementations must defer to libc++abi rather
+            // than define a second copy of std::terminate.
+            cmd.args(["-D_LIBCPP_BUILDING_LIBRARY", "-DLIBCXX_BUILDING_LIBCXXABI", "-D_POSIX_TIMERS=200809L", "-Wno-#warnings"]);
             cmd.arg("-I").arg(libcxx_root().join("libcxx/src"));
-            cmd.arg("-I").arg(libcxx_root().join("libcxxabi/include"));
         }
+        if job.source.starts_with(libcxx_root().join("libcxxabi")) {
+            // libc++ 22 hides the C++17-removed unexpected_handler behind
+            // _LIBCPP_BUILDING_LIBRARY; libc++abi's exception header still
+            // records it for ABI layout compatibility, exactly as upstream's
+            // CMake build arranges.
+            cmd.args(["-D_LIBCXXABI_BUILDING_LIBRARY", "-D_LIBCPP_BUILDING_LIBRARY", "-D_LIBUNWIND_USE_DLADDR=0", "-Wno-#warnings"]);
+            cmd.arg("-I").arg(libcxx_root().join("libcxx/src"));
+        }
+        if job.source.starts_with(libcxx_root().join("libunwind")) {
+            cmd.args(["-D_LIBUNWIND_USE_DLADDR=0", "-Wno-#warnings"]);
+        }
+    } else if extension == "S" {
+        // Assembly (libunwind's register save/restore). Freestanding flags
+        // apply, but there is no section-based dead-code splitting to worry
+        // about and -fno-pic is already in COMMON_FLAGS.
+    } else if extension == "c" && job.source.starts_with(libcxx_root().join("libunwind")) {
+        // libunwind's C sources (UnwindLevel1.c in particular) must carry
+        // unwind tables of their own: the first frame the unwinder steps over
+        // is _Unwind_RaiseException, and without its FDE phase 1 stops at the
+        // bottom of the stack before any user personality runs.
+        cmd.args(["-funwind-tables"]);
     } else if job.strict {
         cmd.args(STRICT_FLAGS);
     }
@@ -317,6 +344,9 @@ const LIBCXX_SOURCES: &[&str] = &[
     "bind",
     "chrono",
     "condition_variable",
+    "condition_variable_destructor",
+    "error_category",
+    "future",
     "exception",
     "functional",
     "hash",
@@ -330,9 +360,42 @@ const LIBCXX_SOURCES: &[&str] = &[
     "string",
     "system_error",
     "thread",
+    "typeinfo",
     "vector",
     "verbose_abort",
 ];
+
+/// libc++abi: the Itanium C++ ABI runtime (exception objects, personality,
+/// guards, dynamic_cast). `cxa_guard.cpp`, `cxa_virtual.cpp` and the
+/// `stdlib_*` files are deliberately absent: `userland/cxx/cxxrt.cpp` and
+/// libc++ already provide those symbols, and including both copies would make
+/// the archive ambiguous. `cxa_demangle` is not needed to run a program.
+const LIBCXXABI_SOURCES: &[&str] = &[
+    "abort_message",
+    "cxa_aux_runtime",
+    "cxa_default_handlers",
+    "cxa_exception",
+    "cxa_exception_storage",
+    "cxa_handlers",
+    "cxa_personality",
+    "cxa_thread_atexit",
+    "cxa_demangle",
+    "cxa_vector",
+    "fallback_malloc",
+    "private_typeinfo",
+    // The Itanium C++ class definitions libc++ defers to when built against
+    // libc++abi: std::exception/bad_alloc, std::type_info, and the
+    // std::logic_error/runtime_error destructors and what().
+    "stdlib_exception",
+    "stdlib_stdexcept",
+    "stdlib_typeinfo",
+];
+
+/// LLVM libunwind's x86-64 DWARF unwinder, used by libc++abi's personality
+/// routine. `Unwind-EHABI.cpp` and `Unwind-seh.cpp` are ARM/Windows only.
+const LIBUNWIND_CXX_SOURCES: &[&str] = &["libunwind"];
+const LIBUNWIND_C_SOURCES: &[&str] = &["UnwindLevel1", "UnwindLevel1-gcc-ext", "Unwind-sjlj", "Unwind-wasm"];
+const LIBUNWIND_ASM_SOURCES: &[&str] = &["UnwindRegistersRestore", "UnwindRegistersSave"];
 
 /// `cargo xtask fetch-libcxx`: sparse, shallow checkout of the pinned LLVM tag
 /// (libc++, libc++abi and libunwind sources only, about 50 MiB).
@@ -366,6 +429,7 @@ pub fn fetch_libcxx() -> Result<()> {
         "libcxxabi/include",
         "libcxxabi/src",
         "libunwind/include",
+        "libunwind/src",
     ]);
     util::run(&mut sparse)?;
     verify_libcxx_revision()
@@ -412,6 +476,110 @@ fn write_cxx_site() -> Result<()> {
     Ok(())
 }
 
+/// Builds the SQLite amalgamation and the `rt-sqlite` guest test against it.
+/// The amalgamation is fetched into `build/ext/sqlite` (see docs/RUNTIME_PHASE2.md);
+/// a missing source tree is an explicit error, never a silently skipped check.
+pub fn build_sqlite(toolchain: &Toolchain, libc: &Libc) -> Result<(String, PathBuf)> {
+    let source = util::repo_root().join("build/ext/sqlite/sqlite-amalgamation-3460100/sqlite3.c");
+    if !source.is_file() {
+        return err(format!("SQLite amalgamation missing at {}; fetch sqlite-amalgamation-3460100.zip", source.display()));
+    }
+    let obj_dir = output_dir().join("sqlite");
+    std::fs::create_dir_all(&obj_dir)?;
+    let sqlite_object = obj_dir.join("sqlite3.o");
+    if !sqlite_object.is_file() {
+        compile(
+            toolchain,
+            &Compile {
+                source: &source,
+                object: &sqlite_object,
+                include_dirs: &[source.parent().unwrap().to_path_buf()],
+                defines: &[
+                    "SQLITE_OS_UNIX=1".to_string(),
+                    "SQLITE_THREADSAFE=1".to_string(),
+                    "SQLITE_OMIT_LOAD_EXTENSION=1".to_string(),
+                    "SQLITE_OMIT_WAL=1".to_string(),
+                    "SQLITE_DEFAULT_MEMSTATUS=0".to_string(),
+                ],
+                strict: false,
+            },
+        )?;
+    }
+    let program = util::repo_root().join("userland/programs/rt-sqlite.c");
+    let object = obj_dir.join("rt-sqlite.o");
+    compile(
+        toolchain,
+        &Compile {
+            source: &program,
+            object: &object,
+            include_dirs: &[source.parent().unwrap().to_path_buf(), util::repo_root().join("userland/rt")],
+            defines: &[],
+            strict: true,
+        },
+    )?;
+    let elf = link(toolchain, libc, &LinkSpec { name: "rt-sqlite", objects: &[object, sqlite_object], stack_kib: 512 })?;
+    Ok(("c-rt-sqlite".to_string(), elf))
+}
+
+/// Builds the Rust `std` acceptance binary against TigerOS libc.
+///
+/// The target spec selects std's Linux PAL (`os = linux`); the Linux-ABI
+/// compatibility layer (`userland/rust/linux_shim.c`) supplies the small set of
+/// libc entry points and structures that PAL expects but TigerOS names or
+/// layouts differently. The binary is linked with the TigerOS `crt0.o`, libc,
+/// libc++ and the separately compiled C FFI object.
+pub fn build_rust_std(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let root = util::repo_root();
+    let rust_dir = root.join("userland/rust");
+    let project = rust_dir.join("rt-rust");
+    let object_dir = output_dir().join("rust");
+    std::fs::create_dir_all(&object_dir)?;
+
+    let shim = object_dir.join("linux_shim.o");
+    compile(toolchain, &Compile { source: &rust_dir.join("linux_shim.c"), object: &shim, include_dirs: &[], defines: &[], strict: false })?;
+    let ffi = object_dir.join("rustffi.o");
+    compile(toolchain, &Compile { source: &rust_dir.join("rustffi.c"), object: &ffi, include_dirs: &[], defines: &[], strict: false })?;
+
+    // Rust's Linux target description asks for -lgcc_s/-lpthread/-lm/-ldl/-lc;
+    // those implementations all live in TigerOS libc, so the names only need
+    // empty archives in the search path.
+    let stubs = object_dir.join("stublibs");
+    std::fs::create_dir_all(&stubs)?;
+    for name in ["gcc_s", "util", "rt", "pthread", "m", "dl", "c"] {
+        let archive = stubs.join(format!("lib{name}.a"));
+        if !archive.is_file() {
+            let mut cmd = Command::new(&toolchain.ar);
+            cmd.arg("rcs").arg(&archive);
+            util::run(&mut cmd)?;
+        }
+    }
+
+    let target = rust_dir.join("x86_64-unknown-tigeros-std.json");
+    let cxx = libc.cxx.as_ref().ok_or("the C++ runtime (libcxx.a) is required by Rust std")?;
+    let link_args = [libc.crt0.clone(), shim, cxx.clone(), libc.archive.clone(), ffi];
+    let mut rustflags = format!("-L native={}", stubs.display());
+    for arg in link_args {
+        rustflags.push_str(&format!(" -C link-arg={}", arg.display()));
+    }
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(&project)
+        .env("RUSTC_BOOTSTRAP", "1")
+        .env("RUSTFLAGS", rustflags)
+        .args(["build", "--release", "-Z", "build-std=std,panic_abort", "-Zjson-target-spec", "--target"])
+        .arg(&target);
+    util::run(&mut cmd)?;
+
+    let binary = project.join("target/x86_64-unknown-tigeros-std/release/rt-rust");
+    let mut image = std::fs::read(&binary)?;
+    // The TigerOS ELF contract requires the System V OS/ABI byte; rustc's Linux
+    // target emits GNU/Linux (3).
+    if image.get(7) != Some(&0) {
+        image[7] = 0;
+        std::fs::write(&binary, &image)?;
+    }
+    Ok(binary)
+}
+
 /// Builds `libcxx.a` when the pinned LLVM sources are present, else `None`.
 fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<Option<PathBuf>> {
     if !libcxx_root().join("libcxx/src/vector.cpp").is_file() {
@@ -424,8 +592,18 @@ fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<O
     let archive = out.join("libcxx.a");
     let own = util::repo_root().join("userland/cxx");
     let mut sources: Vec<PathBuf> = LIBCXX_SOURCES.iter().map(|name| libcxx_root().join(format!("libcxx/src/{name}.cpp"))).collect();
+    sources.extend(LIBCXXABI_SOURCES.iter().map(|name| libcxx_root().join(format!("libcxxabi/src/{name}.cpp"))));
+    sources.extend(LIBUNWIND_CXX_SOURCES.iter().map(|name| libcxx_root().join(format!("libunwind/src/{name}.cpp"))));
+    sources.extend(LIBUNWIND_C_SOURCES.iter().map(|name| libcxx_root().join(format!("libunwind/src/{name}.c"))));
+    sources.extend(LIBUNWIND_ASM_SOURCES.iter().map(|name| libcxx_root().join(format!("libunwind/src/{name}.S"))));
     sources.extend(files_with_extension(&own, &["cpp"])?);
-    let newest = files_with_extension(&own, &["cpp", "h"])?.iter().fold(libc_newest, |acc, p| acc.max(modified(p)));
+    let newest = sources.iter().chain(files_with_extension(&own, &["cpp", "h"])?.iter()).fold(libc_newest, |acc, p| acc.max(modified(p)));
+    let runtime_includes = vec![
+        libcxx_root().join("libunwind/include"),
+        libcxx_root().join("libunwind/src"),
+        libcxx_root().join("libcxxabi/include"),
+        libcxx_root().join("libcxx/src"),
+    ];
     let mut object_paths = Vec::new();
     let mut jobs = Vec::new();
     for source in &sources {
@@ -436,13 +614,16 @@ fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<O
         }
         object_paths.push(object);
     }
+    let includes = &runtime_includes;
+    let root = libcxx_root();
+    let root = &root;
     let failures: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .iter()
             .map(|(source, object)| {
                 scope.spawn(move || {
-                    let strict = !source.starts_with(libcxx_root());
-                    compile(toolchain, &Compile { source, object, include_dirs: &[], defines: &[], strict }).map_err(|e| e.to_string())
+                    let strict = !source.starts_with(root);
+                    compile(toolchain, &Compile { source, object, include_dirs: includes, defines: &[], strict }).map_err(|e| e.to_string())
                 })
             })
             .collect();
@@ -472,10 +653,13 @@ pub fn link(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>) -> Result<P
     let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
     std::fs::create_dir_all(output.parent().expect("output directory"))?;
     let mut cmd = Command::new(&toolchain.lld);
-    cmd.arg("-T")
-        .arg(util::repo_root().join("userland/linker.ld"))
+    // lld's default layout puts the ELF header and program header table in
+    // the first LOAD segment, which is what lets dl_iterate_phdr report the
+    // executable's own PT_GNU_EH_FRAME to the C++ unwinder. A custom script
+    // with the headers outside every segment silently broke exceptions.
+    cmd.args(["--image-base=0x400000", "-e", "_start"])
         .args(["-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro", "--no-dynamic-linker", "--build-id=none"])
-        .args(["--gc-sections", "-static", "-s"])
+        .args(["--gc-sections", "-static", "-s", "--eh-frame-hdr"])
         .arg("-z")
         .arg(format!("stack-size={}", spec.stack_kib * 1024))
         .arg("-o")
@@ -535,7 +719,7 @@ pub fn link_shared(toolchain: &Toolchain, name: &str, objects: &[PathBuf], needs
     let output = lib_dir().join(name);
     let mut cmd = Command::new(&toolchain.lld);
     cmd.args(["-shared", "-z", "max-page-size=4096", "-z", "separate-code", "--hash-style=sysv", "--build-id=none"])
-        .args(["-z", "now"])
+        .args(["-z", "now", "--eh-frame-hdr"])
         .arg("-soname")
         .arg(name)
         .arg("-o")
@@ -559,7 +743,7 @@ pub fn link_dynamic(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>, lib
     let mut cmd = Command::new(&toolchain.lld);
     cmd.args(["--image-base=0x400000", "-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
         .args(["--no-dynamic-linker", "--build-id=none", "--export-dynamic", "--hash-style=sysv", "--allow-shlib-undefined"])
-        .args(["-e", "_start", "-s"])
+        .args(["-e", "_start", "-s", "--eh-frame-hdr"])
         .arg("-z")
         .arg(format!("stack-size={}", spec.stack_kib * 1024))
         .arg("-o")
@@ -567,10 +751,11 @@ pub fn link_dynamic(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>, lib
         .arg(&libc.crt0)
         .args(spec.objects)
         .arg(&stub)
-        .args(libs)
-        .arg("--whole-archive")
-        .arg(&libc.archive)
-        .arg("--no-whole-archive");
+        .args(libs);
+    if let Some(cxx) = &libc.cxx {
+        cmd.arg(cxx);
+    }
+    cmd.arg("--whole-archive").arg(&libc.archive).arg("--no-whole-archive");
     util::run(&mut cmd)?;
     verify_image(&output, true)?;
     Ok(output)
@@ -695,7 +880,7 @@ pub fn build_named(toolchain: &Toolchain, libc: &Libc, names: &[&str]) -> Result
 fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str) -> bool) -> Result<Vec<(String, PathBuf)>> {
     let obj_dir = output_dir().join("obj");
     let mut built = Vec::new();
-    for program in programs()?.into_iter().filter(|p| wanted(&p.name)) {
+    for program in programs()?.into_iter().filter(|p| wanted(&p.name) && p.name != "rt-sqlite") {
         let object = obj_dir.join(format!("{}.o", program.name));
         let include_dirs = [util::repo_root().join("userland/programs"), util::repo_root().join("userland/rt")];
         if modified(&object) < newest_input(std::slice::from_ref(&program.source))? {
@@ -749,7 +934,7 @@ pub fn build_dynamic(toolchain: &Toolchain, libc: &Libc) -> Result<DynamicBuild>
     let root = util::repo_root();
     let rt_include = root.join("userland/rt");
     let obj_dir = output_dir().join("dyn-obj");
-    let mut sources = files_with_extension(&root.join("userland/dynlibs"), &["c"])?;
+    let mut sources = files_with_extension(&root.join("userland/dynlibs"), &["c", "cpp"])?;
     sources.sort();
     let mut libs: Vec<(String, PathBuf)> = Vec::new();
     let mut pending: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
@@ -792,7 +977,7 @@ pub fn build_dynamic(toolchain: &Toolchain, libc: &Libc) -> Result<DynamicBuild>
     }
 
     let mut programs = Vec::new();
-    for source in files_with_extension(&root.join("userland/dynprograms"), &["c"])? {
+    for source in files_with_extension(&root.join("userland/dynprograms"), &["c", "cpp"])? {
         let name = source.file_stem().and_then(|s| s.to_str()).ok_or("non-UTF-8 program name")?.to_string();
         let text = std::fs::read_to_string(&source)?;
         let wanted = annotation(&text, "// tiger-link:");
