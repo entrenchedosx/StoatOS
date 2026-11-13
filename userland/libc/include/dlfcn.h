@@ -4,10 +4,11 @@
 #include <tiger/cdefs.h>
 __BEGIN_DECLS
 
-/* TigerOS has no dynamic loader or shared-object support. These declarations
- * exist so portable software that merely includes <dlfcn.h> compiles; calls
- * fail with ENOSYS (dlopen/dlsym return NULL, dlclose returns -1) rather than
- * pretending a library was loaded. */
+/* TigerOS has an in-process ELF64 dynamic linker (docs/DYNAMIC_LINKING.md).
+ * dlopen only works in executables linked for dynamic loading (cargo xtask
+ * cbuild links those with --export-dynamic). Libraries are searched in /lib
+ * and /usr/lib only; binding is always immediate (RTLD_NOW). dlsym does not
+ * support RTLD_NEXT, TLS or IFUNC symbols. */
 #define RTLD_LAZY 0x0001
 #define RTLD_NOW 0x0002
 #define RTLD_LOCAL 0

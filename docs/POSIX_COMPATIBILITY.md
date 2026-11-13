@@ -29,7 +29,7 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | `time.h` (`time clock_gettime gmtime mktime timegm strftime asctime ctime nanosleep`) | WORKING | `misc`; **no time zones**, local time is UTC; `strftime` has the common conversions only; `clock()` returns elapsed time since its first call, not CPU time; `strptime` is absent |
 | `setjmp.h` | WORKING | `misc`; no signal mask |
 | `assert.h`, `errno.h` (thread-local `errno`), `limits.h`, `inttypes.h`, `locale.h` ("C" only) | WORKING | `misc` |
-| `math.h` | PARTIAL | classification macros, constants, `fabs`, `sqrt`, `copysign` (inline compiler builtins) and exact `trunc`/`floor`/`ceil`/`round` (+`f` forms, `cxxrt` through `std::unordered_map`); the rest of libm (`sin`, `pow`, `exp`, `fmod`, ...) is declared so C++ headers compile but **not defined**: a program that calls it fails to link instead of getting a wrong answer |
+| `math.h`, `<fenv.h>` | WORKING (double, float); `long double` NOT IMPLEMENTED | musl 1.2.5 libm (docs/LIBM.md): all C99 double and float functions, `<fenv.h>` over MXCSR, errors through FP exceptions not errno; guest check `rt-libm` (30 checks). The `long double` variants are declared (so C++ headers compile) but not defined: a program calling one fails to link. |
 | `signal.h` | WORKING (subset) | `signal()`, `sigaction()`, `sigprocmask()`, `raise()`, `kill()`, `sigemptyset/sigfillset/sigaddset/sigdelset/sigismember`; process-wide handlers and mask, handler return through a kernel trampoline, `SIGSEGV` repair, `SIGCHLD`, blocked signals, `SIG_IGN`. Guest test `sigtest`. No `SA_SIGINFO`, queued signals, alternate stack, `SIGSTOP`/`SIGCONT` job control, `sigsetjmp`/`siglongjmp` or `alarm`; `SIGPIPE` is defined but not generated on `EPIPE` |
 | `wchar.h` | PARTIAL | types and constants only (`wchar_t`, `wint_t`, `mbstate_t`) so libc++ headers compile; no wide functions |
 | `wctype.h`, `uchar.h`, `regex.h`, `iconv.h`, `langinfo.h`, `complex.h`, `fenv.h`, `threads.h` | NOT IMPLEMENTED | |
@@ -69,7 +69,7 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | `shm_open`, `shm_unlink`, `ftruncate`, `MAP_SHARED` | WORKING | named kernel objects: 16 objects, 32 MiB each, 63-character names; lazy frames, descriptor and mapping references, unlink lifetime, cross-process visibility, `EBUSY` on shrinking a mapped object. Guest test `shmtest`; no `/dev/shm` filesystem path, `shm_open` mode bits are ignored (there are no users), no process-shared mutex/condvar |
 | `socketpair`, `AF_UNIX` stream sockets | WORKING | `socketpair` writes two connected descriptors; pathname `bind`/`connect`/`listen`/`accept` works, with blocking and nonblocking send/recv, EOF on close/shutdown, poll/epoll readiness and `EPIPE`/`SIGPIPE` for a send whose peer has gone. 64 KiB receive buffers; 64 endpoint slots recycled with generation-tagged ids. No abstract names, `SOCK_DGRAM` or credentials. `unixsockettest`, `fdpass`, `iowait` |
 | `sendmsg`, `recvmsg`, `SCM_RIGHTS` | WORKING | ABI 1.10: up to 8 iovecs and 64 KiB per message, up to 32 descriptors per message (64 unread per endpoint). The receiver gets a reference to the same open-file description, so offsets and flags are shared; descriptors arrive with the first byte of their message, or immediately for a byte-less message. `MSG_CTRUNC` when the control buffer or the receiving table is full (excess descriptors are closed); `SOL_SOCKET`/`SCM_RIGHTS` only, everything else `EOPNOTSUPP`. Closing a socket with unread descriptors releases them. Guest test `fdpass` |
-| `ioctl`, terminals (`termios`), `dlopen` | NOT IMPLEMENTED | (sockets: see NETWORKING.md) |
+| `ioctl`, terminals (`termios`) | NOT IMPLEMENTED | (sockets: see NETWORKING.md) |
 | environment passing and `argv` | WORKING | `args` and the runner: up to 256 arguments, 128 variables, 32 KiB |
 | standard input on the console | PARTIAL | `readline` + runner: a read blocks until another process delivers input with `SEND_INPUT`; it never reports end of file, and there is no line discipline or echo |
 | redirection and pipes between processes | WORKING | runner and the Terminal: 20,000 bytes through a 4 KiB pipe between two processes; a 50,000-byte file as standard input; standard output to a file |
@@ -89,3 +89,17 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 NOT IMPLEMENTED, and not a goal of this release. See the roadmap in
 [ROADMAP.md](ROADMAP.md): a Linux system-call translation layer would be a separate project with its own
 test suite (glibc/musl startup, `clone`, `futex`, `mmap`, signals).
+
+## Phase 2 additions (13 November 2026, ABI 1.14)
+
+| Interface | Status | Evidence / limits |
+| --- | --- | --- |
+| `dlopen`, `dlsym`, `dlclose`, `dlerror` | WORKING in dynamically linked executables, within the limits of docs/DYNAMIC_LINKING.md | `dyntest`: search path `/lib`, `/usr/lib` only; refcounts; constructors/destructors; 12 rejection cases. In a static executable `dlopen` fails with a message. `RTLD_NEXT`, TLS and IFUNC symbols are refused; `RTLD_LOCAL` behaves as `RTLD_GLOBAL`. |
+| `fcntl(F_GETLK/F_SETLK/F_SETLKW)` | WORKING (advisory) | `rt-posix`: conflicts between forked processes, shared readers, range split, release on close and on exit, blocking wait (blocking = libc retry loop, 2-10 ms granularity). Locks are path-keyed (no inode identity) and tied to the acquiring open file description, like open-file-description locks, not to "any close in the process". |
+| `flock` | WORKING (advisory) | `rt-posix`: owned by the description, inherited across `fork`, `LOCK_NB`, `LOCK_UN`, conversion. |
+| `mkstemp`, `mkdtemp` | WORKING | `rt-posix`: unique, `O_EXCL`, bad template `EINVAL`. File modes are not applied (single implicit user). |
+| `pread`, `pwrite` | PARTIAL | `rt-posix`: correct results and offset restored, but **not atomic** with other users of the same descriptor (no positional-I/O syscall). |
+| `rename` over an existing file | WORKING | `rt-posix`: target replaced, old name gone. |
+| File-backed `mmap`/`msync`/`fsync` vs `read`/`write` across processes | WORKING | `rt-posix`; truncation of a mapped file and rename/unlink of a mapped path are still refused with `EBUSY` (MEM-005). |
+| `ftruncate` on regular files, `statvfs`, `fchmod`, `realpath`, `readlink`, `utimes`, `pipe2`, `dup3` | NOT IMPLEMENTED | `ftruncate` still applies to shared-memory descriptors only; use `truncate(path)`. |
+| `-fno-math-errno` | build flag | All C and C++ code is now built without `math-errno`; `sqrt(-1)` yields NaN and raises `FE_INVALID` instead of setting `errno`. |

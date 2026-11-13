@@ -28,6 +28,7 @@ use x86_64::{
 };
 
 mod event;
+mod filelock;
 mod ksched;
 pub(crate) mod local;
 mod posix;
@@ -309,6 +310,8 @@ struct Scheduler {
     /// one. They are dropped by the desktop's housekeeping pass, outside the
     /// scheduler lock and after the CPU has moved to another space.
     retired: Vec<AddressSpace>,
+    /// Advisory file locks (`FILE_LOCK`).
+    locks: filelock::Table,
 }
 
 /// What a new process starts with besides its executable image.
@@ -1316,6 +1319,7 @@ pub fn init() {
         next_job: 1,
         files: tiger_fd::OpenFiles::new(),
         retired: Vec::new(),
+        locks: filelock::Table::new(),
     };
     ksched::start_threads(&mut scheduler);
     assert!(SCHEDULER.set(SpinLock::new("scheduler", scheduler)).is_ok());
@@ -2016,6 +2020,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             113 => sandbox_info_call(&s, leader, a, b, c, d),
             114 => random_info_call(&s, a, b),
             115 => wait4_call(&mut s, i, leader, [a, b, c, d], &mut flow),
+            116 => filelock::call(&mut s, leader, [a, b, c, d]),
             106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),

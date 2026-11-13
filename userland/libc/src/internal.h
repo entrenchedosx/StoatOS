@@ -20,6 +20,8 @@ static inline long __tiger_result(long raw)
     return raw;
 }
 
+struct flock;
+int __record_lock(int fd, int command, struct flock *lock);
 void __stdio_flush_all(void);
 void __run_atexit(void);
 _Noreturn void __tiger_exit(int status);

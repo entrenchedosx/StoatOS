@@ -1024,3 +1024,36 @@ a value computed earlier. Feature bit 25 is `WAIT_STATUS`. libc `waitpid()`/`wai
 The boot self-test of the general kernel-thread pool (spawn, sleep/wake, exit, join, slot reuse and guard-page
 registration) is recorded in `/sys/selftest` as a `kernel-threads ok: ...` line as well as the kernel log, because
 the log ring can roll over before a guest test reads it.
+
+## ABI 1.14: advisory file locks and dynamically linked executables
+
+ABI minor version 14 adds call 116. Existing numbers, arguments and results are unchanged. There is no new feature
+bit: a program that needs locks probes the call and treats `ENOSYS` as "not available".
+
+### `FILE_LOCK` (116)
+
+`FILE_LOCK(fd, command, request_ptr, 0)` with `command` 0 = set, 1 = get. `request_ptr` points at 40 bytes:
+`type: i32` (0 read lock, 1 write lock, 2 unlock), `kind: i32` (0 record lock, 1 `flock`), `start: i64`, `len: i64`
+(0 = to end of file), `pid: i64` (output of *get*), `reserved: i64`. `fd` must be an open regular file (`EBADF`
+otherwise).
+
+* *Record locks* (`kind 0`, `fcntl(F_SETLK/F_GETLK/F_SETLKW)`): byte ranges, owned by the process. Setting a range
+  replaces the caller's own locks over it, splitting locks that extend beyond it; unlocking a sub-range leaves the rest.
+* *`flock` locks* (`kind 1`, whole file, `start` and `len` must be 0): owned by the open file description, so a forked child
+  that inherited the description shares the lock and a second `open` of the same file conflicts. The two families never
+  conflict with each other.
+* Read locks coexist; a write lock conflicts with any other owner's overlapping lock. A conflict returns `EAGAIN` and
+  *get* describes the conflicting lock (`pid`, range, type) or returns type 2 (none). The kernel never blocks: the C
+  library's `F_SETLKW` and blocking `flock` retry with a 2-10 ms sleep.
+* A lock is discarded as soon as its process has ended or the description that acquired it has been closed everywhere,
+  so a crashed or exited process cannot leave a stale lock. At most 256 locks exist; beyond that `ENOLCK`.
+* Files are identified by absolute path (no inode identity yet, FS-004). Locks are advisory: ordinary `read`/`write` and
+  `mmap` ignore them.
+
+Guest checks: `rt-posix` (`cargo xtask firefox-runtime`): conflicts across forked processes, shared readers, range split,
+release on close and on process exit, blocking `F_SETLKW`, `flock` description ownership and `EINVAL`/`EBADF` paths.
+
+### Dynamically linked executables (no new call)
+
+The kernel's ELF loader now accepts a `PT_DYNAMIC` program header in an ET_EXEC image (it is data inside a writable LOAD
+segment). `PT_INTERP` is still refused. The dynamic linker runs in the process (docs/DYNAMIC_LINKING.md).

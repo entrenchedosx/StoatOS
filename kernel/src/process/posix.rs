@@ -214,7 +214,7 @@ fn parts(s: &mut Scheduler, leader: usize) -> Result<(&mut tiger_fd::OpenFiles, 
     Ok((files, table))
 }
 
-fn lookup(s: &Scheduler, leader: usize, fd: u64) -> Result<(DescId, Description), i64> {
+pub(super) fn lookup(s: &Scheduler, leader: usize, fd: u64) -> Result<(DescId, Description), i64> {
     let entry = s.tasks[leader].fds.as_deref().ok_or(EBADF)?.get(fd)?;
     let description = s.files.get(entry.desc).ok_or(EBADF)?.clone();
     Ok((entry.desc, description))

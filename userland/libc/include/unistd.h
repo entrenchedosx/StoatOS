@@ -45,6 +45,8 @@ int truncate(const char *path, off_t length);
  * regular-file descriptors report EINVAL rather than pretending. */
 int ftruncate(int fd, off_t length);
 int fsync(int fd);
+ssize_t pread(int fd, void *buffer, size_t count, off_t offset);
+ssize_t pwrite(int fd, const void *buffer, size_t count, off_t offset);
 int fdatasync(int fd);
 void sync(void);
 pid_t getpid(void);

@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 13;
+pub const ABI_MINOR: u32 = 14;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -102,9 +102,11 @@ pub mod syscall {
     pub const RANDOM_INFO: u64 = 114;
     /// Waits for a child and returns a POSIX wait status (ABI 1.13).
     pub const WAIT4: u64 = 115;
+    /// Advisory record and whole-file locks, non-blocking (ABI 1.14).
+    pub const FILE_LOCK: u64 = 116;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 59] = [
+    pub const ALL: [(&str, u64); 60] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -164,6 +166,7 @@ pub mod syscall {
         ("SANDBOX_INFO", SANDBOX_INFO),
         ("RANDOM_INFO", RANDOM_INFO),
         ("WAIT4", WAIT4),
+        ("FILE_LOCK", FILE_LOCK),
     ];
 }
 
@@ -196,6 +199,7 @@ pub mod errno {
     pub const EROFS: i64 = -30;
     pub const EPIPE: i64 = -32;
     pub const ENAMETOOLONG: i64 = -36;
+    pub const ENOLCK: i64 = -37;
     pub const ENOSYS: i64 = -38;
     pub const ENOTEMPTY: i64 = -39;
     pub const EOPNOTSUPP: i64 = -95;
@@ -765,7 +769,7 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 13));
+        assert_eq!((info.major, info.minor), (1, 14));
         assert_eq!(info.features.count_ones(), 26);
     }
 

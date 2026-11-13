@@ -22,6 +22,9 @@ use crate::util::{self, Result, err};
 const COMMON_FLAGS: &[&str] = &[
     "--target=x86_64-unknown-none-elf",
     "-ffreestanding",
+    // libm reports errors through floating-point exceptions, not errno. Without this,
+    // `sqrt` lowers to a library call to itself for negative inputs (infinite recursion).
+    "-fno-math-errno",
     "-nostdlibinc",
     "-fno-stack-protector",
     "-fno-pic",
@@ -103,6 +106,11 @@ fn libc_dir() -> PathBuf {
     util::repo_root().join("userland/libc")
 }
 
+/// musl 1.2.5's double and float math library, vendored (docs/LIBM.md).
+fn libm_dir() -> PathBuf {
+    util::repo_root().join("userland/libm")
+}
+
 fn modified(path: &Path) -> SystemTime {
     std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH)
 }
@@ -127,7 +135,10 @@ fn files_with_extension(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>>
 /// that changing any header rebuilds everything that might include it.
 fn newest_input(extra: &[PathBuf]) -> Result<SystemTime> {
     let mut newest = modified(&util::repo_root().join("userland/linker.ld"));
-    for path in files_with_extension(&libc_dir(), &["h", "c", "S"])?.iter().chain(extra) {
+    // The compiler flags live in this file: changing them must rebuild everything.
+    newest = newest.max(modified(&util::repo_root().join("xtask/src/cbuild.rs")));
+    let libm = files_with_extension(&libm_dir(), &["h", "c"])?;
+    for path in files_with_extension(&libc_dir(), &["h", "c", "S"])?.iter().chain(&libm).chain(extra) {
         newest = newest.max(modified(path));
     }
     Ok(newest)
@@ -142,11 +153,26 @@ pub struct Compile<'a> {
 }
 
 pub fn compile(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
+    compile_with(toolchain, job, false)
+}
+
+/// Compiles position-independent code for a shared object: general-dynamic TLS
+/// (resolved by `__tls_get_addr` in the in-process dynamic linker) and PIC.
+pub fn compile_shared(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
+    compile_with(toolchain, job, true)
+}
+
+fn compile_with(toolchain: &Toolchain, job: &Compile<'_>, pic: bool) -> Result<()> {
     if let Some(parent) = job.object.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut cmd = Command::new(&toolchain.clang);
-    cmd.args(COMMON_FLAGS);
+    if pic {
+        cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie" | "-ftls-model=local-exec")));
+        cmd.args(["-fPIC", "-ftls-model=global-dynamic", "-fvisibility=default"]);
+    } else {
+        cmd.args(COMMON_FLAGS);
+    }
     let cxx = job.source.extension().is_some_and(|e| e == "cpp");
     if cxx {
         // The real libc++ headers, configured for TigerOS by `write_cxx_site`. No
@@ -167,6 +193,9 @@ pub fn compile(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
         cmd.args(STRICT_FLAGS);
     }
     cmd.arg("-isystem").arg(libc_dir().join("include"));
+    if job.source.starts_with(libm_dir()) {
+        cmd.arg("-w"); // vendored musl: upstream's own warnings are not ours to fix
+    }
     for dir in job.include_dirs {
         cmd.arg("-I").arg(dir);
     }
@@ -206,14 +235,19 @@ pub fn build_libc(toolchain: &Toolchain) -> Result<Libc> {
     std::fs::create_dir_all(&objects)?;
     let archive = out.join("libc.a");
     let crt0 = out.join("crt0.o");
-    let sources = files_with_extension(&libc_dir().join("src"), &["c", "S"])?;
+    let mut sources = files_with_extension(&libc_dir().join("src"), &["c", "S"])?;
+    let libm_sources = files_with_extension(&libm_dir(), &["c"])?;
+    sources.extend(libm_sources.iter().cloned());
     let newest = newest_input(&[])?;
     let stale = |object: &Path| modified(object) < newest;
 
     let mut object_paths = Vec::new();
     let mut jobs: Vec<(PathBuf, PathBuf)> = Vec::new();
     for source in &sources {
-        let stem = source.file_name().and_then(|n| n.to_str()).ok_or("non-UTF-8 source name")?;
+        let mut stem = source.file_name().and_then(|n| n.to_str()).ok_or("non-UTF-8 source name")?.to_string();
+        if source.starts_with(libm_dir()) {
+            stem = format!("libm-{stem}"); // keep musl's file names from colliding with libc's
+        }
         if stem == "crt0.S" {
             if stale(&crt0) {
                 jobs.push((source.clone(), crt0.clone()));
@@ -227,13 +261,23 @@ pub fn build_libc(toolchain: &Toolchain) -> Result<Libc> {
         object_paths.push(object);
     }
     let include_dirs = [libc_dir().join("src")];
+    let libm_include = [libm_dir().join("compat"), libm_dir()];
+    // musl's headers expect these from its internal libc.h; third-party code is
+    // built without this repository's strict warnings.
+    let libm_defines = vec!["hidden=__attribute__((__visibility__(\"hidden\")))".to_string()];
     let failures: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .iter()
             .map(|(source, object)| {
                 let include_dirs = &include_dirs;
+                let (libm_include, libm_defines) = (&libm_include, &libm_defines);
                 scope.spawn(move || {
-                    compile(toolchain, &Compile { source, object, include_dirs, defines: &[], strict: true }).map_err(|e| e.to_string())
+                    let job = if source.starts_with(libm_dir()) {
+                        Compile { source, object, include_dirs: libm_include, defines: libm_defines, strict: false }
+                    } else {
+                        Compile { source, object, include_dirs, defines: &[], strict: true }
+                    };
+                    compile(toolchain, &job).map_err(|e| e.to_string())
                 })
             })
             .collect();
@@ -450,6 +494,89 @@ pub fn link(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>) -> Result<P
 /// Checks an ELF against the kernel loader's contract (docs/ABI.md) so a bad
 /// link fails here with a reason instead of at boot with "invalid ELF64".
 pub fn verify_executable(path: &Path) -> Result<()> {
+    verify_image(path, false)
+}
+
+/// Directory of the shared objects built for the guest's `/lib`.
+pub fn lib_dir() -> PathBuf {
+    output_dir().join("lib")
+}
+
+/// The stub that makes the linker emit a dynamic section for an executable
+/// that has no real shared-library dependency (a `dlopen`-only program). Its
+/// soname is one of the builtin names the in-process dynamic linker treats as
+/// provided by the executable, so it is never loaded in the guest.
+fn builtin_stub(toolchain: &Toolchain) -> Result<PathBuf> {
+    let stub = lib_dir().join("libdl.so");
+    if stub.is_file() {
+        return Ok(stub);
+    }
+    std::fs::create_dir_all(lib_dir())?;
+    let source = lib_dir().join("stub.c");
+    std::fs::write(
+        &source,
+        "int __tiger_dl_stub;
+",
+    )?;
+    let object = lib_dir().join("stub.o");
+    compile_shared(toolchain, &Compile { source: &source, object: &object, include_dirs: &[], defines: &[], strict: false })?;
+    let mut cmd = Command::new(&toolchain.lld);
+    cmd.args(["-shared", "-z", "max-page-size=4096", "--hash-style=sysv", "--build-id=none", "-soname", "libdl.so", "-o"])
+        .arg(&stub)
+        .arg(&object);
+    util::run(&mut cmd)?;
+    Ok(stub)
+}
+
+/// Links `lib<name>.so` from position-independent objects. `needs` are other
+/// shared objects it depends on (recorded as DT_NEEDED by soname).
+pub fn link_shared(toolchain: &Toolchain, name: &str, objects: &[PathBuf], needs: &[PathBuf]) -> Result<PathBuf> {
+    std::fs::create_dir_all(lib_dir())?;
+    let output = lib_dir().join(name);
+    let mut cmd = Command::new(&toolchain.lld);
+    cmd.args(["-shared", "-z", "max-page-size=4096", "-z", "separate-code", "--hash-style=sysv", "--build-id=none"])
+        .args(["-z", "now"])
+        .arg("-soname")
+        .arg(name)
+        .arg("-o")
+        .arg(&output)
+        .args(objects)
+        .args(needs);
+    util::run(&mut cmd)?;
+    verify_image(&output, true)?;
+    Ok(output)
+}
+
+/// Links a dynamically linked executable: the whole C library is kept and
+/// exported through `.dynsym` so shared objects resolve their libc references
+/// against the executable. The kernel loads it as an ordinary ET_EXEC image;
+/// the in-process dynamic linker (userland/libc/src/dlfcn.c) loads `libs`
+/// before `main`.
+pub fn link_dynamic(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>, libs: &[PathBuf]) -> Result<PathBuf> {
+    let stub = builtin_stub(toolchain)?;
+    let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
+    std::fs::create_dir_all(output.parent().expect("output directory"))?;
+    let mut cmd = Command::new(&toolchain.lld);
+    cmd.args(["--image-base=0x400000", "-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
+        .args(["--no-dynamic-linker", "--build-id=none", "--export-dynamic", "--hash-style=sysv", "--allow-shlib-undefined"])
+        .args(["-e", "_start", "-s"])
+        .arg("-z")
+        .arg(format!("stack-size={}", spec.stack_kib * 1024))
+        .arg("-o")
+        .arg(&output)
+        .arg(&libc.crt0)
+        .args(spec.objects)
+        .arg(&stub)
+        .args(libs)
+        .arg("--whole-archive")
+        .arg(&libc.archive)
+        .arg("--no-whole-archive");
+    util::run(&mut cmd)?;
+    verify_image(&output, true)?;
+    Ok(output)
+}
+
+fn verify_image(path: &Path, dynamic: bool) -> Result<()> {
     let data = std::fs::read(path)?;
     let word = |at: usize, len: usize| -> Result<u64> {
         let bytes = data.get(at..at + len).ok_or_else(|| format!("{}: truncated ELF", path.display()))?;
@@ -458,8 +585,9 @@ pub fn verify_executable(path: &Path) -> Result<()> {
     if data.get(..7) != Some(b"\x7fELF\x02\x01\x01") {
         return err(format!("{}: not a little-endian ELF64", path.display()));
     }
-    if word(16, 2)? != 2 || word(18, 2)? != 62 {
-        return err(format!("{}: not a static x86-64 ET_EXEC", path.display()));
+    let shared = dynamic && word(16, 2)? == 3;
+    if (word(16, 2)? != 2 && !shared) || word(18, 2)? != 62 {
+        return err(format!("{}: not an x86-64 ET_EXEC{}", path.display(), if dynamic { " or ET_DYN" } else { "" }));
     }
     let (table, count) = (word(32, 8)? as usize, word(56, 2)? as usize);
     if count == 0 || count > 32 {
@@ -471,7 +599,14 @@ pub fn verify_executable(path: &Path) -> Result<()> {
         let (kind, flags) = (word(header, 4)?, word(header + 4, 4)?);
         let (offset, vaddr, memsz) = (word(header + 8, 8)?, word(header + 16, 8)?, word(header + 40, 8)?);
         match kind {
-            2 | 3 => return err(format!("{}: dynamic linking (PT_DYNAMIC/PT_INTERP) is not supported", path.display())),
+            3 => return err(format!("{}: PT_INTERP is not supported (the dynamic linker is in the C library)", path.display())),
+            2 if !dynamic => return err(format!("{}: PT_DYNAMIC in a static link", path.display())),
+            1 if shared => {
+                loads += 1;
+                if flags & 3 == 3 {
+                    return err(format!("{}: LOAD segment {index} is writable and executable", path.display()));
+                }
+            }
             1 => {
                 loads += 1;
                 if vaddr % 4096 != 0 || offset % 4096 != 0 {
@@ -562,7 +697,7 @@ fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str
     let mut built = Vec::new();
     for program in programs()?.into_iter().filter(|p| wanted(&p.name)) {
         let object = obj_dir.join(format!("{}.o", program.name));
-        let include_dirs = [util::repo_root().join("userland/programs")];
+        let include_dirs = [util::repo_root().join("userland/programs"), util::repo_root().join("userland/rt")];
         if modified(&object) < newest_input(std::slice::from_ref(&program.source))? {
             compile(
                 toolchain,
@@ -584,5 +719,95 @@ pub fn run() -> Result<()> {
     for (name, elf) in build_programs(&toolchain, &libc)? {
         println!("{name}: {} ({} bytes)", elf.display(), std::fs::metadata(&elf)?.len());
     }
+    let dynamic = build_dynamic(&toolchain, &libc)?;
+    for (name, path) in dynamic.libs.iter().chain(&dynamic.programs) {
+        println!("{name}: {} ({} bytes)", path.display(), std::fs::metadata(path)?.len());
+    }
     Ok(())
+}
+
+/// Shared objects and dynamically linked programs of this repository:
+/// `userland/dynlibs/<name>.c` becomes `lib<name>.so` (an optional comment
+/// `// tiger-needs: libother.so` names a dependency), and
+/// `userland/dynprograms/<name>.c` becomes the dynamic executable `c-<name>`
+/// (`// tiger-link: libdemo.so ...` lists the libraries it is linked against).
+pub struct DynamicBuild {
+    /// `(soname, path)`; the guest finds them in `/lib`.
+    pub libs: Vec<(String, PathBuf)>,
+    /// `(image name, ELF)`.
+    pub programs: Vec<(String, PathBuf)>,
+}
+
+fn annotation(text: &str, key: &str) -> Vec<String> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix(key))
+        .map(|rest| rest.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+pub fn build_dynamic(toolchain: &Toolchain, libc: &Libc) -> Result<DynamicBuild> {
+    let root = util::repo_root();
+    let rt_include = root.join("userland/rt");
+    let obj_dir = output_dir().join("dyn-obj");
+    let mut sources = files_with_extension(&root.join("userland/dynlibs"), &["c"])?;
+    sources.sort();
+    let mut libs: Vec<(String, PathBuf)> = Vec::new();
+    let mut pending: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
+    for source in sources {
+        let stem = source.file_stem().and_then(|s| s.to_str()).ok_or("non-UTF-8 library name")?.to_string();
+        let needs = annotation(&std::fs::read_to_string(&source)?, "// tiger-needs:");
+        pending.push((format!("lib{stem}.so"), source, needs));
+    }
+    while !pending.is_empty() {
+        let before = pending.len();
+        let mut remaining = Vec::new();
+        for (soname, source, needs) in pending {
+            if !needs.iter().all(|n| libs.iter().any(|(built, _)| built == n)) {
+                remaining.push((soname, source, needs));
+                continue;
+            }
+            let object = obj_dir.join(format!("{soname}.o"));
+            compile_shared(
+                toolchain,
+                &Compile {
+                    source: &source,
+                    object: &object,
+                    include_dirs: &[libc_dir().join("src"), rt_include.clone()],
+                    defines: &[],
+                    strict: true,
+                },
+            )?;
+            let need_paths: Vec<PathBuf> =
+                needs.iter().filter_map(|n| libs.iter().find(|(built, _)| built == n).map(|(_, p)| p.clone())).collect();
+            let path = link_shared(toolchain, &soname, &[object], &need_paths)?;
+            libs.push((soname, path));
+        }
+        if remaining.len() == before {
+            return err(format!(
+                "shared objects with unsatisfiable or cyclic dependencies: {:?}",
+                remaining.iter().map(|r| &r.0).collect::<Vec<_>>()
+            ));
+        }
+        pending = remaining;
+    }
+
+    let mut programs = Vec::new();
+    for source in files_with_extension(&root.join("userland/dynprograms"), &["c"])? {
+        let name = source.file_stem().and_then(|s| s.to_str()).ok_or("non-UTF-8 program name")?.to_string();
+        let text = std::fs::read_to_string(&source)?;
+        let wanted = annotation(&text, "// tiger-link:");
+        let mut lib_paths = Vec::new();
+        for lib in &wanted {
+            lib_paths
+                .push(libs.iter().find(|(n, _)| n == lib).map(|(_, p)| p.clone()).ok_or_else(|| format!("{name}: unknown library {lib}"))?);
+        }
+        let object = obj_dir.join(format!("{name}.o"));
+        compile(
+            toolchain,
+            &Compile { source: &source, object: &object, include_dirs: std::slice::from_ref(&rt_include), defines: &[], strict: true },
+        )?;
+        let elf = link_dynamic(toolchain, libc, &LinkSpec { name: &name, objects: &[object], stack_kib: 128 }, &lib_paths)?;
+        programs.push((image_name(&name), elf));
+    }
+    Ok(DynamicBuild { libs, programs })
 }
