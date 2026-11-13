@@ -127,6 +127,8 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("pagecache", crate::memory::page_cache::stats_text)
         .with_file("random", crate::random::status_text)
         .with_file("files", crate::process::files_text)
+        .with_file("sandbox", crate::process::sandbox_text)
+        .with_file("selftest", crate::sysinfo::selftest_text)
         // Reading this file returns the report and starts a new measurement
         // interval, so a test can time one operation.
         .with_file("latency-reset", || {

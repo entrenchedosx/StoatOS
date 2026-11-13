@@ -687,6 +687,9 @@ fn status_error(status: u8) -> VfsError {
 /// Interrupt handler: acknowledge the device, collect completions, wake waiters.
 fn interrupt() {
     INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+    // Device completion timing is an entropy source the kernel already has; it
+    // is accumulated lock-free because this runs in interrupt context.
+    crate::random::stir(crate::time::tsc_now());
     let mut wake = Wakeups::new();
     {
         let mut guard = QUEUE.lock();

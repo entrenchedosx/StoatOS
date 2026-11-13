@@ -6,6 +6,7 @@
 mod cbuild;
 mod cports;
 mod ctest;
+mod ffoundation;
 mod gui_fault;
 mod image;
 mod limine;
@@ -58,6 +59,7 @@ COMMANDS:
     cbuild      Build the C library and C programs with clang and lld
     cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
+    firefox-foundation  Boot QEMU and run the kernel/browser-foundation guest suite (--mem, default 1024)
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
@@ -218,6 +220,14 @@ fn real_main() -> Result<()> {
             release: opts.release,
             tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(512),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
+        "firefox-foundation" => ffoundation::run(&ffoundation::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            // Deliberately larger than the 128 MiB product boot: the suite fills
+            // a content-process quota and runs repeated multi-process waves.
+            memory_mib: opts.memory_mib.unwrap_or(1024),
             data_mib: opts.data_mib.unwrap_or(128),
         }),
         "native" => native::run(&opts),
@@ -551,8 +561,11 @@ pub fn build_image_with_resources(
 /// Userspace uses the same freestanding core but a low-address ELF linker script.
 /// Keep artifacts separate so changing kernel code-model flags cannot reuse them.
 /// Largest initramfs (the one boot module, as loaded) a 128 MiB guest loads with margin.
-/// Measured: 7135 KiB boots, 7195 KiB stops in the bootloader; 6656 KiB leaves 512 KiB.
-pub const MODULE_BUDGET_KIB: usize = 6656;
+/// Measured before Phase 1: 7135 KiB booted, 7195 KiB stopped. After the Phase 1 kernel grew
+/// (guarded kernel-thread stacks and sandbox state are static), the hole available to the module
+/// at 128 MiB shrank: 3839 KiB stops, 3584 KiB boots, so 3328 KiB keeps a 512 KiB margin.
+/// Re-measure whenever the kernel image grows; the product image's initramfs is about 2.5 MiB.
+pub const MODULE_BUDGET_KIB: usize = 3328;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;

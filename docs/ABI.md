@@ -932,3 +932,95 @@ seeded at boot from `RDRAND` (when the CPU has it), timing jitter of the time-st
 request mixes in fresh `RDRAND`/TSC material. `/sys/random` reports which sources were used. **QEMU's default CPU model
 has no `RDRAND`, so a default QEMU guest is seeded by timing jitter only, which is weaker; boot with `-cpu max` for a
 hardware source.** Guest check: `randtest`.
+
+## ABI 1.13: memory advice, sandboxing, entropy report and wait status
+
+ABI minor version 13 adds calls 111-115 and four feature bits (22-25). Existing numbers, arguments and results are
+unchanged. All errors remain negative Linux `errno` values.
+
+### `MADVISE` (111)
+
+`MADVISE(address, length, advice)`. The address and length must be page aligned. `MADV_NORMAL`, `MADV_RANDOM`,
+`MADV_SEQUENTIAL` and `MADV_WILLNEED` are accepted as hints. `MADV_DONTNEED` releases the committed private pages of
+a dynamic mapping (`mmap`/`ALLOC`) while keeping the range reserved with its protection: the next access faults in a
+fresh zeroed page, and the returned frames become available to the system. Shared file and shared-memory mappings are
+refused with `EINVAL` because their pages belong to another owner. `MADV_FREE` is not implemented (its lazy
+semantics would be misrepresented by eager discard) and returns `EOPNOTSUPP`. Feature bit 22 is `MEMORY_ADVICE`.
+The C declaration is `madvise()` in `<sys/mman.h>`. Guest checks: `ff-jit`.
+
+This is the interface a JavaScript engine uses to hand nursery pages back without unmapping them.
+
+### `SANDBOX_SPAWN` (112)
+
+`SANDBOX_SPAWN(spec, spec_len, root, root_len)` starts a child process with a kernel-enforced restricted policy. The
+request block is the `SPAWNV` one (104 bytes, same argv/env/cwd/descriptor map). `root` is an absolute, normalised
+directory below `/home` or `/tmp`; `/`, `/home`, `/tmp` themselves, relative paths, `..` components and paths with
+empty components are refused (`EACCES` or `EINVAL`). Returns the child's PID.
+
+Resource limits and thread limits are fixed by the kernel: the frame budget is an eighth of usable frames, capped at
+64 MiB and floored at 4 MiB; the thread limit is 8 including the main thread. The child receives no capabilities and
+no launcher identity.
+
+### The restricted process class
+
+A restricted process is not a userspace flag. The kernel checks the policy on every relevant operation:
+
+* **Paths.** Every path is normalised by the VFS first, then the policy is applied. Reads are allowed only inside the
+  root plus a read-only allowlist (`/sys/meminfo`, `/sys/random`, `/sys/version`, `/sys/uptime`, `/sys/cpuinfo`);
+  writes are allowed only inside the root (and must also satisfy the normal `/home`+`/tmp` userspace write policy).
+  `open`, `stat`, `readdir`, `chdir`, `mmap`-by-path, `spawn` and `exec` all go through that check.
+* **Process creation.** `SPAWNV`, `SANDBOX_SPAWN` and `EXECVE` return `EPERM`. A content process cannot manufacture a
+  peer with a wider root or replace the image the policy protects.
+* **Signals.** A restricted process may signal only itself; `KILL` of any other process is `EPERM`, independently of
+  the capability table.
+* **Quotas.** A committed-frame allocation beyond the budget fails the same way physical exhaustion does, so the
+  faulting process dies alone. `THREAD_CREATE` beyond the thread limit returns `EAGAIN`.
+* **Inheritance.** `fork` copies the policy, so forking cannot launder authority. Descriptors passed with
+  `SCM_RIGHTS` remain usable: an explicitly authorised handle is the supported broker channel and does not let the
+  child *name* a path outside its root.
+
+`/sys/sandbox` lists every live process with its class, root, committed frames, frame limit, live threads and thread
+limit, so a test can verify confinement against kernel state rather than trusting the application. Feature bit 23 is
+`SANDBOX`. The C helper is `tiger_spawn_sandbox()` in `<tiger/tiger.h>`. Guest checks: `ff-sandbox`.
+
+**This is a foundation, not Fission.** It does not implement a syscall allowlist, per-handle rights reduction, a
+broker service, mount/namespace isolation, or content-process JIT policy. Those remain phase-7 requirements; see
+`docs/FIREFOX_REQUIREMENTS.md` (PRC-008, SEC-001).
+
+### `SANDBOX_INFO` (113)
+
+`SANDBOX_INFO(info, 64, root_buffer, root_capacity)` writes eight little-endian `u64`s: class (0 trusted, 1
+restricted), flags (`MAY_SPAWN` bit 0, `MAY_READ_SYSTEM_INFO` bit 1, `MAY_USE_WINDOW` bit 2), frame limit, committed
+frames, thread limit, live threads, root length and a reserved word. It returns the root's length and copies at most
+`root_capacity` bytes of it. A trusted process reports class 0, all three flags, `u64::MAX` frames and the 64-thread
+process limit.
+
+### `RANDOM_INFO` (114)
+
+`RANDOM_INFO(info, 64)` returns eight `u64`s: ready, strong, assessed entropy credit in bits, reserved, RDRAND words
+absorbed, jitter samples absorbed, requests served and bytes served. `ready` means `GETRANDOM` will answer;
+`strong` means a hardware seed was absorbed. Jitter credit is conservative and capped; a jitter-only boot reports
+`strong=0` and `/sys/random` says so in words. Device-completion timing from the disk and network interrupts is
+accumulated lock-free and mixed into the next request. Feature bit 24 is `ENTROPY_REPORT`. Guest check: `ff-runner`
+also verifies `/sys/random` reports a strength, and `randtest` covers `GETRANDOM` itself.
+
+### `WAIT4` (115)
+
+`WAIT4(pid, status_ptr, options, 0)`. `pid > 0` waits for that child, `pid <= 0` for any child. `options` accepts
+only `WNOHANG` (1); anything else is `EINVAL`. When nothing has finished and `WNOHANG` is set it returns 0; with no
+such child it returns `ECHILD`; otherwise it returns the child's PID and writes a 32-bit POSIX wait status at
+`status_ptr` (which may be NULL).
+
+The status is `exit_code << 8` for a normal exit, and the signal number (with the core bit clear) when a signal
+ended the process, so `WIFSIGNALED`/`WTERMSIG` work. A CPU exception without a handler is reported as the signal it
+would have delivered (`SIGFPE`, `SIGILL`, `SIGSEGV` or `SIGBUS`). The kernel records the signal that ended a process
+separately from the historical `128 + signal`/`128 + vector` exit status, so an ordinary `exit(134)` is still a normal
+exit and is not mistaken for a SIGABRT death. A blocking `WAIT4` re-executes the trap when a child exits, so it collects fresh state instead of trusting
+a value computed earlier. Feature bit 25 is `WAIT_STATUS`. libc `waitpid()`/`wait()` use this call. Guest checks:
+`ff-ipc`, `ff-sandbox`, `ff-stress`.
+
+### Kernel-thread self-test surface
+
+The boot self-test of the general kernel-thread pool (spawn, sleep/wake, exit, join, slot reuse and guard-page
+registration) is recorded in `/sys/selftest` as a `kernel-threads ok: ...` line as well as the kernel log, because
+the log ring can roll over before a guest test reads it.

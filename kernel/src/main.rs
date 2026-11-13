@@ -168,6 +168,7 @@ pub extern "C" fn kernel_main() -> ! {
     // may need the network immediately, and DHCP runs from the desktop loop.
     net::init();
     process::init();
+    process::kernel_thread_selftest();
     let recovered = fs::with(tiger_pkg::recover);
     if recovered != 0 {
         log::info!("installer", "cleaned up {recovered} interrupted installation file set(s)");

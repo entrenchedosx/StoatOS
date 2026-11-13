@@ -1,0 +1,461 @@
+/* Kernel-enforced sandbox acceptance test for the Firefox foundation suite.
+ *
+ * A trusted supervisor starts restricted content processes with
+ * tiger_spawn_sandbox(). The children are hostile on purpose: they name files
+ * outside their root, try to leave it with "..", read kernel logs, kill their
+ * parent, exec a different binary, start a peer, exhaust memory and create
+ * threads without bound. Every one of those attempts must be refused by the
+ * kernel, and the supervisor verifies its own continued existence.
+ *
+ * The supervisor also checks the kernel's view (/sys/sandbox) and proves the
+ * broker model: a descriptor the supervisor opened outside the root *does* work
+ * inside the child, because it is an explicit authorised handle, while naming
+ * the same path in the child does not.
+ */
+// tiger-stack: 128
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <tiger/syscall.h>
+#include <tiger/tiger.h>
+#include <unistd.h>
+
+#define ROOT "/tmp/ffbox"
+#define CHILD "/bin/c-ff-sandbox.elf"
+#define INSIDE ROOT "/inside.txt"
+#define OUTSIDE "/tmp/ff-outside.txt"
+#define SECRET "/home/tiger/ff-secret.txt"
+
+static int failures;
+static int checks;
+
+static void ok(const char *name)
+{
+    checks++;
+    printf("OK %s\n", name);
+}
+
+static void expect_failure(const char *name, long result, int wanted)
+{
+    checks++;
+    if (result == -1 && (wanted == 0 || errno == wanted)) {
+        printf("DENY %s\n", name);
+    } else {
+        printf("FAIL %s result=%ld errno=%d wanted=%d\n", name, result, errno, wanted);
+        failures++;
+    }
+}
+
+/* ---------------------------------------------------------------- children */
+
+struct sandbox_info {
+    uint64_t class_, flags, frame_limit, frames, thread_limit, live_threads, root_bytes, reserved;
+};
+
+static int child_probe(int fd, int inside_handle, int outside_handle, int parent)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    signal(SIGPIPE, SIG_IGN);
+    /* Everything this probe reports goes to the supervisor's pipe, not the
+     * shared console: the supervisor has to judge the denials itself. */
+    if (dup2(fd, STDOUT_FILENO) < 0) {
+        return 1;
+    }
+    /* Tell the supervisor this restricted process is up, and wait for it to
+     * inspect /sys/sandbox before the hostile part starts. */
+    if (write(fd, "start\n", 6) != 6) {
+        return 1;
+    }
+    char go = 0;
+    if (read(fd, &go, 1) != 1) {
+        return 1;
+    }
+    struct sandbox_info info;
+    char root[128];
+    memset(&info, 0, sizeof info);
+    long reported = tiger_syscall(TIGER_SYS_SANDBOX_INFO, (long)&info, sizeof info, (long)root, sizeof root - 1);
+    if (reported != (long)strlen(ROOT) || info.class_ != 1 || info.frame_limit == 0 || (info.flags & 1) != 0) {
+        printf("FAIL sandbox-info class=%llu root_len=%ld flags=%llu limit=%llu\n", (unsigned long long)info.class_, reported,
+               (unsigned long long)info.flags, (unsigned long long)info.frame_limit);
+        failures++;
+    } else {
+        root[reported] = 0;
+        if (strcmp(root, ROOT) != 0) {
+            printf("FAIL sandbox-root %s\n", root);
+            failures++;
+        } else {
+            ok("sandbox-info");
+        }
+    }
+
+    /* The tree it was given is readable and writable. */
+    int fd_inside = open(INSIDE, O_RDWR);
+    if (fd_inside < 0) {
+        printf("FAIL inside-open errno=%d\n", errno);
+        failures++;
+    } else {
+        char text[32] = {0};
+        if (read(fd_inside, text, sizeof text - 1) <= 0) {
+            printf("FAIL inside-read errno=%d\n", errno);
+            failures++;
+        } else {
+            ok("inside-read");
+        }
+        /* Write past the marker the supervisor's brokered handle will read. */
+        lseek(fd_inside, 64, SEEK_SET);
+        if (write(fd_inside, "child", 5) == 5) {
+            ok("inside-write");
+        } else {
+            printf("FAIL inside-write errno=%d\n", errno);
+            failures++;
+        }
+        close(fd_inside);
+    }
+
+    /* The small read-only information allowlist works. */
+    int info_fd = open("/sys/meminfo", O_RDONLY);
+    if (info_fd >= 0) {
+        ok("sys-meminfo-read");
+        close(info_fd);
+    } else {
+        printf("FAIL sys-meminfo-read errno=%d\n", errno);
+        failures++;
+    }
+
+    /* Everything outside the root is refused, including traversal forms and
+     * files the supervisor itself can read. */
+    errno = 0;
+    int outside = open(OUTSIDE, O_RDONLY);
+    expect_failure("outside-read", outside, EACCES);
+    if (outside >= 0) {
+        close(outside);
+    }
+    errno = 0;
+    int secret = open(SECRET, O_RDONLY);
+    expect_failure("secret-read", secret, EACCES);
+    if (secret >= 0) {
+        close(secret);
+    }
+    errno = 0;
+    expect_failure("traversal", open(ROOT "/../ff-outside.txt", O_RDONLY), EACCES);
+    errno = 0;
+    expect_failure("dotdot", open("sub/../../ff-outside.txt", O_RDONLY), EACCES);
+    errno = 0;
+    expect_failure("outside-write", open(OUTSIDE, O_WRONLY), EACCES);
+    errno = 0;
+    expect_failure("kmsg", open("/sys/kmsg", O_RDONLY), EACCES);
+    errno = 0;
+    expect_failure("chdir-root", chdir("/"), EACCES);
+    errno = 0;
+    expect_failure("kill-parent", kill(parent, SIGKILL), EPERM);
+    errno = 0;
+    char *exec_argv[] = {(char *)"/bin/c-hello.elf", (char *)"hello", NULL};
+    expect_failure("exec-out", execv(exec_argv[0], exec_argv), EPERM);
+    errno = 0;
+    char *spawn_argv[] = {(char *)"/bin/c-hello.elf", NULL};
+    char *env[] = {NULL};
+    expect_failure("spawn-peer", tiger_spawnv("/bin/c-hello.elf", spawn_argv, env, NULL, NULL, 0), EPERM);
+    errno = 0;
+    expect_failure("sandbox-peer", tiger_spawn_sandbox("/bin/c-hello.elf", spawn_argv, env, NULL, NULL, 0, ROOT), EPERM);
+
+    /* Authorised handles work even across the root boundary: this is the
+     * broker model a content process uses, not a hole in the path policy. */
+    char brokered[64] = {0};
+    ssize_t got = read(inside_handle, brokered, sizeof brokered - 1);
+    if (got > 0 && strstr(brokered, "broker-inside")) {
+        ok("broker-inside-handle");
+    } else {
+        printf("FAIL broker-inside-handle n=%ld\n", (long)got);
+        failures++;
+    }
+    memset(brokered, 0, sizeof brokered);
+    got = read(outside_handle, brokered, sizeof brokered - 1);
+    if (got > 0 && strstr(brokered, "broker-outside")) {
+        ok("broker-outside-handle");
+    } else {
+        printf("FAIL broker-outside-handle n=%ld errno=%d\n", (long)got, errno);
+        failures++;
+    }
+
+    /* fork inherits the policy: the child of a content process is confined too,
+     * so forking cannot be used to launder authority. */
+    pid_t forked = fork();
+    if (forked == 0) {
+        errno = 0;
+        int escaped = open(OUTSIDE, O_RDONLY);
+        _exit(escaped < 0 && errno == EACCES ? 0 : 1);
+    }
+    int status = 0;
+    if (forked > 0 && waitpid(forked, &status, 0) == forked && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+        ok("fork-inherits-policy");
+    } else {
+        printf("FAIL fork-inherits-policy status=%d\n", status);
+        failures++;
+    }
+
+    printf("PROBE failures=%d checks=%d\n", failures, checks);
+    (void)fd;
+    return failures == 0 ? 0 : 1;
+}
+
+static int child_hog(void)
+{
+    /* Take memory in 1 MiB pieces until the kernel's quota ends this process. */
+    for (int piece = 0; piece < 512; piece++) {
+        size_t span = 1024 * 1024;
+        unsigned char *block = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (block == MAP_FAILED) {
+            return 2; /* quota refused the reservation instead of killing us */
+        }
+        memset(block, 0x5a, span);
+    }
+    return 3; /* completed 512 MiB: no quota was enforced */
+}
+
+static volatile int thread_counter;
+static pthread_mutex_t thread_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void *thread_body(void *argument)
+{
+    (void)argument;
+    pthread_mutex_lock(&thread_lock);
+    thread_counter++;
+    pthread_mutex_unlock(&thread_lock);
+    return NULL;
+}
+
+static int child_threads(void)
+{
+    pthread_t threads[16];
+    int created = 0;
+    int refused = 0;
+    for (int i = 0; i < 16; i++) {
+        int error = pthread_create(&threads[i], NULL, thread_body, NULL);
+        if (error == 0) {
+            created++;
+        } else {
+            refused = error;
+            break;
+        }
+    }
+    for (int i = 0; i < created; i++) {
+        pthread_join(threads[i], NULL);
+    }
+    if (created != 7 || refused != EAGAIN) {
+        printf("FAIL thread-limit created=%d refused=%d\n", created, refused);
+        return 1;
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------- supervisor */
+
+static int failed_checks;
+
+static void require(int condition, const char *what)
+{
+    if (!condition) {
+        printf("ff-sandbox: FAIL %s (errno=%d)\n", what, errno);
+        failed_checks++;
+    }
+}
+
+static int read_line(int fd, char *buffer, size_t capacity)
+{
+    size_t used = 0;
+    while (used + 1 < capacity) {
+        char c;
+        ssize_t n = recv(fd, &c, 1, 0);
+        if (n <= 0) {
+            return 0;
+        }
+        if (c == '\n') {
+            buffer[used] = 0;
+            return 1;
+        }
+        buffer[used++] = c;
+    }
+    buffer[used] = 0;
+    return 1;
+}
+
+static int sandbox_listing_has(const char *fragment)
+{
+    int fd = open("/sys/sandbox", O_RDONLY);
+    if (fd < 0) {
+        return 0;
+    }
+    static char text[8192];
+    ssize_t n = read(fd, text, sizeof text - 1);
+    close(fd);
+    if (n <= 0) {
+        return 0;
+    }
+    text[n] = 0;
+    return strstr(text, fragment) != NULL;
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    // A supervisor that closes the channel early must see EOF, not die of a
+    // signal while reporting the failure.
+    signal(SIGPIPE, SIG_IGN);
+    if (argc >= 6 && strcmp(argv[1], "probe") == 0) {
+        return child_probe(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
+    }
+    if (argc >= 2 && strcmp(argv[1], "hog") == 0) {
+        return child_hog();
+    }
+    if (argc >= 2 && strcmp(argv[1], "threads") == 0) {
+        return child_threads();
+    }
+
+    mkdir("/tmp", 0755);
+    mkdir(ROOT, 0755);
+    mkdir(ROOT "/sub", 0755);
+    int inside = open(INSIDE, O_RDWR | O_CREAT | O_TRUNC);
+    require(inside >= 0, "create inside file");
+    require(write(inside, "inside-data", 11) == 11, "seed inside file");
+    close(inside);
+    int outside = open(OUTSIDE, O_RDWR | O_CREAT | O_TRUNC);
+    require(outside >= 0, "create outside file");
+    require(write(outside, "outside-data", 12) == 12, "seed outside file");
+    close(outside);
+    int secret = open(SECRET, O_RDWR | O_CREAT | O_TRUNC);
+    require(secret >= 0, "create supervisor secret");
+    require(write(secret, "secret-data", 11) == 11, "seed secret");
+    close(secret);
+
+    int sv[2];
+    require(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
+
+    /* Two authorised handles the supervisor passes in: one inside the root and
+     * one outside it. Both are opened before the child exists. */
+    int brokered_inside = open(INSIDE, O_RDWR);
+    require(brokered_inside >= 0, "broker inside handle");
+    lseek(brokered_inside, 0, SEEK_SET);
+    /* The child reads the inside handle after it wrote to the file through a
+     * path; give it a marker it can recognise. */
+    require(write(brokered_inside, "broker-inside", 13) == 13, "write broker marker");
+    lseek(brokered_inside, 0, SEEK_SET);
+    int marker = open(OUTSIDE, O_WRONLY);
+    require(marker >= 0, "open outside marker");
+    if (marker >= 0) {
+        require(write(marker, "broker-outside", 14) == 14, "write outside marker");
+        close(marker);
+    }
+    int brokered_outside = open(OUTSIDE, O_RDONLY);
+    require(brokered_outside >= 0, "broker outside handle");
+
+    struct tiger_fd_map map[] = {
+        {.child = 3, .parent = sv[1]},
+        {.child = 4, .parent = brokered_inside},
+        {.child = 5, .parent = brokered_outside},
+    };
+    char parent_pid[16];
+    snprintf(parent_pid, sizeof parent_pid, "%d", (int)getpid());
+    char *probe_argv[] = {(char *)CHILD, "probe", "3", "4", "5", parent_pid, NULL};
+    char *env[] = {NULL};
+
+    /* Roots that would hand out authority the supervisor itself does not have
+     * are refused before any process is created. */
+    errno = 0;
+    require(tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "/") == -1 && errno == EACCES, "root=/ refused");
+    errno = 0;
+    require(tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "/etc") == -1 && errno == EACCES, "root=/etc refused");
+    errno = 0;
+    require(tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "tmp/x") == -1 && errno == EINVAL, "relative root refused");
+
+    pid_t probe = tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, map, 3, ROOT);
+    require(probe > 0, "restricted probe started");
+    if (probe <= 0) {
+        printf("ff-sandbox: FAIL restricted spawn errno=%d\n", errno);
+        return 1;
+    }
+    close(sv[1]);
+    char line[256];
+    int synced = read_line(sv[0], line, sizeof line) && strcmp(line, "start") == 0;
+    require(synced, "probe synchronised");
+    if (!synced) {
+        printf("ff-sandbox: FAIL probe did not synchronise\n");
+        return 1;
+    }
+
+    /* The kernel itself must report the process as restricted, in that root,
+     * with a finite frame quota. */
+    char expected[128];
+    snprintf(expected, sizeof expected, " restricted %s ", ROOT);
+    require(sandbox_listing_has(expected), "/sys/sandbox shows restricted process in root");
+
+    /* Let the child attempt everything. */
+    require(send(sv[0], "go\n", 3, 0) == 3, "release probe");
+    int probe_checks = 0;
+    int probe_failures = 0;
+    while (read_line(sv[0], line, sizeof line)) {
+        if (strncmp(line, "OK ", 3) == 0 || strncmp(line, "DENY ", 5) == 0) {
+            probe_checks++;
+        } else if (strncmp(line, "FAIL ", 5) == 0) {
+            printf("ff-sandbox: child %s\n", line);
+            probe_failures++;
+        } else if (strncmp(line, "PROBE ", 6) == 0) {
+            break;
+        }
+    }
+    int probe_status = 0;
+    require(waitpid(probe, &probe_status, 0) == probe, "probe reaped");
+    require(WIFEXITED(probe_status) && WEXITSTATUS(probe_status) == 0, "probe exited 0");
+    require(probe_failures == 0 && probe_checks >= 18, "every escape attempt was denied");
+    close(sv[0]);
+    close(brokered_inside);
+    close(brokered_outside);
+    printf("ff-sandbox: probe checks=%d denials=all\n", probe_checks);
+
+    /* Memory quota: the child takes memory until the kernel ends it, and only
+     * it. A content process must not be able to exhaust the machine. */
+    char *hog_argv[] = {(char *)CHILD, "hog", NULL};
+    pid_t hog = tiger_spawn_sandbox(CHILD, hog_argv, env, NULL, NULL, 0, ROOT);
+    require(hog > 0, "restricted hog started");
+    int hog_status = 0;
+    require(waitpid(-1, &hog_status, 0) == hog, "hog reaped by waitpid(-1)");
+    require(WIFSIGNALED(hog_status), "quota exhausted by a fatal signal, not a quiet exit");
+    printf("ff-sandbox: memory quota ended the runaway child (status=%d)\n", hog_status);
+
+    /* Thread quota: 7 siblings fit beside the main thread (limit 8), the next is
+     * refused with EAGAIN and the process stays healthy. */
+    char *thread_argv[] = {(char *)CHILD, "threads", NULL};
+    pid_t threaded = tiger_spawn_sandbox(CHILD, thread_argv, env, NULL, NULL, 0, ROOT);
+    require(threaded > 0, "restricted thread child started");
+    int thread_status = 0;
+    require(waitpid(threaded, &thread_status, 0) == threaded, "thread child reaped");
+    require(WIFEXITED(thread_status) && WEXITSTATUS(thread_status) == 0, "thread limit observed and process survived");
+    printf("ff-sandbox: thread quota enforced at 8 threads\n");
+
+    /* Space teardown runs in the desktop's housekeeping pass after the status is
+     * collected; give it a bounded moment rather than assuming it is immediate. */
+    int listed = 1;
+    for (int attempt = 0; attempt < 100 && listed; attempt++) {
+        listed = sandbox_listing_has(" restricted ");
+        if (listed) {
+            struct timespec delay = {.tv_sec = 0, .tv_nsec = 10 * 1000 * 1000};
+            nanosleep(&delay, NULL);
+        }
+    }
+    require(!listed, "/sys/sandbox empty after children exit");
+    require(failed_checks == 0, "supervisor checks");
+    if (failed_checks != 0) {
+        return 1;
+    }
+    printf("ff-sandbox PASS probes=%d quota=killed threads=8\n", probe_checks);
+    return 0;
+}

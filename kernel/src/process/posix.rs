@@ -121,6 +121,12 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
 /// descriptor map is refused rather than ignored, because exec keeps the
 /// existing table and silently dropping a map would misrepresent it.
 fn execve(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    // Replacing the image would also replace the code the sandbox policy is
+    // protecting and, with the descriptor table, could outlive the policy's
+    // assumptions. A content process keeps the image it was started with.
+    if s.tasks[leader].sandbox.is_some() {
+        return Err(-1);
+    }
     if a[1] != SPAWN_SPEC_BYTES as u64 {
         return Err(EINVAL);
     }
@@ -626,14 +632,25 @@ fn readdir(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64;
     )
 }
 
-fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
-    if a[1] != SPAWN_SPEC_BYTES as u64 {
+/// The parsed form of a `SpawnSpec`, shared by `SPAWNV`, `EXECVE` and
+/// `SANDBOX_SPAWN` so there is exactly one parser for the wire block.
+struct SpawnRequest {
+    path: String,
+    name: String,
+    argv: Vec<Vec<u8>>,
+    env: Vec<Vec<u8>>,
+    cwd: String,
+    fds: Vec<(usize, Option<DescId>)>,
+}
+
+fn parse_spawn_request(s: &Scheduler, leader: usize, spec_ptr: u64, spec_len: u64, allow_map: bool) -> Result<SpawnRequest, i64> {
+    if spec_len != SPAWN_SPEC_BYTES as u64 {
         return Err(EINVAL);
     }
     let mut raw = [0u8; SPAWN_SPEC_BYTES];
-    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_in(a[0], &mut raw).map_err(|_| EFAULT)?;
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_in(spec_ptr, &mut raw).map_err(|_| EFAULT)?;
     let spec = SpawnSpec::from_bytes(&raw);
-    if spec.flags != 0 {
+    if spec.flags != 0 || !allow_map && (spec.map_count != 0 || spec.map_ptr != 0) {
         return Err(EINVAL);
     }
     let path = user_path(s, spec.path_ptr, spec.path_len)?;
@@ -677,8 +694,21 @@ fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
             fds.push((fd, table.get(fd as u64).ok().map(|entry| entry.desc)));
         }
     }
-    let options = SpawnOptions { argv, env, cwd: cwd.clone(), fds, console_defaults: false };
     let name = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string();
+    Ok(SpawnRequest { path, name, argv, env, cwd, fds })
+}
+
+fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    // A restricted content process cannot create another process: that would
+    // hand its authority to a new image (or a new sandbox root) it chose. This
+    // is checked before the request is parsed, so the answer is EPERM for every
+    // path rather than a path-policy EACCES that hides the real refusal.
+    if s.tasks[leader].sandbox.is_some() {
+        return Err(-1); // EPERM
+    }
+    let request = parse_spawn_request(s, leader, a[0], a[1], true)?;
+    let SpawnRequest { path, name, argv, env, cwd, fds } = request;
+    let options = SpawnOptions { argv, env, cwd: cwd.clone(), fds, console_defaults: false };
     s.defer_fs(
         i,
         Box::new(move || {
@@ -699,6 +729,58 @@ fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
             });
             match image {
                 Ok(image) => FsOutcome::SpawnV { name, image, options },
+                Err(code) => FsOutcome::Done(Err(code)),
+            }
+        }),
+    )
+}
+
+/// `SANDBOX_SPAWN(spec, spec_len, root, root_len)`: starts a child with a
+/// kernel-enforced restricted policy. The request block is the `SPAWNV` one; the
+/// root must be an absolute directory below `/home` or `/tmp`.
+///
+/// Only a trusted process may call this. A restricted process cannot reach here
+/// because the call checks its own policy first, so it can never manufacture a
+/// peer with a writable root.
+pub(super) fn sandbox_spawn(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    if s.tasks[leader].sandbox.is_some() {
+        return Err(-1);
+    }
+    // The root must be written as an absolute path. Normalising it first would
+    // silently turn "tmp/x" into the parent's working directory, which is not
+    // what the caller asked to confine a child to.
+    let raw_root = user_bytes(s, a[2], a[3])?;
+    let raw_root = core::str::from_utf8(&raw_root).map_err(|_| EINVAL)?;
+    if !raw_root.starts_with('/') {
+        return Err(EINVAL);
+    }
+    let root = user_path(s, a[2], a[3])?;
+    super::sandbox::validate_root(&root)?;
+    let request = parse_spawn_request(s, leader, a[0], a[1], true)?;
+    let SpawnRequest { path, name, argv, env, fds, .. } = request;
+    let frame_limit = super::sandbox::default_frame_limit(crate::memory::frames::stats().total_frames);
+    let policy = super::sandbox::Policy::restricted(&root, frame_limit);
+    let options = SpawnOptions { argv, env, cwd: root.clone(), fds, console_defaults: false };
+    s.defer_fs(
+        i,
+        Box::new(move || {
+            let image = crate::fs::with(|vfs| {
+                match vfs.metadata(&root) {
+                    Ok(meta) if meta.kind == NodeKind::Directory => {}
+                    Ok(_) => return Err(ENOTDIR),
+                    Err(error) => return Err(fs_error(error)),
+                }
+                let meta = vfs.metadata(&path).map_err(fs_error)?;
+                if meta.kind != NodeKind::File {
+                    return Err(EISDIR);
+                }
+                if meta.size > MAX_EXECUTABLE_BYTES {
+                    return Err(-8);
+                }
+                vfs.read_file(&path).map_err(fs_error)
+            });
+            match image {
+                Ok(image) => FsOutcome::SandboxSpawn { name, image, options, policy },
                 Err(code) => FsOutcome::Done(Err(code)),
             }
         }),

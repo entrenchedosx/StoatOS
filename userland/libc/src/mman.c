@@ -59,3 +59,9 @@ int msync(void *address, size_t length, int flags)
     size_t rounded = (length + PAGE - 1) / PAGE * PAGE;
     return (int)__tiger_result(tiger_syscall(TIGER_SYS_MSYNC, (long)address, (long)rounded, flags, 0));
 }
+
+int madvise(void *address, size_t length, int advice)
+{
+    size_t rounded = (length + PAGE - 1) / PAGE * PAGE;
+    return (int)__tiger_result(tiger_syscall(TIGER_SYS_MADVISE, (long)address, (long)rounded, advice, 0));
+}

@@ -268,3 +268,35 @@ HTTPS: Tiger Browser now loads https:// pages with certificate verification (WOR
 
 ## Application platform (2.1)
 WORKING AND GUEST-VERIFIED (`cargo xtask apps`, 43 checks): `.tapp` packages, transactional install/upgrade/uninstall with recovery, Tiger Apps window, install from Tiger Files, Terminal `apps/install/uninstall/launch`, installed apps in the launcher and across reboot, and the SDK commands `new-app`, `app-build`, `app-package`, `app-run`. NOT IMPLEMENTED: package signatures, per-app capabilities, desktop icons for installed apps, icons in packages. See APPS.md.
+
+
+## Firefox foundation (TigerOS 3.0 phase 1, ABI 1.13)
+
+WORKING AND GUEST-VERIFIED (`cargo xtask firefox-foundation --tcg --mem 1024`, 24 checks, 0 failures;
+guest `ff: SUMMARY pass=11 fail=0`):
+
+* A general kernel-thread pool: six static 64 KiB stacks with registered guard pages, spawn, sleep/wake,
+  exit, join and slot reuse. The filesystem worker runs on one, and a boot self-test proves the rest.
+* JIT-compatible memory: a W^X path (RW → `mprotect(RX)` → execute → RW → RX), `EACCES` for simultaneous
+  write+execute, isolated `SIGSEGV` on a write to RX, and `MADVISE`/`MADV_DONTNEED` releasing committed
+  pages while keeping the reservation. `MADV_FREE` is refused rather than faked. No RWX anywhere.
+* Kernel-enforced process classes: `SANDBOX_SPAWN` creates a restricted process with a private root under
+  `/home` or `/tmp`, a small read-only `/sys` allowlist, no spawn/exec, signals only to itself, a per-process
+  frame quota and an 8-thread limit. `fork` inherits the policy; brokered descriptors still work; `/sys/sandbox`
+  exposes kernel state for verification. 18 hostile escape attempts are denied in the guest.
+* POSIX wait semantics: `WAIT4` supports a specific or any child, `WNOHANG`, `ECHILD`, and a real POSIX wait
+  status (`WIFSIGNALED`/`WTERMSIG`), with the ending signal recorded separately from the historical exit code.
+  libc `wait`/`waitpid` use it.
+* Entropy reporting: `RANDOM_INFO` and `/sys/random` distinguish ready from strong; jitter-only boots are
+  labelled weak instead of claiming cryptographic strength, and disk/network interrupt timing is stirred in.
+* Multi-process IPC verification: descriptor passing, shared memory, eventfd/epoll, backpressure, crash EOF
+  and reclamation, and 45-process/180-thread churn waves with kernel process counts checked against reality.
+
+Fixed while bringing the suite up: sandbox root validation, flaky process counting under the boot workload,
+probe output routing and the spawn refusal order, `/sys/selftest` read ordering, and the existing C tests'
+wait-status expectations (now written with POSIX `WIFSIGNALED`/`WTERMSIG`; `exit(134)` is no longer confused
+with a SIGABRT death). Evidence and the full failure list are in `docs/VALIDATION.md`.
+
+**Not done in phase 1:** SMP, IOAPIC/LAPIC timer routing, preemptible syscalls outside the filesystem worker,
+a syscall allowlist or handle-rights broker for a real Fission sandbox, `mremap`, and all of phase 2's
+toolchain work. Firefox is not ported and does not run.

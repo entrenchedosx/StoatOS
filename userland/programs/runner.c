@@ -17,6 +17,7 @@
 // tiger-stack: 128
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,7 +116,7 @@ static int run(const char *name, char *const arguments[], char *const environmen
         capture->spawn_errno = errno;
         return -1;
     }
-    capture->status = WEXITSTATUS(status);
+    capture->status = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
     return 0;
 }
 
@@ -166,7 +167,7 @@ static void test_arguments_environment_cwd(void)
     int ok = ran && c.status == 0 && contains(&c, "argc=5\n") && contains(&c, "argv[0]=[/bin/c-args.elf]\n") &&
              contains(&c, "argv[1]=[one]\n") && contains(&c, "argv[2]=[two words]\n") && contains(&c, "argv[3]=[]\n") &&
              contains(&c, "argv[4]=[last]\n") && contains(&c, "argv[argc]=NULL\n") && contains(&c, "TIGER_TEST=[hello env]\n") &&
-             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.12 features=0x3fffff\n");
+             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.13 features=0x3ffffff\n");
     char why[300];
     explain(&c, why, sizeof why);
     report("arguments-environment-cwd", ok, "%s", why);
@@ -216,7 +217,7 @@ static void test_pthread_process_endings(void)
     char *crash[] = {"crash-in-thread", NULL};
     ran = run("pthread_exit", crash, NULL, NULL, -1, &c) == 0;
     explain(&c, why, sizeof why);
-    report("pthread-crash-contained", ran && c.status == 142 && contains(&c, "worker about to crash\n") && !contains(&c, "unreachable"), "%s", why);
+    report("pthread-crash-contained", ran && c.status == 139 && contains(&c, "worker about to crash\n") && !contains(&c, "unreachable"), "%s", why);
 }
 
 static void test_crashes_are_contained(void)
@@ -224,7 +225,7 @@ static void test_crashes_are_contained(void)
     static const struct {
         const char *mode;
         int status;
-    } cases[] = {{"null", 142}, {"kernel", 142}, {"div", 128}, {"ud", 134}, {"text", 142}, {"stack", 142}, {"abort", 134}, {"privileged", 141}, {"guard", 142}, {"readonly", 142}, {"nx", 142}, {"unmapped", 142}};
+    } cases[] = {{"null", 139}, {"kernel", 139}, {"div", 136}, {"ud", 132}, {"text", 139}, {"stack", 139}, {"abort", 134}, {"privileged", 139}, {"guard", 139}, {"readonly", 139}, {"nx", 139}, {"unmapped", 139}};
     int ok = 1;
     char why[300] = "";
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
@@ -348,7 +349,7 @@ static void test_descriptor_cleanup(void)
     int same_normal = d0 == d1 && p0 == p1;
     char *crash[] = {"crash", NULL};
     int ran_crash = run("fdleak", crash, NULL, NULL, -1, &c) == 0;
-    int crashed = ran_crash && c.status == 142 && contains(&c, "opened=");
+    int crashed = ran_crash && c.status == 139 && contains(&c, "opened=");
     read_counts(&d1, &p1);
     int same_crash = d0 == d1 && p0 == p1;
 
@@ -369,7 +370,7 @@ static void test_descriptor_cleanup(void)
             int holding = n > 0 && mid_d > d0 + 30 && mid_p >= p0 + 4;
             tiger_syscall(TIGER_SYS_KILL_28, pid, 0, 0, 0);
             int status = 0;
-            killed_ok = holding && waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 137;
+            killed_ok = holding && waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
         }
         close(out[0]);
         read_counts(&d1, &p1);
@@ -728,7 +729,7 @@ static void test_many_processes(void)
     int reaped = 1;
     for (int i = 0; i < started; i++) {
         int status;
-        if (waitpid(pids[i], &status, 0) != pids[i] || WEXITSTATUS(status) != 137) {
+        if (waitpid(pids[i], &status, 0) != pids[i] || !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) {
             reaped = 0;
         }
     }
@@ -933,7 +934,7 @@ int main(void)
 {
     printf("ctest: START pid=%d\n", getpid());
     struct tiger_abi_info info;
-    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 12 && info.features == 0x3fffff,
+    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 13 && info.features == 0x3ffffff,
            "major=%lu minor=%lu features=%#lx", (unsigned long)info.major, (unsigned long)info.minor, (unsigned long)info.features);
     mkdir("/home/tiger/ctest", 0755);
     if (access(PERSIST_FILE, F_OK) == 0) {

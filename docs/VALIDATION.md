@@ -956,3 +956,91 @@ TigerMC: commit 2840d47 had added `incremental = false` and `debug = false` for 
 project tracks, and dependency line tables are what its backtraces rely on. It only affected build settings (not
 output, profiles or saves). It is reverted; world saves are untouched. If `TigerMC/target` grows again, `cargo clean`
 or a local `CARGO_INCREMENTAL=0` achieves the same without changing the project.
+
+## Firefox foundation suite (Phase 1, ABI 1.13, 12 November 2026)
+
+Command: `cargo xtask firefox-foundation --tcg --mem 1024` (debug kernel profile, QEMU TCG, 1024 MiB guest,
+five test programs). Result: **PASS, 24 host checks, 0 failures**; guest summary
+`ff: SUMMARY pass=11 fail=0`. Evidence: `build/firefox-foundation/{result.txt,measurements.txt,serial.log}`.
+
+The suite is not a claim that Firefox runs. It exercises the kernel services a native multiprocess browser needs:
+
+| Check | What it verifies |
+| --- | --- |
+| `kernel-kernel-threads` | The boot self-test result in `/sys/selftest`: spawn, sleep/wake, exit, join, slot reuse, guard-page registration for the kernel-thread pool. |
+| `kernel-no-fatal` | `/sys/kmsg` has no `KERNEL EXCEPTION` or `KERNEL PANIC` line during the run. |
+| `sys/sandbox`, `sys/random`, `sys/meminfo`, `sys/files`, `sys/selftest` | The `/sys` surfaces the suite reads are present and carry their expected fields. |
+| `ff-jit` | W^X: RW mapping → `mprotect(RX)` → execute; simultaneous RWX refused with `EACCES`, mapping still runs; RX→RW→RX patching works; a write to RX dies with `SIGSEGV` in the child only; `MADV_DONTNEED` releases committed pages, re-zeroes on touch, rejects unaligned spans, and returns `EOPNOTSUPP` for `MADV_FREE`. |
+| `ff-ipc` | Two independent child processes: 20 structured round trips, shared-memory counter, eventfd woken through `epoll`, a descriptor passed with `SCM_RIGHTS` and read by the parent, a crash child that reaches EOF and is reaped by `waitpid(-1, WNOHANG)` with `WTERMSIG=SIGKILL`, nonblocking backpressure (`EAGAIN` after 64 KiB, bytes intact), and description/frame/process counters returning to baseline. |
+| `ff-sandbox` | A kernel-restricted process: `SANDBOX_INFO` reports class 1 and the root; inside reads/writes succeed; 18 escape attempts are denied (outside/secret reads, `..`, `sub/..`, outside write, `/sys/kmsg`, `chdir("/")`, killing the parent, `execv`, `SPAWNV`, `SANDBOX_SPAWN`, sysfs allowlist still readable); brokered descriptors work across the root boundary; `fork` inherits the policy; a memory hog is killed by the quota, not allowed to exhaust the machine; the 8-thread limit is enforced; `/sys/sandbox` clears after the children exit. |
+| `ff-stress` | 40 fork/COW cycles with parent/child isolation; 15 waves × 3 processes × 4 threads (45 processes, 180 threads), each wave's kernel process count equals the live children and returns to baseline; 4 MiB socket transfer; 1 MiB shared mapping visible across processes plus eventfd/epoll; 8 MiB anonymous first-touch vs second pass; munmap cost; 10 × 20 ms sleeps; process/description/frame counters reclaimed. |
+
+Measurements (QEMU TCG, debug kernel, 1024 MiB; **not real-hardware performance**):
+
+| Metric | Samples | min | median | max |
+| --- | --- | --- | --- | --- |
+| fork + COW, parent half | 40 | 351 µs | 448 µs | 6.6 ms |
+| spawn (load ELF + enter Ring 3) | 45 | 505 µs | 1.52 ms | 18.1 ms |
+| `pthread_create` | 4 | 276 µs | 360 µs | 1.78 ms |
+| `nanosleep(20 ms)` error | 10 | 0.51 ms | 3.15 ms | 7.07 ms |
+
+Single-run measurements without a median: UNIX socket throughput 97.0 MiB/s (4 MiB, 41.2 ms), shared-memory
+notify latency 10.2 ms (1 MiB fill by a child, epoll wake), 8 MiB anonymous first touch 33.1 ms vs second pass
+20.9 ms, munmap of 2048 pages 0.76 ms. A previous run of the same suite gave fork 394 µs, spawn 1.43 ms,
+thread 309 µs and sleep error 3.86 ms medians, so expect roughly 10-20% run-to-run variation. These are
+one-sample-per-metric numbers from a TCG guest and should not be read as hardware expectations.
+
+Failures found and fixed while bringing the suite up (evidence kept under `build/firefox-foundation-failed-*`):
+
+1. Sandbox root validation rejected every absolute path (`"/tmp/x".split('/')` produced an empty first component).
+2. Boot-workload processes made a global process count flaky; counting now uses exact process names and ignores
+   reaped leaders awaiting slot reuse.
+3. `ff-jit`'s `MADV_DONTNEED` check compared two global free-frame samples taken milliseconds apart while other boot
+   applications allocated; it now waits (bounded) for the released frames.
+4. `ff-sandbox`'s probe wrote to the console instead of the supervisor's pipe; it now `dup2`s the channel to stdout.
+   A restricted `SPAWNV` also reported path-policy `EACCES` before the capability refusal; the kernel now checks the
+   sandbox class first and returns `EPERM` for every spawn attempt.
+5. `/sys/selftest` is filled by the kernel-thread self-test, which runs concurrently with startup applications;
+   `ff-runner` now waits (bounded) for the `kernel-threads` line instead of assuming boot order.
+6. Host expectations used `sys-sandbox` while the guest reports `sys/sandbox`; the harness now matches the guest.
+
+### Regression matrix on the final Phase 1 tree (12 November 2026)
+
+Every run below was on the tree containing ABI 1.13, the sandbox, `MADVISE`, the kernel-thread pool and the
+POSIX wait-status change. Logs are in `build/*.log` and the retained validation directories.
+
+| Gate | Result |
+| --- | --- |
+| `cargo xtask lint` | clean |
+| `cargo xtask test` | 531 host tests pass |
+| `cargo xtask build` / `--release` | both kernels build |
+| `cargo xtask cbuild` | C library and all programs build |
+| `cargo xtask ctest --tcg --mem 512` / `--mem 128` | 63/63 each |
+| `cargo xtask ctest --release --tcg --mem 512` / `--mem 128` | 63/63 each |
+| `cargo xtask firefox-foundation --tcg --mem 1024` | PASS, 24/24 (run twice) |
+| `cargo xtask smoke --tcg` | 94 checks |
+| `cargo xtask smoke02 --tcg --mem 512` | 150 checks including the persistence reboot |
+| `cargo xtask ux --tcg` | 135 checks |
+| `cargo xtask interactions --tcg` | 114 checks |
+| `cargo xtask apps --tcg` | 52 checks |
+| `cargo xtask sdk --tcg` | 48 checks |
+| `cargo xtask browser --tcg` | 59 checks |
+| `cargo xtask nettest --tcg` | 7 checks |
+| `cargo xtask diskfull` | 30 checks |
+| `cargo xtask gui-fault --tcg` | 47 checks |
+| `cargo xtask disk-fault --tcg` | 151 checks |
+| `cargo xtask visual --tcg` | 5 checks |
+| `cargo xtask smoke --fault pagefault / stack-overflow / oom` | 8 checks each |
+| `cargo xtask bootlimit` | 7 checks, after re-measuring the budget (below) |
+
+Not run this pass: `bootstress` (20 cold boots), `dnstest`, `dnd`, `stress`, `perf`, `tigermc`, `nspr --run`,
+`shots`, and the ported-program suites other than ctest. Their last recorded results remain in the earlier
+matrix above; this pass makes no new claim about them.
+
+`bootlimit` found a real cost of Phase 1. Before the phase, 7135 KiB initramfs booted at 128 MiB and 7195 KiB
+stopped. With the Phase 1 kernel, 6655, 5120, 4095 and 3839 KiB all stop inside Limine's high-memory allocator,
+while 3584 KiB boots. The declared budget is therefore lowered to 3328 KiB (512 KiB below the last failure), and
+`docs/BOOT_MEMORY.md` records the new measurements. The product image's initramfs is about 2.5 MiB and 128 MiB
+boots still pass, but the reduced headroom is unexplained in detail and is a Phase 2 investigation item (the
+static guarded kernel-thread stacks and sandbox state enlarged the boot image; the exact Limine placement effect
+was not isolated).

@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 12;
+pub const ABI_MINOR: u32 = 13;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -92,9 +92,19 @@ pub mod syscall {
     pub const EPOLL_WAIT: u64 = 109;
     /// Fills a buffer with cryptographically secure random bytes (ABI 1.12).
     pub const GETRANDOM: u64 = 110;
+    /// Discards private pages in a mapping while keeping the reservation (ABI 1.13).
+    pub const MADVISE: u64 = 111;
+    /// Starts a kernel-restricted child process (ABI 1.13).
+    pub const SANDBOX_SPAWN: u64 = 112;
+    /// Reports the caller's sandbox class, quota and file-system root (ABI 1.13).
+    pub const SANDBOX_INFO: u64 = 113;
+    /// Reports the entropy sources and their assessed strength (ABI 1.13).
+    pub const RANDOM_INFO: u64 = 114;
+    /// Waits for a child and returns a POSIX wait status (ABI 1.13).
+    pub const WAIT4: u64 = 115;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 54] = [
+    pub const ALL: [(&str, u64); 59] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -149,6 +159,11 @@ pub mod syscall {
         ("EPOLL_CTL", EPOLL_CTL),
         ("EPOLL_WAIT", EPOLL_WAIT),
         ("GETRANDOM", GETRANDOM),
+        ("MADVISE", MADVISE),
+        ("SANDBOX_SPAWN", SANDBOX_SPAWN),
+        ("SANDBOX_INFO", SANDBOX_INFO),
+        ("RANDOM_INFO", RANDOM_INFO),
+        ("WAIT4", WAIT4),
     ];
 }
 
@@ -405,6 +420,17 @@ pub mod feature {
     pub const EVENT_DRIVEN_IO: u64 = 1 << 20;
     /// `GETRANDOM` returns secure random bytes (ABI 1.12).
     pub const SECURE_RANDOM: u64 = 1 << 21;
+    /// `MADVISE` with `MADV_DONTNEED` discards committed private pages (ABI 1.13).
+    pub const MEMORY_ADVICE: u64 = 1 << 22;
+    /// `SANDBOX_SPAWN` and `SANDBOX_INFO`: kernel-enforced restricted processes
+    /// with a private file-system root and resource quota (ABI 1.13).
+    pub const SANDBOX: u64 = 1 << 23;
+    /// `RANDOM_INFO` reports the entropy sources and their assessed strength,
+    /// instead of only the `/sys/random` text (ABI 1.13).
+    pub const ENTROPY_REPORT: u64 = 1 << 24;
+    /// `WAIT4` returns a POSIX wait status and supports `-1` and `WNOHANG`, so a
+    /// supervisor can reap any child without polling by PID (ABI 1.13).
+    pub const WAIT_STATUS: u64 = 1 << 25;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -426,7 +452,11 @@ pub mod feature {
         | PROCESS_EXEC
         | DESCRIPTOR_PASSING
         | EVENT_DRIVEN_IO
-        | SECURE_RANDOM;
+        | SECURE_RANDOM
+        | MEMORY_ADVICE
+        | SANDBOX
+        | ENTROPY_REPORT
+        | WAIT_STATUS;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -493,6 +523,138 @@ impl AbiInfo {
             max_arg_bytes: word(5),
             max_args: word(6),
             pipe_capacity: word(7),
+        }
+    }
+}
+
+/// `madvise` advice values (Linux x86-64 values).
+pub mod advice {
+    pub const MADV_NORMAL: u64 = 0;
+    pub const MADV_RANDOM: u64 = 1;
+    pub const MADV_SEQUENTIAL: u64 = 2;
+    pub const MADV_WILLNEED: u64 = 3;
+    pub const MADV_DONTNEED: u64 = 4;
+    pub const MADV_FREE: u64 = 8;
+}
+
+/// Wait options of `WAIT4`.
+pub const WNOHANG: u64 = 1;
+/// `wait4` status encoding: a normal exit is `code << 8`, a signal death is the
+/// signal number; `WIFEXITED` is true when the low seven bits are zero.
+pub const fn wait_status_exit(code: i32) -> i32 {
+    (code & 0xff) << 8
+}
+
+pub fn wait_status_signal(signal: i32) -> i32 {
+    signal & 0x7f
+}
+
+/// `SANDBOX_INFO` class values.
+pub const SANDBOX_TRUSTED: u64 = 0;
+pub const SANDBOX_RESTRICTED: u64 = 1;
+/// `SANDBOX_INFO` flag bits: what a restricted process may still do.
+pub mod sandbox_flag {
+    /// The process may start further processes (always false for a restricted
+    /// one: a content process cannot create an unsandboxed child).
+    pub const MAY_SPAWN: u64 = 1 << 0;
+    /// The process may read the small allowlist of `/sys` information files.
+    pub const MAY_READ_SYSTEM_INFO: u64 = 1 << 1;
+    /// The process may create and attach a graphical window.
+    pub const MAY_USE_WINDOW: u64 = 1 << 2;
+}
+
+pub const SANDBOX_INFO_BYTES: usize = 64;
+pub const SANDBOX_ROOT_MAX: usize = 255;
+
+/// Result of `SANDBOX_INFO`: eight little-endian `u64`s. The root path itself is
+/// copied to the caller's second buffer, which receives at most its size and
+/// whose return value is the root's length in bytes (without a terminator).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SandboxInfo {
+    pub class: u64,
+    pub flags: u64,
+    pub frame_limit: u64,
+    pub frames_committed: u64,
+    pub thread_limit: u64,
+    pub live_threads: u64,
+    pub root_bytes: u64,
+    pub reserved: u64,
+}
+
+impl SandboxInfo {
+    pub fn to_bytes(&self) -> [u8; SANDBOX_INFO_BYTES] {
+        let mut bytes = [0; SANDBOX_INFO_BYTES];
+        let words = [
+            self.class,
+            self.flags,
+            self.frame_limit,
+            self.frames_committed,
+            self.thread_limit,
+            self.live_threads,
+            self.root_bytes,
+            self.reserved,
+        ];
+        for (index, word) in words.into_iter().enumerate() {
+            bytes[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8; SANDBOX_INFO_BYTES]) -> Self {
+        let word = |index: usize| u64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap());
+        Self {
+            class: word(0),
+            flags: word(1),
+            frame_limit: word(2),
+            frames_committed: word(3),
+            thread_limit: word(4),
+            live_threads: word(5),
+            root_bytes: word(6),
+            reserved: word(7),
+        }
+    }
+}
+
+pub const RANDOM_INFO_BYTES: usize = 64;
+
+/// Result of `RANDOM_INFO`: eight little-endian `u64`s. `ready` means the
+/// generator will answer requests; `strong` means it has absorbed a hardware
+/// seed and is not running on timing jitter alone. `quality_bits` is the
+/// conservatively assessed entropy credit, not a proof of cryptographic strength.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RandomInfo {
+    pub ready: u64,
+    pub strong: u64,
+    pub quality_bits: u64,
+    pub reserved: u64,
+    pub rdrand_words: u64,
+    pub jitter_samples: u64,
+    pub requests: u64,
+    pub bytes: u64,
+}
+
+impl RandomInfo {
+    pub fn to_bytes(&self) -> [u8; RANDOM_INFO_BYTES] {
+        let mut bytes = [0; RANDOM_INFO_BYTES];
+        let words =
+            [self.ready, self.strong, self.quality_bits, self.reserved, self.rdrand_words, self.jitter_samples, self.requests, self.bytes];
+        for (index, word) in words.into_iter().enumerate() {
+            bytes[index * 8..index * 8 + 8].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8; RANDOM_INFO_BYTES]) -> Self {
+        let word = |index: usize| u64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap());
+        Self {
+            ready: word(0),
+            strong: word(1),
+            quality_bits: word(2),
+            reserved: word(3),
+            rdrand_words: word(4),
+            jitter_samples: word(5),
+            requests: word(6),
+            bytes: word(7),
         }
     }
 }
@@ -603,8 +765,36 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 12));
-        assert_eq!(info.features.count_ones(), 22);
+        assert_eq!((info.major, info.minor), (1, 13));
+        assert_eq!(info.features.count_ones(), 26);
+    }
+
+    #[test]
+    fn new_wire_structs_round_trip_and_stay_64_bytes() {
+        let sandbox = SandboxInfo {
+            class: SANDBOX_RESTRICTED,
+            flags: sandbox_flag::MAY_READ_SYSTEM_INFO,
+            frame_limit: 4096,
+            frames_committed: 17,
+            thread_limit: 8,
+            live_threads: 2,
+            root_bytes: 20,
+            reserved: 0,
+        };
+        assert_eq!(SandboxInfo::from_bytes(&sandbox.to_bytes()), sandbox);
+        assert_eq!(sandbox.to_bytes().len(), SANDBOX_INFO_BYTES);
+        let random = RandomInfo {
+            ready: 1,
+            strong: 1,
+            quality_bits: 1024,
+            reserved: 0,
+            rdrand_words: 64,
+            jitter_samples: 4096,
+            requests: 3,
+            bytes: 192,
+        };
+        assert_eq!(RandomInfo::from_bytes(&random.to_bytes()), random);
+        assert_eq!(random.to_bytes().len(), RANDOM_INFO_BYTES);
     }
 
     #[test]

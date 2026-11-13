@@ -19,6 +19,14 @@ __BEGIN_DECLS
 pid_t tiger_spawnv(const char *path, char *const argv[], char *const envp[], const char *cwd, const struct tiger_fd_map *map,
                    size_t map_count);
 
+/* Spawns `path` as a kernel-restricted content process (ABI 1.13). The child
+ * may read and write only inside `root` (an absolute directory below /home or
+ * /tmp), may read a small /sys allowlist, holds no launcher capabilities, cannot
+ * spawn, exec or signal another process, and has a committed-memory and thread
+ * quota. Returns the child's pid, or -1 with errno. */
+pid_t tiger_spawn_sandbox(const char *path, char *const argv[], char *const envp[], const char *cwd,
+                          const struct tiger_fd_map *map, size_t map_count, const char *root);
+
 /* Committed memory of this process (MEMORY_INFO in docs/ABI.md). */
 struct tiger_memory_info {
     uint64_t heap_bytes, private_frames, allocations, heap_limit_bytes;

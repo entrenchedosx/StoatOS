@@ -23,6 +23,13 @@ __BEGIN_DECLS
 #define MS_INVALIDATE 2
 #define MS_SYNC 4
 
+#define MADV_NORMAL 0
+#define MADV_RANDOM 1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED 3
+#define MADV_DONTNEED 4
+#define MADV_FREE 8
+
 /*
  * Anonymous mappings are lazy: an untouched page costs no physical memory and
  * is committed zero-filled on first access. MAP_PRIVATE|MAP_ANONYMOUS and
@@ -48,6 +55,12 @@ void *mmap(void *address, size_t length, int protection, int flags, int fd, off_
 int munmap(void *address, size_t length);
 int mprotect(void *address, size_t length, int protection);
 int msync(void *address, size_t length, int flags);
+/* MADV_DONTNEED releases the committed pages of a private mapping while keeping
+ * the address range reserved; the next access faults in a fresh zeroed page.
+ * Shared mappings are refused (their pages belong to another owner), and
+ * MADV_FREE's lazy semantics are not implemented (EOPNOTSUPP). The other
+ * advices are accepted as hints. */
+int madvise(void *address, size_t length, int advice);
 
 /* POSIX shared memory. Names are up to 63 characters plus a leading '/'.
  * shm_open(O_CREAT) creates an empty object; ftruncate() sets its size. The
