@@ -186,6 +186,15 @@ struct Task {
     preemptions: u64,
     switches: u64,
     fault_vector: Option<u8>,
+    /// Hardware-fault context retained until its signal is delivered. It is
+    /// per task, so two threads faulting at different addresses cannot see each
+    /// other's values, and CR2 is consumed exactly once.
+    fault_addr: u64,
+    fault_signal: u32,
+    fault_error: u64,
+    altstack_sp: u64,
+    altstack_size: u64,
+    altstack_active: bool,
     gui: String,
     gui_updates: u64,
     freed_frames: usize,
@@ -260,6 +269,12 @@ impl Task {
             preemptions: 0,
             switches: 0,
             fault_vector: None,
+            fault_addr: 0,
+            fault_signal: 0,
+            fault_error: 0,
+            altstack_sp: 0,
+            altstack_size: 0,
+            altstack_active: false,
             gui: String::new(),
             gui_updates: 0,
             freed_frames: 0,
@@ -696,6 +711,12 @@ impl Scheduler {
             preemptions: 0,
             switches: 0,
             fault_vector: None,
+            fault_addr: 0,
+            fault_signal: 0,
+            fault_error: 0,
+            altstack_sp: 0,
+            altstack_size: 0,
+            altstack_active: false,
             gui: String::new(),
             gui_updates: 0,
             freed_frames: 0,
@@ -823,6 +844,12 @@ impl Scheduler {
             preemptions: 0,
             switches: 0,
             fault_vector: None,
+            fault_addr: 0,
+            fault_signal: 0,
+            fault_error: 0,
+            altstack_sp: 0,
+            altstack_size: 0,
+            altstack_active: false,
             gui: String::new(),
             gui_updates: 0,
             freed_frames: 0,
@@ -1546,14 +1573,24 @@ pub fn scheduling_samples() -> String {
 }
 
 pub fn fault(frame: &mut TrapFrame) {
+    // Capture CR2 before any lock or allocation: it describes this trap and a
+    // later kernel fault or interrupt must not be able to replace it.
+    let cr2 = x86_64::registers::control::Cr2::read_raw();
     if !ENABLED.load(Ordering::Acquire) {
         crate::fatal::cpu_exception(frame);
     }
     let mut s = SCHEDULER.expect("scheduler").lock();
     assert!(s.current != 0 && frame.is_user(), "userspace fault without current process");
     let i = s.current;
-    let cr2 = x86_64::registers::control::Cr2::read_raw();
     s.tasks[i].fault_vector = Some(frame.vector());
+    // Retain the fault address and error while the signal is pending. CR2 is
+    // only valid for a page fault; other hardware exceptions report the
+    // interrupted instruction, never a stale or supervisor address.
+    if let Some(signum) = signal::hardware_signal(frame.vector()) {
+        s.tasks[i].fault_signal = signum;
+        s.tasks[i].fault_addr = if frame.vector() == 14 { cr2 } else { frame.rip };
+        s.tasks[i].fault_error = frame.error_code;
+    }
     // A page fault inside a live VMA is a lazy commitment, not a crash. Every
     // other case (guard page, NX, write to read-only, unmapped address) keeps
     // the process-isolated fatal path below.
@@ -1706,11 +1743,14 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
     const MAP_PRIVATE: u64 = 2;
     const MAP_FIXED: u64 = 0x10;
     const MAP_ANONYMOUS: u64 = 0x20;
+    // Linux's hint that the mapping need not reserve swap; TigerOS reserves
+    // lazily already, so accepting it changes no accounting.
+    const MAP_NORESERVE: u64 = 0x4000;
     const MAX_FILE_MAP_BYTES: u64 = crate::memory::page_cache::MAX_FILE_BYTES;
     let [hint, requested, protection, flags, fd, offset] = args;
     let access = flags & (MAP_SHARED | MAP_PRIVATE);
     if requested == 0
-        || flags & !(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS) != 0
+        || flags & !(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE) != 0
         || access != MAP_PRIVATE && access != MAP_SHARED
     {
         return Err(EINVAL);
@@ -1744,7 +1784,9 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
             return result.map(|addr| addr as i64).map_err(|_| ENOMEM);
         }
         return match fixed {
-            Some(start) => space.reserve_fixed(start, pages, prot).map(|()| start as i64).map_err(|_| ENOMEM),
+            // JIT code heaps reserve a PROT_NONE range and then commit
+            // subranges with MAP_FIXED.
+            Some(start) => space.remap_fixed_anonymous(start, pages, prot).map(|()| start as i64).map_err(|_| ENOMEM),
             None => space.reserve(pages, prot).map(|addr| addr as i64).map_err(|_| ENOMEM),
         };
     }
@@ -2025,6 +2067,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             114 => random_info_call(&s, a, b),
             115 => wait4_call(&mut s, i, leader, [a, b, c, d], &mut flow),
             116 => filelock::call(&mut s, leader, [a, b, c, d]),
+            117 => signal::sigaltstack_call(&mut s, i, a, b),
             106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),

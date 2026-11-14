@@ -58,6 +58,61 @@ int sigprocmask(int how, const sigset_t *set, sigset_t *previous)
     return 0;
 }
 
+int sigemptyset(sigset_t *set)
+{
+    if (!set) {
+        errno = EINVAL;
+        return -1;
+    }
+    *set = 0;
+    return 0;
+}
+
+int sigfillset(sigset_t *set)
+{
+    if (!set) {
+        errno = EINVAL;
+        return -1;
+    }
+    *set = ~0UL;
+    return 0;
+}
+
+int sigaddset(sigset_t *set, int number)
+{
+    if (!set || number <= 0 || number > 31) {
+        errno = EINVAL;
+        return -1;
+    }
+    *set |= 1UL << number;
+    return 0;
+}
+
+int sigdelset(sigset_t *set, int number)
+{
+    if (!set || number <= 0 || number > 31) {
+        errno = EINVAL;
+        return -1;
+    }
+    *set &= ~(1UL << number);
+    return 0;
+}
+
+int sigismember(const sigset_t *set, int number)
+{
+    return set && number > 0 && number <= 31 && (*set & (1UL << number)) != 0;
+}
+
+int sigaltstack(const stack_t *stack, stack_t *previous)
+{
+    long result = tiger_syscall(TIGER_SYS_SIGALTSTACK, (long)stack, (long)previous, 0, 0);
+    if (result < 0) {
+        errno = (int)-result;
+        return -1;
+    }
+    return 0;
+}
+
 int kill(pid_t pid, int number)
 {
     long result = tiger_syscall(TIGER_SYS_KILL_28, pid, number, 0, 0);

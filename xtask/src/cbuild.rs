@@ -337,11 +337,13 @@ pub fn cxx_site_dir() -> PathBuf {
     output_dir().join("cxx-site")
 }
 
-/// Upstream libc++ sources compiled into `libcxx.a`: the parts that do not need
-/// locales, wide characters, files, a clock database or randomness.
+/// Upstream libc++ sources compiled into `libcxx.a`. Localization uses the
+/// C-locale bindings in `userland/libc/src/locale.c`; files and randomness
+/// remain disabled.
 const LIBCXX_SOURCES: &[&str] = &[
     "algorithm",
     "bind",
+    "call_once",
     "chrono",
     "condition_variable",
     "condition_variable_destructor",
@@ -350,12 +352,17 @@ const LIBCXX_SOURCES: &[&str] = &[
     "exception",
     "functional",
     "hash",
+    "ios",
+    "ios.instantiations",
+    "iostream",
+    "locale",
     "memory",
     "mutex",
     "mutex_destructor",
     "new",
     "new_handler",
     "new_helpers",
+    "ostream",
     "stdexcept",
     "string",
     "system_error",
@@ -458,8 +465,8 @@ fn write_cxx_site() -> Result<()> {
 #define _LIBCPP_HAS_MUSL_LIBC 0\n#define _LIBCPP_HAS_THREAD_API_PTHREAD 1\n#define _LIBCPP_HAS_THREAD_API_EXTERNAL 0\n\
 #define _LIBCPP_HAS_THREAD_API_WIN32 0\n#define _LIBCPP_HAS_THREAD_API_C11 0\n\
 #define _LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS\n#define _LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS 0\n\
-#define _LIBCPP_HAS_FILESYSTEM 0\n#define _LIBCPP_HAS_RANDOM_DEVICE 0\n#define _LIBCPP_HAS_LOCALIZATION 0\n\
-#define _LIBCPP_HAS_UNICODE 1\n#define _LIBCPP_HAS_WIDE_CHARACTERS 1\n#define _LIBCPP_HAS_TIME_ZONE_DATABASE 0\n\
+#define _LIBCPP_HAS_FILESYSTEM 0\n#define _LIBCPP_HAS_RANDOM_DEVICE 0\n#define _LIBCPP_HAS_LOCALIZATION 1\n\
+#define _LIBCPP_HAS_UNICODE 1\n#define _LIBCPP_HAS_WIDE_CHARACTERS 1\n#define _LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE\n#define _LIBCPP_HAS_TIME_ZONE_DATABASE 0\n\
 #define _LIBCPP_INSTRUMENTED_WITH_ASAN 0\n#define _LIBCPP_PSTL_BACKEND_SERIAL\n\
 #define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_FAST\n\
 #define _LIBCPP_ASSERTION_SEMANTIC_DEFAULT _LIBCPP_ASSERTION_SEMANTIC_ENFORCE\n\
@@ -596,7 +603,13 @@ fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<O
     sources.extend(LIBUNWIND_CXX_SOURCES.iter().map(|name| libcxx_root().join(format!("libunwind/src/{name}.cpp"))));
     sources.extend(LIBUNWIND_C_SOURCES.iter().map(|name| libcxx_root().join(format!("libunwind/src/{name}.c"))));
     sources.extend(LIBUNWIND_ASM_SOURCES.iter().map(|name| libcxx_root().join(format!("libunwind/src/{name}.S"))));
-    sources.extend(files_with_extension(&own, &["cpp"])?);
+    // cxxrt.cpp is part of libcxx.a; standalone_atexit.cpp belongs only to the
+    // stock libc++.a archive, so it must not also land in the normal archive.
+    sources.extend(
+        files_with_extension(&own, &["cpp"])?
+            .into_iter()
+            .filter(|path| path.file_name().and_then(|name| name.to_str()) != Some("standalone_atexit.cpp")),
+    );
     let newest = sources.iter().chain(files_with_extension(&own, &["cpp", "h"])?.iter()).fold(libc_newest, |acc, p| acc.max(modified(p)));
     let runtime_includes = vec![
         libcxx_root().join("libunwind/include"),
@@ -638,6 +651,33 @@ fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<O
         cmd.arg("rcs").arg(&archive).args(&object_paths);
         util::run(&mut cmd)?;
         println!("libcxx: rebuilt {} object(s) into {}", jobs.len(), archive.display());
+    }
+    // A stock C++ archive without TigerOS's cxxrt.cpp compatibility shim. The
+    // SpiderMonkey shell supplies its own __cxa_pure_virtual and mozalloc abort;
+    // linking cxxrt.o as well would be a duplicate definition. libcxx.a keeps
+    // cxxrt for the normal TigerOS C++ link rule. cxxrt normally supplies the
+    // guard and atexit ABI, so the standalone archive compiles libc++abi's own
+    // objects for those symbols.
+    let standalone = out.join("libc++.a");
+    let mut standalone_extra = Vec::new();
+    for (name, source) in
+        [("cxa_guard", libcxx_root().join("libcxxabi/src/cxa_guard.cpp")), ("standalone_atexit", own.join("standalone_atexit.cpp"))]
+    {
+        let object = objects.join(format!("{name}.o"));
+        if modified(&object) < newest || !standalone.is_file() {
+            compile(toolchain, &Compile { source: &source, object: &object, include_dirs: includes, defines: &[], strict: false })?;
+        }
+        standalone_extra.push(object);
+    }
+    let mut cxx_only: Vec<PathBuf> =
+        object_paths.iter().filter(|path| path.file_stem().and_then(|stem| stem.to_str()) != Some("cxxrt")).cloned().collect();
+    cxx_only.extend(standalone_extra);
+    if !jobs.is_empty() || !standalone.is_file() {
+        let _ = std::fs::remove_file(&standalone);
+        let mut cmd = Command::new(&toolchain.ar);
+        cmd.arg("rcs").arg(&standalone).args(&cxx_only);
+        util::run(&mut cmd)?;
+        println!("libc++: rebuilt stock archive without cxxrt into {}", standalone.display());
     }
     Ok(Some(archive))
 }
@@ -868,7 +908,10 @@ pub fn demo_programs() -> Result<Vec<(String, PathBuf)>> {
 
 /// Builds every program of this repository and returns `(image name, ELF)`.
 pub fn build_programs(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf)>> {
-    build_programs_where(toolchain, libc, |_| true)
+    // js-runner is only for the dedicated large-payload SpiderMonkey test image
+    // (xtask js). Keeping it out of the base and ctest images preserves the
+    // 128 MiB initramfs budget.
+    build_programs_where(toolchain, libc, |name| name != "js-runner")
 }
 
 /// Builds only the named programs. A scenario that needs a handful of test

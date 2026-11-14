@@ -386,7 +386,7 @@ index b3dea754b3..61de385ac7 100644
  #if defined(DEBUG) || defined(JS_JITSPEW)
  void RegExpObject::dumpOwnFields(js::JSONPrinter& json) const {
 diff --git a/js/src/wasm/WasmSignalHandlers.cpp b/js/src/wasm/WasmSignalHandlers.cpp
-index 06954b3dd5..5c4d078fb9 100644
+index 06954b3dd5..c4a0b377dd 100644
 --- a/js/src/wasm/WasmSignalHandlers.cpp
 +++ b/js/src/wasm/WasmSignalHandlers.cpp
 @@ -172,6 +172,14 @@ using namespace js::wasm;
@@ -404,22 +404,16 @@ index 06954b3dd5..5c4d078fb9 100644
  #  elif defined(__NetBSD__)
  #    define EIP_sig(p) ((p)->uc_mcontext.__gregs[_REG_EIP])
  #    define EBP_sig(p) ((p)->uc_mcontext.__gregs[_REG_EBP])
-@@ -745,6 +753,14 @@ static const uint32_t kWasmTrapSignal = SIGFPE;
+@@ -745,6 +753,8 @@ static const uint32_t kWasmTrapSignal = SIGFPE;
  static const uint32_t kWasmTrapSignal = SIGILL;
  #    endif
  
-+#    if defined(__TigerOS__)
-+// TigerOS has no alternate signal stack yet; handlers run on the interrupted
-+// stack, so SA_ONSTACK must not be requested.
-+static const int kTrapSignalFlags = SA_SIGINFO | SA_NODEFER;
-+#    else
 +static const int kTrapSignalFlags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
-+#    endif
 +
  static struct sigaction sPrevSEGVHandler;
  static struct sigaction sPrevSIGBUSHandler;
  static struct sigaction sPrevWasmTrapHandler;
-@@ -851,7 +867,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
+@@ -851,7 +861,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
  
    // Allow handling OOB with signals on all architectures
    struct sigaction faultHandler;
@@ -428,7 +422,7 @@ index 06954b3dd5..5c4d078fb9 100644
    faultHandler.sa_sigaction = WasmTrapHandler;
    sigemptyset(&faultHandler.sa_mask);
    if (sigaction(SIGSEGV, &faultHandler, &sPrevSEGVHandler)) {
-@@ -861,7 +877,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
+@@ -861,7 +871,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
  #    if defined(JS_CODEGEN_ARM)
    // On Arm Handle Unaligned Accesses
    struct sigaction busHandler;
@@ -437,7 +431,7 @@ index 06954b3dd5..5c4d078fb9 100644
    busHandler.sa_sigaction = WasmTrapHandler;
    sigemptyset(&busHandler.sa_mask);
    if (sigaction(SIGBUS, &busHandler, &sPrevSIGBUSHandler)) {
-@@ -872,7 +888,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
+@@ -872,7 +882,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
    // Install a handler to handle the instructions that are emitted to implement
    // wasm traps.
    struct sigaction wasmTrapHandler;
@@ -646,23 +640,6 @@ index c3a2ca89e0..8d0d65d80e 100644
    }
 +#endif
  }
-diff --git a/mozglue/misc/MmapFaultHandler.cpp b/mozglue/misc/MmapFaultHandler.cpp
-index a73b9bd24b..3fa0a889b3 100644
---- a/mozglue/misc/MmapFaultHandler.cpp
-+++ b/mozglue/misc/MmapFaultHandler.cpp
-@@ -62,7 +62,12 @@ void InstallMmapFaultHandler() {
-     sMmapAccessScope.infallibleInit();
- 
-     struct sigaction busHandler;
-+#if defined(__TigerOS__)
-+    // No alternate signal stack yet; run the handler on the interrupted stack.
-+    busHandler.sa_flags = SA_SIGINFO | SA_NODEFER;
-+#else
-     busHandler.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
-+#endif
-     busHandler.sa_sigaction = MmapSIGBUSHandler;
-     sigemptyset(&busHandler.sa_mask);
-     if (sigaction(SIGBUS, &busHandler, &sPrevSIGBUSHandler)) {
 diff --git a/mozglue/static/rust/Cargo.toml b/mozglue/static/rust/Cargo.toml
 index d0307a5bda..63dd64d15e 100644
 --- a/mozglue/static/rust/Cargo.toml

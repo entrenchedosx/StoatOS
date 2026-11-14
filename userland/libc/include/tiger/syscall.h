@@ -112,6 +112,7 @@ __BEGIN_DECLS
 #define TIGER_SYS_RANDOM_INFO 114
 #define TIGER_SYS_WAIT4 115
 #define TIGER_SYS_FILE_LOCK 116
+#define TIGER_SYS_SIGALTSTACK 117
 
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */

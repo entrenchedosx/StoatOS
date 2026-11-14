@@ -78,6 +78,10 @@ pub enum Object {
     Epoll {
         id: u32,
     },
+    /// `/dev/urandom`: reads return kernel CSPRNG bytes.
+    Random,
+    /// `/dev/null`: reads reach end-of-file and writes are discarded.
+    Null,
 }
 
 impl Object {
@@ -92,6 +96,7 @@ impl Object {
             Object::Shm { .. } => kind::FILE,
             Object::Event { .. } => kind::FILE,
             Object::Epoll { .. } => kind::FILE,
+            Object::Random | Object::Null => kind::CHAR_DEVICE,
         }
     }
 

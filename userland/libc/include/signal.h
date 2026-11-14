@@ -122,10 +122,16 @@ typedef void (*siginfo_handler_t)(int, siginfo_t *, void *);
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
 
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
+#define MINSIGSTKSZ 4096
+#define SIGSTKSZ 8192
+
 /* sa_flags accepted by sigaction(). SA_SIGINFO selects the three-argument
  * sa_sigaction form with siginfo_t and ucontext_t. sa_restorer is accepted for
  * source compatibility but the kernel supplies its own return trampoline. */
 #define SA_SIGINFO 0x00000004
+#define SA_ONSTACK 0x08000000
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
 #define SA_RESTART 0x10000000
@@ -143,6 +149,7 @@ struct sigaction {
 sighandler_t signal(int number, sighandler_t handler);
 int sigaction(int number, const struct sigaction *action, struct sigaction *previous);
 int sigprocmask(int how, const sigset_t *set, sigset_t *previous);
+int sigaltstack(const stack_t *stack, stack_t *previous);
 int raise(int number);
 int kill(pid_t pid, int number);
 /* TigerOS has process-wide signal disposition and no per-thread delivery:
@@ -152,40 +159,11 @@ int pthread_kill(unsigned long thread, int number);
  * ENOSYS. NSPR's GC suspend path does not use this on TigerOS. */
 int sigwait(const sigset_t *set, int *number);
 
-static inline int sigemptyset(sigset_t *set)
-{
-    *set = 0;
-    return 0;
-}
-
-static inline int sigfillset(sigset_t *set)
-{
-    *set = ~0UL;
-    return 0;
-}
-
-static inline int sigaddset(sigset_t *set, int number)
-{
-    if (number <= 0 || number > 31) {
-        return -1;
-    }
-    *set |= 1UL << number;
-    return 0;
-}
-
-static inline int sigdelset(sigset_t *set, int number)
-{
-    if (number <= 0 || number > 31) {
-        return -1;
-    }
-    *set &= ~(1UL << number);
-    return 0;
-}
-
-static inline int sigismember(const sigset_t *set, int number)
-{
-    return number > 0 && number <= 31 && (*set & (1UL << number)) != 0;
-}
+int sigemptyset(sigset_t *set);
+int sigfillset(sigset_t *set);
+int sigaddset(sigset_t *set, int number);
+int sigdelset(sigset_t *set, int number);
+int sigismember(const sigset_t *set, int number);
 
 __END_DECLS
 

@@ -38,7 +38,8 @@ struct _tiger_file {
     size_t size;
     size_t rpos, rlen;
     size_t wlen;
-    int unget;
+    unsigned char unget[8]; /* LIFO pushback stack; Mozilla's BOM probe pushes three bytes */
+    unsigned unget_len;
     FILE *next;
     unsigned char one; /* the buffer of an unbuffered input stream, which reads a byte at a time */
     __rlock_t lock;
@@ -46,9 +47,9 @@ struct _tiger_file {
 
 static unsigned char stdin_buffer[512];
 static unsigned char stdout_buffer[1024];
-static FILE stdin_file = {.fd = 0, .flags = FL_READ | FL_STATIC | FL_BUFSET, .buffer = stdin_buffer, .size = sizeof stdin_buffer, .unget = -1};
-static FILE stdout_file = {.fd = 1, .flags = FL_WRITE | FL_STATIC, .buffer = stdout_buffer, .size = sizeof stdout_buffer, .unget = -1};
-static FILE stderr_file = {.fd = 2, .flags = FL_WRITE | FL_STATIC | FL_UNBUF | FL_BUFSET, .unget = -1};
+static FILE stdin_file = {.fd = 0, .flags = FL_READ | FL_STATIC | FL_BUFSET, .buffer = stdin_buffer, .size = sizeof stdin_buffer};
+static FILE stdout_file = {.fd = 1, .flags = FL_WRITE | FL_STATIC, .buffer = stdout_buffer, .size = sizeof stdout_buffer};
+static FILE stderr_file = {.fd = 2, .flags = FL_WRITE | FL_STATIC | FL_UNBUF | FL_BUFSET};
 FILE *stdin = &stdin_file;
 FILE *stdout = &stdout_file;
 FILE *stderr = &stderr_file;
@@ -130,7 +131,7 @@ static void discard_read_ahead(FILE *f)
         lseek(f->fd, -(off_t)(f->rlen - f->rpos), SEEK_CUR);
     }
     f->rpos = f->rlen = 0;
-    f->unget = -1;
+    f->unget_len = 0;
 }
 
 static int prepare_write(FILE *f)
@@ -191,10 +192,8 @@ static int fill_read(FILE *f)
 
 int getc_unlocked(FILE *f)
 {
-    if (f->unget >= 0) {
-        int c = f->unget;
-        f->unget = -1;
-        return c;
+    if (f->unget_len) {
+        return f->unget[--f->unget_len];
     }
     if (f->rpos >= f->rlen && fill_read(f) == EOF) {
         return EOF;
@@ -227,10 +226,10 @@ int getchar(void)
 
 static int ungetc_nolock(int c, FILE *f)
 {
-    if (c == EOF || f->unget >= 0) {
+    if (c == EOF || f->unget_len == sizeof f->unget) {
         return EOF;
     }
-    f->unget = (unsigned char)c;
+    f->unget[f->unget_len++] = (unsigned char)c;
     f->flags &= ~FL_EOF;
     return c;
 }
@@ -319,9 +318,8 @@ static size_t fread_nolock(void *buffer, size_t size, size_t count, FILE *f)
     }
     unsigned char *out = buffer;
     size_t done = 0;
-    if (f->unget >= 0) {
-        out[done++] = (unsigned char)f->unget;
-        f->unget = -1;
+    while (f->unget_len && done < total) {
+        out[done++] = f->unget[--f->unget_len];
     }
     while (done < total) {
         if (f->rpos < f->rlen) {
@@ -554,7 +552,7 @@ static FILE *attach(int fd, unsigned stream_flags)
     }
     f->fd = fd;
     f->flags = stream_flags;
-    f->unget = -1;
+    f->unget_len = 0;
     __lock(&streams_lock);
     f->next = open_streams;
     open_streams = f;
@@ -614,7 +612,7 @@ FILE *freopen(const char *path, const char *mode, FILE *f)
     f->fd = fd;
     f->flags = (f->flags & (FL_STATIC | FL_OWNBUF)) | stream_flags | (f->flags & FL_UNBUF) | FL_BUFSET;
     f->rpos = f->rlen = f->wlen = 0;
-    f->unget = -1;
+    f->unget_len = 0;
     __runlock(&f->lock);
     return f;
 }
@@ -658,10 +656,10 @@ static int fseek_nolock(FILE *f, long offset, int whence)
             return -1;
         }
     } else if (whence == SEEK_CUR) {
-        offset -= (long)(f->rlen - f->rpos) + (f->unget >= 0);
+        offset -= (long)(f->rlen - f->rpos) + (long)f->unget_len;
     }
     f->rpos = f->rlen = 0;
-    f->unget = -1;
+    f->unget_len = 0;
     if (lseek(f->fd, offset, whence) < 0) {
         return -1;
     }
@@ -686,7 +684,7 @@ long ftell(FILE *f)
         if (f->flags & FL_LASTWRITE) {
             position += (off_t)f->wlen;
         } else {
-            position -= (off_t)(f->rlen - f->rpos) + (f->unget >= 0);
+            position -= (off_t)(f->rlen - f->rpos) + (off_t)f->unget_len;
         }
         result = (long)position;
     }

@@ -2,6 +2,7 @@
 #define _STDLIB_H
 
 #include <tiger/cdefs.h>
+#include <locale.h>
 __BEGIN_DECLS
 
 #include <stddef.h>
@@ -53,6 +54,10 @@ unsigned long long strtoull(const char *text, char **end, int base);
 double strtod(const char *text, char **end);
 float strtof(const char *text, char **end);
 long double strtold(const char *text, char **end);
+int mbtowc(wchar_t *character, const char *text, size_t count);
+float strtof_l(const char *text, char **end, locale_t locale);
+double strtod_l(const char *text, char **end, locale_t locale);
+long double strtold_l(const char *text, char **end, locale_t locale);
 
 void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *));
 void *bsearch(const void *key, const void *base, size_t count, size_t size, int (*compare)(const void *, const void *));

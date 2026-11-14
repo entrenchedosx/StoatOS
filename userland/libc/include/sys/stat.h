@@ -58,6 +58,9 @@ struct stat {
 int stat(const char *path, struct stat *result);
 int lstat(const char *path, struct stat *result);
 int fstat(int fd, struct stat *result);
+int lstat64(const char *path, struct stat *result);
+int fstat64(int fd, struct stat *result);
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags);
 int mkdir(const char *path, mode_t mode);
 int chmod(const char *path, mode_t mode);
 mode_t umask(mode_t mask);

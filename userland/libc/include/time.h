@@ -2,6 +2,7 @@
 #define _TIME_H
 
 #include <tiger/cdefs.h>
+#include <locale.h>
 __BEGIN_DECLS
 
 #include <stddef.h>
@@ -10,6 +11,7 @@ __BEGIN_DECLS
 #define CLOCKS_PER_SEC 1000000L
 #define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
+#define TIMER_ABSTIME 1
 
 typedef long clock_t;
 

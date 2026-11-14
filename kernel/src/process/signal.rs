@@ -52,6 +52,7 @@ pub const SIG_DFL: u64 = 0;
 pub const SIG_IGN: u64 = 1;
 
 pub const SA_SIGINFO: u32 = 0x0000_0004;
+pub const SA_ONSTACK: u32 = 0x0800_0000;
 pub const SA_NODEFER: u32 = 0x4000_0000;
 pub const SA_RESETHAND: u32 = 0x8000_0000;
 pub const SA_RESTART: u32 = 0x1000_0000;
@@ -85,6 +86,9 @@ const REG_TRAPNO: usize = 20;
 const MAGIC: u64 = 0x5449_4745_5253_4947;
 const FRAME_BYTES: usize = size_of::<SignalFrame>();
 const EINTR: i64 = -4;
+const SS_ONSTACK: i32 = 1;
+const SS_DISABLE: i32 = 2;
+const MIN_ALTSTACK: u64 = 4096;
 
 #[derive(Clone, Copy)]
 pub(super) struct Action {
@@ -194,9 +198,9 @@ impl UContext {
     }
 }
 
-/// Linux-compatible 128-byte `siginfo_t` prefix. The fault address is present
-/// for handlers that inspect it, but the kernel currently records zero because
-/// trap delivery does not retain CR2 (documented limitation).
+/// Linux-compatible 128-byte `siginfo_t` prefix. For hardware faults the fault
+/// address is the value CR2 held at the trap boundary (or the interrupted RIP
+/// for non-page faults), retained per task until this signal is delivered.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Siginfo {
@@ -209,15 +213,16 @@ struct Siginfo {
 }
 
 impl Siginfo {
-    fn new(signal: u32) -> Self {
+    fn new(signal: u32, addr: u64, err: i32) -> Self {
         let code = match signal {
-            SIGILL => 2,  // ILL_ILLOPC
-            SIGSEGV => 1, // SEGV_MAPERR
-            SIGBUS => 1,  // BUS_ADRALN
-            SIGFPE => 1,  // FPE_INTDIV
-            _ => 0,       // SI_USER
+            SIGILL => 2,                  // ILL_ILLOPC
+            SIGSEGV if err & 1 != 0 => 2, // SEGV_ACCERR
+            SIGSEGV => 1,                 // SEGV_MAPERR
+            SIGBUS => 1,                  // BUS_ADRALN
+            SIGFPE => 1,                  // FPE_INTDIV
+            _ => 0,                       // SI_USER
         };
-        Self { signo: signal as i32, err: 0, code, pad: 0, addr: 0, rest: [0; 13] }
+        Self { signo: signal as i32, err, code, pad: 0, addr, rest: [0; 13] }
     }
 }
 
@@ -229,6 +234,10 @@ struct SignalFrame {
     signal: u64,
     siginfo: Siginfo,
     ucontext: UContext,
+    /// Whether the interrupted context was already running a handler on the
+    /// alternate stack. `sigreturn` restores it, so nested handlers cannot
+    /// leave the task marked as on-stack after the outer handler returns.
+    alt_stack_previous: u64,
 }
 
 /// What happened when pending signals were examined.
@@ -295,7 +304,7 @@ pub fn install(s: &mut Scheduler, leader: usize, signal: u32, handler: u64, mask
     if !(1..=31).contains(&signal) || matches!(signal, SIGKILL | SIGSTOP) {
         return Err(-22);
     }
-    if flags & !(SA_SIGINFO | SA_NODEFER | SA_RESETHAND | SA_RESTART) != 0 {
+    if flags & !(SA_SIGINFO | SA_ONSTACK | SA_NODEFER | SA_RESETHAND | SA_RESTART) != 0 {
         return Err(-22);
     }
     if handler != SIG_DFL && handler != SIG_IGN {
@@ -383,6 +392,11 @@ pub fn queue_child_exit(s: &mut Scheduler, parent_pid: u64) {
 /// here; a default-fatal one terminates the process and returns [`Delivery::Fatal`].
 pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Delivery {
     let Some(leader) = s.leader_index(task) else { return Delivery::None };
+    // Snapshot the fault context that belongs to this thread. A signal queued
+    // by another thread or by kill() has no fault address and reports zero.
+    let (fault_signal, fault_addr, fault_error) = (s.tasks[task].fault_signal, s.tasks[task].fault_addr, s.tasks[task].fault_error);
+    let (alt_stack_sp, alt_stack_size, alt_stack_active) =
+        (s.tasks[task].altstack_sp, s.tasks[task].altstack_size, s.tasks[task].altstack_active);
     if s.tasks[leader].space.is_none() || matches!(s.tasks[task].state, State::FsWait(_) | State::Terminated(_)) {
         return Delivery::None;
     }
@@ -433,23 +447,50 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
         // frame instead of overwriting the last field. Its `ret` leaves rsp at
         // the frame base, where `sigreturn` reads it.
         let total = FRAME_BYTES + 8;
-        let Some(base) = saved.rsp.checked_sub(total as u64 + 8).map(|value| (value & !15) | 8) else {
-            s.tasks[leader].signals.pending &= !mask;
-            s.end_group_signal(task, death_status(signal), signal);
-            return Delivery::Fatal;
+        // SA_ONSTACK runs the handler on the registered alternate stack unless
+        // this task is already executing on it (nested delivery stays on the
+        // current stack). A stack too small for the frame falls back safely to
+        // the interrupted stack rather than corrupting user memory.
+        let use_alt = action.flags & SA_ONSTACK != 0
+            && alt_stack_size >= MIN_ALTSTACK
+            && !alt_stack_active
+            && alt_stack_sp.checked_add(alt_stack_size).is_some_and(|top| {
+                top.checked_sub(total as u64 + 8)
+                    .map(|value| (value & !15) | 8)
+                    .is_some_and(|base| base >= alt_stack_sp && base.checked_add(total as u64).is_some_and(|end| end <= top))
+            });
+        let base = if use_alt {
+            let top = alt_stack_sp + alt_stack_size;
+            (top - total as u64 - 8) & !15 | 8
+        } else {
+            let Some(base) = saved.rsp.checked_sub(total as u64 + 8).map(|value| (value & !15) | 8) else {
+                s.tasks[leader].signals.pending &= !mask;
+                s.end_group_signal(task, death_status(signal), signal);
+                return Delivery::Fatal;
+            };
+            base
         };
         let cannot_push = {
             let Some(space) = s.tasks[leader].space.as_ref() else { return Delivery::Fatal };
             if !space.validate(base, total, true) {
                 true
             } else {
+                let mut ucontext = UContext::capture(&saved, s.tasks[leader].signals.blocked);
+                if use_alt {
+                    ucontext.uc_stack = StackT { ss_sp: alt_stack_sp, ss_flags: SS_ONSTACK, _pad: 0, ss_size: alt_stack_size };
+                }
                 let signal_frame = SignalFrame {
                     magic: MAGIC,
                     frame: saved,
                     blocked: s.tasks[leader].signals.blocked,
                     signal: u64::from(signal),
-                    siginfo: Siginfo::new(signal),
-                    ucontext: UContext::capture(&saved, s.tasks[leader].signals.blocked),
+                    siginfo: Siginfo::new(
+                        signal,
+                        if signal == fault_signal { fault_addr } else { 0 },
+                        if signal == fault_signal { fault_error as i32 } else { 0 },
+                    ),
+                    ucontext,
+                    alt_stack_previous: u64::from(alt_stack_active),
                 };
                 // SAFETY: `signal_frame` is a plain sequence of u64 fields; reading
                 // it as exactly `FRAME_BYTES` bytes is in bounds and has no padding.
@@ -484,6 +525,14 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
         }
         s.tasks[leader].signals.blocked = blocked & !unblockable();
         s.tasks[leader].signals.pending &= !mask;
+        if s.tasks[task].fault_signal == signal {
+            s.tasks[task].fault_signal = 0;
+            s.tasks[task].fault_addr = 0;
+            s.tasks[task].fault_error = 0;
+        }
+        if use_alt {
+            s.tasks[task].altstack_active = true;
+        }
         if action.flags & SA_RESETHAND != 0 {
             s.tasks[leader].signals.actions[signal as usize] = Action::DEFAULT;
         }
@@ -535,6 +584,7 @@ pub fn sigreturn(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Resul
     // never taken from a user frame.
     restored.rflags = 0x202 | (restored.rflags & 0x8d5);
     s.tasks[leader].signals.blocked = saved.blocked & !unblockable();
+    s.tasks[task].altstack_active = saved.alt_stack_previous != 0;
     *frame = restored;
     Ok(())
 }
@@ -590,6 +640,57 @@ pub fn sigprocmask_call(s: &mut Scheduler, leader: usize, how: u64, set: u64, ol
         _ => requested,
     };
     s.tasks[leader].signals.blocked = updated & !unblockable();
+    Ok(0)
+}
+
+/// `SIGALTSTACK(ss, old)`: registers the per-thread signal stack. The stack
+/// must be a writable user mapping; disabling it while a handler is running on
+/// it is refused, as POSIX requires.
+pub fn sigaltstack_call(s: &mut Scheduler, task: usize, ss: u64, old: u64) -> Result<i64, i64> {
+    if old != 0 {
+        let (sp, size) = (s.tasks[task].altstack_sp, s.tasks[task].altstack_size);
+        let flags = if s.tasks[task].altstack_active {
+            SS_ONSTACK
+        } else if size == 0 {
+            SS_DISABLE
+        } else {
+            0
+        };
+        let mut out = [0u8; 24];
+        out[..8].copy_from_slice(&sp.to_le_bytes());
+        out[8..12].copy_from_slice(&flags.to_le_bytes());
+        out[16..].copy_from_slice(&size.to_le_bytes());
+        super::user_output(s, old, 24, &out)?;
+    }
+    if ss == 0 {
+        return Ok(0);
+    }
+    let bytes = super::user_bytes(s, ss, 24)?;
+    let sp = u64::from_le_bytes(bytes[..8].try_into().expect("eight bytes"));
+    let flags = i32::from_le_bytes(bytes[8..12].try_into().expect("four bytes"));
+    let size = u64::from_le_bytes(bytes[16..24].try_into().expect("eight bytes"));
+    if flags & !SS_DISABLE != 0 {
+        return Err(-22);
+    }
+    if flags & SS_DISABLE != 0 {
+        if s.tasks[task].altstack_active {
+            return Err(-22);
+        }
+        s.tasks[task].altstack_sp = 0;
+        s.tasks[task].altstack_size = 0;
+        return Ok(0);
+    }
+    if size < MIN_ALTSTACK || sp >= USER_END || size > USER_END - sp {
+        return Err(-22);
+    }
+    let Some(leader) = s.leader_index(task) else { return Err(-14) };
+    let Some(space) = s.tasks[leader].space.as_ref() else { return Err(-14) };
+    if !space.validate(sp, size as usize, true) {
+        return Err(-22);
+    }
+    s.tasks[task].altstack_sp = sp;
+    s.tasks[task].altstack_size = size;
+    s.tasks[task].altstack_active = false;
     Ok(0)
 }
 

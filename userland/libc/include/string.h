@@ -2,6 +2,7 @@
 #define _STRING_H
 
 #include <tiger/cdefs.h>
+#include <locale.h>
 __BEGIN_DECLS
 
 #include <stddef.h>
@@ -18,6 +19,8 @@ size_t strnlen(const char *text, size_t limit);
 int strcmp(const char *left, const char *right);
 int strncmp(const char *left, const char *right, size_t count);
 int strcoll(const char *left, const char *right);
+int strcoll_l(const char *left, const char *right, locale_t locale);
+size_t strxfrm_l(char *destination, const char *source, size_t size, locale_t locale);
 char *strcpy(char *restrict destination, const char *restrict source);
 char *strncpy(char *restrict destination, const char *restrict source, size_t count);
 char *stpcpy(char *restrict destination, const char *restrict source);

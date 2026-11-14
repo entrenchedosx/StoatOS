@@ -5,10 +5,14 @@
  * libunwind and libc++, and executed as a guest process. */
 // tiger-stack: 256
 #include <condition_variable>
+#include <iomanip>
+#include <limits>
 #include <link.h>
+#include <locale>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -138,6 +142,71 @@ extern "C" int main()
     Derived *down = dynamic_cast<Derived *>(base);
     Unrelated *wrong = dynamic_cast<Unrelated *>(base);
     rt_check("cxx-dynamic-cast", down != nullptr && down->value() == 2 && wrong == nullptr);
+
+    /* libc++ localized streams: integer formatting, fixed/scientific
+     * precision, signed zero, non-finite values, input state and threads. */
+    std::ostringstream integers;
+    integers << 42 << ' ' << -7 << ' ' << std::hex << 255;
+    rt_check("cxx-stream-integer", integers.str() == "42 -7 ff");
+
+    std::ostringstream fixed;
+    fixed << std::fixed << std::setprecision(3) << 3.14159265;
+    std::ostringstream scientific;
+    scientific << std::scientific << std::setprecision(2) << 1.5e10;
+    rt_check("cxx-stream-float-precision", fixed.str() == "3.142" && scientific.str() == "1.50e+10");
+
+    std::ostringstream negative_zero;
+    negative_zero << std::fixed << std::setprecision(1) << -0.0;
+    std::ostringstream positive_zero;
+    positive_zero << std::fixed << std::setprecision(1) << 0.0;
+    rt_check("cxx-stream-signed-zero", negative_zero.str() == "-0.0" && positive_zero.str() == "0.0");
+
+    std::ostringstream nonfinite;
+    nonfinite << std::numeric_limits<double>::quiet_NaN() << ' ' << std::numeric_limits<double>::infinity();
+    std::string special = nonfinite.str();
+    rt_check("cxx-stream-nan-inf", special.find("nan") != std::string::npos && special.find("inf") != std::string::npos);
+
+    std::istringstream input("123 -4.5");
+    int parsed_integer = 0;
+    double parsed_double = 0.0;
+    input >> parsed_integer >> parsed_double;
+    std::istringstream invalid("not-a-number");
+    int ignored = 0;
+    invalid >> ignored;
+    std::stringstream round_trip;
+    round_trip << "word 9";
+    std::string word;
+    int number = 0;
+    round_trip >> word >> number;
+    rt_check("cxx-stream-input-state", !input.fail() && parsed_integer == 123 && parsed_double == -4.5 && invalid.fail() &&
+                                             !invalid.bad() && word == "word" && number == 9);
+
+    const std::locale &classic = std::locale::classic();
+    std::ostringstream localized;
+    localized.imbue(classic);
+    localized << 2.5;
+    bool locale_ok = std::has_facet<std::numpunct<char>>(classic) &&
+                     std::use_facet<std::numpunct<char>>(classic).decimal_point() == '.' &&
+                     std::use_facet<std::ctype<char>>(classic).toupper('a') == 'A' && localized.str() == "2.5";
+    rt_check("cxx-stream-locale-classic", locale_ok);
+
+    static const char *const expected_streams[4] = {"0 0.5", "1 1.5", "2 2.5", "3 3.5"};
+    bool stream_thread_results[4] = {false, false, false, false};
+    std::vector<std::thread> formatters;
+    for (int t = 0; t < 4; t++) {
+        formatters.emplace_back([&, t] {
+            for (int i = 0; i < 100; i++) {
+                std::ostringstream stream;
+                stream << t << ' ' << std::fixed << std::setprecision(1) << (t + 0.5);
+                stream_thread_results[t] = stream.str() == expected_streams[t];
+            }
+        });
+    }
+    for (auto &thread : formatters) {
+        thread.join();
+    }
+    rt_check("cxx-stream-threads", stream_thread_results[0] && stream_thread_results[1] && stream_thread_results[2] &&
+                                        stream_thread_results[3]);
 
     /* Standard containers and strings, including reallocation. */
     std::vector<int> numbers;

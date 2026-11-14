@@ -27,11 +27,6 @@
 #include <unistd.h>
 #include <tiger/syscall.h>
 
-int *__errno_location(void)
-{
-    return &errno;
-}
-
 /* x86_64 Linux `struct stat64` layout, as used by the libc crate. */
 struct linux_stat64 {
     uint64_t st_dev;
@@ -75,7 +70,11 @@ static void fill_linux_stat(const struct stat *source, struct linux_stat64 *targ
     target->st_ctime_nsec = source->st_ctim.tv_nsec;
 }
 
-int stat64(const char *path, void *result)
+/* The libc headers declare the POSIX TigerOS-layout stat64/fstat64. Rust std
+ * needs the Linux-layout translation under the same symbol, so use an asm
+ * label instead of a conflicting C prototype. */
+int linux_stat64(const char *path, void *result) __asm__("stat64");
+int linux_stat64(const char *path, void *result)
 {
     struct stat converted;
     if (stat(path, &converted) != 0) {
@@ -85,7 +84,8 @@ int stat64(const char *path, void *result)
     return 0;
 }
 
-int fstat64(int fd, void *result)
+int linux_fstat64(int fd, void *result) __asm__("fstat64");
+int linux_fstat64(int fd, void *result)
 {
     struct stat converted;
     if (fstat(fd, &converted) != 0) {
@@ -95,125 +95,12 @@ int fstat64(int fd, void *result)
     return 0;
 }
 
-int open64(const char *path, int flags, ...)
-{
-    mode_t mode = 0;
-    if (flags & O_CREAT) {
-        va_list arguments;
-        va_start(arguments, flags);
-        mode = (mode_t)va_arg(arguments, int);
-        va_end(arguments);
-    }
-    return open(path, flags, mode);
-}
-
-off_t lseek64(int fd, off_t offset, int whence)
-{
-    return lseek(fd, offset, whence);
-}
-
-void *mmap64(void *address, size_t length, int protection, int flags, int fd, off_t offset)
-{
-    return mmap(address, length, protection, flags, fd, offset);
-}
-
 unsigned long getauxval(unsigned long type)
 {
     if (type == 6 /* AT_PAGESZ */) {
         return 4096;
     }
     errno = ENOENT;
-    return 0;
-}
-
-char *realpath(const char *path, char *resolved)
-{
-    if (!path) {
-        errno = EINVAL;
-        return NULL;
-    }
-    char buffer[1024];
-    if (path[0] == '/') {
-        snprintf(buffer, sizeof buffer, "%s", path);
-    } else {
-        char cwd[768];
-        if (!getcwd(cwd, sizeof cwd)) {
-            return NULL;
-        }
-        snprintf(buffer, sizeof buffer, "%s/%s", cwd, path);
-    }
-    char *target = resolved ? resolved : malloc(strlen(buffer) + 1);
-    if (!target) {
-        errno = ENOMEM;
-        return NULL;
-    }
-    strcpy(target, buffer);
-    return target;
-}
-
-ssize_t readlink(const char *path, char *buffer, size_t size)
-{
-    (void)path;
-    (void)buffer;
-    (void)size;
-    errno = EINVAL;
-    return -1;
-}
-
-int __xpg_strerror_r(int error, char *buffer, size_t size)
-{
-    if (strerror_r(error, buffer, size) != 0) {
-        return ERANGE;
-    }
-    return 0;
-}
-
-int pause(void)
-{
-    for (;;) {
-        sleep(1);
-    }
-}
-
-int sigaltstack(const void *stack, void *old)
-{
-    (void)stack;
-    (void)old;
-    return 0;
-}
-
-int pthread_setname_np(pthread_t thread, const char *name)
-{
-    (void)thread;
-    (void)name;
-    return 0; /* the kernel does not expose per-thread names */
-}
-
-int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr)
-{
-    (void)thread;
-    (void)attr;
-    return -1; /* no guarded main-stack description: std disables the probe */
-}
-
-int pthread_attr_getstack(const pthread_attr_t *attr, void **address, size_t *size)
-{
-    (void)attr;
-    if (address) {
-        *address = NULL;
-    }
-    if (size) {
-        *size = 0;
-    }
-    return 0;
-}
-
-int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size)
-{
-    (void)attr;
-    if (size) {
-        *size = 0;
-    }
     return 0;
 }
 
