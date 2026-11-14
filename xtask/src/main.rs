@@ -462,7 +462,18 @@ pub fn build_kernel(release: bool, features: &[&str]) -> Result<PathBuf> {
     }
     util::run(&mut cmd)?;
     let profile = if release { "release" } else { "debug" };
-    let elf = util::repo_root().join("target").join(KERNEL_TARGET).join(profile).join(KERNEL_PACKAGE);
+    // Cargo honors an explicit CARGO_TARGET_DIR, and the caller may set it to
+    // keep a running QEMU from locking `target/debug/xtask.exe`. Resolve the
+    // kernel from the same directory Cargo just built into; otherwise an image
+    // can silently pack a stale kernel from `target/`.
+    let target = match std::env::var_os("CARGO_TARGET_DIR") {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            if dir.is_absolute() { dir } else { util::repo_root().join(dir) }
+        }
+        None => util::repo_root().join("target"),
+    };
+    let elf = target.join(KERNEL_TARGET).join(profile).join(KERNEL_PACKAGE);
     if !elf.is_file() {
         return err(format!("expected kernel at {} but it was not produced", elf.display()));
     }
