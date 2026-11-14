@@ -45,11 +45,11 @@ struct linux_stat64 {
     int64_t st_size;
     int64_t st_blksize;
     int64_t st_blocks;
-    int64_t st_atime;
+    int64_t st_atime_sec;
     int64_t st_atime_nsec;
-    int64_t st_mtime;
+    int64_t st_mtime_sec;
     int64_t st_mtime_nsec;
-    int64_t st_ctime;
+    int64_t st_ctime_sec;
     int64_t st_ctime_nsec;
     int64_t __unused[3];
 };
@@ -67,11 +67,11 @@ static void fill_linux_stat(const struct stat *source, struct linux_stat64 *targ
     target->st_size = source->st_size;
     target->st_blksize = source->st_blksize;
     target->st_blocks = source->st_blocks;
-    target->st_atime = source->st_atim.tv_sec;
+    target->st_atime_sec = source->st_atim.tv_sec;
     target->st_atime_nsec = source->st_atim.tv_nsec;
-    target->st_mtime = source->st_mtim.tv_sec;
+    target->st_mtime_sec = source->st_mtim.tv_sec;
     target->st_mtime_nsec = source->st_mtim.tv_nsec;
-    target->st_ctime = source->st_ctim.tv_sec;
+    target->st_ctime_sec = source->st_ctim.tv_sec;
     target->st_ctime_nsec = source->st_ctim.tv_nsec;
 }
 
