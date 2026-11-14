@@ -62,6 +62,28 @@ if (typeof WebAssembly === "object") {
   ]);
   const instance = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes));
   check("webassembly", instance.exports.answer() === 42);
+
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const view = new Uint8Array(memory.buffer);
+  view[0] = 7;
+  view[65535] = 9;
+  check("webassembly-memory", memory.buffer.byteLength === 65536 && view[0] === 7 && view[65535] === 9);
+
+  /* (module (func (export "trap") unreachable)) */
+  const trapBytes = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x00,
+    0x07, 0x08, 0x01, 0x04, 0x74, 0x72, 0x61, 0x70, 0x00, 0x00,
+    0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b
+  ]);
+  let trapped = false;
+  try {
+    new WebAssembly.Instance(new WebAssembly.Module(trapBytes)).exports.trap();
+  } catch (error) {
+    trapped = error instanceof WebAssembly.RuntimeError;
+  }
+  check("webassembly-trap", trapped);
 } else {
   print("JS-SKIP webassembly (disabled in this build)");
 }

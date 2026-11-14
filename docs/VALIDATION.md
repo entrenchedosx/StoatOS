@@ -1124,3 +1124,89 @@ not contain it.
 * `smoke02`, `ux`, `interactions`, `apps`, `sdk`, `nspr`, `browser`, `diskfull`, `disk-fault`, `gui-fault`, `bootlimit`
   and the fault-injection matrix were not run in this phase; no claim is made about them. The existing `firefox-runtime`
   and `ctest` gates above are the relevant runtime regressions for the changed libc, signals and image packing.
+
+These Phase 2E results were produced with `CARGO_TARGET_DIR=target-check`; Phase 2F found that the image builder still
+packed the stale `target/...` kernel in that mode. The smoke failure above is therefore a harness result, not a
+Terminal defect. Phase 2F reran the relevant gates with the corrected selector; the tables below supersede the
+affected numbers and preserve the original logs.
+
+## Phase 2F: stabilization and regression recovery (14 November 2026)
+
+Starting commit `0e6eb39`; the harness fix is `4681c78`. Host: Windows 11, QEMU 11.1, OVMF, automatic accelerator
+falling back to TCG. No Mozilla source or shell was rebuilt in this phase.
+
+### Terminal completion: root cause and fix
+
+The reported `terminal: exec: about` (missing trailing space) was reproduced only when the test was invoked with
+`CARGO_TARGET_DIR=target-check`. `build_kernel` ran Cargo with that directory but returned
+`target/x86_64-unknown-none/<profile>/tiger-kernel`; the image builder therefore booted a kernel built earlier, while
+the newly compiled kernel was never placed in the image. Instrumentation at the completion site showed the
+completion candidate and submitted line both contained `"about "`; the fresh image's raw serial log contains
+`terminal: exec: about ` and the scenario passes.
+
+The fix is in `xtask/src/main.rs`: resolve the kernel under an explicit `CARGO_TARGET_DIR` (absolute or relative to the
+repository) before packing it. No Terminal or logging code was changed, because the completion buffer was already
+correct. The smoke assertion was not weakened; it still requires the trailing space.
+
+### Final matrix
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask lint`, `cargo fmt --all -- --check`, `cargo xtask test`, `cargo xtask cbuild` | clean / clean / pass / pass | `build/phase2f-lint.log`, `build/phase2f-test.log`, `build/phase2f-cbuild.log` |
+| `cargo xtask image` debug and release | pass; product payload 4911 / 4489 KiB | `build/phase2f-image-debug.log`, `build/phase2f-image-release.log` |
+| `cargo xtask ctest --mem 512` | **PASS**, 63 checks, two boots; initramfs 3247 KiB | `build/phase2f-ctest-debug-512-trimmed3.log` |
+| `cargo xtask ctest --mem 128` | **PASS**, 63 checks, two boots; initramfs 3247 KiB | `build/phase2f-ctest-debug-128-trimmed.log` |
+| `cargo xtask ctest --release --mem 128` | **PASS**, 63 checks, two boots; initramfs 3022 KiB | `build/phase2f-ctest-release-128-trimmed.log` |
+| `cargo xtask ctest --release --mem 512` | **PASS**, 63 checks, two boots | `build/phase2f-ctest-release-512.log` |
+| `cargo xtask firefox-foundation --mem 1024` | **PASS**, 24 checks, 0 failures | `build/phase2f-firefox-foundation.log` |
+| `cargo xtask firefox-runtime --mem 1024` | **PASS**, 136 checks, 0 failures | `build/phase2f-firefox-runtime.log` |
+| `cargo xtask firefox-target` | **PASS**, 19 checks, 0 skipped | `build/phase2f-firefox-target.log` |
+| `cargo xtask js --release --mem 1024 --data-mib 128` | **PASS**, 26 checks, 0 failures, two exit-0 launches; Phase 2F adds WebAssembly memory and trap checks | `build/phase2f-js-expanded.log` |
+| `cargo xtask nspr --run` | **PASS**, genuine NSPR 4.35 `pass=28 fail=0` | `build/phase2f-nspr.log` |
+| `cargo xtask smoke --release --mem 128` | **PASS**, 94 checks, 0 failures | `build/phase2f-smoke-release-128-head.log` |
+| `cargo xtask smoke --release --mem 512` | **PASS**, 94 checks, 0 failures | `build/phase2f-smoke-release-512.log` |
+| `cargo xtask smoke --mem 512` | **PASS**, 94 checks, 0 failures | `build/phase2f-smoke-512-head.log` |
+| `cargo xtask smoke --mem 256` | **PASS**, 94 checks, 0 failures | `build/phase2f-smoke-debug-256.log` |
+| `cargo xtask smoke --mem 128` (debug, `legacy-desktop`) | **BLOCKED**: no kernel timestamp after 120 s; release 128, debug 256/512 and debug ctest 128 pass | `build/phase2f-smoke-128-head.log` |
+| `smoke02` | **PASS**, 150 checks | `build/phase2f-smoke02.log` |
+| `ux` | **PASS**, 135 checks | `build/phase2f-ux.log` |
+| `interactions` | **PASS**, 114 checks | `build/phase2f-interactions.log` |
+| `apps` | **PASS**, 52 checks | `build/phase2f-apps.log` |
+| `sdk` | **PASS**, 48 checks | `build/phase2f-sdk.log` |
+| `browser` | **PASS**, 59 checks | `build/phase2f-browser.log` |
+| `nettest` | **PASS**, 7 host checks; guest ICMP/DNS/HTTP | `build/phase2f-nettest2.log` |
+| `diskfull` | **PASS**, 30 checks | `build/phase2f-diskfull.log` |
+| `disk-fault` | **PASS**, 151 checks | `build/phase2f-disk-fault.log` |
+| `gui-fault` | **PASS**, 47 checks | `build/phase2f-gui-fault.log` |
+| `bootlimit` | **PASS**, 7 checks | `build/phase2f-bootlimit.log` |
+| `smoke --fault pagefault` / `stack-overflow` / `oom` | **PASS**, 8 checks each | `build/phase2f-fault-*.log` |
+
+### Boot headroom and packaging
+
+The debug ctest initramfs falls from 3322 KiB to **3247 KiB** (budget 3328 KiB), a margin of 81 KiB instead of 6 KiB.
+The release ctest initramfs is 3022 KiB (306 KiB margin). The improvement comes from not packing the C++/SQLite/
+dynamic-runtime test executables into the C gate image; `firefox-runtime` still exercises them at its larger memory
+budget. The list is explicit in `xtask/src/ctest.rs`, and all 63 C checks still pass on both boots.
+
+`cargo xtask nettest` had been packing every C/C++ test executable and failed the image budget at 3354 KiB. It now uses
+`build_named(["nettest"])` and produces a 2513 KiB initramfs (4912 KiB boot payload). No functionality was removed from
+the test; the guest binary is the same `c-nettest`.
+
+The separate SpiderMonkey image remains 66 MiB; the 23 MB shell is not in the product initramfs. Product boot payload
+is 4911 KiB debug and 4489 KiB release. The debug `legacy-desktop` smoke image is larger (3593 KiB boot ELF, 6105 KiB
+payload) and is the only tested configuration that does not boot at 128 MiB; no budget failure is reported, so this is
+a kernel/desktop memory-footprint limit, not an image-size check failure. It remains **BLOCKED** pending a smaller
+debug desktop or a userspace-desktop test image; 128 MiB release compatibility is intact.
+
+### Security and isolation checks
+
+The 63-check C suite includes malformed-ELF containment (117 damaged executables), unhandled-fault containment,
+signal/altstack cases and process isolation. `firefox-foundation` exercises W^X, JIT memory transitions, SIGSEGV
+isolation, sandbox escape attempts, quota kills and handle/RPC cleanup. `smoke02`, `disk-fault`, `gui-fault` and the
+three fault injections add hostile IPC/surface/disk and OOM/stack-overflow containment. No RWX mapping was introduced;
+the SpiderMonkey JIT still uses separate writable and executable mappings. This is not browser-grade content isolation.
+
+### Not run in Phase 2F
+
+`visual`, `shots`, `perf`, `dnd`, `bootstress` and `stress` were not run. Their screenshots and timing behavior are not
+claimed. The debug-128 smoke configuration remains the one known unexecuted/failed gate in the requested matrix.

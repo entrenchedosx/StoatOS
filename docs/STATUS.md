@@ -15,7 +15,11 @@ session; current changes are **not verified on WHPX or physical hardware**.
 
 ## Phase 2 native runtime (13 November 2026)
 
-See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader), libm (musl), advisory file locks (ABI 1.14), `mkstemp`/`pread` and friends, C++ exceptions/RTTI/unwinding, localized libc++ streams and Rust `std` are **WORKING** and guest-verified by `cargo xtask firefox-runtime` (136 checks). The genuine Mozilla SpiderMonkey shell is linked and **GUEST-VERIFIED** by `cargo xtask js` (22/22 checks, real WebAssembly, two launches with Baseline/Ion enabled). Firefox/Gecko is not ported.
+See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader), libm (musl), advisory file locks (ABI 1.14), `mkstemp`/`pread` and friends, C++ exceptions/RTTI/unwinding, localized libc++ streams and Rust `std` are **WORKING** and guest-verified by `cargo xtask firefox-runtime` (136 checks). The genuine Mozilla SpiderMonkey shell is linked and **GUEST-VERIFIED** by `cargo xtask js` (26/26 checks, real WebAssembly execution/memory/trap, two launches with Baseline/Ion enabled). Firefox/Gecko is not ported.
+
+## Phase 2F stabilization (14 November 2026)
+
+The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run cannot silently boot a kernel from an older build; the previously reported Terminal trailing-space failure was caused by that stale image and the unweakened assertion passes on corrected release 128/512 MiB and debug 256/512 MiB images. The full supported regression matrix is green except the debug `legacy-desktop` image at 128 MiB, which does not reach the kernel; release 128 and debug C tests at 128 pass. Removing runtime-only C++/SQLite/dynamic test binaries from the C-gate image raises its debug initramfs margin from 6 KiB to 81 KiB (3247/3328), and nettest now boots a 2513 KiB image instead of failing the budget. SpiderMonkey remains **GUEST-VERIFIED** at 26/26; Gecko, NSS, Necko and Firefox remain **NOT IMPLEMENTED**.
 
 ## Boot and kernel
 
@@ -259,7 +263,7 @@ has a documented limitation and exec clears pending signals.
 
 
 ## Firefox port (2.0)
-No browser exists; Gecko/XPCOM, Necko and NSS are still absent. The **genuine modern SpiderMonkey shell now links and executes JavaScript in TigerOS** (22/22 guest checks, including WebAssembly; see the Phase 2E evidence in FIREFOX_REQUIREMENTS.md). See FIREFOX_PORT.md.
+No browser exists; Gecko/XPCOM, Necko and NSS are still absent. The **genuine modern SpiderMonkey shell now links and executes JavaScript in TigerOS** (26/26 guest checks, including WebAssembly memory and traps; see the Phase 2F evidence in FIREFOX_REQUIREMENTS.md). See FIREFOX_PORT.md.
 
 
 ## Tiger Browser (own engine, HTTP only)
