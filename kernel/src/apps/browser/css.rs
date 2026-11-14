@@ -195,6 +195,7 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
     let mut spec = 0u32;
     let b = text.as_bytes();
     let mut i = 0;
+    let mut parts = 0usize;
     let ident = |i: &mut usize| -> String {
         let start = *i;
         while *i < b.len() && (b[*i].is_ascii_alphanumeric() || matches!(b[*i], b'-' | b'_') || b[*i] >= 0x80) {
@@ -254,6 +255,10 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
             }
             _ => return None,
         }
+        parts += 1;
+        if parts > MAX_COMPOUND_PARTS {
+            return None;
+        }
     }
     Some((c, spec))
 }
@@ -274,6 +279,9 @@ fn parse_selector(text: &str) -> Option<Selector> {
             let (compound, s) = parse_compound(&source[from..end])?;
             *spec = spec.saturating_add(s);
             parts.push((combinator, compound));
+            if parts.len() > MAX_SELECTOR_PARTS {
+                return None;
+            }
         }
         Some(())
     };
@@ -370,8 +378,12 @@ fn previous_element(doc: &Document, node: usize) -> Option<usize> {
     siblings[..at].iter().rev().copied().find(|&s| doc.tag(s).is_some())
 }
 
-fn matches_selector(doc: &Document, node: usize, selector: &Selector) -> bool {
-    fn go(doc: &Document, node: usize, parts: &[(Combinator, Compound)]) -> bool {
+fn matches_selector(doc: &Document, node: usize, selector: &Selector, budget: &mut u64) -> bool {
+    fn go(doc: &Document, node: usize, parts: &[(Combinator, Compound)], budget: &mut u64) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
         let Some(((combinator, compound), before)) = parts.split_last() else { return true };
         if !matches_compound(doc, node, compound) {
             return false;
@@ -380,12 +392,12 @@ fn matches_selector(doc: &Document, node: usize, selector: &Selector) -> bool {
             return true;
         }
         match combinator {
-            Combinator::Child => doc.nodes[node].parent.is_some_and(|p| go(doc, p, before)),
-            Combinator::Adjacent => previous_element(doc, node).is_some_and(|p| go(doc, p, before)),
+            Combinator::Child => doc.nodes[node].parent.is_some_and(|p| go(doc, p, before, budget)),
+            Combinator::Adjacent => previous_element(doc, node).is_some_and(|p| go(doc, p, before, budget)),
             Combinator::Descendant => {
                 let mut ancestor = doc.nodes[node].parent;
                 while let Some(a) = ancestor {
-                    if go(doc, a, before) {
+                    if go(doc, a, before, budget) {
                         return true;
                     }
                     ancestor = doc.nodes[a].parent;
@@ -394,7 +406,7 @@ fn matches_selector(doc: &Document, node: usize, selector: &Selector) -> bool {
             }
         }
     }
-    go(doc, node, &selector.parts)
+    go(doc, node, &selector.parts, budget)
 }
 
 // ----------------------------------------------------------- stylesheet text
@@ -463,13 +475,14 @@ fn media_matches(query: &str, viewport_w: f32) -> bool {
 
 pub fn parse_stylesheet(text: &str, viewport_w: f32) -> Vec<Rule> {
     let mut rules = Vec::new();
-    parse_into(&strip_comments(text), viewport_w, &mut rules);
+    let mut declarations = MAX_DECLARATIONS_TOTAL;
+    parse_into(&strip_comments(text), viewport_w, &mut rules, 0, &mut declarations);
     rules
 }
 
-fn parse_into(text: &str, viewport_w: f32, rules: &mut Vec<Rule>) {
+fn parse_into(text: &str, viewport_w: f32, rules: &mut Vec<Rule>, depth: u32, declaration_budget: &mut usize) {
     let mut at = 0;
-    while at < text.len() && rules.len() < 4000 {
+    while at < text.len() && rules.len() < MAX_RULES && *declaration_budget > 0 {
         let rest = &text[at..];
         let trimmed = rest.trim_start();
         at += rest.len() - trimmed.len();
@@ -487,8 +500,8 @@ fn parse_into(text: &str, viewport_w: f32, rules: &mut Vec<Rule>) {
             let close = matching_brace(trimmed, open);
             let prelude = trimmed[..open].trim();
             if let Some(query) = prelude.strip_prefix("@media") {
-                if media_matches(query, viewport_w) {
-                    parse_into(&trimmed[open + 1..close.min(trimmed.len())], viewport_w, rules);
+                if depth < MAX_MEDIA_DEPTH && media_matches(query, viewport_w) {
+                    parse_into(&trimmed[open + 1..close.min(trimmed.len())], viewport_w, rules, depth + 1, declaration_budget);
                 }
             }
             // @font-face, @keyframes, @supports and the rest are not applied.
@@ -499,11 +512,15 @@ fn parse_into(text: &str, viewport_w: f32, rules: &mut Vec<Rule>) {
         let selector_text = &trimmed[..open];
         let body = &trimmed[open + 1..close.min(trimmed.len())];
         at += (close + 1).min(trimmed.len());
-        let selectors: Vec<Selector> = selector_text.split(',').filter_map(parse_selector).collect();
+        let selectors: Vec<Selector> = selector_text.split(',').take(MAX_SELECTORS_PER_RULE).filter_map(parse_selector).collect();
         if selectors.is_empty() {
             continue;
         }
-        let declarations = parse_declarations(body);
+        let mut declarations = parse_declarations(body);
+        if declarations.len() > *declaration_budget {
+            declarations.truncate(*declaration_budget);
+        }
+        *declaration_budget -= declarations.len();
         let order = rules.len();
         rules.push(Rule { selectors, declarations, order });
     }
@@ -520,14 +537,21 @@ pub fn parse_declarations(body: &str) -> Vec<(String, String)> {
             b'(' => depth += 1,
             b')' => depth = depth.saturating_sub(1),
             b';' if depth <= 0 => {
-                pieces.push(&body[start..i]);
+                if pieces.len() < MAX_DECLARATION_PIECES {
+                    pieces.push(&body[start..i]);
+                }
                 start = i + 1;
             }
             _ => {}
         }
     }
-    pieces.push(&body[start..]);
+    if pieces.len() < MAX_DECLARATION_PIECES {
+        pieces.push(&body[start..]);
+    }
     for piece in pieces {
+        if out.len() >= MAX_DECLARATIONS_PER_RULE {
+            break;
+        }
         if let Some((name, value)) = piece.split_once(':') {
             let value = value.trim().trim_end_matches("!important").trim();
             let name = name.trim().to_ascii_lowercase();
@@ -634,6 +658,9 @@ pub fn parse_color(value: &str) -> Option<Option<Color>> {
         return Some(None);
     }
     if let Some(hex) = value.strip_prefix('#') {
+        if hex.len() > 8 {
+            return None;
+        }
         let digits: Option<Vec<u32>> = hex.chars().map(|c| c.to_digit(16)).collect();
         let d = digits?;
         let (r, g, b, a) = match d.len() {
@@ -646,8 +673,8 @@ pub fn parse_color(value: &str) -> Option<Option<Color>> {
         return Some(if a == 0 { None } else { Some(Color::rgba(r as u8, g as u8, b as u8, a as u8)) });
     }
     if let Some(inner) = value.strip_prefix("rgba(").or_else(|| value.strip_prefix("rgb(")).and_then(|v| v.strip_suffix(')')) {
-        let parts: Vec<&str> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
-        if parts.len() < 3 {
+        let parts: Vec<&str> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).take(5).collect();
+        if !(3..=4).contains(&parts.len()) {
             return None;
         }
         let channel = |p: &str| -> Option<u8> {
@@ -672,7 +699,10 @@ pub fn parse_color(value: &str) -> Option<Option<Color>> {
     NAMED.iter().find(|(name, _)| *name == value).map(|(_, rgb)| Some(Color::hex(*rgb)))
 }
 
-fn parse_tracks(value: &str, em: f32, vw: f32) -> (Vec<Track>, Option<f32>) {
+fn parse_tracks(value: &str, em: f32, vw: f32, nesting: u32) -> (Vec<Track>, Option<f32>) {
+    if nesting > MAX_TRACK_DEPTH {
+        return (Vec::new(), None);
+    }
     let mut tracks = Vec::new();
     let mut auto_min = None;
     let mut rest = value.trim();
@@ -697,7 +727,7 @@ fn parse_tracks(value: &str, em: f32, vw: f32) -> (Vec<Track>, Option<f32>) {
                     }
                 }
             } else if let Ok(n) = count.parse::<usize>() {
-                let (inner_tracks, _) = parse_tracks(spec, em, vw);
+                let (inner_tracks, _) = parse_tracks(spec, em, vw, nesting + 1);
                 for _ in 0..n.min(24) {
                     tracks.extend(inner_tracks.iter().copied());
                 }
@@ -951,7 +981,7 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             }
         }
         "grid-template-columns" => {
-            let (tracks, auto) = parse_tracks(value, em, vw);
+            let (tracks, auto) = parse_tracks(value, em, vw, 0);
             style.columns = tracks;
             style.auto_columns = auto;
         }
@@ -960,6 +990,26 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
         _ => {}
     }
 }
+
+/// Recursion bounds for hostile stylesheets. Each nesting level of `@media` or
+/// `repeat()` adds stack frames, and a selector's descendant compounds recurse
+/// during matching; unbounded input would otherwise exhaust the kernel stack.
+const MAX_MEDIA_DEPTH: u32 = 8;
+const MAX_SELECTOR_PARTS: usize = 64;
+const MAX_TRACK_DEPTH: u32 = 8;
+/// Allocation bounds for a hostile stylesheet. A valid page needs nowhere near
+/// these limits, while an 8 MiB body full of `a:b;` pairs must not expand into
+/// millions of heap strings inside the kernel.
+const MAX_RULES: usize = 4000;
+const MAX_SELECTORS_PER_RULE: usize = 256;
+const MAX_COMPOUND_PARTS: usize = 64;
+const MAX_DECLARATIONS_PER_RULE: usize = 256;
+const MAX_DECLARATION_PIECES: usize = 1024;
+const MAX_DECLARATIONS_TOTAL: usize = 8192;
+/// Upper bound on selector-matching steps per computed document. Without it a
+/// maximum-size page and stylesheet can run hundreds of millions of
+/// comparisons inside the kernel; past the budget, later rules are ignored.
+const MAX_MATCH_STEPS: u64 = 50_000_000;
 
 const USER_AGENT_SHEET: &str = "
 html, body, div, p, blockquote, pre, section, article, aside, header, footer, nav, main, form, fieldset, address, figure, figcaption, details, summary, center, hgroup, legend { display: block }
@@ -1003,6 +1053,7 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
     let ua = parse_stylesheet(USER_AGENT_SHEET, viewport_w);
     // (specificity, order, declarations) per matching rule, per element.
     let mut styles: Vec<Style> = Vec::with_capacity(doc.nodes.len());
+    let mut match_budget = MAX_MATCH_STEPS;
     for index in 0..doc.nodes.len() {
         let parent_style = doc.nodes[index].parent.map(|p| styles[p].clone());
         let base = parent_style.as_ref().map_or_else(Style::root, Style::inherit);
@@ -1016,11 +1067,21 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
         }
         let parent_font = parent_style.as_ref().map_or(16.0, |p| p.font_px);
         let mut matched: Vec<(u32, usize, usize, &Rule)> = Vec::new();
-        for (sheet_index, rules) in core::iter::once(&ua).chain(author.iter()).enumerate() {
-            for rule in rules {
-                let best = rule.selectors.iter().filter(|s| matches_selector(doc, index, s)).map(|s| s.specificity).max();
-                if let Some(specificity) = best {
-                    matched.push((specificity, sheet_index * 100_000 + rule.order, sheet_index, rule));
+        if match_budget > 0 {
+            'sheets: for (sheet_index, rules) in core::iter::once(&ua).chain(author.iter()).enumerate() {
+                for rule in rules {
+                    let mut best: Option<u32> = None;
+                    for selector in &rule.selectors {
+                        if match_budget == 0 {
+                            break 'sheets;
+                        }
+                        if matches_selector(doc, index, selector, &mut match_budget) {
+                            best = Some(best.map_or(selector.specificity, |value: u32| value.max(selector.specificity)));
+                        }
+                    }
+                    if let Some(specificity) = best {
+                        matched.push((specificity, sheet_index * 100_000 + rule.order, sheet_index, rule));
+                    }
                 }
             }
         }
@@ -1144,8 +1205,54 @@ mod tests {
         assert!(parse_stylesheet("] { color: red }", 800.0).is_empty());
         let rules = parse_stylesheet("p { color: red ) }", 800.0);
         assert_eq!(rules.len(), 1);
+        // A compound selector with tens of thousands of IDs is rejected by the
+        // part budget, so hostile specificity cannot overflow or bloat the heap.
         let many_ids = format!("{}{{}}", "#a".repeat(70_000));
-        assert_eq!(parse_stylesheet(&many_ids, 800.0).len(), 1);
+        assert!(parse_stylesheet(&many_ids, 800.0).is_empty());
+    }
+
+    #[test]
+    fn deeply_nested_hostile_css_is_bounded() {
+        // Each of these used to recurse once per nesting level: a few thousand
+        // levels exhausted the stack instead of being rejected.
+        let depth = 20_000;
+        let mut media = String::new();
+        for _ in 0..depth {
+            media.push_str("@media all{");
+        }
+        media.push_str("p{color:red}");
+        for _ in 0..depth {
+            media.push('}');
+        }
+        let rules = parse_stylesheet(&media, 800.0);
+        assert!(rules.len() <= 4000);
+
+        let selector = format!("{}p", "div ".repeat(depth));
+        let _ = style_of("<div><p>x</p></div>", &format!("{selector} {{ color: red }}"), "p");
+
+        let mut tracks = String::new();
+        for _ in 0..depth {
+            tracks.push_str("repeat(1,");
+        }
+        tracks.push_str("1fr");
+        for _ in 0..depth {
+            tracks.push(')');
+        }
+        let grid = style_of("<div>x</div>", &format!("div {{ display: grid; grid-template-columns: {tracks} }}"), "div");
+        assert!(grid.columns.len() <= 24 * 24);
+    }
+
+    #[test]
+    fn declaration_and_selector_floods_are_bounded() {
+        let declarations = format!("p{{{}}}", "color:red;".repeat(20_000));
+        let rules = parse_stylesheet(&declarations, 800.0);
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].declarations.len() <= MAX_DECLARATIONS_PER_RULE);
+
+        let selectors = format!("{}{{color:red}}", "p,".repeat(20_000));
+        let rules = parse_stylesheet(&selectors, 800.0);
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].selectors.len() <= MAX_SELECTORS_PER_RULE);
     }
 
     #[test]

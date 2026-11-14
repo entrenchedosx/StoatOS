@@ -9,7 +9,28 @@ use super::url::Url;
 
 /// Largest response the browser accepts.
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
+/// Header block and count bounds: a hostile server must not be able to turn a
+/// small response into millions of allocated header strings.
+const MAX_HEAD: usize = 64 * 1024;
+const MAX_HEADERS: usize = 256;
 const USER_AGENT: &str = "Mozilla/5.0 (TigerOS; x86_64) TigerBrowser/1.0";
+
+/// Header values may contain visible text and horizontal tabs, but never a
+/// line break: cookies are later pasted into request headers verbatim.
+fn header_value_ok(value: &str) -> bool {
+    !value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+}
+
+/// Cookie names and domains become part of `name=value` request text, so they
+/// must not contain separators or controls. Values may contain `=` (base64
+/// padding is normal) but not `;` or controls.
+fn cookie_name_ok(text: &str) -> bool {
+    !text.is_empty() && !text.bytes().any(|b| b.is_ascii_control() || matches!(b, b';' | b'='))
+}
+
+fn cookie_value_ok(text: &str) -> bool {
+    !text.bytes().any(|b| b.is_ascii_control() || b == b';')
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
@@ -69,8 +90,21 @@ fn parse_head(head: &str) -> Option<(u16, Vec<(String, String)>)> {
         return None;
     }
     let status: u16 = parts.next()?.parse().ok()?;
-    let headers =
-        lines.filter_map(|line| line.split_once(':')).map(|(key, value)| (String::from(key.trim()), String::from(value.trim()))).collect();
+    let mut headers = Vec::new();
+    for line in lines {
+        if headers.len() >= MAX_HEADERS {
+            break;
+        }
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        // A bare CR/LF inside a header line is not a line break to this parser,
+        // so without this check it would survive into a stored cookie and then
+        // be emitted as part of a later `Cookie:` request header.
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic() && b != b':') || !header_value_ok(value) {
+            continue;
+        }
+        headers.push((String::from(key), String::from(value)));
+    }
     Some((status, headers))
 }
 
@@ -112,6 +146,9 @@ pub fn parse_response(raw: &[u8], closed: bool) -> Result<Option<Response>, &'st
     let Some(head_end) = find(raw, b"\r\n\r\n", 0) else {
         return if closed { Err("the server closed the connection before sending a response") } else { Ok(None) };
     };
+    if head_end > MAX_HEAD {
+        return Err("the response headers are too large");
+    }
     let head = core::str::from_utf8(&raw[..head_end]).map_err(|_| "the response headers are not text")?;
     let (status, headers) = parse_head(head).ok_or("the server did not answer with HTTP")?;
     let body = &raw[head_end + 4..];
@@ -137,6 +174,9 @@ pub fn parse_response(raw: &[u8], closed: bool) -> Result<Option<Response>, &'st
             None
         }
     } else if closed {
+        if body.len() > MAX_RESPONSE {
+            return Err("the response is too large");
+        }
         Some(body.to_vec())
     } else {
         None
@@ -156,7 +196,7 @@ impl Cookies {
         let mut parts = header.split(';');
         let Some((name, value)) = parts.next().and_then(|first| first.split_once('=')) else { return };
         let (name, value) = (name.trim(), value.trim());
-        if name.is_empty() {
+        if !cookie_name_ok(name) || !cookie_value_ok(value) {
             return;
         }
         let mut domain = String::from(host);
@@ -167,7 +207,7 @@ impl Cookies {
             if let Some(d) = lower.strip_prefix("domain=") {
                 let d = d.trim_start_matches('.');
                 // A server may only set a cookie for itself or a parent domain.
-                if host == d || host.ends_with(&format!(".{d}")) {
+                if cookie_name_ok(d) && (host == d || host.ends_with(&format!(".{d}"))) {
                     domain = String::from(d);
                 }
             } else if lower.starts_with("max-age=") && lower[8..].trim().parse::<i64>().is_ok_and(|age| age <= 0) {
@@ -199,7 +239,7 @@ impl Cookies {
     }
 
     pub fn load(&mut self, domain: &str, name: &str, value: &str) {
-        if self.entries.len() < 256 {
+        if self.entries.len() < 256 && cookie_name_ok(domain) && cookie_name_ok(name) && cookie_value_ok(value) {
             self.entries.push((String::from(domain), String::from(name), String::from(value)));
         }
     }
@@ -255,6 +295,44 @@ mod tests {
         assert!(get.contains("Cookie: a=b\r\n") && get.ends_with("\r\n\r\n"));
         let post = build_request(&url, "", Some(("application/x-www-form-urlencoded", b"x=1")));
         assert!(post.starts_with(b"POST /p?q=1") && post.ends_with(b"\r\n\r\nx=1"));
+    }
+
+    #[test]
+    fn control_characters_cannot_reach_request_headers() {
+        // A bare CR does not split a line in this parser, so it must be rejected
+        // explicitly instead of being stored in a cookie and emitted in a later
+        // `Cookie:` header.
+        let raw = b"HTTP/1.1 200 OK\r\nset-cookie: a=b\rX-Injected: yes\r\ncontent-length: 0\r\n\r\n";
+        let response = parse_response(raw, false).expect("parse").expect("complete");
+        assert!(response.header("set-cookie").is_none());
+
+        let mut jar = Cookies::default();
+        jar.store("example.com", "a=b\rX-Injected: yes");
+        jar.store("example.com", "a=b\nX-Injected: yes");
+        jar.store("example.com", "a;b=c");
+        assert!(jar.entries().is_empty());
+        jar.store("example.com", "session=abc==");
+        assert_eq!(jar.header_for("example.com"), "session=abc==");
+        jar.load("example.com", "next", "1\r\nInjected: yes");
+        assert_eq!(jar.entries().len(), 1);
+    }
+
+    #[test]
+    fn header_count_and_size_are_bounded() {
+        let mut counted = Vec::from(&b"HTTP/1.1 200 OK\r\n"[..]);
+        for _ in 0..300 {
+            counted.extend_from_slice(b"X: y\r\n");
+        }
+        counted.extend_from_slice(b"\r\n");
+        let response = parse_response(&counted, true).expect("parse").expect("complete");
+        assert_eq!(response.headers.len(), MAX_HEADERS);
+
+        let mut huge = Vec::from(&b"HTTP/1.1 200 OK\r\n"[..]);
+        for _ in 0..12_000 {
+            huge.extend_from_slice(b"X: y\r\n");
+        }
+        huge.extend_from_slice(b"\r\n");
+        assert_eq!(parse_response(&huge, false), Err("the response headers are too large"));
     }
 
     #[test]

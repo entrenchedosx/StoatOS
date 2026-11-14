@@ -496,7 +496,12 @@ impl<D: BlockDevice> FileSystem for CowFs<D> {
         if metadata.kind != NodeKind::File {
             return Err(VfsError::IsADirectory);
         }
-        let mut bytes = vec![0; metadata.size as usize];
+        // A corrupt tree can claim a file up to the whole data area. Report
+        // exhaustion instead of aborting the kernel on an infallible `vec!`.
+        let size = usize::try_from(metadata.size).map_err(|_| VfsError::NoSpace)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| VfsError::NoSpace)?;
+        bytes.resize(size, 0);
         self.read_at(name, &mut bytes, 0)?;
         Ok(bytes)
     }
