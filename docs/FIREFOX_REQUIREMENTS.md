@@ -5,9 +5,9 @@ port.** It covers all seven phases, not only the phase that produced it. Later
 development sessions must update the affected rows, with evidence, rather than
 starting a new checklist.
 
-Last updated: 14 November 2026 (Phase 2E — genuine SpiderMonkey `js` shell linked
-and executing JavaScript, including WebAssembly and forced Baseline/Ion JIT
-flags, in the TigerOS guest; see `docs/VALIDATION.md` and `toolchain/mozilla/`).
+Last updated: 14 November 2026 (Phase 2F — SpiderMonkey stabilization, full
+regression recovery, validation-image kernel selection, boot-payload headroom
+and the next source-grounded Gecko boundary; see `docs/VALIDATION.md`).
 
 ## How to read this
 
@@ -55,6 +55,7 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | KRN-009 | Reliable timer interrupts and wakeups | `time.rs`, `process/ksched.rs` | PIT 1 kHz, TSC fallback when ticks are lost, timed sleeps woken on tick | No per-CPU timer, no high-resolution timer queue; wakeups have tick granularity | `time.rs` | PARTIAL | Boot timer self-test, `nanosleep_20ms_error` measurement in `ff-stress` | TCG coalescing is compensated, not fixed; real hardware unmeasured | 1 |
 | KRN-010 | High-resolution monotonic time | `time.rs` | Calibrated TSC, `CLOCK_MONOTONIC` microseconds, monotonic clamp | No `clock_nanosleep` absolute deadlines, no vDSO | `time.rs` | GUEST-VERIFIED | `misc`, `ff-stress` timings, `benchmarks` | Wall clock has no NTP discipline | 1, 3 |
 | KRN-011 | Machine-check/NMI containment | `arch/gdt.rs`, `fatal.rs` | IST stacks and handlers | No recovery policy | `arch/gdt.rs` | PARTIAL | Stack-overflow fault test | Hardware MCE untested | 7 |
+| BOOT-001 | 128 MiB boot compatibility and bounded initramfs | `xtask/src/image.rs`, `docs/BOOT_MEMORY.md` | Product debug/release and C-test debug/release images boot at 128 MiB; programs are zlib-compressed; the image builder refuses an over-budget initramfs | The debug `legacy-desktop` smoke image does not reach the kernel at 128 MiB; ctest debug margin is 81 KiB (3247/3328) | `xtask/src/main.rs`, `xtask/src/ctest.rs` | PARTIAL | `ctest` at 128 MiB debug/release, `bootlimit` 7 checks, smoke release 128 (94) | Reduce the debug desktop footprint or provide a userspace-desktop smoke image; do not raise the budget blindly | 1, 6 |
 
 ## 2. Memory
 
@@ -165,12 +166,12 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | MOZ-001 | NSPR | `userland/ports/nspr` | Genuine NSPR 4.35 compiled and running: threads, locks, condvars, TLS, time, timers, file I/O, sockets, polling, errors | Not integrated into a Gecko build; no shared library | `userland/ports/nspr` | GUEST-VERIFIED | `nspr: SUMMARY pass=28 fail=0`, in `ctest` | Phase 5 build integration | 5 |
 | MOZ-002 | NSS / TLS for Gecko | — | No NSS | NSS build, freebl (SHA/AES/RSA/ECC), certificate store, trust database, PKCS#11, OCSP | — | MISSING | — | Phase 5; also needs entropy certification and file locking | 5 |
-| MOZ-003 | SpiderMonkey | `build/ext/gecko-dev` (2025-07-08 probe) | Modern `js/src` configure completes for `x86_64-unknown-tigeros`; the build produced 270 real objects (93 under `js/src`, including JIT, wasm, irregexp, frontend, gc and shell), the 9.7 MB `libjsrust.a`, and a genuine 23 MB static x86-64 ELF `js` shell at image base `0x400000`. In the guest the shell initializes self-hosted code, creates its JIT runtime, loads `/js/smoke.js`, and passes arithmetic, strings, objects, arrays, closures, exceptions, GC, typed arrays, promises/microtasks, a hot JIT loop and a real WebAssembly module returning 42. Two sequential launches of the same boot both exit 0 | Full Gecko embedding, direct per-function optimization-status introspection, broader JS language/module coverage, Intl, and native Rust components | `toolchain/mozilla`, `userland/programs/js-runner.c`, `userland/js/smoke.js`, `xtask/src/jsshell.rs` | GUEST-VERIFIED | `cargo xtask js --release --mem 1024 --data-mib 128`: 22/22 checks, 0 failures, two exit-0 launches; forced `--baseline-eager --ion-eager` | The shell is a large-payload test image, not part of the 128 MiB product image; Gecko browser integration is still absent | 5 |
+| MOZ-003 | SpiderMonkey | `build/ext/gecko-dev` (2025-07-08 probe) | Modern `js/src` configure completes for `x86_64-unknown-tigeros`; the build produced 270 real objects (93 under `js/src`, including JIT, wasm, irregexp, frontend, gc and shell), the 9.7 MB `libjsrust.a`, and a genuine 23 MB static x86-64 ELF `js` shell at image base `0x400000`. In the guest the shell initializes self-hosted code, creates its JIT runtime, loads `/js/smoke.js`, and passes arithmetic, strings, objects, arrays, closures, exceptions, GC, typed arrays, promises/microtasks, a hot JIT loop, a WebAssembly module returning 42, WebAssembly memory access and a WebAssembly trap. Two sequential launches of the same boot both exit 0 | Full Gecko embedding, direct per-function optimization-status introspection, broader JS language/module coverage, Intl, and native Rust components | `toolchain/mozilla`, `userland/programs/js-runner.c`, `userland/js/smoke.js`, `xtask/src/jsshell.rs` | GUEST-VERIFIED | `cargo xtask js --release --mem 1024 --data-mib 128`: 26/26 checks, 0 failures, two exit-0 launches; forced `--baseline-eager --ion-eager` | The shell is a large-payload test image, not part of the 128 MiB product image; Gecko browser integration is still absent | 5 |
 | MOZ-004 | Gecko platform/XPCOM | — | Nothing | XPCOM, widget backend for TigerGlass, compositor integration, prefs, profile service | — | MISSING | — | — | 5, 6 |
 | MOZ-005 | Necko | — | — | Mozilla's networking layer over NSPR/NSS sockets | — | MISSING | — | — | 5, 6 |
 | MOZ-006 | Rust-based Mozilla components (style, mp4parse, etc.) | — | — | Rust target + std + crate build | — | MISSING | — | Phase 2 Rust target | 5 |
 | MOZ-007 | ICU / Intl | — | — | ICU data, locale, Unicode collation | — | MISSING | — | Modern Firefox requires ICU | 5 |
-| MOZ-008 | Mozilla build system adaptation | `toolchain/mozilla/0001-tigeros-target.patch`, `0002-spidermonkey-configure-and-ostream.patch` | `config.sub`, mozbuild `OS`/`Kernel` enums and compiler target checks know TigerOS; `js/src/configure` completes with a TigerOS sysroot and no Linux/FreeBSD identity. `--disable-rust` removes `js/src/rust` from the build graph and links the prebuilt sysroot `libjsrust.a`; a native Windows host-`nsinstall` launcher, Mozilla's `dist_include` installer and the static link flags produce a genuine shell. The build command returns 2 after linking because of unrelated `js-gdb.py`/host Cargo workspace targets, but the shell artifact is complete and validated | Full Gecko/XPCOM build, the native TigerOS Rust PAL, and Gecko runtime integration | `toolchain/mozilla` | PARTIAL | `cargo xtask firefox-target`; `sh build/gecko-configure.sh`; 270 objects; `cargo xtask js` 22/22 | Rust components cannot build until the native TigerOS `std`/PAL exists; `make` still reports unrelated post-link helper failures | 6 |
+| MOZ-008 | Mozilla build system adaptation | `toolchain/mozilla/0001-tigeros-target.patch`, `0002-spidermonkey-configure-and-ostream.patch` | `config.sub`, mozbuild `OS`/`Kernel` enums and compiler target checks know TigerOS; `js/src/configure` completes with a TigerOS sysroot and no Linux/FreeBSD identity. `--disable-rust` removes `js/src/rust` from the build graph and links the prebuilt sysroot `libjsrust.a`; a native Windows host-`nsinstall` launcher, Mozilla's `dist_include` installer and the static link flags produce a genuine shell. The build command returns 2 after linking because of unrelated `js-gdb.py`/host Cargo workspace targets, but the shell artifact is complete and validated | Full Gecko/XPCOM build, the native TigerOS Rust PAL, and Gecko runtime integration | `toolchain/mozilla` | PARTIAL | `cargo xtask firefox-target`; `sh build/gecko-configure.sh`; 270 objects; `cargo xtask js` 26/26 | Rust components cannot build until the native TigerOS `std`/PAL exists; `make` still reports unrelated post-link helper failures | 6 |
 
 ## 10. Firefox compilation and desktop integration (phase 6)
 
@@ -308,6 +309,81 @@ addresses, nested delivery preserves them, and `sigaltstack`/`SA_ONSTACK`
 delivers on a validated alternate stack. `cargo xtask ctest` passes 63 checks on
 both boots, including unhandled-fault containment and invalid-context rejection.
 
+## Phase 2F evidence and Gecko boundary (14 November 2026)
+
+Phase 2F did not rebuild Mozilla. It reran the existing genuine shell and the rest of the
+supported matrix through the normal target directory, after fixing a validation-harness
+defect: `build_kernel` ran Cargo with an explicit `CARGO_TARGET_DIR` but packed the kernel
+from `target/`. That stale kernel explains the earlier Terminal log discrepancy; with the
+correct selector, `smoke` passes the Tab-completion assertion at release 128/512 and debug
+256/512. The full matrix is recorded in `docs/VALIDATION.md`: 63/63 C checks on debug and
+release at 128 and 512 MiB, 136 runtime checks, 24 foundation checks, 19 target checks,
+26 SpiderMonkey checks, 28/28 NSPR checks, and the desktop/browser/network/fault suites.
+The debug `legacy-desktop` smoke image still does not boot at 128 MiB; release 128 does.
+
+The ctest initramfs is now 3247 KiB debug (81 KiB margin) and 3022 KiB release. The
+runtime-only C++/SQLite/dynamic executables are no longer packed into the C-gate image;
+`firefox-runtime` still runs them. `nettest` now packs only its guest program (2513 KiB).
+The 66 MiB SpiderMonkey test image and the 23 MB shell remain separate from the product
+image.
+
+**JIT and WebAssembly remain GUEST-VERIFIED.** Both launches force Baseline and Ion eager
+compilation and create the JIT runtime; the shell does not expose per-function optimization
+status, so this is JIT-enabled execution, not a claim that a particular function was
+inspected after Ion compilation. The WebAssembly checks instantiate real modules, call an
+exported function returning 42, read and write a `WebAssembly.Memory`, and catch a real
+`unreachable` trap. No Gecko, NSS, Necko or Firefox binary exists yet.
+
+### Dependency boundary for the first genuine Gecko-rendered page
+
+The pinned source is Mozilla `5836a062726f715fda621338a17b51aff30d0a8c` (2025-07-08). The
+current sparse checkout contains `js/src`, `js/public`, `mfbt`, `xpcom`, `intl`, `modules`,
+`memory`, `mozglue` and build/config files. It does **not** contain `toolkit`, `gfx`,
+`widget`, `netwerk`, `security/nss`, the browser application or the in-tree font/ICU
+data. Extending the checkout is the first mechanical step; it is not evidence that those
+trees compile or run.
+
+| Dependency | Current TigerOS state | Boundary to the first rendered page |
+| --- | --- | --- |
+| Native Rust PAL/`std` | PARTIAL: working `std` selects the Linux-ABI shim; native identity spec exists | Implement the native `std` PAL, then build Mozilla's Rust components without `--disable-rust` |
+| XPCOM/Gecko platform | MISSING (XPCOM source is checked out; no Gecko build or runtime) | Add `toolkit`, `gfx`, `widget`, `netwerk`, `security/nss` and the in-tree font/ICU data to the sparse checkout; add TigerOS platform adapters and configure rules |
+| NSPR | GUEST-VERIFIED standalone (4.35, 28 checks) | Link the Mozilla tree against this NSPR and exercise its IPC/poll paths from XPCOM |
+| NSS/freebl and certificate trust | MISSING | Build NSS for TigerOS, provide a trusted certificate store, PKCS#11 and entropy suitable for TLS |
+| Necko and IPv6/HTTP2 | MISSING; TigerOS has IPv4 TCP/UDP/DNS only | Bring up Necko after NSS; local `file:`/`data:` first-page tests do not require it |
+| Widget/compositor | TigerGlass is a TigerOS compositor, not an `nsIWidget` backend | Start with Mozilla's headless widget/offscreen surface; then implement a TigerGlass `nsIWidget`, shared surfaces, input, focus and clipboard |
+| Fonts/ICU | MISSING: bitmap font only | Integrate FreeType/HarfBuzz and ICU data; a first page can use a CSS rectangle with no text to isolate layout/paint |
+| IPC/sandbox | PARTIAL: process classes, quotas, handle passing; no syscall filter or broker | Add Gecko's broker/child protocols and Fission policy after a single-process render works |
+| Profiles/SQLite | PARTIAL: SQLite runtime guest-tested; path-keyed VFS, no inode identity | Add stable identity, `mremap`, richer POSIX limits/locking and profile locking |
+
+### Concrete sequence to the first page
+
+1. **Make the toolchain and Rust PAL unconditional.** Build the native `std` PAL and Mozilla
+   Rust crates for `x86_64-unknown-tigeros`; keep the current prebuilt `libjsrust.a` only for
+   the SpiderMonkey probe. This is the hard prerequisite for Gecko, which cannot use
+   `--disable-rust`.
+2. **Extend the checkout and configure a headless Gecko.** Add `xpcom`, `toolkit`, `gfx`,
+   `widget`, `netwerk`, `security/nss`, `intl/icu` and the font directories to the sparse
+   checkout, then port the TigerOS branches in Mozilla's configure/platform files. Select
+   the in-tree **headless widget** and an offscreen software surface before writing a
+   TigerGlass widget.
+3. **Prove XPCOM and layout in one process.** Build `xpcshell`/a minimal embedding binary
+   first, then a headless Firefox-like binary. Load a local HTML document containing only a
+   colored CSS rectangle and capture the offscreen surface. This avoids NSS, Necko and
+   fonts while proving parse, style, layout, paint and pixel readback.
+4. **Add the TigerOS platform surface.** Replace the headless sink with TigerGlass shared
+   memory, window creation, keyboard/mouse events and resize/damage. Verify a second frame
+   and real input, not just a static screenshot.
+5. **Add the text stack.** FreeType, HarfBuzz and ICU, then a real text page with shaping,
+   bidi and fallback. Only then claim Gecko can render ordinary web text.
+6. **Add NSS and Necko.** Build NSS, trust storage and PKCS#11, then Necko's socket/poll
+   integration. HTTPS and modern web navigation remain blocked until this step.
+7. **Add profile, IPC and sandbox.** Stable file identity/SQLite locking, Gecko's parent and
+   content process protocols, and a syscall-filter/handle-rights model. Fission/content
+   isolation is not claimed before this step.
+
+Until step 3 succeeds, there is no Gecko-rendered page and therefore no Firefox port. The
+SpiderMonkey shell is a real engine milestone, not a browser.
+
 ## Current summary (honest)
 
 * Phase 1 foundations: substantially implemented and guest-verified in the new
@@ -319,7 +395,7 @@ both boots, including unhandled-fault containment and invalid-context rejection.
   `x86_64-unknown-tigeros` is a real clang target, Rust has a native identity
   spec, Mozilla configure completes, and real SpiderMonkey objects compile.
 * Phase 2E links and runs the genuine SpiderMonkey shell: 270 objects, a static
-  23 MB ELF, 22/22 guest checks over two launches, real WebAssembly execution
+  23 MB ELF, 26/26 guest checks over two launches, real WebAssembly execution
   and forced Baseline/Ion JIT flags. The native Rust PAL, full Gecko embedding,
   per-function JIT introspection and the browser remain open.
 * Phase 3: IPv4 TCP/UDP/DNS work; NSS is absent and TigerWeb's TLS is not a

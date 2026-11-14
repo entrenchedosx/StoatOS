@@ -72,6 +72,19 @@ Cost: inflating the programs at unpack time did not produce a measurable boot-ti
   budget must boot at 128 MiB. If Limine or OVMF change so the first case boots, the scenario fails and the constants
   should be re-measured.
 
+## Phase 2F measurement (14 November 2026)
+
+The C-test image no longer packs the runtime-only C++/SQLite/dynamic test executables; those remain in the
+`firefox-runtime` image, which has a larger memory budget. This reduces the debug ctest initramfs from 3322 KiB to
+**3247 KiB** (81 KiB below the 3328 KiB budget) and the release ctest image to **3022 KiB** (306 KiB margin). All 63
+guest checks still pass on two boots at both 128 and 512 MiB. `nettest` similarly uses only its guest program and
+produces a 2513 KiB initramfs instead of failing the budget at 3354 KiB.
+
+The product image remains 4911 KiB boot payload debug and 4489 KiB release. The debug `legacy-desktop` smoke image is
+larger (3593 KiB boot ELF, 6105 KiB payload) and does **not** reach the kernel at 128 MiB, while release 128, debug
+256/512 and debug ctest 128 all boot. This is a debug desktop/kernel footprint limit, not a budget-check failure; it
+is tracked as **BLOCKED** in `docs/FIREFOX_REQUIREMENTS.md` (BOOT-001). Do not raise the budget to make it boot.
+
 ## Audit of the decompression path (2.3.2)
 
 `tiger-vfs::tar::inflate_zlib` / `unpack_with` (called by `kernel/src/fs.rs`) were reviewed and hardened. The kernel no

@@ -157,7 +157,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let libc = cbuild::build_libc(&toolchain)?;
     let programs = cbuild::build_programs(&toolchain, &libc)?;
     // The runtime-plus programs are exercised by `firefox-runtime` at its larger
-    // memory budget; only `cxxrt`, zlib and NSPR are part of the C gate below.
+    // memory budget; only `cxxrt`, zlib/minigzip and NSPR are part of the C gate below.
     // Keeping the much larger C++/SQLite/dynamic-runtime executables out of this
     // image preserves the 128 MiB boot payload margin.
     const RUNTIME_ONLY: &[&str] = &["c-rt-cxx", "c-rt-cxx-dso", "c-rt-sqlite", "c-dyntest", "c-rt-libm", "c-rt-posix", "c-rt-runner"];
