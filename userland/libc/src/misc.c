@@ -3,9 +3,12 @@
 #include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <grp.h>
+#include <pwd.h>
 #include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <utime.h>
 
 char *strerror(int number)
 {
@@ -86,6 +89,86 @@ int fchmod(int fd, mode_t mode)
     (void)mode;
     errno = ENOSYS;
     return -1;
+}
+
+int chmod(const char *path, mode_t mode)
+{
+    (void)path;
+    (void)mode;
+    errno = ENOSYS;
+    return -1;
+}
+
+int chown(const char *path, uid_t owner, gid_t group)
+{
+    (void)path;
+    (void)owner;
+    (void)group;
+    errno = ENOSYS;
+    return -1;
+}
+
+int lchown(const char *path, uid_t owner, gid_t group)
+{
+    return chown(path, owner, group);
+}
+
+int symlink(const char *target, const char *path)
+{
+    (void)target;
+    (void)path;
+    errno = ENOSYS;
+    return -1;
+}
+
+/* TigerOS has a single implicit user and no passwd database. */
+static struct passwd root_passwd = {
+    (char *)"root", (char *)"", 0, 0, (char *)"TigerOS", (char *)"/home", (char *)"/bin/sh",
+};
+
+struct passwd *getpwnam(const char *name)
+{
+    if (name && strcmp(name, "root") == 0) {
+        return &root_passwd;
+    }
+    errno = ENOENT;
+    return NULL;
+}
+
+struct passwd *getpwuid(uid_t uid)
+{
+    if (uid == 0) {
+        return &root_passwd;
+    }
+    errno = ENOENT;
+    return NULL;
+}
+
+/* TigerOS has a single implicit user and no group database. */
+struct group *getgrnam(const char *name)
+{
+    (void)name;
+    errno = ENOENT;
+    return NULL;
+}
+
+struct group *getgrgid(gid_t gid)
+{
+    (void)gid;
+    errno = ENOENT;
+    return NULL;
+}
+
+int utime(const char *path, const struct utimbuf *times)
+{
+    if (!times) {
+        return utimes(path, NULL);
+    }
+    struct timeval values[2] = {
+        { times->actime, 0 },
+        { times->modtime, 0 },
+    };
+    return utimes(path, values);
 }
 
 int utimes(const char *path, const struct timeval times[2])

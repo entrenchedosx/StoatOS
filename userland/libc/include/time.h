@@ -37,6 +37,7 @@ struct tm *localtime(const time_t *time);
 struct tm *localtime_r(const time_t *time, struct tm *result);
 time_t mktime(struct tm *tm);
 time_t timegm(struct tm *tm);
+void tzset(void);
 size_t strftime(char *buffer, size_t size, const char *format, const struct tm *tm);
 char *asctime(const struct tm *tm);
 char *asctime_r(const struct tm *tm, char *buffer); /* the buffer holds at least 26 bytes */

@@ -39,6 +39,7 @@
 struct pthread {
     void *stack_top; /* must stay first: thread.S reads it */
     void *stack_base;
+    size_t stack_size;
     void *(*start)(void *);
     void *argument;
     void *result;
@@ -184,6 +185,9 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)
             return EAGAIN;
         }
         t->stack_top = (char *)t->stack_base + stack;
+        t->stack_size = stack;
+    } else {
+        t->stack_size = KERNEL_STACK_BYTES;
     }
     t->start = start;
     t->argument = argument;
@@ -351,6 +355,46 @@ static void take_ownership(pthread_mutex_t *m, unsigned count)
 {
     __atomic_store_n(&m->__owner, __thread_token(), __ATOMIC_RELAXED);
     m->__count = count;
+}
+
+int pthread_setname_np(pthread_t thread, const char *name)
+{
+    (void)thread;
+    (void)name;
+    return 0; /* the kernel does not expose per-thread names */
+}
+
+int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr)
+{
+    struct pthread *t = (struct pthread *)thread;
+    if (!attr) {
+        return EINVAL;
+    }
+    attr->__stack_size = t && t->stack_size ? t->stack_size : KERNEL_STACK_BYTES;
+    return 0;
+}
+
+int pthread_attr_getstack(const pthread_attr_t *attr, void **address, size_t *size)
+{
+    (void)attr;
+    struct pthread *t = self();
+    if (t->stack_base) {
+        if (address) *address = t->stack_base;
+        if (size) *size = t->stack_size;
+        return 0;
+    }
+    /* The kernel owns the main thread's 64 KiB stack. */
+    char marker;
+    if (address) *address = (void *)((uintptr_t)&marker & ~(uintptr_t)0xfff) - (KERNEL_STACK_BYTES - 0x1000);
+    if (size) *size = KERNEL_STACK_BYTES;
+    return 0;
+}
+
+int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size)
+{
+    (void)attr;
+    if (size) *size = 0;
+    return 0;
 }
 
 int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *attr)

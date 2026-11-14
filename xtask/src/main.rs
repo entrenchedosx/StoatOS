@@ -8,6 +8,7 @@ mod cports;
 mod ctest;
 mod elfinspect;
 mod ffoundation;
+mod firefox_target;
 mod gui_fault;
 mod image;
 mod limine;
@@ -35,6 +36,7 @@ mod scenario15;
 mod sdk;
 mod smoke;
 mod stress;
+mod toolchain_build;
 mod util;
 
 use std::path::PathBuf;
@@ -64,6 +66,8 @@ COMMANDS:
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
     firefox-foundation  Boot QEMU and run the kernel/browser-foundation guest suite (--mem, default 1024)
     firefox-runtime  Boot QEMU and run the phase 2 native runtime suite: dynamic linking, libc, libm (--mem, default 1024)
+    firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
+    toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
@@ -235,6 +239,8 @@ fn real_main() -> Result<()> {
             memory_mib: opts.memory_mib.unwrap_or(1024),
             data_mib: opts.data_mib.unwrap_or(128),
         }),
+        "firefox-target" | "toolchain-test" => firefox_target::run(),
+        "toolchain-build" => toolchain_build::build(),
         "firefox-runtime" => rtsuite::run(&rtsuite::Options {
             release: opts.release,
             tcg: opts.tcg,
