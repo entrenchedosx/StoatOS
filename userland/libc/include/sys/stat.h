@@ -27,6 +27,10 @@ struct stat {
     struct timespec st_atim, st_mtim, st_ctim;
 };
 
+#define st_atime st_atim.tv_sec
+#define st_mtime st_mtim.tv_sec
+#define st_ctime st_ctim.tv_sec
+
 #define S_IFMT 0170000
 #define S_IFIFO 0010000
 #define S_IFCHR 0020000
@@ -55,6 +59,7 @@ int stat(const char *path, struct stat *result);
 int lstat(const char *path, struct stat *result);
 int fstat(int fd, struct stat *result);
 int mkdir(const char *path, mode_t mode);
+int chmod(const char *path, mode_t mode);
 mode_t umask(mode_t mask);
 
 

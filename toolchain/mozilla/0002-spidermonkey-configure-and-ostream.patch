@@ -1,0 +1,504 @@
+diff --git a/build/autoconf/config.sub b/build/autoconf/config.sub
+index 4aaae46f6f..1d4ae4c609 100755
+--- a/build/autoconf/config.sub
++++ b/build/autoconf/config.sub
+@@ -2117,6 +2117,7 @@ case $os in
+ 	| sym* \
+ 	| sysv* \
+ 	| tenex* \
++	| tigeros* \
+ 	| tirtos* \
+ 	| toppers* \
+ 	| tops10* \
+diff --git a/build/moz.configure/init.configure b/build/moz.configure/init.configure
+index 6baa691582..f01c125504 100644
+--- a/build/moz.configure/init.configure
++++ b/build/moz.configure/init.configure
+@@ -527,6 +527,8 @@ def split_triplet(triplet, allow_wasi=False):
+         canonical_os = canonical_kernel = "SunOS"
+     elif os.startswith("wasi") and allow_wasi:
+         canonical_os = canonical_kernel = "WASI"
++    elif os.startswith("tigeros"):
++        canonical_os = canonical_kernel = "TigerOS"
+     else:
+         raise ValueError("Unknown OS: %s" % os)
+ 
+diff --git a/build/moz.configure/rust.configure b/build/moz.configure/rust.configure
+index 6c1c891817..4d21502bd3 100644
+--- a/build/moz.configure/rust.configure
++++ b/build/moz.configure/rust.configure
+@@ -7,6 +7,7 @@
+ 
+ # Rust is required by `rust_compiler` below. We allow_missing here
+ # to propagate failures to the better error message there.
++option("--disable-rust", help="Probe builds without Rust components (TigerOS port instrumentation)")
+ option(env="RUSTC", nargs=1, help="Path to the rust compiler")
+ option(env="CARGO", nargs=1, help="Path to the Cargo package manager")
+ 
+@@ -162,10 +163,12 @@ def cargo_info(cargo):
+     )
+ 
+ 
+-@depends(rustc_info, cargo_info, target)
++@depends(rustc_info, cargo_info, target, "--disable-rust")
+ @imports(_from="mozboot.util", _import="MINIMUM_RUST_VERSION")
+ @imports(_from="textwrap", _import="dedent")
+-def rust_compiler(rustc_info, cargo_info, target):
++def rust_compiler(rustc_info, cargo_info, target, disable_rust):
++    if disable_rust or target.alias == "x86_64-unknown-tigeros":
++        return False
+     if not rustc_info:
+         die(
+             dedent(
+@@ -483,13 +486,15 @@ def assert_rust_compile(host_or_target, rustc_target, rustc):
+     rustc_info.host,
+     rust_supported_targets,
+     arm_target,
+-    when=rust_compiler,
++    "--disable-rust",
+ )
+ @checking("for rust host triplet")
+ @imports(_from="textwrap", _import="dedent")
+ def rust_host_triple(
+-    rustc, host, compiler_info, rustc_host, rust_supported_targets, arm_target
++    rustc, host, compiler_info, rustc_host, rust_supported_targets, arm_target, disable_rust
+ ):
++    if disable_rust or host.alias == "x86_64-unknown-tigeros":
++        return "x86_64-unknown-tigeros"
+     rustc_target = detect_rustc_target(
+         host, compiler_info, arm_target, rust_supported_targets
+     )
+@@ -519,12 +524,14 @@ def rust_host_triple(
+ 
+ 
+ @depends(
+-    rustc, target, c_compiler, rust_supported_targets, arm_target, when=rust_compiler
++    rustc, target, c_compiler, rust_supported_targets, arm_target, "--disable-rust"
+ )
+ @checking("for rust target triplet")
+ def rust_target_triple(
+-    rustc, target, compiler_info, rust_supported_targets, arm_target
++    rustc, target, compiler_info, rust_supported_targets, arm_target, disable_rust
+ ):
++    if disable_rust or target.alias == "x86_64-unknown-tigeros":
++        return "x86_64-unknown-tigeros"
+     rustc_target = detect_rustc_target(
+         target, compiler_info, arm_target, rust_supported_targets
+     )
+diff --git a/js/public/RegExpFlags.h b/js/public/RegExpFlags.h
+index bf6bcb4e7b..72ed266dad 100644
+--- a/js/public/RegExpFlags.h
++++ b/js/public/RegExpFlags.h
+@@ -12,7 +12,11 @@
+ #include "mozilla/Assertions.h"  // MOZ_ASSERT
+ #include "mozilla/Attributes.h"  // MOZ_IMPLICIT
+ 
+-#include <ostream>   // ostream
++#if defined(__TigerOS__)
++#  include <iosfwd>
++#else
++#  include <ostream>   // ostream
++#endif
+ #include <stdint.h>  // uint8_t
+ 
+ namespace JS {
+diff --git a/js/src/irregexp/RegExpShim.cpp b/js/src/irregexp/RegExpShim.cpp
+index a25cc9a235..e96817a8dc 100644
+--- a/js/src/irregexp/RegExpShim.cpp
++++ b/js/src/irregexp/RegExpShim.cpp
+@@ -12,7 +12,9 @@
+ 
+ #include "mozilla/MemoryReporting.h"
+ 
+-#include <iostream>
++#if !defined(__TigerOS__)
++#  include <iostream>
++#endif
+ 
+ #include "irregexp/imported/regexp-macro-assembler.h"
+ #include "irregexp/imported/regexp-stack.h"
+@@ -36,6 +38,7 @@ void PrintF(FILE* out, const char* format, ...) {
+   va_end(arguments);
+ }
+ 
++#if !defined(__TigerOS__)
+ StdoutStream::operator std::ostream&() const { return std::cerr; }
+ 
+ template <typename T>
+@@ -45,11 +48,14 @@ std::ostream& StdoutStream::operator<<(T t) {
+ 
+ template std::ostream& StdoutStream::operator<<(char const* c);
+ 
++#endif
++
+ // Origin:
+ // https://github.com/v8/v8/blob/855591a54d160303349a5f0a32fab15825c708d1/src/utils/ostreams.cc#L120-L169
+ // (This is a hand-simplified version.)
+ // Writes the given character to the output escaping everything outside
+ // of printable ASCII range.
++#if !defined(__TigerOS__)
+ std::ostream& operator<<(std::ostream& os, const AsUC16& c) {
+   base::uc16 v = c.value;
+   bool isPrint = 0x20 < v && v <= 0x7e;
+@@ -58,6 +64,8 @@ std::ostream& operator<<(std::ostream& os, const AsUC16& c) {
+   SprintfLiteral(buf, format, v);
+   return os << buf;
+ }
++#endif
++#if !defined(__TigerOS__)
+ std::ostream& operator<<(std::ostream& os, const AsUC32& c) {
+   int32_t v = c.value;
+   if (v <= String::kMaxUtf16CodeUnit) {
+@@ -67,6 +75,7 @@ std::ostream& operator<<(std::ostream& os, const AsUC32& c) {
+   SprintfLiteral(buf, "\\u{%06x}", v);
+   return os << buf;
+ }
++#endif
+ 
+ HandleScope::HandleScope(Isolate* isolate) : isolate_(isolate) {
+   isolate->openHandleScope(*this);
+diff --git a/js/src/irregexp/RegExpShim.h b/js/src/irregexp/RegExpShim.h
+index c2dc64a481..4270e43967 100644
+--- a/js/src/irregexp/RegExpShim.h
++++ b/js/src/irregexp/RegExpShim.h
+@@ -479,8 +479,10 @@ struct AsUC32 {
+   int32_t value;
+ };
+ 
++#if !defined(__TigerOS__)
+ std::ostream& operator<<(std::ostream& os, const AsUC16& c);
+ std::ostream& operator<<(std::ostream& os, const AsUC32& c);
++#endif
+ 
+ // This class is used for the output of trace-regexp-parser.  V8 has
+ // an elaborate implementation to ensure that the output gets to the
+@@ -488,12 +490,23 @@ std::ostream& operator<<(std::ostream& os, const AsUC32& c);
+ // print output (ideally to stderr, to match the rest of our tracing
+ // code). This is an empty wrapper that will convert itself to
+ // std::cerr when used.
++#if defined(__TigerOS__)
++// TigerOS libc++ is built without localization, so the iostream formatting
++// layer is not available yet. Regexp tracing is diagnostic output only.
++struct StdoutStream {
++  template <typename T>
++  StdoutStream& operator<<(const T&) {
++    return *this;
++  }
++};
++#else
+ class StdoutStream {
+  public:
+   operator std::ostream&() const;
+   template <typename T>
+   std::ostream& operator<<(T t);
+ };
++#endif
+ 
+ // Reuse existing Maybe implementation
+ using mozilla::Maybe;
+diff --git a/js/src/irregexp/imported/regexp-ast.cc b/js/src/irregexp/imported/regexp-ast.cc
+index 396f84143d..f684d425d6 100644
+--- a/js/src/irregexp/imported/regexp-ast.cc
++++ b/js/src/irregexp/imported/regexp-ast.cc
+@@ -153,6 +153,7 @@ class RegExpUnparser final : public RegExpVisitor {
+ 
+ }  // namespace
+ 
++#if !defined(__TigerOS__)
+ void* RegExpUnparser::VisitDisjunction(RegExpDisjunction* that, void* data) {
+   os_ << "(|";
+   for (int i = 0; i < that->alternatives()->length(); i++) {
+@@ -344,6 +345,7 @@ std::ostream& RegExpTree::Print(std::ostream& os, Zone* zone) {
+   Accept(&unparser, nullptr);
+   return os;
+ }
++#endif
+ 
+ RegExpDisjunction::RegExpDisjunction(ZoneList<RegExpTree*>* alternatives)
+     : alternatives_(alternatives) {
+diff --git a/js/src/irregexp/imported/regexp-dotprinter.cc b/js/src/irregexp/imported/regexp-dotprinter.cc
+index 62aa328a7d..a9593918d8 100644
+--- a/js/src/irregexp/imported/regexp-dotprinter.cc
++++ b/js/src/irregexp/imported/regexp-dotprinter.cc
+@@ -9,6 +9,10 @@
+ namespace v8 {
+ namespace internal {
+ 
++#if defined(__TigerOS__)
++void DotPrinter::DotPrint(const char*, RegExpNode*) {}
++#else
++
+ // -------------------------------------------------------------------
+ // Dot/dotty output
+ 
+@@ -270,5 +274,7 @@ void DotPrinter::DotPrint(const char* label, RegExpNode* node) {
+   printer.PrintNode(label, node);
+ }
+ 
++#endif  // !__TigerOS__
++
+ }  // namespace internal
+ }  // namespace v8
+diff --git a/js/src/irregexp/imported/regexp-parser.cc b/js/src/irregexp/imported/regexp-parser.cc
+index 6bb8f9a2a0..62ddd67064 100644
+--- a/js/src/irregexp/imported/regexp-parser.cc
++++ b/js/src/irregexp/imported/regexp-parser.cc
+@@ -3093,11 +3093,13 @@ bool RegExpParserImpl<CharT>::Parse(RegExpCompileData* result) {
+ 
+   DCHECK_NOT_NULL(tree);
+   DCHECK_EQ(error_, RegExpError::kNone);
++#if !defined(__TigerOS__)
+   if (v8_flags.trace_regexp_parser) {
+     StdoutStream os;
+     tree->Print(os, zone());
+     os << "\n";
+   }
++#endif
+ 
+   result->tree = tree;
+   const int capture_count = captures_started();
+diff --git a/js/src/vm/CharacterEncoding.cpp b/js/src/vm/CharacterEncoding.cpp
+index 7ff13f87cc..0560049c48 100644
+--- a/js/src/vm/CharacterEncoding.cpp
++++ b/js/src/vm/CharacterEncoding.cpp
+@@ -16,7 +16,7 @@
+ #include "mozilla/TextUtils.h"
+ #include "mozilla/Utf8.h"
+ 
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(__TigerOS__)
+ // We still support libstd++ versions without codecvt support on Linux.
+ //
+ // When the minimum supported libstd++ version is bumped to 3.4.21, we can
+@@ -651,7 +651,7 @@ JS_PUBLIC_API JS::UniqueChars JS::EncodeWideToUtf8(JSContext* cx,
+                                                    const wchar_t* chars) {
+   using CheckedSizeT = mozilla::CheckedInt<size_t>;
+ 
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(__TigerOS__)
+   // Use the standard codecvt facet to convert a wide string to UTF-8.
+   std::codecvt_utf8<wchar_t> cv;
+ 
+@@ -776,7 +776,7 @@ JS_PUBLIC_API JS::UniqueWideChars JS::EncodeUtf8ToWide(JSContext* cx,
+   // Only valid UTF-8 strings should be passed to this function.
+   MOZ_ASSERT(mozilla::IsUtf8(mozilla::Span(chars, strlen(chars))));
+ 
+-#ifndef XP_LINUX
++#if !defined(XP_LINUX) && !defined(__TigerOS__)
+   // Use the standard codecvt facet to convert from UTF-8 to a wide string.
+   std::codecvt_utf8<wchar_t> cv;
+ 
+diff --git a/js/src/vm/RegExpObject.cpp b/js/src/vm/RegExpObject.cpp
+index b3dea754b3..61de385ac7 100644
+--- a/js/src/vm/RegExpObject.cpp
++++ b/js/src/vm/RegExpObject.cpp
+@@ -336,12 +336,14 @@ void ForEachRegExpFlag(JS::RegExpFlags flags, KnownF known, UnknownF unknown) {
+   }
+ }
+ 
++#if !defined(__TigerOS__)
+ std::ostream& JS::operator<<(std::ostream& os, RegExpFlags flags) {
+   ForEachRegExpFlag(
+       flags, [&](const char* name, const char* c) { os << c; },
+       [&](uint8_t value) { os << '?'; });
+   return os;
+ }
++#endif
+ 
+ #if defined(DEBUG) || defined(JS_JITSPEW)
+ void RegExpObject::dumpOwnFields(js::JSONPrinter& json) const {
+diff --git a/mfbt/Array.h b/mfbt/Array.h
+index abdcf67fb5..462f3450e0 100644
+--- a/mfbt/Array.h
++++ b/mfbt/Array.h
+@@ -12,7 +12,11 @@
+ #include <stddef.h>
+ 
+ #include <iterator>
+-#include <ostream>
++#if defined(__TigerOS__)
++#  include <iosfwd>
++#else
++#  include <ostream>
++#endif
+ #include <utility>
+ 
+ #include "mozilla/Assertions.h"
+@@ -103,10 +107,12 @@ class Array<T, 0> {
+ 
+ // MOZ_DBG support
+ 
++#if !defined(__TigerOS__)
+ template <typename T, size_t Length>
+ std::ostream& operator<<(std::ostream& aOut, const Array<T, Length>& aArray) {
+   return aOut << Span(aArray);
+ }
++#endif
+ 
+ } /* namespace mozilla */
+ 
+diff --git a/mfbt/DbgMacro.h b/mfbt/DbgMacro.h
+index 3247b993c0..fa5eb63906 100644
+--- a/mfbt/DbgMacro.h
++++ b/mfbt/DbgMacro.h
+@@ -13,7 +13,21 @@
+ #include "mozilla/Span.h"
+ 
+ #include <stdio.h>
+-#include <sstream>
++
++#if defined(__TigerOS__)
++// TigerOS libc++ omits the localization/iostram layer, so stream-based
++// debug formatting is not available yet. Keep the expression semantics.
++#  ifndef MOZILLA_OFFICIAL
++#    define MOZ_DBG(...) (__VA_ARGS__)
++#  endif
++#  define MOZ_DBG_FIELD(name_)
++#  define MOZ_DEFINE_DBG(...)
++#else
++#if defined(__TigerOS__)
++#  include <ostream>
++#else
++#  include <sstream>
++#endif
+ 
+ template <typename T>
+ class nsTSubstring;
+@@ -86,6 +100,7 @@ auto DebugValue(std::ostream& aOut, const T& aValue)
+   return aOut << aValue;
+ }
+ 
++#if !defined(__TigerOS__)
+ namespace detail {
+ 
+ // Helper function template for MOZ_DBG.
+@@ -105,6 +120,7 @@ auto&& MozDbg(const char* aFile, int aLine, const char* aExpression,
+ }
+ 
+ }  // namespace detail
++#endif  // !__TigerOS__
+ 
+ }  // namespace mozilla
+ 
+@@ -172,8 +188,14 @@ std::ostream& operator<<(std::ostream& aOut, const T (&aArray)[N]) {
+ //                         // MOZ_DBG as an rvalue reference and so wants to
+ //                         // invoke B's move constructor to initialize b2
+ #ifndef MOZILLA_OFFICIAL
+-#  define MOZ_DBG(...) \
+-    mozilla::detail::MozDbg(__FILE__, __LINE__, #__VA_ARGS__, __VA_ARGS__)
++#  if defined(__TigerOS__)
++// TigerOS's libc++ is built without localization, so <sstream> is not
++// available yet. Keep MOZ_DBG's expression semantics without the debug print.
++#    define MOZ_DBG(...) (__VA_ARGS__)
++#  else
++#    define MOZ_DBG(...) \
++      mozilla::detail::MozDbg(__FILE__, __LINE__, #__VA_ARGS__, __VA_ARGS__)
++#  endif
+ #endif
+ 
+ // Helper macro for MOZ_DEFINE_DBG.
+@@ -203,4 +225,6 @@ std::ostream& operator<<(std::ostream& aOut, const T (&aArray)[N]) {
+                 << (MOZ_ARG_COUNT(__VA_ARGS__) == 0 ? "" : " }");            \
+   }
+ 
++#endif  // !__TigerOS__
++
+ #endif  // mozilla_DbgMacro_h
+diff --git a/mfbt/Maybe.h b/mfbt/Maybe.h
+index c2c2b5df60..e6d62fa62a 100644
+--- a/mfbt/Maybe.h
++++ b/mfbt/Maybe.h
+@@ -11,7 +11,11 @@
+ 
+ #include <functional>
+ #include <new>  // for placement new
+-#include <ostream>
++#if defined(__TigerOS__)
++#  include <iosfwd>
++#else
++#  include <ostream>
++#endif
+ #include <type_traits>
+ #include <utility>
+ 
+@@ -830,6 +834,7 @@ class MOZ_INHERIT_TYPE_ANNOTATIONS_FROM_TEMPLATE_ARGS MOZ_GSL_OWNER Maybe
+     emplace(aArgs);
+   }
+ 
++#if !defined(__TigerOS__)
+   friend std::ostream& operator<<(std::ostream& aStream,
+                                   const Maybe<T>& aMaybe) {
+     if (aMaybe) {
+@@ -839,6 +844,7 @@ class MOZ_INHERIT_TYPE_ANNOTATIONS_FROM_TEMPLATE_ARGS MOZ_GSL_OWNER Maybe
+     }
+     return aStream;
+   }
++#endif
+ };
+ 
+ template <typename T>
+diff --git a/mfbt/RefPtr.h b/mfbt/RefPtr.h
+index 80257d8bd6..502de0dc86 100644
+--- a/mfbt/RefPtr.h
++++ b/mfbt/RefPtr.h
+@@ -572,10 +572,12 @@ inline bool operator!=(decltype(nullptr), const RefPtr<T>& aRhs) {
+ 
+ // MOZ_DBG support
+ 
++#if !defined(__TigerOS__)
+ template <class T>
+ std::ostream& operator<<(std::ostream& aOut, const RefPtr<T>& aObj) {
+   return mozilla::DebugValue(aOut, aObj.get());
+ }
++#endif
+ 
+ /*****************************************************************************/
+ 
+diff --git a/python/mozbuild/mozbuild/configure/constants.py b/python/mozbuild/mozbuild/configure/constants.py
+index 25f43bb9f8..18aaa45eff 100644
+--- a/python/mozbuild/mozbuild/configure/constants.py
++++ b/python/mozbuild/mozbuild/configure/constants.py
+@@ -41,6 +41,7 @@ class OS(EnumString):
+         "OpenBSD",
+         "OSX",
+         "SunOS",
++        "TigerOS",
+         "WINNT",
+         "WASI",
+     )
+@@ -56,6 +57,7 @@ class Kernel(EnumString):
+         "NetBSD",
+         "OpenBSD",
+         "SunOS",
++        "TigerOS",
+         "WINNT",
+         "WASI",
+     )
+@@ -147,6 +149,7 @@ kernel_preprocessor_checks = {
+     "NetBSD": "__NetBSD__",
+     "OpenBSD": "__OpenBSD__",
+     "SunOS": "__sun__",
++    "TigerOS": "__TigerOS__",
+     "WINNT": "_WIN32 || __CYGWIN__",
+     "WASI": "__wasi__",
+ }
+diff --git a/third_party/xsimd/include/xsimd/types/xsimd_api.hpp b/third_party/xsimd/include/xsimd/types/xsimd_api.hpp
+index 7cecb6ca11..b0d0c9987e 100644
+--- a/third_party/xsimd/include/xsimd/types/xsimd_api.hpp
++++ b/third_party/xsimd/include/xsimd/types/xsimd_api.hpp
+@@ -2664,6 +2664,7 @@ namespace xsimd
+      * @param x batch to dump.
+      * @return a reference to \c o
+      */
++#if !defined(__TigerOS__)
+     template <class T, class A>
+     XSIMD_INLINE std::ostream& operator<<(std::ostream& o, batch<T, A> const& x) noexcept
+     {
+@@ -2697,6 +2698,7 @@ namespace xsimd
+             o << buffer[i] << ", ";
+         return o << buffer[size - 1] << ')';
+     }
++#endif
+ }
+ 
+ #endif

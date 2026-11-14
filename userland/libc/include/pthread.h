@@ -60,13 +60,14 @@ typedef struct {
     volatile unsigned __sequence;
     volatile unsigned __waiters;
     int __clock;
+    int __pad; /* keep pointer alignment for embedded C++ condition variables */
 } pthread_cond_t;
 
 typedef struct {
     int __clock;
 } pthread_condattr_t;
 
-#define PTHREAD_COND_INITIALIZER {0, 0, 0}
+#define PTHREAD_COND_INITIALIZER {0, 0, 0, 0}
 
 /* ---- once, keys ---- */
 typedef volatile unsigned pthread_once_t;
@@ -128,6 +129,10 @@ int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *state);
 int pthread_attr_setstacksize(pthread_attr_t *attr, size_t size);
 int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *size);
 
+int pthread_setname_np(pthread_t thread, const char *name);
+int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr);
+int pthread_attr_getstack(const pthread_attr_t *attr, void **address, size_t *size);
+int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size);
 int pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr);
 int pthread_mutex_destroy(pthread_mutex_t *mutex);
 int pthread_mutex_lock(pthread_mutex_t *mutex);

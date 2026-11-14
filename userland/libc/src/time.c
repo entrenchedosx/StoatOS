@@ -11,6 +11,11 @@ int clock_gettime(clockid_t clock, struct timespec *result)
     return (int)__tiger_result(tiger_syscall(TIGER_SYS_CLOCK_GETTIME, clock, (long)result, 0, 0));
 }
 
+/* TigerOS uses UTC; there is no timezone database yet. */
+void tzset(void)
+{
+}
+
 time_t time(time_t *result)
 {
     struct timespec now;

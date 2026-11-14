@@ -5,8 +5,10 @@ port.** It covers all seven phases, not only the phase that produced it. Later
 development sessions must update the affected rows, with evidence, rather than
 starting a new checklist.
 
-Last updated: 13 November 2026 (Phase 2 — native runtime: dynamic linking, libm, file
-locking; Rust `std` and C++ exceptions remain open — see `docs/RUNTIME_PHASE2.md`).
+Last updated: 14 November 2026 (Phase 2C — first-class `x86_64-unknown-tigeros`
+LLVM target, Mozilla target rules, successful modern SpiderMonkey configure and
+first real `js/src` object compilation; see `docs/RUNTIME_PHASE2B.md` and
+`toolchain/`).
 
 ## How to read this
 
@@ -16,6 +18,8 @@ Status values, used strictly:
 | --- | --- |
 | `GUEST-VERIFIED` | Exercised by a program running in the QEMU guest, with a result recorded in `docs/VALIDATION.md` or the suite named in the row. |
 | `PARTIAL` | Real implementation with stated limits; some required behaviour is absent or unverified. |
+| `CONFIGURED` | Target/configure checks accept the platform; compilation or execution is not yet proven. |
+| `COMPILED ONLY` | Real target objects were produced by the compiler, but no link or guest execution is proven. |
 | `HOST-TESTED ONLY` | Unit-tested on the host, never exercised in the guest. |
 | `IMPLEMENTED BUT UNTESTED` | Code exists and compiles; no test has run. |
 | `MISSING` | No implementation. |
@@ -145,14 +149,14 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 
 | ID | Requirement | Subsystem | Current implementation | Missing behaviour | Source | Status | Test coverage | Remaining blocker | Phase |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| POSIX-001 | C library | `userland/libc`, `userland/libm` | Substantial subset plus phase 2: `fcntl` record locks, `flock`, `mkstemp`, `mkdtemp`, `pread`/`pwrite`, `<fenv.h>`, `<endian.h>`, `dlopen` family | Locales, wide chars, `iconv`, `statvfs`, `fchmod`, `realpath`, `readlink`, `syslog`, `pselect`; `pread`/`pwrite` are not atomic (no positional-I/O syscall) | `userland/libc/src/{flock,tempfile,fenv,dlfcn}.c` | PARTIAL | `ctest`, NSPR suite, `rt-posix` (27 checks) | Ports pull in more than this subset | 2 |
+| POSIX-001 | C library | `userland/libc`, `userland/libm` | Substantial subset plus phase 2C: `fcntl` record locks, `flock`, `mkstemp`, `mkdtemp`, `pread`/`pwrite`, `<fenv.h>`, `<endian.h>`, `dlopen` family, `grp.h`/`pwd.h`, `utime`, wide string primitives (`wcs*`, `wmem*`, ASCII `mbs*`/`wcs*` conversions), `swprintf`, `tzset`, `pthread_getattr_np`; `chmod`/`chown` report `ENOSYS` rather than pretending | Locales, Unicode-correct multibyte conversion, `iconv`, `statvfs`, `realpath`, `syslog`, `pselect`; `pread`/`pwrite` are not atomic (no positional-I/O syscall) | `userland/libc/src/{flock,tempfile,fenv,dlfcn,wchar,misc,pthread}.c` | PARTIAL | `ctest`, NSPR suite, `rt-posix` (27 checks), `cargo xtask cbuild` | Ports pull in more than this subset | 2 |
 | POSIX-002 | libm | `userland/libm` (musl 1.2.5, vendored) | All double and float C99 functions listed in `docs/LIBM.md`; `<fenv.h>` over MXCSR; built with `-fno-math-errno` | `long double` variants (declared, undefined), `<complex.h>`, errno reporting | `docs/LIBM.md` | GUEST-VERIFIED | `rt-libm` 30 checks incl. NaN/inf/±0/subnormals, ULP bounds, exceptions, four rounding modes, 4-thread reproducibility | `long double` for C++ `<cmath>` overloads | 2 |
-| POSIX-003 | C++ runtime | LLVM libc++ 22.1.8, static | Containers, strings, smart pointers, atomics, mutex, virtual dispatch; static constructors/destructors (unchanged in phase 2) | Exceptions, RTTI/unwinding, iostream, locales, `<filesystem>`, `<random>`, `std::thread` guest test not added | `userland/cxx`, `docs/RUNTIME_PHASE2.md` | PARTIAL | `cxxrt` (pre-existing) | Needs libunwind + libcxxabi + `.eh_frame` handling (RUNTIME_PHASE2.md) | 2, 5 |
+| POSIX-003 | C++ runtime | LLVM libc++/libc++abi/libunwind 22.1.8, static | Containers, strings, smart pointers, atomics, mutex, virtual dispatch; libc++abi exceptions and unwinding; RTTI/typeinfo; cross-DSO exceptions; TLS | iostream/locales, `<filesystem>`, `<random>` coverage; guest C++ threads are exercised, but not every libc++ facility | `userland/libcxx`, `userland/programs/rt-cxx.cpp`, `docs/RUNTIME_PHASE2B.md` | GUEST-VERIFIED | `rt-cxx`, `rt-cxx-dso` (125-check runtime suite) | Remaining library coverage is feature-level, not an ABI blocker | 2, 5 |
 | POSIX-004 | Dynamic linking | `userland/libc/src/dlfcn.c`, `crates/tiger-elf` | In-process ELF64 linker: shared objects, `DT_NEEDED` chain, `RELATIVE/64/GLOB_DAT/JUMP_SLOT/COPY/DTPMOD64/DTPOFF64`, general-dynamic TLS, constructors/destructors, `dlopen/dlsym/dlclose/dlerror` with refcounts, search restricted to `/lib` and `/usr/lib`, 12 hostile-input rejections | **No `PT_INTERP` / `ld-tigeros.so`**; no PIE executables; no `dl_iterate_phdr`/`dladdr`; no lazy binding, symbol versioning, `DT_GNU_HASH`, IFUNC, initial-exec TLS in libraries; no shared library pages between processes | `docs/DYNAMIC_LINKING.md` | GUEST-VERIFIED (within stated limits) | `dyntest` 38 checks | PIE/`PT_INTERP` for stock dynamic ELF; unwinder needs `dl_iterate_phdr` | 2, 5 |
-| POSIX-005 | Rust target / `std` | `userland/rust/x86_64-unknown-tigeros.json` | Custom target spec (static ET_EXEC, SSE2, no red zone, panic=abort, local-exec TLS, W^X-safe linker flags); `core`+`alloc`+`compiler_builtins` build and link for it with `-Zbuild-std` (needs `RUSTC_BOOTSTRAP=1` on the stable 1.99.1 toolchain) | Everything for `std`: `sys/pal/tigeros` patch set, libc shim, a pinned nightly decision; no Rust program was executed in the guest | `docs/RUNTIME_PHASE2.md` | COMPILED ONLY (core/alloc); `std` BLOCKED | none in guest | Platform layer patch set; unwinding is blocked on POSIX-008 | 2, 5 |
+| POSIX-005 | Rust target / `std` | `userland/rust/x86_64-unknown-tigeros-std.json`, `userland/rust/linux_shim.c` | Real `std` builds with `-Zbuild-std=std,panic_abort` and guest-runs threads, mutexes, filesystem, C FFI and exit; native identity spec now says `target_os=tigeros` and `llvm-target=x86_64-unknown-tigeros`; `core` builds for that native spec | The working `std` still selects the Linux PAL (`os=linux`); a native `sys/pal/tigeros` implementation, sockets/process/env coverage, and removal of `RUSTC_BOOTSTRAP=1` are missing | `docs/RUNTIME_PHASE2B.md`, `userland/rust/x86_64-unknown-tigeros.json` | PARTIAL (std GUEST-VERIFIED through Linux-ABI PAL); native PAL NOT IMPLEMENTED | `rust-std` guest program; `cargo build -Zbuild-std=core` for native spec | Native PAL patch set; do not call the shim a native platform layer | 2, 5 |
 | POSIX-006 | pthreads | libc | create/join/exit, mutex (3 kinds), condvar, once, keys, rwlock, barrier, spin, semaphore, TLS | Detach, cancel, process-shared objects, robust mutexes, per-thread signals | `userland/libc/src/pthread.c` | PARTIAL | `pthreads`, `pthread_exit` | — | 2 |
 | POSIX-007 | `select` and readiness compatibility | libc | `select` implemented over poll; poll/epoll native | `pselect`, signal masks | `userland/libc/src/select.c` | PARTIAL | NSPR tests | — | 2 |
-| POSIX-008 | C++ exceptions and unwinding | — | — | `libunwind` sources (not fetched), `libcxxabi`, `.eh_frame` retention, `dl_iterate_phdr`, per-thread exception globals | `docs/RUNTIME_PHASE2.md` | NOT IMPLEMENTED | — | Required for Gecko/SpiderMonkey error paths | 2, 5 |
+| POSIX-008 | C++ exceptions and unwinding | `userland/cxx`, `libcxxabi`, `libunwind` | Itanium exception objects, personality, `_Unwind_*`, cross-DSO unwinding through `dl_iterate_phdr`, per-thread exception state | No native Rust PAL unwind integration; no exception support in the freestanding `--disable-rust` Mozilla probe objects | `docs/RUNTIME_PHASE2B.md` | GUEST-VERIFIED | `rt-cxx`, `rt-cxx-dso` (125-check suite) | Required for Gecko/SpiderMonkey error paths | 2, 5 |
 | POSIX-009 | System call surface for ports | ABI 1.14 | 117 calls; adds `FILE_LOCK` (116) | `mremap`, `getrlimit`, `sigaltstack`, `sigpending`, `sigsuspend`, `timerfd`, `signalfd`, `preadv/pwritev`, positional I/O, `statvfs`, robust futex | `docs/ABI.md` | PARTIAL | `ctest`, `firefox-foundation`, `rt-posix` | Grown from real port requirements, not from POSIX name-matching | 2 |
 | POSIX-010 | Time zone / locale data | — | UTC only | `TZ`, `localtime`, locale collation | — | MISSING | — | Intl in SpiderMonkey/Firefox | 2, 5 |
 
@@ -162,12 +166,12 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | MOZ-001 | NSPR | `userland/ports/nspr` | Genuine NSPR 4.35 compiled and running: threads, locks, condvars, TLS, time, timers, file I/O, sockets, polling, errors | Not integrated into a Gecko build; no shared library | `userland/ports/nspr` | GUEST-VERIFIED | `nspr: SUMMARY pass=28 fail=0`, in `ctest` | Phase 5 build integration | 5 |
 | MOZ-002 | NSS / TLS for Gecko | — | No NSS | NSS build, freebl (SHA/AES/RSA/ECC), certificate store, trust database, PKCS#11, OCSP | — | MISSING | — | Phase 5; also needs entropy certification and file locking | 5 |
-| MOZ-003 | SpiderMonkey | `browser_net`? no — no JS engine in OS | Firefox 52.9 source pinned and extracted; configure never ran; no JS shell exists | A modern SpiderMonkey build (Rust + C++), JIT executable memory, ICU/Intl, threading, `std` | `build/ext` (git-ignored) | BLOCKED | — | Host autoconf/m4 bootstrap for 52 ESR; modern SM needs phase-2 Rust target first | 5 |
+| MOZ-003 | SpiderMonkey | `build/ext/gecko-dev` (2025-07-08 probe) | Modern `js/src` configure completes for `x86_64-unknown-tigeros`. Real SpiderMonkey objects were compiled by the patched TigerOS clang: 76 objects in the first build (including `Interpreter.o`), 21 after a later clean configure regenerated the build tree. Objects are ELF64 x86-64. No `js` shell link or guest execution yet | Full link, Rust/ICU components, `std::iostream`/localization, generated-export completeness, and guest execution. The final make currently stops in the Rust/cargo step or at a unified translation unit after configure state is regenerated | `toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch` | COMPILED ONLY | `cargo xtask firefox-target` (13/13), Mozilla configure, `make -C js/src` object count | Modern SM needs the native Rust target, iostream/localization support (currently guarded in Mozilla), and a complete build export | 5 |
 | MOZ-004 | Gecko platform/XPCOM | — | Nothing | XPCOM, widget backend for TigerGlass, compositor integration, prefs, profile service | — | MISSING | — | — | 5, 6 |
 | MOZ-005 | Necko | — | — | Mozilla's networking layer over NSPR/NSS sockets | — | MISSING | — | — | 5, 6 |
 | MOZ-006 | Rust-based Mozilla components (style, mp4parse, etc.) | — | — | Rust target + std + crate build | — | MISSING | — | Phase 2 Rust target | 5 |
 | MOZ-007 | ICU / Intl | — | — | ICU data, locale, Unicode collation | — | MISSING | — | Modern Firefox requires ICU | 5 |
-| MOZ-008 | Mozilla build system adaptation | — | — | `mozconfig` for a TigerOS target, clang/lld sysroot, `old-configure`/`configure` integration without faking `__linux__` | — | MISSING | — | — | 6 |
+| MOZ-008 | Mozilla build system adaptation | `toolchain/mozilla/0001-tigeros-target.patch`, `0002-spidermonkey-configure-and-ostream.patch` | `config.sub`, mozbuild `OS`/`Kernel` enums and compiler target checks know TigerOS; `js/src/configure` completes with a TigerOS sysroot and no Linux/FreeBSD identity. The probe disables Rust explicitly rather than claiming a native Rust target | Remaining configure checks, generated-export completeness, Rust target, link and runtime integration | `toolchain/mozilla` | CONFIGURED | `cargo xtask firefox-target` (13/13); `sh build/gecko-configure.sh` | Rust components cannot build until the native TigerOS `std`/PAL exists; iostream/localization gaps remain | 6 |
 
 ## 10. Firefox compilation and desktop integration (phase 6)
 
@@ -223,6 +227,54 @@ to an infinite loop that was traced to `sqrt` lowering to a call to itself witho
 a `libm-rounding-modes` check failing, which was a test-construction problem in a compound check and was split into three
 isolated checks that now pass). Docs: `docs/DYNAMIC_LINKING.md`, `docs/LIBM.md`, `docs/RUNTIME_PHASE2.md`.
 
+## Phase 2C evidence (14 November 2026)
+
+**Compiler target — host-verified.** LLVM 22.1.8 at
+`ca7933e47d3a3451d81e72ac174dcb5aa28b59d1` is patched by
+`toolchain/llvm/0001-tigeros-target.patch`. `clang --target=x86_64-unknown-tigeros
+-dumpmachine` returns `x86_64-unknown-tigeros`; predefined macros are
+`__TigerOS__=1`, `__ELF__=1`, `__unix__=1`, with no `__linux__`/`__FreeBSD__`.
+C and C++ objects are ELF64 x86-64; the C++ object carries `.eh_frame` and
+`.gcc_except_table`; `ld.lld` links a TigerOS object against the sysroot.
+`cargo xtask firefox-target` passes 13/13 target checks.
+
+**Rust — PARTIAL.** `userland/rust/x86_64-unknown-tigeros.json` reports
+`target_os="tigeros"`, `target_family="unix"` and builds `core` for the native
+spec. The working guest-verified `std` still uses the Linux-ABI PAL; no native
+`sys/pal/tigeros` exists. Mozilla's probe therefore passes `--disable-rust` and
+sets the Rust triple to `x86_64-unknown-tigeros` only as an interim identity.
+
+**Mozilla configure — CONFIGURED.** With the patched clang, TigerOS sysroot and
+local Mozilla patch set, modern SpiderMonkey (2025-07-08 probe) completes
+`js/src/configure`; `config.status` is produced and the RecursiveMake backend
+runs. Fixes include `config.sub`, mozbuild `OS`/`Kernel` enums, the compiler's
+`__TigerOS__` check, zlib/pkg-config discovery, compiler runtime libraries and
+the TigerOS C++ header set.
+
+**SpiderMonkey objects — COMPILED ONLY.** The first build compiled 76 real
+`js/src` objects with the patched TigerOS clang, including an 11 MiB
+`Interpreter.o`; `llvm-readelf` reports ELF64, x86-64, relocatable objects. The
+build then reached the Rust/cargo step, which cannot run because the native Rust
+PAL does not exist. A later clean configure regenerated the object directory; a
+partial rebuild produced 21 objects and stopped at
+`Unified_cpp_js_src22.o` without a compiler diagnostic. No `js` shell was linked
+and no Mozilla code has run in the guest. This row is **not** a SpiderMonkey port.
+
+**Runtime/API work required by real compilation.** Added `grp.h`, `pwd.h`,
+`utime.h`, wide-character strings and ASCII conversions, `swprintf`, `tzset`,
+`pthread_getattr_np`/`pthread_attr_getstack`, and `chmod`/`chown`/`symlink`
+entry points that report `ENOSYS` instead of pretending success. `pthread_cond_t`
+was padded to pointer alignment for embedded C++ condition variables. The
+libc++ runtime still has `_LIBCPP_HAS_LOCALIZATION=0` and
+`_LIBCPP_HAS_WIDE_CHARACTERS=1`; Mozilla's diagnostic ostream paths are guarded
+for TigerOS rather than faking iostream support.
+
+**Verification run during this phase:** `cargo xtask firefox-target` 13/13;
+`cargo xtask lint` clean; `cargo xtask test` pass; `cargo xtask cbuild` builds
+`libc.a`, `libcxx.a` and the C/C++/DLL programs; Mozilla configure completes;
+`make -C build/ext/gecko-build/js/src` compiles target objects. Guest Mozilla
+execution remains untested.
+
 ## Current summary (honest)
 
 * Phase 1 foundations: substantially implemented and guest-verified in the new
@@ -230,15 +282,17 @@ isolated checks that now pass). Docs: `docs/DYNAMIC_LINKING.md`, `docs/LIBM.md`,
   IPC, sandbox denial, quota containment, reclamation, timings). Kernel-level
   gaps remain: SMP, IOAPIC/LAPIC timer, blocking syscalls outside the filesystem
   worker, VMA cap, mremap.
-* Phase 2 is the next real wall: no dynamic linking, no C++ exceptions/RTTI, no
-  Rust `std` target, an incomplete libm and libc. **Nothing in the Firefox
-  build can start before the Rust target and a real libc/libm exist.**
+* Phase 2C removed the compiler and Mozilla platform-identification blockers:
+  `x86_64-unknown-tigeros` is a real clang target, Rust has a native identity
+  spec, Mozilla configure completes, and real SpiderMonkey objects compile.
+  The native Rust PAL, iostream/localization, and the final link remain open.
 * Phase 3: IPv4 TCP/UDP/DNS work; NSS is absent and TigerWeb's TLS is not a
   Mozilla component.
 * Phase 4: no font shaping, no audio, no video, no GPU. Gecko cannot render text
   without a shaping stack.
-* Phases 5–7: NSPR is the only genuine Mozilla component running; SpiderMonkey
-  is source-only and blocked; Gecko and Firefox are not started.
+* Phases 5–7: NSPR and several real SpiderMonkey C++ objects exist; the `js`
+  shell is not linked or running, Gecko is not started, and Firefox does not
+  exist. The port is still **not ready**.
 
 **Firefox readiness: not ready, and this document does not claim otherwise.**
 The kernel now has the multiprocess, memory, IPC and confinement foundations a
