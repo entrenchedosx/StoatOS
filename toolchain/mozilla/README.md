@@ -83,15 +83,19 @@ The resulting 10.1 MB archive is copied to
 links it into the shell.
 
 With that archive and the header export in place, `make -C build/ext/gecko-build
--j4` compiles 83 real SpiderMonkey objects with the patched clang
-(`llvm-readelf`: ELF64 x86-64 relocatable). It stops in
-`js/src/wasm/WasmSignalHandlers.cpp`: TigerOS signal handlers are `void(int)`
-and the libc has no `SA_SIGINFO`, `siginfo_t` or `ucontext_t`, so the WASM
-signal-handler backend cannot read or rewrite the interrupted register state.
-No `js` shell was linked and no Mozilla code has executed in TigerOS.
+-j4` compiles 93 real SpiderMonkey objects with the patched clang
+(`llvm-readelf`: ELF64 x86-64 relocatable). TigerOS now provides a real
+`SA_SIGINFO`/`ucontext_t` signal ABI (kernel `SignalFrame` extended with
+`siginfo_t` and a writable register context; libc types and `REG_*` indices),
+so `WasmSignalHandlers.cpp` compiles with a TigerOS `mcontext` branch; the
+guest `sigtest` exercises the new handler form. Editline is disabled for
+TigerOS because there is no termios/tty layer.
+
+The build currently stops in `mozglue/misc/decimal/moz-decimal-utils.h`, which
+uses `std::ostringstream` and `std::setprecision`; TigerOS libc++ is built with
+`_LIBCPP_HAS_LOCALIZATION=0`, so the stringstream types are undefined. No `js`
+shell was linked and no Mozilla code has executed in TigerOS.
 
 This is a **compiled-object milestone**, not a SpiderMonkey port. The next real
-blockers are the `SA_SIGINFO`/`ucontext_t` signal-frame ABI (TigerOS has real
-signal frames and a `TrapFrame`, but no POSIX `ucontext_t` surface), the rest of
-the object set, libc++ localization/iostream support, and the final ELF link and
-guest runtime bring-up.
+blockers are libc++ localization/iostream support (stringstream diagnostics),
+the rest of the object set, the final ELF link and guest runtime bring-up.

@@ -11,6 +11,20 @@ int clock_gettime(clockid_t clock, struct timespec *result)
     return (int)__tiger_result(tiger_syscall(TIGER_SYS_CLOCK_GETTIME, clock, (long)result, 0, 0));
 }
 
+int clock_getres(clockid_t clock, struct timespec *result)
+{
+    if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (result) {
+        /* CLOCK_GETTIME reports nanoseconds. */
+        result->tv_sec = 0;
+        result->tv_nsec = 1;
+    }
+    return 0;
+}
+
 /* TigerOS uses UTC; there is no timezone database yet. */
 void tzset(void)
 {

@@ -74,6 +74,26 @@ index 6c1c891817..893cafc325 100644
      rustc_target = detect_rustc_target(
          target, compiler_info, arm_target, rust_supported_targets
      )
+diff --git a/js/moz.configure b/js/moz.configure
+index 27f6f74239..36b3a08536 100644
+--- a/js/moz.configure
++++ b/js/moz.configure
+@@ -1058,7 +1058,14 @@ set_config("SIXGILL_PATH", sixgill)
+ 
+ @depends("--enable-js-shell", target_is_windows, compile_environment, target)
+ def editline(js_shell, is_windows, compile_environment, target):
+-    return js_shell and not is_windows and compile_environment and (target.os != "WASI")
++    # TigerOS has no termios/tty layer yet; build the shell without the bundled
++    # line editor rather than pretending terminal control exists.
++    return (
++        js_shell
++        and not is_windows
++        and compile_environment
++        and target.os not in ("WASI", "TigerOS")
++    )
+ 
+ 
+ option(
 diff --git a/js/public/RegExpFlags.h b/js/public/RegExpFlags.h
 index bf6bcb4e7b..72ed266dad 100644
 --- a/js/public/RegExpFlags.h
@@ -91,6 +111,20 @@ index bf6bcb4e7b..72ed266dad 100644
  #include <stdint.h>  // uint8_t
  
  namespace JS {
+diff --git a/js/src/gc/Memory.cpp b/js/src/gc/Memory.cpp
+index 75ac63a4e4..d3b00c05cf 100644
+--- a/js/src/gc/Memory.cpp
++++ b/js/src/gc/Memory.cpp
+@@ -963,6 +963,9 @@ size_t GetPageFaultCount() {
+   return pmc.PageFaultCount;
+ #elif defined(__wasi__)
+   return 0;
++#elif defined(__TigerOS__)
++  // TigerOS does not expose page-fault counters through getrusage().
++  return 0;
+ #else
+   struct rusage usage;
+   int err = getrusage(RUSAGE_SELF, &usage);
 diff --git a/js/src/irregexp/RegExpShim.cpp b/js/src/irregexp/RegExpShim.cpp
 index a25cc9a235..e96817a8dc 100644
 --- a/js/src/irregexp/RegExpShim.cpp
@@ -351,6 +385,67 @@ index b3dea754b3..61de385ac7 100644
  
  #if defined(DEBUG) || defined(JS_JITSPEW)
  void RegExpObject::dumpOwnFields(js::JSONPrinter& json) const {
+diff --git a/js/src/wasm/WasmSignalHandlers.cpp b/js/src/wasm/WasmSignalHandlers.cpp
+index 06954b3dd5..5c4d078fb9 100644
+--- a/js/src/wasm/WasmSignalHandlers.cpp
++++ b/js/src/wasm/WasmSignalHandlers.cpp
+@@ -172,6 +172,14 @@ using namespace js::wasm;
+ #      define FP_sig(p) ((p)->uc_mcontext.gregs[REG_FPRS])
+ #      define SP_sig(p) ((p)->uc_mcontext.gregs[REG_SP])
+ #    endif
++#  elif defined(__TigerOS__)
++#    define RIP_sig(p) ((p)->uc_mcontext.gregs[REG_RIP])
++#    define RSP_sig(p) ((p)->uc_mcontext.gregs[REG_RSP])
++#    define RBP_sig(p) ((p)->uc_mcontext.gregs[REG_RBP])
++#    define R11_sig(p) ((p)->uc_mcontext.gregs[REG_R11])
++#    define R13_sig(p) ((p)->uc_mcontext.gregs[REG_R13])
++#    define R14_sig(p) ((p)->uc_mcontext.gregs[REG_R14])
++#    define R15_sig(p) ((p)->uc_mcontext.gregs[REG_R15])
+ #  elif defined(__NetBSD__)
+ #    define EIP_sig(p) ((p)->uc_mcontext.__gregs[_REG_EIP])
+ #    define EBP_sig(p) ((p)->uc_mcontext.__gregs[_REG_EBP])
+@@ -745,6 +753,14 @@ static const uint32_t kWasmTrapSignal = SIGFPE;
+ static const uint32_t kWasmTrapSignal = SIGILL;
+ #    endif
+ 
++#    if defined(__TigerOS__)
++// TigerOS has no alternate signal stack yet; handlers run on the interrupted
++// stack, so SA_ONSTACK must not be requested.
++static const int kTrapSignalFlags = SA_SIGINFO | SA_NODEFER;
++#    else
++static const int kTrapSignalFlags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
++#    endif
++
+ static struct sigaction sPrevSEGVHandler;
+ static struct sigaction sPrevSIGBUSHandler;
+ static struct sigaction sPrevWasmTrapHandler;
+@@ -851,7 +867,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
+ 
+   // Allow handling OOB with signals on all architectures
+   struct sigaction faultHandler;
+-  faultHandler.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
++  faultHandler.sa_flags = kTrapSignalFlags;
+   faultHandler.sa_sigaction = WasmTrapHandler;
+   sigemptyset(&faultHandler.sa_mask);
+   if (sigaction(SIGSEGV, &faultHandler, &sPrevSEGVHandler)) {
+@@ -861,7 +877,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
+ #    if defined(JS_CODEGEN_ARM)
+   // On Arm Handle Unaligned Accesses
+   struct sigaction busHandler;
+-  busHandler.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
++  busHandler.sa_flags = kTrapSignalFlags;
+   busHandler.sa_sigaction = WasmTrapHandler;
+   sigemptyset(&busHandler.sa_mask);
+   if (sigaction(SIGBUS, &busHandler, &sPrevSIGBUSHandler)) {
+@@ -872,7 +888,7 @@ void wasm::EnsureEagerProcessSignalHandlers() {
+   // Install a handler to handle the instructions that are emitted to implement
+   // wasm traps.
+   struct sigaction wasmTrapHandler;
+-  wasmTrapHandler.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
++  wasmTrapHandler.sa_flags = kTrapSignalFlags;
+   wasmTrapHandler.sa_sigaction = WasmTrapHandler;
+   sigemptyset(&wasmTrapHandler.sa_mask);
+   if (sigaction(kWasmTrapSignal, &wasmTrapHandler, &sPrevWasmTrapHandler)) {
 diff --git a/mfbt/Array.h b/mfbt/Array.h
 index abdcf67fb5..462f3450e0 100644
 --- a/mfbt/Array.h
@@ -498,6 +593,76 @@ index 80257d8bd6..502de0dc86 100644
  
  /*****************************************************************************/
  
+diff --git a/mfbt/double-conversion/double-conversion/string-to-double.cc b/mfbt/double-conversion/double-conversion/string-to-double.cc
+index 972956ca69..dfd0775c3c 100644
+--- a/mfbt/double-conversion/double-conversion/string-to-double.cc
++++ b/mfbt/double-conversion/double-conversion/string-to-double.cc
+@@ -52,9 +52,15 @@ namespace double_conversion {
+ namespace {
+ 
+ inline char ToLower(char ch) {
++#if defined(__TigerOS__)
++  // TigerOS has only the C locale, and its libc++ is built without locale
++  // facets; ASCII lower-casing is the C-locale behaviour.
++  return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
++#else
+   static const std::ctype<char>& cType =
+       std::use_facet<std::ctype<char> >(std::locale::classic());
+   return cType.tolower(ch);
++#endif
+ }
+ 
+ inline char Pass(char ch) {
+diff --git a/mozglue/misc/Debug.cpp b/mozglue/misc/Debug.cpp
+index c3a2ca89e0..8d0d65d80e 100644
+--- a/mozglue/misc/Debug.cpp
++++ b/mozglue/misc/Debug.cpp
+@@ -100,7 +100,12 @@ MFBT_API void fprintf_stderr(FILE* aFile, const char* aFmt, ...) {
+ }
+ 
+ MFBT_API void print_stderr(std::stringstream& aStr) {
+-#if defined(ANDROID)
++#if defined(__TigerOS__)
++  // libc++ on TigerOS is built without localization/iostreams, so the
++  // stringstream type has no definition. Keep the diagnostic visible.
++  (void)aStr;
++  printf_stderr("(diagnostic stream unavailable on TigerOS)\n");
++#elif defined(ANDROID)
+   // On Android logcat output is truncated to 1024 chars per line, and
+   // we usually use std::stringstream to build up giant multi-line gobs
+   // of output. So to avoid the truncation we find the newlines and
+@@ -115,9 +120,14 @@ MFBT_API void print_stderr(std::stringstream& aStr) {
+ }
+ 
+ MFBT_API void fprint_stderr(FILE* aFile, std::stringstream& aStr) {
++#if defined(__TigerOS__)
++  (void)aStr;
++  fprintf_stderr(aFile, "(diagnostic stream unavailable on TigerOS)\n");
++#else
+   if (aFile == stderr) {
+     print_stderr(aStr);
+   } else {
+     fprintf_stderr(aFile, "%s", aStr.str().c_str());
+   }
++#endif
+ }
+diff --git a/mozglue/misc/MmapFaultHandler.cpp b/mozglue/misc/MmapFaultHandler.cpp
+index a73b9bd24b..3fa0a889b3 100644
+--- a/mozglue/misc/MmapFaultHandler.cpp
++++ b/mozglue/misc/MmapFaultHandler.cpp
+@@ -62,7 +62,12 @@ void InstallMmapFaultHandler() {
+     sMmapAccessScope.infallibleInit();
+ 
+     struct sigaction busHandler;
++#if defined(__TigerOS__)
++    // No alternate signal stack yet; run the handler on the interrupted stack.
++    busHandler.sa_flags = SA_SIGINFO | SA_NODEFER;
++#else
+     busHandler.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
++#endif
+     busHandler.sa_sigaction = MmapSIGBUSHandler;
+     sigemptyset(&busHandler.sa_mask);
+     if (sigaction(SIGBUS, &busHandler, &sPrevSIGBUSHandler)) {
 diff --git a/mozglue/static/rust/Cargo.toml b/mozglue/static/rust/Cargo.toml
 index d0307a5bda..63dd64d15e 100644
 --- a/mozglue/static/rust/Cargo.toml

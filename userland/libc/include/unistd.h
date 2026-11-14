@@ -53,6 +53,9 @@ int fchown(int fd, uid_t owner, gid_t group);
 int chown(const char *path, uid_t owner, gid_t group);
 int lchown(const char *path, uid_t owner, gid_t group);
 int symlink(const char *target, const char *path);
+/* Raw TigerOS syscall, up to six arguments. Returns -1 and sets errno on a
+ * negative kernel result, like the conventional Unix entry point. */
+long syscall(long number, ...);
 ssize_t pread(int fd, void *buffer, size_t count, off_t offset);
 ssize_t pwrite(int fd, const void *buffer, size_t count, off_t offset);
 int fdatasync(int fd);

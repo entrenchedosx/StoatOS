@@ -490,10 +490,14 @@ splitting/merging, boundary and overflow cases), `mmaptest` and `badptr`.
 **Signals.** The supported set is `SIGINT`, `SIGILL`, `SIGABRT`, `SIGFPE`,
 `SIGSEGV`, `SIGTERM`, `SIGUSR1`, `SIGUSR2`, `SIGCHLD` and `SIGPIPE`; numbers
 1-31 are accepted for installation and masking, but only these have a defined
-delivery. `SIGKILL` cannot be caught, blocked or ignored. `SIGSTOP`, job control,
-`SA_SIGINFO`, queued signals (`sigqueue`), alternate signal stacks and
+delivery. `SIGKILL` cannot be caught, blocked or ignored. `SIGSTOP`, job control, queued signals (`sigqueue`), alternate signal stacks and
 `SA_RESTORER` are not implemented; `sa_restorer` is accepted for source
-compatibility and ignored.
+compatibility and ignored. `SA_SIGINFO` handlers receive a kernel-built
+`siginfo_t` and a writable `ucontext_t`; the register edits they make are
+applied on `SIGRETURN`, after the same selector, stack and executable-address
+validation as a normal frame. The fault address in `siginfo_t` is currently
+zero because trap delivery does not retain CR2; handlers that need `si_addr`
+(such as WASM out-of-bounds recovery) cannot rely on it yet.
 
 Dispositions, the pending set and the blocked mask are **process-wide** and held
 by the leader task; any thread may run a handler. A caught, unblocked signal is
@@ -504,7 +508,8 @@ on the current stack; returning executes a fixed read-only trampoline page
 address space, which calls `SIGRETURN`. The kernel validates the frame magic,
 user selectors, canonical stack and an executable resume address before
 restoring it; a forged frame can only reproduce a user context the process could
-already run. `SA_NODEFER`, `SA_RESETHAND` and `SA_RESTART` are accepted.
+already run. `SA_NODEFER`, `SA_RESETHAND`, `SA_SIGINFO` and `SA_RESTART` are
+accepted.
 
 A default-fatal signal ends the process with status `128 + signal` (`SIGTERM`
 143, `SIGKILL` 137). Hardware faults with no handler keep the ABI 1.x status

@@ -28,6 +28,7 @@ time_t time(time_t *result);
 clock_t clock(void);
 double difftime(time_t end, time_t start);
 int clock_gettime(clockid_t clock, struct timespec *result);
+int clock_getres(clockid_t clock, struct timespec *result);
 int nanosleep(const struct timespec *request, struct timespec *remaining);
 
 /* There are no time zones: local time is UTC. */
