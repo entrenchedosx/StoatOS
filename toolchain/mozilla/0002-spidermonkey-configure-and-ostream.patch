@@ -1,41 +1,30 @@
-diff --git a/build/autoconf/config.sub b/build/autoconf/config.sub
-index 4aaae46f6f..1d4ae4c609 100755
---- a/build/autoconf/config.sub
-+++ b/build/autoconf/config.sub
-@@ -2117,6 +2117,7 @@ case $os in
- 	| sym* \
- 	| sysv* \
- 	| tenex* \
-+	| tigeros* \
- 	| tirtos* \
- 	| toppers* \
- 	| tops10* \
-diff --git a/build/moz.configure/init.configure b/build/moz.configure/init.configure
-index 6baa691582..f01c125504 100644
---- a/build/moz.configure/init.configure
-+++ b/build/moz.configure/init.configure
-@@ -527,6 +527,8 @@ def split_triplet(triplet, allow_wasi=False):
-         canonical_os = canonical_kernel = "SunOS"
-     elif os.startswith("wasi") and allow_wasi:
-         canonical_os = canonical_kernel = "WASI"
-+    elif os.startswith("tigeros"):
-+        canonical_os = canonical_kernel = "TigerOS"
-     else:
-         raise ValueError("Unknown OS: %s" % os)
- 
 diff --git a/build/moz.configure/rust.configure b/build/moz.configure/rust.configure
-index 6c1c891817..4d21502bd3 100644
+index 6c1c891817..893cafc325 100644
 --- a/build/moz.configure/rust.configure
 +++ b/build/moz.configure/rust.configure
-@@ -7,6 +7,7 @@
+@@ -7,7 +7,21 @@
  
  # Rust is required by `rust_compiler` below. We allow_missing here
  # to propagate failures to the better error message there.
 +option("--disable-rust", help="Probe builds without Rust components (TigerOS port instrumentation)")
  option(env="RUSTC", nargs=1, help="Path to the rust compiler")
++
++
++# The probe's --disable-rust must also remove the Rust library from the build
++# graph; otherwise cargo still resolves the whole Gecko workspace and the
++# sparse TigerOS checkout cannot satisfy its members.
++@depends("--disable-rust")
++def js_rust_enabled(rust_enabled):
++    # mozbuild names this value after the --disable-* option but tracks
++    # whether the feature is enabled: True unless --disable-rust was passed.
++    return rust_enabled
++
++
++set_config("JS_RUST_ENABLED", js_rust_enabled)
  option(env="CARGO", nargs=1, help="Path to the Cargo package manager")
  
-@@ -162,10 +163,12 @@ def cargo_info(cargo):
+ rustc = check_prog(
+@@ -162,10 +176,12 @@ def cargo_info(cargo):
      )
  
  
@@ -50,7 +39,7 @@ index 6c1c891817..4d21502bd3 100644
      if not rustc_info:
          die(
              dedent(
-@@ -483,13 +486,15 @@ def assert_rust_compile(host_or_target, rustc_target, rustc):
+@@ -483,13 +499,15 @@ def assert_rust_compile(host_or_target, rustc_target, rustc):
      rustc_info.host,
      rust_supported_targets,
      arm_target,
@@ -68,7 +57,7 @@ index 6c1c891817..4d21502bd3 100644
      rustc_target = detect_rustc_target(
          host, compiler_info, arm_target, rust_supported_targets
      )
-@@ -519,12 +524,14 @@ def rust_host_triple(
+@@ -519,12 +537,14 @@ def rust_host_triple(
  
  
  @depends(
@@ -257,6 +246,61 @@ index 6bb8f9a2a0..62ddd67064 100644
  
    result->tree = tree;
    const int capture_count = captures_started();
+diff --git a/js/src/js-standalone.mozbuild b/js/src/js-standalone.mozbuild
+index 4dcaf04696..3de912dd78 100644
+--- a/js/src/js-standalone.mozbuild
++++ b/js/src/js-standalone.mozbuild
+@@ -7,10 +7,13 @@
+ # These configure options are needed by standalone SpiderMonkey tools. The full
+ # Gecko build performs equivalents elsewhere in its configuration.
+ 
+-USE_LIBS += [
+-    "jsrust",
+-    "zlib",
+-]
++USE_LIBS += ["zlib"]
++if CONFIG["JS_RUST_ENABLED"]:
++    USE_LIBS += ["jsrust"]
++else:
++    # --disable-rust probe: the real jsrust staticlib is built separately for the
++    # interim TigerOS Rust std and supplied from the sysroot.
++    OS_LIBS += ["-ljsrust"]
+ 
+ if CONFIG["OS_ARCH"] == "WINNT":
+     # Don't build with CETCOMPAT, because JIT triggers a shadow stack violation
+diff --git a/js/src/moz.build b/js/src/moz.build
+index ad63c19053..ce5d4ee505 100644
+--- a/js/src/moz.build
++++ b/js/src/moz.build
+@@ -48,10 +48,9 @@ with Files("builtin/intl/*"):
+     BUG_COMPONENT = component_intl
+ 
+ if not CONFIG["JS_DISABLE_SHELL"]:
+-    DIRS += [
+-        "rust",
+-        "shell",
+-    ]
++    if CONFIG["JS_RUST_ENABLED"]:
++        DIRS += ["rust"]
++    DIRS += ["shell"]
+ 
+     TEST_DIRS += [
+         "gdb",
+diff --git a/js/src/rust/Cargo.toml b/js/src/rust/Cargo.toml
+index bb396123f5..33a0ce6914 100644
+--- a/js/src/rust/Cargo.toml
++++ b/js/src/rust/Cargo.toml
+@@ -16,6 +16,10 @@ simd-accel = ['jsrust_shared/simd-accel']
+ gluesmith = ['jsrust_shared/gluesmith']
+ icu4x = ['jsrust_shared/icu4x']
+ 
++# Standalone probe workspace: the sparse TigerOS checkout cannot satisfy the
++# full Gecko workspace members. Recorded in toolchain/mozilla/0002.
++[workspace]
++
+ [dependencies]
+ mozilla-central-workspace-hack = { version = "0.1", features = ["jsrust"], optional = true }
+ jsrust_shared = { path = "./shared" }
 diff --git a/js/src/vm/CharacterEncoding.cpp b/js/src/vm/CharacterEncoding.cpp
 index 7ff13f87cc..0560049c48 100644
 --- a/js/src/vm/CharacterEncoding.cpp
@@ -454,34 +498,21 @@ index 80257d8bd6..502de0dc86 100644
  
  /*****************************************************************************/
  
-diff --git a/python/mozbuild/mozbuild/configure/constants.py b/python/mozbuild/mozbuild/configure/constants.py
-index 25f43bb9f8..18aaa45eff 100644
---- a/python/mozbuild/mozbuild/configure/constants.py
-+++ b/python/mozbuild/mozbuild/configure/constants.py
-@@ -41,6 +41,7 @@ class OS(EnumString):
-         "OpenBSD",
-         "OSX",
-         "SunOS",
-+        "TigerOS",
-         "WINNT",
-         "WASI",
-     )
-@@ -56,6 +57,7 @@ class Kernel(EnumString):
-         "NetBSD",
-         "OpenBSD",
-         "SunOS",
-+        "TigerOS",
-         "WINNT",
-         "WASI",
-     )
-@@ -147,6 +149,7 @@ kernel_preprocessor_checks = {
-     "NetBSD": "__NetBSD__",
-     "OpenBSD": "__OpenBSD__",
-     "SunOS": "__sun__",
-+    "TigerOS": "__TigerOS__",
-     "WINNT": "_WIN32 || __CYGWIN__",
-     "WASI": "__wasi__",
- }
+diff --git a/mozglue/static/rust/Cargo.toml b/mozglue/static/rust/Cargo.toml
+index d0307a5bda..63dd64d15e 100644
+--- a/mozglue/static/rust/Cargo.toml
++++ b/mozglue/static/rust/Cargo.toml
+@@ -11,7 +11,9 @@ path = "lib.rs"
+ arrayvec = "0.7"
+ 
+ [build-dependencies]
+-mozbuild = "0.1"
++# Standalone TigerOS probe: use the in-tree crate, whose build script locates
++# the generated configuration in the Mozilla object directory.
++mozbuild = { path = "../../../build/rust/mozbuild" }
+ cc = "1"
+ rustc_version = "0.4"
+ 
 diff --git a/third_party/xsimd/include/xsimd/types/xsimd_api.hpp b/third_party/xsimd/include/xsimd/types/xsimd_api.hpp
 index 7cecb6ca11..b0d0c9987e 100644
 --- a/third_party/xsimd/include/xsimd/types/xsimd_api.hpp
