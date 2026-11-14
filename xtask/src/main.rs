@@ -11,6 +11,7 @@ mod ffoundation;
 mod firefox_target;
 mod gui_fault;
 mod image;
+mod jsshell;
 mod limine;
 mod native;
 mod nettest;
@@ -66,6 +67,7 @@ COMMANDS:
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
     firefox-foundation  Boot QEMU and run the kernel/browser-foundation guest suite (--mem, default 1024)
     firefox-runtime  Boot QEMU and run the phase 2 native runtime suite: dynamic linking, libc, libm (--mem, default 1024)
+    js          Boot QEMU with the linked SpiderMonkey shell and run the native JavaScript acceptance script (--mem, default 1024)
     firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
@@ -242,6 +244,12 @@ fn real_main() -> Result<()> {
         "firefox-target" | "toolchain-test" => firefox_target::run(),
         "toolchain-build" => toolchain_build::build(),
         "firefox-runtime" => rtsuite::run(&rtsuite::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(1024),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
+        "js" => jsshell::run(&jsshell::Options {
             release: opts.release,
             tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(1024),
@@ -633,6 +641,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
                 "relocation-model=static",
                 "-C",
                 "code-model=small",
+                // RustCrypto 0.10-era spellings.
                 "--cfg",
                 "aes_force_soft",
                 "--cfg",
@@ -641,8 +650,21 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
                 "poly1305_force_soft",
                 "--cfg",
                 "chacha20_force_soft",
+                // RustCrypto 0.11-era spellings, used by the current TLS stack.
+                "--cfg",
+                "aes_backend=\"soft\"",
+                "--cfg",
+                "polyval_backend=\"soft\"",
+                "--cfg",
+                "poly1305_backend=\"soft\"",
+                "--cfg",
+                "chacha20_backend=\"soft\"",
                 "--cfg",
                 "curve25519_dalek_backend=\"serial\"",
+                // getrandom 0.4 has no built-in backend for a freestanding target;
+                // the browser crate provides `__getrandom_v03_custom`.
+                "--cfg",
+                "getrandom_backend=\"custom\"",
             ]
             .join("\x1f"),
         )

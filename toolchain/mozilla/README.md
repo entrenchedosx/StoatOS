@@ -27,11 +27,13 @@ graph and the shell links the separately built `libjsrust.a` through `OS_LIBS`
 (a prebuilt-archive probe, not a claim that cargo ran). `mozglue-static` uses
 the in-tree `mozbuild` crate so its build script can find `config.status`. The
 patch also carries an interim `x86_64-unknown-tigeros` Rust triple (not a native
-Rust target claim) and TigerOS guards for Mozilla's diagnostic ostream paths. The guards exist because the TigerOS libc++ currently
-sets `_LIBCPP_HAS_LOCALIZATION=0`: `<sstream>`, the iostream operators and
-`<codecvt>` are unavailable. The patch does not remove or fake Gecko's real
-formatting; it disables diagnostic printing and uses the existing non-`codecvt`
-UTF-8/UTF-16 fallback.
+Rust target claim) and TigerOS adapters for Mozilla diagnostics. TigerOS libc++
+is now built with `_LIBCPP_HAS_LOCALIZATION=1` over the C-locale runtime in
+`userland/libc/src/locale.c`, so `<sstream>`, `<iomanip>`, the iostream operators
+and the classic locale facets are real libc++ facilities. Remaining guards are
+for Linux-specific diagnostics (for example page-fault counters) and the
+non-`codecvt` UTF-8/UTF-16 path; the patch does not remove or fake Gecko's
+formatting.
 
 The compiler side must be the patched clang from `toolchain/llvm`; an unpatched
 clang maps `--target=x86_64-tigeros` to an unknown kernel and configure stops
@@ -83,19 +85,26 @@ The resulting 10.1 MB archive is copied to
 links it into the shell.
 
 With that archive and the header export in place, `make -C build/ext/gecko-build
--j4` compiles 93 real SpiderMonkey objects with the patched clang
-(`llvm-readelf`: ELF64 x86-64 relocatable). TigerOS now provides a real
-`SA_SIGINFO`/`ucontext_t` signal ABI (kernel `SignalFrame` extended with
-`siginfo_t` and a writable register context; libc types and `REG_*` indices),
-so `WasmSignalHandlers.cpp` compiles with a TigerOS `mcontext` branch; the
-guest `sigtest` exercises the new handler form. Editline is disabled for
-TigerOS because there is no termios/tty layer.
+-j4` builds 270 real target objects (93 under `js/src`; JIT, wasm, irregexp,
+frontend, gc, shell, fdlibm and mozglue) with the patched clang (`llvm-readelf`:
+ELF64 x86-64 relocatable). TigerOS provides the `SA_SIGINFO`/`ucontext_t` signal
+ABI with a real CR2 fault address and `sigaltstack`; `WasmSignalHandlers.cpp`
+compiles with a TigerOS `mcontext` branch. Editline is disabled because there is
+no termios/tty layer. libc++ is built with `_LIBCPP_HAS_LOCALIZATION=1` and a
+real classic C locale, so Mozilla's `std::ostringstream`/`setprecision` code
+uses the normal libc++ implementation rather than a TigerOS-specific shim.
 
-The build currently stops in `mozglue/misc/decimal/moz-decimal-utils.h`, which
-uses `std::ostringstream` and `std::setprecision`; TigerOS libc++ is built with
-`_LIBCPP_HAS_LOCALIZATION=0`, so the stringstream types are undefined. No `js`
-shell was linked and no Mozilla code has executed in TigerOS.
+The link produces `dist/bin/js`: a 23 MB stripped, static x86-64 ELF image at
+`0x400000` (separate loadable segments, 4 KiB maximum page size). `make` still
+returns 2 after the successful link because of unrelated `js-gdb.py` and host
+Cargo workspace targets; the shell itself is complete.
 
-This is a **compiled-object milestone**, not a SpiderMonkey port. The next real
-blockers are libc++ localization/iostream support (stringstream diagnostics),
-the rest of the object set, the final ELF link and guest runtime bring-up.
+The genuine shell is **guest-verified**, not just linked. `cargo xtask js
+--release --mem 1024 --data-mib 128` boots a dedicated 66 MiB test image and
+runs `/js/smoke.js` twice in two separate shell processes. Both launches pass
+11 checks (22/22 total) with `--baseline-eager --ion-eager`: arithmetic,
+strings, objects, arrays, closures, exceptions, GC, typed arrays,
+promises/microtasks, a hot loop, and a real WebAssembly module/export call.
+The shell creates its JIT runtime; no per-function optimization-status probe is
+exposed, so the JIT claim is JIT-enabled execution, not introspection. Gecko,
+NSS and a browser are still absent.

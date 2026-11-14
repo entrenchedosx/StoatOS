@@ -246,6 +246,15 @@ fn writable_range(s: &Scheduler, leader: usize, addr: u64, len: usize) -> Result
 
 fn open_object(vfs: &mut Vfs, path: &str, flags: u32) -> Result<Object, i64> {
     let wants_write = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
+    // Character devices do not live in the RAM filesystem. They are the two
+    // devices portable software probes during startup; both are honest kernel
+    // objects rather than files with simulated contents.
+    if path == "/dev/urandom" || path == "/dev/random" {
+        return if wants_write { Err(EACCES) } else { Ok(Object::Random) };
+    }
+    if path == "/dev/null" {
+        return Ok(Object::Null);
+    }
     match vfs.metadata(path) {
         Ok(meta) => {
             if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
@@ -370,6 +379,15 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
                 }),
             )
         }
+        Object::Random => {
+            let mut bytes = zeroed(want).ok_or(ENOMEM)?;
+            for chunk in bytes.chunks_mut(crate::random::MAX_REQUEST) {
+                crate::random::fill(chunk)?;
+            }
+            s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(buffer, &bytes).map_err(|_| EFAULT)?;
+            Ok(want as i64)
+        }
+        Object::Null => Ok(0),
         Object::Dir { .. } => Err(EISDIR),
         Object::PipeRead { pipe } => {
             let Some(mut bytes) = zeroed(want.min(tiger_fd::PIPE_CAPACITY)) else { return Err(ENOMEM) };
@@ -505,6 +523,8 @@ fn write(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
             }
         }
         Object::Socket { id } => super::sockets::send_bytes(s, i, leader, flow, id, &bytes, desc.flags),
+        Object::Null => Ok(bytes.len() as i64),
+        Object::Random => Err(EBADF),
         Object::ConsoleIn | Object::Dir { .. } | Object::PipeRead { .. } | Object::Epoll { .. } => Err(EBADF),
         Object::Shm { .. } => Err(EINVAL),
     }

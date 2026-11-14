@@ -80,11 +80,11 @@ impl Prot {
     pub const RW: Self = Self { read: true, write: true, execute: false };
 
     pub fn valid(self) -> bool {
-        !(self.write && self.execute) && (self.read || !self.write && !self.execute)
+        !(self.write && self.execute)
     }
 
     pub fn from_bits(bits: u64) -> Option<Self> {
-        let prot = Self { read: bits != 0, write: bits & 2 != 0, execute: bits & 4 != 0 };
+        let prot = Self { read: bits & 1 != 0, write: bits & 2 != 0, execute: bits & 4 != 0 };
         prot.valid().then_some(prot)
     }
 }
@@ -607,10 +607,11 @@ impl AddressSpace {
         Ok(start)
     }
 
-    /// Reserves a user-chosen anonymous range (`MAP_FIXED`). The caller has
-    /// already checked alignment; overlap is refused rather than replacing the
-    /// existing mapping, so a stray fixed address cannot destroy the image.
-    pub fn reserve_fixed(&mut self, start: u64, pages: u64, prot: Prot) -> Result<(), &'static str> {
+    /// Implements `mmap(MAP_FIXED)` over an anonymous reservation. A JIT
+    /// reserves a large PROT_NONE range and then commits or decommits pieces of
+    /// it with MAP_FIXED; replacing the exact dynamic subrange is legal, while
+    /// touching the program image, stacks or shared objects is refused.
+    pub fn remap_fixed_anonymous(&mut self, start: u64, pages: u64, prot: Prot) -> Result<(), &'static str> {
         if pages == 0 || pages > MAX_RESERVE_PAGES || !prot.valid() || start < USER_START || !start.is_multiple_of(PAGE) {
             return Err("invalid user mapping");
         }
@@ -618,7 +619,31 @@ impl AddressSpace {
         if end > USER_END {
             return Err("invalid user mapping");
         }
-        self.insert_vma(Vma { start, end, prot, kind: VmaKind::Anonymous, write_allowed: true, dynamic: true })
+        if !self.overlaps(start, end) {
+            return self.insert_vma(Vma { start, end, prot, kind: VmaKind::Anonymous, write_allowed: true, dynamic: true });
+        }
+        if !self.covered_dynamic(start, end) {
+            return Err("fixed mapping overlaps non-dynamic memory");
+        }
+        let mut addr = start;
+        while addr < end {
+            let Some(index) = self.vma_index(addr) else { return Err("fixed mapping has a hole") };
+            let vma = self.vmas[index];
+            if !matches!(vma.kind, VmaKind::Anonymous) {
+                return Err("fixed mapping overlaps a shared mapping");
+            }
+            addr = vma.end.min(end);
+        }
+        self.split_at(start);
+        self.split_at(end);
+        self.free_pages(start, pages);
+        for vma in &mut self.vmas {
+            if vma.start >= start && vma.end <= end {
+                vma.prot = prot;
+            }
+        }
+        self.merge_adjacent();
+        Ok(())
     }
 
     /// Reserves a range backed by a named shared-memory object. Nothing is

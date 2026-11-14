@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 pub const USER_IMAGE_START: u64 = 0x0040_0000;
 pub const USER_IMAGE_END: u64 = 0x4000_0000;
-pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TLS_BYTES: u64 = 1024 * 1024;
 /// Bounds of a `PT_GNU_STACK` size request. The upper limit keeps the main
 /// stack clear of the thread-stack slots below `0x7ff00000`.
@@ -360,5 +360,24 @@ mod tests {
         b[ph + 32..ph + 40].copy_from_slice(&0u64.to_le_bytes());
         b[ph + 40..ph + 48].copy_from_slice(&(MAX_TLS_BYTES + 1).to_le_bytes());
         assert_eq!(parse(&b).unwrap_err(), Error::TooLarge);
+    }
+
+    #[test]
+    fn mutated_images_never_panic() {
+        let b = image();
+        let mut state = 0x0bad_f00du32;
+        for round in 0..4_000usize {
+            let mut sample = b.clone();
+            for _ in 0..1 + round % 10 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let at = (state as usize) % sample.len();
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                sample[at] = (state >> 24) as u8;
+            }
+            if round % 5 == 0 && !sample.is_empty() {
+                sample.truncate((state as usize) % sample.len());
+            }
+            let _ = parse(&sample);
+        }
     }
 }

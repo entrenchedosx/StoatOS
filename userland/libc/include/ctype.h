@@ -2,6 +2,7 @@
 #define _CTYPE_H
 
 #include <tiger/cdefs.h>
+#include <locale.h>
 __BEGIN_DECLS
 
 /* The "C" locale only: ASCII classification. */
@@ -20,6 +21,8 @@ int isxdigit(int c);
 int tolower(int c);
 int toupper(int c);
 int isascii(int c);
+int toupper_l(int c, locale_t locale);
+int tolower_l(int c, locale_t locale);
 
 
 __END_DECLS

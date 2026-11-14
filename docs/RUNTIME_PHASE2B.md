@@ -93,12 +93,14 @@ Fetch command (the source tree is ignored under `build/`):
 
 `cargo xtask firefox-runtime` fails explicitly if that tree is absent.
 
-## Mozilla — BLOCKED (configure probe only)
+## Mozilla — historical probe (superseded by Phase 2E)
 
 A modern probe used `mozilla/gecko-dev` commit `5836a062726f715fda621338a17b51aff30d0a8c`
 (2025-07-08), sparse-checked out to `js/src`, `js/public`, `mfbt`, `config`,
-`build`, `python` and `third_party/python` (about 583 MiB). No Gecko or
-SpiderMonkey binary was produced and neither engine executed.
+`build`, `python` and `third_party/python` (about 583 MiB). This section records
+the Phase 2B state only. Phase 2E later compiled 270 objects, linked the genuine
+shell and executed JavaScript in the guest (`cargo xtask js`, 22/22 checks); see
+`FIREFOX_REQUIREMENTS.md` and `VALIDATION.md`.
 
 Exact configure sequence on the host:
 
@@ -158,8 +160,9 @@ reached. NSPR 4.35 remains the genuine Mozilla C library exercised by the existi
 2. Loader symbol versioning/GNU hash/`PT_INTERP` decision and constructor/destructor
    ordering beyond the current in-process model.
 3. SQLite durability across a real reboot and cross-process locking tests.
-4. A first-class clang target triple and OS predefine for TigerOS, then Gecko
+4. ~~A first-class clang target triple and OS predefine for TigerOS, then Gecko
    configure support (`config.sub`, mozbuild OS/Kernel enums) and an actual
-   SpiderMonkey/Gecko build and execution.
+   SpiderMonkey/Gecko build and execution.~~ Done for the standalone
+   SpiderMonkey shell in Phase 2E; full Gecko embedding remains open.
 5. Remaining regression work: `smoke02`, `interactions`, `bootstress`, the
    second-boot 128 MiB smoke timeout, and the debug-kernel 128 MiB payload.

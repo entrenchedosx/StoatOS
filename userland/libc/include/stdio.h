@@ -87,6 +87,8 @@ int vfprintf(FILE *restrict stream, const char *restrict format, va_list argumen
 int vdprintf(int fd, const char *restrict format, va_list arguments);
 int vsprintf(char *restrict buffer, const char *restrict format, va_list arguments);
 int vsnprintf(char *restrict buffer, size_t size, const char *restrict format, va_list arguments);
+int asprintf(char **restrict result, const char *restrict format, ...) __attribute__((format(printf, 2, 3)));
+int vasprintf(char **restrict result, const char *restrict format, va_list arguments);
 
 int scanf(const char *restrict format, ...);
 int fscanf(FILE *restrict stream, const char *restrict format, ...);

@@ -81,7 +81,7 @@ pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)], extra_files: &[(S
     for (path, data) in extra_files {
         builder.add_file(path, 0o644, data).map_err(|e| format!("{path}: {e}"))?;
     }
-    let archive = builder.finish();
+    let archive = builder.finish().map_err(|e| format!("building the initramfs archive: {e}"))?;
     verify_round_trip(&archive, apps, extra_files)?;
     Ok(archive)
 }
@@ -92,7 +92,14 @@ pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)], extra_files: &[(S
 fn verify_round_trip(archive: &[u8], apps: &[(String, Vec<u8>)], extra_files: &[(String, Vec<u8>)]) -> Result<()> {
     use tiger_vfs::FileSystem;
     let mut fs = tiger_vfs::ramfs::RamFs::new();
-    let limits = tar::InflateLimits { member_bytes: 16 << 20, total_bytes: 64 << 20 };
+    // Mirror the kernel's bounds. Large-payload test images (the separate
+    // SpiderMonkey shell image) are allowed a bigger member than the product
+    // image, which never carries it.
+    let limits = if crate::LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed) {
+        tar::InflateLimits { member_bytes: 64 << 20, total_bytes: 256 << 20 }
+    } else {
+        tar::InflateLimits { member_bytes: 16 << 20, total_bytes: 64 << 20 }
+    };
     let stats = tar::unpack_with(archive, &mut fs, Some(limits)).map_err(|e| format!("initramfs does not unpack: {e}"))?;
     if let Some((member, reason)) = stats.damaged.first()
         && !crate::ALLOW_DAMAGED_MEMBERS.load(std::sync::atomic::Ordering::Relaxed)

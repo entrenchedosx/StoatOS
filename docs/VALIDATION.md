@@ -1079,3 +1079,45 @@ Boot payload (product image): kernel 9819 KiB (boot ELF 2395 KiB), initramfs 247
 unexplained Limine headroom regression recorded in docs/BOOT_MEMORY.md was **not investigated** in this phase; no
 applications or libraries were added to the initramfs (shared libraries are only in the test image), and the existing
 budget scenario still passes.
+
+## Phase 2E: real SpiderMonkey execution (14 November 2026)
+
+Host: Windows 11, QEMU 11.1, OVMF, automatic accelerator falling back to TCG (WHPX unavailable). The SpiderMonkey
+shell is a genuine 23 MB stripped static x86-64 ELF linked at image base `0x400000`; the object directory contains
+270 target objects (93 under `js/src`). It is kept in a dedicated 66 MiB test image; the base 128 MiB initramfs does
+not contain it.
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask js --release --mem 1024 --data-mib 128` | **PASS**, 22 checks, 0 failures, two sequential shell launches exit 0 | `build/js-final3.log`, `build/js-shell/serial.log`, `build/js-shell/result.txt` |
+| JavaScript checks | 11 per launch: arithmetic, strings, objects, arrays, functions/closures, exceptions, GC, typed arrays, promises/microtasks, hot loop, WebAssembly | `JS-PASS` lines in the serial log |
+| JIT | Shell creates its JIT runtime and both launches use `--baseline-eager --ion-eager`; no per-function optimization-status probe is exposed, so this is JIT-enabled execution, not introspection | same |
+| WebAssembly | a real module is instantiated and its exported function returns 42 | same |
+| `cargo xtask firefox-runtime --mem 1024` | **PASS**, 136 checks, 0 failures; includes the seven classic-C-locale stream checks and Rust `std`/SQLite/NSPR integration | `build/firefox-runtime-phase2e5.log` |
+| `cargo xtask ctest --mem 512` | **PASS**, 63 checks, 0 failures, two boots; debug initramfs 3322 KiB (budget 3328) after keeping `js-runner` out of base images | `build/ctest-phase2e2.log` |
+| `cargo xtask ctest --release --mem 128` | **PASS**, 63 checks, 0 failures, two boots; release initramfs 3096 KiB, boot payload 5298 KiB | `build/ctest-phase2e-release128.log` |
+| `cargo xtask firefox-target` | **PASS**, 19 target checks, 0 skipped; fails if the linked shell is absent | `build/firefox-target-phase2e.log` |
+| `cargo xtask lint` / `cargo fmt --all -- --check` / `cargo xtask test` | clean / clean / pass | `build/lint-phase2e4.log`, `build/fmt-phase2e.log`, `build/test-phase2e.log` |
+
+### First failures preserved
+
+* The shell initially opened `/js/smoke.js` with an empty path (`EINVAL`). The cause was libc's single-slot `ungetc`:
+  Mozilla's three-byte UTF-8 BOM probe pushes three bytes back, but only the last survived. `stdio.c` now has a bounded
+  LIFO pushback stack. Before that fix the lexer received `" Genuine SpiderMonkey..."` because `/` and `*` were lost,
+  producing `SyntaxError` at 1:10 instead of a file error. Failed runs: `build/js-run8.log` through `build/js-run21.log`.
+* `wcsrtombs` returned the correct count for a sizing call but advanced the caller's source pointer, so the following
+  conversion produced an empty narrow filename. It now leaves `*src` untouched when `dst == NULL` and encodes UTF-8.
+* The first `firefox-runtime` builds after adding the compatibility shim failed at link with duplicate `fstat64`,
+  `sigaltstack`, `readlink`, `syscall`, and pthread attribute symbols. The libc versions are now weak where the Rust
+  Linux-ABI shim must override them, and duplicate shim stubs were removed rather than keeping fake success paths.
+
+### Not passed / not run
+
+* `cargo xtask smoke --mem 128` failed **76/77 twice in a row**: the userspace Terminal executed `about` but logged
+  `terminal: exec: about` without the trailing space the scenario expects after Tab completion. The failure is
+  reproduced at `build/failures/1794686287-terminalexecabout.log` and `build/failures/1794687348-terminalexecabout.log`.
+  `kernel/src/apps/terminal/mod.rs` has no diff in this phase and the userspace terminal is a pre-existing component;
+  this suite is reported failed, not hidden. All other smoke checks, including desktop power-off, passed.
+* `smoke02`, `ux`, `interactions`, `apps`, `sdk`, `nspr`, `browser`, `diskfull`, `disk-fault`, `gui-fault`, `bootlimit`
+  and the fault-injection matrix were not run in this phase; no claim is made about them. The existing `firefox-runtime`
+  and `ctest` gates above are the relevant runtime regressions for the changed libc, signals and image packing.

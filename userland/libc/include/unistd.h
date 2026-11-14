@@ -44,6 +44,7 @@ int truncate(const char *path, off_t length);
 /* ftruncate() changes the size of a shared-memory descriptor (ABI 1.6);
  * regular-file descriptors report EINVAL rather than pretending. */
 int ftruncate(int fd, off_t length);
+int ftruncate64(int fd, off_t length);
 int fsync(int fd);
 /* TigerOS has no symbolic links: readlink reports EINVAL. fchmod/fchown
  * report ENOSYS until the kernel exposes descriptor-based ownership. */
@@ -57,6 +58,7 @@ int symlink(const char *target, const char *path);
  * negative kernel result, like the conventional Unix entry point. */
 long syscall(long number, ...);
 ssize_t pread(int fd, void *buffer, size_t count, off_t offset);
+ssize_t pread64(int fd, void *buffer, size_t count, off_t offset);
 ssize_t pwrite(int fd, const void *buffer, size_t count, off_t offset);
 int fdatasync(int fd);
 void sync(void);

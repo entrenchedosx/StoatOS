@@ -26,11 +26,13 @@ static STORAGE_TEXT: Once<String> = Once::new();
 /// Directories every system has, whether or not the initramfs provides them.
 const STANDARD_DIRS: [&str; 6] = ["/tmp", "/etc", "/home", "/home/tiger", "/home/tiger/Desktop", "/usr"];
 
-/// Largest executable the initramfs may carry once decompressed (a sanity bound, not a quota).
-const MAX_MEMBER_BYTES: usize = 16 * 1024 * 1024;
+/// Largest executable the initramfs may carry once decompressed (a sanity bound,
+/// not a quota). Large-payload test images carry the genuine SpiderMonkey shell;
+/// the 128 MiB product image still keeps to its own boot-module budget.
+const MAX_MEMBER_BYTES: usize = 64 * 1024 * 1024;
 
 /// Total decompressed size allowed for all `*.z` members together.
-const MAX_INFLATED_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const MAX_INFLATED_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// Builds the root filesystem and mounts `/sys`. Requires the heap.
 /// Returns the number of files unpacked from the initramfs.

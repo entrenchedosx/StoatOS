@@ -246,6 +246,8 @@ pub(super) fn readiness(s: &Scheduler, leader: usize, fd: u64, want: i16) -> i16
         // A shared-memory object is reached through its mapping, and an epoll
         // descriptor cannot itself be polled.
         Object::Shm { .. } | Object::Epoll { .. } => ready |= POLLNVAL,
+        // /dev/urandom always has bytes and /dev/null accepts both directions.
+        Object::Random | Object::Null => ready |= POLLIN | POLLOUT,
     }
     ready & all
 }

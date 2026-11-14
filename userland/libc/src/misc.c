@@ -248,7 +248,9 @@ int getopt(int argc, char *const argv[], const char *options)
     return c;
 }
 
-long syscall(long number, ...)
+/* Rust std's Linux PAL supplies a Linux-number syscall shim. Keep the generic
+ * TigerOS-number implementation weak so the stronger shim can override it. */
+__attribute__((weak)) long syscall(long number, ...)
 {
     va_list arguments;
     va_start(arguments, number);

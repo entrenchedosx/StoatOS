@@ -166,6 +166,42 @@ pub fn run() -> Result<()> {
         None,
     )?;
     report.check("C++ exceptions and RTTI compile", ok, out.lines().next().unwrap_or(""));
+
+    // Localized libc++ streams, the facility SpiderMonkey's decimal formatter
+    // needs. This compiles the same headers and config the engine uses; the
+    // guest executable that exercises formatting at runtime is `rt-cxx` under
+    // `cargo xtask firefox-runtime`.
+    let stream_source = scratch.join("probe-stream.cpp");
+    let stream_object = scratch.join("probe-stream.o");
+    std::fs::write(
+        &stream_source,
+        "#include <iomanip>\n#include <locale>\n#include <sstream>\nextern \"C\" int stream_probe() {\n  std::ostringstream out;\n  out.imbue(std::locale::classic());\n  out << std::fixed << std::setprecision(2) << 1.5;\n  return out.str() == \"1.50\";\n}\n",
+    )?;
+    let (ok, out) = run_tool(
+        &clang,
+        &[
+            "--target=x86_64-unknown-tigeros",
+            "-std=c++17",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-fno-pic",
+            "-fexceptions",
+            "-frtti",
+            "-funwind-tables",
+            "-isystem",
+            site_include.to_str().unwrap(),
+            "-isystem",
+            include.to_str().unwrap(),
+            "-isystem",
+            util::repo_root().join("userland/libc/include").to_str().unwrap(),
+            "-c",
+            stream_source.to_str().unwrap(),
+            "-o",
+            stream_object.to_str().unwrap(),
+        ],
+        None,
+    )?;
+    report.check("libc++ localized streams compile", ok, out.lines().next().unwrap_or(""));
     if let Some(readobj) = readobj() {
         let (ok, sections) = run_tool(&readobj, &["--section-headers", cpp_object.to_str().unwrap()], None)?;
         report.check("C++ object has .eh_frame", ok && sections.contains(".eh_frame"), "");
@@ -284,7 +320,11 @@ pub fn run() -> Result<()> {
                 std::fs::read(&shell).map(|bytes| bytes.starts_with(b"\x7fELF")).unwrap_or(false),
                 "the shell is not an ELF image",
             ),
-            None => report.skip("SpiderMonkey js shell linked", "no dist/bin/js or js/src/shell/js yet"),
+            None => report.check(
+                "SpiderMonkey js shell linked",
+                false,
+                "no dist/bin/js or js/src/shell/js; link the shell before claiming a target pass",
+            ),
         }
     } else {
         for name in [

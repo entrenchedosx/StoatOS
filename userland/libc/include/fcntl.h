@@ -23,6 +23,13 @@ __BEGIN_DECLS
 #define O_SYNC 04010000
 #define O_FSYNC O_SYNC
 #define O_DSYNC 010000
+#define O_LARGEFILE 0
+
+/* Directory-relative operations. TigerOS resolves only AT_FDCWD; a real
+ * directory descriptor is refused with ENOTSUP rather than mis-resolved. */
+#define AT_FDCWD (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR 0x200
 
 #define F_DUPFD 0
 #define F_GETFD 1
@@ -51,6 +58,9 @@ struct flock {
 };
 
 int open(const char *path, int flags, ...);
+int open64(const char *path, int flags, ...);
+int openat(int dirfd, const char *path, int flags, ...);
+int openat64(int dirfd, const char *path, int flags, ...);
 int creat(const char *path, mode_t mode);
 int fcntl(int fd, int command, ...);
 

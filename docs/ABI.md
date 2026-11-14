@@ -483,6 +483,7 @@ splitting/merging, boundary and overflow cases), `mmaptest` and `badptr`.
 | `SIGRETURN` | 93 | none; the kernel reads the frame at the user stack pointer | 0, or `-22`/`-14` for a damaged frame; does not return normally |
 | `SIGACTION` | 94 | `rdi` signal, `rsi` handler, `rdx` mask, `r10` flags, `r8` old-state output (24 bytes, or 0) | previous handler, or a negative error |
 | `SIGPROCMASK` | 95 | `rdi` how (0 block, 1 unblock, 2 set), `rsi` set pointer, `rdx` old-set output (8 bytes, or 0) | 0, or a negative error |
+| `SIGALTSTACK` | 117 | `rdi` `stack_t` input (24 bytes: sp, flags, size; or 0), `rsi` old `stack_t` output (24 bytes, or 0) | 0, or `-22`/`-14` |
 | `SHM_OPEN` | 96 | `rdi` name pointer, `rsi` name length, `rdx` flags, `r10` initial size | descriptor, or a negative error |
 | `SHM_UNLINK` | 97 | `rdi` name pointer, `rsi` name length | 0, or a negative error |
 | `SHM_TRUNCATE` | 98 | `rdi` shared-memory descriptor, `rsi` new size | 0, or a negative error |
@@ -490,20 +491,26 @@ splitting/merging, boundary and overflow cases), `mmaptest` and `badptr`.
 **Signals.** The supported set is `SIGINT`, `SIGILL`, `SIGABRT`, `SIGFPE`,
 `SIGSEGV`, `SIGTERM`, `SIGUSR1`, `SIGUSR2`, `SIGCHLD` and `SIGPIPE`; numbers
 1-31 are accepted for installation and masking, but only these have a defined
-delivery. `SIGKILL` cannot be caught, blocked or ignored. `SIGSTOP`, job control, queued signals (`sigqueue`), alternate signal stacks and
-`SA_RESTORER` are not implemented; `sa_restorer` is accepted for source
-compatibility and ignored. `SA_SIGINFO` handlers receive a kernel-built
-`siginfo_t` and a writable `ucontext_t`; the register edits they make are
-applied on `SIGRETURN`, after the same selector, stack and executable-address
-validation as a normal frame. The fault address in `siginfo_t` is currently
-zero because trap delivery does not retain CR2; handlers that need `si_addr`
-(such as WASM out-of-bounds recovery) cannot rely on it yet.
+delivery. `SIGKILL` cannot be caught, blocked or ignored. `SIGSTOP`, job control,
+queued signals (`sigqueue`) and `SA_RESTORER` are not implemented; `sa_restorer`
+is accepted for source compatibility and ignored. `SA_ONSTACK` and
+`sigaltstack` are implemented for the calling thread: registration validates a
+writable user mapping of at least 4 KiB, delivery switches to the stack top
+unless a handler is already running on it (nested delivery stays on the current
+stack), and `SIGRETURN` restores the previous on-stack state. Disabling an
+active alternate stack is refused. `SA_SIGINFO` handlers receive a kernel-built
+`siginfo_t` and a writable `ucontext_t`; `si_addr` is the CR2 value captured at
+the page-fault trap boundary (or the interrupted RIP for non-page hardware
+faults), stored per task so it survives deferred/blocked delivery. `si_code`
+distinguishes `SEGV_MAPERR` and `SEGV_ACCERR` using the fault error code. The
+register edits a handler makes are applied on `SIGRETURN`, after the same
+selector, stack and executable-address validation as a normal frame.
 
 Dispositions, the pending set and the blocked mask are **process-wide** and held
 by the leader task; any thread may run a handler. A caught, unblocked signal is
 delivered on the return to Ring 3 by writing a kernel-built frame on the
-interrupted stack and pointing the trap frame at the handler. The handler runs
-on the current stack; returning executes a fixed read-only trampoline page
+interrupted stack (or the registered alternate stack for `SA_ONSTACK`) and
+pointing the trap frame at the handler. Returning executes a fixed read-only trampoline page
 (`mov rax, 93; int 0x80; ud2` at `0x0000_7df0_0000_0000`) mapped into every
 address space, which calls `SIGRETURN`. The kernel validates the frame magic,
 user selectors, canonical stack and an executable resume address before
@@ -1032,8 +1039,8 @@ the log ring can roll over before a guest test reads it.
 
 ## ABI 1.14: advisory file locks and dynamically linked executables
 
-ABI minor version 14 adds call 116. Existing numbers, arguments and results are unchanged. There is no new feature
-bit: a program that needs locks probes the call and treats `ENOSYS` as "not available".
+ABI minor version 14 adds calls 116-117. Existing numbers, arguments and results are unchanged. There is no new feature
+bit for either: a program that needs locks or an alternate signal stack probes the call and treats `ENOSYS` as "not available".
 
 ### `FILE_LOCK` (116)
 
@@ -1062,3 +1069,13 @@ release on close and on process exit, blocking `F_SETLKW`, `flock` description o
 
 The kernel's ELF loader now accepts a `PT_DYNAMIC` program header in an ET_EXEC image (it is data inside a writable LOAD
 segment). `PT_INTERP` is still refused. The dynamic linker runs in the process (docs/DYNAMIC_LINKING.md).
+
+### `SIGALTSTACK` (117)
+
+`SIGALTSTACK(stack, old)` reads a 24-byte `stack_t` (`ss_sp`, `ss_flags`, `ss_size`, or a null pointer to query) and
+writes the previous 24-byte description to `old` when non-null. Registration validates that the range is a writable
+user mapping of at least 4 KiB and that it does not overlap the current stack. `SA_ONSTACK` delivery switches to the
+stack top with the ABI-required 16-byte alignment, nested delivery stays on the current alternate stack, and
+`SIGRETURN` restores the previous on-stack state. Disabling an active alternate stack is refused with `EINVAL`; invalid
+configurations return `EINVAL` or `EFAULT` without changing state. `si_addr` on `SA_SIGINFO` faults is the CR2 value
+captured at the page-fault trap boundary, kept per task through deferred delivery.

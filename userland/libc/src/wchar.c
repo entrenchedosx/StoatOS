@@ -2,6 +2,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 size_t wcslen(const wchar_t *s)
@@ -257,6 +258,95 @@ size_t mbsrtowcs(wchar_t *dst, const char **src, size_t len, mbstate_t *ps)
     return n;
 }
 
+wint_t fgetwc(FILE *stream)
+{
+    int c = getc(stream);
+    return c == EOF ? WEOF : (wint_t)c;
+}
+
+wint_t getwc(FILE *stream)
+{
+    return fgetwc(stream);
+}
+
+wint_t ungetwc(wint_t character, FILE *stream)
+{
+    if (character == WEOF) {
+        return WEOF;
+    }
+    return ungetc((int)character, stream) == EOF ? WEOF : character;
+}
+
+wint_t fputwc(wchar_t character, FILE *stream)
+{
+    return putc((int)character, stream) == EOF ? WEOF : (wint_t)character;
+}
+
+wint_t putwc(wchar_t character, FILE *stream)
+{
+    return fputwc(character, stream);
+}
+
+int fwide(FILE *stream, int mode)
+{
+    (void)stream;
+    (void)mode;
+    return 0;
+}
+
+int mbtowc(wchar_t *character, const char *s, size_t n)
+{
+    if (!s) {
+        return 0;
+    }
+    if (n == 0) {
+        return -1;
+    }
+    if ((unsigned char)*s >= 0x80) {
+        errno = EILSEQ;
+        return -1;
+    }
+    if (character) {
+        *character = (wchar_t)(unsigned char)*s;
+    }
+    return *s ? 1 : 0;
+}
+
+int mbrlen(const char *s, size_t n, mbstate_t *ps)
+{
+    return (int)mbrtowc(NULL, s, n, ps);
+}
+
+size_t mbsnrtowcs(wchar_t *dst, const char **src, size_t nms, size_t len, mbstate_t *ps)
+{
+    (void)ps;
+    const char *s = *src;
+    size_t n = 0;
+    while (nms != 0 && *s != 0 && (!dst || n < len)) {
+        if ((unsigned char)*s >= 0x80) {
+            errno = EILSEQ;
+            return (size_t)-1;
+        }
+        if (dst) {
+            dst[n] = (wchar_t)(unsigned char)*s;
+        }
+        s++;
+        nms--;
+        n++;
+    }
+    if (dst) {
+        if (*s == 0) {
+            if (n < len) {
+                dst[n] = 0;
+            }
+            *src = NULL;
+        } else {
+            *src = s;
+        }
+    }
+    return n;
+}
+
 static size_t wide_to_ascii(const wchar_t *s, char *buf, size_t cap);
 
 int swprintf(wchar_t *s, size_t n, const wchar_t *format, ...)
@@ -384,24 +474,78 @@ size_t wcsrtombs(char *dst, const wchar_t **src, size_t len, mbstate_t *ps)
     const wchar_t *s = *src;
     size_t n = 0;
     while (*s) {
-        if (*s > 0x7f) {
+        char encoded[4];
+        size_t width;
+        if ((unsigned long)*s <= 0x7f) {
+            encoded[0] = (char)*s;
+            width = 1;
+        } else if ((unsigned long)*s <= 0x7ff) {
+            encoded[0] = (char)(0xc0 | ((unsigned long)*s >> 6));
+            encoded[1] = (char)(0x80 | ((unsigned long)*s & 0x3f));
+            width = 2;
+        } else if ((unsigned long)*s <= 0xffff && (*s < 0xd800 || *s > 0xdfff)) {
+            encoded[0] = (char)(0xe0 | ((unsigned long)*s >> 12));
+            encoded[1] = (char)(0x80 | (((unsigned long)*s >> 6) & 0x3f));
+            encoded[2] = (char)(0x80 | ((unsigned long)*s & 0x3f));
+            width = 3;
+        } else if ((unsigned long)*s <= 0x10ffff) {
+            encoded[0] = (char)(0xf0 | ((unsigned long)*s >> 18));
+            encoded[1] = (char)(0x80 | (((unsigned long)*s >> 12) & 0x3f));
+            encoded[2] = (char)(0x80 | (((unsigned long)*s >> 6) & 0x3f));
+            encoded[3] = (char)(0x80 | ((unsigned long)*s & 0x3f));
+            width = 4;
+        } else {
             errno = EILSEQ;
             return (size_t)-1;
         }
-        if (dst && n == len) {
+        if (dst && n + width > len) {
             break;
+        }
+        if (dst) {
+            memcpy(dst + n, encoded, width);
+        }
+        s++;
+        n += width;
+    }
+    if (dst && *s == 0) {
+        if (n < len) {
+            dst[n] = 0;
+            *src = NULL;
+        }
+    } else if (dst) {
+        *src = s;
+    }
+    /* With dst == NULL this is the sizing call: leave *src untouched so the
+     * caller can pass the same wide string to the writing call. */
+    return n;
+}
+
+size_t wcsnrtombs(char *dst, const wchar_t **src, size_t nwc, size_t len, mbstate_t *ps)
+{
+    (void)ps;
+    const wchar_t *s = *src;
+    size_t n = 0;
+    while (nwc != 0 && *s != 0 && (!dst || n < len)) {
+        if (*s > 0x7f) {
+            errno = EILSEQ;
+            return (size_t)-1;
         }
         if (dst) {
             dst[n] = (char)*s;
         }
         s++;
+        nwc--;
         n++;
     }
-    if (dst && n < len) {
-        dst[n] = 0;
-        *src = NULL;
-    } else {
-        *src = s;
+    if (dst) {
+        if (*s == 0) {
+            if (n < len) {
+                dst[n] = 0;
+            }
+            *src = NULL;
+        } else {
+            *src = s;
+        }
     }
     return n;
 }
