@@ -1113,9 +1113,12 @@ not contain it.
 
 ### Not passed / not run
 
-* `cargo xtask smoke --mem 128` failed **76/77 twice in a row**: the userspace Terminal executed `about` but logged
-  `terminal: exec: about` without the trailing space the scenario expects after Tab completion. The failure is
-  reproduced at `build/failures/1794686287-terminalexecabout.log` and `build/failures/1794687348-terminalexecabout.log`.
+* `cargo xtask smoke --mem 128` failed **76/77 twice in a row**, then **74 checks with 2 failures** on a later run:
+  the userspace Terminal executed `about` but logged `terminal: exec: about` without the trailing space the scenario
+  expects after Tab completion. The second failure is the scenario-abort cascade ("process monitor window missing"),
+  not a second independent defect. The failure is reproduced at
+  `build/failures/1794686287-terminalexecabout.log`, `build/failures/1794687348-terminalexecabout.log` and
+  `build/failures/1794687699-terminalexecabout.log`; the latest full run is `build/smoke-phase2e3.log`.
   `kernel/src/apps/terminal/mod.rs` has no diff in this phase and the userspace terminal is a pre-existing component;
   this suite is reported failed, not hidden. All other smoke checks, including desktop power-off, passed.
 * `smoke02`, `ux`, `interactions`, `apps`, `sdk`, `nspr`, `browser`, `diskfull`, `disk-fault`, `gui-fault`, `bootlimit`
