@@ -59,14 +59,20 @@ pub fn build() -> Result<()> {
     std::fs::create_dir_all(&build)?;
     let cmake = util::which("cmake").ok_or("cmake is required to build LLVM")?;
     let jobs = std::env::var("TIGEROS_LLVM_JOBS").unwrap_or_else(|_| "8".to_string());
+    // A sparse LLVM source tree may contain clang but not lld. Build lld when its
+    // sources are present; otherwise build the compiler and use the system lld.
+    let has_lld = source.join("lld/CMakeLists.txt").is_file();
+    let projects = if has_lld { "clang;lld" } else { "clang" };
+    let build_targets = if has_lld { "clang lld" } else { "clang" };
 
     let configure = format!(
-        "-S \"{}\" -B \"{}\" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS=clang;lld \
+        "-S \"{}\" -B \"{}\" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS={} \
          -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_INCLUDE_TESTS=OFF \
          -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
          -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANG_ENABLE_ARCMT=OFF -DLLVM_ENABLE_DIA_SDK=OFF",
         llvm.display(),
-        build.display()
+        build.display(),
+        projects
     );
 
     if cfg!(windows) {
@@ -76,11 +82,12 @@ pub fn build() -> Result<()> {
             .ok_or("ninja was not found; install it or use the Visual Studio CMake bundle")?;
         let batch = build.join("tigeros-llvm-build.bat");
         let text = format!(
-            "@echo off\r\ncall \"{}\" >nul\r\ncmake {} -DCMAKE_MAKE_PROGRAM=\"{}\"\r\ncmake --build \"{}\" --target clang lld -- -j {}\r\n",
+            "@echo off\r\ncall \"{}\" >nul\r\ncmake {} -DCMAKE_MAKE_PROGRAM=\"{}\"\r\ncmake --build \"{}\" --target {} -- -j {}\r\n",
             vcvars.display(),
             configure,
             ninja.display(),
             build.display(),
+            build_targets,
             jobs
         );
         std::fs::write(&batch, text)?;
@@ -89,6 +96,7 @@ pub fn build() -> Result<()> {
         cmd.args(["/c", batch.to_str().unwrap()]);
         util::run(&mut cmd)?;
     } else {
+        let projects_arg = format!("-DLLVM_ENABLE_PROJECTS={projects}");
         let mut cmd = Command::new(&cmake);
         cmd.args([
             "-S",
@@ -98,7 +106,7 @@ pub fn build() -> Result<()> {
             "-G",
             "Ninja",
             "-DCMAKE_BUILD_TYPE=Release",
-            "-DLLVM_ENABLE_PROJECTS=clang;lld",
+            &projects_arg,
             "-DLLVM_TARGETS_TO_BUILD=X86",
             "-DLLVM_ENABLE_ASSERTIONS=OFF",
             "-DLLVM_INCLUDE_TESTS=OFF",
@@ -111,7 +119,10 @@ pub fn build() -> Result<()> {
         ]);
         util::run(&mut cmd)?;
         let mut cmd = Command::new(&cmake);
-        cmd.args(["--build", build.to_str().unwrap(), "--target", "clang", "lld", "--", "-j", &jobs]);
+        let mut args = vec!["--build", build.to_str().unwrap(), "--target"];
+        args.extend(build_targets.split_whitespace());
+        args.extend(["--", "-j", jobs.as_str()]);
+        cmd.args(args);
         util::run(&mut cmd)?;
     }
 
