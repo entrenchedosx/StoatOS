@@ -1097,14 +1097,14 @@ not contain it.
 | `cargo xtask ctest --mem 512` | **PASS**, 63 checks, 0 failures, two boots; debug initramfs 3322 KiB (budget 3328) after keeping `js-runner` out of base images | `build/ctest-phase2e2.log` |
 | `cargo xtask ctest --release --mem 128` | **PASS**, 63 checks, 0 failures, two boots; release initramfs 3096 KiB, boot payload 5298 KiB | `build/ctest-phase2e-release128.log` |
 | `cargo xtask firefox-target` | **PASS**, 19 target checks, 0 skipped; fails if the linked shell is absent | `build/firefox-target-phase2e.log` |
-| `cargo xtask lint` / `cargo fmt --all -- --check` / `cargo xtask test` | clean / clean / pass | `build/lint-phase2e4.log`, `build/fmt-phase2e.log`, `build/test-phase2e.log` |
+| `cargo xtask lint` / `cargo fmt --all -- --check` / `cargo xtask test` | clean / clean / pass | `build/lint-phase2e-final.log`, `build/fmt-phase2e-final.log`, `build/test-phase2e.log` |
 
 ### First failures preserved
 
 * The shell initially opened `/js/smoke.js` with an empty path (`EINVAL`). The cause was libc's single-slot `ungetc`:
   Mozilla's three-byte UTF-8 BOM probe pushes three bytes back, but only the last survived. `stdio.c` now has a bounded
   LIFO pushback stack. Before that fix the lexer received `" Genuine SpiderMonkey..."` because `/` and `*` were lost,
-  producing `SyntaxError` at 1:10 instead of a file error. Failed runs: `build/js-run8.log` through `build/js-run21.log`.
+  producing `SyntaxError` at 1:10 instead of a file error. Failed runs are retained as `build/js-run*.log`.
 * `wcsrtombs` returned the correct count for a sizing call but advanced the caller's source pointer, so the following
   conversion produced an empty narrow filename. It now leaves `*src` untouched when `dst == NULL` and encodes UTF-8.
 * The first `firefox-runtime` builds after adding the compatibility shim failed at link with duplicate `fstat64`,
