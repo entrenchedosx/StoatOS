@@ -5,9 +5,9 @@ port.** It covers all seven phases, not only the phase that produced it. Later
 development sessions must update the affected rows, with evidence, rather than
 starting a new checklist.
 
-Last updated: 14 November 2026 (Phase 2F — SpiderMonkey stabilization, full
-regression recovery, validation-image kernel selection, boot-payload headroom
-and the next source-grounded Gecko boundary; see `docs/VALIDATION.md`).
+Last updated: 14 November 2026 (Phase 3A — safe storage recovery and the
+native Rust `std` target boundary; no Gecko build or runtime is claimed. The
+latest executed engine evidence remains Phase 2F; see `docs/VALIDATION.md`).
 
 ## How to read this
 
@@ -153,7 +153,7 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | POSIX-002 | libm | `userland/libm` (musl 1.2.5, vendored) | All double and float C99 functions listed in `docs/LIBM.md`; `<fenv.h>` over MXCSR; built with `-fno-math-errno` | `long double` variants (declared, undefined), `<complex.h>`, errno reporting | `docs/LIBM.md` | GUEST-VERIFIED | `rt-libm` 30 checks incl. NaN/inf/±0/subnormals, ULP bounds, exceptions, four rounding modes, 4-thread reproducibility | `long double` for C++ `<cmath>` overloads | 2 |
 | POSIX-003 | C++ runtime | LLVM libc++/libc++abi/libunwind 22.1.8, static | Containers, strings, smart pointers, atomics, mutex, virtual dispatch; libc++abi exceptions and unwinding; RTTI/typeinfo; cross-DSO exceptions; TLS; `_LIBCPP_HAS_LOCALIZATION=1` with a real classic C locale, `std::ostringstream`/`std::istringstream`/`std::setprecision`, integer/floating formatting, stream state and locale facets | `<filesystem>`, `<random>` devices, non-C locales, every libc++ facility; guest C++ threads are exercised | `userland/libcxx`, `userland/libc/src/locale.c`, `userland/programs/rt-cxx.cpp`, `docs/RUNTIME_PHASE2B.md` | GUEST-VERIFIED | `cargo xtask firefox-runtime` (136 checks, seven stream checks), `rt-cxx`, `rt-cxx-dso` | Remaining library coverage is feature-level, not an ABI blocker | 2, 5 |
 | POSIX-004 | Dynamic linking | `userland/libc/src/dlfcn.c`, `crates/tiger-elf` | In-process ELF64 linker: shared objects, `DT_NEEDED` chain, `RELATIVE/64/GLOB_DAT/JUMP_SLOT/COPY/DTPMOD64/DTPOFF64`, general-dynamic TLS, constructors/destructors, `dlopen/dlsym/dlclose/dlerror` with refcounts, search restricted to `/lib` and `/usr/lib`, 12 hostile-input rejections | **No `PT_INTERP` / `ld-tigeros.so`**; no PIE executables; no `dl_iterate_phdr`/`dladdr`; no lazy binding, symbol versioning, `DT_GNU_HASH`, IFUNC, initial-exec TLS in libraries; no shared library pages between processes | `docs/DYNAMIC_LINKING.md` | GUEST-VERIFIED (within stated limits) | `dyntest` 38 checks | PIE/`PT_INTERP` for stock dynamic ELF; unwinder needs `dl_iterate_phdr` | 2, 5 |
-| POSIX-005 | Rust target / `std` | `userland/rust/x86_64-unknown-tigeros-std.json`, `userland/rust/linux_shim.c` | Real `std` builds with `-Zbuild-std=std,panic_abort` and guest-runs threads, mutexes, filesystem, C FFI and exit; native identity spec now says `target_os=tigeros` and `llvm-target=x86_64-unknown-tigeros`; `core` builds for that native spec | The working `std` still selects the Linux PAL (`os=linux`); a native `sys/pal/tigeros` implementation, sockets/process/env coverage, and removal of `RUSTC_BOOTSTRAP=1` are missing | `docs/RUNTIME_PHASE2B.md`, `userland/rust/x86_64-unknown-tigeros.json` | PARTIAL (std GUEST-VERIFIED through Linux-ABI PAL); native PAL NOT IMPLEMENTED | `rust-std` guest program; `cargo build -Zbuild-std=core` for native spec | Native PAL patch set; do not call the shim a native platform layer | 2, 5 |
+| POSIX-005 | Rust target / `std` | `userland/rust/x86_64-unknown-tigeros-std.json`, `userland/rust/linux_shim.c` | Real `std` builds with `-Zbuild-std=std,panic_abort` and guest-runs threads, mutexes, filesystem, C FFI and exit; native identity spec says `target_os=tigeros` and `llvm-target=x86_64-unknown-tigeros`; `core` builds for that native spec. Phase 3A isolated probe confirmed that an `os=tigeros` std build selects Rust's generic Unix PAL, then stopped in the pinned `libc` crate because it has no TigerOS type table; after a local TigerOS type table, `std` itself still contained 375 Linux-shaped assumptions (`stat` fields, socket constants, platform modules). The probe was removed rather than committed as a half-port | A maintained native `libc`/`std` patch set and `sys/pal/tigeros` integration; sockets/process/env coverage; removal of `RUSTC_BOOTSTRAP=1` | `docs/RUNTIME_PHASE2B.md`, `userland/rust/x86_64-unknown-tigeros.json`, `docs/VALIDATION.md` Phase 3A | PARTIAL (std GUEST-VERIFIED through Linux-ABI PAL); native PAL **BLOCKED** at upstream `libc`/`std` target support | `rust-std` guest program; `cargo build -Zbuild-std=core` for native spec; Phase 3A probe logs in `build/phase3a*` | Native PAL patch set; do not call the shim a native platform layer | 2, 5 |
 | POSIX-006 | pthreads | libc | create/join/exit, mutex (3 kinds), condvar, once, keys, rwlock, barrier, spin, semaphore, TLS | Detach, cancel, process-shared objects, robust mutexes, per-thread signals | `userland/libc/src/pthread.c` | PARTIAL | `pthreads`, `pthread_exit` | — | 2 |
 | POSIX-007 | `select` and readiness compatibility | libc | `select` implemented over poll; poll/epoll native | `pselect`, signal masks | `userland/libc/src/select.c` | PARTIAL | NSPR tests | — | 2 |
 | POSIX-008 | C++ exceptions and unwinding | `userland/cxx`, `libcxxabi`, `libunwind` | Itanium exception objects, personality, `_Unwind_*`, cross-DSO unwinding through `dl_iterate_phdr`, per-thread exception state | No native Rust PAL unwind integration; no exception support in the freestanding `--disable-rust` Mozilla probe objects | `docs/RUNTIME_PHASE2B.md` | GUEST-VERIFIED | `rt-cxx`, `rt-cxx-dso` (125-check suite) | Required for Gecko/SpiderMonkey error paths | 2, 5 |
@@ -410,6 +410,31 @@ SpiderMonkey shell is a real engine milestone, not a browser.
 The kernel now has the multiprocess, memory, IPC and confinement foundations a
 browser needs; the user-space compatibility layer and Mozilla build are the
 dominant remaining work.
+
+## Phase 3A boundary (14 November 2026)
+
+Phase 3A did **not** start a Gecko or Rust compiler build. The host C: volume
+had 6.67 GiB free, below the space required for a full Gecko object tree, and
+`cargo xtask prune` retained the recent validation evidence. The supported
+`--build-caches` path removed 5.66 GiB of disposable Rust incremental caches,
+raising free space to 11.94 GiB; no persistent image, Mozilla/LLVM source,
+validation run or user file was removed. This is still not enough for a full
+Gecko build.
+
+A storage-independent native-target probe was run against the pinned Rust
+1.99.1 source. With `os=tigeros`, Rust selects the generic Unix PAL rather than
+the Linux PAL. Upstream `libc` 0.2.189 then fails with `unresolved import
+unistd`; a local TigerOS type table based on `userland/libc/include` moved the
+failure into `std` itself, which still expects Linux-shaped `stat` fields,
+socket constants and platform modules (375 diagnostics). That is a real
+`std`/`libc` fork boundary, not a target-JSON defect. The probe files were
+removed; the logs are retained in `build/phase3a*`.
+
+Consequently no XPCOM, Gecko HTML/CSS/layout/paint or TigerGlass rendering
+was attempted or claimed. The genuine SpiderMonkey 26/26 result and all prior
+Phase 2F evidence remain the latest executed baseline. The next safe action is
+to provide roughly 30 GiB or more of free build space and implement a pinned,
+maintained TigerOS `libc`/`std` patch series before configuring Gecko.
 
 ## Update rules for later sessions
 

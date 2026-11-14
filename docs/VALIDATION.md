@@ -1210,3 +1210,37 @@ the SpiderMonkey JIT still uses separate writable and executable mappings. This 
 
 `visual`, `shots`, `perf`, `dnd`, `bootstress` and `stress` were not run. Their screenshots and timing behavior are not
 claimed. The debug-128 smoke configuration remains the one known unexecuted/failed gate in the requested matrix.
+
+## Phase 3A storage recovery and native Rust target boundary (14 November 2026)
+
+No product source or boot image was changed in this checkpoint. The host had
+**6.67 GiB free** on C:; a full Gecko/Rust build was not started. The supported
+`cargo xtask prune --build-caches` dry run found 5.66 GiB of disposable Cargo
+incremental caches and zero validation files eligible for removal. Applying it
+freed those 5.66 GiB, leaving **11.94 GiB free**; validation evidence, Mozilla
+and LLVM sources, persistent images and user changes were untouched. This is
+still below a full Gecko build budget.
+
+The native-target probe used Rust 1.99.1 (`58cf8f9c3`, 2026-10-13), a temporary
+target JSON with `os=tigeros` and `llvm-target=x86_64-unknown-tigeros`, and the
+existing `rt-rust` acceptance source. `cargo -Zbuild-std` selected Rust's
+generic Unix PAL. The pinned `libc` crate then failed with:
+
+```
+error[E0432]: unresolved import `unistd`
+  --> libc-0.2.189/src/new/mod.rs:255:17
+```
+
+An isolated local TigerOS type table copied the real layouts from
+`userland/libc/include` (stat, dirent, pthread, signal, socket, stdio-related
+types) and moved the failure into `std` proper. The result was 375 diagnostics,
+including Linux-shaped `stat` fields, missing `AF_UNIX`/`SOL_SOCKET`/`O_CLOEXEC`
+constants, missing `sockaddr_un`/`sockaddr_in6`/`sockaddr_storage`, and absent
+`std::sys::pal::unix::platform` modules. This is a **native PAL blocked at the
+upstream `libc`/`std` target-support boundary**, not a successful std build.
+
+The probe target JSON, local `libc` fork and target directory were removed so
+the tree remains at the verified Phase 2F baseline. Logs are retained at
+`build/phase3a-native-std-probe.log` and `build/phase3a/libc-errors*.log`.
+No SpiderMonkey, XPCOM, Gecko or TigerGlass test was run in Phase 3A; the last
+executed results remain the Phase 2F matrix above.
