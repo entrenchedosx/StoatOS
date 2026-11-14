@@ -414,7 +414,7 @@ pub fn run(opts: &Options) -> Result<()> {
             "rt: PASS rust-cxx-ffi-roundtrip",
             "rt: PASS rust-process-spawn-wait",
             "rt: PASS rust-tcp-send-receive",
-            "rt: PASS rust-tcp-timeout-error",
+            "rt: PASS rust-tcp-connect-error",
             "rt: PASS rust-runtime-stress",
             "rt: PASS rust-std-exit",
             "rt: rt-rust done failures=0",
