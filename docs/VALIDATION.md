@@ -1258,12 +1258,12 @@ TigerOS without Linux platform identity.
 | Native ABI comparison | **GUEST-VERIFIED**: C `sizeof`/`offsetof` match Rust `size_of`/`offset_of!` for stat, dirent, pthread mutex/cond, sigaction, msghdr, sockaddr_in, timespec, iovec, pthread_t, sigset_t | boot 1 |
 | Native filesystem | **GUEST-VERIFIED**: write/sync/read, metadata, directory create/read/rename/remove, seek | boot 1 |
 | Native C and C++ interoperability | **GUEST-VERIFIED**: Rust->C, C++->Rust->C++ round trip; static C++ runtime link | boot 1 |
-| Native TCP | **GUEST-VERIFIED**: host fixture accepted one connection, `ping`/`pong`, connect-timeout failure path | boot 1 |
+| Native TCP | **GUEST-VERIFIED**: host fixture accepted one connection, `ping`/`pong`; closed-port connect failed with `connection timed out` / `ErrorKind::TimedOut` | boot 1 |
 | Native stress | **GUEST-VERIFIED**: 20 rounds of four threads, allocations, file create/remove and timed waits | boot 1 |
 | Reboot persistence | **GUEST-VERIFIED**: `/home/rt-rust-persistent.txt` read on boot 2 after a hard stop | boot 2 |
-| Linux-ABI Rust compatibility | **PASS**: 136/136 Firefox runtime checks, including `rust-four-threads-mutex`, filesystem, C FFI and exit | `build/firefox-runtime-regression6.log` |
-| C runtime | **PASS**: 63/63 checks over two boots | `build/phase3b/ctest-regression.log` |
-| SpiderMonkey | **PASS**: 26/26 JavaScript checks, two exit-0 launches | `build/phase3b/js-regression.log` |
+| Linux-ABI Rust compatibility | **PASS**: 136/136 Firefox runtime checks, including `rust-four-threads-mutex`, filesystem, C FFI and exit | `build/phase3b/firefox-runtime-regression7.log` |
+| C runtime | **PASS**: 63/63 checks over two boots | `build/phase3b/ctest-regression2.log` |
+| SpiderMonkey | **PASS**: 26/26 JavaScript checks, two exit-0 launches | `build/phase3b/js-regression2.log` |
 
 The pinned Mozilla Rust component `mp4parse 0.17.0` (the MP4 demuxer used by
 Gecko) was also compiled for the native target with the same private sysroot and

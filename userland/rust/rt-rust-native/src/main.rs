@@ -199,12 +199,18 @@ fn main() {
         println!("rt: net-error={error} kind={:?} raw={:?}", error.kind(), error.raw_os_error());
     }
     rt_check("rust-tcp-send-receive", net.is_ok());
-    let refused = TcpStream::connect_timeout(
+    // A closed port exercises Rust's connect error path. The fixture does not
+    // silently drop packets, so this is not claimed to be a deterministic
+    // kernel timeout test; the timeout argument is still exercised.
+    let connect_error = TcpStream::connect_timeout(
         &SocketAddr::from(([10, 0, 2, 2], port.wrapping_add(1).max(1))),
         Duration::from_secs(1),
     )
-    .is_err();
-    rt_check("rust-tcp-timeout-error", refused);
+    .err();
+    if let Some(error) = &connect_error {
+        println!("rt: connect-error={error} kind={:?} raw={:?}", error.kind(), error.raw_os_error());
+    }
+    rt_check("rust-tcp-connect-error", connect_error.is_some());
 
     // Repeated thread creation, heap use, file opens and timed waits exercise
     // cleanup without exceeding the kernel's 16-thread-per-process limit.

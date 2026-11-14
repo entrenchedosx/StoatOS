@@ -69,7 +69,9 @@ The native suite covers:
 - filesystem write/read/sync, metadata, directory create/list/rename/remove,
   and seek;
 - C FFI and C++ calling a Rust `#[no_mangle] extern "C"` symbol;
-- a real TCP connection to a host fixture, send/receive, and connect timeout;
+- a real TCP connection to a host fixture, send/receive, and a closed-port
+  connect error (the timeout argument is exercised; a deterministic packet-drop
+  timeout is not claimed);
 - runtime stress: repeated thread creation/join, allocation, files, and timed
   waits; and
 - reboot persistence from `/home` after a hard stop.
