@@ -1661,3 +1661,134 @@ impl App for Browser {
         let _ = icons::AppIcon::Browser;
     }
 }
+
+/// Host-side hostile-input tests. This module is compiled by the userspace
+/// `tiger-client-apps` test target (which includes this file with `#[path]`),
+/// so it runs under `cargo xtask test` even though the kernel binary itself has
+/// `test = false`.
+#[cfg(test)]
+mod hostile_input_tests {
+    use super::{css, html, http, layout, url};
+    use alloc::format;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    const ALPHABET: &[u8] = b"<>/&;'\"= #{}[]():,.!-_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\\\n\r\t*+%|~@?$";
+
+    fn random_text(rng: &mut Rng, max: usize) -> String {
+        let len = rng.below(max + 1);
+        let mut out = String::with_capacity(len);
+        for _ in 0..len {
+            if rng.below(64) == 0 {
+                out.push(char::from_u32(rng.next() as u32).unwrap_or('x'));
+            } else {
+                out.push(ALPHABET[rng.below(ALPHABET.len())] as char);
+            }
+        }
+        out
+    }
+
+    fn mutate(rng: &mut Rng, seed: &str) -> String {
+        let mut bytes = seed.as_bytes().to_vec();
+        for _ in 0..rng.below(12) + 1 {
+            match rng.below(3) {
+                0 if !bytes.is_empty() => {
+                    let at = rng.below(bytes.len());
+                    bytes[at] = ALPHABET[rng.below(ALPHABET.len())];
+                }
+                1 if !bytes.is_empty() => {
+                    let at = rng.below(bytes.len());
+                    bytes.remove(at);
+                }
+                _ => {
+                    let at = rng.below(bytes.len() + 1);
+                    bytes.insert(at, ALPHABET[rng.below(ALPHABET.len())]);
+                }
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn exercise_html(css_in: &str, html_in: &str) {
+        let doc = html::parse(html_in);
+        let mut sheets: Vec<_> = doc.style_sheets().iter().map(|s| css::parse_stylesheet(s, 640.0)).collect();
+        sheets.push(css::parse_stylesheet(css_in, 640.0));
+        let styles = css::compute_styles(&doc, &sheets, 640.0);
+        let layout = layout::layout(&doc, &styles, 640);
+        assert!(layout.height >= 0);
+        for i in 0..doc.nodes.len() {
+            let _ = doc.attr(i, "href");
+            let _ = doc.attr(i, "style");
+            let _ = doc.text_content(i);
+        }
+    }
+
+    #[test]
+    fn mutated_pages_are_stable() {
+        const DOCS: &[&str] = &[
+            "<!DOCTYPE html><html><body><div class=x><p>hello &amp; <a href='/a'>world</a></p></div></body></html>",
+            "<style>p { color: #fff; margin: 1em 2px; display:flex }</style><p style='width:10px'>x</p>",
+            "<table><tr><td>1<td>2<tr><td>3</table><ul><li>a<li>b</ul>",
+            "<div style='display:grid;grid-template-columns:repeat(2,1fr);gap:1px'><span>x</span></div>",
+        ];
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..2_000 {
+            let seed = DOCS[rng.below(DOCS.len())];
+            let html_in = if rng.below(2) == 0 { mutate(&mut rng, seed) } else { random_text(&mut rng, 800) };
+            let css_in = random_text(&mut rng, 800);
+            exercise_html(&css_in, &html_in);
+        }
+    }
+
+    #[test]
+    fn deeply_nested_html_is_bounded() {
+        let depth = 20_000;
+        let mut page = "<div>".repeat(depth);
+        page.push('x');
+        page.push_str(&"</div>".repeat(depth));
+        exercise_html("div { color: red }", &page);
+
+        let mut open = String::new();
+        let mut close = String::new();
+        for _ in 0..depth {
+            open.push_str("<span><b><i>");
+            close.push_str("</i></b></span>");
+        }
+        exercise_html("span b i { color: red }", &format!("{open}x{close}"));
+    }
+
+    #[test]
+    fn url_and_http_hostile_inputs() {
+        assert!(url::from_address_bar("http://example.com/a\r\nInjected: 1").is_none());
+        assert!(url::from_address_bar("http://example.com/a\nb").is_none());
+        assert!(url::Url::parse("http://exa\tmple.com/").is_none());
+
+        let raw = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nffffffffffffffff\r\n";
+        let _ = http::parse_response(raw, true);
+        let _ = http::parse_response(b"HTTP/1.1 200 OK\r\ncontent-length: 18446744073709551615\r\n\r\n", false);
+        let _ = http::parse_response(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nshort", false);
+        let _ = http::parse_response(b"HTTP/1.1 999999999999999999999\r\n\r\n", true);
+
+        let mut rng = Rng(0x0123_4567_89ab_cdef);
+        for _ in 0..2_000 {
+            let raw = random_text(&mut rng, 400).into_bytes();
+            let _ = http::parse_response(&raw, rng.below(2) == 0);
+            let _ = url::from_address_bar(&random_text(&mut rng, 300));
+        }
+    }
+}

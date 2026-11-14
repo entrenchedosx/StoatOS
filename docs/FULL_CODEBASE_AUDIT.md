@@ -298,6 +298,64 @@ free of defects.
   not rerun in this pass; the QEMU suites above used their existing 512 MiB and
   1024 MiB guest configurations.
 
+# Pass 4 (stack, allocation and request-injection sweep)
+
+Starting commit `f406c8e`. The in-kernel Tiger Browser fetches HTTP itself, so
+its HTML/CSS/HTTP parsers are remote attack surface. This pass targeted
+unbounded recursion, allocation amplification, response-header injection and
+allocation failure on corrupt disk images. It remains a partial review, not a
+proof of zero vulnerabilities.
+
+## Confirmed and fixed
+
+| ID | Severity | Defect | Fix and evidence |
+| --- | --- | --- | --- |
+| P4-1 | High | Nested `@media` at-rules recursed once per nesting level. A hostile stylesheet with thousands of nested blocks exhausted the kernel stack. | `parse_into` takes a depth and stops below `MAX_MEDIA_DEPTH` (8). The regression parses 20,000 nested `@media` blocks. |
+| P4-2 | High | Descendant selectors were matched by a recursive function whose depth equalled the selector's compound count. A selector containing thousands of `div ` parts exhausted the stack when matched. | Selectors are capped at 64 compounds (`MAX_SELECTOR_PARTS`) and compounds at 64 parts; matching recursion is therefore bounded. A 20,000-part selector regression parses and lays out without overflow. |
+| P4-3 | High | `grid-template-columns: repeat(1, repeat(1, ...))` recursed once per nesting level in `parse_tracks`; a hostile declaration could exhaust the kernel stack. | `parse_tracks` takes a nesting counter and stops below `MAX_TRACK_DEPTH` (8). The 20,000-level regression is bounded. |
+| P4-4 | Medium | An 8 MiB stylesheet could expand into millions of declaration strings, selectors and compound parts, exhausting the kernel heap with a single page. | Bounded to 8,192 declarations per sheet, 256 per rule, 1,024 pieces, 256 selectors per rule and 64 parts per compound; `parse_color` rejects over-long hex/RGB input before collecting. Flood regressions cover 20,000 declarations and selectors. |
+| P4-5 | High | A response header value containing a bare CR/LF survived `parse_head` (which splits only on CRLF), was stored verbatim in the cookie jar, and was emitted inside a later `Cookie:` request header. A malicious server could inject request headers on subsequent same-host requests. | Header names must be graphic text; header values reject C0 controls except tab; cookie names/values reject controls and separators; `load` validates persisted cookies. Header blocks are capped at 64 KiB and 256 headers, and close-delimited bodies at `MAX_RESPONSE`. Regressions parse a bare-CR `Set-Cookie` and verify it is dropped. |
+| P4-6 | Medium | Matching every selector for a 60,000-node page with thousands of rules could run hundreds of millions of comparisons inside the kernel. | `compute_styles` has a 50-million-step match budget; past it, later rules are skipped and the rest of the page still receives base styles. |
+| P4-7 | Low | `CowFs::read_file` allocated a corrupt metadata size with an infallible `vec!`; a crafted disk image could abort the kernel on allocation failure. | The size is converted with `usize::try_from` and reserved with `try_reserve_exact`; failure returns `VfsError::NoSpace`. |
+
+## Test improvements
+
+* The browser parser tests already ran through the host `tiger-client-apps`
+  target (the kernel binary itself has `test = false`). This pass adds three
+  hostile-input tests there: 2,000 mutated/random HTML+CSS+layout pages, 20,000
+  nested elements, and 2,000 random URL/HTTP messages plus injected CR/LF.
+  `cargo test -p tiger-client-apps apps::browser` runs 36 tests.
+* New CSS regressions cover 20,000-level `@media`/`repeat()` nesting, a
+  20,000-part selector, declaration and selector floods, and over-long colours.
+* HTTP regressions cover bare-CR cookies, header-count/size limits and the
+  existing oversized chunk length.
+* A temporary host harness (`build/hostfuzz`, Git-ignored) ran 62,000 rounds of
+  mutated HTML/CSS/layout, URL/HTTP, DNS, ELF, tar, package, icon, CowFS and
+  snapshot input with overflow checks on; no panic.
+
+## Verification actually run
+
+| Check | Result |
+| --- | --- |
+| `cargo xtask cbuild` | pass |
+| `cargo xtask lint` (formatting, host, kernel, legacy desktop, userspace) | pass |
+| `cargo xtask test` (all default members) | pass |
+| `cargo test -p tiger-client-apps apps::browser` | pass, 36 tests |
+| `cargo xtask ctest` (two QEMU boots) | pass, 63 checks, 0 failures |
+| Host fuzz harness | 62,000 rounds, no panic |
+
+## Remaining limitations
+
+* Absolute zero vulnerabilities cannot be demonstrated by review and fuzzing;
+  this pass found and fixed specific reachable defects, not all possible ones.
+* The browser runs in the kernel's address space and has no JavaScript engine;
+  parser work is bounded but a sufficiently large accepted page can still cost
+  noticeable CPU and memory.
+* No SMP, KPTI/Meltdown-class isolation, syscall filtering or native Rust `std`
+  PAL work was done. Network-stack and TLS internals were not fuzzed here.
+* The 128 MiB base-boot configuration was not rerun; CTest used 512 MiB.
+* `TigerWeb/` retains its pre-existing uncommitted changes and was not touched.
+
 ## Per-file ledger
 Inventory method: `*.rs` under kernel, crates, userspace, examples, xtask, tools
 (excluding target/build) plus `*.c/*.h/*.cpp` under userland. The earlier count of
