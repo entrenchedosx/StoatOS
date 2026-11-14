@@ -1,0 +1,15 @@
+[package]
+name = "rt-rust-native"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libc = "=0.2.189"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+[workspace]

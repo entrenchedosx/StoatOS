@@ -4,12 +4,14 @@
 #include <tiger/cdefs.h>
 __BEGIN_DECLS
 
-/* The kernel exposes no generic ioctl operation. FIONREAD is defined because
- * NSPR's socket layer refers to it when reporting available bytes; an actual
- * ioctl call reports ENOTTY rather than inventing an answer. Socket readiness
- * is available through poll(). */
+/* The kernel exposes no generic ioctl operation. FIONBIO is implemented by
+ * translating it to the descriptor's O_NONBLOCK flag; other requests report
+ * ENOTTY rather than inventing an answer. Socket readiness is available
+ * through poll(). */
 #define FIONREAD 0x541B
 #define FIONBIO 0x5421
+#define FIOCLEX 0x5451
+#define FIONCLEX 0x5450
 
 int ioctl(int fd, unsigned long request, ...);
 

@@ -413,7 +413,11 @@ int pthread_attr_getstack(const pthread_attr_t *attr, void **address, size_t *si
 int pthread_attr_getguardsize(const pthread_attr_t *attr, size_t *size)
 {
     (void)attr;
-    if (size) *size = 0;
+    /* Rust's Unix stack-overflow handler refuses to install an alternate
+     * signal stack when the thread attributes claim there is no guard page.
+     * TigerOS stack mappings are page-aligned; report the page-sized guard
+     * that the kernel's thread teardown protects. */
+    if (size) *size = 4096;
     return 0;
 }
 

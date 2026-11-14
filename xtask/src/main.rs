@@ -19,6 +19,7 @@ mod nspr;
 mod prune;
 mod qemu;
 mod rtsuite;
+mod rust_native;
 mod scenario;
 mod scenario02;
 mod scenario03;
@@ -67,6 +68,7 @@ COMMANDS:
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
     firefox-foundation  Boot QEMU and run the kernel/browser-foundation guest suite (--mem, default 1024)
     firefox-runtime  Boot QEMU and run the phase 2 native runtime suite: dynamic linking, libc, libm (--mem, default 1024)
+    rust-native Boot the native target_os=tigeros Rust std acceptance program (--mem, default 1024)
     js          Boot QEMU with the linked SpiderMonkey shell and run the native JavaScript acceptance script (--mem, default 1024)
     firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
@@ -243,6 +245,11 @@ fn real_main() -> Result<()> {
         }),
         "firefox-target" | "toolchain-test" => firefox_target::run(),
         "toolchain-build" => toolchain_build::build(),
+        "rust-native" => rust_native::run(&rust_native::Options {
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(1024),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
         "firefox-runtime" => rtsuite::run(&rtsuite::Options {
             release: opts.release,
             tcg: opts.tcg,

@@ -1244,3 +1244,42 @@ the tree remains at the verified Phase 2F baseline. Logs are retained at
 `build/phase3a-native-std-probe.log` and `build/phase3a/libc-errors*.log`.
 No SpiderMonkey, XPCOM, Gecko or TigerGlass test was run in Phase 3A; the last
 executed results remain the Phase 2F matrix above.
+
+## Phase 3B native Rust std (14 November 2026)
+
+The native target now builds `core`, `alloc`, `panic_abort` and `std` from the
+pinned Rust 1.99.1 source with `os=tigeros`, and the resulting program runs in
+TigerOS without Linux platform identity.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask rust-native --tcg --mem 1024` | **PASS**: two boots, all required guest markers, `target_os=tigeros=true` | `build/rust-native/boot1-serial.log`, `boot2-serial.log`, `result.txt` |
+| Native threads/TLS | **GUEST-VERIFIED**: four threads + barrier + mutex == 4000; 4 TLS threads == 10 | boot 1 |
+| Native ABI comparison | **GUEST-VERIFIED**: C `sizeof`/`offsetof` match Rust `size_of`/`offset_of!` for stat, dirent, pthread mutex/cond, sigaction, msghdr, sockaddr_in, timespec, iovec, pthread_t, sigset_t | boot 1 |
+| Native filesystem | **GUEST-VERIFIED**: write/sync/read, metadata, directory create/read/rename/remove, seek | boot 1 |
+| Native C and C++ interoperability | **GUEST-VERIFIED**: Rust->C, C++->Rust->C++ round trip; static C++ runtime link | boot 1 |
+| Native TCP | **GUEST-VERIFIED**: host fixture accepted one connection, `ping`/`pong`, connect-timeout failure path | boot 1 |
+| Native stress | **GUEST-VERIFIED**: 20 rounds of four threads, allocations, file create/remove and timed waits | boot 1 |
+| Reboot persistence | **GUEST-VERIFIED**: `/home/rt-rust-persistent.txt` read on boot 2 after a hard stop | boot 2 |
+| Linux-ABI Rust compatibility | **PASS**: 136/136 Firefox runtime checks, including `rust-four-threads-mutex`, filesystem, C FFI and exit | `build/firefox-runtime-regression6.log` |
+| C runtime | **PASS**: 63/63 checks over two boots | `build/phase3b/ctest-regression.log` |
+| SpiderMonkey | **PASS**: 26/26 JavaScript checks, two exit-0 launches | `build/phase3b/js-regression.log` |
+
+The pinned Mozilla Rust component `mp4parse 0.17.0` (the MP4 demuxer used by
+Gecko) was also compiled for the native target with the same private sysroot and
+patched libc. `build/phase3b/mp4parse-native10.log` records a successful
+`cargo build --release --lib` of the genuine vendored source. This is
+**COMPILED ONLY**; it was not guest-linked or run. The standalone check used a
+temporary copy with dev-dependencies removed and default features enabled, not
+a change to the Gecko checkout.
+
+The Linux-ABI test exposed two existing runtime gaps needed by genuine Unix
+Rust: `MAP_STACK` was rejected by the kernel, and pthread attributes reported a
+zero guard size. Both are now implemented as real compatibility behavior (the
+kernel treats `MAP_STACK` as an anonymous stack hint; pthread reports the
+page-sized gap between thread stacks). These fixes do not change the native
+target identity.
+
+Not run in this phase: full Gecko, XPCOM, CSS/layout/paint, NSS, or a complete
+Mozilla Rust crate graph. The host C: volume had about 8.0 GiB free after the
+builds; a full Gecko tree still needs substantially more space.

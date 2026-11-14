@@ -510,6 +510,14 @@ int accept4(int fd, struct sockaddr *address, socklen_t *length, int flags)
     return accepted;
 }
 
+/* glibc-compatible spelling used by Rust's Unix libc crate.  This is the
+ * same per-thread errno object as the TigerOS-native symbol, not a new
+ * error-state implementation. */
+int *errno_location(void)
+{
+    return &errno;
+}
+
 int *__errno_location(void)
 {
     return &errno;
