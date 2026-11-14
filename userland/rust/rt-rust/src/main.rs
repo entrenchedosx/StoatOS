@@ -1,6 +1,9 @@
-//! Rust `std` acceptance test for TigerOS: four threads synchronize shared
-//! data, a file is written and read back, a separately compiled C function is
-//! called through FFI, and the process exits normally.
+//! Rust `std` compatibility acceptance test for TigerOS: four threads
+//! synchronize shared data, a file is written and read back, a separately
+//! compiled C function is called through FFI, and the process exits normally.
+//! This is the interim Linux-ABI path; the native target is tested by
+//! `rt-rust-native` and `cargo xtask rust-native`.
+#![feature(restricted_std)]
 
 use std::fs::{self, File};
 use std::io::{Read, Write};

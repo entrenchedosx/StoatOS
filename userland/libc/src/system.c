@@ -6,6 +6,8 @@
  * configurable multi-user system exists. */
 #include "internal.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
@@ -115,8 +117,34 @@ int setrlimit(int resource, const struct rlimit *limits)
 
 int ioctl(int fd, unsigned long request, ...)
 {
-    (void)fd;
-    (void)request;
+    /* Rust's TcpStream::connect_timeout and portable nonblocking socket code
+     * use the historical FIONBIO spelling.  The kernel's actual nonblocking
+     * state lives in the descriptor flags, so translate it to F_GETFL/F_SETFL
+     * rather than reporting a fake success. */
+    if (request == FIONBIO) {
+        va_list arguments;
+        va_start(arguments, request);
+        void *value = va_arg(arguments, void *);
+        va_end(arguments);
+        if (!value) {
+            errno = EFAULT;
+            return -1;
+        }
+        int enable = *(const int *)value != 0;
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0) {
+            return -1;
+        }
+        flags = enable ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+        return fcntl(fd, F_SETFL, flags);
+    }
+
+    /* Portable code uses the historical FIOCLEX spelling when SOCK_CLOEXEC
+     * was not requested at creation time. */
+    if (request == FIOCLEX) {
+        return fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+
     errno = ENOTTY;
     return -1;
 }

@@ -562,6 +562,26 @@ pub fn build_rust_std(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     }
 
     let target = rust_dir.join("x86_64-unknown-tigeros-std.json");
+    // libc.a and the FFI objects are link inputs Cargo does not track. Remove
+    // this package's old artifacts so a rebuilt libc (for example the ioctl and
+    // pthread guard-size fixes) is actually linked into the test binary.
+    let mut clean = Command::new("cargo");
+    clean.current_dir(&project).args(["clean", "-p", "rt-rust"]);
+    let _ = clean.status();
+    // A stale hardlinked artifact can survive Cargo's package clean. Remove the
+    // test binary and its dependency artifact explicitly so Cargo really relinks
+    // against the freshly built TigerOS libc.
+    for dir in [project.join("target/x86_64-unknown-tigeros-std/release"), project.join("target/x86_64-unknown-tigeros-std/release/deps")] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name == "rt-rust" || name.starts_with("rt_rust-") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
     let cxx = libc.cxx.as_ref().ok_or("the C++ runtime (libcxx.a) is required by Rust std")?;
     let link_args = [libc.crt0.clone(), shim, cxx.clone(), libc.archive.clone(), ffi];
     let mut rustflags = format!("-L native={}", stubs.display());

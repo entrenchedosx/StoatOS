@@ -1743,6 +1743,9 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
     const MAP_PRIVATE: u64 = 2;
     const MAP_FIXED: u64 = 0x10;
     const MAP_ANONYMOUS: u64 = 0x20;
+    // Portable stack hint. TigerOS does not need to distinguish stack mappings
+    // from other anonymous memory, so accepting the hint changes no state.
+    const MAP_STACK: u64 = 0x20000;
     // Linux's hint that the mapping need not reserve swap; TigerOS reserves
     // lazily already, so accepting it changes no accounting.
     const MAP_NORESERVE: u64 = 0x4000;
@@ -1750,7 +1753,7 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
     let [hint, requested, protection, flags, fd, offset] = args;
     let access = flags & (MAP_SHARED | MAP_PRIVATE);
     if requested == 0
-        || flags & !(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE) != 0
+        || flags & !(MAP_SHARED | MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK) != 0
         || access != MAP_PRIVATE && access != MAP_SHARED
     {
         return Err(EINVAL);
