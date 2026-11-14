@@ -208,12 +208,12 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
             b'#' => {
                 i += 1;
                 c.id = Some(ident(&mut i));
-                spec += 1 << 16;
+                spec = spec.saturating_add(1 << 16);
             }
             b'.' => {
                 i += 1;
                 c.classes.push(ident(&mut i));
-                spec += 1 << 8;
+                spec = spec.saturating_add(1 << 8);
             }
             b'[' => {
                 let end = text[i..].find(']')? + i;
@@ -231,7 +231,7 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
                     None => (inner.trim().to_ascii_lowercase(), None),
                 };
                 c.attrs.push(entry);
-                spec += 1 << 8;
+                spec = spec.saturating_add(1 << 8);
                 i = end + 1;
             }
             b':' => {
@@ -246,11 +246,11 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
                     "root" => c.root = true,
                     _ => return None, // :hover, :focus, :not(...) and the like never match here
                 }
-                spec += 1 << 8;
+                spec = spec.saturating_add(1 << 8);
             }
             ch if ch.is_ascii_alphabetic() => {
                 c.tag = Some(ident(&mut i).to_ascii_lowercase());
-                spec += 1;
+                spec = spec.saturating_add(1);
             }
             _ => return None,
         }
@@ -272,7 +272,7 @@ fn parse_selector(text: &str) -> Option<Selector> {
      -> Option<()> {
         if let Some(from) = start.take() {
             let (compound, s) = parse_compound(&source[from..end])?;
-            *spec += s;
+            *spec = spec.saturating_add(s);
             parts.push((combinator, compound));
         }
         Some(())
@@ -1144,6 +1144,8 @@ mod tests {
         assert!(parse_stylesheet("] { color: red }", 800.0).is_empty());
         let rules = parse_stylesheet("p { color: red ) }", 800.0);
         assert_eq!(rules.len(), 1);
+        let many_ids = format!("{}{{}}", "#a".repeat(70_000));
+        assert_eq!(parse_stylesheet(&many_ids, 800.0).len(), 1);
     }
 
     #[test]
