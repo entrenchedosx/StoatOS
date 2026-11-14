@@ -261,12 +261,24 @@ fn open_object(vfs: &mut Vfs, path: &str, flags: u32) -> Result<Object, i64> {
                 return Err(EROFS);
             }
             if flags & O_TRUNC != 0 {
-                vfs.truncate(path, 0).map_err(fs_error)?;
-                if let Some(cache) = crate::memory::page_cache::id_for_path(path) {
-                    // open() runs in the filesystem worker, so it cannot use
-                    // fs::truncate (which would re-lock the VFS). The mapping
-                    // check was made before this job was queued.
-                    crate::memory::page_cache::truncate(cache, 0);
+                // This runs in the filesystem worker, so it cannot call
+                // fs::truncate (which re-locks the VFS). Claim the cache first:
+                // the earlier check in open() is only advisory and another
+                // process can map the file while this job waits for the lock.
+                let cache = crate::memory::page_cache::id_for_path(path);
+                if let Some(cache) = cache {
+                    if !crate::memory::page_cache::begin_exclusive(cache) {
+                        return Err(-16); // EBUSY: a mapping appeared after the check
+                    }
+                    let result = vfs.truncate(path, 0);
+                    if result.is_ok() {
+                        let truncated = crate::memory::page_cache::truncate(cache, 0);
+                        debug_assert!(truncated, "claimed file still mapped");
+                    }
+                    crate::memory::page_cache::end_exclusive(cache);
+                    result.map_err(fs_error)?;
+                } else {
+                    vfs.truncate(path, 0).map_err(fs_error)?;
                 }
             }
             Ok(Object::File { path: path.to_string() })

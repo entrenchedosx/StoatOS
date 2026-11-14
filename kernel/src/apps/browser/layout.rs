@@ -121,6 +121,13 @@ pub fn face_for(style: &Style) -> &'static FontFace {
 }
 
 fn round(v: f32) -> i32 {
+    // CSS is attacker-controlled. A huge or non-finite length must not reach
+    // layout as i32::MAX and overflow a later addition or multiplication.
+    const MAX_PX: f32 = 10_000.0;
+    if v.is_nan() {
+        return 0;
+    }
+    let v = v.clamp(-MAX_PX, MAX_PX);
     if v >= 0.0 { (v + 0.5) as i32 } else { -((-v + 0.5) as i32) }
 }
 

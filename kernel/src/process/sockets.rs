@@ -617,13 +617,17 @@ fn parse_rights(s: &Scheduler, base: u64, length: u64) -> Result<Vec<u32>, i64> 
         let level = i32::from_le_bytes(raw[offset + 8..offset + 12].try_into().expect("four bytes"));
         let kind = i32::from_le_bytes(raw[offset + 12..offset + 16].try_into().expect("four bytes"));
         let Ok(header_len) = usize::try_from(header_len) else { return Err(EINVAL) };
-        if header_len < netabi::CMSG_HEADER_BYTES || offset + header_len > raw.len() {
+        // A hostile cmsg_len can be near usize::MAX. Check the addition before
+        // slicing, or the wrapped value would pass the bound test and panic in
+        // the slice expression instead of returning EINVAL.
+        let Some(end) = offset.checked_add(header_len) else { return Err(EINVAL) };
+        if header_len < netabi::CMSG_HEADER_BYTES || end > raw.len() {
             return Err(EINVAL);
         }
         if level != netabi::SOL_SOCKET_LEVEL || kind != netabi::SCM_RIGHTS {
             return Err(EOPNOTSUPP);
         }
-        let data = &raw[offset + netabi::CMSG_HEADER_BYTES..offset + header_len];
+        let data = &raw[offset + netabi::CMSG_HEADER_BYTES..end];
         if !data.len().is_multiple_of(4) {
             return Err(EINVAL);
         }
@@ -634,7 +638,7 @@ fn parse_rights(s: &Scheduler, base: u64, length: u64) -> Result<Vec<u32>, i64> 
             fds.push(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
         }
         // Ancillary records are aligned to the native word size.
-        offset += (header_len + 7) & !7;
+        offset = end.checked_add(7).ok_or(EINVAL)? & !7;
     }
     Ok(fds)
 }

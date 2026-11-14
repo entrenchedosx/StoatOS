@@ -16,6 +16,10 @@ pub struct Url {
     pub fragment: Option<String>,
 }
 
+fn has_controls(text: &str) -> bool {
+    text.chars().any(char::is_control)
+}
+
 impl Url {
     pub fn parse(text: &str) -> Option<Url> {
         let text = text.trim();
@@ -28,6 +32,9 @@ impl Url {
         }
         if let Some(rest) = text.strip_prefix("file://") {
             let path = if rest.starts_with('/') { String::from(rest) } else { format!("/{rest}") };
+            if has_controls(&path) {
+                return None;
+            }
             return Some(Url { scheme: "file".into(), host: String::new(), port: 0, path, fragment });
         }
         let (scheme, rest) = text.split_once("://")?;
@@ -46,10 +53,16 @@ impl Url {
             Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => (host, port.parse().ok()?),
             _ => (authority, default_port),
         };
-        if host.is_empty() || host.bytes().any(|b| b.is_ascii_whitespace()) {
+        // Control characters in a host or path would end up verbatim in the
+        // request line and headers. Reject them instead of allowing CR/LF
+        // request injection from a page-controlled link.
+        if host.is_empty() || host.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
             return None;
         }
         let path = if path.starts_with('?') { format!("/{path}") } else { String::from(path) };
+        if has_controls(&path) {
+            return None;
+        }
         Some(Url { scheme, host: host.to_ascii_lowercase(), port, path, fragment })
     }
 
@@ -122,6 +135,9 @@ impl Url {
             let dir = &base[..base.rfind('/').map_or(0, |i| i + 1)];
             format!("{dir}{reference}")
         };
+        if has_controls(&path) {
+            return None;
+        }
         let mut url = self.clone();
         url.path = remove_dot_segments(&path);
         url.fragment = fragment;
@@ -212,6 +228,15 @@ mod tests {
         assert!(base.join("javascript:alert(1)").is_none());
         assert!(base.join("mailto:a@b").is_none());
         assert_eq!(base.join("./../../../x").expect("j").to_text(), "http://h/x");
+    }
+
+    #[test]
+    fn rejects_control_characters_in_request_targets() {
+        assert!(Url::parse("http://h/a\r\nInjected: yes").is_none());
+        assert!(Url::parse("http://h\u{0}/x").is_none());
+        let base = Url::parse("http://h/a").expect("url");
+        assert!(base.join("/x\r\nInjected: yes").is_none());
+        assert!(Url::parse("file:///tmp/a\r\nb").is_none());
     }
 
     #[test]

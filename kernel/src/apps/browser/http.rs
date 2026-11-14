@@ -91,11 +91,16 @@ fn decode_chunked(body: &[u8]) -> Option<Vec<u8>> {
             // Trailers end with a blank line.
             return if find(body, b"\r\n", at).is_some() { Some(out) } else { None };
         }
-        if body.len() < at + size + 2 || out.len() + size > MAX_RESPONSE {
+        // Both additions are attacker-controlled: a chunk size of usize::MAX
+        // must be rejected, not wrapped into a smaller (apparently valid) end.
+        let end = at.checked_add(size).and_then(|end| end.checked_add(2))?;
+        let total = out.len().checked_add(size)?;
+        if end > body.len() || total > MAX_RESPONSE {
             return None;
         }
+        out.try_reserve(size).ok()?;
         out.extend_from_slice(&body[at..at + size]);
-        at += size + 2;
+        at = end;
     }
 }
 
@@ -220,6 +225,13 @@ mod tests {
         assert_eq!(response.body, b"Wikipedia");
         assert_eq!(parse_response(&raw[..raw.len() - 4], false), Ok(None));
         assert!(parse_response(&raw[..raw.len() - 4], true).is_err());
+    }
+
+    #[test]
+    fn oversized_chunk_length_is_rejected_without_overflow() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx";
+        assert_eq!(parse_response(raw, false), Ok(None));
+        assert!(parse_response(raw, true).is_err());
     }
 
     #[test]

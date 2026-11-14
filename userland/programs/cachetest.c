@@ -181,6 +181,7 @@ int main(int argc, char **argv)
 
     /* A truncation that would release a page still mapped is refused. */
     CHECK(truncate(PATH, PAGE) == -1 && errno == EBUSY);
+    CHECK(open(PATH, O_RDWR | O_TRUNC) == -1 && errno == EBUSY);
     CHECK(unlink(PATH) == -1 && errno == EBUSY);
 
     char *arguments[] = {(char *)"/bin/c-cachetest.elf", (char *)"child", NULL};

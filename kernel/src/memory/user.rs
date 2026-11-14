@@ -361,8 +361,11 @@ impl AddressSpace {
         // COW software bit. Nothing can run in either space between the table
         // clone and this point: the scheduler lock is held and the child is not
         // yet in the task table.
-        self.mark_cow_tree(self.root);
-        child.mark_cow_tree(child.root);
+        // The parent already owns a COW reference for a leaf that was marked by
+        // an earlier fork; only the new child needs one in that case. A leaf
+        // that is not shared yet needs one for each side.
+        self.mark_cow_tree(self.root, false);
+        child.mark_cow_tree(child.root, true);
         Ok(child)
     }
 
@@ -410,20 +413,22 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// Turns every private leaf in `root` read-only and records one COW
-    /// reference to its frame. Shared file/object leaves are untouched.
-    fn mark_cow_tree(&self, root: u64) {
+    /// Turns every private leaf in `root` read-only and records COW references.
+    /// `new_mapping` is true for the freshly cloned child, whose leaves all need
+    /// a reference; the parent already owns one for leaves that were already
+    /// COW before this fork. Shared file/object leaves are untouched.
+    fn mark_cow_tree(&self, root: u64, new_mapping: bool) {
         let active = Cr3::read().0.start_address().as_u64() == root;
         for index in 0..KERNEL_ENTRIES {
             // SAFETY: live lower-half PML4 entry; bounded index.
             let value = unsafe { phys_to_virt(PhysAddr::new(root)).as_ptr::<u64>().add(index).read() };
             if value & PRESENT != 0 && value & HUGE == 0 {
-                self.mark_cow_level(value & ADDRESS, 3, (index as u64) << 39, active);
+                self.mark_cow_level(value & ADDRESS, 3, (index as u64) << 39, active, new_mapping);
             }
         }
     }
 
-    fn mark_cow_level(&self, table: u64, level: u32, base: u64, active: bool) {
+    fn mark_cow_level(&self, table: u64, level: u32, base: u64, active: bool, new_mapping: bool) {
         for index in 0..512usize {
             // SAFETY: bounded entry of a page table owned by this space.
             let entry = unsafe { phys_to_virt(PhysAddr::new(table)).as_mut_ptr::<u64>().add(index) };
@@ -434,14 +439,19 @@ impl AddressSpace {
             }
             if level > 1 {
                 let next_base = base + ((index as u64) << (if level == 3 { 30 } else { 21 }));
-                self.mark_cow_level(value & ADDRESS, level - 1, next_base, active);
+                self.mark_cow_level(value & ADDRESS, level - 1, next_base, active, new_mapping);
             } else {
                 let virt = base + (index as u64) * PAGE;
                 if self.is_shared_page(virt) {
                     continue;
                 }
-                cow_mark(value & ADDRESS);
-                let updated = (value & !WRITE) | COW;
+                let already_cow = value & COW != 0;
+                if !already_cow || new_mapping {
+                    cow_mark(value & ADDRESS);
+                }
+                // The parent's already-COW leaf stays exactly as it is; a new
+                // child leaf becomes read-only and joins the COW set.
+                let updated = if already_cow { value } else { (value & !WRITE) | COW };
                 // SAFETY: leaf of this address space, synchronous fork path.
                 unsafe { entry.write(updated) };
                 if active {

@@ -242,6 +242,12 @@ static int child_crash(int socket_fd)
     if (write(socket_fd, ready, 1) != 1) {
         return 20;
     }
+    /* Stay alive until the parent has counted the process table, so that
+     * check is not racing this deliberate exit. */
+    char go = 0;
+    if (read(socket_fd, &go, 1) != 1) {
+        return 22;
+    }
     /* Die by a signal, as a crashed renderer would: the parent must see a
      * signalled status, not a normal exit. */
     raise(SIGKILL);
@@ -296,9 +302,14 @@ int main(int argc, char **argv)
     close(pair[1]);
     close(crash_pair[1]);
 
+    /* Wait until the crash child is running before counting, then let it die
+     * after the count. Counting before it is scheduled is inherently racy. */
+    char crash_ready = 0;
+    CHECK(recv(crash_pair[0], &crash_ready, 1, 0) == 1 && crash_ready == 'R');
     /* The kernel's process list must show the two new independent processes. */
     int live = process_count_named("c-ff-ipc");
     CHECK(live == 3);
+    CHECK(send(crash_pair[0], "g", 1, 0) == 1);
 
     /* Structured request/response, 20 round trips. */
     Msg message;
@@ -341,8 +352,6 @@ int main(int argc, char **argv)
     printf("ff-ipc: SCM_RIGHTS descriptor from child usable (shared handle)\n");
 
     /* The crash child dies by SIGKILL. Its socket reaches EOF and WAIT4 finds it. */
-    char ready = 0;
-    CHECK(recv(crash_pair[0], &ready, 1, 0) == 1 && ready == 'R');
     struct pollfd dying = {.fd = crash_pair[0], .events = POLLIN, .revents = 0};
     CHECK(poll(&dying, 1, 2000) == 1);
     char sink[8];
