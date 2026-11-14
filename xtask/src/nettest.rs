@@ -67,7 +67,9 @@ pub fn run(opts: &Options) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
     let toolchain = crate::cbuild::Toolchain::find()?;
     let libc = crate::cbuild::build_libc(&toolchain)?;
-    let programs = crate::cbuild::build_programs(&toolchain, &libc)?;
+    // This image boots exactly the guest-side nettest; packing every C and C++
+    // test executable would exceed the 128 MiB initramfs budget.
+    let programs = crate::cbuild::build_named(&toolchain, &libc, &["nettest"])?;
     let image = crate::build_image_with_apps(opts.release, &[], None, &programs, &["c-nettest".to_string()], Some("tigeros-nettest.img"))?;
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
