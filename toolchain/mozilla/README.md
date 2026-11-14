@@ -22,9 +22,12 @@ apply the SpiderMonkey probe patch:
   and `Kernel` enums and maps the compiler's `__TigerOS__` predefine.
 
 `0002` is the reproducible SpiderMonkey probe patch. It adds an explicit
-`--disable-rust` option, an interim `x86_64-unknown-tigeros` Rust triple for the
-probe (not a native Rust target claim), and TigerOS guards for Mozilla's
-diagnostic ostream paths. The guards exist because the TigerOS libc++ currently
+`--disable-rust` option; when disabled, `js/src/rust` is removed from the build
+graph and the shell links the separately built `libjsrust.a` through `OS_LIBS`
+(a prebuilt-archive probe, not a claim that cargo ran). `mozglue-static` uses
+the in-tree `mozbuild` crate so its build script can find `config.status`. The
+patch also carries an interim `x86_64-unknown-tigeros` Rust triple (not a native
+Rust target claim) and TigerOS guards for Mozilla's diagnostic ostream paths. The guards exist because the TigerOS libc++ currently
 sets `_LIBCPP_HAS_LOCALIZATION=0`: `<sstream>`, the iostream operators and
 `<codecvt>` are unavailable. The patch does not remove or fake Gecko's real
 formatting; it disables diagnostic printing and uses the existing non-`codecvt`
@@ -49,21 +52,46 @@ claiming that configure or SpiderMonkey compilation succeeded.
 
 ## Current probe result (14 November 2026)
 
-`sh build/gecko-configure.sh` (the local driver using the patched clang,
-TigerOS sysroot, zlib/pkg-config and wrappers) completes `js/src/configure` and
-writes `config.status`. It passes `--disable-rust`; the Rust probe therefore
-uses the explicit interim target identity and does not execute `cargo`.
+`sh build/gecko-configure.sh` completes `js/src/configure` and writes
+`config.status`. Besides the patched clang and TigerOS sysroot it now:
 
-A first `make -C build/ext/gecko-build/js/src -j8` compiled 76 real SpiderMonkey
-objects with the patched clang. `llvm-readelf` reports ELF64 x86-64 relocatable
-objects; `Interpreter.o` is 11 MiB. The build then reached the Rust/cargo step,
-where the probe stops because the native TigerOS Rust PAL is not implemented.
-After a later clean configure regenerated the object directory, a partial
-rebuild produced 21 objects and stopped at `Unified_cpp_js_src22.o` with no
-captured compiler diagnostic. No `js` shell was linked and no Mozilla code has
-executed in TigerOS.
+- builds `toolchain/mozilla/host-nsinstall.c` into `build/host-tools/` and uses
+  it as the host `nsinstall`. With `--host=TigerOS` Mozilla would cross-link
+  `nsinstall.c` as a TigerOS ELF that Windows cannot execute; a WINNT host build
+  instead requires ATL/MFC headers that this machine lacks. The launcher runs
+  Mozilla's own `config/nsinstall.py` with the mozbuild virtualenv Python.
+- applies `_build_manifests/install/dist_include` with Mozilla's
+  `process_install_manifest` action, so `dist/include/mozilla` (mfbt) and the js
+  headers exist before compilation. The standalone `export` target alone leaves
+  only a handful of headers installed.
 
-This is a **compiled-object milestone**, not a SpiderMonkey port. The remaining
-build blockers are the native Rust PAL, libc++ localization/iostream support (or
-permanent TigerOS Mozilla patches), a complete generated-header export step, and
-the final ELF link/runtime bring-up.
+`libjsrust.a` is built separately from the interim Rust std, with
+`CARGO_TARGET_DIR` inside the object directory so `mozbuild` finds
+`config.status`:
+
+    cd build/ext/gecko-dev/js/src/rust
+    RUSTC_BOOTSTRAP=1 \
+    AR="C:/Program Files/LLVM/bin/llvm-ar.exe" \
+    CARGO_TARGET_DIR="$PWD/build/ext/gecko-build/rust-target" \
+    CC="... clang --target=x86_64-unknown-tigeros --sysroot=..." \
+    CXX="... clang++ --target=x86_64-unknown-tigeros --sysroot=..." \
+    cargo build --release -Z build-std=std,panic_abort -Zjson-target-spec \
+      --target userland/rust/x86_64-unknown-tigeros-std.json
+
+The resulting 10.1 MB archive is copied to
+`build/tigeros-sysroot/usr/lib/libjsrust.a`, where `OS_LIBS += ["-ljsrust"]`
+links it into the shell.
+
+With that archive and the header export in place, `make -C build/ext/gecko-build
+-j4` compiles 83 real SpiderMonkey objects with the patched clang
+(`llvm-readelf`: ELF64 x86-64 relocatable). It stops in
+`js/src/wasm/WasmSignalHandlers.cpp`: TigerOS signal handlers are `void(int)`
+and the libc has no `SA_SIGINFO`, `siginfo_t` or `ucontext_t`, so the WASM
+signal-handler backend cannot read or rewrite the interrupted register state.
+No `js` shell was linked and no Mozilla code has executed in TigerOS.
+
+This is a **compiled-object milestone**, not a SpiderMonkey port. The next real
+blockers are the `SA_SIGINFO`/`ucontext_t` signal-frame ABI (TigerOS has real
+signal frames and a `TrapFrame`, but no POSIX `ucontext_t` surface), the rest of
+the object set, libc++ localization/iostream support, and the final ELF link and
+guest runtime bring-up.

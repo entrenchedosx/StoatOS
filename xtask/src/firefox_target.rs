@@ -12,6 +12,7 @@ use crate::util::{self, Result, err};
 struct Report {
     passed: usize,
     failed: usize,
+    skipped: usize,
 }
 
 impl Report {
@@ -24,6 +25,30 @@ impl Report {
             println!("  [FAIL] {name}{}", if detail.is_empty() { String::new() } else { format!(" - {detail}") });
         }
     }
+
+    /// An artifact that only exists after the (long) Mozilla build. Skipping is
+    /// printed, never silent, and does not count as a pass.
+    fn skip(&mut self, name: &str, why: &str) {
+        self.skipped += 1;
+        println!("  [SKIP] {name} - {why}");
+    }
+}
+
+fn count_files(dir: &Path, extension: &str) -> usize {
+    let mut count = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().and_then(|value| value.to_str()) == Some(extension) {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 fn run_tool(program: &Path, args: &[&str], stdin: Option<&str>) -> Result<(bool, String)> {
@@ -69,7 +94,7 @@ fn readobj() -> Option<PathBuf> {
 pub fn run() -> Result<()> {
     let clang = candidate_clang()
         .ok_or_else(|| "no TigerOS clang found: build it with `cargo xtask toolchain-build`, or set TIGEROS_TIGEROS_CLANG".to_string())?;
-    let mut report = Report { passed: 0, failed: 0 };
+    let mut report = Report { passed: 0, failed: 0, skipped: 0 };
     println!("TigerOS target acceptance: {}", clang.display());
 
     let (ok, out) = run_tool(&clang, &["--version"], None)?;
@@ -149,6 +174,52 @@ pub fn run() -> Result<()> {
         report.check("llvm-readobj is available", false, "set TIGEROS_LLVM_READOBJ or build it");
     }
 
+    // PIC plus a real shared-object link through the patched TigerOS driver.
+    let pic_source = scratch.join("probe-pic.cpp");
+    let pic_object = scratch.join("probe-pic.o");
+    let shared_object = scratch.join("probe.so");
+    std::fs::write(&pic_source, "extern \"C\" int tigeros_shared(int x) { return x * 3; }\n")?;
+    let (ok, _out) = run_tool(
+        &clang,
+        &[
+            "--target=x86_64-unknown-tigeros",
+            "-std=c++17",
+            "-fPIC",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-fno-exceptions",
+            "-fno-rtti",
+            "-c",
+            pic_source.to_str().unwrap(),
+            "-o",
+            pic_object.to_str().unwrap(),
+        ],
+        None,
+    )?;
+    let (link_ok, link_out) = run_tool(
+        &clang,
+        &[
+            "--target=x86_64-unknown-tigeros",
+            "-fuse-ld=lld",
+            "-nostdlib",
+            "-shared",
+            pic_object.to_str().unwrap(),
+            "-o",
+            shared_object.to_str().unwrap(),
+        ],
+        None,
+    )?;
+    let is_shared = readobj().is_some_and(|readobj| {
+        run_tool(&readobj, &["--file-headers", shared_object.to_str().unwrap()], None)
+            .map(|(_, headers)| headers.contains("ET_DYN") || headers.contains("SharedObject"))
+            .unwrap_or(false)
+    });
+    report.check(
+        "shared library links as ELF DYN",
+        ok && link_ok && is_shared,
+        if link_ok { "the shared object is not ET_DYN" } else { link_out.lines().next().unwrap_or("") },
+    );
+
     let rust_spec = util::repo_root().join("userland/rust/x86_64-unknown-tigeros.json");
     let rust_native = std::fs::read_to_string(&rust_spec).unwrap_or_default();
     report.check(
@@ -181,7 +252,52 @@ pub fn run() -> Result<()> {
         report.check("Mozilla probe checkout exists", false, "build/ext/gecko-dev is absent");
     }
 
-    println!("TigerOS target acceptance: {} passed, {} failed", report.passed, report.failed);
+    // Artifacts of the long SpiderMonkey build: explicit PASS/FAIL/SKIP, never a
+    // silent success. A configured object directory must contain real objects.
+    let objdir = util::repo_root().join("build/ext/gecko-build");
+    if objdir.join("config.status").is_file() {
+        let config = std::fs::read_to_string(objdir.join("config.status")).unwrap_or_default();
+        report.check(
+            "SpiderMonkey configure completed for TigerOS",
+            config.contains("x86_64-unknown-tigeros"),
+            "config.status does not record the TigerOS target",
+        );
+        let objects = count_files(&objdir.join("js"), "o");
+        report.check("SpiderMonkey C++ objects compiled", objects > 0, "no object files under build/ext/gecko-build/js");
+        if objects > 0 {
+            println!("         {objects} SpiderMonkey object files");
+        }
+        let jsrust = util::repo_root().join("build/tigeros-sysroot/usr/lib/libjsrust.a");
+        if jsrust.is_file() {
+            report.check(
+                "jsrust staticlib built for the interim Rust std",
+                std::fs::read(&jsrust).map(|bytes| bytes.starts_with(b"!<arch>")).unwrap_or(false),
+                "libjsrust.a is not an ar archive",
+            );
+        } else {
+            report.skip("jsrust staticlib built for the interim Rust std", "no libjsrust.a in the sysroot yet");
+        }
+        let shell = ["dist/bin/js", "js/src/shell/js"].into_iter().map(|path| objdir.join(path)).find(|path| path.is_file());
+        match shell {
+            Some(shell) => report.check(
+                "SpiderMonkey js shell linked",
+                std::fs::read(&shell).map(|bytes| bytes.starts_with(b"\x7fELF")).unwrap_or(false),
+                "the shell is not an ELF image",
+            ),
+            None => report.skip("SpiderMonkey js shell linked", "no dist/bin/js or js/src/shell/js yet"),
+        }
+    } else {
+        for name in [
+            "SpiderMonkey configure completed for TigerOS",
+            "SpiderMonkey C++ objects compiled",
+            "jsrust staticlib built for the interim Rust std",
+            "SpiderMonkey js shell linked",
+        ] {
+            report.skip(name, "build/ext/gecko-build is absent");
+        }
+    }
+
+    println!("TigerOS target acceptance: {} passed, {} failed, {} skipped", report.passed, report.failed, report.skipped);
     if report.failed != 0 {
         return err("TigerOS target acceptance failed");
     }

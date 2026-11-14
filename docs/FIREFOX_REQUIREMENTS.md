@@ -166,12 +166,12 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | MOZ-001 | NSPR | `userland/ports/nspr` | Genuine NSPR 4.35 compiled and running: threads, locks, condvars, TLS, time, timers, file I/O, sockets, polling, errors | Not integrated into a Gecko build; no shared library | `userland/ports/nspr` | GUEST-VERIFIED | `nspr: SUMMARY pass=28 fail=0`, in `ctest` | Phase 5 build integration | 5 |
 | MOZ-002 | NSS / TLS for Gecko | — | No NSS | NSS build, freebl (SHA/AES/RSA/ECC), certificate store, trust database, PKCS#11, OCSP | — | MISSING | — | Phase 5; also needs entropy certification and file locking | 5 |
-| MOZ-003 | SpiderMonkey | `build/ext/gecko-dev` (2025-07-08 probe) | Modern `js/src` configure completes for `x86_64-unknown-tigeros`. Real SpiderMonkey objects were compiled by the patched TigerOS clang: 76 objects in the first build (including `Interpreter.o`), 21 after a later clean configure regenerated the build tree. Objects are ELF64 x86-64. No `js` shell link or guest execution yet | Full link, Rust/ICU components, `std::iostream`/localization, generated-export completeness, and guest execution. The final make currently stops in the Rust/cargo step or at a unified translation unit after configure state is regenerated | `toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch` | COMPILED ONLY | `cargo xtask firefox-target` (13/13), Mozilla configure, `make -C js/src` object count | Modern SM needs the native Rust target, iostream/localization support (currently guarded in Mozilla), and a complete build export | 5 |
+| MOZ-003 | SpiderMonkey | `build/ext/gecko-dev` (2025-07-08 probe) | Modern `js/src` configure completes for `x86_64-unknown-tigeros`. A prebuilt `libjsrust.a` (10.1 MB) was built from the interim TigerOS Rust std and installed in the sysroot; the probe compiles 83 real SpiderMonkey objects with the patched clang (ELF64 x86-64), then stops at `wasm/WasmSignalHandlers.cpp` because TigerOS signals deliver `void(int)` handlers without `SA_SIGINFO`, `siginfo_t` or `ucontext_t`. No `js` shell link or guest execution | A real `SA_SIGINFO`/`ucontext_t` signal ABI (or an honest no-signal-handler WASM backend), the remaining objects, libc++ localization/iostream support, and the final link | `toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch` | COMPILED ONLY | `cargo xtask firefox-target`, Mozilla configure, `make -C js/src` object count, jsrust build | Modern SM needs the native Rust target, the signal-frame ABI extension, iostream/localization support, and complete object compilation before linking | 5 |
 | MOZ-004 | Gecko platform/XPCOM | — | Nothing | XPCOM, widget backend for TigerGlass, compositor integration, prefs, profile service | — | MISSING | — | — | 5, 6 |
 | MOZ-005 | Necko | — | — | Mozilla's networking layer over NSPR/NSS sockets | — | MISSING | — | — | 5, 6 |
 | MOZ-006 | Rust-based Mozilla components (style, mp4parse, etc.) | — | — | Rust target + std + crate build | — | MISSING | — | Phase 2 Rust target | 5 |
 | MOZ-007 | ICU / Intl | — | — | ICU data, locale, Unicode collation | — | MISSING | — | Modern Firefox requires ICU | 5 |
-| MOZ-008 | Mozilla build system adaptation | `toolchain/mozilla/0001-tigeros-target.patch`, `0002-spidermonkey-configure-and-ostream.patch` | `config.sub`, mozbuild `OS`/`Kernel` enums and compiler target checks know TigerOS; `js/src/configure` completes with a TigerOS sysroot and no Linux/FreeBSD identity. The probe disables Rust explicitly rather than claiming a native Rust target | Remaining configure checks, generated-export completeness, Rust target, link and runtime integration | `toolchain/mozilla` | CONFIGURED | `cargo xtask firefox-target` (13/13); `sh build/gecko-configure.sh` | Rust components cannot build until the native TigerOS `std`/PAL exists; iostream/localization gaps remain | 6 |
+| MOZ-008 | Mozilla build system adaptation | `toolchain/mozilla/0001-tigeros-target.patch`, `0002-spidermonkey-configure-and-ostream.patch` | `config.sub`, mozbuild `OS`/`Kernel` enums and compiler target checks know TigerOS; `js/src/configure` completes with a TigerOS sysroot and no Linux/FreeBSD identity. `--disable-rust` removes `js/src/rust` from the build graph and links the prebuilt sysroot `libjsrust.a`; a native Windows host-`nsinstall` launcher and Mozilla's `dist_include` installer complete the standalone build | Remaining configure checks, Rust target, link and runtime integration | `toolchain/mozilla` | CONFIGURED | `cargo xtask firefox-target` (13/13); `sh build/gecko-configure.sh`; 83 objects compiled | Rust components cannot build until the native TigerOS `std`/PAL exists; signal ABI and iostream/localization gaps remain | 6 |
 
 ## 10. Firefox compilation and desktop integration (phase 6)
 
@@ -251,14 +251,15 @@ runs. Fixes include `config.sub`, mozbuild `OS`/`Kernel` enums, the compiler's
 `__TigerOS__` check, zlib/pkg-config discovery, compiler runtime libraries and
 the TigerOS C++ header set.
 
-**SpiderMonkey objects — COMPILED ONLY.** The first build compiled 76 real
-`js/src` objects with the patched TigerOS clang, including an 11 MiB
-`Interpreter.o`; `llvm-readelf` reports ELF64, x86-64, relocatable objects. The
-build then reached the Rust/cargo step, which cannot run because the native Rust
-PAL does not exist. A later clean configure regenerated the object directory; a
-partial rebuild produced 21 objects and stopped at
-`Unified_cpp_js_src22.o` without a compiler diagnostic. No `js` shell was linked
-and no Mozilla code has run in the guest. This row is **not** a SpiderMonkey port.
+**SpiderMonkey objects — COMPILED ONLY.** With a prebuilt `libjsrust.a` from
+the interim TigerOS Rust std (10.1 MB) and the corrected header export, the
+build compiles 83 real `js/src` objects with the patched TigerOS clang
+(`llvm-readelf`: ELF64 x86-64 relocatable), including the large unified
+frontend/debugger translation units. It then stops in
+`wasm/WasmSignalHandlers.cpp`: TigerOS delivers signals as `void(int)` handlers
+and has no `SA_SIGINFO`, `siginfo_t` or `ucontext_t`, so SpiderMonkey cannot
+inspect or rewrite the interrupted register state. No `js` shell was linked and
+no Mozilla code has run in the guest. This row is **not** a SpiderMonkey port.
 
 **Runtime/API work required by real compilation.** Added `grp.h`, `pwd.h`,
 `utime.h`, wide-character strings and ASCII conversions, `swprintf`, `tzset`,
