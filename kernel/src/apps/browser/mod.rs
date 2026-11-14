@@ -302,6 +302,12 @@ impl Browser {
         self.start_page(url, None, push_history, 0);
     }
 
+    /// A web page may not steer the browser to the local filesystem. Local
+    /// pages and the address bar can still open `file:` URLs.
+    fn may_open(from: &Url, to: &Url) -> bool {
+        !(matches!(from.scheme.as_str(), "http" | "https") && to.scheme == "file")
+    }
+
     fn start_page(&mut self, url: Url, body: Option<(String, Vec<u8>)>, push_history: bool, redirects: u8) {
         let now = 0;
         let tab = self.tab();
@@ -376,7 +382,7 @@ impl Browser {
                     && doc.attr(i, "rel").is_some_and(|r| r.to_ascii_lowercase().split_whitespace().any(|t| t == "stylesheet"))
                 {
                     if let Some(href) = doc.attr(i, "href").and_then(|h| url.join(h)) {
-                        if matches!(href.scheme.as_str(), "http" | "file") && sheets.len() < 6 {
+                        if matches!(href.scheme.as_str(), "http" | "https" | "file") && Self::may_open(&url, &href) && sheets.len() < 6 {
                             sheets.push(href);
                         }
                     }
@@ -762,6 +768,11 @@ impl Browser {
         self.active = at;
         if response.is_redirect() && fetch.redirects < MAX_REDIRECTS {
             if let Some(next) = response.header("location").and_then(|l| fetch.url.join(l)) {
+                if !Self::may_open(&fetch.url, &next) {
+                    self.fail(at, fetch, "Blocked a redirect to a local file");
+                    self.active = saved;
+                    return;
+                }
                 match fetch.purpose {
                     Purpose::Page { push_history } => {
                         // 301/302/303 turn a POST into a GET.
@@ -900,8 +911,12 @@ impl Browser {
             PointerKind::ButtonDown(Button::Middle) => {
                 if let Some(href) = self.link_at(p) {
                     if let Some(target) = self.tab().url.clone().and_then(|u| u.join(&href)) {
-                        self.new_tab(&target.to_text());
-                        ctx.invalidate();
+                        if self.tab().url.as_ref().is_none_or(|from| Self::may_open(from, &target)) {
+                            self.new_tab(&target.to_text());
+                            ctx.invalidate();
+                        } else {
+                            self.tab().status = String::from("A web page cannot open local files");
+                        }
                     }
                 }
             }
@@ -971,9 +986,10 @@ impl Browser {
             crate::log::info!("browser", "click link {href}");
             let target = self.tab().url.clone().and_then(|u| u.join(&href));
             match target {
-                Some(url) => {
+                Some(url) if self.tab().url.as_ref().is_none_or(|from| Self::may_open(from, &url)) => {
                     self.start_page(url, None, true, 0);
                 }
+                Some(_) => self.tab().status = String::from("A web page cannot open local files"),
                 None => self.tab().status = format!("Cannot open {href}"),
             }
         }
@@ -1075,6 +1091,10 @@ impl Browser {
         let action = doc.attr(form, "action").unwrap_or("").to_string();
         let Some(base) = tab.url.clone() else { return };
         let Some(mut target) = base.join(&action) else { return };
+        if !Self::may_open(&base, &target) {
+            self.tab().status = String::from("A web page cannot open local files");
+            return;
+        }
         target.fragment = None;
         if post {
             self.start_page(target, Some((String::from("application/x-www-form-urlencoded"), query.into_bytes())), true, 0);
@@ -1770,6 +1790,17 @@ mod hostile_input_tests {
             close.push_str("</i></b></span>");
         }
         exercise_html("span b i { color: red }", &format!("{open}x{close}"));
+    }
+
+    #[test]
+    fn web_pages_cannot_open_local_files() {
+        let web = url::Url::parse("http://example.com/").expect("web");
+        let secure = url::Url::parse("https://example.com/").expect("secure");
+        let local = url::Url::parse("file:///etc/passwd").expect("local");
+        assert!(!super::Browser::may_open(&web, &local));
+        assert!(!super::Browser::may_open(&secure, &local));
+        assert!(super::Browser::may_open(&local, &local));
+        assert!(super::Browser::may_open(&web, &web));
     }
 
     #[test]
