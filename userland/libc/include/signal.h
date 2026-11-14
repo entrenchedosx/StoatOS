@@ -26,6 +26,75 @@ typedef int sig_atomic_t;
 typedef unsigned long sigset_t;
 typedef void (*sighandler_t)(int);
 
+/* Register indices in mcontext_t, matching the kernel's signal frame. */
+enum {
+    REG_R8 = 0,
+    REG_R9,
+    REG_R10,
+    REG_R11,
+    REG_R12,
+    REG_R13,
+    REG_R14,
+    REG_R15,
+    REG_RDI,
+    REG_RSI,
+    REG_RBP,
+    REG_RBX,
+    REG_RDX,
+    REG_RAX,
+    REG_RCX,
+    REG_RSP,
+    REG_RIP,
+    REG_EFL,
+    REG_CSGSFS,
+    REG_ERR,
+    REG_TRAPNO,
+    REG_OLDMASK,
+    REG_CR2,
+};
+
+typedef struct {
+    unsigned long gregs[23];
+} mcontext_t;
+
+typedef struct {
+    void *ss_sp;
+    int ss_flags;
+    unsigned long ss_size;
+} stack_t;
+
+typedef struct ucontext_t {
+    unsigned long uc_flags;
+    struct ucontext_t *uc_link;
+    stack_t uc_stack;
+    mcontext_t uc_mcontext;
+    sigset_t uc_sigmask;
+} ucontext_t;
+
+typedef struct siginfo {
+    int si_signo;
+    int si_errno;
+    int si_code;
+    int __pad0;
+    union {
+        int __pad[28];
+        struct {
+            void *si_addr;
+        } _sigfault;
+    } _sifields;
+} siginfo_t;
+
+#define si_addr _sifields._sigfault.si_addr
+
+#define SI_USER 0
+#define SEGV_MAPERR 1
+#define SEGV_ACCERR 2
+#define ILL_ILLOPC 2
+#define FPE_INTDIV 1
+#define BUS_ADRALN 1
+
+typedef void (*siginfo_handler_t)(int, siginfo_t *, void *);
+
 #define SIGHUP 1
 #define SIGINT 2
 #define SIGQUIT 3
@@ -53,14 +122,19 @@ typedef void (*sighandler_t)(int);
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
 
-/* sa_flags accepted by sigaction(). sa_restorer is accepted for source
- * compatibility but the kernel supplies its own read-only return trampoline. */
+/* sa_flags accepted by sigaction(). SA_SIGINFO selects the three-argument
+ * sa_sigaction form with siginfo_t and ucontext_t. sa_restorer is accepted for
+ * source compatibility but the kernel supplies its own return trampoline. */
+#define SA_SIGINFO 0x00000004
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
 #define SA_RESTART 0x10000000
 
 struct sigaction {
-    sighandler_t sa_handler;
+    union {
+        sighandler_t sa_handler;
+        siginfo_handler_t sa_sigaction;
+    };
     sigset_t sa_mask;
     unsigned long sa_flags;
     void (*sa_restorer)(void);

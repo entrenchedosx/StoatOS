@@ -20,6 +20,7 @@
 #include "check.h"
 
 static volatile sig_atomic_t handled;
+static volatile sig_atomic_t info_seen;
 static unsigned char *repair_page;
 
 static void record(int number)
@@ -32,6 +33,15 @@ static void repair(int number)
     handled = number;
     if (repair_page) {
         mprotect(repair_page, 4096, PROT_READ | PROT_WRITE);
+    }
+}
+
+static void info_handler(int number, siginfo_t *info, void *context)
+{
+    ucontext_t *uc = context;
+    if (number == SIGUSR2 && info && info->si_signo == SIGUSR2 && info->si_code >= 0 && uc &&
+        uc->uc_mcontext.gregs[REG_RIP] != 0 && uc->uc_mcontext.gregs[REG_RSP] != 0) {
+        info_seen = 1;
     }
 }
 
@@ -58,6 +68,15 @@ static void check_masking(void)
     CHECK(signal(SIGUSR2, SIG_IGN) == SIG_DFL);
     CHECK(raise(SIGUSR2) == 0);
     CHECK(handled == 0);
+
+    /* SA_SIGINFO delivers siginfo_t and a writable ucontext_t. */
+    struct sigaction info = {0};
+    info.sa_sigaction = info_handler;
+    info.sa_flags = SA_SIGINFO | SA_NODEFER;
+    CHECK(sigaction(SIGUSR2, &info, NULL) == 0);
+    info_seen = 0;
+    CHECK(raise(SIGUSR2) == 0);
+    CHECK(info_seen == 1);
 
     struct sigaction action = {.sa_handler = record, .sa_mask = 0, .sa_flags = 0};
     CHECK(sigaction(SIGKILL, &action, NULL) == -1 && errno == EINVAL);
@@ -154,6 +173,6 @@ int main(int argc, char **argv)
     check_fault_handler();
     check_register_restore();
     check_child_exit_signal();
-    printf("sigtest PASS handlers, masks, SIGSEGV repair, SIGCHLD\n");
+    printf("sigtest PASS handlers, masks, SA_SIGINFO, SIGSEGV repair, SIGCHLD\n");
     return 0;
 }

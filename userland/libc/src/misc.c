@@ -1,6 +1,8 @@
 /* strerror, the "C" locale and getopt. Signal calls live in signal.c. */
 #include "internal.h"
+#include <libgen.h>
 #include <locale.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <grp.h>
@@ -244,4 +246,77 @@ int getopt(int argc, char *const argv[], const char *options)
         position = 1;
     }
     return c;
+}
+
+long syscall(long number, ...)
+{
+    va_list arguments;
+    va_start(arguments, number);
+    long a = va_arg(arguments, long);
+    long b = va_arg(arguments, long);
+    long c = va_arg(arguments, long);
+    long d = va_arg(arguments, long);
+    long e = va_arg(arguments, long);
+    long f = va_arg(arguments, long);
+    va_end(arguments);
+    long result = tiger_syscall6(number, a, b, c, d, e, f);
+    if (result < 0) {
+        errno = (int)-result;
+        return -1;
+    }
+    return result;
+}
+
+char *basename(char *path)
+{
+    if (!path || !*path) {
+        return (char *)".";
+    }
+    char *end = path + strlen(path);
+    while (end > path && end[-1] == '/') {
+        end--;
+    }
+    if (end == path) {
+        return (char *)"/";
+    }
+    char *last = NULL;
+    for (char *p = path; p < end; p++) {
+        if (*p == '/') {
+            last = p;
+        }
+    }
+    *end = '\0';
+    return last ? last + 1 : path;
+}
+
+char *dirname(char *path)
+{
+    if (!path || !*path) {
+        return (char *)".";
+    }
+    char *end = path + strlen(path);
+    while (end > path && end[-1] == '/') {
+        end--;
+    }
+    if (end == path) {
+        return (char *)"/";
+    }
+    *end = '\0';
+    char *last = NULL;
+    for (char *p = path; p < end; p++) {
+        if (*p == '/') {
+            last = p;
+        }
+    }
+    if (!last) {
+        return (char *)".";
+    }
+    while (last > path && last[-1] == '/') {
+        last--;
+    }
+    if (last == path) {
+        return (char *)"/";
+    }
+    *last = '\0';
+    return path;
 }

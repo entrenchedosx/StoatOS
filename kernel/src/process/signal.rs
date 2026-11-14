@@ -51,9 +51,34 @@ pub const SIGSTOP: u32 = 19;
 pub const SIG_DFL: u64 = 0;
 pub const SIG_IGN: u64 = 1;
 
+pub const SA_SIGINFO: u32 = 0x0000_0004;
 pub const SA_NODEFER: u32 = 0x4000_0000;
 pub const SA_RESETHAND: u32 = 0x8000_0000;
 pub const SA_RESTART: u32 = 0x1000_0000;
+
+// Register indices in the user-visible ucontext_t, shared with libc's
+// <signal.h>. They follow the SysV x86-64 signal-context order.
+const REG_R8: usize = 0;
+const REG_R9: usize = 1;
+const REG_R10: usize = 2;
+const REG_R11: usize = 3;
+const REG_R12: usize = 4;
+const REG_R13: usize = 5;
+const REG_R14: usize = 6;
+const REG_R15: usize = 7;
+const REG_RDI: usize = 8;
+const REG_RSI: usize = 9;
+const REG_RBP: usize = 10;
+const REG_RBX: usize = 11;
+const REG_RDX: usize = 12;
+const REG_RAX: usize = 13;
+const REG_RCX: usize = 14;
+const REG_RSP: usize = 15;
+const REG_RIP: usize = 16;
+const REG_EFL: usize = 17;
+const REG_CSGSFS: usize = 18;
+const REG_ERR: usize = 19;
+const REG_TRAPNO: usize = 20;
 
 /// Marks a frame written by [`deliver`]. A value a process invents is rejected
 /// exactly like a damaged one.
@@ -87,11 +112,123 @@ impl SignalState {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+struct MContext {
+    gregs: [u64; 23],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct StackT {
+    ss_sp: u64,
+    ss_flags: i32,
+    _pad: i32,
+    ss_size: u64,
+}
+
+/// User-visible `ucontext_t`, laid out identically in libc <signal.h>.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UContext {
+    uc_flags: u64,
+    uc_link: u64,
+    uc_stack: StackT,
+    uc_mcontext: MContext,
+    uc_sigmask: u64,
+}
+
+impl UContext {
+    fn capture(frame: &TrapFrame, mask: u64) -> Self {
+        let mut gregs = [0u64; 23];
+        gregs[REG_R8] = frame.r8;
+        gregs[REG_R9] = frame.r9;
+        gregs[REG_R10] = frame.r10;
+        gregs[REG_R11] = frame.r11;
+        gregs[REG_R12] = frame.r12;
+        gregs[REG_R13] = frame.r13;
+        gregs[REG_R14] = frame.r14;
+        gregs[REG_R15] = frame.r15;
+        gregs[REG_RDI] = frame.rdi;
+        gregs[REG_RSI] = frame.rsi;
+        gregs[REG_RBP] = frame.rbp;
+        gregs[REG_RBX] = frame.rbx;
+        gregs[REG_RDX] = frame.rdx;
+        gregs[REG_RAX] = frame.rax;
+        gregs[REG_RCX] = frame.rcx;
+        gregs[REG_RSP] = frame.rsp;
+        gregs[REG_RIP] = frame.rip;
+        gregs[REG_EFL] = frame.rflags;
+        gregs[REG_CSGSFS] = frame.cs;
+        gregs[REG_ERR] = frame.error_code;
+        Self {
+            uc_flags: 0,
+            uc_link: 0,
+            uc_stack: StackT { ss_sp: 0, ss_flags: 0, _pad: 0, ss_size: 0 },
+            uc_mcontext: MContext { gregs },
+            uc_sigmask: mask,
+        }
+    }
+
+    /// Applies the register edits a SA_SIGINFO handler made to its context.
+    /// Selectors and the stack segment remain the kernel-validated ones.
+    fn apply(&self, frame: &mut TrapFrame) {
+        let gregs = &self.uc_mcontext.gregs;
+        frame.r8 = gregs[REG_R8];
+        frame.r9 = gregs[REG_R9];
+        frame.r10 = gregs[REG_R10];
+        frame.r11 = gregs[REG_R11];
+        frame.r12 = gregs[REG_R12];
+        frame.r13 = gregs[REG_R13];
+        frame.r14 = gregs[REG_R14];
+        frame.r15 = gregs[REG_R15];
+        frame.rdi = gregs[REG_RDI];
+        frame.rsi = gregs[REG_RSI];
+        frame.rbp = gregs[REG_RBP];
+        frame.rbx = gregs[REG_RBX];
+        frame.rdx = gregs[REG_RDX];
+        frame.rax = gregs[REG_RAX];
+        frame.rcx = gregs[REG_RCX];
+        frame.rsp = gregs[REG_RSP];
+        frame.rip = gregs[REG_RIP];
+        frame.rflags = gregs[REG_EFL];
+    }
+}
+
+/// Linux-compatible 128-byte `siginfo_t` prefix. The fault address is present
+/// for handlers that inspect it, but the kernel currently records zero because
+/// trap delivery does not retain CR2 (documented limitation).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Siginfo {
+    signo: i32,
+    err: i32,
+    code: i32,
+    pad: i32,
+    addr: u64,
+    rest: [u64; 13],
+}
+
+impl Siginfo {
+    fn new(signal: u32) -> Self {
+        let code = match signal {
+            SIGILL => 2,  // ILL_ILLOPC
+            SIGSEGV => 1, // SEGV_MAPERR
+            SIGBUS => 1,  // BUS_ADRALN
+            SIGFPE => 1,  // FPE_INTDIV
+            _ => 0,       // SI_USER
+        };
+        Self { signo: signal as i32, err: 0, code, pad: 0, addr: 0, rest: [0; 13] }
+    }
+}
+
+#[repr(C)]
 struct SignalFrame {
     magic: u64,
     frame: TrapFrame,
     blocked: u64,
     signal: u64,
+    siginfo: Siginfo,
+    ucontext: UContext,
 }
 
 /// What happened when pending signals were examined.
@@ -158,7 +295,7 @@ pub fn install(s: &mut Scheduler, leader: usize, signal: u32, handler: u64, mask
     if !(1..=31).contains(&signal) || matches!(signal, SIGKILL | SIGSTOP) {
         return Err(-22);
     }
-    if flags & !(SA_NODEFER | SA_RESETHAND | SA_RESTART) != 0 {
+    if flags & !(SA_SIGINFO | SA_NODEFER | SA_RESETHAND | SA_RESTART) != 0 {
         return Err(-22);
     }
     if handler != SIG_DFL && handler != SIG_IGN {
@@ -306,8 +443,14 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
             if !space.validate(base, total, true) {
                 true
             } else {
-                let signal_frame =
-                    SignalFrame { magic: MAGIC, frame: saved, blocked: s.tasks[leader].signals.blocked, signal: u64::from(signal) };
+                let signal_frame = SignalFrame {
+                    magic: MAGIC,
+                    frame: saved,
+                    blocked: s.tasks[leader].signals.blocked,
+                    signal: u64::from(signal),
+                    siginfo: Siginfo::new(signal),
+                    ucontext: UContext::capture(&saved, s.tasks[leader].signals.blocked),
+                };
                 // SAFETY: `signal_frame` is a plain sequence of u64 fields; reading
                 // it as exactly `FRAME_BYTES` bytes is in bounds and has no padding.
                 let bytes = unsafe { core::slice::from_raw_parts((&signal_frame as *const SignalFrame).cast::<u8>(), FRAME_BYTES) };
@@ -322,9 +465,15 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
 
         frame.rip = action.handler;
         // The handler is entered as if by `call`: rsp points at the trampoline
-        // return address, just below the frame.
+        // return address, just below the frame. SA_SIGINFO handlers also receive
+        // pointers to the frame's siginfo_t and ucontext_t.
         frame.rsp = base;
         frame.rdi = u64::from(signal);
+        if action.flags & SA_SIGINFO != 0 {
+            let frame_base = base + 8;
+            frame.rsi = frame_base + core::mem::offset_of!(SignalFrame, siginfo) as u64;
+            frame.rdx = frame_base + core::mem::offset_of!(SignalFrame, ucontext) as u64;
+        }
         frame.rax = 0;
         frame.rflags &= !(1 << 10); // clear DF
         frame.rflags |= 0x2;
@@ -379,6 +528,9 @@ pub fn sigreturn(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Resul
         return Err(-22);
     }
     let mut restored = saved.frame;
+    // A SA_SIGINFO handler may change registers (for example to resume at a
+    // recovery PC); apply the user-visible context before revalidating it.
+    saved.ucontext.apply(&mut restored);
     // Keep only arithmetic and condition flags: IOPL, NT, VM, AC, RF and TF are
     // never taken from a user frame.
     restored.rflags = 0x202 | (restored.rflags & 0x8d5);
