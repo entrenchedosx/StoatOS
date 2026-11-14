@@ -26,7 +26,8 @@ typedef unsigned long pthread_t;
 
 typedef struct {
     int __detach;
-    size_t __stack_size; /* 0: the kernel's 64 KiB stack */
+    size_t __stack_size;  /* 0: the kernel's 64 KiB stack */
+    void *__stack_base;   /* filled by pthread_getattr_np for the target thread */
 } pthread_attr_t;
 
 #define PTHREAD_CREATE_JOINABLE 0

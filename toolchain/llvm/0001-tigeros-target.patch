@@ -60,7 +60,7 @@ index 04608649a..129f60a78 100644
  template <typename Target>
  class LLVM_LIBRARY_VISIBILITY ManagarmTargetInfo : public OSTargetInfo<Target> {
 diff --git a/clang/lib/Driver/Driver.cpp b/clang/lib/Driver/Driver.cpp
-index eb3f9cbea..89ba07221 100644
+index eb3f9cbea..3adbc04a1 100644
 --- a/clang/lib/Driver/Driver.cpp
 +++ b/clang/lib/Driver/Driver.cpp
 @@ -6883,6 +6883,11 @@ const ToolChain &Driver::getToolChain(const ArgList &Args,
@@ -68,13 +68,53 @@ index eb3f9cbea..89ba07221 100644
        TC = std::make_unique<toolchains::Managarm>(*this, Target, Args);
        break;
 +    case llvm::Triple::TigerOS:
-+      // TigerOS is an ELF platform with its own sysroot and runtime; the
-+      // generic ELF toolchain keeps host Linux library paths out of the link.
-+      TC = std::make_unique<toolchains::Generic_ELF>(*this, Target, Args);
++      // TigerOS is an ELF platform with its own sysroot and runtime; there is
++      // no host gcc driver, so link directly through ld.lld/ld.
++      TC = std::make_unique<toolchains::TigerOS>(*this, Target, Args);
 +      break;
      case llvm::Triple::Solaris:
        TC = std::make_unique<toolchains::Solaris>(*this, Target, Args);
        break;
+diff --git a/clang/lib/Driver/ToolChains/Gnu.cpp b/clang/lib/Driver/ToolChains/Gnu.cpp
+index cb6a9b242..26ffea098 100644
+--- a/clang/lib/Driver/ToolChains/Gnu.cpp
++++ b/clang/lib/Driver/ToolChains/Gnu.cpp
+@@ -3470,6 +3470,13 @@ Generic_GCC::TranslateArgs(const llvm::opt::DerivedArgList &Args,
+   return DAL;
+ }
+ 
++void TigerOS::anchor() {}
++
++Tool *TigerOS::buildLinker() const {
++  // The system has ld.lld (or ld); there is no gcc driver to delegate to.
++  return new tools::gnutools::Linker(*this);
++}
++
+ void Generic_ELF::anchor() {}
+ 
+ void Generic_ELF::addClangTargetOptions(const ArgList &DriverArgs,
+diff --git a/clang/lib/Driver/ToolChains/Gnu.h b/clang/lib/Driver/ToolChains/Gnu.h
+index 5fe143b4a..71643e5e9 100644
+--- a/clang/lib/Driver/ToolChains/Gnu.h
++++ b/clang/lib/Driver/ToolChains/Gnu.h
+@@ -451,6 +451,17 @@ public:
+   virtual void addExtraOpts(llvm::opt::ArgStringList &CmdArgs) const {}
+ };
+ 
++class LLVM_LIBRARY_VISIBILITY TigerOS : public Generic_ELF {
++  virtual void anchor();
++
++public:
++  TigerOS(const Driver &D, const llvm::Triple &Triple,
++         const llvm::opt::ArgList &Args)
++      : Generic_ELF(D, Triple, Args) {}
++
++  Tool *buildLinker() const override;
++};
++
+ } // end namespace toolchains
+ } // end namespace driver
+ } // end namespace clang
 diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
 index 9c83abeeb..8837cb559 100644
 --- a/llvm/include/llvm/TargetParser/Triple.h

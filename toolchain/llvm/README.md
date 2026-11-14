@@ -33,8 +33,12 @@ Apply the target patch after checking out the pinned commit:
   where x86-64 supports it. It deliberately does not define `__linux__` or
   `__FreeBSD__`.
 - `clang/lib/Basic/Targets.cpp`: selects `TigerOSTargetInfo<X86_64TargetInfo>`.
-- `clang/lib/Driver/Driver.cpp`: selects the generic ELF toolchain so host Linux
-  library paths are not injected into a TigerOS link.
+- `clang/lib/Driver/Driver.cpp`: selects the `TigerOS` toolchain.
+- `clang/lib/Driver/ToolChains/Gnu.h` / `Gnu.cpp`: defines `TigerOS :
+  Generic_ELF` with its own anchor and `buildLinker()` using the GNU tools'
+  `Linker` directly, because there is no host gcc driver to delegate to. This
+  keeps host Linux driver behaviour out of a TigerOS link while preserving the
+  ELF sysroot and `ld.lld` path.
 
 The target keeps the System V x86-64 ABI, ELF object format, DWARF exception
 metadata, TLS, PIE-capable code generation and the normal C++ RTTI/exception
@@ -49,12 +53,12 @@ scripts under `build/` were used for the reproducible local build:
 
     call vcvars64.bat
     cmake -S build/ext/llvm-runtimes/llvm -B build/llvm-build -G Ninja \
-      -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS=clang \
+      -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS="clang;lld" \
       -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_ENABLE_ASSERTIONS=OFF \
       -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
       -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
       -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DLLVM_ENABLE_DIA_SDK=OFF
-    cmake --build build/llvm-build --target clang -- -j 8
+    cmake --build build/llvm-build --target clang lld -- -j 8
 
 The patched compiler is `build/llvm-build/bin/clang.exe`. It is intentionally
 outside tracked source and must not be added to the base initramfs.

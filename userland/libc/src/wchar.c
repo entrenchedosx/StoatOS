@@ -165,7 +165,13 @@ size_t wcscspn(const wchar_t *s, const wchar_t *reject)
 
 int wcwidth(wchar_t c)
 {
-    return c ? 1 : 0;
+    if (c == 0) {
+        return 0;
+    }
+    if (c < 0x20 || (c >= 0x7f && c < 0xa0)) {
+        return -1;
+    }
+    return 1;
 }
 
 wint_t btowc(int c)
@@ -265,14 +271,15 @@ int swprintf(wchar_t *s, size_t n, const wchar_t *format, ...)
     if (len < 0) {
         return -1;
     }
+    size_t produced = (size_t)len < sizeof(out) ? (size_t)len : sizeof(out) - 1;
     size_t i = 0;
-    for (; i < (size_t)len && i + 1 < n; i++) {
+    for (; i < produced && i + 1 < n; i++) {
         s[i] = (unsigned char)out[i];
     }
     if (n) {
         s[i] = 0;
     }
-    return len;
+    return (int)i;
 }
 
 /* The numeric conversions below accept ASCII digits only (the C locale). */
@@ -349,12 +356,26 @@ double wcstod(const wchar_t *s, wchar_t **end)
 
 float wcstof(const wchar_t *s, wchar_t **end)
 {
-    return (float)wcstod(s, end);
+    char buf[128];
+    char *e;
+    wide_to_ascii(s, buf, sizeof(buf));
+    float v = strtof(buf, &e);
+    if (end) {
+        *end = (wchar_t *)s + (e - buf);
+    }
+    return v;
 }
 
 long double wcstold(const wchar_t *s, wchar_t **end)
 {
-    return (long double)wcstod(s, end);
+    char buf[128];
+    char *e;
+    wide_to_ascii(s, buf, sizeof(buf));
+    long double v = strtold(buf, &e);
+    if (end) {
+        *end = (wchar_t *)s + (e - buf);
+    }
+    return v;
 }
 
 size_t wcsrtombs(char *dst, const wchar_t **src, size_t len, mbstate_t *ps)

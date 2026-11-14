@@ -46,14 +46,11 @@ fn run_tool(program: &Path, args: &[&str], stdin: Option<&str>) -> Result<(bool,
 fn candidate_clang() -> Option<PathBuf> {
     let root = util::repo_root();
     let mut candidates = Vec::new();
-    if let Ok(value) = std::env::var("TIGEROS_TIGEROS_CLANG") {
+    if let Ok(value) = std::env::var("TIGEROS_CLANG") {
         candidates.push(PathBuf::from(value));
     }
     candidates.push(root.join("build/llvm-build/bin/clang.exe"));
     candidates.push(root.join("build/llvm-build/bin/clang"));
-    if let Ok(value) = std::env::var("TIGEROS_CLANG") {
-        candidates.push(PathBuf::from(value));
-    }
     candidates.into_iter().find(|p| p.is_file())
 }
 
