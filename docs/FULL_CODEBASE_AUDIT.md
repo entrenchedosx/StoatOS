@@ -244,6 +244,60 @@ consume-and-refill between two scans; SIGPIPE on pipe-reader close, ENOTCONN vs
 EPIPE matrix, process exit while in epoll_wait and epoll create/destroy under memory
 pressure have no dedicated new tests.
 
+# Pass 3 (security and hostile-input sweep)
+
+Starting commit `07d69a4`; this pass targeted kernel memory-safety,
+check-then-act races, parser arithmetic on untrusted browser input, and sandbox
+information exposure. It is still a partial review, not a claim that the tree is
+free of defects.
+
+## Confirmed and fixed
+
+| ID | Severity | Defect | Fix and evidence |
+| --- | --- | --- | --- |
+| P3-1 | High | Repeated `fork` COW reference accounting was wrong: every child incremented leaves that were already COW, while the parent did not increment its own copy. Repeated forks leaked frames and could free a frame still referenced by another address space. | `mark_cow_tree`/`mark_cow_level` now distinguish the parent mapping from the cloned child; only the child takes an extra reference for each cloned leaf. `forktest` adds 24 repeated forks and checks the free-frame delta; `ff-stress` also passes. |
+| P3-2 | Medium | `open(O_TRUNC)` checked `page_cache::mapped()` in the syscall path and truncated later in the filesystem worker. An `mmap` between the check and the job left stale cached data past the new EOF. | The filesystem operation now claims the cache path with `begin_exclusive` before truncating, so mapping and truncation cannot interleave. `cachetest` adds an `O_TRUNC`-while-mapped rejection check. |
+| P3-3 | High | `SCM_RIGHTS` parsing accepted a hostile `cmsg_len` near `SIZE_MAX`; the wrapped end passed the bounds check and the kernel panicked in a slice. | `parse_rights` uses checked addition and rejects lengths below the header size or past the buffer. `fdpass` sends `cmsg_len = (size_t)-1` and requires `EINVAL`. |
+| P3-4 | Medium | `shm_open(O_WRONLY)` opened the object `O_RDWR`, silently granting read access and allowing read-only checks to be bypassed. | `shm_open_call` preserves the requested access mode. `shmtest` verifies that a write-only object refuses reads and `mmap(PROT_READ)`. |
+| P3-5 | High | The browser's chunked-response decoder computed `at + size + 2` and `out.len() + size` with attacker-controlled `usize` values. A large chunk size could wrap, pass the bounds test, and panic the kernel. | Both additions are checked, the body end is validated, and output capacity uses `try_reserve`; a host regression feeds `ffffffffffffffff` as a chunk size. |
+| P3-6 | Medium | CSS selector parsing decremented its bracket depth on a stray `]`, and declaration parsing did the same on a stray `)`. Hostile stylesheet text could panic the kernel through integer underflow. | Selector depth rejects an unmatched close; declaration depth uses `saturating_sub`. A host regression parses both malformed forms. |
+| P3-7 | Medium | CSS lengths accepted `NaN`/infinity and values large enough that layout arithmetic could overflow `i32`; text measurement summed advances in `u32` and could panic on a multi-megabyte run. | Lengths are finite and bounded, layout rounds are clamped, and font width/`fit` use saturating arithmetic. Host tests cover non-finite CSS lengths and an overflowing text run. |
+| P3-8 | High | Page-controlled URLs could contain CR/LF in the host or path, which were emitted verbatim into the HTTP request line and headers (request/header injection). | URL parsing and relative resolution reject control characters in hosts and request targets; a host regression attempts CR/LF injection through a link and the address bar. |
+| P3-9 | Medium | A restricted process could read the full host process table (`PS`) and every graphical application's `GUI_TEXT` status, exposing unrelated process names, memory use and status text. | `PS` and `PROCESS_MESSAGES` now return only the caller's own process/status when a sandbox policy is active. `ff-sandbox` adds `process-info-isolated`, and the guest suite remains green. |
+
+## Test reliability repairs
+
+* `ff-ipc` counted processes while its deliberate crash child was free to exit.
+  The child now waits for one byte from the parent; the parent counts the table
+  and then releases it, making the three-process assertion deterministic.
+* `ff-sandbox` created short-lived threads and expected the kernel's live-thread
+  quota to trip. The threads now hold until all creation attempts finish, so the
+  limit is reached deterministically before they exit.
+
+## Verification actually run
+
+| Check | Result |
+| --- | --- |
+| `cargo xtask cbuild` | pass |
+| `cargo xtask lint` (formatting, host crates, kernel, legacy desktop, userspace) | pass |
+| `cargo xtask test` (host unit tests, including new browser/font regressions) | pass |
+| `cargo xtask ctest` (two QEMU boots) | pass, 63 checks, 0 failures |
+| `cargo xtask firefox-foundation` | pass, 24 checks, 0 failures |
+| `cargo xtask firefox-runtime` | pass, 129 checks, 0 failures |
+| `cargo xtask firefox-target` | pass, 13/13 (run before this pass; unchanged target metadata) |
+
+## Remaining security limitations (not fixed here)
+
+* Named `AF_UNIX` and named shared-memory objects remain global namespaces; a
+  restricted process that learns a name can open it without a per-handle grant.
+* `/sys/sandbox` is a global system-information file and still reports every
+  live process's class, root and memory use; it is not filtered by caller.
+* There is no syscall filter beyond the sandbox's fixed policy, no per-process
+  CPU-time limit, and no native Rust `std` PAL for Gecko.
+* No fuzzing or SMP run was performed. The 128 MiB base-boot configuration was
+  not rerun in this pass; the QEMU suites above used their existing 512 MiB and
+  1024 MiB guest configurations.
+
 ## Per-file ledger
 Inventory method: `*.rs` under kernel, crates, userspace, examples, xtask, tools
 (excluding target/build) plus `*.c/*.h/*.cpp` under userland. The earlier count of

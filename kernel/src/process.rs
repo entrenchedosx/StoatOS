@@ -1837,7 +1837,7 @@ fn shm_name(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
 /// returns a descriptor. `O_CREAT` uses `size`; an existing object keeps its
 /// size, and `O_EXCL` makes creation of an existing name fail with `EEXIST`.
 fn shm_open_call(s: &mut Scheduler, leader: usize, name_ptr: u64, name_len: u64, flags: u64, size: u64) -> Result<i64, i64> {
-    use tiger_protocol::abi::open::{O_CREAT, O_EXCL, O_RDONLY, O_RDWR};
+    use tiger_protocol::abi::open::{O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_WRONLY};
     let flags = u32::try_from(flags).map_err(|_| -22i64)?;
     if flags & !(O_CREAT | O_EXCL | 3) != 0 {
         return Err(-22);
@@ -1852,7 +1852,11 @@ fn shm_open_call(s: &mut Scheduler, leader: usize, name_ptr: u64, name_len: u64,
     } else {
         crate::memory::shm::open(&name)?
     };
-    let mode = if flags & 3 == O_RDONLY { O_RDONLY } else { O_RDWR };
+    let mode = match flags & 3 {
+        O_RDONLY => O_RDONLY,
+        O_WRONLY => O_WRONLY,
+        _ => O_RDWR,
+    };
     let Scheduler { files, tasks, .. } = s;
     let Some(table) = tasks[leader].fds.as_deref_mut() else {
         crate::memory::shm::release(id);
@@ -2297,8 +2301,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::with(|vfs| vfs.create_dir(&path)).map(|()| 0).map_err(fs_error))))
             }
             27 => {
+                // A restricted content process must not enumerate the host
+                // process table (names, parents, memory use). It may inspect
+                // itself; unrestricted tools still see every process.
+                let self_pid = s.tasks[leader].pid;
+                let restricted = s.tasks[leader].sandbox.is_some();
                 let mut text = "PID PPID STATE SWITCH PREEMPT FRAMES NAME\n".to_string();
-                for task in s.tasks.iter().filter(|t| t.leader) {
+                for task in s.tasks.iter().filter(|t| t.leader && (!restricted || t.pid == self_pid)) {
                     text += &format!(
                         "{} {} {:?} {} {} {} {}\n",
                         task.pid,
@@ -2465,8 +2474,14 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             42 => {
                 // Status lines published by graphical processes with GUI_TEXT:
                 // each record is the PID, a newline, the message, then 0x1E.
+                // Restricted processes only see their own status, not every
+                // graphical application's text.
+                let self_pid = s.tasks[leader].pid;
+                let restricted = s.tasks[leader].sandbox.is_some();
                 let mut text = String::new();
-                for task in s.tasks.iter().filter(|t| t.leader && !t.gui.is_empty() && !matches!(t.state, State::Terminated(_))) {
+                for task in s.tasks.iter().filter(|t| {
+                    t.leader && !t.gui.is_empty() && (!restricted || t.pid == self_pid) && !matches!(t.state, State::Terminated(_))
+                }) {
                     text += &format!("{}\n{}\u{1e}", task.pid, task.gui);
                 }
                 user_output(&s, a, b, text.as_bytes())

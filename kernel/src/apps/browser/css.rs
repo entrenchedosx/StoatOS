@@ -284,7 +284,14 @@ fn parse_selector(text: &str) -> Option<Selector> {
                 depth += 1;
                 start.get_or_insert(i);
             }
-            ']' => depth -= 1,
+            ']' => {
+                // A stray closing bracket in a selector must not wrap the depth
+                // counter or panic the kernel on hostile stylesheet text.
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
             c if depth > 0 => {
                 let _ = c;
             }
@@ -504,14 +511,14 @@ fn parse_into(text: &str, viewport_w: f32, rules: &mut Vec<Rule>) {
 
 pub fn parse_declarations(body: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut depth = 0;
+    let mut depth: i32 = 0;
     let mut start = 0;
     let bytes = body.as_bytes();
     let mut pieces: Vec<&str> = Vec::new();
     for (i, &b) in bytes.iter().enumerate() {
         match b {
             b'(' => depth += 1,
-            b')' => depth -= 1,
+            b')' => depth = depth.saturating_sub(1),
             b';' if depth <= 0 => {
                 pieces.push(&body[start..i]);
                 start = i + 1;
@@ -545,15 +552,25 @@ pub fn parse_length(value: &str, em: f32, rem: f32, vw: f32, vh: f32) -> Option<
     let split = value.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))?;
     let (number, unit) = value.split_at(split);
     let n: f32 = number.parse().ok()?;
+    // A stylesheet may contain `1e999px` or NaN. Keep every length finite and
+    // bounded so layout arithmetic cannot overflow on hostile CSS.
+    const MAX_LENGTH: f32 = 1_000_000.0;
+    if !n.is_finite() {
+        return None;
+    }
+    let n = n.clamp(-MAX_LENGTH, MAX_LENGTH);
+    let px = |value: f32| {
+        if value.is_finite() { Some(Len::Px(value.clamp(-MAX_LENGTH, MAX_LENGTH))) } else { None }
+    };
     Some(match unit {
-        "px" => Len::Px(n),
-        "em" => Len::Px(n * em),
-        "rem" => Len::Px(n * rem),
+        "px" => px(n)?,
+        "em" => px(n * em)?,
+        "rem" => px(n * rem)?,
         "%" => Len::Percent(n),
-        "pt" => Len::Px(n * 4.0 / 3.0),
-        "vw" => Len::Px(n * vw / 100.0),
-        "vh" => Len::Px(n * vh / 100.0),
-        "ex" => Len::Px(n * em / 2.0),
+        "pt" => px(n * 4.0 / 3.0)?,
+        "vw" => px(n * vw / 100.0)?,
+        "vh" => px(n * vh / 100.0)?,
+        "ex" => px(n * em / 2.0)?,
         _ => return None,
     })
 }
@@ -1081,6 +1098,8 @@ mod tests {
         assert_eq!(parse_length("2em", 10.0, 16.0, 800.0, 600.0), Some(Len::Px(20.0)));
         assert_eq!(parse_length("50%", 10.0, 16.0, 800.0, 600.0), Some(Len::Percent(50.0)));
         assert_eq!(parse_length("10vw", 10.0, 16.0, 800.0, 600.0), Some(Len::Px(80.0)));
+        assert_eq!(parse_length("NaNpx", 10.0, 16.0, 800.0, 600.0), None);
+        assert_eq!(parse_length("1e999px", 10.0, 16.0, 800.0, 600.0), None);
     }
 
     #[test]
@@ -1118,6 +1137,13 @@ mod tests {
         assert_eq!(sibling.color, Color::hex(0xff0000));
         let hover = style_of("<p>x</p>", "p:hover { color: red }", "p");
         assert_eq!(hover.color, Color::hex(0x000000));
+    }
+
+    #[test]
+    fn malformed_selectors_and_declarations_do_not_panic() {
+        assert!(parse_stylesheet("] { color: red }", 800.0).is_empty());
+        let rules = parse_stylesheet("p { color: red ) }", 800.0);
+        assert_eq!(rules.len(), 1);
     }
 
     #[test]

@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -95,6 +96,27 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
             failures++;
         } else {
             ok("sandbox-info");
+        }
+    }
+
+    /* The host process table is not part of a content process's world: it may
+     * inspect itself, but not enumerate the supervisor or unrelated programs. */
+    static char ps[4096];
+    long ps_length = tiger_syscall(TIGER_SYS_PROCESS_INFO_27, (long)ps, sizeof ps - 1, 0, 0);
+    if (ps_length <= 0) {
+        printf("FAIL process-info-isolated length=%ld\n", ps_length);
+        failures++;
+    } else {
+        ps[ps_length] = 0;
+        char own[32];
+        char parent_line[32];
+        snprintf(own, sizeof own, "%d ", (int)getpid());
+        snprintf(parent_line, sizeof parent_line, "\n%d ", parent);
+        if (!strstr(ps, own) || strstr(ps, parent_line)) {
+            printf("FAIL process-info-isolated\n");
+            failures++;
+        } else {
+            ok("process-info-isolated");
         }
     }
 
@@ -225,12 +247,19 @@ static int child_hog(void)
 static volatile int thread_counter;
 static pthread_mutex_t thread_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static volatile int hold_threads;
+
 static void *thread_body(void *argument)
 {
     (void)argument;
     pthread_mutex_lock(&thread_lock);
     thread_counter++;
     pthread_mutex_unlock(&thread_lock);
+    /* Keep every sibling alive until after the creation attempt, so the count
+     * of live threads (which is what the kernel limits) is deterministic. */
+    while (!hold_threads) {
+        sched_yield();
+    }
     return NULL;
 }
 
@@ -239,6 +268,7 @@ static int child_threads(void)
     pthread_t threads[16];
     int created = 0;
     int refused = 0;
+    hold_threads = 0;
     for (int i = 0; i < 16; i++) {
         int error = pthread_create(&threads[i], NULL, thread_body, NULL);
         if (error == 0) {
@@ -248,6 +278,7 @@ static int child_threads(void)
             break;
         }
     }
+    hold_threads = 1;
     for (int i = 0; i < created; i++) {
         pthread_join(threads[i], NULL);
     }

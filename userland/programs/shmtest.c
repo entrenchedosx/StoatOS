@@ -76,6 +76,15 @@ int main(int argc, char **argv)
     CHECK(mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, read_only, 0) == MAP_FAILED && errno == EACCES);
     CHECK(close(read_only) == 0);
 
+    /* O_WRONLY means write-only: read() and mmap() must not hand back the
+     * object through an access mode the caller did not request. */
+    int write_only = shm_open(NAME, O_WRONLY, 0);
+    CHECK(write_only >= 0);
+    char inaccessible = 0;
+    CHECK(read(write_only, &inaccessible, 1) == -1 && errno == EBADF);
+    CHECK(mmap(NULL, PAGE, PROT_READ, MAP_SHARED, write_only, 0) == MAP_FAILED && errno == EBADF);
+    CHECK(close(write_only) == 0);
+
     /* The child receives the shm descriptor as its fd 3. */
     char *arguments[] = {(char *)"/bin/c-shmtest.elf", (char *)"child", NULL};
     char *environment[] = {NULL};

@@ -76,8 +76,11 @@ impl FontFace {
 
     /// Width of `text` in whole pixels (rounded from the 26.6 sum).
     pub fn text_width(&self, text: &str) -> i32 {
-        let total: u32 = text.chars().map(|c| self.advance64(c)).sum();
-        ((total + 32) >> 6) as i32
+        // A text run from a web page or file is untrusted and can be megabytes
+        // long. Saturating here keeps measurement from panicking on overflow
+        // and keeps the result a valid (clamped) pixel width.
+        let total = text.chars().fold(0u32, |total, c| total.saturating_add(self.advance64(c)));
+        (total.saturating_add(32) >> 6).min(i32::MAX as u32) as i32
     }
 
     /// Cell width of a monospaced face (the advance of `M`, rounded).
@@ -94,8 +97,8 @@ impl FontFace {
     pub fn fit(&self, text: &str, max_width: i32) -> usize {
         let mut total = 0u32;
         for (i, c) in text.char_indices() {
-            total += self.advance64(c);
-            if ((total + 32) >> 6) as i32 > max_width {
+            total = total.saturating_add(self.advance64(c));
+            if (total.saturating_add(32) >> 6).min(i32::MAX as u32) as i32 > max_width {
                 return i;
             }
         }
@@ -108,7 +111,7 @@ impl FontFace {
             return String::from(text);
         }
         let dots = if self.glyph('…').ch == '…' as u32 { "…" } else { "..." };
-        let room = max_width - self.text_width(dots);
+        let room = max_width.saturating_sub(self.text_width(dots));
         if room <= 0 {
             return String::from(dots);
         }
@@ -216,6 +219,16 @@ mod tests {
         assert_eq!(f.text_width("a\tb"), f.text_width("a    b"), "tab is four spaces");
         // Larger sizes are wider.
         assert!(INTER_SEMIBOLD_20.text_width("Tiger") > w1);
+    }
+
+    #[test]
+    fn enormous_text_runs_do_not_overflow() {
+        let f = &INTER_REGULAR_13;
+        let advance = f.advance64('M').max(1);
+        let count = (u32::MAX / advance) as usize + 1;
+        let huge = "M".repeat(count);
+        assert!(f.text_width(&huge) > 0);
+        assert_eq!(f.fit(&huge, i32::MAX), huge.len());
     }
 
     #[test]

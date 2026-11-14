@@ -238,6 +238,12 @@ static void test_errors(void)
     header->cmsg_type = SCM_CREDENTIALS;
     errno = 0;
     CHECK(sendmsg(sv[0], &message, 0) == -1 && errno == EOPNOTSUPP);
+
+    /* A length near SIZE_MAX used to wrap the kernel's end-offset addition.
+     * The slice then panicked inside the syscall and took the machine down. */
+    header->cmsg_len = (size_t)-1;
+    errno = 0;
+    CHECK(sendmsg(sv[0], &message, 0) == -1 && errno == EINVAL);
     printf("fdpass: invalid and unsupported control messages refused\n");
     close(sv[0]);
     close(sv[1]);
