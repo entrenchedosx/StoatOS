@@ -317,6 +317,7 @@ proof of zero vulnerabilities.
 | P4-5 | High | A response header value containing a bare CR/LF survived `parse_head` (which splits only on CRLF), was stored verbatim in the cookie jar, and was emitted inside a later `Cookie:` request header. A malicious server could inject request headers on subsequent same-host requests. | Header names must be graphic text; header values reject C0 controls except tab; cookie names/values reject controls and separators; `load` validates persisted cookies. Header blocks are capped at 64 KiB and 256 headers, and close-delimited bodies at `MAX_RESPONSE`. Regressions parse a bare-CR `Set-Cookie` and verify it is dropped. |
 | P4-6 | Medium | Matching every selector for a 60,000-node page with thousands of rules could run hundreds of millions of comparisons inside the kernel. | `compute_styles` has a 50-million-step match budget; past it, later rules are skipped and the rest of the page still receives base styles. |
 | P4-7 | Low | `CowFs::read_file` allocated a corrupt metadata size with an infallible `vec!`; a crafted disk image could abort the kernel on allocation failure. | The size is converted with `usize::try_from` and reserved with `try_reserve_exact`; failure returns `VfsError::NoSpace`. |
+| P4-8 | Medium | A remote HTTP page could navigate to `file:///...` through a link, redirect, form action or `<link rel=stylesheet>`, displaying or loading arbitrary local files. | `Browser::may_open` rejects page-initiated `http(s)` to `file` transitions while local pages and the address bar retain `file:` access. A unit test covers both directions. |
 
 ## Test improvements
 
@@ -324,7 +325,7 @@ proof of zero vulnerabilities.
   target (the kernel binary itself has `test = false`). This pass adds three
   hostile-input tests there: 2,000 mutated/random HTML+CSS+layout pages, 20,000
   nested elements, and 2,000 random URL/HTTP messages plus injected CR/LF.
-  `cargo test -p tiger-client-apps apps::browser` runs 36 tests.
+  `cargo test -p tiger-client-apps apps::browser` runs 37 tests.
 * New CSS regressions cover 20,000-level `@media`/`repeat()` nesting, a
   20,000-part selector, declaration and selector floods, and over-long colours.
 * HTTP regressions cover bare-CR cookies, header-count/size limits and the
@@ -340,7 +341,7 @@ proof of zero vulnerabilities.
 | `cargo xtask cbuild` | pass |
 | `cargo xtask lint` (formatting, host, kernel, legacy desktop, userspace) | pass |
 | `cargo xtask test` (all default members) | pass |
-| `cargo test -p tiger-client-apps apps::browser` | pass, 36 tests |
+| `cargo test -p tiger-client-apps apps::browser` | pass, 37 tests |
 | `cargo xtask ctest` (two QEMU boots) | pass, 63 checks, 0 failures |
 | Host fuzz harness | 62,000 rounds, no panic |
 
