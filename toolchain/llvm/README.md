@@ -15,6 +15,10 @@ a sparse, shallow, blob-filtered clone of `llvm/llvm-project`; expand it with:
 
     git -C build/ext/llvm-runtimes sparse-checkout add llvm clang cmake third-party
 
+Add `lld` as well if `cargo xtask toolchain-build` should build the linker from
+the same pinned revision; without its sources the command builds clang only and
+uses an existing `ld.lld` on the host.
+
 Apply the target patch after checking out the pinned commit:
 
     git -C build/ext/llvm-runtimes apply \
