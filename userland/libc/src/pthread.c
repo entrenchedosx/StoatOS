@@ -268,6 +268,7 @@ int pthread_attr_init(pthread_attr_t *attr)
 {
     attr->__detach = PTHREAD_CREATE_JOINABLE;
     attr->__stack_size = 0;
+    attr->__stack_base = NULL;
     return 0;
 }
 
@@ -367,25 +368,44 @@ int pthread_setname_np(pthread_t thread, const char *name)
 int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr)
 {
     struct pthread *t = (struct pthread *)thread;
-    if (!attr) {
+    if (!attr || !t) {
         return EINVAL;
     }
-    attr->__stack_size = t && t->stack_size ? t->stack_size : KERNEL_STACK_BYTES;
+    attr->__stack_size = t->stack_size ? t->stack_size : KERNEL_STACK_BYTES;
+    if (t->stack_base) {
+        attr->__stack_base = t->stack_base;
+        return 0;
+    }
+    /* The kernel owns the main thread's stack and does not publish its base.
+     * Derive a conservative 64 KiB window from the current frame. */
+    char marker;
+    uintptr_t frame = (uintptr_t)&marker;
+    uintptr_t top = frame & ~(uintptr_t)0xfff;
+    attr->__stack_base = (void *)(top > KERNEL_STACK_BYTES ? top - KERNEL_STACK_BYTES : 0);
     return 0;
 }
 
 int pthread_attr_getstack(const pthread_attr_t *attr, void **address, size_t *size)
 {
-    (void)attr;
+    if (!attr) {
+        return EINVAL;
+    }
+    if (attr->__stack_base) {
+        if (address) *address = attr->__stack_base;
+        if (size) *size = attr->__stack_size;
+        return 0;
+    }
     struct pthread *t = self();
     if (t->stack_base) {
         if (address) *address = t->stack_base;
         if (size) *size = t->stack_size;
         return 0;
     }
-    /* The kernel owns the main thread's 64 KiB stack. */
     char marker;
-    if (address) *address = (void *)((uintptr_t)&marker & ~(uintptr_t)0xfff) - (KERNEL_STACK_BYTES - 0x1000);
+    uintptr_t frame = (uintptr_t)&marker;
+    uintptr_t top = frame & ~(uintptr_t)0xfff;
+    uintptr_t base = top > KERNEL_STACK_BYTES ? top - KERNEL_STACK_BYTES : 0;
+    if (address) *address = (void *)base;
     if (size) *size = KERNEL_STACK_BYTES;
     return 0;
 }

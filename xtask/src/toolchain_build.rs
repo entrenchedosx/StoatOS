@@ -35,11 +35,24 @@ pub fn build() -> Result<()> {
     // `git apply --check` is cheap and avoids rebuilding an unpatched toolchain.
     let mut check = Command::new(util::which("git").ok_or("git is required to apply the LLVM patch")?);
     check.current_dir(&source).args(["apply", "--check", patch.to_str().unwrap()]);
-    if check.status().map(|s| s.success()).unwrap_or(false) {
+    let patch_applies = check.status().map(|s| s.success()).unwrap_or(false);
+    if patch_applies {
         let mut apply = Command::new("git");
         apply.current_dir(&source).args(["apply", patch.to_str().unwrap()]);
         util::run(&mut apply)?;
         println!("toolchain: applied {}", patch.display());
+    } else {
+        // A previously patched checkout fails --check. Only continue when the
+        // target implementation is actually present; otherwise refuse to build
+        // a toolchain that silently lacks the TigerOS target.
+        let triple = std::fs::read_to_string(source.join("llvm/lib/TargetParser/Triple.cpp")).unwrap_or_default();
+        if !triple.contains("tigeros") {
+            return err(format!(
+                "{} does not apply and the checkout has no TigerOS target; check out {LLVM_COMMIT} and clean the tree",
+                patch.display()
+            ));
+        }
+        println!("toolchain: target patch already present");
     }
 
     let build = root.join("build/llvm-build");
@@ -48,7 +61,7 @@ pub fn build() -> Result<()> {
     let jobs = std::env::var("TIGEROS_LLVM_JOBS").unwrap_or_else(|_| "8".to_string());
 
     let configure = format!(
-        "-S \"{}\" -B \"{}\" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS=clang \
+        "-S \"{}\" -B \"{}\" -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS=clang;lld \
          -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_INCLUDE_TESTS=OFF \
          -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
          -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANG_ENABLE_ARCMT=OFF -DLLVM_ENABLE_DIA_SDK=OFF",
@@ -63,7 +76,7 @@ pub fn build() -> Result<()> {
             .ok_or("ninja was not found; install it or use the Visual Studio CMake bundle")?;
         let batch = build.join("tigeros-llvm-build.bat");
         let text = format!(
-            "@echo off\r\ncall \"{}\" >nul\r\ncmake {} -DCMAKE_MAKE_PROGRAM=\"{}\"\r\ncmake --build \"{}\" --target clang -- -j {}\r\n",
+            "@echo off\r\ncall \"{}\" >nul\r\ncmake {} -DCMAKE_MAKE_PROGRAM=\"{}\"\r\ncmake --build \"{}\" --target clang lld -- -j {}\r\n",
             vcvars.display(),
             configure,
             ninja.display(),
@@ -77,10 +90,28 @@ pub fn build() -> Result<()> {
         util::run(&mut cmd)?;
     } else {
         let mut cmd = Command::new(&cmake);
-        cmd.args(configure.split_whitespace());
+        cmd.args([
+            "-S",
+            llvm.to_str().unwrap(),
+            "-B",
+            build.to_str().unwrap(),
+            "-G",
+            "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DLLVM_ENABLE_PROJECTS=clang;lld",
+            "-DLLVM_TARGETS_TO_BUILD=X86",
+            "-DLLVM_ENABLE_ASSERTIONS=OFF",
+            "-DLLVM_INCLUDE_TESTS=OFF",
+            "-DLLVM_INCLUDE_BENCHMARKS=OFF",
+            "-DLLVM_INCLUDE_EXAMPLES=OFF",
+            "-DLLVM_INCLUDE_DOCS=OFF",
+            "-DCLANG_ENABLE_STATIC_ANALYZER=OFF",
+            "-DCLANG_ENABLE_ARCMT=OFF",
+            "-DLLVM_ENABLE_DIA_SDK=OFF",
+        ]);
         util::run(&mut cmd)?;
         let mut cmd = Command::new(&cmake);
-        cmd.args(["--build", build.to_str().unwrap(), "--target", "clang", "--", "-j", &jobs]);
+        cmd.args(["--build", build.to_str().unwrap(), "--target", "clang", "lld", "--", "-j", &jobs]);
         util::run(&mut cmd)?;
     }
 
