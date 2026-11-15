@@ -329,7 +329,7 @@ index bb396123f5..33a0ce6914 100644
  icu4x = ['jsrust_shared/icu4x']
  
 +# Standalone probe workspace: the sparse TigerOS checkout cannot satisfy the
-+# full Gecko workspace members. Recorded in toolchain/mozilla/0002.
++# full Gecko workspace members. The native jsrust build uses this workspace.
 +[workspace]
 +
  [dependencies]
@@ -675,3 +675,21 @@ index 7cecb6ca11..b0d0c9987e 100644
  }
  
  #endif
+--- a/js/src/shell/moz.build
++++ b/js/src/shell/moz.build
+@@ -62,5 +62,15 @@
+ # Make JS Shell builds run without LD_LIBRARY_PATH
+ if CONFIG["OS_TARGET"] == "Android":
+     LDFLAGS += [
+         "-Wl,-rpath=$ORIGIN",
+     ]
++
++# TigerOS user executables are loaded at 0x400000. The kernel's loader
++# requires page-aligned LOAD segments, including the writable data segment.
++if CONFIG["OS_TARGET"] == "TigerOS":
++    LINK_FLAGS["OS"] = LINK_FLAGS.get("OS", []) + [
++        "-Wl,--image-base=0x400000",
++        "-Wl,-z,max-page-size=4096",
++        "-Wl,-z,separate-code",
++        "-Wl,-z,separate-loadable-segments",
++    ]
