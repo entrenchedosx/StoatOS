@@ -1292,12 +1292,12 @@ archive is no longer selected by the verified link.
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| `cargo xtask mozilla-native --tcg --mem 1024` | **PASS** | `build/phase3c-mozilla-native-final.log` |
+| `cargo xtask mozilla-native --tcg --mem 1024` | **PASS** | `build/phase3c-mozilla-native-final2.log` |
 | Mozilla revision | `5836a062726f715fda621338a17b51aff30d0a8c` | gate 1 |
 | Native `libjsrust.a` | **COMPILED + LINKED**: 9,869,394 bytes, SHA-256 `54adc866021ab5cb526df23aa08758fd5bf02921fe481db1ff8f0df13a8cd825`, `wasm_text_to_binary` present | `build/mozilla-native/libjsrust.a`, `libjsrust.sha256` |
 | SpiderMonkey relink | `-ljsrust` selected the native archive; ELF64 `ET_EXEC`, base `0x400000`, page-aligned LOAD segments, 18,291,688 bytes | `build/mozilla-native/link.log`, `build/mozilla-native/js.sha256` |
 | JavaScript/WebAssembly guest run | **GUEST-VERIFIED**: 26/26 checks, 0 failures, two sequential `exit0=true` launches | `build/js-shell/serial.log` |
-| `cargo xtask lint` | **PASS**: formatting and Clippy clean on host, kernel and userspace targets | `build/phase3c-lint3.log` |
+| `cargo xtask lint` | **PASS**: formatting and Clippy clean on host, kernel and userspace targets | `build/phase3c-lint-final.log` |
 | `cargo xtask cbuild` | **PASS**: host C runtime and C program build | `build/phase3c-cbuild.log` |
 | `cargo xtask firefox-target` | **PASS**: 19/19 target checks, 0 failed | `build/phase3c-firefox-target2.log` |
 | Additional Mozilla Rust components | `mp4parse 0.17.0` remains **COMPILED ONLY**; no new standalone component was guest-run | `build/phase3b/mp4parse-native10.log` |

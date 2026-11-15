@@ -233,6 +233,23 @@ fn build_jsrust(private_sysroot: &Path, libc_source: &Path, stage: &Path) -> Res
     if !target.is_file() {
         return err(format!("native Rust target is missing at {}", target.display()));
     }
+    let pinned_lock = root.join("toolchain/mozilla/jsrust-Cargo.lock");
+    let workspace_lock = jsrust.join("Cargo.lock");
+    if !pinned_lock.is_file() {
+        return err(format!("pinned jsrust lockfile is missing at {}", pinned_lock.display()));
+    }
+    let recorded_lock = std::fs::read(&pinned_lock)?;
+    if workspace_lock.is_file() {
+        if std::fs::read(&workspace_lock)? != recorded_lock {
+            return err(format!(
+                "{} differs from the recorded js/src/rust lockfile; regenerate and review toolchain/mozilla/jsrust-Cargo.lock",
+                workspace_lock.display()
+            ));
+        }
+    } else {
+        std::fs::copy(&pinned_lock, &workspace_lock)?;
+        println!("native jsrust: installed recorded Cargo.lock");
+    }
     let wrapper = prepare_wrapper(stage)?;
     let real_sysroot = rust_native::host_rustc()?;
     let real_rustc = real_sysroot.join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
