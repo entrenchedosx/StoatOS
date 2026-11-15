@@ -162,6 +162,11 @@ pub fn block_summary() -> String {
     crate::drivers::block::summary()
 }
 
+/// Short USB input-device inventory for the System panel.
+pub fn usb_summary() -> String {
+    crate::drivers::xhci::summary()
+}
+
 pub fn cpuinfo_text() -> String {
     let c = arch::cpu::info();
     let f = c.features;

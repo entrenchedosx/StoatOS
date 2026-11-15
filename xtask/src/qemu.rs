@@ -113,7 +113,7 @@ pub fn command(config: &Config) -> Result<Command> {
 /// Builds a command with an explicit machine/SMP pair for hardware validation.
 /// Explicit values override the optional environment defaults.
 pub fn command_with_machine(config: &Config, machine: Option<&str>, smp: Option<&str>) -> Result<Command> {
-    command_with_storage(config, machine, smp, None, None, false)
+    command_with_storage(config, machine, smp, None, None, false, false)
 }
 
 /// As [`command_with_machine`], with optional disposable AHCI/SATA and NVMe
@@ -126,6 +126,7 @@ pub fn command_with_storage(
     sata_image: Option<&Path>,
     nvme_image: Option<&Path>,
     xhci: bool,
+    usb_full_speed: bool,
 ) -> Result<Command> {
     let qemu = find_qemu()?;
     let fw = find_firmware(&qemu)?;
@@ -194,10 +195,14 @@ pub fn command_with_storage(
     }
     if xhci {
         // A modern xHCI controller with one USB keyboard and one USB mouse.
-        // Input is still handled by PS/2 until the HID transfer path exists.
+        // Bind the keyboard to QEMU's VGA console so `input-send-event` with
+        // `device=video0` reaches the USB device instead of the legacy PS/2
+        // keyboard handler. This is test-harness input routing only; the guest
+        // still receives ordinary USB HID reports.
         cmd.args(["-device", "qemu-xhci,id=xhci"]);
-        cmd.args(["-device", "usb-kbd,bus=xhci.0"]);
-        cmd.args(["-device", "usb-mouse,bus=xhci.0"]);
+        let version = if usb_full_speed { ",usb_version=1" } else { "" };
+        cmd.args(["-device", &format!("usb-kbd,bus=xhci.0,id=usbkbd,display=video0{version}")]);
+        cmd.args(["-device", &format!("usb-mouse,bus=xhci.0,id=usbmouse{version}")]);
     }
     if config.network {
         cmd.args(["-netdev", "user,id=net0"]);
@@ -205,7 +210,9 @@ pub fn command_with_storage(
         // device uses a different register layout and is rejected at probe.
         cmd.args(["-device", "virtio-net-pci,netdev=net0,disable-modern=on"]);
     }
-    cmd.args(["-device", "VGA"]);
+    // A stable qdev id lets QMP input-send-event route keyboard events to a
+    // USB keyboard bound with `display=video0`.
+    cmd.args(["-device", "VGA,id=video0"]);
 
     match &config.serial {
         Serial::File(path) => {
@@ -222,6 +229,11 @@ pub fn command_with_storage(
         cmd.args(["-display", "none"]);
     } else if cfg!(target_os = "windows") {
         cmd.args(["-display", "gtk"]);
+    }
+    if let Ok(events) = std::env::var("TIGEROS_QEMU_TRACE")
+        && !events.trim().is_empty()
+    {
+        cmd.arg("-trace").arg(format!("enable={events}"));
     }
     cmd.arg("-no-reboot");
     Ok(cmd)
@@ -307,6 +319,52 @@ impl Qmp {
         self.execute(&format!(
             r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{qcode}"}}}}}}]}}}}"#
         ))?;
+        Ok(())
+    }
+
+    /// Like [`key_event`](Self::key_event), but routes the event to the input
+    /// handler bound to `display` (for example a USB keyboard bound with
+    /// `-device usb-kbd,display=video0`).
+    pub fn key_event_on(&mut self, display: &str, qcode: &str, down: bool) -> Result<()> {
+        self.execute(&format!(
+            r#"{{"execute":"input-send-event","arguments":{{"device":"{display}","events":[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{qcode}"}}}}}}]}}}}"#
+        ))?;
+        Ok(())
+    }
+
+    /// Types ASCII through `input-send-event` on a specific display route.
+    pub fn type_text_on(&mut self, display: &str, text: &str) -> Result<()> {
+        for ch in text.chars() {
+            let (shift, code) = qcode_for(ch).ok_or_else(|| format!("cannot type {ch:?} through QMP"))?;
+            if shift {
+                self.key_event_on(display, "shift", true)?;
+            }
+            self.key_event_on(display, code, true)?;
+            self.key_event_on(display, code, false)?;
+            if shift {
+                self.key_event_on(display, "shift", false)?;
+            }
+            // Give the guest's interrupt-IN endpoint time to drain each boot
+            // report; QEMU's HID queue is only 16 entries deep.
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Ok(())
+    }
+
+    /// Activates the USB mouse handler in QEMU's input layer. Host events sent
+    /// without a display route then reach the USB mouse instead of PS/2.
+    pub fn select_usb_mouse(&mut self) -> Result<()> {
+        let mice = self.execute(r#"{"execute":"query-mice"}"#)?;
+        // QEMU exposes the USB mouse handler as "QEMU HID Mouse"; the PS/2
+        // handler is "QEMU PS/2 Mouse".
+        let name = mice.find("QEMU HID Mouse").ok_or_else(|| format!("QEMU HID Mouse not found in {mice}"))?;
+        let before = &mice[..name];
+        let start = before.rfind("\"index\":").ok_or_else(|| format!("no mouse index in {mice}"))? + 8;
+        let digits: String = mice[start..].chars().skip_while(|ch| !ch.is_ascii_digit()).take_while(|ch| ch.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            return err(format!("unparsable mouse index in {mice}"));
+        }
+        self.execute(&format!(r#"{{"execute":"human-monitor-command","arguments":{{"command-line":"mouse_set {digits}"}}}}"#))?;
         Ok(())
     }
 

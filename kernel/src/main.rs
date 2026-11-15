@@ -137,7 +137,14 @@ pub extern "C" fn kernel_main() -> ! {
     panic_screen::install(fb);
     log::info!("display", "{}x{} {} bpp framebuffer, write-combined", fb.width, fb.height, fb.bits_per_pixel);
 
+    #[cfg(not(feature = "usb-input-test"))]
     let ps2 = drivers::ps2::init(fb.width as i32, fb.height as i32);
+    #[cfg(feature = "usb-input-test")]
+    let ps2 = {
+        log::warn!("input", "PS/2 input disabled for the isolated USB HID acceptance build");
+        drivers::ps2::Ps2Status { keyboard: false, mouse: false, mouse_wheel: false }
+    };
+    drivers::xhci::set_screen_bounds(fb.width as i32, fb.height as i32);
     if !ps2.keyboard {
         log::warn!("input", "no working PS/2 keyboard");
     }
@@ -200,6 +207,7 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     // Composition cost since the last report: frames, microseconds, pixels.
     let (mut stat_frames, mut stat_us, mut stat_max_us, mut stat_px, mut stat_since) = (0u64, 0u64, 0u64, 0u64, time::uptime_ms());
     loop {
+        drivers::xhci::poll();
         process::desktop_idle(false);
         process::housekeeping();
         let now_ms = time::uptime_ms();

@@ -130,6 +130,7 @@ impl Desktop {
         crate::accounting::DESKTOP_FIXED_BYTES.store(wallpaper.pixels().len() as u64 * 8, core::sync::atomic::Ordering::Relaxed);
         crate::log::info!("desktop", "wallpaper \"{}\" rendered in {} ms", settings.wallpaper.name(), crate::time::uptime_ms() - started);
         ps2::set_pointer_speed(settings.pointer_speed);
+        crate::drivers::xhci::set_pointer_speed(settings.pointer_speed);
         crate::log::info!(
             "desktop",
             "settings in force: accent {}, wallpaper {}, pointer speed {}/16",
@@ -660,6 +661,9 @@ impl Desktop {
     }
 
     fn on_pointer(&mut self, ev: PointerEvent, now_ms: u64) {
+        if matches!(ev.kind, PointerKind::ButtonDown(_) | PointerKind::ButtonUp(_)) {
+            crate::log::info!("desktop", "pointer button event {:?} at ({}, {})", ev.kind, ev.x, ev.y);
+        }
         self.route_pointer(ev, now_ms);
         if ev.kind == PointerKind::Move {
             self.tooltip_suppressed = false;
@@ -1240,6 +1244,7 @@ impl Desktop {
         }
         if new.pointer_speed != old.pointer_speed {
             ps2::set_pointer_speed(new.pointer_speed);
+            crate::drivers::xhci::set_pointer_speed(new.pointer_speed);
             crate::log::info!("desktop", "pointer speed set to {}/16", new.pointer_speed);
         }
         if new.show_desktop_icons != old.show_desktop_icons {
