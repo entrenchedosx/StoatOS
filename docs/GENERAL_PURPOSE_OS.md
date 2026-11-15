@@ -32,7 +32,7 @@ cargo check -p tiger-kernel
 cargo check -p xtask
 ```
 
-The hardware gate boots the real built image ten times:
+The hardware gate boots the real built image twelve times:
 
 | Variant | Machine | vCPUs exposed | Purpose |
 | --- | --- | --- | --- |
@@ -45,6 +45,8 @@ The hardware gate boots the real built image ten times:
 | `q35-ahci-read` | q35 | 1 | disposable SATA disk with fixed sectors; real AHCI IDENTIFY/READ and GPT/ESP reads |
 | `q35-nvme-read` | q35 | 1 | disposable NVMe namespace with fixed sectors; admin/I-O queues and real READ |
 | `q35-xhci` | q35 | 1 | xHCI reset, rings, two USB ports, Enable Slot and Address Device |
+| `q35-usb-hid` | q35 | 1 | PS/2-disabled image; USB descriptors, boot keyboard/mouse, QMP keyboard typing into Terminal, mouse focus/click/wheel, disconnect and reconnect |
+| `q35-usb-hid-fs` | q35 | 1 | the same USB HID proof with full-speed (USB 1.1) HID devices |
 | `pc-intx-fallback` | pc | 1 | IOAPIC attempt, then verified legacy PIC fallback |
 
 Evidence is retained under `build/validation/hardware/<variant>/serial.log`,
@@ -54,6 +56,10 @@ virtio-blk completion arrived through the programmed IOAPIC route, and the pc
 variant proves the legacy fallback. See [VALIDATION.md](VALIDATION.md). An older
 `pc-ioapic-intx` directory is retained as history and is not part of the
 current matrix.
+
+The final Phase 4 run passed **12/12 variants**. The two USB HID variants
+each pass **36/36** checks; the baseline xHCI variant passes **25/25**; the
+AHCI and NVMe variants each pass **27/27**.
 
 ## Phase 2 evidence (15 November 2026)
 
@@ -94,14 +100,52 @@ host evidence, **not physical-hardware validation**.
   through PRP1 reads. Repeated reads do not reset the controller; invalid and
   unaligned requests are rejected; GPT/ESP discovery passes. The variant passes
   27/27 checks.
-* **xHCI:** `q35-xhci` resets the controller, starts command and event rings,
-  resets two connected USB ports, then completes Enable Slot and Address Device
-  for the keyboard. The variant passes 24/24 checks. `/sys/usb` and the log say
-  `HID transfers NOT STARTED`; no USB input reaches the desktop.
+* **xHCI:** in the Phase 3 run, `q35-xhci` reset the controller, started command
+  and event rings, reset two connected USB ports, then completed Enable Slot and
+  Address Device for the keyboard (24/24). That run stopped before HID transfers.
+  Phase 4 supersedes it with the full control-transfer and input evidence below.
 * **Safety:** both storage drivers are read-only. The fixtures are disposable
   raw images. No test target is a host block device, and there is no write,
   flush, format, sanitize or firmware command in either driver.
 * **Matrix:** `cargo xtask hardware --tcg --mem 512` passed **10/10 variants**.
+
+## Phase 4 evidence (15 November 2026)
+
+All evidence is QEMU 11.1/OVMF with TCG on Windows 11. It is guest and host
+evidence, **not physical-hardware validation**.
+
+* **Control transfers:** `q35-usb-hid` reads the 18-byte device descriptor,
+  the configuration header and full configuration, and the HID report
+  descriptor through real EP0 SETUP/DATA/STATUS TRBs. The keyboard reports
+  63 report-descriptor bytes and the mouse 52. The log records the real vendor
+  `0627`, product `0001`, HID interface class/subclass/protocol `3/1/1` for the
+  keyboard and `3/1/2` for the mouse, endpoint `0x81`, max packet 8/4 and
+  interval 7/7 (full-speed variant: 8/10). Short or malformed descriptors are
+  bounded and rejected; a short IN copy cannot expose stale DMA.
+* **Keyboard:** the boot-keyboard decoder handles modifiers, Caps/Num Lock,
+  key releases, multiple keys, rollover and duplicate reports, and emits the
+  existing `tiger_input` key events. QMP routes real USB key events to the
+  keyboard bound to `video0`. Typing `help` executes in the native Terminal;
+  typing `open about` launches the Ring 3 About application; Shift is observed
+  in the report modifiers.
+* **Mouse:** real relative reports move the TigerGlass pointer, change focus,
+  deliver ButtonDown/ButtonUp and Scroll. The test logs `Move x=740 y=460`,
+  `ButtonDown(Left)`/`ButtonUp(Left)` at `(760,460)`, `Scroll(1)`, and a WM
+  focus change. No PS/2 path is present in the `usb-input-test` image.
+* **Hotplug:** QMP removes the USB mouse; the driver releases held input,
+  disables the slot and removes the device. Re-attaching it resets the new
+  port, re-reads the descriptors, configures the endpoint and resumes reports
+  (port 7, slot 2 in the retained run).
+* **Desktop:** the About panel shows `USB input: xHCI ready, 2 HID device(s):
+  keyboard ready, mouse ready`. The retained screenshot
+  `build/validation/hardware/q35-usb-hid/desktop-usb.png` was visually
+  inspected. The client About window height was corrected from 470 to 500 so
+  the row is visible without scrolling.
+* **Storage reliability:** the read-only AHCI and NVMe paths still pass 27/27
+  each with repeated sectors, invalid/unaligned rejection, GPT/ESP discovery
+  and no write command. Timeout injection is only available for virtio-blk
+  (`disk-fault`, 151/151); AHCI/NVMe controller timeout recovery remains a
+  documented limitation, not a claimed feature. Both drivers remain read-only.
 
 ## Boot, firmware and platform
 
@@ -176,9 +220,9 @@ disposable image generated by `xtask`; it is never a physical disk.
 
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
-| PS/2 keyboard and mouse | GUEST-VERIFIED | existing smoke/interaction suites | primary input path in the tested desktop; USB HID is not wired in |
-| xHCI controller foundation | PARTIAL | `kernel/src/drivers/xhci.rs`; reset, command/event rings, ERST/DCBAAP, port reset, Enable Slot and Address Device; `q35-xhci` sees two USB devices and completes Address Device | control transfers, configuration, interrupt endpoints, hotplug and HID reports are **NOT IMPLEMENTED**; no USB input reaches the desktop |
-| USB HID keyboard/mouse | NOT IMPLEMENTED | `/sys/usb` and boot logs state `usb_hid=not_implemented` | descriptor fetch, interrupt IN transfers and report decoding absent |
+| PS/2 keyboard and mouse | GUEST-VERIFIED | existing smoke/interaction suites | preserved; USB input coexists through the same `tiger_input` queue |
+| xHCI controller foundation | GUEST-VERIFIED | `kernel/src/drivers/xhci.rs`; reset, command/event rings, ERST/DCBAAP, port reset, Enable Slot and Address Device; `q35-xhci` passes 25/25 | polled completion; no xHCI interrupt/MSI path |
+| USB HID keyboard/mouse | GUEST-VERIFIED | `q35-usb-hid` and `q35-usb-hid-fs` pass 36/36: real control transfers, descriptors, configuration, interrupt-IN rings, boot reports, TigerGlass/Terminal delivery, disconnect/reconnect | boot protocol only; no report-ID/report-protocol parsing beyond the boot layout, no hubs, no isochronous or composite interfaces |
 | virtio-net | GUEST-VERIFIED | existing nettest and desktop use | legacy virtio only |
 | Extensible real-NIC interface | PARTIAL | device metadata and existing virtio driver separation | no e1000/realtek/Intel driver |
 | Wi-Fi | NOT IMPLEMENTED | — | no firmware or driver |
@@ -191,8 +235,8 @@ disposable image generated by `xtask`; it is never a physical disk.
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
 | TigerGlass desktop startup | GUEST-VERIFIED | every hardware variant reaches `kernel: boot complete`; smoke, UX and productivity runs show the desktop | physical graphics modes unverified |
-| Processes/System tab | GUEST-VERIFIED (visual) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs and processor model; the Phase 3 Tiger About storage row calls `block_summary()` and displays the live registry (`1 block device(s), 0 read-only, 134217728 bytes total` in the smoke fixture); screenshot `build/validation/debug-tcg-512m-desktop02-disk128m-run81/screenshots/02-08-about.png`; Phase 2 System-tab captures remain `.../run12/screenshots/08-15-system-tab.png` and `08-16-system-scroll.png` | CPU utilization is honestly shown as not measured; longer rows require scrolling at the 800 px test size |
-| `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts`, `/sys/net`, `/sys/block`, `/sys/usb`, `/sys/storage` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable`; `/sys/block` lists controller, unit, capacity and read-only state; `/sys/usb` reports xHCI ports and the HID limitation; `/sys/storage` includes controller probe/DMA policy | no hotplug updates |
+| Processes/System tab | GUEST-VERIFIED (visual) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs and processor model; the Phase 3 storage row calls `block_summary()`, and the Phase 4 USB row calls `usb_summary()` and displays `xHCI ready, 2 HID device(s): keyboard ready, mouse ready`; screenshot `build/validation/hardware/q35-usb-hid/desktop-usb.png`; earlier captures remain under the smoke and Phase 2 evidence directories | CPU utilization is honestly shown as not measured; longer rows require scrolling at the 800 px test size |
+| `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts`, `/sys/net`, `/sys/block`, `/sys/usb`, `/sys/storage` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable`; `/sys/block` lists controller, unit, capacity and read-only state; `/sys/usb` reports the controller BDF, ports, slots, vendor/product, interface/class, endpoint, driver and per-device status; `/sys/storage` includes controller probe/DMA policy | `/sys/usb` is regenerated from the live controller; no generic sysfs attribute API |
 | Terminal hardware commands | GUEST-VERIFIED in code path | `acpi`, `lspci`, `install-plan` added to `kernel/src/apps/terminal/commands.rs` | command-level UI not driven in this run |
 | Settings persistence, notifications, clipboard | PARTIAL/EXISTING | pre-existing TigerGlass features | unchanged by this phase |
 | Application crash containment | PARTIAL | existing fault containment and desktop reaping | kernel/desktop faults remain fatal |
@@ -237,17 +281,14 @@ A safe physical test must be non-destructive:
    QEMU-specific test swizzle.
 2. A generic MSI/MSI-X allocator with per-device masking, and shared-IRQ
    registration. Preserve the verified legacy PIC fallback.
-3. USB HID on the initialized xHCI foundation: control transfers, configuration,
-   interrupt IN endpoints, boot-keyboard/mouse reports and PS/2 coexistence,
-   preserving the verified PS/2 fallback.
-4. AHCI/NVMe writes, flush and interrupt completion; mount only understood
+3. AHCI/NVMe writes, flush and interrupt completion; mount only understood
    filesystems read-only until a safe write path exists.
-5. A real install target selector, ESP/boot-entry planning, and a separately
+4. A real install target selector, ESP/boot-entry planning, and a separately
    tested destructive phase guarded by explicit confirmation and disposable
    images.
-6. Multi-user identities, file ownership, permission enforcement and a
+5. Multi-user identities, file ownership, permission enforcement and a
    privilege boundary for services.
-7. Physical-hardware test matrix and a signed/recoverable update path.
+6. Physical-hardware test matrix and a signed/recoverable update path.
 
 These are deliberately not marked working. The foundation added in this phase
 makes firmware variation visible and keeps every unsupported path explicit.

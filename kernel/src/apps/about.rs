@@ -72,6 +72,7 @@ impl About {
             ("Applications", String::from(sysinfo::applications())),
             ("File system", crate::fs::storage_description()),
             ("Storage", sysinfo::block_summary()),
+            ("USB input", sysinfo::usb_summary()),
         ]
     }
 }

@@ -42,6 +42,9 @@ ahci-test = []
 # Test-only: read fixed magic sectors from a disposable QEMU NVMe namespace
 # and verify bytes, repeats, invalid LBAs and unaligned requests.
 nvme-test = []
+# Test-only: skip PS/2 initialization so QMP host input can only reach the
+# guest through the real xHCI/USB HID path (`cargo xtask hardware`, q35-usb-hid).
+usb-input-test = []
 
 [dependencies]
 tiger-protocol = { path = "../crates/tiger-protocol" }

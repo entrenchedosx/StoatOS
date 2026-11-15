@@ -1477,3 +1477,67 @@ The smoke02 About window was inspected directly: the new **Storage** row shows
 `build/validation/debug-tcg-512m-desktop02-disk128m-run81/screenshots/02-08-about.png`.
 That fixture has only virtio-blk; the AHCI/NVMe row values are covered by
 `/sys/block` and the hardware serial logs, not by this screenshot.
+
+## Phase 4 — USB HID, storage reliability and desktop input (15 November 2026)
+
+All runs below are QEMU 11.1/OVMF with TCG on Windows 11. The test image for
+the USB variants is built with the `usb-input-test` feature, which skips PS/2
+initialization. QMP input is routed to the USB keyboard attached to `video0`;
+the USB mouse is selected with QMP/HMP `mouse_set`. Consequently a passing
+keyboard or mouse assertion cannot come from the PS/2 fallback.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask hardware --tcg --mem 512` | **PASS, 12/12 variants** | `build/validation/hardware/summary.txt`; includes the two new USB HID variants |
+| `q35-usb-hid` | **PASS, 36/36** | real EP0 descriptor reads (device, configuration, HID report 63/52 bytes), boot keyboard `help` and `open about`, mouse Move/ButtonDown/ButtonUp/Scroll, WM focus change, QMP disconnect and port-7 reconnect; `build/validation/hardware/q35-usb-hid/serial.log`, `desktop-usb.png` |
+| `q35-usb-hid-fs` | **PASS, 36/36** | same proof with full-speed USB 1.1 HID devices; max packet 8/4 and interval 10/10 |
+| `q35-xhci` | **PASS, 25/25** | Phase 3 controller/Address Device path unchanged |
+| `q35-ahci-read` | **PASS, 27/27** | repeated reads, invalid/unaligned rejection, GPT/ESP, read-only |
+| `q35-nvme-read` | **PASS, 27/27** | repeated reads, invalid/unaligned rejection, GPT/ESP, read-only |
+| `cargo xtask lint` | **PASS** | formatting, host crates, xtask, kernel, legacy desktop and userspace; `build/phase4-lint.log` equivalent terminal log |
+| `cargo xtask test` | **PASS, 558 tests** | workspace host tests, 24 result groups |
+| `cargo xtask build` / `--release` | **PASS** | debug and release `x86_64-unknown-none` kernels |
+| `cargo xtask smoke` | **PASS, 94/94** | debug 512 MiB, legacy desktop, second boot |
+| `cargo xtask smoke --release --mem 128` | **PASS, 94/94** | release 128 MiB legacy desktop; `build/validation/release-auto-128m-legacy-desktop-disk128m-run7` |
+| `cargo xtask smoke02` | **PASS, 150/150** | isolated apps, clipboard, persistence reboot |
+| `cargo xtask ux` | **PASS, 135/135** | terminal, notes, files, window management, input |
+| `cargo xtask interactions` | **PASS, 114/114** | menus, selection, drag/drop, window controls |
+| `cargo xtask apps` | **PASS, 52/52** | SDK install/update/refusal and persistence |
+| `cargo xtask ctest` | **PASS, 63/63** | two boots, C runtime and persistence |
+| `cargo xtask disk-fault` | **PASS, 151/151** | virtio-blk timeout/reset/retry and second-boot data |
+| `cargo xtask gui-fault` | **PASS, 47/47 after one flake** | first run timed out waiting for the stress child window to attach; the clean rerun is `debug-auto-512m-gui-fault-disk128m-run10`. The failure is retained, not hidden |
+| `cargo xtask bootlimit` | **PASS, 7/7** | damaged initramfs member skipped at 128 MiB |
+| `cargo xtask diskfull` | **PASS, 30/30** | install refusal/recovery and reboot |
+
+Representative Phase 4 serial evidence:
+
+```text
+INFO  xhci: controller 0000:00:04.0 BAR0=0xc000004000 ports=8 slots=64 ...; running
+INFO  xhci: device slot=1 vendor=0627 product=0001 class=0 subclass=0 protocol=0 ep0_max_packet=64
+INFO  xhci: configuration slot=1 value=1 interface=0 class=3 subclass=1 protocol=1 endpoints=1
+INFO  xhci: HID report descriptor slot=1 interface=0 bytes=63 first=[05, 01, 09, 06, ...]
+INFO  xhci: keyboard ready slot=1 port=5 vendor=0627 product=0001 interface=0 class=3 endpoint=0x81 dci=3 max_packet=8 interval=7 report=8
+INFO  xhci: configuration slot=2 value=1 interface=0 class=3 subclass=1 protocol=2 endpoints=1
+INFO  xhci: HID report descriptor slot=2 interface=0 bytes=52 first=[05, 01, 09, 02, ...]
+INFO  xhci: mouse ready slot=2 port=6 vendor=0627 product=0001 interface=0 class=3 endpoint=0x81 dci=3 max_packet=4 interval=7 report=4
+INFO  xhci: keyboard report modifiers=0x02 usages=[0b, 00, 00, 00, 00, 00]
+INFO  user: tiger-terminal: terminal: exec: help
+INFO  user: tiger-terminal: terminal: exec: open about
+INFO  xhci: mouse event ButtonDown(Left) x=760 y=460 buttons=down
+INFO  desktop: pointer button event ButtonDown(Left) at (760, 460)
+INFO  wm: focus window 1
+WARN  xhci: device disconnected slot=2 port=6; input released
+INFO  xhci: mouse ready slot=2 port=7 vendor=0627 product=0001 ...
+```
+
+The final descriptor copies only the bytes reported by the transfer event and
+zeroes the rest of the destination, so a truncated control-IN transfer cannot
+expose stale DMA. Descriptor lengths, EP0 packet sizes, configuration totals and
+interrupt packet sizes are bounded. A malformed or unsupported HID descriptor
+is rejected; no synthetic report is manufactured.
+
+Storage caveats: AHCI/NVMe remain read-only and polled. Their repeated-read and
+invalid-request checks pass, but QEMU provides no AHCI/NVMe timeout-injection
+fixture, so controller timeout recovery is **PARTIAL**, not claimed. The debug
+128 MiB legacy-desktop limitation remains unchanged and was not retested.
+Physical hardware remains **BLOCKED**.

@@ -75,3 +75,19 @@ pub fn block_summary() -> String {
     }
     format!("{devices} block device(s), {read_only} read-only, {bytes} bytes total")
 }
+
+/// Summarise the kernel's USB HID inventory from `/sys/usb`.
+pub fn usb_summary() -> String {
+    let text = read("/sys/usb");
+    if text.contains("not present") || text.contains("not_implemented") {
+        return String::from("no xHCI controller");
+    }
+    let keyboard = text.lines().any(|line| line == "usb_keyboard=ready");
+    let mouse = text.lines().any(|line| line == "usb_mouse=ready");
+    let devices = text.lines().find_map(|line| line.strip_prefix("devices=")).and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+    format!(
+        "xHCI ready, {devices} HID device(s): keyboard {}, mouse {}",
+        if keyboard { "ready" } else { "absent" },
+        if mouse { "ready" } else { "absent" }
+    )
+}

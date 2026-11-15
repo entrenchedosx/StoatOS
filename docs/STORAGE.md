@@ -313,7 +313,7 @@ is valid and reports multiple logical sectors per physical sector.
 LBA 0 and LBA 34 and a valid protective MBR + GPT/ESP. The guest logs
 `sector0=true sector1=true repeat_reads=3 repeat_ok=true invalid_lba_rejected=true
 unaligned_rejected=true`, and the installer reports `partition_table=gpt` and
-`esp_partitions=1`. Twenty-six hardware checks pass for the variant. Completion
+`esp_partitions=1`. Twenty-seven hardware checks pass for the variant. Completion
 is **polling**, not interrupt-driven, and the driver is not attached to `/home`.
 
 ### NVMe
@@ -334,7 +334,22 @@ assuming 512 bytes.
 `q35-nvme-read` uses a separate disposable 1 MiB namespace with the same fixed
 markers and GPT/ESP. It verifies real READ bytes, three repeated reads without a
 controller reset, invalid/unaligned rejection, namespace capacity/LBA size, and
-GPT/ESP discovery; all 26 checks pass. The controller is polled, not interrupted.
+GPT/ESP discovery; all 27 checks pass. The controller is polled, not interrupted.
+
+### Phase 4 reliability findings
+
+The Phase 4 hardware rerun kept both drivers read-only and revalidated repeated
+reads, invalid and unaligned rejection, GPT/ESP discovery and the absence of a
+write/flush command. The AHCI recovery path still stops the port and attempts a
+COMRESET/restart on timeout; the NVMe path still checks completion phase and
+command IDs and bounds its wait from CAP.TO. A failed or malformed request
+returns an error rather than the fixture's marker bytes. Timeout injection is
+available only for virtio-blk (`cargo xtask disk-fault`, 151/151); QEMU has no
+AHCI/NVMe fault-injection fixture in this tree, so controller reset recovery
+for those two drivers remains **PARTIAL**, not guest-verified as a fault path.
+No DMA arena is freed until the device has been stopped, and an unquiesced
+controller deliberately leaks its arena rather than allowing DMA into freed
+memory. Interrupt completion, writes and flush remain **NOT IMPLEMENTED**.
 
 `pci::probe_storage_controllers` remains as a non-writing capability inventory
 (`capability probe only`) for diagnostics. It is no longer the only AHCI/NVMe

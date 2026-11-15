@@ -138,6 +138,28 @@ const VARIANTS: &[Variant] = &[
         nvme_test: false,
     },
     Variant {
+        name: "q35-usb-hid-fs",
+        machine: "q35,vmport=off",
+        smp: "1",
+        expected_cpus: 1,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
+    },
+    Variant {
+        name: "q35-usb-hid",
+        machine: "q35,vmport=off",
+        smp: "1",
+        expected_cpus: 1,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
+    },
+    Variant {
         name: "pc-intx-fallback",
         machine: "pc",
         smp: "1",
@@ -213,6 +235,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
     } else {
         None
     };
+    let usb_test = variant.name == "q35-usb-hid" || variant.name == "q35-usb-hid-fs";
     let config = qemu::Config {
         network: false,
         image: image.to_path_buf(),
@@ -221,7 +244,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
         headless: true,
         accel: if opts.tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
         serial: qemu::Serial::File(serial.clone()),
-        qmp_stdio: false,
+        qmp_stdio: usb_test,
         absolute_pointer: false,
     };
 
@@ -231,12 +254,53 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
         Some(variant.smp),
         sata.as_deref(),
         nvme.as_deref(),
-        variant.name == "q35-xhci",
+        variant.name == "q35-xhci" || usb_test,
+        variant.name == "q35-usb-hid-fs",
     )?;
     let mut child = command.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
 
     let outcome = (|| -> Result<String> {
-        let log = wait_for(&mut child, &serial, "kernel: boot complete", Duration::from_secs(150))?;
+        let mut log = wait_for(&mut child, &serial, "kernel: boot complete", Duration::from_secs(150))?;
+        if usb_test {
+            // PS/2 is absent from this test build, so every host event below
+            // can only reach the guest through the real xHCI HID path. This
+            // drives the actual emulated USB keyboard and mouse, not a kernel
+            // side-channel.
+            let mut qmp = qemu::Qmp::from_child(&mut child)?;
+            let usb_info = qmp.execute(r#"{"execute":"human-monitor-command","arguments":{"command-line":"info usb"}}"#)?;
+            println!("hardware gate: QEMU USB inventory: {usb_info}");
+            // QMP's legacy send-key path targets the unbound legacy handler.
+            // The input-send-event display route reaches the USB keyboard
+            // explicitly bound to video0 in the QEMU command line.
+            qmp.type_text_on("video0", "H")?;
+            qmp.key_event_on("video0", "backspace", true)?;
+            qmp.key_event_on("video0", "backspace", false)?;
+            qmp.type_text_on("video0", "help")?;
+            qmp.key_event_on("video0", "ret", true)?;
+            qmp.key_event_on("video0", "ret", false)?;
+            std::thread::sleep(Duration::from_millis(300));
+            qmp.type_text_on("video0", "open about")?;
+            std::thread::sleep(Duration::from_millis(250));
+            qmp.key_event_on("video0", "ret", true)?;
+            qmp.key_event_on("video0", "ret", false)?;
+            std::thread::sleep(Duration::from_millis(500));
+            let shot = dir.join("desktop-usb.png");
+            qmp.screendump(&shot, "png")?;
+            let mice = qmp.execute(r#"{"execute":"query-mice"}"#)?;
+            println!("hardware gate: QEMU mice: {mice}");
+            qmp.select_usb_mouse()?;
+            qmp.mouse_move(120, 60)?;
+            qmp.click("left")?;
+            qmp.wheel(true)?;
+            std::thread::sleep(Duration::from_millis(900));
+            // Remove and re-attach the emulated mouse. The kernel must release
+            // its button state, drop the slot, then enumerate the new device.
+            qmp.execute(r#"{"execute":"device_del","arguments":{"id":"usbmouse"}}"#)?;
+            std::thread::sleep(Duration::from_millis(2_600));
+            qmp.execute(r#"{"execute":"device_add","arguments":{"driver":"usb-mouse","bus":"xhci.0","id":"usbmouse"}}"#)?;
+            std::thread::sleep(Duration::from_millis(3_000));
+            log = read_log(&serial);
+        }
         let mut lines = Vec::new();
         let mut failures = 0usize;
         let ecam = log.lines().find(|line| line.contains("pci: discovered")).is_some_and(|line| line.contains("ECAM"));
@@ -317,7 +381,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                 "topology identified; no GSI programmed".into(),
             );
         }
-        if variant.name == "q35-xhci" {
+        if variant.name == "q35-xhci" || usb_test {
             check(
                 "xHCI controller initialization",
                 log.contains("xhci: controller") && log.contains("; running"),
@@ -328,13 +392,80 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                 log.contains("xhci: port") && log.contains("connected speed=") && log.contains("reset_ok=true"),
                 "USB keyboard/mouse ports connected and reset".into(),
             );
-            check("xHCI device slot", log.contains("device slot") && log.contains("enabled"), "Enable Slot command completed".into());
-            check("xHCI address device", log.contains("addressed on port"), "Address Device command completed".into());
             check(
-                "USB HID not overclaimed",
-                log.contains("HID transfers NOT STARTED"),
-                "controller/enumeration status reports the remaining HID blocker".into(),
+                "USB descriptor control transfers",
+                log.contains("xhci: device slot=1 vendor=0627 product=0001")
+                    && log.contains("xhci: configuration slot=1 value=1 interface=0 class=3 subclass=1 protocol=1")
+                    && log.contains("xhci: configuration slot=2 value=1 interface=0 class=3 subclass=1 protocol=2"),
+                "real device/configuration descriptors read through EP0".into(),
             );
+            check(
+                "USB configuration and endpoint",
+                log.contains("class=3 endpoint=0x81 dci=3 max_packet=8") && log.contains("class=3 endpoint=0x81 dci=3 max_packet=4"),
+                "HID boot interfaces selected; interrupt-IN endpoints configured".into(),
+            );
+            check(
+                "USB HID report descriptors",
+                log.contains("HID report descriptor slot=1")
+                    && log.contains("bytes=63")
+                    && log.contains("HID report descriptor slot=2")
+                    && log.contains("bytes=52"),
+                "interface-recipient class descriptor read and bounded".into(),
+            );
+            check(
+                "USB HID inventory",
+                log.contains("USB HID ready:") && log.contains("keyboard") && log.contains("mouse"),
+                "keyboard and mouse bound to tiger-usb-hid".into(),
+            );
+            if usb_test {
+                check(
+                    "USB keyboard interrupt-IN input",
+                    log.contains("xhci: keyboard report") && log.contains("modifiers=0x02"),
+                    "real boot-keyboard reports arrived, including Shift".into(),
+                );
+                check(
+                    "USB keyboard typed into Terminal",
+                    log.contains("terminal: exec: help"),
+                    "guest Terminal executed text produced by USB input".into(),
+                );
+                check(
+                    "USB keyboard release",
+                    log.contains("usages=[00, 00, 00, 00, 00, 00]"),
+                    "key-release report reached the input decoder".into(),
+                );
+                check(
+                    "USB keyboard opened a native app",
+                    log.contains("terminal: exec: open about") && log.contains("Tiger About running in Ring 3"),
+                    "USB typing launched the System information application".into(),
+                );
+                check("USB mouse interrupt-IN input", log.contains("xhci: mouse event Move"), "relative HID movement decoded".into());
+                check(
+                    "USB mouse button delivered to TigerGlass",
+                    log.contains("desktop: pointer button event ButtonDown(Left)"),
+                    "desktop received the USB mouse click".into(),
+                );
+                check(
+                    "USB mouse click focused a native window",
+                    log.contains("desktop: pointer button event ButtonDown(Left)") && log.contains("wm: focus window 1"),
+                    "TigerGlass focus changed through the USB click".into(),
+                );
+                check(
+                    "USB mouse release delivered to TigerGlass",
+                    log.contains("desktop: pointer button event ButtonUp(Left)"),
+                    "button release reached the desktop".into(),
+                );
+                check("USB mouse wheel", log.contains("mouse event Scroll"), "wheel report decoded".into());
+                check(
+                    "USB disconnect cleanup",
+                    log.contains("xhci: device disconnected") && log.contains("input released"),
+                    "slot removed and held input released".into(),
+                );
+                check(
+                    "USB reconnect enumeration",
+                    log.matches("xhci: mouse ready").count() >= 2 && log.contains("USB HID device attached"),
+                    "re-attached mouse re-enumerated through xHCI".into(),
+                );
+            }
         }
         if variant.nvme_test {
             check(
@@ -471,6 +602,12 @@ pub fn run(opts: &Options) -> Result<()> {
     } else {
         None
     };
+    let usb_image = if variants.iter().any(|variant| variant.name == "q35-usb-hid" || variant.name == "q35-usb-hid-fs") {
+        println!("hardware gate: building the PS/2-isolated USB HID acceptance image...");
+        Some(crate::build_image_with_apps(false, &["usb-input-test"], None, &[], &[], Some("tigeros-usb-hid-test.img"))?)
+    } else {
+        None
+    };
     let evidence = util::build_dir().join("validation").join("hardware");
     std::fs::create_dir_all(&evidence)?;
     let mut total = 0usize;
@@ -483,6 +620,8 @@ pub fn run(opts: &Options) -> Result<()> {
             ahci_image.as_deref().ok_or("AHCI test image missing")?
         } else if variant.nvme_test {
             nvme_image.as_deref().ok_or("NVMe test image missing")?
+        } else if variant.name == "q35-usb-hid" || variant.name == "q35-usb-hid-fs" {
+            usb_image.as_deref().ok_or("USB HID test image missing")?
         } else {
             &image
         };
