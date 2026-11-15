@@ -245,17 +245,20 @@ mutex, so the disk wait no longer happens inside the trap with interrupts off.
 
 * **Driver.** virtio-blk (legacy PCI transport) keeps up to eight requests in
   flight; each owns three descriptors, a 16-byte header, a status byte and a 4 KiB
-  DMA buffer. A multi-block transfer submits up to eight 4 KiB requests and then
+  DMA buffer in one `DmaBuffer` arena (contiguous, page-aligned, explicit legacy
+  32-bit bound, freed after an acknowledged reset). The driver claims its PCI
+  function and I/O BAR exclusively before probing. A multi-block transfer submits up to eight 4 KiB requests and then
   waits for them in order. Writes copy straight from the caller's slice into the DMA
   buffer (no intermediate copy).
 * **Completion.** The device interrupt handler acknowledges the device, reaps the
   used ring under the queue lock and wakes the sleeping thread after releasing it.
-  Completion arrives as an **MSI-X message** to the boot CPU's local APIC (vector
-  `0x50`, acknowledged at the APIC): QEMU's q35 machine routes legacy INTx only
-  through the IOAPIC, which TigerOS does not drive, so the PIC line never fires
-  there (measured: zero interrupts). The PCI INTx line through the PIC is kept as
-  the fallback. A boot self-test reads one sector and logs whether an interrupt
-  really arrived; if not, `/sys/storage` reports `io_irq_mode=polled`.
+  Completion normally arrives as an **MSI-X message** to the boot CPU's local APIC
+  (vector `0x50`, acknowledged at the APIC). The production driver also retains
+  the firmware INTx line: a test-only `ioapic-intx-test` image forces legacy INTx
+  and verifies it end to end through the IOAPIC (q35 GSI 23/vector `0x60`). If
+  IOAPIC verification fails, the driver restores the PIIX PIRQ routes and verifies
+  the legacy PIC fallback. A boot self-test reads one sector and logs whether an
+  interrupt really arrived; if not, `/sys/storage` reports `io_irq_mode=polled`.
 * **Waiting.** A waiter first spins up to 150 us on the used ring (the emulated
   device usually has the answer by then), then marks itself asleep *while still
   holding the queue lock* and yields. A completion after that point finds a sleeper
@@ -275,4 +278,21 @@ mutex, so the disk wait no longer happens inside the trap with interrupts off.
 Limits: one disk, one queue, one CPU; the VFS lock is still one lock, so the desktop
 thread's own file access (Files, Notes) waits behind a running worker job; no
 request merging, reordering or caching; no hardware other than QEMU's virtio-blk has
-been tried; the INTx fallback has not been exercised (MSI-X worked).
+been tried; IOAPIC delivery is guest-verified only on q35. AHCI/NVMe are not block
+drivers yet: the kernel maps their controller BARs and reads capability registers
+without writing, which is only a safe readiness probe.
+
+## AHCI/NVMe readiness probe (Phase 2)
+
+`pci::probe_storage_controllers` scans the boot-time registry for class `01:06`
+(AHCI) and `01:08` (NVMe). For each it validates BAR0/BAR5 as a nonzero memory
+BAR, maps only the register window through the uncached MMIO path, and reads:
+
+* AHCI: CAP, version and port-implementation registers at `0x00`, `0x04` and
+  `0x0c`. QEMU q35's `0000:00:1f.2` reports CAP `0xc0141f05` and ports `0x3f`.
+* NVMe: the 64-bit CAP, VS and CSTS registers. No NVMe controller was attached
+  in the hardware gate, so this path is present but not guest-exercised.
+
+The probe performs no writes, creates no command queues and does not attach a
+block device. A failure or absent controller is logged and reported honestly in
+`/sys/storage`; it cannot affect the root filesystem or the virtio-blk home.

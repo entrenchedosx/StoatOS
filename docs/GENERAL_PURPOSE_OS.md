@@ -32,7 +32,7 @@ cargo check -p tiger-kernel
 cargo check -p xtask
 ```
 
-The hardware gate boots the real built image four times:
+The hardware gate boots the real built image seven times:
 
 | Variant | Machine | vCPUs exposed | Purpose |
 | --- | --- | --- | --- |
@@ -40,10 +40,39 @@ The hardware gate boots the real built image four times:
 | `q35-smp4` | q35 | 4 | MADT CPU topology without claiming SMP |
 | `pc-smp2` | pc | 2 | legacy PCI configuration fallback |
 | `q35-gpt-target` | q35 | 2 | read-only GPT/ESP installation-plan fixture |
+| `q35-ioapic-intx` | q35 | 1 | forced virtio-blk INTx through IOAPIC GSI 23/vector `0x60` |
+| `q35-ioapic-intx-smp2` | q35 | 2 | same genuine IOAPIC path with two declared CPUs (only the BSP runs) |
+| `pc-intx-fallback` | pc | 1 | IOAPIC attempt, then verified legacy PIC fallback |
 
 Evidence is retained under `build/validation/hardware/<variant>/serial.log`,
-`result.txt` and `summary.txt`. The latest run passed **4/4 variants**; see
-[VALIDATION.md](VALIDATION.md).
+`result.txt` and `summary.txt`. The Phase 2 run passed **7/7 variants**; the
+q35 INTx variants each prove a real virtio-blk completion arrived through the
+programmed IOAPIC route, and the pc variant proves the legacy fallback. See
+[VALIDATION.md](VALIDATION.md). An older `pc-ioapic-intx` directory is retained
+as history and is not part of the seven-variant result.
+
+## Phase 2 evidence (15 November 2026)
+
+* **Interrupts:** q35 `q35-ioapic-intx` and `q35-ioapic-intx-smp2` both routed
+  the real virtio-blk legacy INTx line through GSI 23 to vector `0x60`, executed
+  the registered handler, acknowledged the device and logged
+  `completion interrupt verified`; the filesystem continued to work.
+* **Fallback:** `pc-intx-fallback` attempted the IOAPIC route, failed closed,
+  restored the PIIX PIRQ routes and verified the completion through the PIC.
+* **Resources:** virtio-blk claimed its PCI function and I/O BAR exclusively,
+  reported the claim in `/sys/pci`, and released both through `Claim` drop on
+  every probe failure (the hardware gate checks the `pci: released` evidence).
+  Its queue arena now uses the explicit `DmaBuffer`.
+* **Desktop:** the System tab displays grounded kernel, revision, firmware,
+  interrupt, network, memory, PCI, storage and CPU fields. The run12
+  productivity capture was inspected: values fit, the scroll hint is visible,
+  and longer rows are reachable with Up/Down/PgUp/PgDn/Home/End.
+* **Scheduling:** the UX suite passed 135/135 on repeated independent boots;
+  the retained 2.3.2 investigation (`docs/BOOT_SELFTEST.md`) explains the old
+  intermittent `userspace: verified` timeout as host timer coalescing and a
+  too-small fairness sample, not scheduler starvation. The revised criterion
+  still fails a worker preempted zero times and still catches a >2x imbalance
+  once eight samples exist.
 
 ## Boot, firmware and platform
 
@@ -56,7 +85,7 @@ Evidence is retained under `build/validation/hardware/<variant>/serial.log`,
 | RSDT/XSDT and SDT checksums | GUEST-VERIFIED, HOST-TESTED | `crates/tiger-util/src/acpi.rs`; malformed/truncated tests | no AML interpreter |
 | FADT/FACP parsing and S5 | PARTIAL | existing S5 power-off plus expanded FADT parse | no general power management, sleep states or GPE handling |
 | MADT processor/APIC topology | GUEST-VERIFIED | `kernel/src/acpi.rs`; 4 enabled CPUs observed on `q35-smp4` | the kernel still brings only the bootstrap CPU online |
-| MADT interrupt-source overrides | PARTIAL | parsed and exposed in `/sys/acpi` | no IOAPIC routing uses them yet |
+| MADT interrupt-source overrides | PARTIAL | parsed and exposed in `/sys/acpi`; IOAPIC routes accept explicit polarity/trigger flags | no ACPI `_PRT` interpreter and no generic per-device override lookup yet |
 | MCFG/ECAM discovery | GUEST-VERIFIED | `q35` logs a segment 0 ECAM range; `pc` logs legacy fallback | only the selected first range is probed; arbitrary segments untested |
 | HPET discovery | GUEST-VERIFIED, HOST-TESTED | HPET present in the q35/pc logs; parser unit test | not programmed as a timer |
 | ACPI AML interpretation | NOT IMPLEMENTED | — | AML namespace, GPE, thermal, battery, fan and power management are absent |
@@ -68,10 +97,10 @@ Evidence is retained under `build/validation/hardware/<variant>/serial.log`,
 | ECAM configuration-space access | GUEST-VERIFIED | `kernel/src/pci.rs`; q35 logs ECAM segment 0 | bus windows are mapped one 1 MiB window at a time |
 | Legacy CF8/CFC fallback | GUEST-VERIFIED | `pc-smp2` logs legacy configuration space | only bus 0 is reached when firmware provides no ECAM |
 | Bus/device/function/vendor/device/class enumeration | GUEST-VERIFIED | 8 devices enumerated on both q35 and pc, including real virtio/VGA/ICH9 IDs | no hotplug or rescan |
-| BAR decoding | GUEST-VERIFIED | `/sys/pci` and serial device lines show I/O, 32-bit and 64-bit BARs | BARs are read, not assigned; no resource arbitration |
-| MSI/MSI-X capability discovery | GUEST-VERIFIED | capability walk in `kernel/src/pci.rs`; vectors reported where present | generic MSI/MSI-X allocation and masking are not implemented |
+| BAR decoding and validation | GUEST-VERIFIED | `/sys/pci` shows I/O, 32-bit and 64-bit BARs; claims validate type, zero base and bounds before use | BARs are read, not assigned; no address-window arbitration |
+| MSI/MSI-X capability discovery | GUEST-VERIFIED | capability walk in `kernel/src/pci.rs`; vectors reported where present | generic MSI/MSI-X allocation and masking are not implemented; virtio-blk keeps a hand-bound MSI-X entry |
 | PCI bridge secondary-bus scanning | PARTIAL | bounded queue and type-1 bridge detection in `pci.rs` | QEMU variants have no populated root port to exercise this end to end |
-| Device registry and stable ownership | PARTIAL | immutable boot-time `Registry` exposed through `/sys/pci` | no driver binding, refcounted ownership or unplug lifecycle |
+| Device registry and exclusive ownership | GUEST-VERIFIED | boot-time `Registry`; `Claim` RAII in `kernel/src/pci.rs` rejects a second device/BAR claim, reports owners in `/sys/pci` and rolls back failed probes | no hotplug/unplug lifecycle and no generic driver-match registry |
 | Malformed PCI metadata handling | PARTIAL | bounded capability loop and safe defaults; ACPI/disk malformed fixtures are host-tested | no synthetic PCI configuration-space fault injector yet |
 | `/sys/pci` exposure | GUEST-VERIFIED | `kernel/src/fs.rs` reads `/sys/pci` in the guest and logs its size | snapshot only, not a live hotplug view |
 
@@ -80,11 +109,13 @@ Evidence is retained under `build/validation/hardware/<variant>/serial.log`,
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
 | Local APIC virtual wire for the PIC | GUEST-VERIFIED | existing `kernel/src/arch/apic.rs`; all desktop boots | legacy PIC remains the interrupt source |
-| IOAPIC identification | GUEST-VERIFIED | `arch::apic::init_ioapics`; log `1 IOAPIC(s) identified; redirection remains disabled` | only ID/version/redirection count is read |
-| IOAPIC redirection and MADT overrides applied | NOT IMPLEMENTED | — | no half-enabled routing was added |
+| IOAPIC identification | GUEST-VERIFIED | `arch::apic::init_ioapics`; MADT IOAPIC ID/address/GSI base and redirection count | only one IOAPIC is exercised by the current QEMU configurations |
+| IOAPIC redirection, vector allocation and cleanup | GUEST-VERIFIED | `arch::apic.rs`/`arch::interrupts.rs`; vectors `0x60..=0x7f`, per-route mask/unmask, GSI translation, LAPIC destination, bounded dispatch and accounting; q35 INTx variants | single bootstrap CPU; no ACPI `_PRT`; test-only PCI INTx route selection |
+| Genuine device interrupt through IOAPIC | GUEST-VERIFIED | virtio-blk legacy INTx on q35 GSI 23/vector `0x60`; serial logs `route gsi=23`, `completion interrupt: INTx IRQ 11 through IOAPIC GSI 23 vector 0x60`, `completion interrupt verified (1 so far)`, then the device continues serving the filesystem | QEMU q35 only; physical routing unverified |
+| Legacy PIC fallback and handover | GUEST-VERIFIED | `pc-intx-fallback`: IOAPIC attempts do not deliver, driver restores PIRQ routes and verifies the completion through the PIC | fallback is deliberately selected when IOAPIC verification fails; no simultaneous PIC/IOAPIC delivery |
 | LAPIC timer and timer calibration | NOT IMPLEMENTED | PIT/TSC clock remains authoritative | — |
 | MSI-X | PARTIAL | existing virtio-blk MSI-X path | hand-programmed vector for one driver; no generic allocator |
-| Generic IRQ registration/ownership/cleanup | PARTIAL | existing fixed IRQ counters and device interrupts | no dynamic resource allocator |
+| Generic IRQ registration/ownership/cleanup | PARTIAL | dynamic IOAPIC vector allocator plus legacy PIC registration; release masks the GSI and clears the vector; accounting in `/sys/interrupts` | no shared-IRQ chains and no per-device IRQ capability object |
 | SMP execution | NOT IMPLEMENTED | MADT reports multiple processors; kernel boots only the bootstrap CPU | no AP startup, per-CPU data, IPIs, TLB shootdown or SMP scheduling |
 | Safe deferred work | PARTIAL | existing kernel threads and filesystem worker | no generalized workqueue API |
 
@@ -93,8 +124,9 @@ Evidence is retained under `build/validation/hardware/<variant>/serial.log`,
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
 | virtio-blk read/write/flush | GUEST-VERIFIED | existing persistent `/home`; hardware boots mount it | legacy transport only |
-| AHCI/SATA driver | NOT IMPLEMENTED | PCI class is visible only as metadata | no controller initialization |
-| NVMe driver | NOT IMPLEMENTED | PCI class is visible only as metadata | no queues or namespace handling |
+| AHCI read-only capability probe | PARTIAL | q35 AHCI `0000:00:1f.2` identifies its memory BAR and reads CAP/version/PI; logged `capability probe only` | no command list, port reset, sector read or interrupt; not connected to the root filesystem |
+| NVMe read-only capability probe | PARTIAL | class 0108 devices are mapped and CAP/version/CSTS are read without writes; code path is present | no NVMe controller was attached in the tested QEMU variants, so this path is not guest-exercised |
+| AHCI/NVMe block driver | NOT IMPLEMENTED | no queues, DMA descriptors or block-device integration | no writes and no filesystem attachment |
 | USB mass storage | NOT IMPLEMENTED | — | no USB stack |
 | MBR parsing | GUEST-VERIFIED, HOST-TESTED | `crates/tiger-util/src/disk.rs`; bounded host tests | read-only |
 | GPT parsing and validation | GUEST-VERIFIED, HOST-TESTED | `q35-gpt-target` sees one GPT/ESP; header/entry CRC tests | primary table only; backup fallback not implemented |
@@ -121,15 +153,15 @@ disposable image generated by `xtask`; it is never a physical disk.
 | Wi-Fi | NOT IMPLEMENTED | — | no firmware or driver |
 | Audio | NOT IMPLEMENTED | — | — |
 | Graphics | PARTIAL | VGA framebuffer and TigerGlass software compositor | no GPU acceleration or native display-mode setting |
-| Generic DMA/resource ownership API | PARTIAL | existing virtio DMA arenas and pinned buffers | not generalized to arbitrary drivers |
+| Generic DMA/resource ownership API | PARTIAL | `kernel/src/drivers/dma.rs`: contiguous, page-aligned allocation, explicit 32-bit legacy bound, ownership/lifetime and leak-on-failed-reset; virtio-blk uses it for the queue arena | no IOMMU isolation, no arbitrary device constraints, no generic mapping/synchronization API |
 
 ## Desktop and system information
 
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
-| TigerGlass desktop startup | GUEST-VERIFIED | every hardware variant reaches `kernel: boot complete` and the desktop launch path | visual appearance not reviewed in this phase |
-| Processes/System tab | PARTIAL | `crates/tiger-client-apps/src/apps/processes.rs` now shows detected CPUs and PCI count/source | not visually inspected or interaction-tested |
-| `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable` | no hotplug updates |
+| TigerGlass desktop startup | GUEST-VERIFIED | every hardware variant reaches `kernel: boot complete`; smoke, UX and productivity runs show the desktop | physical graphics modes unverified |
+| Processes/System tab | GUEST-VERIFIED (visual) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs and processor model; screenshots `build/validation/debug-tcg-512m-productivity-disk128m-run12/screenshots/08-15-system-tab.png` and `08-16-system-scroll.png` | CPU utilization is honestly shown as not measured; longer rows require scrolling at the 800 px test size |
+| `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts`, `/sys/net`, `/sys/storage` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable`; `/sys/pci` includes claim owners and `/sys/storage` includes controller probe/DMA policy | no hotplug updates |
 | Terminal hardware commands | GUEST-VERIFIED in code path | `acpi`, `lspci`, `install-plan` added to `kernel/src/apps/terminal/commands.rs` | command-level UI not driven in this run |
 | Settings persistence, notifications, clipboard | PARTIAL/EXISTING | pre-existing TigerGlass features | unchanged by this phase |
 | Application crash containment | PARTIAL | existing fault containment and desktop reaping | kernel/desktop faults remain fatal |
@@ -142,7 +174,7 @@ disposable image generated by `xtask`; it is never a physical disk.
 | Per-user identities and file ownership | NOT IMPLEMENTED | — | `tiger` user is not a kernel-enforced account |
 | Permission checks and privileged services | NOT IMPLEMENTED | existing process capabilities are not a user model | no setuid, ACLs or sandbox policy |
 | Secure updates/recovery | NOT IMPLEMENTED | — | no signed update or rollback partition |
-| Resource-exhaustion handling | PARTIAL | existing low-memory/fault tests | ACPI/PCI errors are bounded, but no device timeout policy |
+| Resource-exhaustion handling | PARTIAL | existing low-memory/fault tests; failed virtio-blk probe releases claims and DMA; reset timeout leaks the arena rather than allowing DMA into freed memory | no generic device timeout policy across drivers |
 | Invalid ACPI handling | GUEST-VERIFIED (graceful), HOST-TESTED | malformed parser tests; boot ignores invalid tables | no firmware-injection matrix |
 | Invalid PCI handling | PARTIAL | bounded reads and capability walk | no synthetic malformed-config guest fixture |
 
@@ -152,7 +184,7 @@ disposable image generated by `xtask`; it is never a physical disk.
 image exists, but TigerOS has only been run under QEMU/OVMF. The following are
 therefore unverified: real UEFI implementations, physical memory maps, real
 ECAM/legacy routing, IOAPIC delivery, SATA/NVMe/USB, graphics modes, and
-suspend/resume.
+suspend/resume. Guest IOAPIC delivery on QEMU is **not** physical evidence.
 
 A safe physical test must be non-destructive:
 
@@ -167,13 +199,15 @@ A safe physical test must be non-destructive:
 
 ## Remaining fundamentals (next milestones)
 
-1. IOAPIC redirection with MADT interrupt-source overrides, verified on one CPU
-   before any SMP work; then LAPIC timer calibration.
-2. Per-CPU data, AP startup, IPIs, TLB shootdown and SMP scheduling. Do not claim
-   SMP until multiple CPUs boot and pass concurrency tests.
+1. Per-CPU data, AP startup, IPIs, TLB shootdown and SMP scheduling. Do not claim
+   SMP until multiple CPUs boot and pass concurrency tests. Add an ACPI `_PRT`
+   interpreter so arbitrary physical PCI INTx lines are routed without the
+   QEMU-specific test swizzle.
+2. A generic MSI/MSI-X allocator with per-device masking, and shared-IRQ
+   registration. Preserve the verified legacy PIC fallback.
 3. xHCI controller bring-up and USB HID, preserving PS/2 fallback.
 4. AHCI and NVMe block drivers behind the existing `BlockDevice` abstraction,
-   with timeout/reset and flush semantics.
+   starting with read-only IDENTIFY/data reads, timeout/reset and flush semantics.
 5. A real install target selector, ESP/boot-entry planning, and a separately
    tested destructive phase guarded by explicit confirmation and disposable
    images.

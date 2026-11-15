@@ -18,16 +18,15 @@
 //! headers, status bytes and data buffers this driver adds in the same arena.
 
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 use tiger_vfs::snapshot::{BlockDevice, SECTOR_SIZE};
 use tiger_vfs::{Result, VfsError};
-use x86_64::PhysAddr;
 use x86_64::instructions::port::Port;
-use x86_64::structures::paging::PhysFrame;
 
-use crate::arch::interrupts::register_irq;
-use crate::memory::{frames, phys_to_virt};
+use crate::arch::interrupts::register_irq_named;
+use crate::drivers::dma::DmaBuffer;
+use crate::pci::Claim as PciClaim;
 use crate::sync::SpinLock;
 
 /// Requests that can be in flight at once.
@@ -96,12 +95,20 @@ static POLLED_WAITS: AtomicU64 = AtomicU64::new(0);
 /// visible in `/sys/storage` instead of hiding a completion for a poll interval.
 static SUPPRESSED_WITH_SLEEPERS: AtomicU64 = AtomicU64::new(0);
 static IRQ_LINE: AtomicU64 = AtomicU64::new(u64::MAX);
+static IRQ_GSI: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Boot-time verification deliberately leaves completion interrupts enabled so
+/// the probe observes a real device interrupt instead of a suppressed poll.
+static VERIFYING: AtomicBool = AtomicBool::new(false);
 /// How completions reach the driver: nothing arrives (polling), the PCI INTx
-/// line through the PIC, or a message-signalled interrupt.
+/// line through the PIC, a message-signalled interrupt, or the same INTx line
+/// delivered through an IOAPIC redirection entry.
 const MODE_POLLED: u8 = 0;
 const MODE_INTX: u8 = 1;
 const MODE_MSIX: u8 = 2;
+const MODE_IOAPIC: u8 = 3;
 static IRQ_MODE: AtomicU8 = AtomicU8::new(MODE_POLLED);
+/// Vector assigned by the IOAPIC allocator, 0xff when the route is the PIC.
+static IRQ_VECTOR: AtomicU8 = AtomicU8::new(0xff);
 /// Bus/slot/function of the data disk, packed; `u32::MAX` until discovered.
 static LOCATION: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The device's legacy I/O base, so the completion doorbell can be rung without
@@ -184,6 +191,7 @@ pub fn io_stats_text() -> alloc::string::String {
         DEFERRED_RECOVERIES.load(Ordering::Relaxed),
         NOTIFY_MAX_US.load(Ordering::Relaxed),
     ));
+    text.push_str("io_dma=contiguous-page-aligned-legacy32; freed_after_reset; no_iommu_isolation\n");
     text
 }
 
@@ -200,7 +208,8 @@ fn base_io_stats_text() -> alloc::string::String {
         SLOWEST_MICROS.load(Ordering::Relaxed),
         match IRQ_MODE.load(Ordering::Relaxed) {
             MODE_MSIX => "msix",
-            MODE_INTX => "intx",
+            MODE_INTX => "intx-pic",
+            MODE_IOAPIC => "intx-ioapic",
             _ => "polled",
         },
         if line == u64::MAX { alloc::string::String::from("none") } else { alloc::format!("{line}") },
@@ -227,6 +236,10 @@ struct Pci {
 }
 
 impl Pci {
+    fn rust_address(self) -> crate::pci::Address {
+        crate::pci::Address { segment: 0, bus: self.bus, device: self.slot, function: self.function }
+    }
+
     fn address(self, register: u8) -> u32 {
         0x8000_0000 | (self.bus as u32) << 16 | (self.slot as u32) << 11 | (self.function as u32) << 8 | (register as u32 & !3)
     }
@@ -317,7 +330,11 @@ impl Layout {
 
 struct Queue {
     io: u16,
-    dma: PhysFrame,
+    /// Exclusive ownership of the PCI function and its I/O BAR. These are
+    /// released even when a later probe step fails.
+    _device_claim: Option<PciClaim>,
+    _io_claim: Option<PciClaim>,
+    dma: DmaBuffer,
     size: usize,
     layout: Layout,
     available: u16,
@@ -365,11 +382,10 @@ impl Queue {
         unsafe { Port::<u32>::new(self.io + offset).write(value) }
     }
     fn ptr(&self, offset: usize) -> *mut u8 {
-        assert!(offset < self.layout.pages * 4096);
-        phys_to_virt(self.dma.start_address() + offset as u64).as_mut_ptr()
+        self.dma.ptr(offset)
     }
     fn dma_address(&self, offset: usize) -> u64 {
-        self.dma.start_address().as_u64() + offset as u64
+        self.dma.physical().as_u64() + offset as u64
     }
 
     /// Resets the device and brings the queue up from scratch. Used for the
@@ -405,7 +421,7 @@ impl Queue {
         if usize::from(self.r16(REG_QUEUE_SIZE)) != self.size || self.r32(REG_QUEUE_PFN) != 0 {
             return Err(VfsError::Unsupported);
         }
-        self.w32(REG_QUEUE_PFN, (self.dma.start_address().as_u64() >> 12) as u32);
+        self.w32(REG_QUEUE_PFN, (self.dma.physical().as_u64() >> 12) as u32);
         self.w8(REG_STATUS, 7); // DRIVER_OK (the legacy transport has no FEATURES_OK)
         if self.msix {
             // A reset forgets the vector assignment; bind queue 0 to table entry 0 again.
@@ -443,15 +459,12 @@ impl Queue {
             return Err(VfsError::Unsupported);
         }
         let layout = Layout::new(size);
-        let dma = frames::alloc_contiguous(layout.pages, 1).ok_or(VfsError::NoSpace)?;
-        if dma.start_address().as_u64() >> 12 > u64::from(u32::MAX) {
-            // SAFETY: nothing else references the frames just allocated.
-            (0..layout.pages)
-                .for_each(|page| unsafe { frames::free(PhysFrame::containing_address(dma.start_address() + page as u64 * 4096)) });
-            return Err(VfsError::Unsupported);
-        }
+        let dma = DmaBuffer::allocate_legacy(layout.pages, 1).ok_or(VfsError::NoSpace)?;
+        debug_assert_eq!(dma.pages(), layout.pages);
         let mut queue = Self {
             io,
+            _device_claim: None,
+            _io_claim: None,
             dma,
             size,
             layout,
@@ -660,23 +673,34 @@ impl Queue {
 
 impl Drop for Queue {
     fn drop(&mut self) {
+        // Release the interrupt resource before resetting the device. A route
+        // whose GSI is masked and whose vector is cleared cannot deliver a
+        // late completion into freed DMA memory.
+        match IRQ_MODE.swap(MODE_POLLED, Ordering::AcqRel) {
+            MODE_IOAPIC => {
+                crate::arch::interrupts::unregister_ioapic_irq(IRQ_VECTOR.load(Ordering::Relaxed));
+                IRQ_VECTOR.store(0xff, Ordering::Relaxed);
+            }
+            MODE_INTX => {
+                let line = IRQ_LINE.load(Ordering::Relaxed);
+                if line < 16 {
+                    crate::arch::interrupts::unregister_irq(line as u8);
+                }
+            }
+            _ => {}
+        }
         self.w8(REG_STATUS, 0);
         // A reset acknowledgement ends the device's ownership of the arena. If
         // it never comes, leak the arena rather than allow DMA into freed memory.
         let mut deadline = crate::time::Deadline::after_ms(RESET_TIMEOUT_MS);
         while !deadline.expired() {
             if self.r8(REG_STATUS) == 0 {
-                for page in 0..self.layout.pages {
-                    // SAFETY: the reset was acknowledged and no request is outstanding.
-                    unsafe {
-                        frames::free(PhysFrame::containing_address(PhysAddr::new(self.dma.start_address().as_u64() + page as u64 * 4096)))
-                    };
-                }
                 return;
             }
             core::hint::spin_loop();
         }
         crate::log::error!("virtio-blk", "reset timeout; leaking the DMA arena");
+        self.dma.leak();
     }
 }
 
@@ -889,7 +913,9 @@ fn submit(kind: u32, sector: u64, write_data: Option<&[u8]>, data_len: usize) ->
     }
     // Suppression and publication stay under one lock hold: no completion can
     // slip between the flag write and the ring entry that follows it.
-    if sleepable {
+    // A boot-time verification must observe a real interrupt; the normal
+    // suppression optimization would otherwise hide the completion it checks.
+    if sleepable && !VERIFYING.load(Ordering::Acquire) {
         queue.set_interrupt_suppressed(true);
     }
     let publish_started = crate::time::tsc_now();
@@ -1072,6 +1098,12 @@ fn msix_capability(pci: Pci) -> Option<(u8, usize)> {
 /// turns MSI-X on. Returns false if anything about the device is unsuitable.
 fn enable_msix(pci: Pci) -> bool {
     use crate::arch::apic;
+    if cfg!(feature = "ioapic-intx-test") {
+        // Hardware-gate mode: force the legacy INTx pin through the IOAPIC so a
+        // genuine device interrupt exercises the new route. Production images
+        // keep MSI-X as the preferred path.
+        return false;
+    }
     if !apic::is_enabled() {
         return false;
     }
@@ -1140,39 +1172,149 @@ pub fn enable_interrupt() {
     }
     let line = IRQ_LINE.load(Ordering::Relaxed);
     if line < 16 {
-        register_irq(line as u8, interrupt);
+        let irq = line as u8;
+        // PCI INTx is active-low and level-triggered. The MADT override table is
+        // consulted for the GSI; the PCI config-space line is the legacy source
+        // when no _PRT interpreter exists yet. The test image additionally uses
+        // the conventional q35 PIRQ swizzle, because its config-space line still
+        // reads 10/11 while the root complex routes the link to a different GSI.
+        let firmware_gsi = crate::arch::apic::gsi_for_irq(irq);
+        let pin = (pci.read(0x3c) >> 8) as u8;
+        let gsi = if cfg!(feature = "ioapic-intx-test") {
+            // The test image forces legacy INTx on QEMU q35. Its root complex
+            // swizzle maps the data disk's slot/pin to PIRQ H/GSI 23, while the
+            // config-space line remains 11. Production uses firmware data.
+            crate::arch::apic::pci_intx_gsi(pci.slot, pin).unwrap_or(firmware_gsi)
+        } else {
+            firmware_gsi
+        };
+        let flags = if cfg!(feature = "ioapic-intx-test") {
+            // QEMU asserts its PIRQ lines high with an edge; the active-low bit
+            // describes the physical PCI pin, not the emulated IOAPIC input.
+            0
+        } else {
+            crate::arch::apic::PCI_INTX_FLAGS
+        };
+        // The ICH9 forwards PCI PIRQs to the IOAPIC only after the PIRQ PIC
+        // routes are disabled. This is a prerequisite for the redirection
+        // entry; a failure to verify rolls it back below.
+        let handed_over = crate::pci::handover_intx_to_ioapic();
+        if handed_over {
+            crate::log::info!("virtio-blk", "ICH9 PIRQ routes handed from the legacy PIC to the IOAPIC");
+        }
+        if let Some(vector) = crate::arch::interrupts::register_ioapic_irq(gsi, flags, interrupt, "virtio-blk") {
+            IRQ_GSI.store(u64::from(gsi), Ordering::Relaxed);
+            IRQ_VECTOR.store(vector, Ordering::Relaxed);
+            IRQ_MODE.store(MODE_IOAPIC, Ordering::Relaxed);
+            crate::log::info!("virtio-blk", "completion interrupt: INTx IRQ {irq} through IOAPIC GSI {gsi} vector {vector:#x}");
+            return;
+        }
+        if handed_over {
+            crate::pci::restore_intx_to_pic();
+        }
+        // No usable IOAPIC route: retain the legacy PIC virtual-wire fallback.
+        IRQ_GSI.store(u64::MAX, Ordering::Relaxed);
+        register_irq_named(irq, interrupt, "virtio-blk");
         IRQ_MODE.store(MODE_INTX, Ordering::Relaxed);
-        crate::log::info!("virtio-blk", "completion interrupt: INTx on IRQ {line}");
+        crate::log::info!("virtio-blk", "completion interrupt: INTx on IRQ {irq} through the legacy PIC");
     }
 }
 
 /// Proves the completion interrupt works: issues one read with interrupts
-/// enabled and waits for the interrupt counter to move. If none arrives the
-/// driver reports that completions are found by polling instead. Call once,
+/// enabled and waits for a completion collected by the interrupt handler. If
+/// nothing arrives, an IOAPIC attempt rolls back to the legacy PIC and is
+/// verified again. Only then does the driver fall back to polling. Call once,
 /// with interrupts enabled.
 pub fn verify_interrupt() {
-    if IRQ_MODE.load(Ordering::Relaxed) == MODE_POLLED {
+    let mode = IRQ_MODE.load(Ordering::Relaxed);
+    if mode == MODE_POLLED {
         crate::log::warn!("virtio-blk", "no completion interrupt available; completions are found by polling");
         return;
     }
-    let before = INTERRUPTS.load(Ordering::Relaxed);
-    let mut sector = [0u8; 512];
-    let mut disk = VirtioBlk { sectors: u64::MAX };
-    let _ = disk.read_sectors(0, &mut sector);
-    let mut deadline = crate::time::Deadline::after_ms(50);
-    while INTERRUPTS.load(Ordering::Relaxed) == before && !deadline.expired() {
-        core::hint::spin_loop();
+    VERIFYING.store(true, Ordering::Release);
+
+    fn one_completion() -> bool {
+        // Clear an assertion left by the pre-route probe read so this attempt
+        // observes a fresh edge and the device line starts low.
+        if let Some(queue) = QUEUE.lock().as_mut() {
+            let _ = queue.r8(REG_ISR);
+            queue.set_interrupt_suppressed(false);
+        }
+        let before = COMPLETED_IN_IRQ.load(Ordering::Relaxed);
+        let mut sector = [0u8; 512];
+        let mut disk = VirtioBlk { sectors: u64::MAX };
+        let _ = disk.read_sectors(0, &mut sector);
+        let mut deadline = crate::time::Deadline::after_ms(75);
+        while COMPLETED_IN_IRQ.load(Ordering::Relaxed) == before && !deadline.expired() {
+            core::hint::spin_loop();
+        }
+        COMPLETED_IN_IRQ.load(Ordering::Relaxed) != before
     }
-    if INTERRUPTS.load(Ordering::Relaxed) == before {
-        crate::log::warn!(
-            "virtio-blk",
-            "the completion interrupt never arrived (mode {}); completions are found by polling",
-            if IRQ_MODE.load(Ordering::Relaxed) == MODE_MSIX { "msix" } else { "intx" }
-        );
-        IRQ_MODE.store(MODE_POLLED, Ordering::Relaxed);
-    } else {
+
+    if one_completion() {
         crate::log::info!("virtio-blk", "completion interrupt verified ({} so far)", INTERRUPTS.load(Ordering::Relaxed));
+        VERIFYING.store(false, Ordering::Release);
+        return;
     }
+
+    // The hardware-gate image has no ACPI _PRT interpreter. If the q35 swizzle
+    // did not match this machine, try the ICH9/PIIX root-complex GSI range in
+    // this test-only build before giving up on the IOAPIC. Each attempt clears
+    // the device ISR first, so it observes a fresh interrupt rather than a level
+    // left high by the failed attempt.
+    #[cfg(feature = "ioapic-intx-test")]
+    if mode == MODE_IOAPIC {
+        for gsi in 16u32..=23 {
+            for flags in [0, crate::arch::apic::PCI_INTX_FLAGS] {
+                crate::arch::interrupts::unregister_ioapic_irq(IRQ_VECTOR.load(Ordering::Relaxed));
+                let Some(vector) = crate::arch::interrupts::register_ioapic_irq(gsi, flags, interrupt, "virtio-blk") else {
+                    continue;
+                };
+                IRQ_GSI.store(u64::from(gsi), Ordering::Relaxed);
+                IRQ_VECTOR.store(vector, Ordering::Relaxed);
+                IRQ_MODE.store(MODE_IOAPIC, Ordering::Relaxed);
+                if one_completion() {
+                    crate::log::info!("virtio-blk", "IOAPIC route candidate verified: gsi={gsi} vector={vector:#x} flags={flags:#x}");
+                    VERIFYING.store(false, Ordering::Release);
+                    return;
+                }
+            }
+        }
+        crate::arch::interrupts::unregister_ioapic_irq(IRQ_VECTOR.load(Ordering::Relaxed));
+    }
+
+    if mode == MODE_IOAPIC {
+        // A wrong firmware-derived GSI must not strand the device. Mask the
+        // route, put the PIRQ back on the PIC virtual wire, and prove that path
+        // before accepting it.
+        crate::arch::interrupts::unregister_ioapic_irq(IRQ_VECTOR.load(Ordering::Relaxed));
+        IRQ_VECTOR.store(0xff, Ordering::Relaxed);
+        IRQ_GSI.store(u64::MAX, Ordering::Relaxed);
+        crate::pci::restore_intx_to_pic();
+        let line = IRQ_LINE.load(Ordering::Relaxed);
+        if line < 16 {
+            register_irq_named(line as u8, interrupt, "virtio-blk");
+            IRQ_MODE.store(MODE_INTX, Ordering::Relaxed);
+            if one_completion() {
+                crate::log::info!("virtio-blk", "completion interrupt verified through the legacy PIC fallback");
+                VERIFYING.store(false, Ordering::Release);
+                return;
+            }
+            crate::arch::interrupts::unregister_irq(line as u8);
+        }
+    }
+
+    crate::log::warn!(
+        "virtio-blk",
+        "the completion interrupt never arrived (mode {}); completions are found by polling",
+        match IRQ_MODE.load(Ordering::Relaxed) {
+            MODE_MSIX => "msix",
+            MODE_IOAPIC => "intx-ioapic",
+            _ => "intx-pic",
+        }
+    );
+    IRQ_MODE.store(MODE_POLLED, Ordering::Relaxed);
+    VERIFYING.store(false, Ordering::Release);
 }
 
 /// Discovers QEMU's dedicated data disk, identified by its serial rather than PCI order.
@@ -1189,33 +1331,58 @@ pub fn discover_data() -> Option<VirtioBlk> {
                 if pci.read(0) != 0x1001_1af4 {
                     continue;
                 }
+                let address = pci.rust_address();
+                let device_claim = match crate::pci::claim_device(address, "virtio-blk") {
+                    Ok(claim) => claim,
+                    Err(error) => {
+                        crate::log::warn!("virtio-blk", "cannot claim {bus:02x}:{slot:02x}.{function}: {error}");
+                        continue;
+                    }
+                };
+                let io_claim = match crate::pci::claim_bar(address, 0, "virtio-blk") {
+                    Ok(claim) => claim,
+                    Err(error) => {
+                        crate::log::warn!("virtio-blk", "cannot claim I/O BAR at {bus:02x}:{slot:02x}.{function}: {error}");
+                        continue;
+                    }
+                };
                 match Queue::init(pci) {
-                    Ok(mut queue) => match identifier(&mut queue) {
-                        Ok(id) if id.starts_with(b"TIGERDATA") && id[9..].iter().all(|&b| b == 0 || b == b' ') => {
-                            let sectors = queue.sectors;
-                            crate::log::info!(
-                                "virtio-blk",
-                                "TIGERDATA at {bus:02x}:{slot:02x}.{function}, {sectors} sectors; flush negotiated, {SLOTS} requests in flight"
-                            );
-                            *QUEUE.lock() = Some(queue);
-                            // The interrupt line the firmware assigned (PCI interrupt
-                            // line register). It is unmasked later, by
-                            // `enable_interrupt`, once the PIC has been initialised.
-                            LOCATION.store(u32::from(bus) << 16 | u32::from(slot) << 8 | u32::from(function), Ordering::Relaxed);
-                            let line = (pci.read(0x3c) & 0xff) as u8;
-                            if line < 16 {
-                                IRQ_LINE.store(u64::from(line), Ordering::Relaxed);
-                            } else {
-                                crate::log::warn!(
+                    Ok(mut queue) => {
+                        queue._device_claim = Some(device_claim);
+                        queue._io_claim = Some(io_claim);
+                        crate::log::info!(
+                            "virtio-blk",
+                            "claimed PCI {} and BAR 0 ({:?}) exclusively",
+                            address.location(),
+                            crate::pci::bar(address, 0)
+                        );
+                        match identifier(&mut queue) {
+                            Ok(id) if id.starts_with(b"TIGERDATA") && id[9..].iter().all(|&b| b == 0 || b == b' ') => {
+                                let sectors = queue.sectors;
+                                crate::log::info!(
                                     "virtio-blk",
-                                    "no usable interrupt line ({line}); completion is polled by sleeping waiters"
+                                    "TIGERDATA at {bus:02x}:{slot:02x}.{function}, {sectors} sectors; flush negotiated, {SLOTS} requests in flight"
                                 );
+                                *QUEUE.lock() = Some(queue);
+                                // The interrupt line the firmware assigned (PCI interrupt
+                                // line register). It is unmasked later, by
+                                // `enable_interrupt`, once the PIC has been initialised.
+                                LOCATION.store(u32::from(bus) << 16 | u32::from(slot) << 8 | u32::from(function), Ordering::Relaxed);
+                                let line = (pci.read(0x3c) & 0xff) as u8;
+                                if line < 16 {
+                                    IRQ_LINE.store(u64::from(line), Ordering::Relaxed);
+                                } else {
+                                    crate::log::warn!(
+                                        "virtio-blk",
+                                        "no usable interrupt line ({line}); completion is polled by sleeping waiters"
+                                    );
+                                }
+                                return Some(VirtioBlk { sectors });
                             }
-                            return Some(VirtioBlk { sectors });
+                            Ok(_) => {}
+                            Err(e) => crate::log::warn!("virtio-blk", "GET_ID failed at {bus:02x}:{slot:02x}.{function}: {e}"),
                         }
-                        Ok(_) => {}
-                        Err(e) => crate::log::warn!("virtio-blk", "GET_ID failed at {bus:02x}:{slot:02x}.{function}: {e}"),
-                    },
+                    }
                     Err(e) => crate::log::debug!("virtio-blk", "skipping {bus:02x}:{slot:02x}.{function}: {e}"),
                 }
             }

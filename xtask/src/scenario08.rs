@@ -529,6 +529,8 @@ fn system_monitor(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.expect("clicking the System tab shows it", mark, "processes: tab System");
     let reported = d.guest.wait_after(mark, "processes: system: frames_total=", WAIT)?;
     d.shot("08-15-system-tab")?;
+    d.qmp.send_key(&["down"], 40)?;
+    d.shot("08-16-system-scroll")?;
     let log = d.guest.log();
     let boot_frames: i64 = log
         .lines()
@@ -546,6 +548,16 @@ fn system_monitor(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.report.check("free memory is plausible (between zero and the total)", free > 0 && free < boot_frames, format!("free={free}"));
     d.report.check("the frame size is 4096", field("frame_size") == Some(4096), "");
     d.report.check("uptime is reported", reported.contains("uptime=[") && reported.contains("seconds"), reported.clone());
+    d.report.check(
+        "online CPU and boot/interrupt/network fields are reported",
+        reported.contains("online=[")
+            && reported.contains("boot=[")
+            && reported.contains("interrupts=[")
+            && reported.contains("network=[")
+            && !reported.contains("network=[unavailable]"),
+        reported.clone(),
+    );
+    d.report.check("PCI device count is reported", field("pci_devices").is_some_and(|n| n > 0), reported.clone());
 
     // Back to the table; the tab key chord works too.
     d.qmp.send_key(&["ctrl", "tab"], 60)?;

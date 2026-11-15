@@ -1367,3 +1367,51 @@ Firefox runtime/foundation, NSPR, C runtime, networking, release smoke, apps and
 SDK. Their previous results remain the Phase 3B/2F evidence and are not claimed
 as fresh Phase 3C results. Free space was approximately 9.8 GiB before and after
 the targeted build.
+
+## Phase 2 interrupt, resource and desktop validation (15 November 2026)
+
+All runs below used the real built image on QEMU 11.1/OVMF with TCG on Windows
+11. They are **guest evidence**, not physical-hardware validation. Commands and
+logs are retained under `build/`; a later rerun does not make an older failure
+pass, so the older history remains in the tree.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask lint` | **PASS** after formatting the touched files | `build/phase2-lint4.log` |
+| `cargo test --workspace --exclude tiger-kernel` | **PASS** | `build/phase2-hosttests.log` |
+| `cargo check -p tiger-kernel` (base and `ioapic-intx-test`) | **PASS** | terminal runs after the final kernel edits |
+| `cargo check -p tiger-client-apps` | **PASS** | terminal run after the final System-panel layout edit |
+| `cargo xtask hardware --tcg --mem 512` | **PASS, 7/7 variants, 0 failures** | `build/phase2-hardware-full.log`, `build/validation/hardware/*/result.txt` |
+| q35 IOAPIC INTx, 1 vCPU | **PASS, 19 checks** | GSI 23/vector `0x60`; `completion interrupt verified (1 so far)` |
+| q35 IOAPIC INTx, 2 vCPUs exposed | **PASS, 19 checks** | same real completion; only the BSP runs |
+| pc INTx fallback | **PASS, 19 checks** | IOAPIC attempts failed closed; PIIX PIC fallback verified |
+| AHCI capability probe | **PASS** on q35 | mapped BAR5, read CAP/version/PI, no writes, `capability probe only` |
+| `cargo xtask ux` | **PASS, 135/135, 0 failed** | `build/phase2-ux2.log`, `build/validation/debug-auto-512m-ux-disk128m-run11/serial.log`; preemption `worker-a=13 worker-b=6`, both preempted, sample too small for a fairness ratio |
+| `cargo xtask productivity --tcg` | **PASS, 82/82, 0 failed** | `build/phase2-productivity3.log`, run12 screenshots `08-15-system-tab.png`, `08-16-system-scroll.png` |
+| System panel visual inspection | **PASS for the checked 800 px panel** | kernel version/revision, RAM, boot, interrupts, network, PCI, storage and processor rows render; no ellipsis in the inspected values; longer rows are reachable by scrolling |
+| `cargo xtask smoke --release --tcg --mem 128` | **PASS, 94/94** | `build/phase2-smoke-release128.log` |
+| `cargo xtask smoke --tcg --mem 512` | **PASS, 94/94** | `build/phase2-smoke-debug512.log` |
+| `cargo xtask smoke02 --tcg --mem 512` | **PASS, 150/150, 0 failed** | `build/phase2-smoke02b.log`; boot-one preemption 3/4 (small sample), boot-two 18/11 (fair) |
+| `cargo xtask ctest --tcg --mem 512` | **PASS, 63/63, 0 failed** | `build/phase2-ctestb.log`; two boots, persistence verified |
+| `cargo xtask apps --tcg --mem 512` | **PASS, 52/52, 0 failed** | `build/phase2-appsb.log`; install/update/refusal/reboot paths |
+| `cargo xtask disk-fault --tcg --mem 512` | **PASS, 151/151, 0 failed** | `build/phase2-diskfault.log`; stalled disk detected, reset and retried, second boot persisted |
+| `cargo xtask gui-fault --tcg --mem 512` | **PASS, 47/47, 0 failed** | `build/phase2-guifault.log`; malformed/foreign/crashing surface probes contained |
+| `cargo xtask bootlimit --tcg` | **PASS, 7/7, 0 failed** | `build/phase2-bootlimit.log`; damaged initramfs member skipped honestly at 128 MiB |
+
+The q35 INTx route is selected only by the test-only `ioapic-intx-test` feature;
+the production image keeps MSI-X or the firmware-reported INTx line. The pc
+variant is deliberately a fallback test: QEMU's PIIX3 did not deliver the root
+complex INTx through the tested GSI candidates, so the driver restored the PIC
+PIRQ routes and proved the completion there. This is honest fallback evidence,
+not IOAPIC evidence for pc.
+
+The older `build/validation/hardware/pc-ioapic-intx/` directory is retained as a
+superseded experiment (1 failure) and is excluded from the 7/7 matrix result.
+
+Known residual: the C console measurement in this run still records a
+**40.931 ms** longest interrupt-off window for one 16 KiB ABI 1.0 write. That is
+the pre-existing single large-write path documented in
+[PERFORMANCE_0.7.md](PERFORMANCE_0.7.md) (previously about 39.5 ms), not a
+regression introduced by the interrupt work. The four 16 KiB descriptor writes
+in the same run stayed below 1 ms. It remains an open bounded-critical-section
+problem; the phase did not hide it or weaken the measurement.

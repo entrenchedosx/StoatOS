@@ -27,10 +27,11 @@ full matrix and [VALIDATION.md](VALIDATION.md) for the evidence.
 | --- | --- | --- |
 | ACPI RSDP/RSDT/XSDT/FADT/MADT/MCFG/HPET discovery | GUEST-VERIFIED + HOST-TESTED | `cargo xtask hardware --tcg --mem 512` on q35 and pc; malformed/truncated host tests; no AML or power management |
 | PCI/PCIe enumeration | GUEST-VERIFIED | ECAM on q35, CF8/CFC on pc; vendor/device/class/BAR/MSI-X data and `/sys/pci`; bridges are implemented but not populated in the current variants |
-| IOAPIC identification | GUEST-VERIFIED | MADT topology and ID/version read; **routing is not enabled** |
+| IOAPIC routing | GUEST-VERIFIED | vectors `0x60..=0x7f`, redirection entries, mask/unmask, GSI translation, cleanup and accounting; q35 INTx variants prove a real virtio-blk completion through GSI 23/vector `0x60`; pc fallback verifies the PIC path | single BSP; no ACPI `_PRT`; test-only PCI INTx selection |
 | CPU topology | PARTIAL | MADT reports 1/2/4 exposed CPUs; only the bootstrap CPU is online, so SMP remains **NOT IMPLEMENTED** |
 | Read-only installer planning | GUEST-VERIFIED | `/sys/install`, `/sys/acpi`, `/sys/pci`; GPT/ESP fixture; `destructive_install=disabled`; no write path |
-| Desktop system information | PARTIAL | System tab shows detected CPUs and PCI count/source; not visually inspected |
+| Desktop system information | GUEST-VERIFIED (visual) | System tab shows kernel/revision, uptime, firmware, interrupts, network, RAM, PCI, storage and CPUs; run12 screenshots inspected; scrolling reaches longer rows | CPU usage unavailable and shown as not measured |
+| PCI resource ownership | GUEST-VERIFIED | exclusive device/BAR `Claim`, conflict rejection, ownership report and probe rollback; virtio-blk claims its function and I/O BAR | no hotplug and no generic driver-match registry |
 | Physical hardware | BLOCKED | no physical boot was performed |
 
 ## Phase 2F stabilization (14 November 2026)
@@ -53,8 +54,8 @@ The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run canno
 | Timer: PIT 1 kHz tick, uptime | WORKING | QEMU/TCG on Windows delivered only ~10 % of the ticks while the VM idled (measured: 6,724 after 69 s). The PIT stays the clock while it keeps up; if it lags by more than 10 % + 100 ms the TSC (calibrated against PIT channel 2) becomes the clock. Host-tested selection logic; effect seen in the serial log; accuracy of the calibration on real hardware is untested |
 | RTC wall clock (UTC) | WORKING | read once at boot, advanced by uptime; shown in the taskbar |
 | Local APIC virtual wire for PIC interrupts | WORKING | required for any legacy IRQ on Limine base revision 5+ |
-| IOAPIC identification | PARTIAL | `arch::apic::init_ioapics` maps and reads each MADT IOAPIC ID/version; routing is deliberately still the legacy PIC virtual wire. No redirection entries are programmed |
-| IOAPIC routing, LAPIC timer | NOT IMPLEMENTED | legacy PIC + PIT only; applying MADT interrupt-source overrides and IOAPIC redirection needs a separately tested single-CPU bring-up |
+| IOAPIC identification | WORKING | `arch::apic::init_ioapics` maps and reads each MADT IOAPIC ID/address/GSI base/redirection count; local APIC ID is used as the destination | one IOAPIC exercised on QEMU |
+| IOAPIC routing, LAPIC timer | PARTIAL | IOAPIC INTx routing works on q35 and is guest-verified end to end; test-only swizzle/GSI selection is forced in the `ioapic-intx-test` image; pc restores the PIC fallback | LAPIC timer is **NOT IMPLEMENTED**; no ACPI `_PRT`, no shared IRQ chains, no production device route beyond virtio-blk |
 | MSI-X | PARTIAL | used by virtio-blk only: the table entry is programmed by hand (vector `0x50` to the boot CPU's local APIC, acknowledged there). Verified on QEMU q35 by a boot self-test and by 42,000+ interrupts under load; no MSI, no other device, no real hardware |
 | Synchronisation primitives | PARTIAL | IRQ-disabling spin lock, Once, fixed child-exit wait queue, a sleeping mutex (`KMutex`) and user futex wait/wake (at most 64 waiters per process); `tiger-rt` adds futex-backed Mutex and Condvar. No priority handling or POSIX semaphores |
 | Preemptive multitasking | WORKING | four-tick round-robin scheduling of desktop, processes and sibling threads, with a one-shot hint to the task a `fork` created or an exit just woke; timer counts, TLS values and comparable service checked. A `fork` + `wait` pair costs two ticks plus switch latency (measured under TCG: 18-20 ms, see [VALIDATION.md](VALIDATION.md)); hardware latency is unmeasured |
@@ -249,7 +250,9 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 | RAM file system | WORKING | volatile root and /tmp; persistent /home mounted separately; 32 MiB RAM fs cap |
 | initramfs (Limine module, ustar) | WORKING | original assets plus the built-in independently compiled ELF programs (including the six desktop apps); an optional `/etc/startup-apps` list can deploy additional `/bin/*.elf` programs |
 | `/sys` generated file system | WORKING | `cat /sys/...` verified |
-| virtio-blk | PARTIAL | transitional PCI I/O transport, up to eight 4 KiB requests and FLUSH in flight; completion by MSI-X interrupt with a 150 us spin and a timed re-check, 10 s timeout then device reset, queue rebuild and one retry (`cargo xtask disk-fault`); statistics in `/sys/storage`; QEMU only, one queue, INTx fallback untried (see STORAGE.md) |
+| virtio-blk | PARTIAL | transitional PCI I/O transport, up to eight 4 KiB requests and FLUSH in flight; completion by MSI-X, or verified legacy INTx through the IOAPIC/PIC fallback; 10 s timeout then device reset, queue rebuild and one retry (`cargo xtask disk-fault`); exclusive PCI/BAR claims and `DmaBuffer`; statistics in `/sys/storage`; QEMU only, one queue (see STORAGE.md) |
+| AHCI/NVMe capability probe | PARTIAL | q35 AHCI `0000:00:1f.2` BAR5 is mapped and CAP/version/PI read with no writes; NVMe CAP/version/CSTS code exists but no NVMe controller was in the QEMU matrix; no queues or sector reads |
+| AHCI/NVMe block driver | NOT IMPLEMENTED | no controller command lists, namespace/device reads, interrupts or filesystem attachment |
 | Persistent home | WORKING | Tiger COW FS v2 mounted at /home on a blank data disk (v1 snapshot images still mount, unconverted); a Notes document, a six MiB file (byte-for-byte hash) and desktop settings survive a complete shutdown/new VM boot on the same disk (smoke02) |
 | Persistent filesystem errors | PARTIAL | host tests: write/flush failure rollback, poisoning, corruption fallback, unknown media refusal, full volume and remount/deletion; no hardware failure injection |
 | Host-compatible filesystem | NOT IMPLEMENTED | the data format is a documented native COW format (v2), not FAT32; the 4 MiB limit applies only to legacy v1 snapshot images |

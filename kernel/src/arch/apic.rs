@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use x86_64::registers::model_specific::Msr;
 
 use crate::memory::paging;
-use crate::sync::Once;
+use crate::sync::{Once, SpinLock};
 
 const MSR_APIC_BASE: u32 = 0x1B;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
@@ -41,9 +41,8 @@ static LAPIC_MMIO: AtomicU64 = AtomicU64::new(0);
 static LAPIC_ID: AtomicU32 = AtomicU32::new(0);
 static IOAPICS: Once<Vec<IoApic>> = Once::new();
 
-/// A discovered IOAPIC. Routing is deliberately not enabled here: the legacy
-/// PIC/virtual-wire path remains authoritative until IOAPIC redirection and
-/// interrupt-source overrides have their own guest-verified bring-up.
+/// A discovered IOAPIC. `base_virtual` is the uncached mapping of its register
+/// page; redirection entries are written only through [`route_gsi`].
 #[derive(Debug, Clone, Copy)]
 pub struct IoApic {
     pub id: u8,
@@ -51,10 +50,47 @@ pub struct IoApic {
     pub address: u64,
     pub gsi_base: u32,
     pub redirections: u32,
+    base_virtual: u64,
 }
 
-/// Maps and identifies each IOAPIC described by the ACPI MADT. This only reads
-/// the ID/version registers; no redirection entry is programmed.
+/// One programmed redirection entry. The raw ACPI flags encode polarity in bits
+/// 0-1 and trigger mode in bits 2-3; zero means firmware-default ISA wiring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoApicRoute {
+    pub ioapic_id: u8,
+    pub gsi: u32,
+    pub vector: u8,
+    pub flags: u16,
+}
+
+/// Active IOAPIC routes. There is one entry per programmed vector; it is kept
+/// after programming so diagnostics and cleanup have authoritative ownership.
+static ROUTES: SpinLock<Vec<IoApicRoute>> = SpinLock::new("ioapic-routes", Vec::new());
+
+/// ACPI interrupt-source-override flags for a conventional PCI INTx line:
+/// active-low, level-triggered.
+pub const PCI_INTX_FLAGS: u16 = 0x000f;
+
+fn read_register(base: u64, selector: u32) -> u32 {
+    // SAFETY: `base` maps one 4 KiB IOAPIC register page; IOREGSEL and IOWIN
+    // are the architectural 32-bit registers at +0 and +16.
+    unsafe {
+        core::ptr::write_volatile(base as *mut u32, selector);
+        core::ptr::read_volatile((base + 0x10) as *const u32)
+    }
+}
+
+fn write_register(base: u64, selector: u32, value: u32) {
+    // SAFETY: as above; the caller bounds the selector to this IOAPIC's
+    // redirection table.
+    unsafe {
+        core::ptr::write_volatile(base as *mut u32, selector);
+        core::ptr::write_volatile((base + 0x10) as *mut u32, value);
+    }
+}
+
+/// Maps and identifies each IOAPIC described by the ACPI MADT. Programming is
+/// explicit: identifying the controller does not unmask any GSI.
 pub fn init_ioapics() -> usize {
     if IOAPICS.get().is_some() {
         return IOAPICS.get().map_or(0, Vec::len);
@@ -82,27 +118,140 @@ pub fn init_ioapics() -> usize {
             let id = (read(0) >> 24) as u8;
             let version = read(1);
             let redirections = ((version >> 16) & 0xff) + 1;
-            found.push(IoApic { id, version: (version & 0xff) as u8, address, gsi_base: entry.gsi_base, redirections });
+            found.push(IoApic {
+                id,
+                version: (version & 0xff) as u8,
+                address,
+                gsi_base: entry.gsi_base,
+                redirections,
+                base_virtual: base.as_u64(),
+            });
         }
     }
     let count = found.len();
     if IOAPICS.set(found).is_ok() {
-        crate::sysinfo::record_selftest("ioapic", &format!("{} discovered; redirection not enabled (legacy PIC/virtual wire)", count));
-        crate::log::info!("ioapic", "{} IOAPIC(s) identified; redirection remains disabled", count);
+        crate::sysinfo::record_selftest("ioapic", &format!("{} discovered; routing available, no GSI programmed yet", count));
+        crate::log::info!("ioapic", "{} IOAPIC(s) identified; routing available, no GSI programmed yet", count);
     }
     count
+}
+
+/// The IOAPIC input whose Global System Interrupt range contains `gsi`.
+fn ioapic_for(gsi: u32) -> Option<&'static IoApic> {
+    IOAPICS.get()?.iter().find(|apic| gsi >= apic.gsi_base && gsi < apic.gsi_base + apic.redirections)
+}
+
+/// Translates an ISA IRQ number through the MADT interrupt-source overrides.
+/// A firmware override belongs to bus 0; absent one, ISA IRQ N is GSI N.
+pub fn gsi_for_irq(irq: u8) -> u32 {
+    crate::acpi::platform()
+        .and_then(|platform| platform.madt.as_ref())
+        .and_then(|madt| madt.overrides.iter().find(|o| o.bus == 0 && o.source == irq))
+        .map_or(u32::from(irq), |o| o.gsi)
+}
+
+/// Conventional ICH9 q35 root-complex PCI INTx swizzle: slots are rotated over
+/// PIRQ E-H, which are wired to GSIs 20-23, with PIRQ A-D on 16-19. This is not
+/// an ACPI `_PRT` interpreter; callers must use it only for the q35 test image
+/// or when firmware did not describe a usable route. Returns `None` for an
+/// invalid slot/pin.
+pub fn pci_intx_gsi(slot: u8, pin: u8) -> Option<u32> {
+    if !(1..=4).contains(&pin) || slot >= 32 {
+        return None;
+    }
+    Some(16 + u32::from((slot + pin - 1) % 4 + 4))
+}
+
+/// Programs one IOAPIC redirection entry and unmasks it. The vector must not
+/// overlap the CPU exception, legacy PIC (`0x20..=0x2f`), syscall or MSI ranges.
+/// `flags` are the raw MADT ISO flags: bit 0-1 polarity, bit 2-3 trigger mode.
+/// Returns the programmed route; on failure the entry is left masked.
+pub fn route_gsi(gsi: u32, vector: u8, flags: u16) -> Result<IoApicRoute, &'static str> {
+    if !(0x60..0x80).contains(&vector) {
+        return Err("IOAPIC vector is outside the allocatable range");
+    }
+    if !is_enabled() {
+        return Err("local APIC is not enabled");
+    }
+    let id = LAPIC_ID.load(Ordering::Relaxed);
+    if id > 0xff {
+        return Err("x2APIC destination id does not fit an IOAPIC entry");
+    }
+    let apic = ioapic_for(gsi).ok_or("no IOAPIC covers this GSI")?;
+    if ROUTES.lock().iter().any(|route| route.vector == vector) {
+        return Err("IOAPIC vector is already in use");
+    }
+    let index = gsi - apic.gsi_base;
+    let mut low = u32::from(vector);
+    if flags & 3 == 3 {
+        low |= 1 << 13; // active low
+    }
+    if (flags >> 2) & 3 == 3 {
+        low |= 1 << 15; // level triggered
+    }
+    let high = (id & 0xff) << 24;
+    let selector = 0x10 + 2 * index;
+    // Destination first, then a masked low half, then the unmasked low half:
+    // the device cannot observe a half-written entry.
+    write_register(apic.base_virtual, selector + 1, high);
+    write_register(apic.base_virtual, selector, low | (1 << 16));
+    let route = IoApicRoute { ioapic_id: apic.id, gsi, vector, flags };
+    ROUTES.lock().push(route);
+    unmask_gsi(gsi);
+    crate::log::info!(
+        "ioapic",
+        "route gsi={gsi} -> vector={vector:#x} ioapic={} active_low={} level={}",
+        apic.id,
+        flags & 3 == 3,
+        (flags >> 2) & 3 == 3
+    );
+    Ok(route)
+}
+
+/// Masks one programmed GSI. No device can reach the CPU through that entry
+/// after this returns.
+pub fn mask_gsi(gsi: u32) -> bool {
+    let Some(apic) = ioapic_for(gsi) else { return false };
+    let selector = 0x10 + 2 * (gsi - apic.gsi_base);
+    let low = read_register(apic.base_virtual, selector);
+    write_register(apic.base_virtual, selector, low | (1 << 16));
+    true
+}
+
+/// Unmasks a GSI that was previously programmed by [`route_gsi`].
+pub fn unmask_gsi(gsi: u32) -> bool {
+    let Some(apic) = ioapic_for(gsi) else { return false };
+    let selector = 0x10 + 2 * (gsi - apic.gsi_base);
+    let low = read_register(apic.base_virtual, selector);
+    write_register(apic.base_virtual, selector, low & !(1 << 16));
+    true
+}
+
+/// Drops a route from the ownership table. The caller masks the GSI first; this
+/// is not allowed to free a vector that still has a registered handler.
+pub fn forget_route(vector: u8) {
+    ROUTES.lock().retain(|route| route.vector != vector);
 }
 
 pub fn ioapic_text() -> String {
     let Some(apics) = IOAPICS.get() else {
         return String::from("IOAPIC: not probed\n");
     };
-    let mut out = format!("ioapics={}\nrouting=legacy-pic-virtual-wire\n", apics.len());
+    let routes = ROUTES.lock();
+    let mut out = format!(
+        "ioapics={}\nrouting={}\nroutes={}\n",
+        apics.len(),
+        if routes.is_empty() { "legacy-pic-virtual-wire" } else { "ioapic+legacy-pic" },
+        routes.len()
+    );
     for apic in apics {
         out.push_str(&format!(
             "ioapic id={} version={:#x} address={:#x} gsi_base={} redirections={}\n",
             apic.id, apic.version, apic.address, apic.gsi_base, apic.redirections
         ));
+    }
+    for route in routes.iter() {
+        out.push_str(&format!("route ioapic={} gsi={} vector={:#x} flags={:#x}\n", route.ioapic_id, route.gsi, route.vector, route.flags));
     }
     out
 }

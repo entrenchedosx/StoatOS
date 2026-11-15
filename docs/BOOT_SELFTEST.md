@@ -83,3 +83,15 @@ The self-test is not disabled and no timeout was changed.
   `desktop ready` (kernel initialisation), the kernel's own diagnostic (a self-test input is
   missing), a guest clock far behind the host clock (stalled or starved guest), or a marker
   missing from a log that is still advancing. Each line shows the guest's timer-tick warning.
+
+## Phase 2 repeat (15 November 2026)
+
+The UX suite passed **135/135** in `build/phase2-ux2.log` after the interrupt
+and resource changes. Its serial log records `timer: ok (50 ticks in ~65 ms)`,
+`preemption fairness: worker-a=13 worker-b=6` and `userspace: verified`; both
+workers were preempted, and the 13/6 ratio is not treated as evidence either way
+because the sample is below `FAIRNESS_MIN_SAMPLES=8`. Three earlier independent
+UX runs also passed 135/135, with pairs including 13/11, 12/11, 17/10, 14/10
+and 14/9. No new scheduler code was needed for this phase: the retained
+investigation above already removed the false failure mode without weakening
+the starvation or large-sample fairness assertions.
