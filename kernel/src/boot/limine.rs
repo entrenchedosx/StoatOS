@@ -245,6 +245,73 @@ impl RsdpRequest {
     }
 }
 
+/* ------------------------------------------------------------- multiprocessor */
+
+/// One processor in the bootloader's MP response. `goto_address` is written by
+/// the kernel to release a parked AP; the bootloader passes this structure to
+/// the AP entry point in RDI.
+#[repr(C)]
+pub struct MpInfo {
+    pub processor_id: u32,
+    pub lapic_id: u32,
+    reserved: u64,
+    /// Written atomically by the kernel; the type is an integer because the
+    /// bootloader owns this memory and the value is a code address.
+    pub goto_address: core::sync::atomic::AtomicU64,
+    pub extra_argument: u64,
+}
+
+#[repr(C)]
+pub struct MpResponse {
+    pub revision: u64,
+    pub flags: u32,
+    pub bsp_lapic_id: u32,
+    cpu_count: u64,
+    cpus: *const *const MpInfo,
+}
+
+impl MpResponse {
+    /// The processors reported by the bootloader. The list includes the BSP.
+    pub fn cpus(&self) -> &'static [*const MpInfo] {
+        let count = self.cpu_count as usize;
+        // SAFETY: the bootloader guarantees `cpu_count` non-null pointers to
+        // valid `limine_mp_info` records in its reclaimable memory.
+        unsafe { core::slice::from_raw_parts(self.cpus, count) }
+    }
+}
+
+pub type MpRequest = Request<MpResponse, u64>;
+
+impl MpRequest {
+    pub const fn new() -> Self {
+        Self::with([0x95a67b819a1b857e, 0xa0b61b723b6a73e0], 0, 0)
+    }
+}
+
+/* ---------------------------------------------------------- executable cmdline */
+
+#[repr(C)]
+pub struct CmdlineResponse {
+    pub revision: u64,
+    cmdline: *const c_char,
+}
+
+impl CmdlineResponse {
+    /// The command line supplied by the bootloader, or an empty string.
+    pub fn cmdline(&self) -> &'static str {
+        // SAFETY: Limine owns a NUL-terminated string for the life of the boot.
+        if self.cmdline.is_null() { "" } else { cstr(self.cmdline) }
+    }
+}
+
+pub type CmdlineRequest = Request<CmdlineResponse>;
+
+impl CmdlineRequest {
+    pub const fn new() -> Self {
+        Self::with([0x4b161536e598651e, 0xb390ad4a2f1f303a], 0, ())
+    }
+}
+
 #[repr(C)]
 pub struct BootloaderInfoResponse {
     pub revision: u64,

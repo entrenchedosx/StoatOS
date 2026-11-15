@@ -26,12 +26,18 @@ const APIC_BASE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const REG_ID: usize = 0x20;
 const REG_VERSION: usize = 0x30;
 const REG_LVT_LINT0: usize = 0x350;
+const REG_LVT_TIMER: usize = 0x320;
 const REG_EOI: usize = 0xB0;
 const REG_SVR: usize = 0xF0;
+const REG_ICR_LOW: usize = 0x300;
+const REG_ICR_HIGH: usize = 0x310;
 /// Spurious-vector register: software enable bit and the spurious vector.
 const SVR_SOFTWARE_ENABLE: u32 = 1 << 8;
 const SVR_SPURIOUS_VECTOR: u32 = 0xFF;
 const MSR_X2APIC_BASE: u32 = 0x800;
+const MSR_X2APIC_ICR: u32 = 0x830;
+const ICR_DELIVERY_PENDING: u32 = 1 << 12;
+const LVT_MASKED: u32 = 1 << 16;
 
 /// ExtINT delivery mode (bits 8-10 = 0b111), unmasked (bit 16 clear).
 const LVT_EXTINT_UNMASKED: u32 = 0b111 << 8;
@@ -280,6 +286,116 @@ pub fn eoi() {
             unsafe { core::ptr::write_volatile((mmio + REG_EOI as u64) as *mut u32, 0) }
         }
         _ => {}
+    }
+}
+
+/// Reads the local APIC id of the processor executing this call. Unlike
+/// [`id`], this is not cached from the BSP and is safe on an AP.
+pub fn local_id() -> u32 {
+    match LAPIC_MODE.load(Ordering::Relaxed) {
+        2 => {
+            // SAFETY: x2APIC mode is active; the ID MSR is per-CPU.
+            unsafe { Msr::new(MSR_X2APIC_BASE + (REG_ID as u32 >> 4)).read() as u32 }
+        }
+        1 => {
+            let mmio = LAPIC_MMIO.load(Ordering::Relaxed);
+            if mmio == 0 {
+                return 0;
+            }
+            // SAFETY: `mmio` is the mapped local APIC page. The ID register is
+            // read-only and per-CPU.
+            unsafe { (core::ptr::read_volatile((mmio + REG_ID as u64) as *const u32)) >> 24 }
+        }
+        _ => 0,
+    }
+}
+
+/// Initializes the local APIC on a secondary processor without changing the
+/// BSP's cached mode or IOAPIC destination. Legacy PIC delivery is masked on
+/// APs: only the BSP owns the virtual wire, and APs receive targeted IPIs.
+pub fn init_ap() -> u32 {
+    match LAPIC_MODE.load(Ordering::Relaxed) {
+        2 => {
+            // SAFETY: x2APIC mode is active on this CPU.
+            unsafe {
+                let mut lvt = Msr::new(MSR_X2APIC_BASE + (REG_LVT_LINT0 as u32 >> 4));
+                lvt.write(u64::from(LVT_MASKED));
+                let mut timer = Msr::new(MSR_X2APIC_BASE + (REG_LVT_TIMER as u32 >> 4));
+                timer.write(u64::from(LVT_MASKED));
+                let mut svr = Msr::new(MSR_X2APIC_BASE + (REG_SVR as u32 >> 4));
+                let value = svr.read() as u32;
+                if value & SVR_SOFTWARE_ENABLE == 0 {
+                    svr.write(u64::from(value | SVR_SOFTWARE_ENABLE | SVR_SPURIOUS_VECTOR));
+                }
+                Msr::new(MSR_X2APIC_BASE + (REG_ID as u32 >> 4)).read() as u32
+            }
+        }
+        1 => {
+            let mmio = LAPIC_MMIO.load(Ordering::Relaxed);
+            if mmio == 0 {
+                return 0;
+            }
+            let reg = |offset: usize| (mmio + offset as u64) as *mut u32;
+            // SAFETY: `mmio` maps the local APIC page; these are per-CPU
+            // registers. Masking LINT0 prevents duplicate PIC delivery.
+            unsafe {
+                core::ptr::write_volatile(reg(REG_LVT_LINT0), LVT_MASKED);
+                core::ptr::write_volatile(reg(REG_LVT_TIMER), LVT_MASKED);
+                let svr = core::ptr::read_volatile(reg(REG_SVR));
+                if svr & SVR_SOFTWARE_ENABLE == 0 {
+                    core::ptr::write_volatile(reg(REG_SVR), svr | SVR_SOFTWARE_ENABLE | SVR_SPURIOUS_VECTOR);
+                }
+                core::ptr::read_volatile(reg(REG_ID)) >> 24
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Sends a fixed, physical-destination IPI to `destination`. Returns false when
+/// the local APIC is disabled or the ICR never becomes idle. Called with the
+/// destination online; the caller applies the bounded retry policy.
+pub fn send_ipi(destination: u32, vector: u8) -> bool {
+    match LAPIC_MODE.load(Ordering::Relaxed) {
+        2 => {
+            // SAFETY: x2APIC mode is active; ICR is a per-CPU MSR.
+            unsafe {
+                let mut icr = Msr::new(MSR_X2APIC_ICR);
+                icr.write((u64::from(destination) << 32) | u64::from(vector));
+                for _ in 0..1_000_000 {
+                    if icr.read() as u32 & ICR_DELIVERY_PENDING == 0 {
+                        return true;
+                    }
+                    core::hint::spin_loop();
+                }
+            }
+            false
+        }
+        1 => {
+            if destination > 0xff {
+                return false;
+            }
+            let mmio = LAPIC_MMIO.load(Ordering::Relaxed);
+            if mmio == 0 {
+                return false;
+            }
+            let low = (mmio + REG_ICR_LOW as u64) as *mut u32;
+            let high = (mmio + REG_ICR_HIGH as u64) as *mut u32;
+            // SAFETY: the mapped local APIC page owns these registers; the
+            // destination is bounded to the 8-bit xAPIC address space.
+            unsafe {
+                core::ptr::write_volatile(high, destination << 24);
+                core::ptr::write_volatile(low, u32::from(vector));
+                for _ in 0..1_000_000 {
+                    if core::ptr::read_volatile(low) & ICR_DELIVERY_PENDING == 0 {
+                        return true;
+                    }
+                    core::hint::spin_loop();
+                }
+            }
+            false
+        }
+        _ => false,
     }
 }
 

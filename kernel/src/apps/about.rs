@@ -57,6 +57,7 @@ impl About {
                 )
             ),
             ("Processor", String::from(labelled(&cpu, "Model name").unwrap_or("unknown"))),
+            ("CPUs", sysinfo::cpu_summary()),
             ("Memory", memory_summary(&memory)),
             (
                 "Kernel heap",

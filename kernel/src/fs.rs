@@ -132,6 +132,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("uptime", sysinfo::uptime_text)
         .with_file("meminfo", sysinfo::meminfo_text)
         .with_file("cpuinfo", sysinfo::cpuinfo_text)
+        .with_file("cpu", crate::arch::smp::report_text)
         .with_file("display", sysinfo::display_text)
         .with_file("boot", sysinfo::boot_text)
         .with_file("memmap", sysinfo::memmap_text)
@@ -160,7 +161,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     for (point, name) in vfs.mounts() {
         crate::log::info!("vfs", "mounted {name} at {point}");
     }
-    for path in ["/sys/acpi", "/sys/pci", "/sys/net", "/sys/install", "/sys/block", "/sys/usb", "/sys/interrupts"] {
+    for path in ["/sys/acpi", "/sys/pci", "/sys/net", "/sys/install", "/sys/block", "/sys/usb", "/sys/interrupts", "/sys/cpu"] {
         match vfs.read_file(path) {
             Ok(bytes) => crate::log::info!("sysfs", "{path}: {} bytes readable", bytes.len()),
             Err(error) => crate::log::error!("sysfs", "{path}: {error}"),

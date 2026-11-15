@@ -6,6 +6,61 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## 3.1 Phase 5 SMP startup and IPI gate (15 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, local `main`. This is guest evidence, not a
+physical-hardware claim. The full hardware matrix passed **12/12 variants**; the
+multi-vCPU runs now require actual AP startup instead of accepting a firmware CPU
+count.
+
+| Variant | Result | SMP evidence |
+| --- | --- | --- |
+| `q35-smp4` | **PASS, 21 checks** | 4 MADT CPUs, 3 secondary processors online, 3 targeted ping IPIs acknowledged, 3 TLB-shootdown IPIs acknowledged (`build/validation/hardware/q35-smp4/`) |
+| `q35-smp1` | **PASS, 20 checks** | single-CPU fallback: zero secondaries released; scheduler and desktop unchanged |
+| `pc-smp2` | **PASS, 20 checks** | legacy PCI plus 1 secondary online and acknowledging both IPI types |
+| `q35-ioapic-intx-smp2` | **PASS, 23 checks** | both CPUs online; the verified virtio-blk IOAPIC INTx route remains BSP-owned |
+| `q35-gpt-target` | **PASS, 23 checks** | 1 secondary online with the read-only GPT/ESP fixture |
+| `q35-ahci-read` / `q35-nvme-read` | **PASS, 28 checks each** | read-only storage unchanged |
+| `q35-xhci` / `q35-usb-hid` / `q35-usb-hid-fs` | **PASS, 26/37/37 checks** | Phase 4 USB input and disconnect/reconnect preserved |
+| `q35-ioapic-intx` / `pc-intx-fallback` | **PASS, 22/21 checks** | IOAPIC and PIC fallback paths preserved |
+
+Representative guest log:
+
+```text
+INFO  smp: BSP apic_id=0; 4 processor(s) detected, 1 online
+INFO  smp: AP cpu=1 apic_id=1 online at 0 ms
+INFO  smp: AP cpu=2 apic_id=2 online at 0 ms
+INFO  smp: AP cpu=3 apic_id=3 online at 0 ms
+INFO  smp: 3 secondary processor(s) online
+INFO  smp: cpu=1 IPI acknowledged (pings=1)
+INFO  smp: TLB shootdown test: 3 secondary CPU(s) acknowledged
+INFO  smp: AP startup gate: 3 secondary CPU(s) online, 3 IPI acknowledgement(s)
+```
+
+The gate proves real AP kernel execution, per-CPU TSS/IST setup, BSP page-table
+handover and targeted IPI delivery. It does **not** prove multicore user-thread
+scheduling: the scheduler still has one current task and one run queue and
+never enters Ring 3 on an AP. Cross-CPU TLB shootdown is delivered and
+acknowledged but is not yet called from every user mapping change because no AP
+maps a user address space.
+
+Regression snapshot for the same tree:
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask lint` | **PASS**, all host/kernel/userspace gates |
+| `cargo test --workspace --exclude tiger-kernel` | **PASS, 560 tests** |
+| `cargo xtask smoke --tcg --mem 512` | **PASS, 94/94**; two boots, preemption, x87/XMM isolation |
+| `cargo xtask smoke --release --tcg --mem 128` | **PASS, 94/94**; the release image still fits the 128 MiB budget after per-CPU stack sizing |
+| `cargo xtask smoke02 --tcg --mem 512` | **PASS, 150/150**; graphical isolates, resource exhaustion and persistence reboot |
+| `cargo xtask hardware --tcg --mem 512` | **PASS, 12/12 variants**; q35-smp4 21 checks, q35-smp1 20 |
+| `nosmp` single-CPU diagnostic boot | **PASS** | same 4-vCPU q35 image with `cmdline: nosmp`: 3 APs parked in `cli; hlt`, `kernel: boot complete` reached; hardware checks intentionally expect APs and therefore report the parked mode as a mismatch |
+
+`cargo xtask ctest`, `apps`, `ux`, `interactions`, `disk-fault`, `gui-fault`,
+`bootlimit` and the release 128 MiB matrix were not rerun after this scheduler
+unchanged AP milestone. The known debug 128 MiB legacy-desktop boot failure
+remains a documented blocker; it was not fixed here.
+
 ## 3.1 firmware, PCI and read-only installer gate (15 November 2026)
 
 This run exercised the real built TigerOS image on QEMU 11.1/OVMF with TCG on

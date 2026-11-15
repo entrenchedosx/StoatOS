@@ -61,6 +61,7 @@ mod time;
 mod ui;
 mod wm;
 
+use alloc::format;
 use alloc::vec::Vec;
 
 use display::Display;
@@ -116,6 +117,19 @@ pub extern "C" fn kernel_main() -> ! {
     random::init();
     let apic = arch::apic::init_virtual_wire();
     log::info!("apic", "local APIC {:?}, id {}, version {:#x}", apic.mode, apic.id, apic.version);
+    arch::smp::init_bsp();
+    let aps = if boot::cmdline().split_whitespace().any(|arg| arg == "nosmp") {
+        let parked = arch::smp::park_aps();
+        log::info!("smp", "nosmp requested; {parked} secondary processor(s) parked in halt (single-CPU diagnostic mode)");
+        0
+    } else {
+        arch::smp::start_aps()
+    };
+    if aps > 0 {
+        let acknowledged = arch::smp::self_test();
+        log::info!("smp", "AP startup gate: {} secondary CPU(s) online, {} IPI acknowledgement(s)", aps, acknowledged);
+        sysinfo::record_selftest("smp", &format!("{} APs online, {} IPI acks", aps, acknowledged));
+    }
     // The PIC masks every line when it is initialised and the local APIC is
     // needed for message-signalled interrupts, so the disk's completion
     // interrupt can only be set up now, not when the disk was mounted above.

@@ -170,6 +170,14 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         crate::process::yield_trap(frame);
         return;
     }
+    if vector == crate::arch::smp::VECTOR_SMP_PING {
+        crate::arch::smp::on_ipi();
+        return;
+    }
+    if vector == crate::arch::smp::VECTOR_SMP_TLB {
+        crate::arch::smp::on_tlb_ipi();
+        return;
+    }
     if vector == crate::drivers::virtio_blk::MSI_VECTOR {
         // Message-signalled completion from the disk; acknowledged at the local
         // APIC (there is no PIC line behind it).

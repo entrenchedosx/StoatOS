@@ -12,6 +12,7 @@ pub mod pic;
 pub mod pit;
 pub mod rtc;
 pub mod serial;
+pub mod smp;
 pub mod stack;
 
 use x86_64::instructions::interrupts as irq;

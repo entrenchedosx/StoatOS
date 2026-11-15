@@ -75,6 +75,7 @@ COMMANDS:
     mozilla-native  Compile genuine native Mozilla jsrust, relink SpiderMonkey, and run the JS/WebAssembly guest suite (--tcg, --mem, default 1024)
     firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
     hardware    Boot ACPI/PCI discovery on q35 and pc QEMU models with multiple CPU counts (--tcg, --mem)
+    smp         Focused SMP gate: single-CPU fallback plus 2- and 4-vCPU AP startup/IPI runs (--tcg, --mem)
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
@@ -252,6 +253,13 @@ fn real_main() -> Result<()> {
             tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
+            only: None,
+        }),
+        "smp" => hardware::run(&hardware::Options {
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+            data_mib: opts.data_mib.unwrap_or(128),
+            only: Some(["q35-smp1", "q35-smp4", "pc-smp2", "q35-ioapic-intx-smp2"].iter().map(|name| (*name).to_owned()).collect()),
         }),
         "toolchain-build" => toolchain_build::build(),
         "rust-native" => rust_native::run(&rust_native::Options {

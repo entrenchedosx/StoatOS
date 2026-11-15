@@ -175,9 +175,19 @@ pub fn init() {
             entry.flags = 0xEE; // present, DPL3, interrupt gate: IF cleared
         }
     }
-    let pointer =
-        DescriptorTablePointer { limit: (size_of::<[IdtEntry; VECTORS]>() - 1) as u16, base: VirtAddr::new(table.as_ptr() as u64) };
-    // SAFETY: `pointer` describes a fully initialised static table whose
+    load();
+}
+
+/// Loads the shared IDT on the current processor. The table is immutable after
+/// boot, so an AP can use it without rebuilding it. Each CPU's TSS supplies
+/// the IST stacks named by these gates.
+pub fn load() {
+    let table = IDT.0.get();
+    // SAFETY: `IDT` is a static, fully initialised table; taking its address
+    // for `lidt` neither reads nor mutates its entries.
+    let base = VirtAddr::new(unsafe { (*table).as_ptr() as u64 });
+    let pointer = DescriptorTablePointer { limit: (size_of::<[IdtEntry; VECTORS]>() - 1) as u16, base };
+    // SAFETY: `pointer` describes the fully initialised static table whose
     // entries point at valid handler stubs in kernel text.
     unsafe { lidt(&pointer) };
 }

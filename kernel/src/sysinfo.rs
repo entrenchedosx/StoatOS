@@ -171,9 +171,10 @@ pub fn cpuinfo_text() -> String {
     let c = arch::cpu::info();
     let f = c.features;
     let detected = crate::acpi::platform().map_or(1, |platform| platform.enabled_processors().max(1));
+    let online = crate::arch::smp::online_count();
     let flag = |on: bool, name: &str| if on { format!("{name} ") } else { String::new() };
     format!(
-        "Vendor:       {}\nModel name:   {}\nFamily:       {}\nModel:        {}\nStepping:     {}\nAddress bits: {} physical, {} virtual\nProcessors detected: {detected}\nProcessors online:   1 (SMP is not enabled)\nFeatures:     {}{}{}{}{}{}{}{}{}\nHypervisor:   {}\n",
+        "Vendor:       {}\nModel name:   {}\nFamily:       {}\nModel:        {}\nStepping:     {}\nAddress bits: {} physical, {} virtual\nProcessors detected: {detected}\nProcessors online:   {online}{}\nFeatures:     {}{}{}{}{}{}{}{}{}\nHypervisor:   {}\n",
         c.vendor(),
         c.brand(),
         c.family,
@@ -181,6 +182,7 @@ pub fn cpuinfo_text() -> String {
         c.stepping,
         c.physical_address_bits,
         c.virtual_address_bits,
+        if online <= 1 { " (single CPU)" } else { " (secondary CPUs online; scheduler remains BSP-only)" },
         flag(f.tsc, "tsc"),
         flag(f.invariant_tsc, "tsc_invariant"),
         flag(f.pat, "pat"),
@@ -192,6 +194,11 @@ pub fn cpuinfo_text() -> String {
         flag(f.rdrand, "rdrand"),
         if f.hypervisor { "yes" } else { "no" },
     )
+}
+
+/// Short online/ detected CPU count for the About panel.
+pub fn cpu_summary() -> String {
+    crate::arch::smp::summary()
 }
 
 pub fn display_text() -> String {
