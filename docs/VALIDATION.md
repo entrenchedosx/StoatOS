@@ -1397,6 +1397,9 @@ pass, so the older history remains in the tree.
 | `cargo xtask disk-fault --tcg --mem 512` | **PASS, 151/151, 0 failed** | `build/phase2-diskfault.log`; stalled disk detected, reset and retried, second boot persisted |
 | `cargo xtask gui-fault --tcg --mem 512` | **PASS, 47/47, 0 failed** | `build/phase2-guifault.log`; malformed/foreign/crashing surface probes contained |
 | `cargo xtask bootlimit --tcg` | **PASS, 7/7, 0 failed** | `build/phase2-bootlimit.log`; damaged initramfs member skipped honestly at 128 MiB |
+| `cargo xtask interactions --tcg --mem 512` | **PASS, 114/114, 0 failed** | `build/phase2-interactions.log`; second boot and persistence passed |
+| `cargo xtask diskfull --tcg --mem 512` | **PASS, 30/30, 0 failed** | `build/phase2-diskfull.log`; install refusal/recovery and second boot |
+| `cargo xtask smoke --tcg --mem 128` (debug) | **BLOCKED: 1 check, 1 failed** | `build/phase2-smoke-debug128.log`; firmware starts but the kernel does not timestamp, the pre-existing debug 128 MiB legacy-desktop limit. Release 128 and debug 512 pass; this limitation is not claimed fixed |
 
 The q35 INTx route is selected only by the test-only `ioapic-intx-test` feature;
 the production image keeps MSI-X or the firmware-reported INTx line. The pc
