@@ -265,6 +265,7 @@ pub fn interrupts_text() -> String {
     ));
     out.push('\n');
     out.push_str(&arch::apic::ioapic_text());
+    out.push_str(&arch::interrupts::ioapic_counts_text());
     out
 }
 

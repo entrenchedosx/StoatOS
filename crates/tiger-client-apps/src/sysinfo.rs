@@ -37,11 +37,17 @@ pub fn cpuinfo_text() -> String {
 pub fn pci_text() -> String {
     read("/sys/pci")
 }
+pub fn net_text() -> String {
+    read("/sys/net")
+}
 pub fn display_text() -> String {
     read("/sys/display")
 }
 pub fn boot_text() -> String {
     read("/sys/boot")
+}
+pub fn interrupts_text() -> String {
+    read("/sys/interrupts")
 }
 pub fn kernel_log_text() -> String {
     read("/sys/kmsg")

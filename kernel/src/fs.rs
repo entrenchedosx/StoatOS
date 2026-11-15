@@ -110,6 +110,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("storage", || {
             let mut text = STORAGE_TEXT.expect("storage text").clone();
             text.push_str(&crate::drivers::virtio_blk::io_stats_text());
+            text.push_str(&crate::pci::storage_probe_text());
             text
         })
         .with_file("clock", || {
@@ -125,6 +126,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("memmap", sysinfo::memmap_text)
         .with_file("acpi", crate::acpi::report_text)
         .with_file("pci", crate::pci::report_text)
+        .with_file("net", crate::net::config_text)
         .with_file("interrupts", sysinfo::interrupts_text)
         .with_file("render", sysinfo::render_text)
         .with_file("gui", crate::gui::status_text)
@@ -147,7 +149,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     for (point, name) in vfs.mounts() {
         crate::log::info!("vfs", "mounted {name} at {point}");
     }
-    for path in ["/sys/acpi", "/sys/pci", "/sys/install", "/sys/interrupts"] {
+    for path in ["/sys/acpi", "/sys/pci", "/sys/net", "/sys/install", "/sys/interrupts"] {
         match vfs.read_file(path) {
             Ok(bytes) => crate::log::info!("sysfs", "{path}: {} bytes readable", bytes.len()),
             Err(error) => crate::log::error!("sysfs", "{path}: {error}"),

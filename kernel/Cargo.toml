@@ -32,6 +32,10 @@ fault-test-gui-attach = []
 # device until it resets it, so the request-timeout, device-reset and retry path
 # runs under a real workload (`cargo xtask disk-fault`). Timeout is 2 s in this build.
 fault-test-disk = []
+# Test-only: skip virtio-blk MSI-X so the genuine PCI INTx path is exercised. The
+# hardware gate builds this image for its IOAPIC route variant; production images
+# prefer MSI-X and use INTx only when the device does not offer a usable MSI-X.
+ioapic-intx-test = []
 
 [dependencies]
 tiger-protocol = { path = "../crates/tiger-protocol" }

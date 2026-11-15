@@ -29,10 +29,15 @@ requires NX/NXE, and CR0.WP enforces supervisor write protection.
 
 The PIT supplies approximately 1 kHz through PIC/local-APIC virtual wire. IRQs
 are acknowledged before scheduling. PS/2 handlers retain the bounded event
-queue. ACPI MADT discovery identifies the IOAPIC and its GSI base, and the
-IOAPIC ID/version page is mapped and read, but redirection entries are not
-programmed: routing remains the legacy PIC virtual wire. SMP, the LAPIC timer,
-generic MSI and USB remain unimplemented.
+queue. ACPI MADT discovery identifies the IOAPIC, its ID, address and GSI base.
+The IOAPIC redirection table is now programmed for registered routes: vectors
+`0x60..=0x7f` are allocated uniquely, polarity and trigger flags are applied,
+the local APIC is the destination, and release masks the GSI and clears the
+handler. Dispatch is bounded and unhandled vectors are counted rather than
+dispatched. A genuine virtio-blk legacy INTx completion has been verified on
+q35 through GSI 23/vector `0x60`; the pc fallback restores PIRQ routing and
+uses the legacy PIC when IOAPIC delivery cannot be verified. SMP, the LAPIC
+timer, generic MSI and USB remain unimplemented.
 
 ## Firmware and PCI discovery (3.1)
 
@@ -48,13 +53,18 @@ to the architectural CF8/CFC mechanism otherwise. It enumerates every function
 on the reachable buses, decodes BARs and MSI/MSI-X capability presence, and
 records a stable boot-time registry. Each ECAM bus is mapped 1 MiB at a time so
 enumeration does not reserve the whole 256 MiB configuration region. No BAR is
-assigned and no device is claimed by the enumerator.
+assigned by the enumerator. A separate `Claim` layer provides exclusive device
+and BAR ownership to drivers, validates resource shape before use, reports the
+owners through `/sys/pci`, and rolls back on failed probes. virtio-blk uses it
+for its function and I/O BAR.
 
 `/sys/acpi` and `/sys/pci` expose the validated reports. `/sys/install` is a
 read-only installer plan: it parses an attached GPT/MBR, reports partitions and
 refuses destructive installation. It cannot write. `cargo xtask hardware`
-boots q35 and pc models with one, two and four exposed CPUs and a disposable GPT
-target; those runs are guest evidence, not physical-hardware validation.
+boots seven q35/pc configurations with one, two and four exposed CPUs, a
+disposable GPT target, forced virtio-blk INTx through the IOAPIC, and the
+legacy PIC fallback; those runs are guest evidence, not physical-hardware
+validation.
 
 ## Address spaces and ownership
 
@@ -272,7 +282,8 @@ process that created it, which is why it is refused to any other process.
 The VFS retains RamFs, initramfs ustar and generated /sys. A separate PCI
 transitional virtio-blk device identified by GET_ID TIGERDATA backs /home.
 The driver never writes the boot disk. It uses bounded 4 KiB requests (eight in
-flight) on one virtqueue, owned contiguous DMA memory, negotiated FLUSH and an MSI-X
+flight) on one virtqueue, owned contiguous DMA memory (`drivers/dma.rs`, with an
+explicit legacy 32-bit bound and leak-on-failed-reset) and an MSI-X
 completion interrupt that wakes the sleeping requester. A timeout resets the device,
 rebuilds the queue and retries once; a device that will not reset is marked dead and
 its DMA memory stays allocated until a reset acknowledges ownership has ended. See

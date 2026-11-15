@@ -26,13 +26,67 @@ struct Variant {
     expected_cpus: usize,
     require_ecam: bool,
     gpt_target: bool,
+    /// Use the test kernel that skips virtio-blk MSI-X, exercising a real PCI
+    /// INTx line through the IOAPIC instead.
+    force_intx: bool,
 }
 
 const VARIANTS: &[Variant] = &[
-    Variant { name: "q35-smp1", machine: "q35,vmport=off", smp: "1", expected_cpus: 1, require_ecam: true, gpt_target: false },
-    Variant { name: "q35-smp4", machine: "q35,vmport=off", smp: "4", expected_cpus: 4, require_ecam: true, gpt_target: false },
-    Variant { name: "pc-smp2", machine: "pc", smp: "2", expected_cpus: 2, require_ecam: false, gpt_target: false },
-    Variant { name: "q35-gpt-target", machine: "q35,vmport=off", smp: "2", expected_cpus: 2, require_ecam: true, gpt_target: true },
+    Variant {
+        name: "q35-smp1",
+        machine: "q35,vmport=off",
+        smp: "1",
+        expected_cpus: 1,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+    },
+    Variant {
+        name: "q35-smp4",
+        machine: "q35,vmport=off",
+        smp: "4",
+        expected_cpus: 4,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+    },
+    Variant { name: "pc-smp2", machine: "pc", smp: "2", expected_cpus: 2, require_ecam: false, gpt_target: false, force_intx: false },
+    Variant {
+        name: "q35-gpt-target",
+        machine: "q35,vmport=off",
+        smp: "2",
+        expected_cpus: 2,
+        require_ecam: true,
+        gpt_target: true,
+        force_intx: false,
+    },
+    Variant {
+        name: "q35-ioapic-intx",
+        machine: "q35,vmport=off",
+        smp: "1",
+        expected_cpus: 1,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: true,
+    },
+    Variant {
+        name: "q35-ioapic-intx-smp2",
+        machine: "q35,vmport=off",
+        smp: "2",
+        expected_cpus: 2,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: true,
+    },
+    Variant {
+        name: "pc-intx-fallback",
+        machine: "pc",
+        smp: "1",
+        expected_cpus: 1,
+        require_ecam: false,
+        gpt_target: false,
+        force_intx: true,
+    },
 ];
 
 fn read_log(path: &Path) -> String {
@@ -129,12 +183,56 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
         check("ACPI self-test marker", log.contains("acpi ok"), "acpi selftest recorded".into());
         check("sysfs ACPI exposure", log.contains("/sys/acpi:") && log.contains("readable"), "read /sys/acpi in guest".into());
         check("sysfs PCI exposure", log.contains("/sys/pci:") && log.contains("readable"), "read /sys/pci in guest".into());
+        check("sysfs net exposure", log.contains("/sys/net:") && log.contains("readable"), "read /sys/net in guest".into());
         check("sysfs install exposure", log.contains("/sys/install:") && log.contains("readable"), "read /sys/install in guest".into());
         check(
-            "IOAPIC discovery",
-            log.contains("ioapic:") && log.contains("redirection remains disabled"),
-            "topology identified without routing".into(),
+            "PCI resource ownership",
+            log.contains("virtio-blk: claimed PCI") && log.contains("BAR 0"),
+            "exclusive device and BAR claim logged".into(),
         );
+        check(
+            "PCI failed-probe claim cleanup",
+            log.contains("pci: released") && log.contains("virtio-blk: claimed PCI"),
+            "the rejected boot-disk probe released its claims".into(),
+        );
+        check(
+            "AHCI/NVMe read-only probe",
+            ((log.contains("storage: ahci controller") || log.contains("storage: nvme controller"))
+                && log.contains("capability probe only"))
+                || log.contains("no NVMe or AHCI controller capability window probed"),
+            "controller capability registers read without writes".into(),
+        );
+        if variant.force_intx {
+            check(
+                "IOAPIC device route",
+                log.contains("ioapic: route gsi=") && log.contains("through IOAPIC GSI"),
+                "real INTx line programmed through the IOAPIC".into(),
+            );
+            if variant.name == "pc-intx-fallback" {
+                check(
+                    "legacy IRQ fallback",
+                    log.contains("completion interrupt verified through the legacy PIC fallback"),
+                    "PIIX INTx fallback verified after the IOAPIC route did not deliver".into(),
+                );
+            } else {
+                check(
+                    "IOAPIC interrupt delivery",
+                    log.contains("completion interrupt verified") && log.contains("INTx IRQ"),
+                    "virtio-blk completion arrived through the programmed route".into(),
+                );
+            }
+            check(
+                "IOAPIC vector accounting",
+                log.contains("INTx IRQ") && log.contains("vector 0x"),
+                "vector named in the route log".into(),
+            );
+        } else {
+            check(
+                "IOAPIC discovery",
+                log.contains("ioapic:") && log.contains("routing available"),
+                "topology identified; no GSI programmed".into(),
+            );
+        }
         check("read-only installer plan", log.contains("installer:") && log.contains("read_only=true"), "installer probe ran".into());
         if variant.gpt_target {
             check(
@@ -175,15 +273,29 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
 
 pub fn run(opts: &Options) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
+    // A focused run is useful while debugging one controller configuration; it
+    // does not weaken the normal full-matrix invocation.
+    let only = std::env::var("TIGEROS_HW_ONLY").ok().filter(|name| !name.trim().is_empty());
+    let variants: Vec<&Variant> = VARIANTS.iter().filter(|variant| only.as_deref().is_none_or(|name| name == variant.name)).collect();
+    if variants.is_empty() {
+        return err(format!("TIGEROS_HW_ONLY does not name a variant: {}", VARIANTS.iter().map(|v| v.name).collect::<Vec<_>>().join(", ")));
+    }
     println!("hardware gate: building the real TigerOS image...");
     let image = crate::build_image(false, &[])?;
+    let intx_image = if variants.iter().any(|variant| variant.force_intx) {
+        println!("hardware gate: building the IOAPIC INTx test image...");
+        Some(crate::build_image_with_apps(false, &["ioapic-intx-test"], None, &[], &[], Some("tigeros-ioapic-intx.img"))?)
+    } else {
+        None
+    };
     let evidence = util::build_dir().join("validation").join("hardware");
     std::fs::create_dir_all(&evidence)?;
     let mut total = 0usize;
     let mut results = Vec::new();
-    for variant in VARIANTS {
+    for variant in &variants {
         println!("hardware gate: booting {} (machine {}, smp {})...", variant.name, variant.machine, variant.smp);
-        match run_variant(variant, &image, opts, &evidence) {
+        let boot_image = if variant.force_intx { intx_image.as_deref().ok_or("IOAPIC test image missing")? } else { &image };
+        match run_variant(variant, boot_image, opts, &evidence) {
             Ok(result) => {
                 total += 1;
                 println!("{result}");
@@ -197,7 +309,7 @@ pub fn run(opts: &Options) -> Result<()> {
         }
     }
     std::fs::write(evidence.join("summary.txt"), results.join("\n") + "\n")?;
-    println!("hardware gate: {total}/{} variants passed; evidence {}", VARIANTS.len(), evidence.display());
+    println!("hardware gate: {total}/{} variants passed; evidence {}", variants.len(), evidence.display());
     Ok(())
 }
 

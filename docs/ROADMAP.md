@@ -9,15 +9,20 @@ future work and must not be presented as existing capabilities.
 
 ## 3.1 hardware foundation
 
-* **Done:** validated ACPI table discovery (RSDP, RSDT/XSDT, FADT, MADT, MCFG,
-  HPET), PCI/PCIe enumeration through ECAM with legacy fallback, read-only
-  IOAPIC identification, `/sys/acpi` and `/sys/pci`, a read-only MBR/GPT
-  installation plan at `/sys/install`, and the `cargo xtask hardware` matrix.
-* **Next:** IOAPIC redirection with MADT interrupt-source overrides on one CPU,
-  then LAPIC timer calibration; only afterwards per-CPU data, AP startup, IPIs
-  and SMP. xHCI/HID and AHCI/NVMe remain separate driver milestones.
-* **Not claimed:** physical hardware, SMP execution, USB, NVMe/AHCI, AML power
-  management, multi-user permissions, secure updates or an installer write path.
+* **Done (Phase 2):** validated ACPI/PCI discovery; functional single-CPU IOAPIC
+  redirection with vector allocation, mask/unmask, GSI translation, cleanup and
+  accounting; a genuine virtio-blk INTx completion through GSI 23/vector `0x60`
+  on q35; a verified PIC fallback on pc; exclusive PCI device/BAR `Claim`s and
+  a legacy-32-bit `DmaBuffer`; read-only AHCI/NVMe capability probing; `/sys/net`,
+  `/sys/interrupts` and `/sys/storage` reporting; and the System tab's grounded
+  hardware view with scrolling.
+* **Next:** ACPI `_PRT` and legacy interrupt-source-override lookup so arbitrary
+  physical devices route without a test swizzle; then LAPIC timer calibration;
+  only afterwards per-CPU data, AP startup, IPIs and SMP. xHCI/HID and AHCI/NVMe
+  block drivers remain separate milestones.
+* **Not claimed:** physical hardware, SMP execution, USB, NVMe/AHCI block I/O,
+  AML power management, multi-user permissions, secure updates or an installer
+  write path.
 
 ## Desktop usability
 
@@ -59,8 +64,8 @@ future work and must not be presented as existing capabilities.
   worker stack, and letting more system calls (spawn's ELF load, `WAIT`, GUI calls)
   run off the shared trap stack. User system calls still run to completion with
   interrupts off.
-* IOAPIC and ACPI interrupt routing, so legacy INTx devices work on q35 (MSI-X is
-  used for virtio-blk only), then a second queue / more devices.
+* ACPI `_PRT` routing and a generic MSI/MSI-X allocator; IOAPIC routing itself is
+  now guest-verified for virtio-blk on q35. Then a second queue / more devices.
 * Fallible allocation for the incidental kernel strings and vectors that can still
   be fatal under memory exhaustion. Priorities and measured scheduling latency.
 
@@ -120,7 +125,9 @@ future work and must not be presented as existing capabilities.
 * Torn-sector, device-cache and interrupted-write testing before any
   crash-consistency claim. The existing fault tests inject failures at simulated
   write-request boundaries only.
-* Modern virtio PCI/MMIO, AHCI/NVMe and physical-hardware validation.
+* Phase 2 added read-only AHCI/NVMe capability probing and a safe `DmaBuffer`;
+  modern virtio PCI/MMIO, real AHCI/NVMe block I/O and physical-hardware
+  validation remain future work.
 
 ## Desktop and hardware
 

@@ -4,10 +4,11 @@
 //! saved [`TrapFrame`]. Hardware IRQs are routed to handlers registered by
 //! drivers; CPU exceptions are fatal in the kernel except for the benign ones.
 
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 use super::idt::TrapFrame;
-use super::pic;
+use super::{apic, pic};
+use crate::sync::SpinLock;
 
 /// Vector the local APIC uses for spurious interrupts.
 pub const VECTOR_APIC_SPURIOUS: u8 = 0xFF;
@@ -18,12 +19,23 @@ pub const VECTOR_YIELD: u8 = 0x81;
 
 const NUM_IRQS: usize = 16;
 
+/// First vector reserved for IOAPIC-delivered device interrupts. Vectors
+/// `0x60..=0x7f` do not overlap exceptions, the legacy PIC (0x20..=0x2f),
+/// syscall 0x80, or the driver-assigned MSI vectors (0x50/0x51).
+pub const IOAPIC_VECTOR_BASE: u8 = 0x60;
+const IOAPIC_VECTORS: usize = 32;
+
 /// A hardware interrupt handler. Runs with interrupts disabled, must be short,
 /// must not allocate and must not block.
 pub type IrqHandler = fn();
 
 static IRQ_HANDLERS: [AtomicPtr<()>; NUM_IRQS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; NUM_IRQS];
 static IRQ_COUNTS: [AtomicU64; NUM_IRQS] = [const { AtomicU64::new(0) }; NUM_IRQS];
+/// One handler per allocatable IOAPIC vector.
+static IOAPIC_HANDLERS: [AtomicPtr<()>; IOAPIC_VECTORS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; IOAPIC_VECTORS];
+static IOAPIC_COUNTS: [AtomicU64; IOAPIC_VECTORS] = [const { AtomicU64::new(0) }; IOAPIC_VECTORS];
+static IOAPIC_GSIS: [AtomicU32; IOAPIC_VECTORS] = [const { AtomicU32::new(u32::MAX) }; IOAPIC_VECTORS];
+static IOAPIC_REGISTER_LOCK: SpinLock<()> = SpinLock::new("ioapic-register", ());
 static SPURIOUS_IRQS: AtomicU64 = AtomicU64::new(0);
 static UNEXPECTED_INTERRUPTS: AtomicU64 = AtomicU64::new(0);
 static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
@@ -34,15 +46,103 @@ static NMIS: AtomicU64 = AtomicU64::new(0);
 /// # Panics
 /// Panics if `irq` is out of range or already has a handler.
 pub fn register_irq(irq: u8, handler: IrqHandler) {
+    register_irq_named(irq, handler, "legacy");
+}
+
+/// Installs a legacy PIC handler under a diagnostic owner name. The name is
+/// logged but does not outlive the call.
+pub fn register_irq_named(irq: u8, handler: IrqHandler, owner: &'static str) {
     let slot = &IRQ_HANDLERS[usize::from(irq)];
     let installed = slot.compare_exchange(core::ptr::null_mut(), handler as *mut (), Ordering::AcqRel, Ordering::Acquire).is_ok();
     assert!(installed, "IRQ {irq} already has a handler");
     pic::set_masked(irq, false);
+    crate::log::info!("interrupt", "legacy IRQ {irq} claimed by {owner}");
+}
+
+/// Releases a legacy PIC handler and masks the line. Returns false when no
+/// handler was installed.
+pub fn unregister_irq(irq: u8) -> bool {
+    if usize::from(irq) >= NUM_IRQS {
+        return false;
+    }
+    let slot = &IRQ_HANDLERS[usize::from(irq)];
+    let previous = slot.swap(core::ptr::null_mut(), Ordering::AcqRel);
+    pic::set_masked(irq, true);
+    !previous.is_null()
+}
+
+/// Allocates a vector, programs an IOAPIC redirection entry for `gsi`, masks
+/// the corresponding legacy PIC line when the GSI is in the ISA range, and
+/// installs `handler`. Returns the vector, or `None` if every vector is in use
+/// or the controller cannot route the GSI. The driver must call
+/// [`unregister_ioapic_irq`] when it releases the device.
+pub fn register_ioapic_irq(gsi: u32, flags: u16, handler: IrqHandler, owner: &'static str) -> Option<u8> {
+    let _guard = IOAPIC_REGISTER_LOCK.lock();
+    for slot in 0..IOAPIC_VECTORS {
+        if !IOAPIC_HANDLERS[slot].load(Ordering::Acquire).is_null() || IOAPIC_GSIS[slot].load(Ordering::Relaxed) != u32::MAX {
+            continue;
+        }
+        let vector = IOAPIC_VECTOR_BASE + slot as u8;
+        let Ok(route) = apic::route_gsi(gsi, vector, flags) else { continue };
+        // Both controllers must never deliver the same ISA line. Masking the
+        // PIC line after the IOAPIC entry is programmed prevents the window in
+        // which a level interrupt could be delivered twice.
+        if route.gsi < 16 {
+            pic::set_masked(route.gsi as u8, true);
+        }
+        IOAPIC_GSIS[slot].store(gsi, Ordering::Release);
+        IOAPIC_COUNTS[slot].store(0, Ordering::Relaxed);
+        IOAPIC_HANDLERS[slot].store(handler as *mut (), Ordering::Release);
+        crate::log::info!("interrupt", "IOAPIC GSI {gsi} claimed by {owner} on vector {vector:#x}");
+        return Some(vector);
+    }
+    None
+}
+
+/// Masks the GSI and clears its vector. Pending hardware is left asserted, so
+/// the device driver must quiesce the device before calling this.
+pub fn unregister_ioapic_irq(vector: u8) -> bool {
+    let slot = usize::from(vector.wrapping_sub(IOAPIC_VECTOR_BASE));
+    if slot >= IOAPIC_VECTORS {
+        return false;
+    }
+    let gsi = IOAPIC_GSIS[slot].swap(u32::MAX, Ordering::AcqRel);
+    if gsi == u32::MAX {
+        return false;
+    }
+    apic::mask_gsi(gsi);
+    apic::forget_route(vector);
+    IOAPIC_HANDLERS[slot].store(core::ptr::null_mut(), Ordering::Release);
+    crate::log::info!("interrupt", "IOAPIC GSI {gsi} released from vector {vector:#x}");
+    true
 }
 
 /// Number of times IRQ line `irq` has fired.
 pub fn irq_count(irq: u8) -> u64 {
     IRQ_COUNTS[usize::from(irq)].load(Ordering::Relaxed)
+}
+
+/// Number of times an IOAPIC vector has fired.
+pub fn ioapic_count(vector: u8) -> u64 {
+    let slot = usize::from(vector.wrapping_sub(IOAPIC_VECTOR_BASE));
+    if slot < IOAPIC_VECTORS { IOAPIC_COUNTS[slot].load(Ordering::Relaxed) } else { 0 }
+}
+
+/// Per-vector IOAPIC interrupt accounting for `/sys/interrupts`.
+pub fn ioapic_counts_text() -> alloc::string::String {
+    let mut out = alloc::string::String::new();
+    for (slot, entry) in IOAPIC_GSIS.iter().enumerate() {
+        let gsi = entry.load(Ordering::Relaxed);
+        if gsi != u32::MAX {
+            out.push_str(&alloc::format!(
+                "vector {:#04x} gsi={} count={}\n",
+                IOAPIC_VECTOR_BASE + slot as u8,
+                gsi,
+                ioapic_count(IOAPIC_VECTOR_BASE + slot as u8)
+            ));
+        }
+    }
+    out
 }
 
 /// Number of breakpoint exceptions (`int3`) handled so far.
@@ -91,6 +191,16 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
         crate::latency::note(crate::latency::Section::Irq, started);
         return;
     }
+    if (IOAPIC_VECTOR_BASE..IOAPIC_VECTOR_BASE + IOAPIC_VECTORS as u8).contains(&vector) {
+        let started = crate::latency::now();
+        handle_ioapic(vector);
+        // Device interrupts delivered by the IOAPIC are acknowledged at the
+        // local APIC. The legacy PIC EOI is not involved.
+        apic::eoi();
+        crate::process::irq_tail(frame);
+        crate::latency::note(crate::latency::Section::Irq, started);
+        return;
+    }
     if frame.is_user() && vector < 32 && !matches!(vector, 2 | 18) {
         crate::process::fault(frame);
         return;
@@ -117,6 +227,27 @@ pub extern "C" fn dispatch(frame: &mut TrapFrame) {
             crate::log::warn!("interrupt", "unexpected interrupt vector {v:#04x}");
         }
     }
+}
+
+fn handle_ioapic(vector: u8) {
+    let slot = usize::from(vector - IOAPIC_VECTOR_BASE);
+    IOAPIC_COUNTS[slot].fetch_add(1, Ordering::Relaxed);
+    let raw = IOAPIC_HANDLERS[slot].load(Ordering::Acquire);
+    if raw.is_null() {
+        // A vector without an owner cannot be acknowledged safely in software:
+        // mask its input and leave the device state to the driver's timeout.
+        let gsi = IOAPIC_GSIS[slot].load(Ordering::Relaxed);
+        if gsi != u32::MAX {
+            apic::mask_gsi(gsi);
+        }
+        SPURIOUS_IRQS.fetch_add(1, Ordering::Relaxed);
+        crate::log::warn!("interrupt", "unowned IOAPIC vector {vector:#04x} masked");
+        return;
+    }
+    // SAFETY: only `register_ioapic_irq` stores into this table, and only a
+    // valid `fn()` pointer.
+    let handler = unsafe { core::mem::transmute::<*mut (), IrqHandler>(raw) };
+    handler();
 }
 
 fn handle_irq(irq: u8) {

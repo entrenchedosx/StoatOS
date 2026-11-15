@@ -94,6 +94,31 @@ pub fn describe_state(raw: &str) -> String {
     }
 }
 
+/// The first two fields of `/sys/version`: the product and version number.
+fn short_version(version: &str) -> String {
+    version.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+}
+
+/// The first balanced parenthesized field of `/sys/version`, which is the
+/// build revision (and may itself contain `(dirty)`).
+fn version_revision(version: &str) -> String {
+    let Some(start) = version.find('(') else { return String::from("unknown") };
+    let mut depth = 0usize;
+    for (offset, ch) in version[start..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return String::from(version[start + 1..start + offset].trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    String::from("unknown")
+}
+
 const COLUMN_TITLES: [&str; 6] = ["PID", "Name", "State", "Parent", "Memory", "Switches"];
 
 /// A key press without Ctrl or Alt held.
@@ -198,6 +223,10 @@ pub struct SystemView {
     pub cpu_features: String,
     pub hypervisor: String,
     pub detected_cpus: String,
+    pub online_cpus: String,
+    pub boot_mode: String,
+    pub interrupt_mode: String,
+    pub network: String,
     pub pci_devices: String,
     pub pci_source: String,
     /// (mount, total bytes, used bytes, persistent)
@@ -215,6 +244,14 @@ impl SystemView {
             }
         }
         let pci = crate::sysinfo::pci_text();
+        let interrupts = crate::sysinfo::interrupts_text();
+        let net = crate::sysinfo::net_text();
+        let boot = crate::sysinfo::boot_text();
+        let net_state = field(&net, "state=").unwrap_or("unavailable");
+        let net_link = field(&net, "link=").unwrap_or("unknown");
+        let net_ip = field(&net, "ip=").unwrap_or("none");
+        let network =
+            if net_state == "no-interface" { String::from("no interface") } else { format!("{} link {net_link}, ip {net_ip}", net_state) };
         Self {
             memory: parse_meminfo(&crate::sysinfo::meminfo_text()),
             uptime: crate::sysinfo::uptime_text().lines().next().unwrap_or("unknown").into(),
@@ -224,6 +261,10 @@ impl SystemView {
             cpu_features: line("Features:"),
             hypervisor: line("Hypervisor:"),
             detected_cpus: line("Processors detected:"),
+            online_cpus: line("Processors online:"),
+            boot_mode: field(&boot, "Firmware:").unwrap_or("unavailable").into(),
+            interrupt_mode: field(&interrupts, "routing=").unwrap_or("unavailable").into(),
+            network,
             pci_devices: field(&pci, "devices=").unwrap_or("unavailable").into(),
             pci_source: field(&pci, "source=").unwrap_or("unavailable").into(),
             volumes,
@@ -291,6 +332,7 @@ pub struct Processes {
     tabs: TabBar,
     sort: (SortKey, bool),
     system: SystemView,
+    system_scroll: i32,
     /// Window size for which the control positions were last logged.
     logged_size: Size,
 }
@@ -318,6 +360,7 @@ impl Processes {
             tabs: TabBar::new(&["Processes", "System"]),
             sort: (SortKey::Pid, true),
             system: SystemView::default(),
+            system_scroll: 0,
             logged_size: Size::new(0, 0),
         };
         app.refresh();
@@ -396,12 +439,17 @@ impl Processes {
         if let Some(mem) = self.system.memory {
             crate::log::info!(
                 "processes",
-                "system: frames_total={} frames_free={} frame_size={} processes={} uptime=[{}]",
+                "system: frames_total={} frames_free={} frame_size={} processes={} uptime=[{}] online=[{}] boot=[{}] interrupts=[{}] network=[{}] pci_devices={}",
                 mem.total_frames,
                 mem.free_frames,
                 mem.frame_size,
                 self.rows.len(),
-                self.system.uptime
+                self.system.uptime,
+                self.system.online_cpus,
+                self.system.boot_mode,
+                self.system.interrupt_mode,
+                self.system.network,
+                self.system.pci_devices
             );
         }
     }
@@ -457,18 +505,30 @@ impl Processes {
         let total_width = (size.w - 2 * PAD).max(0);
         // Two columns when there is room, otherwise one long column.
         let two = total_width >= 640;
-        let col_w = if two { total_width / 2 - 8 } else { total_width };
-        let top = HEADER_HEIGHT + TAB_HEIGHT + 14;
+        // The right column carries the long kernel and CPU strings, so give it
+        // more room than the short memory values instead of ellipsizing them.
+        let left_w = if two { total_width * 43 / 100 } else { total_width };
+        let right_w = if two { total_width - left_w - 16 } else { total_width };
+        let content_top = HEADER_HEIGHT + TAB_HEIGHT + 14;
+        let content_bottom = size.h - 24;
+        let top = content_top - self.system_scroll;
+        let visible = |y: i32| y >= content_top && y <= content_bottom;
         let heading = |canvas: &mut Canvas, x: i32, y: i32, text: &str| {
+            if !visible(y) {
+                return;
+            }
             canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(x, y), text, theme.accent);
         };
-        let line = |canvas: &mut Canvas, x: i32, y: i32, label: &str, value: &str| {
+        let line = |canvas: &mut Canvas, x: i32, y: i32, label: &str, value: &str, width: i32| {
+            if !visible(y + 2) {
+                return;
+            }
             canvas.draw_text(Fonts::SMALL, Point::new(x, y + 2), label, palette::TEXT_FAINT);
-            let cell = Rect::new(x + 104, y - 2, (col_w - 104).max(0), 18);
+            let cell = Rect::new(x + 104, y - 2, (width - 104).max(0), 18);
             let fitted = Fonts::BODY.ellipsize(value, cell.w);
             canvas.draw_text_in(Fonts::BODY, cell, Align::Left, &fitted, palette::TEXT);
         };
-        let bar_w = (col_w - 104).clamp(0, 300);
+        let bar_w = (left_w - 104).clamp(0, 300);
 
         // Left column: memory, then storage.
         let x = PAD;
@@ -477,16 +537,17 @@ impl Processes {
         y += 22;
         match view.memory {
             Some(mem) => {
-                line(canvas, x, y, "Total RAM", &human::bytes(mem.total_bytes()));
-                line(canvas, x, y + 20, "In use", &human::bytes(mem.used_bytes()));
-                line(canvas, x, y + 40, "Free", &human::bytes(mem.free_bytes()));
+                line(canvas, x, y, "Total RAM", &human::bytes(mem.total_bytes()), left_w);
+                line(canvas, x, y + 20, "In use", &human::bytes(mem.used_bytes()), left_w);
+                line(canvas, x, y + 40, "Free", &human::bytes(mem.free_bytes()), left_w);
+                line(canvas, x, y + 60, "Available", &format!("{} free for allocation", human::bytes(mem.free_bytes())), left_w);
                 let mut bar = Progress::new(mem.total_frames);
                 bar.set(mem.total_frames - mem.free_frames);
-                bar.paint(canvas, Rect::new(x + 104, y + 62, bar_w, 10), 0, theme);
-                y += 94;
+                bar.paint(canvas, Rect::new(x + 104, y + 82, bar_w, 10), 0, theme);
+                y += 114;
             }
             None => {
-                line(canvas, x, y, "Total RAM", "the kernel's memory report could not be read");
+                line(canvas, x, y, "Total RAM", "the kernel's memory report could not be read", left_w);
                 y += 30;
             }
         }
@@ -500,9 +561,11 @@ impl Processes {
             } else {
                 format!("{} of {} used", human::bytes(*used), human::bytes(*total))
             };
-            line(canvas, storage_x, y, mount, &text);
-            canvas.draw_text(Fonts::CAPTION, Point::new(storage_x + 104, y + 18), kind, palette::TEXT_FAINT);
-            if *total != 0 {
+            line(canvas, storage_x, y, mount, &text, left_w);
+            if visible(y + 18) {
+                canvas.draw_text(Fonts::CAPTION, Point::new(storage_x + 104, y + 18), kind, palette::TEXT_FAINT);
+            }
+            if *total != 0 && visible(y + 34) {
                 let mut bar = Progress::new(*total);
                 bar.set(*used);
                 bar.paint(canvas, Rect::new(storage_x + 104, y + 34, bar_w, 8), 0, theme);
@@ -512,23 +575,35 @@ impl Processes {
         let left_bottom = y;
 
         // Right column (or below the left one when narrow): system and processor.
-        let (rx, mut ry) = if two { (PAD + total_width / 2 + 8, top) } else { (PAD, left_bottom) };
+        let rx = if two { PAD + left_w + 16 } else { PAD };
+        let mut ry = if two { top } else { left_bottom };
         heading(canvas, rx, ry, "System");
         ry += 22;
-        line(canvas, rx, ry, "Kernel", &view.version);
-        line(canvas, rx, ry + 20, "Uptime", &view.uptime);
-        line(canvas, rx, ry + 40, "Processes", &format!("{} listed", self.rows.len()));
+        line(canvas, rx, ry, "Kernel", &short_version(&view.version), right_w);
+        line(canvas, rx, ry + 20, "Revision", &version_revision(&view.version), right_w);
+        line(canvas, rx, ry + 40, "Uptime", &view.uptime, right_w);
+        line(canvas, rx, ry + 60, "Processes", &format!("{} listed", self.rows.len()), right_w);
+        line(canvas, rx, ry + 80, "Boot", &view.boot_mode, right_w);
+        line(canvas, rx, ry + 100, "Interrupts", &view.interrupt_mode, right_w);
+        line(canvas, rx, ry + 120, "Network", &view.network, right_w);
         let private: u64 = self.rows.iter().map(ProcessRow::memory_bytes).sum();
-        line(canvas, rx, ry + 60, "Process memory", &format!("{} private, all processes", human::bytes(private)));
-        ry += 94;
+        line(canvas, rx, ry + 140, "Process memory", &format!("{} private, all processes", human::bytes(private)), right_w);
+        ry += 174;
         heading(canvas, rx, ry, "Processor");
         ry += 22;
-        line(canvas, rx, ry, "Model", &view.cpu_model);
-        line(canvas, rx, ry + 20, "Detected", &format!("{} processor(s), 1 online", view.detected_cpus));
-        line(canvas, rx, ry + 40, "Vendor", &format!("{} (hypervisor: {})", view.cpu_vendor, view.hypervisor));
-        line(canvas, rx, ry + 60, "Features", &view.cpu_features);
-        line(canvas, rx, ry + 80, "PCI", &format!("{} device(s), {} config access", view.pci_devices, view.pci_source));
-        line(canvas, rx, ry + 100, "CPU usage", "not measured (no per-process CPU time in the kernel)");
+        line(canvas, rx, ry, "Model", &view.cpu_model, right_w);
+        line(canvas, rx, ry + 20, "Detected", &format!("{} processor(s)", view.detected_cpus), right_w);
+        line(canvas, rx, ry + 40, "Online", &view.online_cpus, right_w);
+        line(canvas, rx, ry + 60, "Vendor", &format!("{} (hypervisor: {})", view.cpu_vendor, view.hypervisor), right_w);
+        line(canvas, rx, ry + 80, "Features", &view.cpu_features, right_w);
+        line(canvas, rx, ry + 100, "PCI", &format!("{} device(s), {} config access", view.pci_devices, view.pci_source), right_w);
+        line(canvas, rx, ry + 120, "CPU usage", "not measured by this kernel", right_w);
+        canvas.draw_text(
+            Fonts::SMALL,
+            Point::new(PAD + 2, size.h - 12),
+            "↑/↓ or PgUp/PgDn scrolls the hardware details",
+            palette::TEXT_FAINT,
+        );
     }
 }
 
@@ -625,7 +700,18 @@ impl App for Processes {
                     return ctx.invalidate();
                 }
                 if self.tabs.selected() == 1 {
-                    return;
+                    let step = 24;
+                    let page = (self.size.h / 2).max(step);
+                    match key.key {
+                        Key::Up if plain(&key) => self.system_scroll = (self.system_scroll - step).max(0),
+                        Key::Down if plain(&key) => self.system_scroll = (self.system_scroll + step).min(1200),
+                        Key::PageUp if plain(&key) => self.system_scroll = (self.system_scroll - page).max(0),
+                        Key::PageDown if plain(&key) => self.system_scroll = (self.system_scroll + page).min(1200),
+                        Key::Home if plain(&key) => self.system_scroll = 0,
+                        Key::End if plain(&key) => self.system_scroll = 1200,
+                        _ => return,
+                    }
+                    return ctx.invalidate();
                 }
                 match key.key {
                     Key::Delete if plain(&key) => self.end_selected(),

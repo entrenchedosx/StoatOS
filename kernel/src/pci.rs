@@ -14,7 +14,7 @@ use x86_64::instructions::port::Port;
 
 use crate::acpi::{self, McfgRange};
 use crate::memory::paging;
-use crate::sync::Once;
+use crate::sync::{Once, SpinLock};
 
 const MAX_DEVICES: usize = 1024;
 const CFG_ADDRESS: u16 = 0xcf8;
@@ -151,6 +151,74 @@ fn legacy_read32(bus: u8, device: u8, function: u8, offset: u16) -> Option<u32> 
         Port::<u32>::new(CFG_ADDRESS).write(address);
         Some(Port::<u32>::new(CFG_DATA).read())
     }
+}
+
+fn legacy_write32(bus: u8, device: u8, function: u8, offset: u16, value: u32) -> bool {
+    if device >= 32 || function >= 8 || offset >= 256 || offset & 3 != 0 {
+        return false;
+    }
+    let address = 0x8000_0000 | (u32::from(bus) << 16) | (u32::from(device) << 11) | (u32::from(function) << 8) | u32::from(offset);
+    // SAFETY: CF8/CFC are the architectural legacy configuration mechanism.
+    // Ownership is checked by the caller; this is used only for the documented
+    // ICH9 PIRQ handover byte.
+    unsafe {
+        Port::<u32>::new(CFG_ADDRESS).write(address);
+        Port::<u32>::new(CFG_DATA).write(value);
+    }
+    true
+}
+
+fn legacy_read8(bus: u8, device: u8, function: u8, offset: u16) -> Option<u8> {
+    Some((legacy_read32(bus, device, function, offset & !3)? >> ((offset & 3) * 8)) as u8)
+}
+
+fn legacy_write8(bus: u8, device: u8, function: u8, offset: u16, value: u8) -> bool {
+    let Some(old) = legacy_read32(bus, device, function, offset & !3) else { return false };
+    let shift = u32::from(offset & 3) * 8;
+    let new = (old & !(0xff << shift)) | (u32::from(value) << shift);
+    legacy_write32(bus, device, function, offset & !3, new)
+}
+
+/// Disables the ICH9 PIRQ[A-H] paths into the 8259 PIC so PCI INTx is delivered
+/// through the IOAPIC GSIs 16-23. QEMU's q35 model (and real ICH9) require the
+/// PIRQx_ROUT disable bit for the APIC path; without it the legacy PIC remains
+/// the selected PCI interrupt route. This does not touch ISA devices or the
+/// 8259 itself. Returns false when there is no Intel ICH9 LPC bridge.
+pub fn handover_intx_to_ioapic() -> bool {
+    let lpc = Address { segment: 0, bus: 0, device: 0x1f, function: 0 };
+    // The LPC bridge is 00:1f.0 on both ICH9 and the compatible QEMU model.
+    let vendor = (legacy_read32(lpc.bus, lpc.device, lpc.function, 0).unwrap_or(0xffff_ffff) & 0xffff) as u16;
+    if vendor != 0x8086 {
+        return false;
+    }
+    let mut seen = false;
+    for offset in 0x60..=0x67 {
+        let Some(old) = legacy_read8(lpc.bus, lpc.device, lpc.function, offset) else { return false };
+        seen = true;
+        if old & 0x80 == 0 && !legacy_write8(lpc.bus, lpc.device, lpc.function, offset, old | 0x80) {
+            return false;
+        }
+    }
+    seen
+}
+
+/// Re-enables the ICH9 PIRQ paths into the 8259 PIC. This is the rollback path
+/// when an IOAPIC-attempted PCI INTx line cannot be verified end to end.
+pub fn restore_intx_to_pic() -> bool {
+    let lpc = Address { segment: 0, bus: 0, device: 0x1f, function: 0 };
+    let vendor = (legacy_read32(lpc.bus, lpc.device, lpc.function, 0).unwrap_or(0xffff_ffff) & 0xffff) as u16;
+    if vendor != 0x8086 {
+        return false;
+    }
+    let mut seen = false;
+    for offset in 0x60..=0x67 {
+        let Some(old) = legacy_read8(lpc.bus, lpc.device, lpc.function, offset) else { return false };
+        seen = true;
+        if old & 0x80 != 0 && !legacy_write8(lpc.bus, lpc.device, lpc.function, offset, old & !0x80) {
+            return false;
+        }
+    }
+    seen
 }
 
 fn read32(ecam: &mut Option<Ecam>, address: Address, offset: u16) -> Option<u32> {
@@ -309,6 +377,7 @@ struct Registry {
 }
 
 static REGISTRY: Once<Registry> = Once::new();
+static STORAGE_PROBE: Once<String> = Once::new();
 
 fn discover() -> Registry {
     let range = acpi::platform().and_then(|platform| platform.ecam_range());
@@ -386,11 +455,72 @@ pub fn init() {
     } else {
         crate::log::info!("pci", "discovered {} device(s) on {} bus(es); legacy configuration space", count, buses);
     }
+    probe_storage_controllers();
     crate::log::info!("selftest", "pci ok: {} device(s) enumerated", count);
     crate::sysinfo::record_selftest(
         "pci",
         &format!("devices={} buses={} ecam={} bridges={}", count, buses, ecam.is_some(), registry_bridges()),
     );
+}
+
+/// Reads the architectural capability registers of NVMe and AHCI controllers
+/// without writing to them. This is inventory/readiness probing, not a block
+/// driver: no command queues are created and no sectors are touched.
+fn probe_storage_controllers() {
+    let Some(registry) = REGISTRY.get() else { return };
+    let mut out = String::from("storage-controller-probe:\n");
+    for device in &registry.devices {
+        let (kind, bar_index, bytes) = match (device.class, device.subclass) {
+            (0x01, 0x08) => ("nvme", 0u8, 0x1000usize),
+            (0x01, 0x06) => ("ahci", 5u8, 0x100usize),
+            _ => continue,
+        };
+        let Some(Bar::Memory { base, .. }) = bar(device.address, bar_index) else {
+            out.push_str(&format!("{} {} bar{}=absent-or-io\n", kind, device.address.location(), bar_index));
+            continue;
+        };
+        if base == 0 {
+            out.push_str(&format!("{} {} bar{}=zero\n", kind, device.address.location(), bar_index));
+            continue;
+        }
+        let Ok(mapped) = paging::map_mmio(base, bytes as u64) else {
+            out.push_str(&format!("{} {} bar{}=unmappable\n", kind, device.address.location(), bar_index));
+            continue;
+        };
+        let at = mapped.as_u64() as *const u32;
+        // SAFETY: the BAR was decoded from configuration space, is in memory
+        // space, and `mapped` covers the register window used here. Reads are
+        // volatile and never write to the controller.
+        let (cap, version, detail) = unsafe {
+            match kind {
+                "nvme" => (
+                    u64::from(core::ptr::read_volatile(at)) | u64::from(core::ptr::read_volatile(at.add(1))) << 32,
+                    core::ptr::read_volatile(at.add(2)),
+                    core::ptr::read_volatile(at.add(7)),
+                ),
+                _ => (u64::from(core::ptr::read_volatile(at)), core::ptr::read_volatile(at.add(1)), core::ptr::read_volatile(at.add(3))),
+            }
+        };
+        let detail_name = if kind == "nvme" { "csts" } else { "ports" };
+        out.push_str(&format!(
+            "{kind} {} bar{bar_index} base={base:#x} cap={cap:#x} version={version:#x} {detail_name}={detail:#x} read_only=true\n",
+            device.address.location()
+        ));
+        crate::log::info!(
+            "storage",
+            "{kind} controller {}: cap={cap:#x} version={version:#x} {detail_name}={detail:#x}; capability probe only",
+            device.address.location()
+        );
+    }
+    if !out.contains(" read_only=true") {
+        out.push_str("no NVMe or AHCI controller capability window probed\n");
+        crate::log::info!("storage", "no NVMe or AHCI controller capability window probed; read_only=true");
+    }
+    let _ = STORAGE_PROBE.set(out);
+}
+
+pub fn storage_probe_text() -> String {
+    STORAGE_PROBE.get().cloned().unwrap_or_else(|| String::from("storage-controller-probe: not run\n"))
 }
 
 fn registry_bridges() -> usize {
@@ -436,5 +566,121 @@ pub fn report_text() -> String {
             bars.join(",")
         ));
     }
+    out.push_str(&claims_text());
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Driver ownership and BAR resources
+
+/// A claimed PCI function or BAR. Dropping it returns the ownership record; a
+/// failed driver probe therefore rolls back without leaving the device
+/// permanently claimed. This is an in-memory ownership table, not a hotplug
+/// reference-counted device object.
+pub struct Claim {
+    address: Address,
+    bar: Option<u8>,
+    active: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ClaimRecord {
+    address: Address,
+    bar: Option<u8>,
+    owner: &'static str,
+}
+
+const MAX_CLAIMS: usize = 64;
+static CLAIMS: SpinLock<[Option<ClaimRecord>; MAX_CLAIMS]> = SpinLock::new("pci-claims", [None; MAX_CLAIMS]);
+
+fn release_record(address: Address, bar: Option<u8>) {
+    let mut claims = CLAIMS.lock();
+    for slot in claims.iter_mut() {
+        if slot.is_some_and(|record| record.address == address && record.bar == bar) {
+            *slot = None;
+            break;
+        }
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.active {
+            release_record(self.address, self.bar);
+            self.active = false;
+            match self.bar {
+                Some(index) => crate::log::debug!("pci", "released {} BAR {index}", self.address.location()),
+                None => crate::log::debug!("pci", "released {}", self.address.location()),
+            }
+        }
+    }
+}
+
+/// The stable boot-time registry entry for `address`, if enumeration found it.
+pub fn device(address: Address) -> Option<&'static Device> {
+    REGISTRY.get()?.devices.iter().find(|device| device.address == address)
+}
+
+/// A BAR as validated by the boot-time enumerator. It is metadata only; the
+/// driver must still claim it before using the address.
+pub fn bar(address: Address, index: u8) -> Option<Bar> {
+    device(address)?.bars.get(usize::from(index)).copied()
+}
+
+fn claim(address: Address, bar: Option<u8>, owner: &'static str) -> Result<Claim, &'static str> {
+    if device(address).is_none() {
+        return Err("not a discovered PCI function");
+    }
+    if let Some(index) = bar {
+        let resource = self::bar(address, index).ok_or("BAR index out of range")?;
+        let usable = match resource {
+            Bar::None => false,
+            Bar::Io { base } => base != 0,
+            Bar::Memory { base, .. } => base != 0 && base % 16 == 0,
+        };
+        if !usable {
+            return Err("BAR is absent or unusable");
+        }
+    }
+    let mut claims = CLAIMS.lock();
+    if claims.iter().flatten().any(|record| record.address == address && record.bar == bar) {
+        return Err("PCI resource is already claimed");
+    }
+    let slot = claims.iter_mut().find(|slot| slot.is_none()).ok_or("PCI claim table is full")?;
+    *slot = Some(ClaimRecord { address, bar, owner });
+    Ok(Claim { address, bar, active: true })
+}
+
+/// Claims exclusive ownership of a discovered PCI function.
+pub fn claim_device(address: Address, owner: &'static str) -> Result<Claim, &'static str> {
+    claim(address, None, owner)
+}
+
+/// Claims one non-empty BAR of a discovered function. Callers should claim the
+/// function first; separate BAR claims let two drivers coexist on a multifunction
+/// device only when the device itself was not exclusively claimed.
+pub fn claim_bar(address: Address, index: u8, owner: &'static str) -> Result<Claim, &'static str> {
+    claim(address, Some(index), owner)
+}
+
+/// Ownership summary for `/sys/pci` and diagnostics.
+pub fn claims_text() -> String {
+    let claims = CLAIMS.lock();
+    let mut devices = 0usize;
+    let mut bars = 0usize;
+    let mut out = String::from("ownership:\n");
+    for record in claims.iter().flatten() {
+        match record.bar {
+            Some(index) => {
+                bars += 1;
+                out.push_str(&format!("bar {}:{} {}\n", record.address.location(), index, record.owner));
+            }
+            None => {
+                devices += 1;
+                out.push_str(&format!("device {} {}\n", record.address.location(), record.owner));
+            }
+        }
+    }
+    out.push_str(&format!("claimed_devices={devices}\nclaimed_bars={bars}\n"));
     out
 }
