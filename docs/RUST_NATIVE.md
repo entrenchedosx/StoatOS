@@ -70,7 +70,8 @@ The workflow has four explicit gates:
    patched `js/src/rust` workspace, and Rust 1.99.1;
 2. build the genuine `libjsrust.a` for
    `userland/rust/x86_64-unknown-tigeros-native.json`, with
-   `target_os=tigeros`, the private sysroot, patched libc, and `--locked`;
+   `target_os=tigeros`, the private sysroot, patched libc, and `--locked` with
+   the recorded `toolchain/mozilla/jsrust-Cargo.lock`;
 3. regenerate the Mozilla backend from the applied patches, select the archive
    via `-ljsrust`, relink, verify `ET_EXEC` base `0x400000` and page-aligned
    LOAD segments, then strip and hash the shell; and
@@ -86,7 +87,7 @@ and the shell's TigerOS `LINK_FLAGS`. The link evidence is
 Verified native evidence (15 November 2026): `libjsrust.a` is 9,869,394 bytes,
 SHA-256 `54adc866021ab5cb526df23aa08758fd5bf02921fe481db1ff8f0df13a8cd825`;
 the shell is 18,291,688 bytes, SHA-256
-`bd4f83467863c330beb8b6ec9e4e28f9d0f91054a2fbcc7e69142db5b5dd7b17`.
+`0f42a0a481db1b6c0301b97d14e6a296ca701786736554c11b808bfc2532d9c9`.
 This removes the interim Linux-ABI Rust archive from the verified Mozilla link,
 but it does not make XPCOM, style, layout or Gecko run.
 
