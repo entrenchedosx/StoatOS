@@ -137,6 +137,7 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 70 | PIPE | writable pointer to two `i32` | `0`; read end then write end |
 | 71 | CLOCK_GETTIME | clock (0 wall clock, 1 monotonic), writable 16-byte `{i64 seconds, u64 nanoseconds}` | `0` |
 | 72 | FCNTL | descriptor, command, argument | per command; see below |
+| 118 | GETCPU | none | logical CPU index executing the calling thread (stable per-CPU slot); used by the SMP acceptance workload |
 
 Errors use negative conventional values: `-1` not permitted (missing
 capability, or a process that is not the caller's child), `-2` absent

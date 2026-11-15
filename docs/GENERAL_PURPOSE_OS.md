@@ -33,16 +33,18 @@ cargo check -p tiger-kernel
 cargo check -p xtask
 ```
 
-The hardware gate boots the real built image twelve times:
+The hardware gate boots the real built image fourteen times:
 
-`cargo xtask smp` is the focused subset: `q35-smp1`, `q35-smp4`, `pc-smp2`
-and `q35-ioapic-intx-smp2`. The full `hardware` command still runs every
-variant.
+`cargo xtask smp` is the focused subset: `q35-smp1`, `q35-smp4`, `pc-smp2`,
+`q35-ioapic-intx-smp2`, `q35-smp2-user` and `q35-smp4-user`. The full
+`hardware` command still runs every variant.
 
 | Variant | Machine | vCPUs exposed | Purpose |
 | --- | --- | --- | --- |
 | `q35-smp1` | q35 | 1 | ECAM, ACPI baseline |
 | `q35-smp4` | q35 | 4 | MADT topology plus real AP startup, per-CPU TSS/stacks, targeted IPIs and TLB-shootdown IPI |
+| `q35-smp2-user` | q35 | 2 | four-thread Ring 3 acceptance workload must run on both CPUs |
+| `q35-smp4-user` | q35 | 4 | four-thread Ring 3 acceptance workload must use at least three CPUs |
 | `pc-smp2` | pc | 2 | legacy PCI configuration fallback |
 | `q35-gpt-target` | q35 | 2 | read-only GPT/ESP installation-plan fixture |
 | `q35-ioapic-intx` | q35 | 1 | forced virtio-blk INTx through IOAPIC GSI 23/vector `0x60` |
@@ -66,7 +68,7 @@ The final Phase 4 run passed **12/12 variants**. The two USB HID variants
 each pass **36/36** checks; the baseline xHCI variant passes **25/25**; the
 AHCI and NVMe variants each pass **27/27**.
 
-## Phase 5 SMP startup evidence (15 November 2026)
+## Phase 5 SMP scheduling evidence (15 November 2026)
 
 The hardware gate now treats a multi-vCPU boot as a real SMP startup test, not
 just an ACPI topology observation. `q35-smp4` must report three secondary
@@ -77,10 +79,50 @@ so every CPU has its own TSS descriptor, privilege stack, double-fault/NMI/MCE
 IST stacks and AP boot stack in the shared GDT. APs switch to the BSP's CR3
 before touching dynamically mapped MMIO.
 
-This is **AP startup and IPI infrastructure**, not a completed SMP scheduler.
-The global scheduler still has one current task and one run queue, PIT
-preemption still targets the BSP, and no AP enters Ring 3. User threads running
-concurrently on multiple CPUs therefore remains **NOT IMPLEMENTED**.
+This started as AP startup and IPI infrastructure. Phase 5 now also schedules
+real Ring 3 threads on every online CPU: **GUEST-VERIFIED** on QEMU.
+
+* The four-thread `smp-test` program ran on `q35-smp4-user`: every thread
+  recorded `cpus=15` (all four logical CPUs), the aggregate result was
+  `distinct_cpus=4 mask=15 threads=4`, and all four joins returned status 0.
+  Aggregate iterations were 253,755,392–319,299,584 over repeated boots.
+* **Scheduling policy is deliberately bring-up safe.** Only `smp-test` is
+  unpinned. Every other user process, its threads and its forked children are
+  pinned to CPU 0, where the desktop compositor runs, because the shared-window
+  and driver paths are not yet audited for concurrent producers. This proves
+  real Ring 3 concurrency but does **not** claim arbitrary applications are
+  SMP-ready.
+* The same program on `q35-smp2-user` recorded `distinct_cpus=2 mask=3` with
+  157,310,976–168,108,032 iterations. TCG numbers are a concurrency check, not
+  a hardware benchmark.
+* `cargo xtask smp --tcg --mem 1024` passed **6/6 variants**: 1- and 4-vCPU
+  baselines, 2- and 4-vCPU userspace runs, legacy `pc-smp2`, and the q35
+  IOAPIC INTx variant. The one-vCPU baselines still reach boot complete.
+
+The scheduler now has per-CPU current tasks, per-CPU idle tasks, one shared
+run queue protected by the scheduler lock, per-task owner (`runner`) and
+`pinned_cpu` fields, and AP entry through a saved trap frame. APs enable
+x87/SSE control-register state before running user code. The BSP's calibrated
+PIT broadcasts a reschedule IPI to secondaries, which account local ticks and
+preempt on the same four-tick boundary. Process-address-space teardown waits
+for a TLB-shootdown acknowledgement from every online AP; an unresponsive AP
+makes the teardown leak rather than reclaim frames under a stale translation.
+
+Remaining SMP limits are real and are not hidden by the passing workload:
+
+* General user `mmap`/`munmap`/`mprotect` changes are not yet followed by a
+  synchronous shootdown; the teardown barrier covers address-space reclamation,
+  not every live mapping change. Mid-process frame reclamation therefore
+  remains **PARTIAL**.
+* System calls execute under the global scheduler lock. This preserves
+  correctness but serialises kernel work; it is not a scalable per-CPU
+  syscall design.
+* Shared-window refcounts, desktop event routing and driver request paths were
+  written for one CPU. They have not been audited for concurrent producers, so
+  desktop/driver SMP safety is **PARTIAL** even though the desktop boots and
+  the SMP workload completes.
+* AP preemption uses the BSP timer's IPI, not a calibrated per-CPU LAPIC timer.
+  Device interrupts remain BSP-owned. There is no IOMMU.
 
 The `nosmp` command-line option was guest-tested on the same 4-vCPU image: it
 released all three APs into a `cli; hlt` loop on TigerOS AP stacks, reported
@@ -185,7 +227,7 @@ evidence, **not physical-hardware validation**.
 | RSDP discovery and validation | GUEST-VERIFIED | `kernel/src/acpi.rs`; `acpi: ACPI rev 2 XSDT...` in all variants | only the bootloader-provided RSDP is tried |
 | RSDT/XSDT and SDT checksums | GUEST-VERIFIED, HOST-TESTED | `crates/tiger-util/src/acpi.rs`; malformed/truncated tests | no AML interpreter |
 | FADT/FACP parsing and S5 | PARTIAL | existing S5 power-off plus expanded FADT parse | no general power management, sleep states or GPE handling |
-| MADT processor/APIC topology | GUEST-VERIFIED | `kernel/src/acpi.rs`; 4 enabled CPUs observed and 3 secondaries started on `q35-smp4` | scheduler still runs only on the bootstrap CPU |
+| MADT processor/APIC topology | GUEST-VERIFIED | `kernel/src/acpi.rs`; 4 enabled CPUs observed, 3 secondaries started, and Ring 3 threads ran on all 4 on `q35-smp4-user` | physical firmware unverified |
 | MADT interrupt-source overrides | PARTIAL | parsed and exposed in `/sys/acpi`; IOAPIC routes accept explicit polarity/trigger flags | no ACPI `_PRT` interpreter and no generic per-device override lookup yet |
 | MCFG/ECAM discovery | GUEST-VERIFIED | `q35` logs a segment 0 ECAM range; `pc` logs legacy fallback | only the selected first range is probed; arbitrary segments untested |
 | HPET discovery | GUEST-VERIFIED, HOST-TESTED | HPET present in the q35/pc logs; parser unit test | not programmed as a timer |
@@ -218,10 +260,10 @@ evidence, **not physical-hardware validation**.
 | MSI-X | PARTIAL | existing virtio-blk MSI-X path | hand-programmed vector for one driver; no generic allocator |
 | Generic IRQ registration/ownership/cleanup | PARTIAL | dynamic IOAPIC vector allocator plus legacy PIC registration; release masks the GSI and clears the vector; accounting in `/sys/interrupts` | no shared-IRQ chains and no per-device IRQ capability object |
 | AP startup and online handshake | GUEST-VERIFIED | `kernel/src/arch/smp.rs`; Limine MP protocol, BSP CR3 handover, per-CPU TSS/IST stacks, `q35-smp4` reports 3/3 secondaries online | startup timeout falls back without aborting boot; no physical-hardware run |
-| Per-CPU state | PARTIAL | per-CPU APIC identity, online state, boot/IST/privilege stacks, TSS descriptor, tick/ping/TLB counters in `CPUS[8]` | no per-CPU current task, run queue, preemption state or FPU owner yet |
-| Interprocessor interrupts | GUEST-VERIFIED (delivery) | vectors `0x82`/`0x83`; targeted ping and TLB-shootdown acknowledgement on every online AP | general reschedule/wakeup IPIs and CPU-unresponsive recovery are not implemented |
-| Cross-CPU TLB shootdown | PARTIAL | `smp::shootdown` publishes a page and waits for `invlpg` acknowledgements; boot gate exercises delivery | not yet wired into every user mapping change; no AP currently runs a user address space |
-| Multicore scheduling | NOT IMPLEMENTED | one global `Scheduler.current`, one run queue, one idle task, BSP-only PIT preemption | no Ring 3 thread has executed on an AP |
+| Per-CPU state | GUEST-VERIFIED | per-CPU current task, idle task, APIC identity, online state, GDT/TSS/IST and boot stacks, FPU/SSE enablement, tick/ping/TLB counters in `CPUS[8]` | one shared run queue; no per-CPU run queues or work stealing |
+| Interprocessor interrupts | GUEST-VERIFIED | vectors `0x82`/`0x83`/`0x84`; targeted ping, TLB-shootdown and broadcast reschedule IPIs acknowledge on every online AP | bounded wait; an unresponsive AP causes teardown to defer reclamation rather than recover the CPU |
+| Cross-CPU TLB shootdown | PARTIAL | `smp::shootdown` publishes a page and waits for acknowledgement; process teardown uses a full-address-space barrier before freeing page tables, and defers reclamation if an AP misses the bound | not yet synchronous on every live `mmap`/`munmap`/`mprotect`; no per-page shootdown batching |
+| Multicore scheduling | GUEST-VERIFIED (acceptance workload), PARTIAL (general policy) | `kernel/src/process.rs`; `smp-test` ran four CPU-bound Ring 3 threads with `distinct_cpus=4` on `q35-smp4-user` and `distinct_cpus=2` on `q35-smp2-user`; `cargo xtask smp` passes 6/6 | only `smp-test` is unpinned; ordinary processes and forks remain on CPU 0 until GUI/driver concurrency is audited; one global run queue and global syscall lock; no native-hardware benchmark |
 | Safe deferred work | PARTIAL | existing kernel threads and filesystem worker | no generalized workqueue API |
 
 ## Storage, installation and data safety
@@ -267,7 +309,7 @@ disposable image generated by `xtask`; it is never a physical disk.
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
 | TigerGlass desktop startup | GUEST-VERIFIED | every hardware variant reaches `kernel: boot complete`; smoke, UX and productivity runs show the desktop | physical graphics modes unverified |
-| Processes/System tab | GUEST-VERIFIED (visual) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs and processor model; the Phase 3 storage row calls `block_summary()`, the Phase 4 USB row calls `usb_summary()`, and the Phase 5 `CPUs` row reads `smp::summary()`; screenshot `build/validation/hardware/q35-usb-hid/desktop-usb.png`; earlier captures remain under the smoke and Phase 2 evidence directories | CPU utilization is honestly shown as not measured; longer rows require scrolling at the 800 px test size |
+| Processes/System tab | GUEST-VERIFIED (visual at Phase 4) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs, `scheduler active`, processor model and per-CPU scheduling ticks from live `/sys/cpu`; the Phase 3 storage row calls `block_summary()`, the Phase 4 USB row calls `usb_summary()`, and the Phase 5 `CPUs`/`CPU ticks` rows read `smp::summary()`/`tick_summary()`; Phase 5 UI text compiles but was not re-captured visually | no invented utilisation percentage; longer rows require scrolling at the 800 px test size |
 | `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts`, `/sys/net`, `/sys/block`, `/sys/usb`, `/sys/storage` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable`; `/sys/block` lists controller, unit, capacity and read-only state; `/sys/usb` reports the controller BDF, ports, slots, vendor/product, interface/class, endpoint, driver and per-device status; `/sys/storage` includes controller probe/DMA policy | `/sys/usb` is regenerated from the live controller; no generic sysfs attribute API |
 | Terminal hardware commands | GUEST-VERIFIED in code path | `acpi`, `lspci`, `install-plan` added to `kernel/src/apps/terminal/commands.rs` | command-level UI not driven in this run |
 | Settings persistence, notifications, clipboard | PARTIAL/EXISTING | pre-existing TigerGlass features | unchanged by this phase |
@@ -310,22 +352,26 @@ A safe physical test must be non-destructive:
 
 ## Remaining fundamentals (next milestones)
 
-1. Complete per-CPU current-task/run-queue state, move PIT or LAPIC timer
-   preemption to every CPU, and schedule real Ring 3 threads concurrently.
-   Wire TLB shootdown into every user mapping change before allowing shared
-   address spaces on APs. Add an ACPI `_PRT`
-   interpreter so arbitrary physical PCI INTx lines are routed without the
-   QEMU-specific test swizzle.
-2. A generic MSI/MSI-X allocator with per-device masking, and shared-IRQ
+1. Make TLB shootdown synchronous for every live user mapping change, add
+   per-page target sets and deferred frame release, then add per-CPU LAPIC
+   timers or a calibrated clock event so secondaries do not depend on the BSP
+   broadcast. Add an ACPI `_PRT` interpreter so arbitrary physical PCI INTx
+   lines are routed without the QEMU-specific test swizzle.
+2. Audit shared desktop surfaces, file-descriptor tables, block/USB/network
+   queues and the filesystem for concurrent producers, and replace the global
+   syscall serialisation with per-subsystem locking where measurements justify
+   it.
+3. A generic MSI/MSI-X allocator with per-device masking, and shared-IRQ
    registration. Preserve the verified legacy PIC fallback.
-3. AHCI/NVMe writes, flush and interrupt completion; mount only understood
+4. AHCI/NVMe writes, flush and interrupt completion; mount only understood
    filesystems read-only until a safe write path exists.
-4. A real install target selector, ESP/boot-entry planning, and a separately
+5. A real install target selector, ESP/boot-entry planning, and a separately
    tested destructive phase guarded by explicit confirmation and disposable
    images.
-5. Multi-user identities, file ownership, permission enforcement and a
+6. Multi-user identities, file ownership, permission enforcement and a
    privilege boundary for services.
-6. Physical-hardware test matrix and a signed/recoverable update path.
+7. Physical-hardware test matrix (including the `nosmp` diagnostic entry) and a
+   signed/recoverable update path.
 
 These are deliberately not marked working. The foundation added in this phase
 makes firmware variation visible and keeps every unsupported path explicit.

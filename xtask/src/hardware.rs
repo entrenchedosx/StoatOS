@@ -38,6 +38,9 @@ struct Variant {
     /// Attach a disposable NVMe namespace with fixed sectors and use the test
     /// kernel that checks the bytes returned by the NVMe driver.
     nvme_test: bool,
+    /// Boot the image whose `/etc/startup-apps` names the four-thread Ring 3
+    /// acceptance program, which is launched through the ordinary loader.
+    smp_user_test: bool,
 }
 
 const VARIANTS: &[Variant] = &[
@@ -51,6 +54,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-smp4",
@@ -62,6 +66,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "pc-smp2",
@@ -73,6 +78,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-gpt-target",
@@ -84,6 +90,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-ioapic-intx",
@@ -95,6 +102,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: true,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-ioapic-intx-smp2",
@@ -106,6 +114,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: true,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-ahci-read",
@@ -117,6 +126,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: true,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-nvme-read",
@@ -128,6 +138,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: false,
         nvme_test: true,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-xhci",
@@ -139,6 +150,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-usb-hid-fs",
@@ -150,6 +162,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "q35-usb-hid",
@@ -161,6 +174,7 @@ const VARIANTS: &[Variant] = &[
         force_intx: false,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
     },
     Variant {
         name: "pc-intx-fallback",
@@ -172,6 +186,31 @@ const VARIANTS: &[Variant] = &[
         force_intx: true,
         ahci_test: false,
         nvme_test: false,
+        smp_user_test: false,
+    },
+    Variant {
+        name: "q35-smp2-user",
+        machine: "q35,vmport=off",
+        smp: "2",
+        expected_cpus: 2,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
+        smp_user_test: true,
+    },
+    Variant {
+        name: "q35-smp4-user",
+        machine: "q35,vmport=off",
+        smp: "4",
+        expected_cpus: 4,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
+        smp_user_test: true,
     },
 ];
 
@@ -277,7 +316,14 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
     let mut child = command.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
 
     let outcome = (|| -> Result<String> {
-        let mut log = wait_for(&mut child, &serial, "kernel: boot complete", Duration::from_secs(150))?;
+        // The acceptance program runs concurrently with the desktop. Waiting
+        // only for "boot complete" would stop QEMU while its four threads are
+        // still inside their 500 ms measurement.
+        let first = if variant.smp_user_test { "smp-test: PASS" } else { "kernel: boot complete" };
+        let mut log = wait_for(&mut child, &serial, first, Duration::from_secs(150))?;
+        if variant.smp_user_test {
+            log = wait_for(&mut child, &serial, "kernel: boot complete", Duration::from_secs(150))?;
+        }
         if usb_test {
             // PS/2 is absent from this test build, so every host event below
             // can only reach the guest through the real xHCI HID path. This
@@ -351,6 +397,29 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
             );
         } else {
             check("single-CPU fallback", secondary_online(&log) == Some(0), "no secondary processor was released".into());
+        }
+        if variant.smp_user_test {
+            let distinct = log
+                .lines()
+                .find(|line| line.contains("smp-test: distinct_cpus="))
+                .and_then(|line| line.split("distinct_cpus=").nth(1))
+                .and_then(|tail| tail.split_whitespace().next())
+                .and_then(|value| value.parse::<usize>().ok());
+            let per_thread = log.matches("smp-test: thread=").count();
+            // A four-vCPU boot must show at least three real processors in the
+            // workload; a two-vCPU boot must show both. Two threads on one CPU
+            // and one thread on another is a failure, not partial success.
+            let required = if variant.expected_cpus >= 4 { 3 } else { 2 };
+            check(
+                "Ring 3 threads completed on multiple CPUs",
+                log.contains("smp-test: PASS") && per_thread >= 4 && distinct.is_some_and(|cpus| cpus >= required),
+                format!("required {required} distinct CPUs, observed {distinct:?}, {per_thread} thread line(s)"),
+            );
+            check(
+                "SMP workload produced real execution",
+                log.contains("iterations=") && !log.contains("smp-test: FAIL"),
+                "four CPU-bound threads ran to completion and joined".into(),
+            );
         }
         if variant.require_ecam {
             check("MCFG/ECAM path", ecam, format!("ecam={ecam}"));
@@ -621,6 +690,20 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     println!("hardware gate: building the real TigerOS image...");
     let image = crate::build_image(false, &[])?;
+    let smp_user_image = if variants.iter().any(|variant| variant.smp_user_test) {
+        println!("hardware gate: building the four-thread userspace SMP image...");
+        Some(crate::build_image_with_resources(
+            false,
+            &[],
+            None,
+            &[],
+            &[],
+            Some("tigeros-smp-user.img"),
+            &[("/etc/startup-apps".to_string(), b"smp-test\n".to_vec())],
+        )?)
+    } else {
+        None
+    };
     let intx_image = if variants.iter().any(|variant| variant.force_intx) {
         println!("hardware gate: building the IOAPIC INTx test image...");
         Some(crate::build_image_with_apps(false, &["ioapic-intx-test"], None, &[], &[], Some("tigeros-ioapic-intx.img"))?)
@@ -651,7 +734,9 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut results = Vec::new();
     for variant in &variants {
         println!("hardware gate: booting {} (machine {}, smp {})...", variant.name, variant.machine, variant.smp);
-        let boot_image = if variant.force_intx {
+        let boot_image = if variant.smp_user_test {
+            smp_user_image.as_deref().ok_or("userspace SMP test image missing")?
+        } else if variant.force_intx {
             intx_image.as_deref().ok_or("IOAPIC test image missing")?
         } else if variant.ahci_test {
             ahci_image.as_deref().ok_or("AHCI test image missing")?

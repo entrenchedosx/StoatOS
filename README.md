@@ -50,7 +50,10 @@ emulated keyboard input: [TigerMC native scene](docs/images/tigermc-native.png).
 > run too. **There is no web browser**: a native Chromium port is blocked, and
 > [BROWSER_PORT.md](docs/BROWSER_PORT.md) lists exactly what stands in the way.
 > A partial TigerMC component executes real Horizon terrain code and exported world data in a Ring 3
-> process; the complete gameplay client still does not run. Single CPU, tested only
+> process; the complete gameplay client still does not run. Multicore Ring 3
+> scheduling is guest-verified on QEMU with 2 and 4 vCPUs for the `smp-test`
+> acceptance workload; ordinary applications remain pinned to CPU 0 while
+> memory/driver/desktop SMP safety is audited. Tested only
 > under QEMU TCG: no physical-hardware, acceleration or crash-consistency claim.
 > See [status](docs/STATUS.md) and [validation](docs/VALIDATION.md).
 

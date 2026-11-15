@@ -67,8 +67,15 @@ pub fn cpu_exception(frame: &TrapFrame) -> ! {
     arch::disable_interrupts();
 
     let vector = frame.vector();
+    let cpu = arch::smp::cpu_index();
     let mut r = Report::new("KERNEL EXCEPTION");
-    r.line(format_args!("{} - vector {}, error code {:#x}", interrupts::exception_name(vector), vector, frame.error_code));
+    r.line(format_args!(
+        "{} - vector {}, error code {:#x}, cpu={cpu}, running_pid={:?}",
+        interrupts::exception_name(vector),
+        vector,
+        frame.error_code,
+        crate::process::task_running_on(cpu)
+    ));
 
     if vector == 14 {
         describe_page_fault(&mut r, frame);

@@ -182,7 +182,7 @@ pub fn cpuinfo_text() -> String {
         c.stepping,
         c.physical_address_bits,
         c.virtual_address_bits,
-        if online <= 1 { " (single CPU)" } else { " (secondary CPUs online; scheduler remains BSP-only)" },
+        if online <= 1 { " (single CPU)" } else { " (scheduler active on every online CPU)" },
         flag(f.tsc, "tsc"),
         flag(f.invariant_tsc, "tsc_invariant"),
         flag(f.pat, "pat"),
@@ -199,6 +199,11 @@ pub fn cpuinfo_text() -> String {
 /// Short online/ detected CPU count for the About panel.
 pub fn cpu_summary() -> String {
     crate::arch::smp::summary()
+}
+
+/// Per-CPU scheduling-event counters for the About panel.
+pub fn cpu_tick_summary() -> String {
+    crate::arch::smp::tick_summary()
 }
 
 pub fn display_text() -> String {
