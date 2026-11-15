@@ -20,6 +20,7 @@ pub mod calc;
 pub mod clock;
 pub mod cmdline;
 pub mod datetime;
+pub mod disk;
 pub mod dockpins;
 pub mod exec;
 pub mod field;

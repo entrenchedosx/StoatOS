@@ -34,6 +34,9 @@ pub fn meminfo_text() -> String {
 pub fn cpuinfo_text() -> String {
     read("/sys/cpuinfo")
 }
+pub fn pci_text() -> String {
+    read("/sys/pci")
+}
 pub fn display_text() -> String {
     read("/sys/display")
 }

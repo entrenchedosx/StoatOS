@@ -10,6 +10,7 @@ mod elfinspect;
 mod ffoundation;
 mod firefox_target;
 mod gui_fault;
+mod hardware;
 mod image;
 mod jsshell;
 mod limine;
@@ -73,6 +74,7 @@ COMMANDS:
     js          Boot QEMU with the linked SpiderMonkey shell and run the native JavaScript acceptance script (--mem, default 1024)
     mozilla-native  Compile genuine native Mozilla jsrust, relink SpiderMonkey, and run the JS/WebAssembly guest suite (--tcg, --mem, default 1024)
     firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
+    hardware    Boot ACPI/PCI discovery on q35 and pc QEMU models with multiple CPU counts (--tcg, --mem)
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
@@ -246,6 +248,11 @@ fn real_main() -> Result<()> {
             data_mib: opts.data_mib.unwrap_or(128),
         }),
         "firefox-target" | "toolchain-test" => firefox_target::run(),
+        "hardware" => hardware::run(&hardware::Options {
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
         "toolchain-build" => toolchain_build::build(),
         "rust-native" => rust_native::run(&rust_native::Options {
             tcg: opts.tcg,

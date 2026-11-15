@@ -116,6 +116,14 @@ const COMMANDS: &[Command] = &[
     Command { name: "hexdump", usage: "hexdump file", help: "show the first 256 bytes in hex", run: cmd_hexdump },
     Command { name: "date", usage: "date", help: "current UTC date and time (from the RTC)", run: cmd_date },
     Command { name: "cpu", usage: "cpu", help: "processor identification", run: cmd_cpu },
+    Command { name: "acpi", usage: "acpi", help: "ACPI tables and interrupt topology", run: cmd_acpi },
+    Command { name: "lspci", usage: "lspci", help: "PCI/PCIe devices found by enumeration", run: cmd_lspci },
+    Command {
+        name: "install-plan",
+        usage: "install-plan",
+        help: "read-only installation target plan (writes are disabled)",
+        run: cmd_install_plan,
+    },
     Command { name: "display", usage: "display", help: "framebuffer information", run: cmd_display },
     Command { name: "dmesg", usage: "dmesg [-n lines]", help: "kernel log", run: cmd_dmesg },
     Command { name: "mounts", usage: "mounts", help: "list mounted file systems", run: cmd_mounts },
@@ -451,6 +459,34 @@ fn cmd_cpu(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
         out.line(line);
     }
     Flow::Continue
+}
+
+fn cmd_acpi(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    print_sys(out, "/sys/acpi");
+    Flow::Continue
+}
+
+fn cmd_lspci(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    print_sys(out, "/sys/pci");
+    Flow::Continue
+}
+
+fn cmd_install_plan(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    out.dim("READ-ONLY PLAN: no partition, format or write operation is available");
+    print_sys(out, "/sys/install");
+    Flow::Continue
+}
+
+fn print_sys(out: &mut Out, path: &str) {
+    match fs::with(|v| v.read_file(path)) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            for line in text.lines() {
+                out.line(line);
+            }
+        }
+        Err(error) => out.error(format!("{path}: {error}")),
+    }
 }
 
 fn cmd_display(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
