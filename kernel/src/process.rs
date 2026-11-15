@@ -37,8 +37,8 @@ mod signal;
 mod sockets;
 use ksched::{DEFERRED, FsOutcome, IN_IDLE};
 pub use ksched::{
-    MAX_KERNEL_WORKERS, can_sleep, current_task, irq_tail, join_worker, kernel_yield, prepare_kernel_sleep, sleep_kernel_ms, spawn_worker,
-    wake_kernel, yield_trap,
+    MAX_KERNEL_WORKERS, can_sleep, current_task, irq_tail, join_worker, kernel_yield, on_secondary_tick, prepare_kernel_sleep,
+    sleep_kernel_ms, spawn_worker, wake_kernel, yield_trap,
 };
 
 /// The task table holds processes, their threads and the two kernel threads.
@@ -220,6 +220,12 @@ struct Task {
     /// The stack, TLS and thread slot have been given back. Together with
     /// `Terminated` this makes a thread's table entry reusable.
     released: bool,
+    /// Logical CPU currently executing this task, or `None` when it is not
+    /// running. A task with an owner is never picked by another CPU, so two
+    /// processors can never execute one thread at the same time.
+    runner: Option<u8>,
+    /// CPU this task may not leave (the kernel's single-threaded desktop).
+    pinned_cpu: Option<u8>,
     /// Leader-only thread accounting. Bit zero is the main thread; 64 bits
     /// cover MAX_THREADS_PER_PROCESS exactly.
     thread_slots: u64,
@@ -291,6 +297,8 @@ impl Task {
             tls: None,
             thread_slot: 0,
             released: false,
+            runner: None,
+            pinned_cpu: None,
             thread_slots: 0,
             live_threads: 0,
             tls_template: None,
@@ -307,7 +315,10 @@ impl Task {
 struct Scheduler {
     kernel_root: u64,
     tasks: Vec<Task>,
-    current: usize,
+    /// Running task per logical CPU. Every access is under the scheduler lock.
+    current: [usize; crate::arch::smp::MAX_CPUS],
+    /// Per-CPU idle task; CPU 0 uses `idle`.
+    ap_idle: [usize; crate::arch::smp::MAX_CPUS],
     next_pid: u64,
     next_tid: u64,
     verified: bool,
@@ -338,6 +349,10 @@ pub(crate) struct SpawnOptions {
     pub fds: Vec<(usize, Option<tiger_fd::DescId>)>,
     /// Give descriptors 0-2 that `fds` does not mention their own console files.
     pub console_defaults: bool,
+    /// Allow this process's threads on every CPU. Only the SMP acceptance
+    /// workload sets this until general application/driver concurrency is
+    /// audited; every other user process stays with the desktop on CPU 0.
+    pub unpinned: bool,
 }
 
 pub(crate) const DEFAULT_CWD: &str = "/home/tiger";
@@ -352,6 +367,7 @@ impl SpawnOptions {
             cwd: DEFAULT_CWD.to_string(),
             fds: Vec::new(),
             console_defaults: true,
+            unpinned: false,
         }
     }
 }
@@ -673,6 +689,7 @@ impl Scheduler {
                 && t.pid != 0
                 && matches!(t.state, State::Terminated(_))
                 && t.space.is_none()
+                && t.runner.is_none()
                 && (t.waited || t.parent == 0 && self.verified)
         });
         let active = self.tasks.iter().filter(|t| t.leader && t.space.is_some()).count();
@@ -735,6 +752,13 @@ impl Scheduler {
             tls: Some(tls),
             thread_slot: 0,
             released: false,
+            runner: None,
+            // The shared-window refcount, compositor flip protocol and input
+            // routing are still single-CPU code. Keep every window-owning
+            // application (and therefore its threads) on CPU 0, where the
+            // desktop compositor also runs, until those paths are audited for
+            // concurrent producers. Non-GUI workloads still use every CPU.
+            pinned_cpu: if options.unpinned { None } else { Some(0) },
             thread_slots: 1,
             live_threads: 1,
             tls_template,
@@ -799,6 +823,7 @@ impl Scheduler {
                 && t.pid != 0
                 && matches!(t.state, State::Terminated(_))
                 && t.space.is_none()
+                && t.runner.is_none()
                 && (t.waited || t.parent == 0 && self.verified)
         });
         if slot.is_none() && self.tasks.len() >= MAX_TASKS {
@@ -868,6 +893,11 @@ impl Scheduler {
             tls: None,
             thread_slot: 0,
             released: false,
+            runner: None,
+            // A forked child inherits the parent's CPU restriction; forking
+            // must not move an ordinary application onto a secondary CPU while
+            // shared GUI/driver paths are still single-CPU code.
+            pinned_cpu: self.tasks[parent].pinned_cpu,
             thread_slots: 1,
             live_threads: 1,
             tls_template,
@@ -955,8 +985,38 @@ impl Scheduler {
         Ok(table)
     }
 
+    /// The task running on this CPU. Callers hold the scheduler lock.
+    fn current(&self) -> usize {
+        self.current[crate::arch::smp::cpu_index()]
+    }
+
+    /// The idle task owned by `cpu`. Idle tasks are never migrated: each has a
+    /// kernel stack that is only valid on its own processor.
+    fn idle_for(&self, cpu: usize) -> usize {
+        if cpu == 0 { self.idle } else { self.ap_idle[cpu.min(crate::arch::smp::MAX_CPUS - 1)] }
+    }
+
+    fn is_idle(&self, index: usize) -> bool {
+        index == self.idle || self.ap_idle.contains(&index)
+    }
+
+    /// Whether `index` may be executed on `cpu` right now. The scheduler lock
+    /// serialises the check with the owner transition, so two CPUs cannot both
+    /// claim one task.
+    fn can_run(&self, cpu: usize, index: usize) -> bool {
+        let task = &self.tasks[index];
+        if task.state != State::Runnable || self.is_idle(index) {
+            return false;
+        }
+        if task.runner.is_some_and(|owner| owner as usize != cpu) {
+            return false;
+        }
+        !task.pinned_cpu.is_some_and(|pinned| pinned as usize != cpu)
+    }
+
     fn switch(&mut self, frame: &mut TrapFrame, timer: bool) {
         CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
+        let cpu = crate::arch::smp::cpu_index();
         let now = time::uptime_ms();
         for i in 0..self.tasks.len() {
             let wake = match self.tasks[i].state {
@@ -977,13 +1037,33 @@ impl Scheduler {
                 self.tasks[i].state = State::Runnable;
             }
         }
-        let old = self.current;
+        let old = self.current[cpu];
+        // A CPU must switch out the task its own slot names. If another CPU
+        // overwrote this slot (or the slot was reused under it), the saved
+        // context and the installed CR3 would belong to different tasks.
+        if let Some(owner) = self.tasks[old].runner
+            && owner as usize != cpu
+        {
+            crate::log::error!(
+                "sched",
+                "cpu={cpu} slot task={old} is owned by cpu={owner} frame_user={} task_user={}",
+                frame.is_user(),
+                self.tasks[old].user
+            );
+        }
+        if self.tasks[old].user != frame.is_user() && !self.tasks[old].user {
+            crate::log::error!(
+                "sched",
+                "cpu={cpu} task={old} is a kernel task but the trap frame came from {} mode",
+                if frame.is_user() { "user" } else { "kernel" }
+            );
+        }
         self.tasks[old].frame = Some(*frame);
-        let mut next = self.pick(old);
+        let mut next = self.pick(cpu, old);
         // Pending signals are delivered on the way back to Ring 3. A default
         // action can terminate the chosen process, so the choice is repeated.
         loop {
-            if next == old || next == self.idle || !self.tasks[next].user {
+            if next == old || self.is_idle(next) || !self.tasks[next].user {
                 break;
             }
             let mut context = self.tasks[next].frame.expect("runnable context");
@@ -992,14 +1072,14 @@ impl Scheduler {
                     self.tasks[next].frame = Some(context);
                     break;
                 }
-                signal::Delivery::Fatal => next = self.pick(old),
+                signal::Delivery::Fatal => next = self.pick(cpu, old),
                 signal::Delivery::None => {
                     self.tasks[next].frame = Some(context);
                     break;
                 }
             }
         }
-        IN_IDLE.store(next == self.idle, Ordering::Relaxed);
+        IN_IDLE[cpu].store(next == self.idle_for(cpu), Ordering::Relaxed);
         if next == old {
             return;
         }
@@ -1007,8 +1087,18 @@ impl Scheduler {
         if timer && self.tasks[old].user {
             self.tasks[old].preemptions += 1;
         }
-        self.current = next;
+        self.tasks[old].runner = None;
+        self.current[cpu] = next;
+        self.tasks[next].runner = Some(cpu as u8);
         self.tasks[next].switches += 1;
+        self.load_context(next);
+        *frame = self.tasks[next].frame.expect("runnable context");
+        self.tasks[next].fx.restore();
+    }
+
+    /// Installs the address space, thread pointer and FPU state of `next` on
+    /// this CPU. Shared kernel mappings make every address space valid here.
+    fn load_context(&self, next: usize) {
         let root =
             self.leader_index(next).and_then(|leader| self.tasks[leader].space.as_ref()).map_or(self.kernel_root, AddressSpace::root);
         // SAFETY: every space shares the mapped kernel image, heap, interrupt
@@ -1019,27 +1109,38 @@ impl Scheduler {
         } else {
             clear_user_fs();
         }
-        *frame = self.tasks[next].frame.expect("runnable context");
+    }
+
+    /// First entry on a secondary processor. The CPU has no interrupted
+    /// context, so the chosen task's saved frame is resumed directly.
+    fn enter_cpu(&mut self, cpu: usize, frame: &mut TrapFrame) {
+        let idle = self.idle_for(cpu);
+        self.current[cpu] = idle;
+        let next = self.pick(cpu, idle);
+        self.current[cpu] = next;
+        self.tasks[next].runner = Some(cpu as u8);
+        self.tasks[next].switches += 1;
+        self.load_context(next);
+        *frame = self.tasks[next].frame.expect("AP runnable context");
         self.tasks[next].fx.restore();
     }
 
     /// Chooses the task to run next: a task a wake-up asked for, else the next
-    /// runnable one in round-robin order, else the idle thread.
-    fn pick(&mut self, old: usize) -> usize {
+    /// runnable one in round-robin order, else this CPU's idle thread.
+    fn pick(&mut self, cpu: usize, old: usize) -> usize {
+        let idle = self.idle_for(cpu);
         if let Some(preferred) = self.prefer.take()
-            && self.tasks[preferred].state == State::Runnable
+            && self.can_run(cpu, preferred)
         {
             return preferred;
         }
         let len = self.tasks.len();
-        (1..=len)
-            .map(|offset| (old + offset) % len)
-            .find(|&i| i != self.idle && self.tasks[i].state == State::Runnable)
-            .unwrap_or(self.idle)
+        (1..=len).map(|offset| (old + offset) % len).find(|&i| self.can_run(cpu, i)).unwrap_or(idle)
     }
 
     fn terminate(&mut self, status: i64) {
-        self.end_group(self.current, status);
+        let current = self.current();
+        self.end_group(current, status);
     }
 
     /// Ends a process group because a signal's default action was taken.
@@ -1236,6 +1337,7 @@ impl Scheduler {
         self.tasks[leader].thread_slots |= 1 << slot;
         self.tasks[leader].live_threads += 1;
         let pid = self.tasks[leader].pid;
+        let pinned_cpu = self.tasks[leader].pinned_cpu;
         let task = Task {
             pid,
             tid,
@@ -1250,6 +1352,7 @@ impl Scheduler {
             tls: Some(tls),
             thread_slot: slot as u8,
             entered: false,
+            pinned_cpu,
             ..Task::blank()
         };
         match reuse {
@@ -1269,6 +1372,10 @@ impl Scheduler {
             t.user
                 && !t.leader
                 && matches!(t.state, State::Terminated(_))
+                // A released thread may still be executing its exit system call
+                // on another CPU. Reusing the slot before that CPU clears its
+                // owner would overwrite the frame the switch is about to save.
+                && t.runner.is_none()
                 && (t.released || !self.tasks.iter().any(|l| l.leader && l.pid == t.pid && l.space.is_some()))
         })
     }
@@ -1330,12 +1437,16 @@ pub fn init() {
         frame: None,
         entered: true,
         caps: tiger_protocol::caps::ALL,
+        pinned_cpu: Some(0),
         ..Task::blank()
     };
     let mut scheduler = Scheduler {
         kernel_root: Cr3::read().0.start_address().as_u64(),
         tasks: vec![desktop],
-        current: 0,
+        current: [0; crate::arch::smp::MAX_CPUS],
+        // No AP idle task exists until the loop below creates it. Zero would
+        // name the desktop task, which must never be treated as idle.
+        ap_idle: [usize::MAX; crate::arch::smp::MAX_CPUS],
         next_pid: 1,
         next_tid: 1,
         verified: false,
@@ -1349,6 +1460,17 @@ pub fn init() {
         locks: filelock::Table::new(),
     };
     ksched::start_threads(&mut scheduler);
+    // The BSP is already executing the desktop task (index 0) on the boot
+    // stack. APs have no interrupted context yet, so they start on their idle
+    // tasks; the BSP must not, or housekeeping would run outside its owner.
+    // Each secondary processor gets an idle task on its own AP boot stack. The
+    // task is created here, while the table is still private, and is never
+    // migrated: it is the context an AP runs when no user work is available.
+    for cpu in 1..crate::arch::smp::MAX_CPUS {
+        let idle = ksched::start_ap_idle(&mut scheduler, cpu);
+        scheduler.ap_idle[cpu] = idle;
+        scheduler.current[cpu] = idle;
+    }
     assert!(SCHEDULER.set(SpinLock::new("scheduler", scheduler)).is_ok());
     // Spawn before enabling scheduling; no intermediate partial boot is visible.
     for name in ["worker-a", "worker-b", "syscall-test", "fault-test", "tiger-status", "platform-demo"] {
@@ -1366,15 +1488,24 @@ pub fn init() {
     ENABLED.store(true, Ordering::Release);
     crate::log::info!(
         "process",
-        "scheduler active: 4-tick quantum, {MAX_PROCESSES} process slots, {MAX_THREADS_PER_PROCESS} threads per process"
+        "scheduler active: 4-tick quantum, {MAX_PROCESSES} process slots, {MAX_THREADS_PER_PROCESS} threads per process, {} CPU(s) online",
+        crate::arch::smp::online_count()
     );
+    // APs have been parked since early boot. This is the first point at which
+    // the task table, kernel heap and userspace loader are all ready.
+    crate::arch::smp::release_scheduler();
 }
 
 pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
     let bytes = crate::fs::with(|vfs| vfs.read_file(path)).map_err(|_| "executable not found")?;
+    let mut options = SpawnOptions::plain(path);
+    // The four-thread acceptance program is the only workload allowed on APs
+    // in this milestone. Everything else remains on the desktop's CPU until
+    // the shared GUI, driver and syscall paths are audited for concurrency.
+    options.unpinned = path.ends_with("/smp-test.elf");
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let parent = s.tasks[s.current].pid;
-    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, SpawnOptions::plain(path))
+    let parent = s.tasks[s.current()].pid;
+    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, options)
 }
 
 /// Starts an installed third-party application by id. The executable is read
@@ -1551,7 +1682,7 @@ pub fn wake_net(changed: bool) {
 
 pub fn on_timer(frame: &mut TrapFrame) {
     if ENABLED.load(Ordering::Acquire) {
-        if IN_IDLE.load(Ordering::Relaxed) || (!frame.is_user() && DESKTOP_IDLE.load(Ordering::Relaxed)) {
+        if IN_IDLE[0].load(Ordering::Relaxed) || (!frame.is_user() && DESKTOP_IDLE.load(Ordering::Relaxed)) {
             IDLE_SAMPLES.fetch_add(1, Ordering::Relaxed);
         } else {
             BUSY_SAMPLES.fetch_add(1, Ordering::Relaxed);
@@ -1559,8 +1690,41 @@ pub fn on_timer(frame: &mut TrapFrame) {
         ksched::wake_expired_sleepers();
         if time::ticks().is_multiple_of(4) {
             SCHEDULER.expect("scheduler").lock().switch(frame, true);
+            // The only calibrated clock is the BSP's. Give every online AP a
+            // scheduling event on the same boundary; each AP accounts it as a
+            // local tick and makes the same bounded preemption decision.
+            crate::arch::smp::broadcast_resched();
         }
     }
+}
+
+/// First scheduler entry on a secondary processor. Called by `arch::smp` after
+/// the AP has its GDT, TSS, IDT and local APIC and the BSP has published the
+/// scheduler. Returns only through `iretq` into the chosen task.
+pub fn ap_main(cpu: usize) -> ! {
+    // The AP has no interrupted context yet: between choosing a task and
+    // `iretq` there is no saved frame on this CPU to switch out of. A
+    // reschedule IPI in that window would otherwise overwrite the chosen
+    // task's context with the AP's boot context. The frame itself restores
+    // IF, so the task still starts with interrupts enabled.
+    crate::arch::disable_interrupts();
+    let mut frame;
+    {
+        let mut s = SCHEDULER.expect("scheduler").lock();
+        frame = s.tasks[s.idle_for(cpu)].frame.expect("AP idle context");
+        s.enter_cpu(cpu, &mut frame);
+    }
+    // SAFETY: `enter_cpu` installed the chosen task's CR3, FS base and FPU
+    // state, and the frame is that task's saved context on its own stack.
+    unsafe { crate::arch::idt::resume(&frame) }
+}
+
+/// Diagnostic: the PID currently executing on `cpu`, if the scheduler lock is
+/// available. `/sys/cpu` must never stall or deadlock just to name a process.
+pub fn task_running_on(cpu: usize) -> Option<u64> {
+    let s = SCHEDULER.get()?.try_lock()?;
+    let index = *s.current.get(cpu)?;
+    s.tasks.get(index).map(|task| task.pid)
 }
 
 pub fn desktop_idle(idle: bool) {
@@ -1580,8 +1744,8 @@ pub fn fault(frame: &mut TrapFrame) {
         crate::fatal::cpu_exception(frame);
     }
     let mut s = SCHEDULER.expect("scheduler").lock();
-    assert!(s.current != 0 && frame.is_user(), "userspace fault without current process");
-    let i = s.current;
+    let i = s.current();
+    assert!(i != 0 && frame.is_user(), "userspace fault without current process");
     s.tasks[i].fault_vector = Some(frame.vector());
     // Retain the fault address and error while the signal is pending. CR2 is
     // only valid for a page fault; other hardware exceptions report the
@@ -1650,7 +1814,7 @@ fn user_bytes(s: &Scheduler, addr: u64, len: u64) -> Result<Vec<u8>, i64> {
     if len > MAX_IO as u64 {
         return Err(-22);
     }
-    let leader = s.leader_index(s.current).ok_or(-14i64)?;
+    let leader = s.leader_index(s.current()).ok_or(-14i64)?;
     let space = s.tasks[leader].space.as_ref().ok_or(-14i64)?;
     if !space.validate(addr, len as usize, false) {
         return Err(-14);
@@ -1672,7 +1836,7 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     let text = core::str::from_utf8(&b).map_err(|_| -22i64)?;
     // Normalize before VFS dispatch. Relative paths resolve from the process's
     // working directory, which starts as /home/tiger and changes with CHDIR.
-    let cwd = s.leader_index(s.current).map_or(DEFAULT_CWD, |leader| s.tasks[leader].cwd.as_str());
+    let cwd = s.leader_index(s.current()).map_or(DEFAULT_CWD, |leader| s.tasks[leader].cwd.as_str());
     let path = tiger_vfs::path::normalize(cwd, text).map_err(|_| -22)?;
     // A restricted content process may name only its own tree (plus the small
     // read-only information allowlist). The check uses the normalised path, so
@@ -1685,7 +1849,7 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
 
 /// The sandbox policy of the running process, if it is restricted.
 fn current_sandbox(s: &Scheduler) -> Option<&sandbox::Policy> {
-    let leader = s.leader_index(s.current)?;
+    let leader = s.leader_index(s.current())?;
     s.tasks[leader].sandbox.as_ref()
 }
 
@@ -1967,7 +2131,7 @@ fn notify_call(s: &Scheduler, title_ptr: u64, title_len: u64, message_ptr: u64, 
 }
 
 fn require(s: &Scheduler, capability: u32) -> Result<(), i64> {
-    let leader = s.leader_index(s.current).ok_or(EPERM)?;
+    let leader = s.leader_index(s.current()).ok_or(EPERM)?;
     if s.tasks[leader].caps & capability == capability { Ok(()) } else { Err(EPERM) }
 }
 
@@ -1992,7 +2156,7 @@ fn user_output(s: &Scheduler, addr: u64, cap: u64, bytes: &[u8]) -> Result<i64, 
     if cap > MAX_IO as u64 {
         return Err(-22);
     }
-    let leader = s.leader_index(s.current).ok_or(-14i64)?;
+    let leader = s.leader_index(s.current()).ok_or(-14i64)?;
     let space = s.tasks[leader].space.as_ref().ok_or(-14i64)?;
     if !space.validate(addr, cap as usize, true) {
         return Err(-14);
@@ -2025,7 +2189,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
         return;
     }
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let i = s.current;
+    let i = s.current();
     assert!(i != 0);
     // A trap that re-executes after a blocked call starts from a clean slate.
     s.tasks[i].restart_syscall = false;
@@ -2071,6 +2235,9 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             115 => wait4_call(&mut s, i, leader, [a, b, c, d], &mut flow),
             116 => filelock::call(&mut s, leader, [a, b, c, d]),
             117 => signal::sigaltstack_call(&mut s, i, a, b),
+            // ABI 1.10: the logical CPU executing this thread. It is real
+            // per-CPU scheduler state, not a firmware CPU count.
+            118 => Ok(crate::arch::smp::cpu_index() as i64),
             106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),
@@ -2838,7 +3005,7 @@ pub fn housekeeping() {
     loop {
         let next = {
             let mut s = SCHEDULER.expect("scheduler").lock();
-            assert_eq!(s.current, 0);
+            assert_eq!(s.current(), 0);
             let Some(pid) = s
                 .tasks
                 .iter()
@@ -2862,6 +3029,18 @@ pub fn housekeeping() {
             (space, frames, pid, name)
         };
         let (space, frames, pid, name) = next;
+        // The scheduler lock proves every CPU has left this CR3, but a CPU can
+        // retain user TLB entries after the last write. Flush them before any
+        // page-table frame is returned to the allocator. If an AP does not
+        // acknowledge, leaking the space is safer than reuse under a stale
+        // translation.
+        let online = crate::arch::smp::online_count() as usize;
+        let acknowledged = crate::arch::smp::shootdown(0);
+        if online > 1 && acknowledged + 1 < online {
+            crate::log::error!("process", "reap pid={pid} deferred: only {acknowledged}/{} AP(s) acknowledged the TLB barrier", online - 1);
+            core::mem::forget(space);
+            continue;
+        }
         let before = crate::memory::frames::stats().free_frames;
         drop(space);
         // This runs with interrupts enabled now, so another task can allocate
@@ -2876,7 +3055,18 @@ pub fn housekeeping() {
     // lock and without touching a live CR3.
     let retired = core::mem::take(&mut SCHEDULER.expect("scheduler").lock().retired);
     let retired_frames: usize = retired.iter().map(AddressSpace::frame_count).sum();
-    drop(retired);
+    let online = crate::arch::smp::online_count() as usize;
+    let acknowledged = crate::arch::smp::shootdown(0);
+    if online > 1 && acknowledged + 1 < online {
+        crate::log::error!(
+            "process",
+            "releasing {retired_frames} replaced exec frames deferred: only {acknowledged}/{} AP(s) acknowledged the TLB barrier",
+            online - 1
+        );
+        core::mem::forget(retired);
+    } else {
+        drop(retired);
+    }
     if retired_frames != 0 {
         crate::log::info!("process", "released {retired_frames} frames of replaced exec images");
     }

@@ -87,6 +87,8 @@ pub mod number {
     pub const PIPE: usize = 70;
     pub const CLOCK_GETTIME: usize = 71;
     pub const FCNTL: usize = 72;
+    /// ABI 1.10: logical CPU executing the calling thread.
+    pub const GETCPU: usize = 118;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +150,13 @@ pub fn memory_info() -> Result<protocol::MemoryInfo> {
 }
 pub fn pid() -> usize {
     call(number::GETPID, 0, 0, 0, 0).unwrap_or(0)
+}
+
+/// Logical CPU index executing the calling thread. This is the kernel's stable
+/// per-CPU slot, so a test can prove that two threads ran on different
+/// processors rather than inferring it from timing.
+pub fn cpu_index() -> usize {
+    call(number::GETCPU, 0, 0, 0, 0).unwrap_or(0)
 }
 pub fn yield_now() {
     let _ = call(number::YIELD, 0, 0, 0, 0);

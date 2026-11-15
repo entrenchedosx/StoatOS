@@ -154,6 +154,22 @@ impl TrapFrame {
 unsafe extern "C" {
     /// First of 256 consecutive entry stubs, defined in the assembly below.
     fn isr_stubs_start();
+    /// Loads a complete trap frame and returns to it with `iretq`.
+    fn tiger_resume_frame(frame: *const TrapFrame) -> !;
+}
+
+/// Resumes a saved trap frame. Used only to enter the first task on a
+/// secondary processor, where there is no interrupted context to return from:
+/// the frame names a kernel thread entry or a Ring 3 context, and the CPU's
+/// descriptor tables and CR3 have already been prepared.
+///
+/// # Safety
+/// `frame` must describe a canonical context that the caller owns, with valid
+/// selectors and a mapped stack. After this call the current kernel stack is
+/// no longer used until the frame's task traps back into the kernel.
+pub unsafe fn resume(frame: &TrapFrame) -> ! {
+    // SAFETY: the caller upholds the frame contract above.
+    unsafe { tiger_resume_frame(frame) }
 }
 
 /// Builds the IDT and loads it. The GDT must already be loaded.
@@ -230,6 +246,28 @@ isr_common:
     cld
     mov rdi, rsp
     call {dispatch}
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rbx
+    pop rdx
+    pop rcx
+    pop rax
+    add rsp, 16
+    iretq
+
+    .global tiger_resume_frame
+    .p2align 4
+ tiger_resume_frame:
+    mov rsp, rdi
     pop r15
     pop r14
     pop r13

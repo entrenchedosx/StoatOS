@@ -141,6 +141,27 @@ pub fn init() -> &'static CpuInfo {
     info
 }
 
+/// Enables the x87/SSE state the scheduler saves with FXSAVE on a secondary
+/// processor. CR0 and CR4 are per-CPU: the BSP's configuration in
+/// `process::init` does not reach an AP, and an SSE instruction executed with
+/// OSFXSR clear raises #UD.
+pub fn init_ap_fpu() {
+    // SAFETY: these control-register bits are architectural on every x86-64
+    // CPU with SSE2 (required by the target). The writes mirror the BSP setup:
+    // clear EM/TS, set MP and WP, enable OSFXSR/OSXMMEXCPT, and leave XSAVE
+    // unavailable because the ABI context is FXSAVE-sized.
+    unsafe {
+        let mut cr0: u64;
+        let mut cr4: u64;
+        core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nostack));
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nostack));
+        cr0 = (cr0 & !((1 << 2) | (1 << 3))) | (1 << 1) | (1 << 16);
+        cr4 = (cr4 | (1 << 9) | (1 << 10)) & !((1 << 18) | (1 << 16));
+        core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nostack));
+        core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack));
+    }
+}
+
 /// Returns the detected CPU description.
 pub fn info() -> &'static CpuInfo {
     INFO.expect("cpu info")

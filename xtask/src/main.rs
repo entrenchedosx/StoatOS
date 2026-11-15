@@ -259,7 +259,12 @@ fn real_main() -> Result<()> {
             tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
-            only: Some(["q35-smp1", "q35-smp4", "pc-smp2", "q35-ioapic-intx-smp2"].iter().map(|name| (*name).to_owned()).collect()),
+            only: Some(
+                ["q35-smp1", "q35-smp4", "pc-smp2", "q35-ioapic-intx-smp2", "q35-smp2-user", "q35-smp4-user"]
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
+            ),
         }),
         "toolchain-build" => toolchain_build::build(),
         "rust-native" => rust_native::run(&rust_native::Options {
@@ -772,6 +777,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "gui-stress",
         "gui-stress-child",
         "exhaust-test",
+        "smp-test",
     ] {
         let path = target.join(KERNEL_TARGET).join(profile).join(name);
         if !path.is_file() {

@@ -35,8 +35,9 @@ pub(super) const DEFERRED: i64 = i64::MIN;
 /// A wake-up happened that should run a task soon, without waiting for the
 /// next timer tick.
 static NEED_RESCHED: AtomicBool = AtomicBool::new(false);
-/// The idle thread is the one running (for CPU-use accounting).
-pub(super) static IN_IDLE: AtomicBool = AtomicBool::new(false);
+/// The idle thread of each logical CPU is the one running (for CPU-use
+/// accounting). Indexed by the stable CPU slot, never by the running task.
+pub(super) static IN_IDLE: [AtomicBool; crate::arch::smp::MAX_CPUS] = [const { AtomicBool::new(false) }; crate::arch::smp::MAX_CPUS];
 
 /// What a finished filesystem job asks the kernel to do for its process.
 pub(super) enum FsOutcome {
@@ -95,7 +96,7 @@ pub fn sleeping_allowed(irqs_were_enabled: bool) -> bool {
     }
     SCHEDULER.get().is_some_and(|s| {
         let s = s.lock();
-        !s.tasks[s.current].user
+        !s.tasks[s.current()].user
     })
 }
 
@@ -106,7 +107,7 @@ pub fn can_sleep() -> bool {
 
 /// Index of the running task.
 pub fn current_task() -> usize {
-    SCHEDULER.expect("scheduler").lock().current
+    SCHEDULER.expect("scheduler").lock().current()
 }
 
 /// Marks the running kernel thread asleep until `deadline_ms` (uptime) or an
@@ -115,7 +116,7 @@ pub fn current_task() -> usize {
 /// the wake-up being remembered, because it finds the state already set.
 pub fn prepare_kernel_sleep(deadline_ms: u64) {
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let i = s.current;
+    let i = s.current();
     s.tasks[i].state = State::KernelSleep(deadline_ms);
 }
 
@@ -198,6 +199,15 @@ pub fn irq_tail(frame: &mut TrapFrame) {
     }
 }
 
+/// A secondary processor's scheduling event. The BSP timer broadcasts the
+/// reschedule IPI, so `time::ticks()` remains the single monotonic clock and
+/// every CPU makes the same bounded decision it would on a timer interrupt.
+pub fn on_secondary_tick(frame: &mut TrapFrame) {
+    if ENABLED.load(Ordering::Acquire) {
+        SCHEDULER.expect("scheduler").lock().switch(frame, true);
+    }
+}
+
 impl Scheduler {
     /// Creates a kernel thread on a heap-allocated stack (the idle thread only:
     /// its stack is never deep). General kernel threads use
@@ -247,6 +257,14 @@ impl Scheduler {
         self.prefer = Some(worker);
         Err(DEFERRED)
     }
+}
+
+/// Creates the idle task for a secondary processor on that CPU's AP boot
+/// stack. Returns the task index; the caller records it as both the CPU's idle
+/// task and its initial current task.
+pub(super) fn start_ap_idle(s: &mut Scheduler, cpu: usize) -> usize {
+    let top = crate::arch::smp::ap_stack_top(cpu);
+    s.spawn_kernel_at("kidle-ap", idle_thread, top)
 }
 
 /// Creates the idle and filesystem-worker threads. Called once at start-up.
@@ -523,6 +541,9 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
 
 impl Task {
     fn kernel(pid: u64, name: &str, frame: TrapFrame) -> Task {
-        Task { pid, name: name.to_string(), frame: Some(frame), ..Task::blank() }
+        // Kernel workers share VFS, driver and heap state that was written for
+        // one CPU. Keep them with the desktop; an AP only runs its own idle
+        // task unless an explicitly unpinned workload (smp-test) is ready.
+        Task { pid, name: name.to_string(), frame: Some(frame), pinned_cpu: Some(0), ..Task::blank() }
     }
 }

@@ -2,24 +2,39 @@
 //!
 //! Limine parks every firmware-discovered AP and releases it when the kernel
 //! writes that CPU's `goto_address`. The AP entry configures the TigerOS GDT,
-//! IDT and local APIC, records that it is online, then waits for targeted IPIs.
-//! The scheduler remains BSP-only in this milestone: an AP never runs a user
-//! thread and never enters the shared ring-3 entry stack.
+//! IDT, FPU/SSE control registers and local APIC, records that it is online,
+//! then enters a per-CPU idle task. Once `process::init` publishes the
+//! scheduler, every online processor picks tasks from the shared run queue; the
+//! BSP's calibrated timer broadcasts reschedule IPIs so secondaries preempt on
+//! the same boundary.
 
 use alloc::format;
 use alloc::string::String;
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use crate::arch::idt::TrapFrame;
 use crate::arch::stack::KernelStack;
 use crate::boot;
 use crate::boot::limine::MpInfo;
 use crate::sync::SpinLock;
 use x86_64::PhysAddr;
 use x86_64::registers::control::{Cr3, Cr3Flags};
+use x86_64::registers::model_specific::Msr;
 use x86_64::structures::paging::PhysFrame;
 
 pub const MAX_CPUS: usize = 8;
+
+/// Per-CPU scratch MSR holding the logical CPU index. It is architectural
+/// state, so a scheduling decision never depends on a memory-mapped LAPIC read
+/// or a global table lookup. Userspace cannot read or write it.
+const MSR_TSC_AUX: u32 = 0xC000_0103;
+
+fn set_cpu_index(index: usize) {
+    // SAFETY: TSC_AUX is a per-CPU, ring-0 scratch MSR on x86-64. TigerOS does
+    // not use RDTSCP's auxiliary value for anything else.
+    unsafe { Msr::new(MSR_TSC_AUX).write(index as u64) }
+}
 
 /// IPI vector used to prove that a secondary processor is executing TigerOS
 /// interrupt code. It is above the syscall/yield vectors and below the IOAPIC
@@ -27,6 +42,11 @@ pub const MAX_CPUS: usize = 8;
 pub const VECTOR_SMP_PING: u8 = 0x82;
 /// IPI used to invalidate one translation on every other online CPU.
 pub const VECTOR_SMP_TLB: u8 = 0x83;
+/// IPI that gives a secondary processor a scheduling event. The BSP owns the
+/// only calibrated timer, so it broadcasts this vector on its own tick; an AP
+/// handles it exactly like a timer interrupt (accounting, wake-ups and a
+/// bounded reschedule) without needing a second, unsynchronised time source.
+pub const VECTOR_SMP_RESCHED: u8 = 0x84;
 
 struct Cpu {
     apic_id: AtomicU32,
@@ -58,6 +78,11 @@ static BSP_CR3: AtomicU64 = AtomicU64::new(0);
 static TLB_PAGE: AtomicU64 = AtomicU64::new(0);
 static TLB_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static START_LOCK: SpinLock<()> = SpinLock::new("smp-start", ());
+/// Set once the scheduler exists and an AP may enter it. Before this, an AP
+/// only services IPIs and halts; it never touches the task table.
+static SCHEDULER_READY: AtomicBool = AtomicBool::new(false);
+/// BSP scheduling events sent to secondary processors (diagnostic).
+static RESCHED_IPS: AtomicU64 = AtomicU64::new(0);
 
 /// The bootloader hands an AP a stack in its own address space. TigerOS
 /// switches to this kernel-image stack before loading the BSP's CR3, because
@@ -122,6 +147,7 @@ pub fn init_bsp() {
     let id = crate::arch::apic::id();
     BSP_CR3.store(Cr3::read().0.start_address().as_u64(), Ordering::Release);
     BSP_APIC_ID.store(id, Ordering::Release);
+    set_cpu_index(0);
     CPUS[0].apic_id.store(id, Ordering::Release);
     CPUS[0].online.store(true, Ordering::Release);
     CPUS[0].started_ms.store(crate::time::uptime_ms(), Ordering::Relaxed);
@@ -234,18 +260,73 @@ pub extern "C" fn smp_ap_entry_rust(info: *mut MpInfo) -> ! {
     // before any IDT gate can fire, then the shared immutable IDT.
     crate::arch::gdt::load_for_ap(index);
     crate::arch::idt::load();
+    // CR0/CR4 are per-CPU; without this an AP kills the first user thread that
+    // executes an SSE instruction with #UD.
+    crate::arch::cpu::init_ap_fpu();
     let local = crate::arch::apic::init_ap();
     if local != lapic_id {
         crate::log::warn!("smp", "AP cpu={index} reports apic_id={local}, expected {lapic_id}");
+    }
+    set_cpu_index(index);
+    if cpu_index() != index {
+        crate::log::error!("smp", "AP cpu={index} has inconsistent per-CPU index {}", cpu_index());
     }
     CPUS[index].started_ms.store(crate::time::uptime_ms(), Ordering::Relaxed);
     CPUS[index].online.store(true, Ordering::Release);
     ONLINE.fetch_add(1, Ordering::AcqRel);
     crate::arch::enable_interrupts();
-    loop {
-        CPUS[index].ticks.fetch_add(1, Ordering::Relaxed);
+    // The scheduler is created later in boot (it needs the heap, the VFS and
+    // the userspace loader). Until then the AP only handles IPIs. Once the BSP
+    // publishes the scheduler, this CPU enters it and starts claiming tasks.
+    while !SCHEDULER_READY.load(Ordering::Acquire) {
         crate::arch::wait_for_interrupt();
     }
+    crate::process::ap_main(index)
+}
+
+/// Logical CPU index of the processor executing this call. The mapping is the
+/// stable slot assigned at AP startup, not the firmware enumeration order.
+pub fn cpu_index() -> usize {
+    // SAFETY: TSC_AUX is a per-CPU scratch MSR; reading it has no side effects.
+    let index = unsafe { Msr::new(MSR_TSC_AUX).read() } as usize;
+    if index < MAX_CPUS { index } else { 0 }
+}
+
+/// Publishes the scheduler and wakes every AP that is waiting for it.
+pub fn release_scheduler() {
+    SCHEDULER_READY.store(true, Ordering::Release);
+    broadcast_resched();
+}
+
+/// Sends one scheduling event to every online secondary processor. Called by
+/// the BSP timer with interrupts disabled; delivery is asynchronous, so a slow
+/// AP can never stall the BSP.
+pub fn broadcast_resched() -> usize {
+    let mut sent = 0;
+    for cpu in CPUS.iter().skip(1) {
+        if !cpu.online.load(Ordering::Acquire) {
+            continue;
+        }
+        if crate::arch::apic::send_ipi(cpu.apic_id.load(Ordering::Acquire), VECTOR_SMP_RESCHED) {
+            sent += 1;
+        }
+    }
+    if sent != 0 {
+        RESCHED_IPS.fetch_add(1, Ordering::Relaxed);
+    }
+    sent
+}
+
+/// Scheduling event delivered to an AP. This is the AP's timer equivalent: it
+/// counts the local tick, then lets the scheduler make a bounded decision. The
+/// AP EOI is sent here because this vector is not a PIC/IOAPIC interrupt.
+pub fn on_resched(frame: &mut TrapFrame) {
+    let id = crate::arch::apic::local_id();
+    if let Some(index) = index_for_apic(id) {
+        CPUS[index].ticks.fetch_add(1, Ordering::Relaxed);
+    }
+    crate::process::on_secondary_tick(frame);
+    crate::arch::apic::eoi();
 }
 
 /// IPI handler: records the wake-up and acknowledges the local APIC. It does not
@@ -263,8 +344,19 @@ pub fn on_ipi() {
 /// currently mapped in this address space.
 pub fn on_tlb_ipi() {
     let page = TLB_PAGE.load(Ordering::Acquire);
-    // SAFETY: executes on the interrupted CPU and invalidates one translation.
-    unsafe { core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack)) };
+    if page != 0 {
+        // SAFETY: executes on the interrupted CPU and invalidates one
+        // translation. `invlpg` is safe for any canonical address.
+        unsafe { core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack)) };
+    }
+    // A zero page means "the whole address space changed". Reloading CR3 is
+    // the architectural way to drop every non-global translation; TigerOS's
+    // kernel mappings are global or shared, so this only discards user TLB
+    // entries. It also covers a stale entry whose address was not published.
+    let root = Cr3::read().0;
+    // SAFETY: writing the current CR3 back is a TLB invalidation, not an
+    // address-space change; the PCID field is preserved.
+    unsafe { Cr3::write(root, Cr3Flags::empty()) };
     let id = crate::arch::apic::local_id();
     if let Some(index) = index_for_apic(id) {
         CPUS[index].tlb_acks.fetch_add(1, Ordering::Release);
@@ -360,8 +452,9 @@ pub fn report_text() -> String {
             continue;
         }
         out.push_str(&format!(
-            "cpu={index} apic_id={apic} online={} pings={} tlb_acks={} ticks={} started_ms={}\n",
+            "cpu={index} apic_id={apic} online={} runner={} pings={} tlb_acks={} ticks={} started_ms={}\n",
             cpu.online.load(Ordering::Acquire),
+            crate::process::task_running_on(index).map_or_else(|| String::from("-"), |pid| format!("pid={pid}")),
             cpu.pings.load(Ordering::Relaxed),
             cpu.tlb_acks.load(Ordering::Relaxed),
             cpu.ticks.load(Ordering::Relaxed),
@@ -372,5 +465,21 @@ pub fn report_text() -> String {
 }
 
 pub fn summary() -> String {
-    format!("{}/{} CPUs online", online_count(), detected_count())
+    format!("{}/{} CPUs online, scheduler active", online_count(), detected_count())
+}
+
+/// Per-CPU scheduling-event counts for the About panel. These are ticks each
+/// processor actually handled, not an invented utilisation percentage.
+pub fn tick_summary() -> String {
+    let mut out = String::new();
+    for (index, cpu) in CPUS.iter().enumerate() {
+        if !cpu.online.load(Ordering::Acquire) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(" · ");
+        }
+        out.push_str(&format!("cpu{index} {}", cpu.ticks.load(Ordering::Relaxed)));
+    }
+    out
 }

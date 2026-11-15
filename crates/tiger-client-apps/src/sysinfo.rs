@@ -42,6 +42,23 @@ pub fn cpu_summary() -> String {
     let value = |label: &str| text.lines().find_map(|line| line.strip_prefix(label)).map(str::trim).unwrap_or("?");
     format!("{}/{} CPUs online", value("Processors online:"), value("Processors detected:"))
 }
+/// Per-CPU scheduling-event counters from the live `/sys/cpu` snapshot. These
+/// are ticks the kernel actually handled, not a computed utilisation figure.
+pub fn cpu_tick_summary() -> String {
+    let text = read("/sys/cpu");
+    let mut out = String::new();
+    for line in text.lines().filter(|line| line.starts_with("cpu=")) {
+        let field = |key: &str| line.split_whitespace().find_map(|part| part.strip_prefix(key))?.parse::<u64>().ok();
+        let (Some(index), Some(ticks)) = (field("cpu="), field("ticks=")) else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push_str(" · ");
+        }
+        out.push_str(&format!("cpu{index} {ticks}"));
+    }
+    if out.is_empty() { String::from("not available") } else { out }
+}
 pub fn pci_text() -> String {
     read("/sys/pci")
 }
