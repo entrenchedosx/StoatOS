@@ -28,20 +28,25 @@ Nothing in this document is a compatibility guarantee for a particular PC.
 cargo test -p tiger-util acpi::
 cargo test -p tiger-util disk::
 cargo xtask hardware --tcg --mem 512
+cargo xtask smp --tcg --mem 512
 cargo check -p tiger-kernel
 cargo check -p xtask
 ```
 
 The hardware gate boots the real built image twelve times:
 
+`cargo xtask smp` is the focused subset: `q35-smp1`, `q35-smp4`, `pc-smp2`
+and `q35-ioapic-intx-smp2`. The full `hardware` command still runs every
+variant.
+
 | Variant | Machine | vCPUs exposed | Purpose |
 | --- | --- | --- | --- |
 | `q35-smp1` | q35 | 1 | ECAM, ACPI baseline |
-| `q35-smp4` | q35 | 4 | MADT CPU topology without claiming SMP |
+| `q35-smp4` | q35 | 4 | MADT topology plus real AP startup, per-CPU TSS/stacks, targeted IPIs and TLB-shootdown IPI |
 | `pc-smp2` | pc | 2 | legacy PCI configuration fallback |
 | `q35-gpt-target` | q35 | 2 | read-only GPT/ESP installation-plan fixture |
 | `q35-ioapic-intx` | q35 | 1 | forced virtio-blk INTx through IOAPIC GSI 23/vector `0x60` |
-| `q35-ioapic-intx-smp2` | q35 | 2 | same genuine IOAPIC path with two declared CPUs (only the BSP runs) |
+| `q35-ioapic-intx-smp2` | q35 | 2 | same genuine IOAPIC path with both CPUs online; device IRQs remain BSP-owned |
 | `q35-ahci-read` | q35 | 1 | disposable SATA disk with fixed sectors; real AHCI IDENTIFY/READ and GPT/ESP reads |
 | `q35-nvme-read` | q35 | 1 | disposable NVMe namespace with fixed sectors; admin/I-O queues and real READ |
 | `q35-xhci` | q35 | 1 | xHCI reset, rings, two USB ports, Enable Slot and Address Device |
@@ -60,6 +65,29 @@ current matrix.
 The final Phase 4 run passed **12/12 variants**. The two USB HID variants
 each pass **36/36** checks; the baseline xHCI variant passes **25/25**; the
 AHCI and NVMe variants each pass **27/27**.
+
+## Phase 5 SMP startup evidence (15 November 2026)
+
+The hardware gate now treats a multi-vCPU boot as a real SMP startup test, not
+just an ACPI topology observation. `q35-smp4` must report three secondary
+processors online, and each one must acknowledge a targeted LAPIC IPI and a
+TLB-shootdown IPI. `q35-smp1` must still report zero secondary processors.
+The per-CPU TSS is required here: loading the BSP's busy TSS on an AP faults,
+so every CPU has its own TSS descriptor, privilege stack, double-fault/NMI/MCE
+IST stacks and AP boot stack in the shared GDT. APs switch to the BSP's CR3
+before touching dynamically mapped MMIO.
+
+This is **AP startup and IPI infrastructure**, not a completed SMP scheduler.
+The global scheduler still has one current task and one run queue, PIT
+preemption still targets the BSP, and no AP enters Ring 3. User threads running
+concurrently on multiple CPUs therefore remains **NOT IMPLEMENTED**.
+
+The `nosmp` command-line option was guest-tested on the same 4-vCPU image: it
+released all three APs into a `cli; hlt` loop on TigerOS AP stacks, reported
+`3 secondary processor(s) parked in halt`, and still reached
+`kernel: boot complete`. This is the safe single-CPU physical diagnostic mode;
+it is not the same as Limine leaving APs parked, because TigerOS reclaims
+bootloader memory and must give every AP its own live stack first.
 
 ## Phase 2 evidence (15 November 2026)
 
@@ -157,7 +185,7 @@ evidence, **not physical-hardware validation**.
 | RSDP discovery and validation | GUEST-VERIFIED | `kernel/src/acpi.rs`; `acpi: ACPI rev 2 XSDT...` in all variants | only the bootloader-provided RSDP is tried |
 | RSDT/XSDT and SDT checksums | GUEST-VERIFIED, HOST-TESTED | `crates/tiger-util/src/acpi.rs`; malformed/truncated tests | no AML interpreter |
 | FADT/FACP parsing and S5 | PARTIAL | existing S5 power-off plus expanded FADT parse | no general power management, sleep states or GPE handling |
-| MADT processor/APIC topology | GUEST-VERIFIED | `kernel/src/acpi.rs`; 4 enabled CPUs observed on `q35-smp4` | the kernel still brings only the bootstrap CPU online |
+| MADT processor/APIC topology | GUEST-VERIFIED | `kernel/src/acpi.rs`; 4 enabled CPUs observed and 3 secondaries started on `q35-smp4` | scheduler still runs only on the bootstrap CPU |
 | MADT interrupt-source overrides | PARTIAL | parsed and exposed in `/sys/acpi`; IOAPIC routes accept explicit polarity/trigger flags | no ACPI `_PRT` interpreter and no generic per-device override lookup yet |
 | MCFG/ECAM discovery | GUEST-VERIFIED | `q35` logs a segment 0 ECAM range; `pc` logs legacy fallback | only the selected first range is probed; arbitrary segments untested |
 | HPET discovery | GUEST-VERIFIED, HOST-TESTED | HPET present in the q35/pc logs; parser unit test | not programmed as a timer |
@@ -183,13 +211,17 @@ evidence, **not physical-hardware validation**.
 | --- | --- | --- | --- |
 | Local APIC virtual wire for the PIC | GUEST-VERIFIED | existing `kernel/src/arch/apic.rs`; all desktop boots | legacy PIC remains the interrupt source |
 | IOAPIC identification | GUEST-VERIFIED | `arch::apic::init_ioapics`; MADT IOAPIC ID/address/GSI base and redirection count | only one IOAPIC is exercised by the current QEMU configurations |
-| IOAPIC redirection, vector allocation and cleanup | GUEST-VERIFIED | `arch::apic.rs`/`arch::interrupts.rs`; vectors `0x60..=0x7f`, per-route mask/unmask, GSI translation, LAPIC destination, bounded dispatch and accounting; q35 INTx variants | single bootstrap CPU; no ACPI `_PRT`; test-only PCI INTx route selection |
+| IOAPIC redirection, vector allocation and cleanup | GUEST-VERIFIED | `arch::apic.rs`/`arch::interrupts.rs`; vectors `0x60..=0x7f`, per-route mask/unmask, GSI translation, LAPIC destination, bounded dispatch and accounting; q35 INTx variants | device routing is still BSP-owned; no ACPI `_PRT`; test-only PCI INTx route selection |
 | Genuine device interrupt through IOAPIC | GUEST-VERIFIED | virtio-blk legacy INTx on q35 GSI 23/vector `0x60`; serial logs `route gsi=23`, `completion interrupt: INTx IRQ 11 through IOAPIC GSI 23 vector 0x60`, `completion interrupt verified (1 so far)`, then the device continues serving the filesystem | QEMU q35 only; physical routing unverified |
 | Legacy PIC fallback and handover | GUEST-VERIFIED | `pc-intx-fallback`: IOAPIC attempts do not deliver, driver restores PIRQ routes and verifies the completion through the PIC | fallback is deliberately selected when IOAPIC verification fails; no simultaneous PIC/IOAPIC delivery |
 | LAPIC timer and timer calibration | NOT IMPLEMENTED | PIT/TSC clock remains authoritative | — |
 | MSI-X | PARTIAL | existing virtio-blk MSI-X path | hand-programmed vector for one driver; no generic allocator |
 | Generic IRQ registration/ownership/cleanup | PARTIAL | dynamic IOAPIC vector allocator plus legacy PIC registration; release masks the GSI and clears the vector; accounting in `/sys/interrupts` | no shared-IRQ chains and no per-device IRQ capability object |
-| SMP execution | NOT IMPLEMENTED | MADT reports multiple processors; kernel boots only the bootstrap CPU | no AP startup, per-CPU data, IPIs, TLB shootdown or SMP scheduling |
+| AP startup and online handshake | GUEST-VERIFIED | `kernel/src/arch/smp.rs`; Limine MP protocol, BSP CR3 handover, per-CPU TSS/IST stacks, `q35-smp4` reports 3/3 secondaries online | startup timeout falls back without aborting boot; no physical-hardware run |
+| Per-CPU state | PARTIAL | per-CPU APIC identity, online state, boot/IST/privilege stacks, TSS descriptor, tick/ping/TLB counters in `CPUS[8]` | no per-CPU current task, run queue, preemption state or FPU owner yet |
+| Interprocessor interrupts | GUEST-VERIFIED (delivery) | vectors `0x82`/`0x83`; targeted ping and TLB-shootdown acknowledgement on every online AP | general reschedule/wakeup IPIs and CPU-unresponsive recovery are not implemented |
+| Cross-CPU TLB shootdown | PARTIAL | `smp::shootdown` publishes a page and waits for `invlpg` acknowledgements; boot gate exercises delivery | not yet wired into every user mapping change; no AP currently runs a user address space |
+| Multicore scheduling | NOT IMPLEMENTED | one global `Scheduler.current`, one run queue, one idle task, BSP-only PIT preemption | no Ring 3 thread has executed on an AP |
 | Safe deferred work | PARTIAL | existing kernel threads and filesystem worker | no generalized workqueue API |
 
 ## Storage, installation and data safety
@@ -235,7 +267,7 @@ disposable image generated by `xtask`; it is never a physical disk.
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
 | TigerGlass desktop startup | GUEST-VERIFIED | every hardware variant reaches `kernel: boot complete`; smoke, UX and productivity runs show the desktop | physical graphics modes unverified |
-| Processes/System tab | GUEST-VERIFIED (visual) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs and processor model; the Phase 3 storage row calls `block_summary()`, and the Phase 4 USB row calls `usb_summary()` and displays `xHCI ready, 2 HID device(s): keyboard ready, mouse ready`; screenshot `build/validation/hardware/q35-usb-hid/desktop-usb.png`; earlier captures remain under the smoke and Phase 2 evidence directories | CPU utilization is honestly shown as not measured; longer rows require scrolling at the 800 px test size |
+| Processes/System tab | GUEST-VERIFIED (visual) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs and processor model; the Phase 3 storage row calls `block_summary()`, the Phase 4 USB row calls `usb_summary()`, and the Phase 5 `CPUs` row reads `smp::summary()`; screenshot `build/validation/hardware/q35-usb-hid/desktop-usb.png`; earlier captures remain under the smoke and Phase 2 evidence directories | CPU utilization is honestly shown as not measured; longer rows require scrolling at the 800 px test size |
 | `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts`, `/sys/net`, `/sys/block`, `/sys/usb`, `/sys/storage` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable`; `/sys/block` lists controller, unit, capacity and read-only state; `/sys/usb` reports the controller BDF, ports, slots, vendor/product, interface/class, endpoint, driver and per-device status; `/sys/storage` includes controller probe/DMA policy | `/sys/usb` is regenerated from the live controller; no generic sysfs attribute API |
 | Terminal hardware commands | GUEST-VERIFIED in code path | `acpi`, `lspci`, `install-plan` added to `kernel/src/apps/terminal/commands.rs` | command-level UI not driven in this run |
 | Settings persistence, notifications, clipboard | PARTIAL/EXISTING | pre-existing TigerGlass features | unchanged by this phase |
@@ -264,6 +296,9 @@ Guest IOAPIC delivery on QEMU is **not** physical evidence.
 
 A safe physical test must be non-destructive:
 
+0. Boot the single-CPU diagnostic entry first: copy the Limine entry and add
+   `cmdline: nosmp`. The kernel leaves all APs parked and uses the verified BSP
+   path. Only try automatic AP startup after that boot is stable.
 1. Write the image to a removable USB stick from the user's own machine; never
    write to the Windows system disk.
 2. Boot the stick in UEFI mode with Secure Boot disabled for the test.
@@ -275,8 +310,10 @@ A safe physical test must be non-destructive:
 
 ## Remaining fundamentals (next milestones)
 
-1. Per-CPU data, AP startup, IPIs, TLB shootdown and SMP scheduling. Do not claim
-   SMP until multiple CPUs boot and pass concurrency tests. Add an ACPI `_PRT`
+1. Complete per-CPU current-task/run-queue state, move PIT or LAPIC timer
+   preemption to every CPU, and schedule real Ring 3 threads concurrently.
+   Wire TLB shootdown into every user mapping change before allowing shared
+   address spaces on APs. Add an ACPI `_PRT`
    interpreter so arbitrary physical PCI INTx lines are routed without the
    QEMU-specific test swizzle.
 2. A generic MSI/MSI-X allocator with per-device masking, and shared-IRQ

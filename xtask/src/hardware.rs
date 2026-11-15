@@ -17,6 +17,9 @@ pub struct Options {
     pub tcg: bool,
     pub memory_mib: u32,
     pub data_mib: u32,
+    /// Optional variant filter used by `cargo xtask smp`; the environment
+    /// variable remains available for focused debugging runs.
+    pub only: Option<Vec<String>>,
 }
 
 struct Variant {
@@ -211,6 +214,20 @@ fn acpi_cpu_count(log: &str) -> Option<usize> {
     count.parse().ok()
 }
 
+/// Parses the AP startup line so a four-vCPU boot is only accepted when three
+/// secondary processors actually reached the online handshake.
+fn secondary_online(log: &str) -> Option<usize> {
+    let line = log.lines().find(|line| line.contains("secondary processor(s) online"))?;
+    let before = line.split(" secondary processor(s) online").next()?;
+    before.rsplit_once(' ').and_then(|(_, count)| count.parse().ok())
+}
+
+fn gate_secondary_online(log: &str) -> Option<usize> {
+    let line = log.lines().find(|line| line.contains("AP startup gate:"))?;
+    let before = line.split(" secondary CPU(s) online").next()?;
+    before.rsplit_once(' ').and_then(|(_, count)| count.parse().ok())
+}
+
 fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path) -> Result<String> {
     let dir = evidence.join(variant.name);
     std::fs::create_dir_all(&dir)?;
@@ -322,6 +339,19 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
             observed == Some(variant.expected_cpus),
             format!("expected {}, observed {observed:?}", variant.expected_cpus),
         );
+        if variant.expected_cpus > 1 {
+            let wanted = variant.expected_cpus - 1;
+            let online = secondary_online(&log);
+            let gate = gate_secondary_online(&log);
+            check("secondary processors online", online == Some(wanted), format!("expected {wanted}, observed {online:?}"));
+            check(
+                "AP startup handshake and IPI acknowledgement",
+                gate == Some(wanted) && log.contains("TLB shootdown test:") && log.contains("IPI acknowledged"),
+                format!("startup gate={gate:?}, IPI/TLB acknowledgement logged"),
+            );
+        } else {
+            check("single-CPU fallback", secondary_online(&log) == Some(0), "no secondary processor was released".into());
+        }
         if variant.require_ecam {
             check("MCFG/ECAM path", ecam, format!("ecam={ecam}"));
         }
@@ -577,8 +607,15 @@ pub fn run(opts: &Options) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
     // A focused run is useful while debugging one controller configuration; it
     // does not weaken the normal full-matrix invocation.
-    let only = std::env::var("TIGEROS_HW_ONLY").ok().filter(|name| !name.trim().is_empty());
-    let variants: Vec<&Variant> = VARIANTS.iter().filter(|variant| only.as_deref().is_none_or(|name| name == variant.name)).collect();
+    let only: Vec<String> = match opts.only.clone() {
+        Some(names) => names,
+        None => std::env::var("TIGEROS_HW_ONLY")
+            .ok()
+            .map(|names| names.split(',').map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).collect())
+            .unwrap_or_default(),
+    };
+    let variants: Vec<&Variant> =
+        VARIANTS.iter().filter(|variant| only.is_empty() || only.iter().any(|name| name == variant.name)).collect();
     if variants.is_empty() {
         return err(format!("TIGEROS_HW_ONLY does not name a variant: {}", VARIANTS.iter().map(|v| v.name).collect::<Vec<_>>().join(", ")));
     }

@@ -65,7 +65,7 @@ pub fn thread_stack(index: usize) -> Option<&'static KernelStack<THREAD_STACK_BY
 }
 
 /// Maximum number of statically registered guard pages.
-pub const MAX_GUARDS: usize = 16;
+pub const MAX_GUARDS: usize = 64;
 
 /// Collects the guard-page addresses of all static kernel stacks.
 ///
@@ -73,15 +73,19 @@ pub const MAX_GUARDS: usize = 16;
 pub fn static_guard_pages() -> ([u64; MAX_GUARDS], usize) {
     let mut out = [0u64; MAX_GUARDS];
     let mut n = 0;
-    for guard in [
-        super::entry::boot_stack().guard_base(),
-        super::gdt::double_fault_stack().guard_base(),
-        super::gdt::nmi_stack().guard_base(),
-        super::gdt::machine_check_stack().guard_base(),
-        super::gdt::user_entry_stack().guard_base(),
-    ] {
-        out[n] = guard;
-        n += 1;
+    out[n] = super::entry::boot_stack().guard_base();
+    n += 1;
+    for cpu in 0..super::smp::MAX_CPUS {
+        for guard in [
+            super::smp::ap_stack_top_guard(cpu),
+            super::gdt::double_fault_stack(cpu).guard_base(),
+            super::gdt::nmi_stack(cpu).guard_base(),
+            super::gdt::machine_check_stack(cpu).guard_base(),
+            super::gdt::user_entry_stack(cpu).guard_base(),
+        ] {
+            out[n] = guard;
+            n += 1;
+        }
     }
     for stack in &THREAD_STACKS {
         out[n] = stack.guard_base();

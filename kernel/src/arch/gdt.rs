@@ -22,35 +22,36 @@ pub const IST_NMI: u8 = 2;
 /// IST slot used for #MC.
 pub const IST_MACHINE_CHECK: u8 = 3;
 
-const IST_STACK_SIZE: usize = 32 * 1024;
+const IST_STACK_SIZE: usize = 16 * 1024;
+const MAX_CPUS: usize = 8;
 
 #[unsafe(link_section = ".bss.ist_stacks")]
-static DOUBLE_FAULT_STACK: KernelStack<IST_STACK_SIZE> = KernelStack::new();
+static DOUBLE_FAULT_STACKS: [KernelStack<IST_STACK_SIZE>; MAX_CPUS] = [const { KernelStack::new() }; MAX_CPUS];
 #[unsafe(link_section = ".bss.ist_stacks")]
-static NMI_STACK: KernelStack<IST_STACK_SIZE> = KernelStack::new();
+static NMI_STACKS: [KernelStack<IST_STACK_SIZE>; MAX_CPUS] = [const { KernelStack::new() }; MAX_CPUS];
 #[unsafe(link_section = ".bss.ist_stacks")]
-static MACHINE_CHECK_STACK: KernelStack<IST_STACK_SIZE> = KernelStack::new();
+static MACHINE_CHECK_STACKS: [KernelStack<IST_STACK_SIZE>; MAX_CPUS] = [const { KernelStack::new() }; MAX_CPUS];
 
 #[unsafe(link_section = ".bss.ist_stacks")]
-static USER_ENTRY_STACK: KernelStack<{ 256 * 1024 }> = KernelStack::new();
+static USER_ENTRY_STACKS: [KernelStack<{ 64 * 1024 }>; MAX_CPUS] = [const { KernelStack::new() }; MAX_CPUS];
 
-pub fn user_entry_stack() -> &'static KernelStack<{ 256 * 1024 }> {
-    &USER_ENTRY_STACK
+pub fn user_entry_stack(cpu: usize) -> &'static KernelStack<{ 64 * 1024 }> {
+    &USER_ENTRY_STACKS[cpu.min(MAX_CPUS - 1)]
 }
 
-/// Stack used while handling double faults.
-pub fn double_fault_stack() -> &'static KernelStack<IST_STACK_SIZE> {
-    &DOUBLE_FAULT_STACK
+/// Stack used while handling double faults on `cpu`.
+pub fn double_fault_stack(cpu: usize) -> &'static KernelStack<IST_STACK_SIZE> {
+    &DOUBLE_FAULT_STACKS[cpu.min(MAX_CPUS - 1)]
 }
 
-/// Stack used while handling non-maskable interrupts.
-pub fn nmi_stack() -> &'static KernelStack<IST_STACK_SIZE> {
-    &NMI_STACK
+/// Stack used while handling non-maskable interrupts on `cpu`.
+pub fn nmi_stack(cpu: usize) -> &'static KernelStack<IST_STACK_SIZE> {
+    &NMI_STACKS[cpu.min(MAX_CPUS - 1)]
 }
 
-/// Stack used while handling machine checks.
-pub fn machine_check_stack() -> &'static KernelStack<IST_STACK_SIZE> {
-    &MACHINE_CHECK_STACK
+/// Stack used while handling machine checks on `cpu`.
+pub fn machine_check_stack(cpu: usize) -> &'static KernelStack<IST_STACK_SIZE> {
+    &MACHINE_CHECK_STACKS[cpu.min(MAX_CPUS - 1)]
 }
 
 /// Segment selectors handed out by the GDT.
@@ -64,35 +65,55 @@ pub struct Selectors {
     pub kernel_data: SegmentSelector,
     pub user_data: SegmentSelector,
     pub user_code: SegmentSelector,
-    pub tss: SegmentSelector,
+    pub tss: [SegmentSelector; MAX_CPUS],
 }
 
-static TSS: Once<TaskStateSegment> = Once::new();
-static GDT: Once<(GlobalDescriptorTable, Selectors)> = Once::new();
+/// Five fixed descriptors plus two slots for every per-CPU TSS.
+const GDT_CAPACITY: usize = 32;
+type GdtTable = GlobalDescriptorTable<GDT_CAPACITY>;
+static GDT: Once<(GdtTable, Selectors)> = Once::new();
+
+/// One TSS per CPU. The GDT descriptor for a TSS becomes busy when its CPU
+/// loads it, so a secondary processor must never load the BSP's TSS.
+struct TssSlot(core::cell::UnsafeCell<core::mem::MaybeUninit<TaskStateSegment>>);
+
+// SAFETY: each slot is written once by the BSP while building the shared GDT,
+// before any AP is released. Afterwards only the owning CPU reads its TSS.
+unsafe impl Sync for TssSlot {}
+
+impl TssSlot {
+    const fn new() -> Self {
+        Self(core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()))
+    }
+}
+
+static TSS_SLOTS: [TssSlot; MAX_CPUS] = [const { TssSlot::new() }; MAX_CPUS];
 
 /// Builds and loads the GDT and TSS, then reloads every segment register.
 ///
 /// Must run before the IDT is loaded because IDT entries reference the kernel
 /// code selector defined here.
 pub fn init() {
-    let tss = TSS.call_once(|| {
-        let mut tss = TaskStateSegment::new();
-        // Every userspace interrupt/syscall enters a supervisor-only, guarded
-        // stack. Kernel continuations never block on this stack (single CPU).
-        tss.privilege_stack_table[0] = VirtAddr::new(USER_ENTRY_STACK.top());
-        tss.interrupt_stack_table[usize::from(IST_DOUBLE_FAULT - 1)] = VirtAddr::new(DOUBLE_FAULT_STACK.top());
-        tss.interrupt_stack_table[usize::from(IST_NMI - 1)] = VirtAddr::new(NMI_STACK.top());
-        tss.interrupt_stack_table[usize::from(IST_MACHINE_CHECK - 1)] = VirtAddr::new(MACHINE_CHECK_STACK.top());
-        tss
-    });
-
     let (gdt, selectors) = GDT.call_once(|| {
-        let mut gdt = GlobalDescriptorTable::new();
+        let mut gdt = GdtTable::empty();
         let kernel_code = gdt.append(Descriptor::kernel_code_segment());
         let kernel_data = gdt.append(Descriptor::kernel_data_segment());
         let user_data = gdt.append(Descriptor::user_data_segment());
         let user_code = gdt.append(Descriptor::user_code_segment());
-        let tss = gdt.append(Descriptor::tss_segment(tss));
+        let mut tss = [SegmentSelector::new(0, PrivilegeLevel::Ring0); MAX_CPUS];
+        for (cpu, slot) in TSS_SLOTS.iter().enumerate() {
+            // SAFETY: the BSP is building the GDT before any AP starts. Each
+            // slot is written exactly once and lives for the kernel's lifetime.
+            let state = unsafe {
+                let tss = (*slot.0.get()).write(TaskStateSegment::new());
+                tss.privilege_stack_table[0] = VirtAddr::new(user_entry_stack(cpu).top());
+                tss.interrupt_stack_table[usize::from(IST_DOUBLE_FAULT - 1)] = VirtAddr::new(double_fault_stack(cpu).top());
+                tss.interrupt_stack_table[usize::from(IST_NMI - 1)] = VirtAddr::new(nmi_stack(cpu).top());
+                tss.interrupt_stack_table[usize::from(IST_MACHINE_CHECK - 1)] = VirtAddr::new(machine_check_stack(cpu).top());
+                &*tss
+            };
+            tss[cpu] = gdt.append(Descriptor::tss_segment(state));
+        }
         (gdt, Selectors { kernel_code, kernel_data, user_data, user_code, tss })
     });
 
@@ -106,7 +127,28 @@ pub fn init() {
         ES::set_reg(selectors.kernel_data);
         FS::set_reg(SegmentSelector::new(0, PrivilegeLevel::Ring0));
         GS::set_reg(SegmentSelector::new(0, PrivilegeLevel::Ring0));
-        load_tss(selectors.tss);
+        load_tss(selectors.tss[0]);
+    }
+}
+
+/// Loads the already-built kernel GDT, selector registers and TSS on a
+/// secondary processor. The BSP built the table before releasing the APs; the
+/// AP must not continue with the bootloader's selector layout because the IDT
+/// gates name TigerOS selectors. Each CPU loads its own TSS descriptor, so the
+/// busy bit is never shared; APs still run only kernel code in this milestone.
+pub fn load_for_ap(cpu: usize) {
+    let (gdt, selectors) = GDT.expect("GDT");
+    gdt.load();
+    // SAFETY: the selectors name descriptors in the GDT just loaded, and the
+    // code/data entries are valid flat 64-bit segments.
+    unsafe {
+        CS::set_reg(selectors.kernel_code);
+        SS::set_reg(selectors.kernel_data);
+        DS::set_reg(selectors.kernel_data);
+        ES::set_reg(selectors.kernel_data);
+        FS::set_reg(SegmentSelector::new(0, PrivilegeLevel::Ring0));
+        GS::set_reg(SegmentSelector::new(0, PrivilegeLevel::Ring0));
+        load_tss(selectors.tss[cpu.min(MAX_CPUS - 1)]);
     }
 }
 

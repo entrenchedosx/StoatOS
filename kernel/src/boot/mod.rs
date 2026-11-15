@@ -44,6 +44,14 @@ static RSDP: RsdpRequest = RsdpRequest::new();
 
 #[used]
 #[unsafe(link_section = ".limine_requests")]
+static MP: limine::MpRequest = limine::MpRequest::new();
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static CMDLINE: limine::CmdlineRequest = limine::CmdlineRequest::new();
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
 static MODULES: ModuleRequest = ModuleRequest::new();
 
 #[used]
@@ -326,4 +334,18 @@ impl BootInfo {
 /// The validated boot information.
 pub fn info() -> &'static BootInfo {
     BOOT_INFO.expect("boot info")
+}
+
+/// The bootloader's multiprocessor table, when the MP request was honoured.
+/// The bootloader parks secondary processors until the kernel writes their
+/// `goto_address`; this response must be consumed before bootloader memory is
+/// reclaimed.
+pub fn mp() -> Option<&'static limine::MpResponse> {
+    MP.response()
+}
+
+/// The executable command line. `nosmp` is honoured as a safe single-CPU
+/// diagnostic boot option before any secondary processor is released.
+pub fn cmdline() -> &'static str {
+    CMDLINE.response().map_or("", limine::CmdlineResponse::cmdline)
 }

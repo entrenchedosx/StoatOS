@@ -34,6 +34,14 @@ pub fn meminfo_text() -> String {
 pub fn cpuinfo_text() -> String {
     read("/sys/cpuinfo")
 }
+
+/// The kernel reports the physical topology in `/sys/cpuinfo`; derive the
+/// short online/detected count without a new privileged probe.
+pub fn cpu_summary() -> String {
+    let text = cpuinfo_text();
+    let value = |label: &str| text.lines().find_map(|line| line.strip_prefix(label)).map(str::trim).unwrap_or("?");
+    format!("{}/{} CPUs online", value("Processors online:"), value("Processors detected:"))
+}
 pub fn pci_text() -> String {
     read("/sys/pci")
 }
