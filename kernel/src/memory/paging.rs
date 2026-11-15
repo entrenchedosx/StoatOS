@@ -327,6 +327,29 @@ pub fn flags_of(virt: VirtAddr) -> Option<Flags> {
     }
 }
 
+/// Whether every page touched by `[virt, virt + len)` is mapped. Used before
+/// reading firmware-described physical ranges through the direct map.
+pub fn is_mapped_range(virt: VirtAddr, len: usize) -> bool {
+    if len == 0 {
+        return false;
+    }
+    let Some(last) = len.checked_sub(1) else { return false };
+    let Some(end) = virt.as_u64().checked_add(last as u64) else { return false };
+    let mut page = align_down(virt.as_u64(), PAGE_SIZE);
+    loop {
+        if flags_of(VirtAddr::new(page)).is_none() {
+            return false;
+        }
+        if page >= align_down(end, PAGE_SIZE) {
+            return true;
+        }
+        match page.checked_add(PAGE_SIZE) {
+            Some(next) => page = next,
+            None => return false,
+        }
+    }
+}
+
 const PTE_PRESENT: u64 = 1;
 const PTE_PAGE_SIZE: u64 = 1 << 7;
 /// PAT selector bit in a 4 KiB page-table entry.

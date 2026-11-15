@@ -160,9 +160,10 @@ pub fn memory_report_text() -> String {
 pub fn cpuinfo_text() -> String {
     let c = arch::cpu::info();
     let f = c.features;
+    let detected = crate::acpi::platform().map_or(1, |platform| platform.enabled_processors().max(1));
     let flag = |on: bool, name: &str| if on { format!("{name} ") } else { String::new() };
     format!(
-        "Vendor:       {}\nModel name:   {}\nFamily:       {}\nModel:        {}\nStepping:     {}\nAddress bits: {} physical, {} virtual\nFeatures:     {}{}{}{}{}{}{}{}{}\nHypervisor:   {}\n",
+        "Vendor:       {}\nModel name:   {}\nFamily:       {}\nModel:        {}\nStepping:     {}\nAddress bits: {} physical, {} virtual\nProcessors detected: {detected}\nProcessors online:   1 (SMP is not enabled)\nFeatures:     {}{}{}{}{}{}{}{}{}\nHypervisor:   {}\n",
         c.vendor(),
         c.brand(),
         c.family,
@@ -262,6 +263,8 @@ pub fn interrupts_text() -> String {
         crate::input::total(),
         crate::input::dropped(),
     ));
+    out.push('\n');
+    out.push_str(&arch::apic::ioapic_text());
     out
 }
 

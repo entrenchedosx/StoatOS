@@ -29,7 +29,32 @@ requires NX/NXE, and CR0.WP enforces supervisor write protection.
 
 The PIT supplies approximately 1 kHz through PIC/local-APIC virtual wire. IRQs
 are acknowledged before scheduling. PS/2 handlers retain the bounded event
-queue. IOAPIC, SMP, LAPIC timer, MSI and USB remain unimplemented.
+queue. ACPI MADT discovery identifies the IOAPIC and its GSI base, and the
+IOAPIC ID/version page is mapped and read, but redirection entries are not
+programmed: routing remains the legacy PIC virtual wire. SMP, the LAPIC timer,
+generic MSI and USB remain unimplemented.
+
+## Firmware and PCI discovery (3.1)
+
+The boot path now reads the Limine RSDP and validates the RSDT/XSDT and each
+table's signature, length and checksum through the direct map. `kernel/src/acpi.rs`
+retains a structured `Platform` report covering FADT/S5, MADT local/x2APIC
+processors, IOAPICs, interrupt-source overrides, MCFG ECAM ranges and HPET. A
+missing or malformed RSDP is a warning, not a panic. This is table discovery,
+not an AML interpreter or power-management implementation.
+
+`kernel/src/pci.rs` probes the ACPI ECAM window when MCFG exists and falls back
+to the architectural CF8/CFC mechanism otherwise. It enumerates every function
+on the reachable buses, decodes BARs and MSI/MSI-X capability presence, and
+records a stable boot-time registry. Each ECAM bus is mapped 1 MiB at a time so
+enumeration does not reserve the whole 256 MiB configuration region. No BAR is
+assigned and no device is claimed by the enumerator.
+
+`/sys/acpi` and `/sys/pci` expose the validated reports. `/sys/install` is a
+read-only installer plan: it parses an attached GPT/MBR, reports partitions and
+refuses destructive installation. It cannot write. `cargo xtask hardware`
+boots q35 and pc models with one, two and four exposed CPUs and a disposable GPT
+target; those runs are guest evidence, not physical-hardware validation.
 
 ## Address spaces and ownership
 

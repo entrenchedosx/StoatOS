@@ -7,6 +7,18 @@ capabilities, a persistent copy-on-write home, and the resource-exhaustion and
 hostile-client checks listed in [VALIDATION.md](VALIDATION.md). Items below are
 future work and must not be presented as existing capabilities.
 
+## 3.1 hardware foundation
+
+* **Done:** validated ACPI table discovery (RSDP, RSDT/XSDT, FADT, MADT, MCFG,
+  HPET), PCI/PCIe enumeration through ECAM with legacy fallback, read-only
+  IOAPIC identification, `/sys/acpi` and `/sys/pci`, a read-only MBR/GPT
+  installation plan at `/sys/install`, and the `cargo xtask hardware` matrix.
+* **Next:** IOAPIC redirection with MADT interrupt-source overrides on one CPU,
+  then LAPIC timer calibration; only afterwards per-CPU data, AP startup, IPIs
+  and SMP. xHCI/HID and AHCI/NVMe remain separate driver milestones.
+* **Not claimed:** physical hardware, SMP execution, USB, NVMe/AHCI, AML power
+  management, multi-user permissions, secure updates or an installer write path.
+
 ## Desktop usability
 
 * **Done in the 0.8 desktop work** ([DESKTOP_0.8.md](DESKTOP_0.8.md)): window snapping and Super shortcuts, Alt+Tab

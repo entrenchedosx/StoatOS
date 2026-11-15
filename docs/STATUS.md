@@ -17,6 +17,22 @@ session; current changes are **not verified on WHPX or physical hardware**.
 
 See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader), libm (musl), advisory file locks (ABI 1.14), `mkstemp`/`pread` and friends, C++ exceptions/RTTI/unwinding, localized libc++ streams and Rust `std` are **WORKING** and guest-verified by `cargo xtask firefox-runtime` (136 checks). The genuine Mozilla SpiderMonkey shell is linked and **GUEST-VERIFIED** by `cargo xtask js` (26/26 checks, real WebAssembly execution/memory/trap, two launches with Baseline/Ion enabled). Firefox/Gecko is not ported.
 
+## General-purpose OS foundations (15 November 2026)
+
+The 3.1 hardware phase adds real firmware and bus discovery rather than another
+QEMU-specific probe. See [GENERAL_PURPOSE_OS.md](GENERAL_PURPOSE_OS.md) for the
+full matrix and [VALIDATION.md](VALIDATION.md) for the evidence.
+
+| Area | Status | Evidence / limits |
+| --- | --- | --- |
+| ACPI RSDP/RSDT/XSDT/FADT/MADT/MCFG/HPET discovery | GUEST-VERIFIED + HOST-TESTED | `cargo xtask hardware --tcg --mem 512` on q35 and pc; malformed/truncated host tests; no AML or power management |
+| PCI/PCIe enumeration | GUEST-VERIFIED | ECAM on q35, CF8/CFC on pc; vendor/device/class/BAR/MSI-X data and `/sys/pci`; bridges are implemented but not populated in the current variants |
+| IOAPIC identification | GUEST-VERIFIED | MADT topology and ID/version read; **routing is not enabled** |
+| CPU topology | PARTIAL | MADT reports 1/2/4 exposed CPUs; only the bootstrap CPU is online, so SMP remains **NOT IMPLEMENTED** |
+| Read-only installer planning | GUEST-VERIFIED | `/sys/install`, `/sys/acpi`, `/sys/pci`; GPT/ESP fixture; `destructive_install=disabled`; no write path |
+| Desktop system information | PARTIAL | System tab shows detected CPUs and PCI count/source; not visually inspected |
+| Physical hardware | BLOCKED | no physical boot was performed |
+
 ## Phase 2F stabilization (14 November 2026)
 
 The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run cannot silently boot a kernel from an older build; the previously reported Terminal trailing-space failure was caused by that stale image and the unweakened assertion passes on corrected release 128/512 MiB and debug 256/512 MiB images. The full supported regression matrix is green except the debug `legacy-desktop` image at 128 MiB, which does not reach the kernel; release 128 and debug C tests at 128 pass. Removing runtime-only C++/SQLite/dynamic test binaries from the C-gate image raises its debug initramfs margin from 6 KiB to 81 KiB (3247/3328), and nettest now boots a 2513 KiB image instead of failing the budget. SpiderMonkey remains **GUEST-VERIFIED** at 26/26; Gecko, NSS, Necko and Firefox remain **NOT IMPLEMENTED**.
@@ -37,7 +53,8 @@ The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run canno
 | Timer: PIT 1 kHz tick, uptime | WORKING | QEMU/TCG on Windows delivered only ~10 % of the ticks while the VM idled (measured: 6,724 after 69 s). The PIT stays the clock while it keeps up; if it lags by more than 10 % + 100 ms the TSC (calibrated against PIT channel 2) becomes the clock. Host-tested selection logic; effect seen in the serial log; accuracy of the calibration on real hardware is untested |
 | RTC wall clock (UTC) | WORKING | read once at boot, advanced by uptime; shown in the taskbar |
 | Local APIC virtual wire for PIC interrupts | WORKING | required for any legacy IRQ on Limine base revision 5+ |
-| IOAPIC, LAPIC timer | NOT IMPLEMENTED | legacy PIC + PIT only; on QEMU's q35 machine legacy PCI INTx is routed through the IOAPIC, so it never reaches the PIC |
+| IOAPIC identification | PARTIAL | `arch::apic::init_ioapics` maps and reads each MADT IOAPIC ID/version; routing is deliberately still the legacy PIC virtual wire. No redirection entries are programmed |
+| IOAPIC routing, LAPIC timer | NOT IMPLEMENTED | legacy PIC + PIT only; applying MADT interrupt-source overrides and IOAPIC redirection needs a separately tested single-CPU bring-up |
 | MSI-X | PARTIAL | used by virtio-blk only: the table entry is programmed by hand (vector `0x50` to the boot CPU's local APIC, acknowledged there). Verified on QEMU q35 by a boot self-test and by 42,000+ interrupts under load; no MSI, no other device, no real hardware |
 | Synchronisation primitives | PARTIAL | IRQ-disabling spin lock, Once, fixed child-exit wait queue, a sleeping mutex (`KMutex`) and user futex wait/wake (at most 64 waiters per process); `tiger-rt` adds futex-backed Mutex and Condvar. No priority handling or POSIX semaphores |
 | Preemptive multitasking | WORKING | four-tick round-robin scheduling of desktop, processes and sibling threads, with a one-shot hint to the task a `fork` created or an exit just woke; timer counts, TLS values and comparable service checked. A `fork` + `wait` pair costs two ticks plus switch latency (measured under TCG: 18-20 ms, see [VALIDATION.md](VALIDATION.md)); hardware latency is unmeasured |

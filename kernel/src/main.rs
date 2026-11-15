@@ -41,12 +41,14 @@ mod faults;
 mod fs;
 mod gui;
 mod input;
+mod installer;
 mod latency;
 mod log;
 mod memory;
 mod net;
 mod panic;
 mod panic_screen;
+mod pci;
 #[path = "../../crates/tiger-ui/src/picker.rs"]
 #[allow(dead_code)]
 mod picker;
@@ -94,6 +96,9 @@ pub extern "C" fn kernel_main() -> ! {
     log::info!("selftest", "exceptions: ok (GDT, TSS, IDT loaded; breakpoint handled and resumed)");
 
     memory::init(boot);
+    acpi::init();
+    pci::init();
+    arch::apic::init_ioapics();
     memory::selftest::run();
     process::local::selftest();
     time::calibrate_tsc();

@@ -74,7 +74,8 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         vfs.create_dir_all(dir).expect("creating standard directories");
     }
 
-    if let Some(device) = crate::drivers::virtio_blk::discover_data() {
+    if let Some(mut device) = crate::drivers::virtio_blk::discover_data() {
+        crate::installer::probe(&mut device);
         let mut seed = RamFs::new();
         match copy_seed(&vfs, "/home", "/", &mut seed).and_then(|()| cowfs::mount(device, seed)) {
             Ok(diskfs) => {
@@ -105,6 +106,7 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     assert!(STORAGE_TEXT.set(storage).is_ok());
     let sysfs = GeneratedFs::new("sysfs")
         .with_file("mounts", || MOUNT_TEXT.expect("mount text").clone())
+        .with_file("install", crate::installer::report_text)
         .with_file("storage", || {
             let mut text = STORAGE_TEXT.expect("storage text").clone();
             text.push_str(&crate::drivers::virtio_blk::io_stats_text());
@@ -121,6 +123,8 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("display", sysinfo::display_text)
         .with_file("boot", sysinfo::boot_text)
         .with_file("memmap", sysinfo::memmap_text)
+        .with_file("acpi", crate::acpi::report_text)
+        .with_file("pci", crate::pci::report_text)
         .with_file("interrupts", sysinfo::interrupts_text)
         .with_file("render", sysinfo::render_text)
         .with_file("gui", crate::gui::status_text)
@@ -142,6 +146,12 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     vfs.mount("/sys", Box::new(sysfs)).expect("mounting /sys");
     for (point, name) in vfs.mounts() {
         crate::log::info!("vfs", "mounted {name} at {point}");
+    }
+    for path in ["/sys/acpi", "/sys/pci", "/sys/install", "/sys/interrupts"] {
+        match vfs.read_file(path) {
+            Ok(bytes) => crate::log::info!("sysfs", "{path}: {} bytes readable", bytes.len()),
+            Err(error) => crate::log::error!("sysfs", "{path}: {error}"),
+        }
     }
 
     assert!(VFS.set(KMutex::new("vfs", vfs)).is_ok(), "filesystem initialised twice");

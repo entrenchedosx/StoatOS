@@ -7,11 +7,15 @@
 //! the classic *virtual wire* setup — or no legacy interrupt would ever reach
 //! the CPU.
 
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use x86_64::registers::model_specific::Msr;
 
 use crate::memory::paging;
+use crate::sync::Once;
 
 const MSR_APIC_BASE: u32 = 0x1B;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
@@ -35,6 +39,73 @@ const LVT_EXTINT_UNMASKED: u32 = 0b111 << 8;
 static LAPIC_MODE: AtomicU8 = AtomicU8::new(0);
 static LAPIC_MMIO: AtomicU64 = AtomicU64::new(0);
 static LAPIC_ID: AtomicU32 = AtomicU32::new(0);
+static IOAPICS: Once<Vec<IoApic>> = Once::new();
+
+/// A discovered IOAPIC. Routing is deliberately not enabled here: the legacy
+/// PIC/virtual-wire path remains authoritative until IOAPIC redirection and
+/// interrupt-source overrides have their own guest-verified bring-up.
+#[derive(Debug, Clone, Copy)]
+pub struct IoApic {
+    pub id: u8,
+    pub version: u8,
+    pub address: u64,
+    pub gsi_base: u32,
+    pub redirections: u32,
+}
+
+/// Maps and identifies each IOAPIC described by the ACPI MADT. This only reads
+/// the ID/version registers; no redirection entry is programmed.
+pub fn init_ioapics() -> usize {
+    if IOAPICS.get().is_some() {
+        return IOAPICS.get().map_or(0, Vec::len);
+    }
+    let mut found = Vec::new();
+    if let Some(madt) = crate::acpi::platform().and_then(|platform| platform.madt.as_ref()) {
+        for entry in &madt.io_apics {
+            let address = u64::from(entry.address);
+            if address == 0 || address & 0xfff != 0 {
+                crate::log::warn!("ioapic", "ignoring invalid IOAPIC address {:#x}", address);
+                continue;
+            }
+            let Ok(base) = paging::map_mmio(address, 4096) else {
+                crate::log::warn!("ioapic", "cannot map IOAPIC at {:#x}; routing remains legacy", address);
+                continue;
+            };
+            let read = |selector: u32| -> u32 {
+                // SAFETY: `base` maps one 4 KiB IOAPIC register page; IOREGSEL
+                // and IOWIN are the architectural 32-bit registers at +0 and +16.
+                unsafe {
+                    core::ptr::write_volatile(base.as_u64() as *mut u32, selector);
+                    core::ptr::read_volatile((base.as_u64() + 0x10) as *const u32)
+                }
+            };
+            let id = (read(0) >> 24) as u8;
+            let version = read(1);
+            let redirections = ((version >> 16) & 0xff) + 1;
+            found.push(IoApic { id, version: (version & 0xff) as u8, address, gsi_base: entry.gsi_base, redirections });
+        }
+    }
+    let count = found.len();
+    if IOAPICS.set(found).is_ok() {
+        crate::sysinfo::record_selftest("ioapic", &format!("{} discovered; redirection not enabled (legacy PIC/virtual wire)", count));
+        crate::log::info!("ioapic", "{} IOAPIC(s) identified; redirection remains disabled", count);
+    }
+    count
+}
+
+pub fn ioapic_text() -> String {
+    let Some(apics) = IOAPICS.get() else {
+        return String::from("IOAPIC: not probed\n");
+    };
+    let mut out = format!("ioapics={}\nrouting=legacy-pic-virtual-wire\n", apics.len());
+    for apic in apics {
+        out.push_str(&format!(
+            "ioapic id={} version={:#x} address={:#x} gsi_base={} redirections={}\n",
+            apic.id, apic.version, apic.address, apic.gsi_base, apic.redirections
+        ));
+    }
+    out
+}
 
 /// Whether a local APIC is enabled, so message-signalled interrupts can be delivered.
 pub fn is_enabled() -> bool {

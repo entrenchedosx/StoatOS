@@ -107,6 +107,12 @@ pub fn find_firmware(qemu: &Path) -> Result<Firmware> {
 
 /// Builds the QEMU command line for `config`.
 pub fn command(config: &Config) -> Result<Command> {
+    command_with_machine(config, None, None)
+}
+
+/// Builds a command with an explicit machine/SMP pair for hardware validation.
+/// Explicit values override the optional environment defaults.
+pub fn command_with_machine(config: &Config, machine: Option<&str>, smp: Option<&str>) -> Result<Command> {
     let qemu = find_qemu()?;
     let fw = find_firmware(&qemu)?;
     let build = util::build_dir();
@@ -123,8 +129,19 @@ pub fn command(config: &Config) -> Result<Command> {
     // `vmport` defaults to "auto", which is on here, and the guest enables an
     // absolute pointer whenever it finds the backdoor, so a relative-mouse run
     // must switch it off explicitly.
-    let machine = if config.absolute_pointer { "q35,vmport=on" } else { "q35,vmport=off" };
-    cmd.args(["-name", "TigerOS", "-machine", machine, "-smp", "1"]);
+    let default_machine = if config.absolute_pointer { "q35,vmport=on" } else { "q35,vmport=off" };
+    // Hardware validation needs to vary the machine model without changing the
+    // normal interactive defaults. Empty or malformed overrides are left for
+    // QEMU to reject rather than silently substituting a different machine.
+    let machine = machine
+        .map(str::to_string)
+        .or_else(|| std::env::var("TIGEROS_QEMU_MACHINE").ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| default_machine.into());
+    let smp = smp
+        .map(str::to_string)
+        .or_else(|| std::env::var("TIGEROS_QEMU_SMP").ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "1".into());
+    cmd.args(["-name", "TigerOS", "-machine", &machine, "-smp", &smp]);
     cmd.arg("-m").arg(format!("{}M", config.memory_mib));
 
     match config.accel {

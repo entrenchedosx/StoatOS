@@ -197,6 +197,9 @@ pub struct SystemView {
     pub cpu_vendor: String,
     pub cpu_features: String,
     pub hypervisor: String,
+    pub detected_cpus: String,
+    pub pci_devices: String,
+    pub pci_source: String,
     /// (mount, total bytes, used bytes, persistent)
     pub volumes: Vec<(&'static str, u64, u64, bool)>,
 }
@@ -211,6 +214,7 @@ impl SystemView {
                 volumes.push((mount, space.total_bytes, space.used_bytes, space.persistent));
             }
         }
+        let pci = crate::sysinfo::pci_text();
         Self {
             memory: parse_meminfo(&crate::sysinfo::meminfo_text()),
             uptime: crate::sysinfo::uptime_text().lines().next().unwrap_or("unknown").into(),
@@ -219,6 +223,9 @@ impl SystemView {
             cpu_vendor: line("Vendor:"),
             cpu_features: line("Features:"),
             hypervisor: line("Hypervisor:"),
+            detected_cpus: line("Processors detected:"),
+            pci_devices: field(&pci, "devices=").unwrap_or("unavailable").into(),
+            pci_source: field(&pci, "source=").unwrap_or("unavailable").into(),
             volumes,
         }
     }
@@ -517,9 +524,11 @@ impl Processes {
         heading(canvas, rx, ry, "Processor");
         ry += 22;
         line(canvas, rx, ry, "Model", &view.cpu_model);
-        line(canvas, rx, ry + 20, "Vendor", &format!("{} (hypervisor: {})", view.cpu_vendor, view.hypervisor));
-        line(canvas, rx, ry + 40, "Features", &view.cpu_features);
-        line(canvas, rx, ry + 60, "CPU usage", "not measured (no per-process CPU time in the kernel)");
+        line(canvas, rx, ry + 20, "Detected", &format!("{} processor(s), 1 online", view.detected_cpus));
+        line(canvas, rx, ry + 40, "Vendor", &format!("{} (hypervisor: {})", view.cpu_vendor, view.hypervisor));
+        line(canvas, rx, ry + 60, "Features", &view.cpu_features);
+        line(canvas, rx, ry + 80, "PCI", &format!("{} device(s), {} config access", view.pci_devices, view.pci_source));
+        line(canvas, rx, ry + 100, "CPU usage", "not measured (no per-process CPU time in the kernel)");
     }
 }
 
