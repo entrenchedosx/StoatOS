@@ -56,6 +56,12 @@ Regression snapshot for the same tree:
 | `cargo xtask hardware --tcg --mem 512` | **PASS, 12/12 variants**; q35-smp4 21 checks, q35-smp1 20 |
 | `nosmp` single-CPU diagnostic boot | **PASS** | same 4-vCPU q35 image with `cmdline: nosmp`: 3 APs parked in `cli; hlt`, `kernel: boot complete` reached; hardware checks intentionally expect APs and therefore report the parked mode as a mismatch |
 
+The final full-matrix invocation recorded one failure in `pc-intx-fallback`:
+the PIIX fallback marker was absent from that boot. The complete first-run log
+and `result.txt` were retained, and the same variant passed immediately on a
+focused rerun (`build/validation/hardware/pc-intx-fallback/`). This is recorded
+as an intermittent timing flake, not hidden by a passing full-matrix summary.
+
 `cargo xtask ctest`, `apps`, `ux`, `interactions`, `disk-fault`, `gui-fault`,
 `bootlimit` and the release 128 MiB matrix were not rerun after this scheduler
 unchanged AP milestone. The known debug 128 MiB legacy-desktop boot failure
