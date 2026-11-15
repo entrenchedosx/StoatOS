@@ -306,12 +306,12 @@ pub fn run() -> Result<()> {
         let jsrust = util::repo_root().join("build/tigeros-sysroot/usr/lib/libjsrust.a");
         if jsrust.is_file() {
             report.check(
-                "jsrust staticlib built for the interim Rust std",
+                "jsrust staticlib present in the TigerOS sysroot",
                 std::fs::read(&jsrust).map(|bytes| bytes.starts_with(b"!<arch>")).unwrap_or(false),
                 "libjsrust.a is not an ar archive",
             );
         } else {
-            report.skip("jsrust staticlib built for the interim Rust std", "no libjsrust.a in the sysroot yet");
+            report.skip("jsrust staticlib present in the TigerOS sysroot", "no libjsrust.a in the sysroot yet");
         }
         let shell = ["dist/bin/js", "js/src/shell/js"].into_iter().map(|path| objdir.join(path)).find(|path| path.is_file());
         match shell {
@@ -330,7 +330,7 @@ pub fn run() -> Result<()> {
         for name in [
             "SpiderMonkey configure completed for TigerOS",
             "SpiderMonkey C++ objects compiled",
-            "jsrust staticlib built for the interim Rust std",
+            "jsrust staticlib present in the TigerOS sysroot",
             "SpiderMonkey js shell linked",
         ] {
             report.skip(name, "build/ext/gecko-build is absent");

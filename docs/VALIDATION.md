@@ -1283,3 +1283,38 @@ target identity.
 Not run in this phase: full Gecko, XPCOM, CSS/layout/paint, NSS, or a complete
 Mozilla Rust crate graph. The host C: volume had about 8.0 GiB free after the
 builds; a full Gecko tree still needs substantially more space.
+
+## Phase 3C native Mozilla Rust integration (15 November 2026)
+
+The real Mozilla `js/src/rust` library was rebuilt with the Phase 3B native
+target and linked into the genuine SpiderMonkey shell. The interim Linux-ABI
+archive is no longer selected by the verified link.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask mozilla-native --tcg --mem 1024` | **PASS** | `build/phase3c-mozilla-native-final.log` |
+| Mozilla revision | `5836a062726f715fda621338a17b51aff30d0a8c` | gate 1 |
+| Native `libjsrust.a` | **COMPILED + LINKED**: 9,869,394 bytes, SHA-256 `54adc866021ab5cb526df23aa08758fd5bf02921fe481db1ff8f0df13a8cd825`, `wasm_text_to_binary` present | `build/mozilla-native/libjsrust.a`, `libjsrust.sha256` |
+| SpiderMonkey relink | `-ljsrust` selected the native archive; ELF64 `ET_EXEC`, base `0x400000`, page-aligned LOAD segments, 18,291,688 bytes | `build/mozilla-native/link.log`, `build/mozilla-native/js.sha256` |
+| JavaScript/WebAssembly guest run | **GUEST-VERIFIED**: 26/26 checks, 0 failures, two sequential `exit0=true` launches | `build/js-shell/serial.log` |
+| `cargo xtask lint` | **PASS**: formatting and Clippy clean on host, kernel and userspace targets | `build/phase3c-lint3.log` |
+| `cargo xtask cbuild` | **PASS**: host C runtime and C program build | `build/phase3c-cbuild.log` |
+| `cargo xtask firefox-target` | **PASS**: 19/19 target checks, 0 failed | `build/phase3c-firefox-target2.log` |
+| Additional Mozilla Rust components | `mp4parse 0.17.0` remains **COMPILED ONLY**; no new standalone component was guest-run | `build/phase3b/mp4parse-native10.log` |
+| XPCOM | **BLOCKED** at a reproducible target: the available tree has `xpcom/`, but `xpcom/build/XPCOMInit.cpp` pulls `ipc/chromium`, chrome, docshell and `js/xpconnect/loader`, and the JS-only configure does not define an XPCOM target. No XPCOM object was claimed compiled or run | `build/ext/gecko-dev/xpcom/build/moz.build` |
+| Gecko style/layout | **BLOCKED** for this checkout: `servo/components/style` is absent; no fake renderer was added | source inventory |
+
+The Mozilla patch set was repaired so `0002` applies cleanly and records both
+the controlled `js/src/rust` workspace and the shell's `LINK_FLAGS`. The
+workflow regenerates the backend from that source; it also verifies that the
+generated backend contains the base and segment flags before linking. An
+earlier `config.status` invocation from the repository root created generated
+backend files at the top level; those untracked duplicates were removed, and
+the workflow now runs `config.status` with the object directory as its working
+directory.
+
+Not rerun in Phase 3C: the host test suite, the two-boot native Rust suite,
+Firefox runtime/foundation, NSPR, C runtime, networking, release smoke, apps and
+SDK. Their previous results remain the Phase 3B/2F evidence and are not claimed
+as fresh Phase 3C results. Free space was approximately 9.8 GiB before and after
+the targeted build.

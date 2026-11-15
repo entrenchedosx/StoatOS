@@ -113,7 +113,7 @@ fn find_libc_source() -> Result<PathBuf> {
     err("libc 0.2.189 source is not installed; run cargo fetch for the pinned Rust build")
 }
 
-fn host_rustc() -> Result<PathBuf> {
+pub(crate) fn host_rustc() -> Result<PathBuf> {
     let version = Command::new("rustc").arg("--version").output()?;
     let version = String::from_utf8_lossy(&version.stdout);
     if !version.starts_with("rustc 1.99.1 ") {
@@ -131,7 +131,7 @@ fn host_rustc() -> Result<PathBuf> {
     Ok(sysroot)
 }
 
-fn prepare_native_sources() -> Result<(PathBuf, PathBuf, bool)> {
+pub(crate) fn prepare_native_sources() -> Result<(PathBuf, PathBuf, bool)> {
     let root = util::repo_root();
     let stage = util::build_dir().join("phase3b");
     let real_sysroot = host_rustc()?;

@@ -54,6 +54,42 @@ The workflow:
 Set `TIGEROS_RUST_NATIVE_SKIP_BUILD=1` to boot the last built ELF without
 recompiling. Test evidence is written under `build/rust-native/`.
 
+## Mozilla `jsrust`
+
+The real Mozilla `js/src/rust` library is now built with the native target and
+linked into the real SpiderMonkey shell. This is a separate, recorded workspace:
+the pinned Mozilla source is not edited by hand.
+
+```sh
+cargo xtask mozilla-native --tcg --mem 1024
+```
+
+The workflow has four explicit gates:
+
+1. verify Mozilla revision `5836a062726f715fda621338a17b51aff30d0a8c`, the
+   patched `js/src/rust` workspace, and Rust 1.99.1;
+2. build the genuine `libjsrust.a` for
+   `userland/rust/x86_64-unknown-tigeros-native.json`, with
+   `target_os=tigeros`, the private sysroot, patched libc, and `--locked`;
+3. regenerate the Mozilla backend from the applied patches, select the archive
+   via `-ljsrust`, relink, verify `ET_EXEC` base `0x400000` and page-aligned
+   LOAD segments, then strip and hash the shell; and
+4. boot TigerOS twice and require all 26 JavaScript/WebAssembly checks and both
+   exit-0 launches.
+
+The `0002` Mozilla patch records both the controlled `js/src/rust` workspace
+and the shell's TigerOS `LINK_FLAGS`. The link evidence is
+`build/mozilla-native/link.log`, the archive and shell hashes are in
+`build/mozilla-native/*.sha256`, and the guest serial log is
+`build/js-shell/serial.log`.
+
+Verified native evidence (15 November 2026): `libjsrust.a` is 9,869,394 bytes,
+SHA-256 `54adc866021ab5cb526df23aa08758fd5bf02921fe481db1ff8f0df13a8cd825`;
+the shell is 18,291,688 bytes, SHA-256
+`bd4f83467863c330beb8b6ec9e4e28f9d0f91054a2fbcc7e69142db5b5dd7b17`.
+This removes the interim Linux-ABI Rust archive from the verified Mozilla link,
+but it does not make XPCOM, style, layout or Gecko run.
+
 ## Guest acceptance checks
 
 The guest prints every result; the host does not infer a PASS from compilation.

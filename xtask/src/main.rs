@@ -13,6 +13,7 @@ mod gui_fault;
 mod image;
 mod jsshell;
 mod limine;
+mod mozilla_native;
 mod native;
 mod nettest;
 mod nspr;
@@ -70,6 +71,7 @@ COMMANDS:
     firefox-runtime  Boot QEMU and run the phase 2 native runtime suite: dynamic linking, libc, libm (--mem, default 1024)
     rust-native Boot the native target_os=tigeros Rust std acceptance program (--mem, default 1024)
     js          Boot QEMU with the linked SpiderMonkey shell and run the native JavaScript acceptance script (--mem, default 1024)
+    mozilla-native  Compile genuine native Mozilla jsrust, relink SpiderMonkey, and run the JS/WebAssembly guest suite (--tcg, --mem, default 1024)
     firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
@@ -257,6 +259,12 @@ fn real_main() -> Result<()> {
             data_mib: opts.data_mib.unwrap_or(128),
         }),
         "js" => jsshell::run(&jsshell::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(1024),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
+        "mozilla-native" => mozilla_native::run(&mozilla_native::Options {
             release: opts.release,
             tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(1024),
