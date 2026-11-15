@@ -39,7 +39,9 @@ Regression snapshot for the same tree:
 
 | Run | Result |
 | --- | --- |
+| `cargo test` | **558 passed, 0 failed** (host and workspace tests) |
 | `cargo xtask smoke --mem 512` | **94/94**, including the second boot and ACPI power-off |
+| `cargo xtask smoke --release --mem 128` | **94/94**, release image with the legacy desktop |
 | `cargo xtask smoke02 --mem 512` | **150/150**, including isolated apps, resource exhaustion and persistence |
 | `cargo xtask ctest --mem 512` | **63/63**, two boots |
 | `cargo xtask ux --mem 512` | **118/119**; the one failure was the documented intermittent `userspace: verified` boot self-test (worker preemption samples 17/8) on the persistence reboot, not a hardware path |
