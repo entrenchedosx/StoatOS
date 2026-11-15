@@ -113,6 +113,20 @@ pub fn command(config: &Config) -> Result<Command> {
 /// Builds a command with an explicit machine/SMP pair for hardware validation.
 /// Explicit values override the optional environment defaults.
 pub fn command_with_machine(config: &Config, machine: Option<&str>, smp: Option<&str>) -> Result<Command> {
+    command_with_storage(config, machine, smp, None, None, false)
+}
+
+/// As [`command_with_machine`], with optional disposable AHCI/SATA and NVMe
+/// namespaces. Both are ordinary image files emulated by QEMU, never host
+/// block devices.
+pub fn command_with_storage(
+    config: &Config,
+    machine: Option<&str>,
+    smp: Option<&str>,
+    sata_image: Option<&Path>,
+    nvme_image: Option<&Path>,
+    xhci: bool,
+) -> Result<Command> {
     let qemu = find_qemu()?;
     let fw = find_firmware(&qemu)?;
     let build = util::build_dir();
@@ -167,6 +181,24 @@ pub fn command_with_machine(config: &Config, machine: Option<&str>, smp: Option<
     crate::image::ensure_data_image(&config.data_image)?;
     cmd.arg("-drive").arg(format!("if=none,id=data,format=raw,cache=writeback,file={}", config.data_image.display()));
     cmd.args(["-device", "virtio-blk-pci,drive=data,disable-modern=on,serial=TIGERDATA"]);
+    if let Some(path) = sata_image {
+        // q35 exposes the ICH9 AHCI controller; ide-hd is the SATA disk model
+        // on that controller. This is a disposable raw fixture for the guest's
+        // read-only AHCI driver, never a host block device.
+        cmd.arg("-drive").arg(format!("if=none,id=sata0,format=raw,file={}", path.display()));
+        cmd.args(["-device", "ide-hd,drive=sata0,bus=ide.0"]);
+    }
+    if let Some(path) = nvme_image {
+        cmd.arg("-drive").arg(format!("if=none,id=nvme0,format=raw,file={}", path.display()));
+        cmd.args(["-device", "nvme,drive=nvme0,serial=TIGERNVME"]);
+    }
+    if xhci {
+        // A modern xHCI controller with one USB keyboard and one USB mouse.
+        // Input is still handled by PS/2 until the HID transfer path exists.
+        cmd.args(["-device", "qemu-xhci,id=xhci"]);
+        cmd.args(["-device", "usb-kbd,bus=xhci.0"]);
+        cmd.args(["-device", "usb-mouse,bus=xhci.0"]);
+    }
     if config.network {
         cmd.args(["-netdev", "user,id=net0"]);
         // The kernel drives the legacy virtio 1.0 transport; QEMU's modern-only

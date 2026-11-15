@@ -71,6 +71,7 @@ impl About {
             ("Uptime", uptime_summary(&uptime)),
             ("Applications", String::from(sysinfo::applications())),
             ("File system", crate::fs::storage_description()),
+            ("Storage", sysinfo::block_summary()),
         ]
     }
 }

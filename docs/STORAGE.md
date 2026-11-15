@@ -217,8 +217,10 @@ allocation size but does not make this an asynchronous storage subsystem.
 
 ```text
 cargo test -p tiger-vfs
+cargo test -p tiger-util disk::
 cargo xtask data-image
 cargo xtask smoke --tcg
+cargo xtask hardware --tcg --mem 512
 ```
 
 The portable snapshot tests exercise remount after creation/update/append and
@@ -275,24 +277,74 @@ mutex, so the disk wait no longer happens inside the trap with interrupts off.
   mode and count, completions by interrupt / spin / timed poll, sleeps, requests in
   flight now and at peak, timeouts and recoveries.
 
-Limits: one disk, one queue, one CPU; the VFS lock is still one lock, so the desktop
-thread's own file access (Files, Notes) waits behind a running worker job; no
-request merging, reordering or caching; no hardware other than QEMU's virtio-blk has
-been tried; IOAPIC delivery is guest-verified only on q35. AHCI/NVMe are not block
-drivers yet: the kernel maps their controller BARs and reads capability registers
-without writing, which is only a safe readiness probe.
+Limits: one virtio data queue, one CPU; the VFS lock is still one lock, so the
+desktop thread's own file access (Files, Notes) waits behind a running worker
+job; no request merging, reordering or caching; IOAPIC delivery is guest-verified
+only on q35. AHCI/NVMe reads are guest-verified but are not mounted or used for
+writes; see below.
 
-## AHCI/NVMe readiness probe (Phase 2)
+## AHCI and NVMe read-only drivers (Phase 3)
 
-`pci::probe_storage_controllers` scans the boot-time registry for class `01:06`
-(AHCI) and `01:08` (NVMe). For each it validates BAR0/BAR5 as a nonzero memory
-BAR, maps only the register window through the uncached MMIO path, and reads:
+`kernel/src/drivers/block.rs` is the common inventory and read-validation layer.
+It records a logical unit's controller, driver, stable PCI address, capacity,
+logical/physical sector size, read-only/flush capability and state. It provides
+one bounded `validate_read` (non-zero, sector-aligned, overflow-checked and
+within capacity) and one `inspect_head` path used by virtio-blk, AHCI and NVMe.
+`/sys/block` exposes the registry. It is metadata and kernel diagnostics only;
+userspace has no arbitrary block/DMA interface.
 
-* AHCI: CAP, version and port-implementation registers at `0x00`, `0x04` and
-  `0x0c`. QEMU q35's `0000:00:1f.2` reports CAP `0xc0141f05` and ports `0x3f`.
-* NVMe: the 64-bit CAP, VS and CSTS registers. No NVMe controller was attached
-  in the hardware gate, so this path is present but not guest-exercised.
+### AHCI
 
-The probe performs no writes, creates no command queues and does not attach a
-block device. A failure or absent controller is logged and reported honestly in
-`/sys/storage`; it cannot affect the root filesystem or the virtio-blk home.
+`kernel/src/drivers/ahci.rs` finds AHCI by PCI class/programming interface rather
+than a fixed QEMU address, claims the function and BAR5, maps ABAR, enables bus
+mastering, resets the HBA and starts the first implemented port with an active
+SATA link. It builds an owned 3-page DMA arena containing the command list,
+received-FIS area, command table/PRDT and one 4 KiB data buffer. It issues ATA
+IDENTIFY, parses capacity and sector sizes, then supports sector-aligned reads
+via READ DMA EXT with bounded polling, timeout detection, port stop and a
+COMRESET/restart recovery. Invalid LBAs, unaligned lengths and requests past
+capacity are rejected before a command is issued. Writes and flush return
+`Unsupported`; no ATAPI, port multiplier or 4 KiB-LBA device is guessed at.
+IDENTIFY word 106 bit 12 (a logical sector larger than 256 words) is rejected
+as `Unsupported`; the physical size is taken from word 106 only when the word
+is valid and reports multiple logical sectors per physical sector.
+
+`q35-ahci-read` attaches a disposable 1 MiB SATA image with fixed markers at
+LBA 0 and LBA 34 and a valid protective MBR + GPT/ESP. The guest logs
+`sector0=true sector1=true repeat_reads=3 repeat_ok=true invalid_lba_rejected=true
+unaligned_rejected=true`, and the installer reports `partition_table=gpt` and
+`esp_partitions=1`. Twenty-six hardware checks pass for the variant. Completion
+is **polling**, not interrupt-driven, and the driver is not attached to `/home`.
+
+### NVMe
+
+`kernel/src/drivers/nvme.rs` finds class `01:08`, claims BAR0, maps the register
+window, waits for CSTS.RDY to clear, programs AQA/ASQ/ACQ, sets CSS/MPS/IOSQES/
+IOCQES and enables the controller. It allocates admin and I/O submission and
+completion queues plus a PRP1 data page in one owned 8-page legacy DMA arena.
+It creates one I/O completion and submission queue with admin commands, issues
+Identify Controller and Identify Namespace 1, validates the LBA format, and
+supports READ commands with phase-tagged polling completion. Its timeout is
+derived from CAP.TO (bounded to at least 2 seconds). It supports one namespace,
+512-byte LBAs, no PRP lists, no writes, flush, format or firmware operations.
+Identify Namespace reports the logical LBA format but not a separate physical
+sector size, so `/sys/block` records `physical_sector=0` (unknown) rather than
+assuming 512 bytes.
+
+`q35-nvme-read` uses a separate disposable 1 MiB namespace with the same fixed
+markers and GPT/ESP. It verifies real READ bytes, three repeated reads without a
+controller reset, invalid/unaligned rejection, namespace capacity/LBA size, and
+GPT/ESP discovery; all 26 checks pass. The controller is polled, not interrupted.
+
+`pci::probe_storage_controllers` remains as a non-writing capability inventory
+(`capability probe only`) for diagnostics. It is no longer the only AHCI/NVMe
+code path, and it never writes controller state.
+
+### Storage safety
+
+The AHCI/NVMe tests only issue reads. Controller-register writes are limited to
+initialization/recovery; no format, sanitize, firmware or write command exists in
+either driver. Fixtures are QEMU raw image files, never host block devices.
+DMA arenas are page-aligned, contiguous and below 4 GiB; a timeout tries to stop
+the port/controller before dropping the arena, and leaks it if the device cannot
+be quiesced. No IOMMU isolation is claimed.

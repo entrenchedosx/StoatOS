@@ -157,6 +157,11 @@ pub fn memory_report_text() -> String {
     text
 }
 
+/// Short block-device inventory for the System panel.
+pub fn block_summary() -> String {
+    crate::drivers::block::summary()
+}
+
 pub fn cpuinfo_text() -> String {
     let c = arch::cpu::info();
     let f = c.features;

@@ -616,6 +616,12 @@ impl Drop for Claim {
     }
 }
 
+/// Every function discovered on this boot. Drivers use this instead of
+/// hardcoding a QEMU bus/device address.
+pub fn devices() -> Option<&'static [Device]> {
+    REGISTRY.get().map(|registry| registry.devices.as_slice())
+}
+
 /// The stable boot-time registry entry for `address`, if enumeration found it.
 pub fn device(address: Address) -> Option<&'static Device> {
     REGISTRY.get()?.devices.iter().find(|device| device.address == address)
