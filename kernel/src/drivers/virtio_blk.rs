@@ -17,6 +17,7 @@
 //! ring, then the used ring on its own page boundary, followed by the request
 //! headers, status bytes and data buffers this driver adds in the same arena.
 
+use alloc::string::String;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
@@ -1363,6 +1364,18 @@ pub fn discover_data() -> Option<VirtioBlk> {
                                     "virtio-blk",
                                     "TIGERDATA at {bus:02x}:{slot:02x}.{function}, {sectors} sectors; flush negotiated, {SLOTS} requests in flight"
                                 );
+                                crate::drivers::block::register(crate::drivers::block::DeviceInfo {
+                                    name: String::from("TIGERDATA"),
+                                    controller: String::from("virtio-blk"),
+                                    driver: String::from("tiger-virtio-blk"),
+                                    address: address.location(),
+                                    sectors,
+                                    logical_sector: SECTOR_SIZE as u32,
+                                    physical_sector: SECTOR_SIZE as u32,
+                                    read_only: false,
+                                    flushes: true,
+                                    state: String::from("mounted-cowfs"),
+                                });
                                 *QUEUE.lock() = Some(queue);
                                 // The interrupt line the firmware assigned (PCI interrupt
                                 // line register). It is unmasked later, by

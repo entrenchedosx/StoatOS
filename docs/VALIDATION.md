@@ -1418,3 +1418,62 @@ the pre-existing single large-write path documented in
 regression introduced by the interrupt work. The four 16 KiB descriptor writes
 in the same run stayed below 1 ms. It remains an open bounded-critical-section
 problem; the phase did not hide it or weaken the measurement.
+
+## 3.1 Phase 3 storage and xHCI gate (15 November 2026)
+
+All runs used the real built image under QEMU 11.1/OVMF with TCG on Windows 11.
+They are guest or host checks, **not physical-hardware validation**. No run used
+a physical block device or issued a storage write command to AHCI/NVMe.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask hardware --tcg --mem 512` | **PASS, 10/10 variants** | final-source run: `build/phase3-hardware-final.log`, `build/validation/hardware/summary.txt` |
+| `q35-ahci-read` | **PASS, 27 checks** | fixed sectors 0/34 read through READ DMA EXT, three repeats, invalid/unaligned rejection, GPT/ESP; `build/validation/hardware/q35-ahci-read/serial.log` |
+| `q35-nvme-read` | **PASS, 27 checks** | Identify Controller/Namespace, real PRP1 reads of sectors 0/34, three repeats without reset, invalid/unaligned rejection, GPT/ESP; `build/validation/hardware/q35-nvme-read/serial.log` |
+| `q35-xhci` | **PASS, 24 checks** | controller reset, command/event rings, two ports reset, Enable Slot and Address Device; HID explicitly not started; `build/validation/hardware/q35-xhci/serial.log` |
+| `q35-smp1`, `q35-smp4`, `pc-smp2`, `q35-gpt-target` | **PASS, 19/19/19/21 checks** | baseline ACPI/PCI/sysfs and read-only installer paths, including the new `/sys/block` and `/sys/usb` reads |
+| `q35-ioapic-intx`, `q35-ioapic-intx-smp2`, `pc-intx-fallback` | **PASS, 21 checks each** | Phase 2 IOAPIC and PIC fallback paths unchanged; real virtio-blk completion still observed |
+| `cargo xtask lint` | **PASS** | `build/phase3-lint-final.log`; formatting, default host crates, kernel, legacy desktop and userspace all clean |
+| `cargo test --workspace --exclude tiger-kernel` | **PASS, 560 tests** | `build/phase3-hosttests.log` |
+| `cargo xtask smoke --release --tcg --mem 128` | **PASS, 94/94** | final-source rerun: `build/phase3-smoke-release128-final.log`; legacy desktop and second boot |
+| `cargo xtask smoke --tcg --mem 512` | **PASS, 94/94** | `build/phase3-smoke-debug512.log`; debug desktop and second boot |
+| `cargo xtask smoke02 --tcg --mem 512` | **PASS, 150/150** | `build/phase3-smoke02.log`; full graphical session and persistence reboot |
+| `cargo xtask ctest --tcg --mem 512` | **PASS, 63/63** | `build/phase3-ctest.log`; two boots, C programs and ports, hard-stop persistence |
+| `cargo xtask apps --tcg --mem 512` | **PASS, 52/52** | `build/phase3-apps.log`; SDK install/update/refusal and persistence reboot |
+| `cargo xtask interactions --tcg --mem 512` | **PASS, 114/114** | `build/phase3-interactions.log`; menus, selection, drag/drop, window controls, second boot |
+| `cargo xtask ux --tcg --mem 512` | **PASS, 135/135** | `build/phase3-ux.log`; terminal, notes, files, window management, input and measured launch latency |
+| `cargo xtask disk-fault --tcg --mem 512` | **PASS, 151/151** | `build/phase3-diskfault.log`; stalled-disk timeout, reset/retry and second-boot persistence |
+| `cargo xtask gui-fault --tcg --mem 512` | **PASS, 47/47** | `build/phase3-guifault.log`; malformed/foreign/crashing surface probes contained |
+| `cargo xtask bootlimit --tcg` | **PASS, 7/7** | `build/phase3-bootlimit.log`; damaged initramfs member skipped honestly at 128 MiB |
+| `cargo xtask diskfull --tcg --mem 512` | **PASS, 30/30** | `build/phase3-diskfull.log`; install refusal/recovery and second boot |
+
+Actual storage log excerpts:
+
+```text
+INFO  ahci: controller 0000:00:1f.2 BAR5=0x81084000 version=0x10000 cap=0xc0141f05 ports=0x3f; initialized (polling)
+INFO  ahci: test head=[54, 49, 47, 45, 52, 41, 48, 43] sector0=true sector1=true repeat_reads=3 repeat_ok=true invalid_lba_rejected=true unaligned_rejected=true
+INFO  nvme: namespace 1 ready: 2048 sectors, logical=512 read_only=true completion=polling
+INFO  nvme: test head=[54, 49, 47, 45, 52, 4e, 56, 4d] sector0=true sector1=true repeat_reads=3 repeat_ok=true invalid_lba_rejected=true unaligned_rejected=true
+INFO  xhci: port 5: connected speed=3 pls=7 reset_ok=true
+INFO  xhci: device slot 1 addressed on port 5; HID transfers NOT STARTED
+INFO  block: name=sata0 controller=ahci ... read_only=true flush=false state=ready-polling
+INFO  block: name=nvme0n1 controller=nvme ... read_only=true flush=false state=ready-polling
+INFO  block: name=TIGERDATA controller=virtio-blk ... read_only=false flush=true state=mounted-cowfs
+```
+
+The AHCI and NVMe completion paths are polling with bounded wall-clock
+deadlines. They do not claim interrupt completion, writes, flush, mount or
+physical-hardware support. The AHCI fixture reports its known 512-byte physical
+sector size; the NVMe namespace reports `physical_sector=0` (unknown) because
+Identify Namespace does not supply a separate physical-sector value.
+`/sys/usb` reports the xHCI ports and
+`usb_hid=not_implemented`; PS/2 remains the desktop input path. The debug
+128 MiB legacy-desktop limitation from Phase 2 is unchanged and was not rerun
+here.
+
+The smoke02 About window was inspected directly: the new **Storage** row shows
+`1 block device(s), 0 read-only, 134217728 bytes total`, matching the fixture's
+262144 sectors at 512 bytes. The screenshot is retained at
+`build/validation/debug-tcg-512m-desktop02-disk128m-run81/screenshots/02-08-about.png`.
+That fixture has only virtio-blk; the AHCI/NVMe row values are covered by
+`/sys/block` and the hardware serial logs, not by this screenshot.

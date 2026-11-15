@@ -52,3 +52,26 @@ pub fn interrupts_text() -> String {
 pub fn kernel_log_text() -> String {
     read("/sys/kmsg")
 }
+
+/// Summarise the kernel's block-device inventory from `/sys/block`.
+pub fn block_summary() -> String {
+    let text = read("/sys/block");
+    let mut devices = 0u64;
+    let mut read_only = 0u64;
+    let mut bytes = 0u64;
+    for line in text.lines() {
+        if !line.starts_with("name=") {
+            continue;
+        }
+        devices += 1;
+        let field = |key: &str| line.split_whitespace().find_map(|part| part.strip_prefix(key)?.parse::<u64>().ok()).unwrap_or(0);
+        if field("read_only=") == 1 {
+            read_only += 1;
+        }
+        bytes = bytes.saturating_add(field("sectors=").saturating_mul(field("logical_sector=")));
+    }
+    if devices == 0 {
+        return String::from("no block devices registered");
+    }
+    format!("{devices} block device(s), {read_only} read-only, {bytes} bytes total")
+}

@@ -13,7 +13,6 @@ use alloc::vec;
 use tiger_util::disk::{parse_gpt_with_sectors, parse_mbr};
 use tiger_vfs::snapshot::BlockDevice;
 
-use crate::drivers::virtio_blk::VirtioBlk;
 use crate::sync::Once;
 
 static PLAN: Once<String> = Once::new();
@@ -22,13 +21,30 @@ const READ_SECTORS: usize = 34;
 
 /// Reads the first sectors and records a non-destructive plan. Returns a short
 /// log line; the complete plan is available through `/sys/install`.
-pub fn probe(device: &mut VirtioBlk) -> String {
+pub fn probe(device: &mut dyn BlockDevice, name: &str) -> String {
+    let (plan, summary) = inspect_device(device, name);
+    // `Once` makes this tolerant of a second call while keeping the first
+    // boot's plan stable for `/sys/install`.
+    let _ = PLAN.set(plan);
+    crate::log::info!("installer", "{}", summary);
+    summary
+}
+
+/// Inspects any read-only block device through the common interface. Unlike
+/// [`probe`], this does not replace the boot target plan; it is used to report
+/// partitions on additional SATA/NVMe devices.
+pub fn inspect_read_only(device: &mut dyn BlockDevice, name: &str) -> String {
+    let (plan, summary) = inspect_device(device, name);
+    crate::log::info!("installer", "{name}: {summary}");
+    crate::log::info!("installer", "{name} plan:\n{plan}");
+    summary
+}
+
+fn inspect_device(device: &mut dyn BlockDevice, name: &str) -> (String, String) {
     let sectors = device.sector_count();
     let mut data = vec![0u8; READ_SECTORS * 512];
-    let mut plan = format!(
-        "device=TIGERDATA\nsectors={sectors}\nbytes={}\nread_only=true\ndestructive_install=disabled\n",
-        sectors.saturating_mul(512)
-    );
+    let mut plan =
+        format!("device={name}\nsectors={sectors}\nbytes={}\nread_only=true\ndestructive_install=disabled\n", sectors.saturating_mul(512));
     let summary;
     if sectors < 2 {
         plan.push_str("partition_table=unreadable\nplan=no target: the device has too few sectors\n");
@@ -84,15 +100,14 @@ pub fn probe(device: &mut VirtioBlk) -> String {
             },
         }
     }
-    // `Once` makes this tolerant of a second call while keeping the first
-    // boot's plan stable for `/sys/install`.
-    let _ = PLAN.set(plan);
-    crate::log::info!("installer", "{}", summary);
-    summary
+    (plan, summary)
 }
 
 pub fn report_text() -> String {
-    PLAN.get().cloned().unwrap_or_else(|| String::from("installer: not probed (no target disk)\n"))
+    let mut text = crate::drivers::block::report_text();
+    text.push_str("installer:\n");
+    text.push_str(&PLAN.get().cloned().unwrap_or_else(|| String::from("not probed (no target disk)\n")));
+    text
 }
 
 fn guid_text(guid: &[u8; 16]) -> String {

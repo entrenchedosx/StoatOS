@@ -30,7 +30,7 @@ full matrix and [VALIDATION.md](VALIDATION.md) for the evidence.
 | IOAPIC routing | GUEST-VERIFIED | vectors `0x60..=0x7f`, redirection entries, mask/unmask, GSI translation, cleanup and accounting; q35 INTx variants prove a real virtio-blk completion through GSI 23/vector `0x60`; pc fallback verifies the PIC path | single BSP; no ACPI `_PRT`; test-only PCI INTx selection |
 | CPU topology | PARTIAL | MADT reports 1/2/4 exposed CPUs; only the bootstrap CPU is online, so SMP remains **NOT IMPLEMENTED** |
 | Read-only installer planning | GUEST-VERIFIED | `/sys/install`, `/sys/acpi`, `/sys/pci`; GPT/ESP fixture; `destructive_install=disabled`; no write path |
-| Desktop system information | GUEST-VERIFIED (visual) | System tab shows kernel/revision, uptime, firmware, interrupts, network, RAM, PCI, storage and CPUs; run12 screenshots inspected; scrolling reaches longer rows | CPU usage unavailable and shown as not measured |
+| Desktop system information | GUEST-VERIFIED (visual) | System tab shows kernel/revision, uptime, firmware, interrupts, network, RAM, PCI, storage and CPUs; Phase 3 Tiger About reads `/sys/block` through `block_summary()` and displays the live count/read-only/total bytes (`02-08-about.png` in the smoke02 run81 evidence); scrolling reaches longer rows | CPU usage unavailable and shown as not measured; AHCI/NVMe units are not present in the ordinary desktop fixture |
 | PCI resource ownership | GUEST-VERIFIED | exclusive device/BAR `Claim`, conflict rejection, ownership report and probe rollback; virtio-blk claims its function and I/O BAR | no hotplug and no generic driver-match registry |
 | Physical hardware | BLOCKED | no physical boot was performed |
 
@@ -178,7 +178,7 @@ checked in the guest by `cargo xtask ctest`. The capability matrix, blockers and
 | Absolute pointer (QEMU/VMware `vmmouse` over the backdoor port) | WORKING | detected at boot; the pointer is the host cursor's position, needs no grab and cannot drift. Report decoding and position mapping have host tests; `smoke02` (140/140) and `smoke` (94/94) pass driving every click, drag, resize and wheel step with absolute events (`--abs-pointer`), and `smoke` still passes 94/94 on the relative path (`vmport=off`). Not seen on screen by eye; real hardware and other emulators untested |
 | Pointer lock, raw relative motion, fullscreen | NOT IMPLEMENTED | game input uses delivered client coordinates and button/key edges; the absolute QEMU pointer is clamped to the desktop |
 | Keyboard LEDs | NOT IMPLEMENTED | |
-| USB input, absolute pointing devices | NOT IMPLEMENTED | PS/2 only |
+| USB input, absolute pointing devices | NOT IMPLEMENTED | PS/2 only; xHCI controller/ports/slot/Address Device foundation exists but HID transfers are not started |
 | Real PS/2 hardware / laptop touchpads | UNTESTED | |
 
 ## Graphics and desktop
@@ -251,8 +251,11 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 | initramfs (Limine module, ustar) | WORKING | original assets plus the built-in independently compiled ELF programs (including the six desktop apps); an optional `/etc/startup-apps` list can deploy additional `/bin/*.elf` programs |
 | `/sys` generated file system | WORKING | `cat /sys/...` verified |
 | virtio-blk | PARTIAL | transitional PCI I/O transport, up to eight 4 KiB requests and FLUSH in flight; completion by MSI-X, or verified legacy INTx through the IOAPIC/PIC fallback; 10 s timeout then device reset, queue rebuild and one retry (`cargo xtask disk-fault`); exclusive PCI/BAR claims and `DmaBuffer`; statistics in `/sys/storage`; QEMU only, one queue (see STORAGE.md) |
-| AHCI/NVMe capability probe | PARTIAL | q35 AHCI `0000:00:1f.2` BAR5 is mapped and CAP/version/PI read with no writes; NVMe CAP/version/CSTS code exists but no NVMe controller was in the QEMU matrix; no queues or sector reads |
-| AHCI/NVMe block driver | NOT IMPLEMENTED | no controller command lists, namespace/device reads, interrupts or filesystem attachment |
+| Common block-device registry | WORKING | `kernel/src/drivers/block.rs`; `/sys/block`; one overflow/aligned/capacity validator and read-inspection path used by virtio-blk, AHCI and NVMe | metadata/diagnostics only; no arbitrary block interface or foreign-filesystem mount |
+| AHCI read-only driver | WORKING (guest-verified, polling) | q35 ICH9 port reset, ATA IDENTIFY, command list/FIS/PRDT, READ DMA EXT; disposable fixture verifies sectors 0/34, repeated reads, invalid/unaligned rejection and GPT/ESP (`q35-ahci-read`, 27/27) | one SATA port, 512-byte logical sectors, 4Kn rejected, polling completion, no writes/interrupt/mount |
+| NVMe read-only driver | WORKING (guest-verified, polling) | controller enable, admin/I-O queues, Identify Controller/Namespace, PRP1 READ; disposable fixture verifies sectors 0/34, repeated reads, invalid/unaligned rejection and GPT/ESP (`q35-nvme-read`, 27/27) | one namespace, 512-byte LBAs, physical sector unknown (`0`), no PRP lists, writes, flush, format or firmware operations |
+| AHCI/NVMe interrupt completion | NOT IMPLEMENTED | both drivers use bounded polling; virtio-blk remains the verified interrupt storage path | no queue interrupt binding |
+| xHCI controller foundation | PARTIAL | `kernel/src/drivers/xhci.rs`; reset, command/event rings, ERST/DCBAAP, two QEMU USB port resets, Enable Slot and Address Device pass in `q35-xhci`; `/sys/usb` reports ports and `usb_hid=not_implemented` | control transfers, configuration, interrupt endpoints, hotplug and HID reports are absent; PS/2 remains the desktop input path |
 | Persistent home | WORKING | Tiger COW FS v2 mounted at /home on a blank data disk (v1 snapshot images still mount, unconverted); a Notes document, a six MiB file (byte-for-byte hash) and desktop settings survive a complete shutdown/new VM boot on the same disk (smoke02) |
 | Persistent filesystem errors | PARTIAL | host tests: write/flush failure rollback, poisoning, corruption fallback, unknown media refusal, full volume and remount/deletion; no hardware failure injection |
 | Host-compatible filesystem | NOT IMPLEMENTED | the data format is a documented native COW format (v2), not FAT32; the 4 MiB limit applies only to legacy v1 snapshot images |
@@ -267,7 +270,7 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 
 ## Not implemented (by design, for now)
 
-USB, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
+USB HID, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
 a general kernel-thread API (only the filesystem worker can block), IOAPIC routing,
 some POSIX signals (and so `pthread_cancel`), job control (`SIGSTOP`/`SIGCONT`), per-thread signal masks, `sigpending`/`sigsuspend`, `select`,
 `pthread_kill`, `waitpid(-1)`, `exec` from a multithreaded process, process-shared synchronization, shared

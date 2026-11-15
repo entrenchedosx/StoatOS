@@ -32,7 +32,7 @@ cargo check -p tiger-kernel
 cargo check -p xtask
 ```
 
-The hardware gate boots the real built image seven times:
+The hardware gate boots the real built image ten times:
 
 | Variant | Machine | vCPUs exposed | Purpose |
 | --- | --- | --- | --- |
@@ -42,14 +42,18 @@ The hardware gate boots the real built image seven times:
 | `q35-gpt-target` | q35 | 2 | read-only GPT/ESP installation-plan fixture |
 | `q35-ioapic-intx` | q35 | 1 | forced virtio-blk INTx through IOAPIC GSI 23/vector `0x60` |
 | `q35-ioapic-intx-smp2` | q35 | 2 | same genuine IOAPIC path with two declared CPUs (only the BSP runs) |
+| `q35-ahci-read` | q35 | 1 | disposable SATA disk with fixed sectors; real AHCI IDENTIFY/READ and GPT/ESP reads |
+| `q35-nvme-read` | q35 | 1 | disposable NVMe namespace with fixed sectors; admin/I-O queues and real READ |
+| `q35-xhci` | q35 | 1 | xHCI reset, rings, two USB ports, Enable Slot and Address Device |
 | `pc-intx-fallback` | pc | 1 | IOAPIC attempt, then verified legacy PIC fallback |
 
 Evidence is retained under `build/validation/hardware/<variant>/serial.log`,
-`result.txt` and `summary.txt`. The Phase 2 run passed **7/7 variants**; the
-q35 INTx variants each prove a real virtio-blk completion arrived through the
-programmed IOAPIC route, and the pc variant proves the legacy fallback. See
-[VALIDATION.md](VALIDATION.md). An older `pc-ioapic-intx` directory is retained
-as history and is not part of the seven-variant result.
+`result.txt` and `summary.txt`. The Phase 3 run passed **10/10 variants**,
+including the AHCI, NVMe and xHCI variants. The q35 INTx variants each prove a real
+virtio-blk completion arrived through the programmed IOAPIC route, and the pc
+variant proves the legacy fallback. See [VALIDATION.md](VALIDATION.md). An older
+`pc-ioapic-intx` directory is retained as history and is not part of the
+current matrix.
 
 ## Phase 2 evidence (15 November 2026)
 
@@ -73,6 +77,31 @@ as history and is not part of the seven-variant result.
   too-small fairness sample, not scheduler starvation. The revised criterion
   still fails a worker preempted zero times and still catches a >2x imbalance
   once eight samples exist.
+
+## Phase 3 evidence (15 November 2026)
+
+All evidence below is QEMU 11.1/OVMF with TCG on Windows 11. It is guest and
+host evidence, **not physical-hardware validation**.
+
+* **Common block layer:** virtio-blk, AHCI and NVMe register their units and run
+  the same bounded read validator/inspector. `/sys/block` is guest-readable.
+* **AHCI:** `q35-ahci-read` initializes the ICH9 controller, resets port 0,
+  issues ATA IDENTIFY and READ DMA EXT, and returns the fixed markers at LBA 0
+  and LBA 34. Three repeated reads match; out-of-range and unaligned requests
+  are rejected; the GPT fixture yields one ESP. The variant passes 27/27 checks.
+* **NVMe:** `q35-nvme-read` resets and enables the controller, creates one admin
+  and one I/O queue pair, identifies namespace 1 and returns the fixed markers
+  through PRP1 reads. Repeated reads do not reset the controller; invalid and
+  unaligned requests are rejected; GPT/ESP discovery passes. The variant passes
+  27/27 checks.
+* **xHCI:** `q35-xhci` resets the controller, starts command and event rings,
+  resets two connected USB ports, then completes Enable Slot and Address Device
+  for the keyboard. The variant passes 24/24 checks. `/sys/usb` and the log say
+  `HID transfers NOT STARTED`; no USB input reaches the desktop.
+* **Safety:** both storage drivers are read-only. The fixtures are disposable
+  raw images. No test target is a host block device, and there is no write,
+  flush, format, sanitize or firmware command in either driver.
+* **Matrix:** `cargo xtask hardware --tcg --mem 512` passed **10/10 variants**.
 
 ## Boot, firmware and platform
 
@@ -124,10 +153,12 @@ as history and is not part of the seven-variant result.
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
 | virtio-blk read/write/flush | GUEST-VERIFIED | existing persistent `/home`; hardware boots mount it | legacy transport only |
-| AHCI read-only capability probe | PARTIAL | q35 AHCI `0000:00:1f.2` identifies its memory BAR and reads CAP/version/PI; logged `capability probe only` | no command list, port reset, sector read or interrupt; not connected to the root filesystem |
-| NVMe read-only capability probe | PARTIAL | class 0108 devices are mapped and CAP/version/CSTS are read without writes; code path is present | no NVMe controller was attached in the tested QEMU variants, so this path is not guest-exercised |
-| AHCI/NVMe block driver | NOT IMPLEMENTED | no queues, DMA descriptors or block-device integration | no writes and no filesystem attachment |
-| USB mass storage | NOT IMPLEMENTED | — | no USB stack |
+| Common block-device registry and bounded read interface | GUEST-VERIFIED | `kernel/src/drivers/block.rs`; `/sys/block`; the same `inspect_head`/`validate_read` code ran against virtio-blk, AHCI and NVMe | metadata only; no user-visible raw block-device API or mounts of foreign filesystems |
+| AHCI read-only driver | GUEST-VERIFIED | `kernel/src/drivers/ahci.rs`; q35 ICH9 port reset, ATA IDENTIFY, command list/FIS/PRDT, READ DMA EXT; `q35-ahci-read` reads fixed sectors 0 and 34, repeats three times and rejects invalid/unaligned reads | polling completion, one SATA port, 512-byte logical sectors, no writes, no interrupt path, not mounted |
+| NVMe read-only driver | GUEST-VERIFIED | `kernel/src/drivers/nvme.rs`; controller reset/CSTS, admin and I/O queue creation, Identify Controller/Namespace, PRP1 reads; `q35-nvme-read` verifies fixed sectors 0 and 34, repeats and rejects invalid/unaligned reads | polling completion, one namespace, 512-byte LBAs, no PRP lists, writes, flush, format or firmware operations |
+| AHCI/NVMe partition discovery | GUEST-VERIFIED | both fixtures carry a valid protective MBR + GPT/ESP; `/sys/install` and logs report `partition_table=gpt esp_partitions=1` through `installer::inspect_read_only` | read-only; no foreign filesystem is mounted or written |
+| AHCI/NVMe interrupt completion | NOT IMPLEMENTED | drivers use bounded polling; the virtio-blk path remains the verified interrupt storage path | no MSI/MSI-X queue binding for these controllers |
+| USB mass storage | NOT IMPLEMENTED | — | no USB storage class or block driver |
 | MBR parsing | GUEST-VERIFIED, HOST-TESTED | `crates/tiger-util/src/disk.rs`; bounded host tests | read-only |
 | GPT parsing and validation | GUEST-VERIFIED, HOST-TESTED | `q35-gpt-target` sees one GPT/ESP; header/entry CRC tests | primary table only; backup fallback not implemented |
 | Installation target discovery | PARTIAL | `/sys/install` reports the attached TIGERDATA device, capacity, table and partitions | currently the boot's persistent-home device; no arbitrary target picker |
@@ -145,23 +176,23 @@ disposable image generated by `xtask`; it is never a physical disk.
 
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
-| PS/2 keyboard and mouse | GUEST-VERIFIED | existing smoke/interaction suites | fallback only |
-| xHCI/USB controller | NOT IMPLEMENTED | — | no USB host-controller initialization |
-| USB HID keyboard/mouse | NOT IMPLEMENTED | — | connect/disconnect and HID reports absent |
+| PS/2 keyboard and mouse | GUEST-VERIFIED | existing smoke/interaction suites | primary input path in the tested desktop; USB HID is not wired in |
+| xHCI controller foundation | PARTIAL | `kernel/src/drivers/xhci.rs`; reset, command/event rings, ERST/DCBAAP, port reset, Enable Slot and Address Device; `q35-xhci` sees two USB devices and completes Address Device | control transfers, configuration, interrupt endpoints, hotplug and HID reports are **NOT IMPLEMENTED**; no USB input reaches the desktop |
+| USB HID keyboard/mouse | NOT IMPLEMENTED | `/sys/usb` and boot logs state `usb_hid=not_implemented` | descriptor fetch, interrupt IN transfers and report decoding absent |
 | virtio-net | GUEST-VERIFIED | existing nettest and desktop use | legacy virtio only |
 | Extensible real-NIC interface | PARTIAL | device metadata and existing virtio driver separation | no e1000/realtek/Intel driver |
 | Wi-Fi | NOT IMPLEMENTED | — | no firmware or driver |
 | Audio | NOT IMPLEMENTED | — | — |
 | Graphics | PARTIAL | VGA framebuffer and TigerGlass software compositor | no GPU acceleration or native display-mode setting |
-| Generic DMA/resource ownership API | PARTIAL | `kernel/src/drivers/dma.rs`: contiguous, page-aligned allocation, explicit 32-bit legacy bound, ownership/lifetime and leak-on-failed-reset; virtio-blk uses it for the queue arena | no IOMMU isolation, no arbitrary device constraints, no generic mapping/synchronization API |
+| Generic DMA/resource ownership API | PARTIAL | `kernel/src/drivers/dma.rs`: contiguous, page-aligned allocation, explicit 32-bit legacy bound, ownership/lifetime and leak-on-failed-reset; virtio-blk, AHCI, NVMe and xHCI use it for their queue/command arenas | no IOMMU isolation, no arbitrary device constraints, no generic mapping/synchronization API |
 
 ## Desktop and system information
 
 | Capability | Status | Source / evidence | Limits |
 | --- | --- | --- | --- |
 | TigerGlass desktop startup | GUEST-VERIFIED | every hardware variant reaches `kernel: boot complete`; smoke, UX and productivity runs show the desktop | physical graphics modes unverified |
-| Processes/System tab | GUEST-VERIFIED (visual) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs and processor model; screenshots `build/validation/debug-tcg-512m-productivity-disk128m-run12/screenshots/08-15-system-tab.png` and `08-16-system-scroll.png` | CPU utilization is honestly shown as not measured; longer rows require scrolling at the 800 px test size |
-| `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts`, `/sys/net`, `/sys/storage` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable`; `/sys/pci` includes claim owners and `/sys/storage` includes controller probe/DMA policy | no hotplug updates |
+| Processes/System tab | GUEST-VERIFIED (visual) | shows kernel version/revision, uptime, boot firmware, interrupts, network, total/available RAM, PCI count, storage, detected/online CPUs and processor model; the Phase 3 Tiger About storage row calls `block_summary()` and displays the live registry (`1 block device(s), 0 read-only, 134217728 bytes total` in the smoke fixture); screenshot `build/validation/debug-tcg-512m-desktop02-disk128m-run81/screenshots/02-08-about.png`; Phase 2 System-tab captures remain `.../run12/screenshots/08-15-system-tab.png` and `08-16-system-scroll.png` | CPU utilization is honestly shown as not measured; longer rows require scrolling at the 800 px test size |
+| `/sys/acpi`, `/sys/pci`, `/sys/install`, `/sys/interrupts`, `/sys/net`, `/sys/block`, `/sys/usb`, `/sys/storage` | GUEST-VERIFIED | `fs::init` reads each in guest and logs `readable`; `/sys/block` lists controller, unit, capacity and read-only state; `/sys/usb` reports xHCI ports and the HID limitation; `/sys/storage` includes controller probe/DMA policy | no hotplug updates |
 | Terminal hardware commands | GUEST-VERIFIED in code path | `acpi`, `lspci`, `install-plan` added to `kernel/src/apps/terminal/commands.rs` | command-level UI not driven in this run |
 | Settings persistence, notifications, clipboard | PARTIAL/EXISTING | pre-existing TigerGlass features | unchanged by this phase |
 | Application crash containment | PARTIAL | existing fault containment and desktop reaping | kernel/desktop faults remain fatal |
@@ -181,10 +212,11 @@ disposable image generated by `xtask`; it is never a physical disk.
 ## Physical-hardware validation
 
 **Status: BLOCKED.** No physical PC was available for this phase. A bootable
-image exists, but TigerOS has only been run under QEMU/OVMF. The following are
-therefore unverified: real UEFI implementations, physical memory maps, real
-ECAM/legacy routing, IOAPIC delivery, SATA/NVMe/USB, graphics modes, and
-suspend/resume. Guest IOAPIC delivery on QEMU is **not** physical evidence.
+image exists (`build/tigeros-release.img`, 66 MiB, built from the final tree),
+but TigerOS has only been run under QEMU/OVMF. The following are therefore
+unverified: real UEFI implementations, physical memory maps, real ECAM/legacy
+routing, IOAPIC delivery, SATA/NVMe/USB, graphics modes, and suspend/resume.
+Guest IOAPIC delivery on QEMU is **not** physical evidence.
 
 A safe physical test must be non-destructive:
 
@@ -205,9 +237,11 @@ A safe physical test must be non-destructive:
    QEMU-specific test swizzle.
 2. A generic MSI/MSI-X allocator with per-device masking, and shared-IRQ
    registration. Preserve the verified legacy PIC fallback.
-3. xHCI controller bring-up and USB HID, preserving PS/2 fallback.
-4. AHCI and NVMe block drivers behind the existing `BlockDevice` abstraction,
-   starting with read-only IDENTIFY/data reads, timeout/reset and flush semantics.
+3. USB HID on the initialized xHCI foundation: control transfers, configuration,
+   interrupt IN endpoints, boot-keyboard/mouse reports and PS/2 coexistence,
+   preserving the verified PS/2 fallback.
+4. AHCI/NVMe writes, flush and interrupt completion; mount only understood
+   filesystems read-only until a safe write path exists.
 5. A real install target selector, ESP/boot-entry planning, and a separately
    tested destructive phase guarded by explicit confirmation and disposable
    images.

@@ -29,6 +29,12 @@ struct Variant {
     /// Use the test kernel that skips virtio-blk MSI-X, exercising a real PCI
     /// INTx line through the IOAPIC instead.
     force_intx: bool,
+    /// Attach a disposable SATA disk with fixed sectors and use the test kernel
+    /// that checks the bytes returned by the AHCI driver.
+    ahci_test: bool,
+    /// Attach a disposable NVMe namespace with fixed sectors and use the test
+    /// kernel that checks the bytes returned by the NVMe driver.
+    nvme_test: bool,
 }
 
 const VARIANTS: &[Variant] = &[
@@ -40,6 +46,8 @@ const VARIANTS: &[Variant] = &[
         require_ecam: true,
         gpt_target: false,
         force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
     },
     Variant {
         name: "q35-smp4",
@@ -49,8 +57,20 @@ const VARIANTS: &[Variant] = &[
         require_ecam: true,
         gpt_target: false,
         force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
     },
-    Variant { name: "pc-smp2", machine: "pc", smp: "2", expected_cpus: 2, require_ecam: false, gpt_target: false, force_intx: false },
+    Variant {
+        name: "pc-smp2",
+        machine: "pc",
+        smp: "2",
+        expected_cpus: 2,
+        require_ecam: false,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
+    },
     Variant {
         name: "q35-gpt-target",
         machine: "q35,vmport=off",
@@ -59,6 +79,8 @@ const VARIANTS: &[Variant] = &[
         require_ecam: true,
         gpt_target: true,
         force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
     },
     Variant {
         name: "q35-ioapic-intx",
@@ -68,6 +90,8 @@ const VARIANTS: &[Variant] = &[
         require_ecam: true,
         gpt_target: false,
         force_intx: true,
+        ahci_test: false,
+        nvme_test: false,
     },
     Variant {
         name: "q35-ioapic-intx-smp2",
@@ -77,6 +101,41 @@ const VARIANTS: &[Variant] = &[
         require_ecam: true,
         gpt_target: false,
         force_intx: true,
+        ahci_test: false,
+        nvme_test: false,
+    },
+    Variant {
+        name: "q35-ahci-read",
+        machine: "q35,vmport=off",
+        smp: "1",
+        expected_cpus: 1,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: true,
+        nvme_test: false,
+    },
+    Variant {
+        name: "q35-nvme-read",
+        machine: "q35,vmport=off",
+        smp: "1",
+        expected_cpus: 1,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: false,
+        nvme_test: true,
+    },
+    Variant {
+        name: "q35-xhci",
+        machine: "q35,vmport=off",
+        smp: "1",
+        expected_cpus: 1,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
     },
     Variant {
         name: "pc-intx-fallback",
@@ -86,6 +145,8 @@ const VARIANTS: &[Variant] = &[
         require_ecam: false,
         gpt_target: false,
         force_intx: true,
+        ahci_test: false,
+        nvme_test: false,
     },
 ];
 
@@ -138,6 +199,20 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
     if variant.gpt_target {
         write_gpt_target(&data)?;
     }
+    let sata = if variant.ahci_test {
+        let path = dir.join("sata.img");
+        write_ahci_target(&path)?;
+        Some(path)
+    } else {
+        None
+    };
+    let nvme = if variant.nvme_test {
+        let path = dir.join("nvme.img");
+        write_nvme_target(&path)?;
+        Some(path)
+    } else {
+        None
+    };
     let config = qemu::Config {
         network: false,
         image: image.to_path_buf(),
@@ -150,7 +225,14 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
         absolute_pointer: false,
     };
 
-    let mut command = qemu::command_with_machine(&config, Some(variant.machine), Some(variant.smp))?;
+    let mut command = qemu::command_with_storage(
+        &config,
+        Some(variant.machine),
+        Some(variant.smp),
+        sata.as_deref(),
+        nvme.as_deref(),
+        variant.name == "q35-xhci",
+    )?;
     let mut child = command.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
 
     let outcome = (|| -> Result<String> {
@@ -185,6 +267,8 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
         check("sysfs PCI exposure", log.contains("/sys/pci:") && log.contains("readable"), "read /sys/pci in guest".into());
         check("sysfs net exposure", log.contains("/sys/net:") && log.contains("readable"), "read /sys/net in guest".into());
         check("sysfs install exposure", log.contains("/sys/install:") && log.contains("readable"), "read /sys/install in guest".into());
+        check("sysfs block exposure", log.contains("/sys/block:") && log.contains("readable"), "read /sys/block in guest".into());
+        check("sysfs USB exposure", log.contains("/sys/usb:") && log.contains("readable"), "read /sys/usb in guest".into());
         check(
             "PCI resource ownership",
             log.contains("virtio-blk: claimed PCI") && log.contains("BAR 0"),
@@ -231,6 +315,93 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                 "IOAPIC discovery",
                 log.contains("ioapic:") && log.contains("routing available"),
                 "topology identified; no GSI programmed".into(),
+            );
+        }
+        if variant.name == "q35-xhci" {
+            check(
+                "xHCI controller initialization",
+                log.contains("xhci: controller") && log.contains("; running"),
+                "controller reset and rings started".into(),
+            );
+            check(
+                "xHCI connected USB ports",
+                log.contains("xhci: port") && log.contains("connected speed=") && log.contains("reset_ok=true"),
+                "USB keyboard/mouse ports connected and reset".into(),
+            );
+            check("xHCI device slot", log.contains("device slot") && log.contains("enabled"), "Enable Slot command completed".into());
+            check("xHCI address device", log.contains("addressed on port"), "Address Device command completed".into());
+            check(
+                "USB HID not overclaimed",
+                log.contains("HID transfers NOT STARTED"),
+                "controller/enumeration status reports the remaining HID blocker".into(),
+            );
+        }
+        if variant.nvme_test {
+            check(
+                "NVMe controller initialization",
+                log.contains("nvme: controller") && log.contains("initializing admin/I-O queues"),
+                "controller reset and queue setup logged".into(),
+            );
+            check("NVMe namespace discovery", log.contains("nvme: namespace 1 ready:"), "namespace capacity and LBA size reported".into());
+            check(
+                "NVMe known sector 0",
+                log.contains("nvme: test") && log.contains("sector0=true"),
+                "fixed marker read through PRP1".into(),
+            );
+            check("NVMe known marker sector", log.contains("sector1=true"), "second fixed marker read at LBA 34".into());
+            check(
+                "NVMe GPT discovery",
+                log.contains("installer: nvme0n1:") && log.contains("partition_table=gpt") && log.contains("esp_partitions=1"),
+                "read-only GPT/ESP partition plan".into(),
+            );
+            check(
+                "NVMe repeated reads",
+                log.contains("repeat_reads=3") && log.contains("repeat_ok=true"),
+                "three additional identical reads without controller reset".into(),
+            );
+            check(
+                "NVMe invalid request rejection",
+                log.contains("invalid_lba_rejected=true") && log.contains("unaligned_rejected=true"),
+                "out-of-range and unaligned reads returned errors".into(),
+            );
+            check(
+                "NVMe in common registry",
+                log.contains("name=nvme0n1 controller=nvme") && log.contains("read_only=true"),
+                "NVMe namespace present in /sys/block".into(),
+            );
+        }
+        if variant.ahci_test {
+            check(
+                "AHCI controller initialization",
+                log.contains("ahci: controller") && log.contains("initialized (polling)"),
+                "HBA reset and port discovery logged".into(),
+            );
+            check("AHCI known sector 0", log.contains("sector0=true"), "fixed marker read through the block interface".into());
+            check("AHCI known marker sector", log.contains("sector1=true"), "second fixed marker read at LBA 34".into());
+            check(
+                "AHCI GPT discovery",
+                log.contains("installer: sata0:") && log.contains("partition_table=gpt") && log.contains("esp_partitions=1"),
+                "read-only GPT/ESP partition plan".into(),
+            );
+            check(
+                "AHCI repeated reads",
+                log.contains("repeat_reads=3") && log.contains("repeat_ok=true"),
+                "three additional identical reads".into(),
+            );
+            check(
+                "AHCI invalid request rejection",
+                log.contains("invalid_lba_rejected=true") && log.contains("unaligned_rejected=true"),
+                "out-of-range and unaligned reads returned errors".into(),
+            );
+            check(
+                "blocks in common registry",
+                log.contains("name=sata0 controller=ahci") && log.contains("read_only=true"),
+                "AHCI unit present in /sys/block".into(),
+            );
+            check(
+                "virtio data inspection",
+                log.contains("block: TIGERDATA sector 0 read through common interface"),
+                "same read path used for virtio-blk".into(),
             );
         }
         check("read-only installer plan", log.contains("installer:") && log.contains("read_only=true"), "installer probe ran".into());
@@ -288,13 +459,33 @@ pub fn run(opts: &Options) -> Result<()> {
     } else {
         None
     };
+    let ahci_image = if variants.iter().any(|variant| variant.ahci_test) {
+        println!("hardware gate: building the AHCI read-test image...");
+        Some(crate::build_image_with_apps(false, &["ahci-test"], None, &[], &[], Some("tigeros-ahci-test.img"))?)
+    } else {
+        None
+    };
+    let nvme_image = if variants.iter().any(|variant| variant.nvme_test) {
+        println!("hardware gate: building the NVMe read-test image...");
+        Some(crate::build_image_with_apps(false, &["nvme-test"], None, &[], &[], Some("tigeros-nvme-test.img"))?)
+    } else {
+        None
+    };
     let evidence = util::build_dir().join("validation").join("hardware");
     std::fs::create_dir_all(&evidence)?;
     let mut total = 0usize;
     let mut results = Vec::new();
     for variant in &variants {
         println!("hardware gate: booting {} (machine {}, smp {})...", variant.name, variant.machine, variant.smp);
-        let boot_image = if variant.force_intx { intx_image.as_deref().ok_or("IOAPIC test image missing")? } else { &image };
+        let boot_image = if variant.force_intx {
+            intx_image.as_deref().ok_or("IOAPIC test image missing")?
+        } else if variant.ahci_test {
+            ahci_image.as_deref().ok_or("AHCI test image missing")?
+        } else if variant.nvme_test {
+            nvme_image.as_deref().ok_or("NVMe test image missing")?
+        } else {
+            &image
+        };
         match run_variant(variant, boot_image, opts, &evidence) {
             Ok(result) => {
                 total += 1;
@@ -310,6 +501,95 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     std::fs::write(evidence.join("summary.txt"), results.join("\n") + "\n")?;
     println!("hardware gate: {total}/{} variants passed; evidence {}", variants.len(), evidence.display());
+    Ok(())
+}
+
+/// Writes the fixed sector contents the AHCI guest test expects. The image is
+/// 32 KiB and only used as a disposable QEMU SATA disk.
+fn write_ahci_target(path: &Path) -> Result<()> {
+    write_test_disk(path, b"TIGERAHCI-TEST0", b"TIGERAHCI-TEST1", 0x51)
+}
+
+/// Writes the fixed sector contents the NVMe guest test expects. One MiB is
+/// QEMU's practical minimum fixture size; it is still a disposable image.
+fn write_nvme_target(path: &Path) -> Result<()> {
+    write_test_disk(path, b"TIGERNVME-TEST0", b"TIGERNVME-TEST1", 0x55)
+}
+
+/// Builds a 1 MiB disposable disk with fixed marker sectors and a valid
+/// protective MBR + GPT containing one ESP. Sector 0 and LBA 34 carry the two
+/// markers; the GPT header/entries live at LBAs 1/2 and their backup at the end.
+fn write_test_disk(path: &Path, marker0: &[u8; 15], marker1: &[u8; 15], fill: u8) -> Result<()> {
+    use std::io::Write;
+
+    const SECTOR: usize = 512;
+    const SECTORS: usize = 2048;
+    const FIRST_LBA: u64 = 34;
+    const ENTRY_SIZE: usize = 128;
+    const ENTRY_COUNT: usize = 128;
+    let mut image = vec![0u8; SECTORS * SECTOR];
+    image[..15].copy_from_slice(marker0);
+    for (index, byte) in image[15..SECTOR].iter_mut().enumerate() {
+        *byte = fill.wrapping_add((index % 251) as u8);
+    }
+    let marker1_offset = FIRST_LBA as usize * SECTOR;
+    image[marker1_offset..marker1_offset + 15].copy_from_slice(marker1);
+    for (index, byte) in image[marker1_offset + 15..marker1_offset + SECTOR].iter_mut().enumerate() {
+        *byte = fill ^ (index % 253) as u8;
+    }
+
+    let last_lba = (SECTORS - 1) as u64;
+    let table_last = last_lba - 34;
+    let mut entries = vec![0u8; ENTRY_COUNT * ENTRY_SIZE];
+    let esp_type: [u8; 16] = [0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b];
+    entries[0..16].copy_from_slice(&esp_type);
+    entries[16..32].copy_from_slice(&[0x5a; 16]);
+    entries[32..40].copy_from_slice(&FIRST_LBA.to_le_bytes());
+    entries[40..48].copy_from_slice(&table_last.to_le_bytes());
+    for (i, unit) in "TigerOS Test".encode_utf16().enumerate() {
+        entries[56 + i * 2..58 + i * 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    let entries_crc = crate::image::crc32(&entries);
+    let make_header = |my_lba: u64, alternate: u64, entries_lba: u64| -> Vec<u8> {
+        let mut header = vec![0u8; 92];
+        header[0..8].copy_from_slice(b"EFI PART");
+        header[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        header[12..16].copy_from_slice(&92u32.to_le_bytes());
+        header[24..32].copy_from_slice(&my_lba.to_le_bytes());
+        header[32..40].copy_from_slice(&alternate.to_le_bytes());
+        header[40..48].copy_from_slice(&FIRST_LBA.to_le_bytes());
+        header[48..56].copy_from_slice(&(last_lba - FIRST_LBA).to_le_bytes());
+        header[56..72].copy_from_slice(&[0x6b; 16]);
+        header[72..80].copy_from_slice(&entries_lba.to_le_bytes());
+        header[80..84].copy_from_slice(&(ENTRY_COUNT as u32).to_le_bytes());
+        header[84..88].copy_from_slice(&(ENTRY_SIZE as u32).to_le_bytes());
+        header[88..92].copy_from_slice(&entries_crc.to_le_bytes());
+        let crc = crate::image::crc32(&header);
+        header[16..20].copy_from_slice(&crc.to_le_bytes());
+        header
+    };
+    let primary = make_header(1, last_lba, 2);
+    let backup = make_header(last_lba, 1, last_lba - 33);
+    let mut mbr = [0u8; SECTOR];
+    mbr[..15].copy_from_slice(marker0);
+    mbr[446 + 2] = 0x02;
+    mbr[446 + 4] = 0xee;
+    mbr[446 + 5..446 + 8].copy_from_slice(&[0xff, 0xff, 0xff]);
+    mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
+    mbr[446 + 12..446 + 16].copy_from_slice(&((SECTORS - 1) as u32).to_le_bytes());
+    mbr[510] = 0x55;
+    mbr[511] = 0xaa;
+    image[..SECTOR].copy_from_slice(&mbr);
+    image[SECTOR..SECTOR + 92].copy_from_slice(&primary);
+    image[2 * SECTOR..2 * SECTOR + entries.len()].copy_from_slice(&entries);
+    let backup_entries = (last_lba - 33) as usize * SECTOR;
+    image[backup_entries..backup_entries + entries.len()].copy_from_slice(&entries);
+    let backup_header = last_lba as usize * SECTOR;
+    image[backup_header..backup_header + 92].copy_from_slice(&backup);
+
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(&image)?;
+    file.sync_all()?;
     Ok(())
 }
 

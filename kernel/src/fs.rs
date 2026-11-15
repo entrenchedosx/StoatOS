@@ -75,7 +75,13 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     }
 
     if let Some(mut device) = crate::drivers::virtio_blk::discover_data() {
-        crate::installer::probe(&mut device);
+        // Exercise the common block-device read path on the virtio data disk
+        // before the COW filesystem claims it.
+        match crate::drivers::block::inspect_head(&mut device) {
+            Ok(head) => crate::log::info!("block", "TIGERDATA sector 0 read through common interface: head={head:02x?}"),
+            Err(error) => crate::log::warn!("block", "TIGERDATA sector 0 inspection failed: {error}"),
+        }
+        crate::installer::probe(&mut device, "TIGERDATA");
         let mut seed = RamFs::new();
         match copy_seed(&vfs, "/home", "/", &mut seed).and_then(|()| cowfs::mount(device, seed)) {
             Ok(diskfs) => {
@@ -107,9 +113,14 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     let sysfs = GeneratedFs::new("sysfs")
         .with_file("mounts", || MOUNT_TEXT.expect("mount text").clone())
         .with_file("install", crate::installer::report_text)
+        .with_file("block", crate::drivers::block::report_text)
+        .with_file("usb", crate::drivers::xhci::report_text)
         .with_file("storage", || {
             let mut text = STORAGE_TEXT.expect("storage text").clone();
             text.push_str(&crate::drivers::virtio_blk::io_stats_text());
+            text.push_str(&crate::drivers::ahci::stats_text());
+            text.push_str(&crate::drivers::nvme::stats_text());
+            text.push_str(&crate::drivers::block::report_text());
             text.push_str(&crate::pci::storage_probe_text());
             text
         })
@@ -149,13 +160,16 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     for (point, name) in vfs.mounts() {
         crate::log::info!("vfs", "mounted {name} at {point}");
     }
-    for path in ["/sys/acpi", "/sys/pci", "/sys/net", "/sys/install", "/sys/interrupts"] {
+    for path in ["/sys/acpi", "/sys/pci", "/sys/net", "/sys/install", "/sys/block", "/sys/usb", "/sys/interrupts"] {
         match vfs.read_file(path) {
             Ok(bytes) => crate::log::info!("sysfs", "{path}: {} bytes readable", bytes.len()),
             Err(error) => crate::log::error!("sysfs", "{path}: {error}"),
         }
     }
 
+    for line in crate::drivers::block::report_text().lines() {
+        crate::log::info!("block", "{line}");
+    }
     assert!(VFS.set(KMutex::new("vfs", vfs)).is_ok(), "filesystem initialised twice");
     files
 }

@@ -36,6 +36,12 @@ fault-test-disk = []
 # hardware gate builds this image for its IOAPIC route variant; production images
 # prefer MSI-X and use INTx only when the device does not offer a usable MSI-X.
 ioapic-intx-test = []
+# Test-only: after AHCI IDENTIFY, read fixed magic sectors from the disposable
+# QEMU SATA fixture and verify bytes, repeats, invalid LBAs and unaligned reads.
+ahci-test = []
+# Test-only: read fixed magic sectors from a disposable QEMU NVMe namespace
+# and verify bytes, repeats, invalid LBAs and unaligned requests.
+nvme-test = []
 
 [dependencies]
 tiger-protocol = { path = "../crates/tiger-protocol" }

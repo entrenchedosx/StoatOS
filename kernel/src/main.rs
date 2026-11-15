@@ -102,6 +102,11 @@ pub extern "C" fn kernel_main() -> ! {
     memory::selftest::run();
     process::local::selftest();
     time::calibrate_tsc();
+    // Real storage discovery runs after the clock is calibrated because AHCI
+    // command timeouts use wall-clock deadlines.
+    drivers::ahci::init();
+    drivers::nvme::init();
+    drivers::xhci::init();
 
     let files = fs::init(boot.initramfs);
     log::info!("vfs", "root filesystem ready ({files} files from the initramfs)");
