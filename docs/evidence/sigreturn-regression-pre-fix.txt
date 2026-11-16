@@ -1,0 +1,20 @@
+TIG-SEC-004 failing-first evidence
+Date: 2026-11-16
+Pre-fix kernel: HEAD^ (491116d2a902975ae3962de3df3470c3e909cfba) kernel/src/process/signal.rs
+Test: userland/programs/sigtest.c check_hostile_sigreturn (post-handler RSP forged to a kernel address)
+
+Pre-fix result (cargo xtask ctest --tcg --mem 1024):
+  [FAIL] boot 1: sigtest - ctest: FAIL sigtest: status=1 spawn_errno=0 output=[]
+checks=63 failures=3
+  guest console: [    8.800799] INFO  user.err: pid=175 tid=191 c-sigtest: C:\Users\aawad\Desktop\TigerOS\userland/programs\sigtest.c:370: check failed: WIFSIGNALED(status) && WTERMSIG(status) == SIGILL (errno=22)
+
+Pre-fix child termination from serial:
+[    8.766569] INFO  process: exit pid=176 c-sigtest-fork status=0 preemptions=10 threads=1
+[    8.795127] INFO  process: exit pid=177 c-sigtest-fork status=139 preemptions=0 threads=1
+
+Fixed result (cargo xtask ctest --tcg --mem 1024):
+checks=63 failures=0
+
+Fixed child termination:
+[    8.793304] WARN  process: fault contained: pid=177 c-sigtest-fork vector=6 rip=0x7df000000009 error=0x0 cr2=0x7fffffffef48 rax=0xffffffffffffffea rsp=0x7fffffffec60 fsbase=0x7e0000000830
+[    8.793767] INFO  process: exit pid=177 c-sigtest-fork status=134 preemptions=0 threads=1

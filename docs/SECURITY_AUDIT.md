@@ -21,7 +21,7 @@ actually reproduced against the defective code.
 | TIG-SEC-001 | HIGH | Address-space teardown / scheduler | FIXED; stress-verified; exact preserved-crash attribution UNCONFIRMED |
 | TIG-SEC-002 | HIGH | `mprotect` / cross-CPU TLB | FIXED; source-level regression coverage only |
 | TIG-SEC-003 | HIGH | Process-group exit / syscall authority | FIXED; stress-verified |
-| TIG-SEC-004 | HIGH | `sigreturn` / user context restoration | CONFIRMED VULNERABILITY, FIXED AND REGRESSION-TESTED |
+| TIG-SEC-004 | MEDIUM | `sigreturn` / user context restoration | CONFIRMED VULNERABILITY, FIXED AND REGRESSION-TESTED (fails on pre-fix kernel) |
 | TIG-SEC-005 | LOW | Page cache truncate/read interleaving | SUSPECTED; fixed defensively; no deterministic reproducer |
 | TIG-SEC-006 | LOW | GUI owner cleanup | CONFIRMED CORRECTNESS DEFECT, FIXED (introduced and caught in this pass) |
 | TIG-SEC-007 | — | Exact cause of preserved `q35-smp2-user` fault | BLOCKED / UNCONFIRMED |
@@ -100,37 +100,38 @@ the C process/crash containment tests and the full SMP matrix passed.
 kernel worker that can be entered from a dying process. Worker ownership still
 needs a dedicated lifetime pass.
 
-### TIG-SEC-004 — `sigreturn` accepted a handler-modified noncanonical context
+### TIG-SEC-004 — `sigreturn` accepted a handler-modified post-restore stack
 
 **Classification: CONFIRMED VULNERABILITY.** A `SA_SIGINFO` handler can edit
 the writable `ucontext_t` on its stack. The old `sigreturn` validated the
-**pre-handler** `saved.frame`, then applied `ucontext` edits to a new frame and
-never revalidated the result. A handler could set
-`REG_RIP = 0x8000000000000000` (or a noncanonical `RSP`) and the kernel returned
-it through `iretq` from Ring 0.
+**pre-handler** `saved.frame` (including its selectors, RIP and RSP), then
+applied `ucontext` edits to a new frame and never revalidated the result. The
+handler could therefore install a post-restore `RSP` in kernel space (and,
+by the same missing final check, change the other iretq-visible fields). On the
+pre-fix kernel the forged `RSP` was accepted; `iretq` returned to Ring 3 with a
+kernel stack pointer, and the child died with SIGSEGV (status 139).
 
-The diagnostic run recorded:
+**Evidence.** The failing-first run is preserved in
+[`docs/evidence/sigreturn-regression-pre-fix.txt`](evidence/sigreturn-regression-pre-fix.txt).
+With the pre-fix `kernel/src/process/signal.rs`, `cargo xtask ctest` reported
+`checks=63 failures=3` and `[FAIL] boot 1: sigtest`; the child `c-sigtest-fork`
+exited `status=139`. With the fixed kernel the same test passes 63/63 and the
+child exits `134` (SIGILL) after the kernel rejects the forged frame with
+`EINVAL`.
 
-```text
-WARN signal: sigreturn restored rip=0x8000000000000000 rsp=0x7fffffffeea0
-WARN signal: sigreturn reject saved rip=0x8000000000000000
-```
-
-The first line proves the forged value was accepted. The resulting fault was
-contained on this run, but a noncanonical RIP/RSP loaded by `iretq` is a
-user-triggerable kernel-mode fault and a denial-of-service hazard. The
-regression test is the malicious child in `userland/programs/sigtest.c`
-(`check_hostile_sigreturn`): it must die in user mode while the parent and
-kernel continue.
+**Impact.** This is a user-triggerable kernel/user frame-boundary violation and
+a denial-of-service hazard. The test demonstrates the stack-pointer case; the
+same pre-fix ordering also skipped validation of handler-modified `CS`, `SS`
+and RIP. The fix closes that whole class. No privilege escalation or kernel
+memory disclosure was demonstrated in this run.
 
 **Fix.** `sigreturn` now applies the user-visible context first and then
 validates the final `cs`, `ss`, `rip`, and `rsp` (including the `USER_END`
 canonical boundary) before installing it. `rflags` is still sanitized to
-arithmetic/condition flags.
-
-**Verification.** The adversarial pre-fix run accepted the forged RIP; after
-the fix `cargo xtask ctest` passed 63/63 checks, including `sigtest`, and the
-hostile child exited 134 without a kernel exception.
+arithmetic/condition flags. The regression is the malicious child in
+`userland/programs/sigtest.c` (`check_hostile_sigreturn`); it blocks pending
+`SIGUSR2` delivery so the pre-fix path reaches the forged frame instead of
+being masked by a second handler.
 
 ### TIG-SEC-005 — cache read during a truncate claim
 
@@ -166,7 +167,7 @@ investigation as complete.
 | --- | --- | --- |
 | Syscall dispatch and user pointers | REVIEWED (bounded) | Existing Rust `syscall-test`, C `badptr`/isolation tests; pointer/range helpers inspect complete ranges before copies. Not an exhaustive per-syscall proof. |
 | ELF loading | REVIEWED (bounded) | `tiger-elf` validates headers, bounds, W^X, overlap, entry, TLS and stack size; host tests plus malformed-executable guest tests. Dynamic relocations/symbol resolution not re-audited here. |
-| Signals / `sigreturn` | REVIEWED, fixed | TIG-SEC-004; selectors, final RIP/RSP and flags validated. Queued signals/job control remain absent. |
+| Signals / `sigreturn` | REVIEWED, fixed and fails-first tested | TIG-SEC-004; post-ucontext selectors, RIP/RSP and flags validated. Queued signals/job control remain absent. |
 | Page tables / COW / shared memory | PARTIAL | TLB dirty markers added; page-table and frame lifetime invariants exercised by SMP memory stress. Full walk/overflow audit remains open. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003; slot reuse and join paths stress-tested. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested. Exact pre-existing corruption attribution blocked. |
@@ -186,7 +187,8 @@ investigation as complete.
 | `cargo xtask build` | PASS |
 | `cargo xtask test` | PASS: 558 host tests, 0 failures |
 | `cargo xtask security --tcg --mem 1024` | PASS: host tests + C suite 63/63 + SMP matrix 6/6, no kernel fault |
-| `cargo xtask ctest --tcg --mem 1024` | PASS twice: 63 checks, 0 failures; two boots |
+| `cargo xtask ctest --tcg --mem 1024` | PASS on fixed kernel: 63 checks, 0 failures; two boots |
+| `cargo xtask ctest` against pre-fix `sigreturn` | Expected FAIL: 63 checks, 3 failures; child status 139. Evidence: `docs/evidence/sigreturn-regression-pre-fix.txt` |
 | `cargo xtask smp --tcg --mem 1024` | PASS 6/6 variants |
 | Extra `q35-smp4-user` boots | 4/4 PASS after the fixes |
 | Extra `q35-smp2-user` boots | 3/3 PASS after the fixes |
