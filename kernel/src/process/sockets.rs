@@ -88,18 +88,32 @@ fn read_address(s: &Scheduler, address: u64, length: u64) -> Result<([u8; 4], u1
     Ok((ip, port))
 }
 
-fn write_address(s: &Scheduler, leader: usize, address: u64, length_ptr: u64, ip: [u8; 4], port: u16) -> Result<(), i64> {
+fn write_address(s: &Scheduler, address: u64, length_ptr: u64, ip: [u8; 4], port: u16) -> Result<(), i64> {
     let mut bytes = [0u8; SOCKADDR_IN_BYTES];
     bytes[0..2].copy_from_slice(&AF_INET.to_le_bytes());
     bytes[2..4].copy_from_slice(&port.to_be_bytes());
     bytes[4..8].copy_from_slice(&ip);
+    // `accept`, `getsockname`, `getpeername` and `recvfrom` all report a
+    // `sockaddr_in`. The value-result pointer carries the caller's capacity;
+    // writing all 16 bytes regardless would overrun a smaller caller buffer.
+    let capacity = if length_ptr != 0 {
+        let raw = user_bytes(s, length_ptr, 4)?;
+        u32::from_le_bytes(raw.as_slice().try_into().expect("four bytes")) as usize
+    } else {
+        SOCKADDR_IN_BYTES
+    };
     if address != 0 {
-        user_output(s, address, SOCKADDR_IN_BYTES as u64, &bytes)?;
+        if capacity < 2 {
+            return Err(EINVAL);
+        }
+        let count = SOCKADDR_IN_BYTES.min(capacity);
+        user_output(s, address, count as u64, &bytes[..count])?;
     }
     if length_ptr != 0 {
+        // POSIX reports the full address length even when the buffer was too
+        // small and only a truncated copy was written.
         user_output(s, length_ptr, 4, &(SOCKADDR_IN_BYTES as u32).to_le_bytes())?;
     }
-    let _ = leader;
     Ok(())
 }
 
@@ -295,7 +309,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
                 Some(new_id) => {
                     let fd = open_socket(s, leader, new_id)?;
                     if let Ok((ip, port)) = crate::net::peer(new_id)
-                        && let Err(error) = write_address(s, leader, a[1], a[2], ip, port)
+                        && let Err(error) = write_address(s, a[1], a[2], ip, port)
                     {
                         // The descriptor was never returned to the caller, so a
                         // failed address copy must not leave it (or the accepted
@@ -360,7 +374,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
                         // recvfrom(fd, buffer, length, sockaddr_in): the kernel
                         // writes the 16-byte address, the libc wrapper stores
                         // the address length in the caller's socklen_t.
-                        write_address(s, leader, a[3], 0, ip, port)?;
+                        write_address(s, a[3], 0, ip, port)?;
                     }
                     finish(s, i, Ok(count as i64))
                 }
@@ -393,7 +407,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
                 return Ok(0);
             }
             let (ip, port) = crate::net::local(id)?;
-            write_address(s, leader, a[1], a[2], ip, port)?;
+            write_address(s, a[1], a[2], ip, port)?;
             Ok(0)
         }
         sys::GETPEERNAME => {
@@ -404,7 +418,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
                 return Ok(0);
             }
             let (ip, port) = crate::net::peer(id)?;
-            write_address(s, leader, a[1], a[2], ip, port)?;
+            write_address(s, a[1], a[2], ip, port)?;
             Ok(0)
         }
         sys::SETSOCKOPT => {

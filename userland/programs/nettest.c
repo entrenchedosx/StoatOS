@@ -89,6 +89,35 @@ static int test_ping(void)
     return 0;
 }
 
+static void test_sockname_capacity(void)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        result("sockname-capacity", 0, "socket failed");
+        return;
+    }
+    struct {
+        unsigned char address[8];
+        unsigned char guard[16];
+    } probe;
+    memset(&probe, 0, sizeof probe);
+    memset(probe.guard, 0xa5, sizeof probe.guard);
+    socklen_t capacity = sizeof probe.address;
+    int ok = getsockname(fd, (struct sockaddr *)probe.address, &capacity) == 0;
+    for (size_t i = 0; i < sizeof probe.guard; i++) {
+        if (probe.guard[i] != 0xa5) {
+            ok = 0;
+        }
+    }
+    if (capacity != sizeof(struct sockaddr_in)) {
+        ok = 0;
+    }
+    char detail[64];
+    snprintf(detail, sizeof detail, "capacity=%u guard=%s", (unsigned)capacity, ok ? "intact" : "damaged");
+    result("sockname-capacity", ok, detail);
+    close(fd);
+}
+
 static int test_dns(void)
 {
     /* This is the optional external check: it resolves a public name through the host's own resolver,
@@ -214,6 +243,7 @@ int main(void)
         failures++;
     }
     test_ping();
+    test_sockname_capacity();
     test_dns();
     test_http();
     printf("nettest: SUMMARY fail=%d\n", failures);

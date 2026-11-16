@@ -1,4 +1,4 @@
-# TigerOS 3.1 — Phase 6 Security Audit
+# TigerOS 3.1 — Phase 7 Security Audit
 
 **Status:** active audit, not a claim of completeness. The unexplained SMP
 corruption is **not** closed: a concrete teardown race and a separate TLB
@@ -8,17 +8,22 @@ therefore remain pinned to CPU 0. A last-COW-reference frame leak, a private
 file-mapping sandbox quota bypass, a deferred-I/O offset error and two
 device-input arithmetic defects were also found and fixed in this pass. A
 further pass found an AF_UNIX `SCM_RIGHTS` descriptor-lifetime leak and a
-bounded-decompression panic; both are fixed and regression-tested.
+bounded-decompression panic; both are fixed and regression-tested. The latest
+pass found a legacy virtio-net queue-PFN truncation above 4 GiB, unchecked
+virtio MSI-X table bounds, and a socket address-length overrun; all are fixed,
+with the socket defect fails-first tested.
 
-**Baseline:** local `main` at `491116d2a902975ae3962de3df3470c3e909cfba`
-(the Phase 6 brief's reported `d555a58` was not the checked-out commit).
-Host free space was 3.9 GiB before this pass and 3.5 GiB after it. No
+**Baseline:** the current stabilization pass started on local `main` at
+`429e8c5cfd3cda03935af83214487a7edc3a5623` (the Phase 6 audit baseline was
+`491116d2a902975ae3962de3df3470c3e909cfba`; the brief's reported `d555a58`
+was not the checked-out commit). Host free space was 5.3 GiB before this pass;
+a bounded generated-cache prune brought it to 6.5 GiB before validation. No
 TigerWeb/TigerMC files, saved worlds, persistent images or physical disks were
 modified by the audit commits.
 
 ## Findings
 
-Severity follows the Phase 6 brief. A panic is not automatically rated
+Severity follows the Phase 7 brief. A panic is not automatically rated
 CRITICAL, and a source-level race is not called deterministic unless it was
 actually reproduced against the defective code.
 
@@ -39,6 +44,9 @@ actually reproduced against the defective code.
 | TIG-SEC-013 | LOW | Snapshot bank capacity arithmetic | CONFIRMED DEVICE-INPUT OVERFLOW, FIXED; host regression |
 | TIG-SEC-014 | MEDIUM | AF_UNIX `SCM_RIGHTS` null control buffer | CONFIRMED DESCRIPTOR-LIFETIME DEFECT, FIXED; fails-first C regression |
 | TIG-SEC-015 | LOW | Tar/zlib bounded decompression | CONFIRMED PANIC/DoS, FIXED; fails-first host regression |
+| TIG-SEC-016 | HIGH (latent) | Virtio-net legacy queue PFN | CONFIRMED DEFECT, FIXED; normal-path guest regression only |
+| TIG-SEC-017 | LOW | Socket address length / caller buffer | CONFIRMED CORRECTNESS AND USER-BUFFER OVERRUN DEFECT, FIXED; fails-first guest regression |
+| TIG-SEC-018 | LOW | Virtio MSI-X table bounds | CONFIRMED DEVICE-INPUT MEMORY-SAFETY DEFECT, FIXED; normal-path guest regression only |
 
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
@@ -302,6 +310,90 @@ kernel at the `MSG_CTRUNC` assertion (ctest: 63 checks, 3 failures); the fixed
 kernel passes 63/63. The pre-fix and post-fix commands and excerpts are in
 [`docs/evidence/scm-rights-and-inflate-fixes.md`](evidence/scm-rights-and-inflate-fixes.md).
 
+### TIG-SEC-016 — virtio-net truncated a legacy DMA address before the PFN shift
+
+**Classification: CONFIRMED DEFECT (HIGH if the DMA arena can be allocated
+above 4 GiB); FIXED WITH LIMITED VERIFICATION.** The legacy virtio queue
+address field is a 32-bit page frame number. `virtio_net` computed it as
+`(physical_address as u32) >> 12`: the cast to `u32` happens before the shift,
+so a DMA arena at or above 4 GiB wraps. At exactly 4 GiB the programmed PFN is
+zero; at 4 GiB plus an offset it aliases a different low physical page. The
+device could then DMA receive or transmit data into unrelated kernel memory.
+This is a latent memory-corruption defect, not an observed QEMU failure: the
+1 GiB test guest never allocates a DMA arena above 4 GiB. A high-memory machine
+or a guest with enough pressure to place the arena there would trigger it.
+
+**Fix.** The driver now owns the arena as a `DmaBuffer`, allocates it with
+`DmaBuffer::allocate_legacy(..., 1)` (which frees and retries if the extent is
+not wholly below 4 GiB), shifts the full `u64` address before narrowing, and
+checks the resulting PFN range. The receive/transmit descriptors and the queue
+reset path use the same owned arena. A failed device reset leaks the arena
+rather than allowing reuse while the device may still DMA.
+
+**Verification.** `cargo fmt --all -- --check` and
+`cargo check -p tiger-kernel --target x86_64-unknown-none` pass. The virtual
+network gate (`cargo xtask nettest --tcg --mem 1024`, 7 checks) passes with the
+new ownership and exercises the normal sub-4-GiB transmit/receive path. No
+high-physical-address regression was possible in the available 1 GiB QEMU
+configuration, so the >4 GiB trigger remains source-level evidence rather than
+a reproduced crash.
+
+### TIG-SEC-017 — socket address copy ignored the caller's capacity
+
+**Classification: CONFIRMED CORRECTNESS AND USER-BUFFER OVERRUN DEFECT, LOW.**
+`process::sockets::write_address()` always copied 16 bytes for an IPv4
+`sockaddr_in`. `accept`, `getsockname` and `getpeername` pass a value-result
+`socklen_t *`; a caller may provide a smaller buffer. The kernel read the
+length only to write the result back and ignored the input capacity, so a
+16-byte copy could run past the caller's buffer. The C library's `recvfrom`
+wrapper had the same shape: it passed the destination address straight to the
+kernel without consulting `*address_length`, then reported the full 16-byte
+length. The overrun stays inside the calling process's address space; no
+cross-process or kernel-memory write was demonstrated.
+
+**Fix.** `write_address()` now reads the caller's capacity before copying,
+requires at least the address family's two bytes, copies
+`min(16, capacity)` bytes, and still reports the full 16-byte length as POSIX
+requires. The `recvfrom` wrapper receives into a local full-size
+`sockaddr_in` and copies only the caller's capacity back. This also avoids
+touching the caller's address buffer when no capacity pointer was supplied.
+
+**Evidence and regression.** `nettest` now calls `getsockname` with an 8-byte
+address buffer followed by a 16-byte `0xa5` canary. On the pre-fix kernel the
+guest reported `FAIL sockname-capacity capacity=16 guard=damaged`,
+`SUMMARY fail=1`, and `NETTEST_STATUS=1`; the log is
+`build/nettest-sockname-prefix.log`. With the fixed kernel it reports
+`PASS sockname-capacity capacity=16 guard=intact`, `SUMMARY fail=0`, and
+`NETTEST_STATUS=0` (`build/nettest-sockname-fixed.log`). The raw
+`TIGER_SYS_RECVFROM` ABI still has no address-capacity argument, so a process
+issuing that syscall directly must supply a full 16-byte destination; the
+supported libc wrapper is protected. The missing ABI capacity argument is a
+remaining hardening limitation, not a reason to claim the syscall is safe for
+arbitrary callers.
+
+### TIG-SEC-018 — virtio MSI-X table bounds were not checked before programming entries
+
+**Classification: CONFIRMED DEVICE-INPUT MEMORY-SAFETY DEFECT, LOW.** Both
+virtio drivers trust device-supplied PCI MSI-X metadata. `virtio_net`
+programmed two table entries unconditionally; a function declaring a one-entry
+table received writes at `entry + 4`, past the mapped 16-byte entry, which can
+fault the kernel or modify adjacent MMIO. `virtio_blk` also added the
+untrusted table offset to the BAR base without a checked add, and its
+capability walk could read the table-offset register through a wrapped `u8`
+offset when the capability sat in the final configuration dword. These are
+malicious- or malformed-device reachability defects, not a user-process
+privilege boundary.
+
+**Fix.** `virtio_net` rejects tables with fewer than two entries before
+programming receive and transmit vectors. Both drivers reject a capability
+that cannot supply the required `cap + 4` read and use `checked_add` for the
+BAR-plus-offset address. Normal devices and the legacy INTx/polling fallbacks
+are unchanged.
+
+**Verification.** The virtual-network gate exercises the normal virtio-net
+MSI-X path; the boot disk exercises virtio-blk. No malformed MSI-X table
+fixture was available, so the malicious-device path is source-verified only.
+
 ### TIG-SEC-015 — a small decompression budget panicked in the tar inflater
 
 **Classification: CONFIRMED PANIC/DoS, LOW.** `tar::inflate_zlib()` used
@@ -334,8 +426,8 @@ suite passes 60/60.
 | Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
-| PCI / IOMMU / DMA | PARTIAL / BLOCKED | BAR/IRQ claims and read-only probes exist; no IOMMU isolation. Do not claim DMA isolation against malicious devices. |
-| Network / IPC | PARTIAL | smoltcp-backed stack; DNS parser has mutation tests and bounded lengths. TIG-SEC-014 fixes a descriptor-lifetime leak in `recvmsg`; full socket/TCP state, TCP timing, and the remaining `SCM_RIGHTS` matrix still need review. |
+| PCI / IOMMU / DMA | PARTIAL / BLOCKED | BAR/IRQ claims and read-only probes exist; TIG-SEC-016/018 bound virtio DMA PFNs and MSI-X table programming; no IOMMU isolation. Do not claim DMA isolation against malicious devices. |
+| Network / IPC | PARTIAL | smoltcp-backed stack; DNS parser has mutation tests and bounded lengths. TIG-SEC-014 fixes a descriptor-lifetime leak in `recvmsg`; TIG-SEC-016 bounds legacy virtio-net DMA addressing; TIG-SEC-017 fixes short socket-address buffers and is fails-first tested. TCP state/timing and the remaining `SCM_RIGHTS` matrix still need review. |
 | GUI / TigerGlass | PARTIAL | Surface geometry, stride, byte lengths and ownership checks; shared-surface TLB dirty marker added. No redesign; GUI fault attach timeout not resolved. |
 | Boot/firmware | NOT REVIEWED (full) | Limine handoff, ACPI/MADT/MCFG parsing and memory-map bounds are partially checked; no adversarial firmware image campaign. |
 | Firefox/SpiderMonkey | NOT REVIEWED | Not rebuilt or modified in this phase; existing validation unchanged. |
@@ -373,10 +465,23 @@ suite passes 60/60.
 | `cargo xtask smoke --tcg --mem 1024` | PASS: 94 checks, 0 failed; two boots and Notes persistence |
 | `cargo xtask smoke02 --tcg --mem 1024` | PASS: 150 checks, 0 failed; isolated apps and reboot persistence |
 | `cargo xtask interactions --tcg --mem 1024` | PASS: 114 checks, 0 failed; cross-window operations and reboot |
+| `cargo fmt --all -- --check` after TIG-SEC-016/017 | PASS |
+| `cargo check -p tiger-kernel --target x86_64-unknown-none` after TIG-SEC-016/017 | PASS |
+| `cargo xtask nettest --tcg --mem 1024` after TIG-SEC-016 | PASS: 7 checks, 0 failures; normal virtio-net DMA path |
+| Pre-fix `getsockname` capacity probe (TIG-SEC-017) | Expected FAIL: `sockname-capacity ... guard=damaged`, guest `SUMMARY fail=1`; evidence `build/nettest-sockname-prefix.log` |
+| `cargo xtask nettest --tcg --mem 1024` after TIG-SEC-017 | PASS: 7 checks, 0 failures; `sockname-capacity ... guard=intact`; evidence `build/nettest-sockname-fixed.log` |
+| `cargo fmt --all -- --check` and kernel check after TIG-SEC-018 | PASS |
+| `cargo xtask test` after TIG-SEC-016/017/018 | PASS: 560 host tests, 0 failures |
+| `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-016/017/018 | PASS: 63 checks, 0 failures, two boots; `fdpass` and Unix-socket tests retained |
+| `cargo xtask nettest --tcg --mem 1024` final after TIG-SEC-018 | PASS: 7 checks, 0 failures; `sockname-capacity ... guard=intact`; evidence `build/nettest-final-20261116.log` |
+| MSI-X malformed-table fixture | NOT RUN; source-level bounds only |
+| `cargo xtask dnstest --tcg --mem 1024` | BLOCKED before boot: initramfs 3380 KiB exceeds the 3328 KiB 128 MiB Limine budget; no DNS fixture result claimed. Evidence `build/dnstest-final-20261116.log` |
 
 Not run in this pass (coverage gap, not a pass): `ux`, `apps`, `sdk`,
-`nettest`/`dnstest`, `diskfull`, `disk-fault`, `gui-fault`, `bootlimit`,
-fault-injection suites, host fuzzers, and all physical-hardware validation. The
+`diskfull`, `disk-fault`, `gui-fault`, `bootlimit`, the SMP matrix, fault-injection
+suites, host fuzzers, and all physical-hardware validation. `dnstest` was
+attempted but blocked by the existing oversized initramfs budget before boot.
+The
 new `cargo xtask security` command is intended as the repeatable gate for the
 kernel/C/SMP tests above, not as proof that the unrun suites are clean. The
 GUI-fault attach-timeout flake was not reproduced or resolved in this pass.
@@ -401,5 +506,7 @@ acknowledgement defect is stress-tested. The preserved SMP crash still has no
 deterministic explanation, and one final `q35-smp2-user` boot failed the
 `distinct_cpus=2` requirement before an immediate rerun passed. Neither result
 is explained, so TigerOS is **not ready** to remove CPU-0 pinning or to claim
-general SMP safety. Disk space is exhausted to 3.5 GiB; broad fuzzing and the
-remaining full-system suites are blocked or deferred.
+general SMP safety. The bounded cache prune left 6.5 GiB free before validation
+and 4.2 GiB after the builds, enough for the focused gates above, but broad
+fuzzing and the remaining full-system suites were still not executed in this
+pass.

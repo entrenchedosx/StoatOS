@@ -1088,7 +1088,15 @@ fn msix_capability(pci: Pci) -> Option<(u8, usize)> {
         }
         let header = pci.read(pointer);
         if header & 0xff == 0x11 {
-            return Some((pointer, ((header >> 16) & 0x7ff) as usize + 1));
+            // The MSI-X table offset is read at `pointer + 4`; a capability
+            // in the last dword of configuration space would wrap the u8 and
+            // read an unrelated register. Leave such a device on the polling
+            // path instead of panicking or programming the wrong MMIO.
+            if pointer > 0xf8 {
+                return None;
+            }
+            let entries = (((header >> 16) & 0x7ff) as usize).checked_add(1)?;
+            return Some((pointer, entries));
         }
         pointer = ((header >> 8) & 0xfc) as u8;
     }
@@ -1125,7 +1133,8 @@ fn enable_msix(pci: Pci) -> bool {
     if base == 0 {
         return false;
     }
-    let Ok(mapped) = crate::memory::paging::map_mmio(base + offset, 16 * entries as u64) else { return false };
+    let Some(address) = base.checked_add(offset) else { return false };
+    let Ok(mapped) = crate::memory::paging::map_mmio(address, 16 * entries as u64) else { return false };
     let entry = mapped.as_u64() as *mut u32;
     // SAFETY: `entry` maps the device's MSI-X table, which has at least one
     // 16-byte entry (four 32-bit words); the entry is masked while rewritten.
