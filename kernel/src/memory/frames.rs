@@ -21,6 +21,29 @@ const FIRST_ALLOCATABLE_FRAME: usize = 256;
 static ALLOCATOR: Once<SpinLock<FrameBitmap<'static>>> = Once::new();
 static USABLE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// Frames freed while secondary CPUs are online are held here until a
+/// cross-CPU TLB shootdown has been acknowledged. A CPU can otherwise retain a
+/// stale translation to a frame that has already been handed to a new owner.
+/// The ring is fixed-size so the free path never allocates; if it fills, the
+/// frame is leaked rather than reused unsafely.
+const DEFERRED_FRAMES: usize = 16 * 1024;
+
+struct DeferredFrames {
+    frames: [Option<PhysFrame<Size4KiB>>; DEFERRED_FRAMES],
+    sequence: [u64; DEFERRED_FRAMES],
+    len: usize,
+    dropped: u64,
+}
+
+impl DeferredFrames {
+    const fn new() -> Self {
+        Self { frames: [None; DEFERRED_FRAMES], sequence: [0; DEFERRED_FRAMES], len: 0, dropped: 0 }
+    }
+}
+
+static DEFERRED: SpinLock<DeferredFrames> = SpinLock::new("frame-deferred", DeferredFrames::new());
+static DEFERRED_DROPPED_REPORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// Frame allocator statistics.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameStats {
@@ -170,6 +193,28 @@ pub fn alloc_contiguous(count: usize, align_frames: usize) -> Option<PhysFrame<S
 /// The caller must own `frame` (it came from this allocator), and no mapping or
 /// pointer may use it afterwards.
 pub unsafe fn free(frame: PhysFrame<Size4KiB>) {
+    if crate::process::smp_reclaim_deferred() {
+        let mut deferred = DEFERRED.lock();
+        if deferred.len == DEFERRED_FRAMES {
+            deferred.dropped += 1;
+            if !DEFERRED_DROPPED_REPORTED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+                crate::log::error!("frames", "deferred frame ring full; leaking frames until the next TLB drain");
+            }
+            return;
+        }
+        let index = deferred.len;
+        deferred.frames[index] = Some(frame);
+        deferred.sequence[index] = crate::arch::smp::tlb_epoch();
+        deferred.len += 1;
+        return;
+    }
+    // SAFETY: the caller transferred ownership of `frame`.
+    unsafe { free_now(frame) }
+}
+
+/// Frees a frame immediately. Only called with ownership of the frame and,
+/// while APs are online, only from the deferred drain after a TLB barrier.
+unsafe fn free_now(frame: PhysFrame<Size4KiB>) {
     let index = (frame.start_address().as_u64() / PAGE_SIZE) as usize;
     match allocator().lock().free_frame(index) {
         Ok(()) => {}
@@ -179,6 +224,55 @@ pub unsafe fn free(frame: PhysFrame<Size4KiB>) {
         Err(FreeError::OutOfRange) => {
             crate::log::error!("frames", "free of out-of-range frame {:#x}", frame.start_address());
         }
+    }
+}
+
+/// True when a frame is waiting for a cross-CPU TLB barrier.
+pub fn deferred_pending() -> bool {
+    DEFERRED.lock().len != 0
+}
+
+/// Invalidates other CPUs and releases frames queued before that shootdown.
+/// Called from the BSP timer, outside every scheduler/address-space lock. If an
+/// AP does not acknowledge, the frames stay queued for the next attempt.
+pub fn reclaim_deferred() {
+    let dirty = crate::arch::smp::take_tlb_dirty();
+    let pending = deferred_pending();
+    if !dirty && !pending {
+        return;
+    }
+    let online = crate::arch::smp::online_count() as usize;
+    if online <= 1 {
+        drain(u64::MAX);
+        return;
+    }
+    let acknowledged = crate::arch::smp::shootdown(0);
+    if acknowledged + 1 < online {
+        // Leave both the dirty bit and the frames queued for the next tick; an
+        // unresponsive CPU must not turn into unsafe frame reuse.
+        crate::arch::smp::mark_tlb_dirty();
+        return;
+    }
+    drain(crate::arch::smp::tlb_epoch());
+}
+
+fn drain(cutoff: u64) {
+    let mut deferred = DEFERRED.lock();
+    let mut index = 0;
+    while index < deferred.len {
+        if deferred.sequence[index] >= cutoff {
+            index += 1;
+            continue;
+        }
+        let frame = deferred.frames[index].take().expect("deferred frame");
+        deferred.len -= 1;
+        let last = deferred.len;
+        let moved = deferred.frames[last].take();
+        deferred.frames[index] = moved;
+        deferred.sequence[index] = deferred.sequence[last];
+        // SAFETY: the frame was queued by `free` and a TLB barrier covering it
+        // has been acknowledged by every online CPU.
+        unsafe { free_now(frame) }
     }
 }
 
@@ -211,6 +305,11 @@ pub unsafe fn reclaim(base: u64, length: u64) -> u64 {
             0
         }
     }
+}
+
+/// Frames currently waiting for a TLB barrier (diagnostics).
+pub fn deferred_count() -> usize {
+    DEFERRED.lock().len
 }
 
 /// Current allocator statistics.

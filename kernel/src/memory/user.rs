@@ -642,6 +642,7 @@ impl AddressSpace {
                 vma.prot = prot;
             }
         }
+        crate::arch::smp::mark_tlb_dirty();
         self.merge_adjacent();
         Ok(())
     }
@@ -1141,6 +1142,7 @@ impl AddressSpace {
         // Only the leaves are cleared: the VMA keeps the range reserved with its
         // protection, so the next touch commits a fresh zeroed page.
         self.free_pages(start, pages);
+        crate::arch::smp::mark_tlb_dirty();
         Ok(())
     }
 
@@ -1178,6 +1180,7 @@ impl AddressSpace {
             }
         }
         self.free_pages(start, pages);
+        crate::arch::smp::mark_tlb_dirty();
         self.vmas.retain(|vma| !(vma.start >= start && vma.end <= end));
         for object in released {
             shm::release_mapping(object);

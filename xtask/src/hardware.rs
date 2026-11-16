@@ -322,6 +322,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
         let first = if variant.smp_user_test { "smp-test: PASS" } else { "kernel: boot complete" };
         let mut log = wait_for(&mut child, &serial, first, Duration::from_secs(150))?;
         if variant.smp_user_test {
+            wait_for(&mut child, &serial, "smp-mem-test: PASS", Duration::from_secs(150))?;
             log = wait_for(&mut child, &serial, "kernel: boot complete", Duration::from_secs(150))?;
         }
         if usb_test {
@@ -419,6 +420,19 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                 "SMP workload produced real execution",
                 log.contains("iterations=") && !log.contains("smp-test: FAIL"),
                 "four CPU-bound threads ran to completion and joined".into(),
+            );
+            let mem_distinct = log
+                .lines()
+                .find(|line| line.contains("smp-mem-test: distinct_cpus="))
+                .and_then(|line| line.split("distinct_cpus=").nth(1))
+                .and_then(|tail| tail.split_whitespace().next())
+                .and_then(|value| value.parse::<usize>().ok());
+            check(
+                "concurrent page allocation and release",
+                log.contains("smp-mem-test: PASS")
+                    && log.contains("threads=4 rounds=600 errors=0")
+                    && mem_distinct.is_some_and(|cpus| cpus >= required),
+                format!("required {required} distinct CPUs, observed {mem_distinct:?}, 600 alloc/free rounds, no data errors"),
             );
         }
         if variant.require_ecam {
@@ -699,7 +713,7 @@ pub fn run(opts: &Options) -> Result<()> {
             &[],
             &[],
             Some("tigeros-smp-user.img"),
-            &[("/etc/startup-apps".to_string(), b"smp-test\n".to_vec())],
+            &[("/etc/startup-apps".to_string(), b"smp-test\nsmp-mem-test\n".to_vec())],
         )?)
     } else {
         None

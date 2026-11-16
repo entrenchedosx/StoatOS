@@ -86,12 +86,18 @@ real Ring 3 threads on every online CPU: **GUEST-VERIFIED** on QEMU.
   recorded `cpus=15` (all four logical CPUs), the aggregate result was
   `distinct_cpus=4 mask=15 threads=4`, and all four joins returned status 0.
   Aggregate iterations were 253,755,392–319,299,584 over repeated boots.
-* **Scheduling policy is deliberately bring-up safe.** Only `smp-test` is
-  unpinned. Every other user process, its threads and its forked children are
-  pinned to CPU 0, where the desktop compositor runs, because the shared-window
-  and driver paths are not yet audited for concurrent producers. This proves
-  real Ring 3 concurrency but does **not** claim arbitrary applications are
-  SMP-ready.
+* **Scheduling policy is deliberately bring-up safe.** Command-line and test
+  programs run unpinned; window-owning applications, their forked children and
+  kernel workers stay on CPU 0 with the desktop compositor, because shared
+  window surfaces and driver request paths are not yet audited for concurrent
+  producers. This proves real Ring 3 concurrency but does **not** claim the
+  graphical desktop is SMP-ready.
+* The four-thread `smp-mem-test` allocated, wrote, verified and released 600
+  private 4-page mappings while running on all four CPUs
+  (`distinct_cpus=4 mask=15 rounds=600 errors=0`). It also passed on two vCPUs
+  (`distinct_cpus=2 mask=3`). Every worker's data compared correctly after
+  reuse, so cross-CPU frame reclamation did not hand a page to a new owner
+  while another CPU still had a stale translation.
 * The same program on `q35-smp2-user` recorded `distinct_cpus=2 mask=3` with
   157,310,976–168,108,032 iterations. TCG numbers are a concurrency check, not
   a hardware benchmark.
@@ -107,13 +113,19 @@ PIT broadcasts a reschedule IPI to secondaries, which account local ticks and
 preempt on the same four-tick boundary. Process-address-space teardown waits
 for a TLB-shootdown acknowledgement from every online AP; an unresponsive AP
 makes the teardown leak rather than reclaim frames under a stale translation.
+After APs are online, freed frames are quarantined in a fixed 16,384-entry
+ring. The BSP timer broadcasts one shootdown when a mapping changed, waits for
+every online AP to acknowledge, and only then releases frames queued before
+that shootdown; a missing acknowledgement leaves the frames queued. Live
+`munmap`, `mprotect` and fixed remaps set the same dirty flag.
 
 Remaining SMP limits are real and are not hidden by the passing workload:
 
-* General user `mmap`/`munmap`/`mprotect` changes are not yet followed by a
-  synchronous shootdown; the teardown barrier covers address-space reclamation,
-  not every live mapping change. Mid-process frame reclamation therefore
-  remains **PARTIAL**.
+* Live mapping invalidation is bounded but not synchronous: another CPU can
+  retain a changed `mprotect` permission until the next timer-driven
+  shootdown (at most one tick). Frame reuse is protected by the quarantine,
+  but permission tightening does not yet force an immediate IPI from the
+  calling syscall. Mid-process mapping changes therefore remain **PARTIAL**.
 * System calls execute under the global scheduler lock. This preserves
   correctness but serialises kernel work; it is not a scalable per-CPU
   syscall design.

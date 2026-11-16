@@ -132,6 +132,7 @@ pub fn memory_report_text() -> String {
         frames.free_frames,
         frames.min_free_frames,
     );
+    text += &format!("frames_deferred_tlb={}\n", memory::frames::deferred_count());
     text += &format!(
         "kernel_heap_kib={heap_kib}\nkernel_heap_used_kib={}\nkernel_heap_peak_kib={}\nkernel_heap_failures={}\n",
         heap.used / KIB,
