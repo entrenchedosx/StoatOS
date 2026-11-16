@@ -1,14 +1,16 @@
 # TigerOS 3.1 — Phase 6 Security Audit
 
 **Status:** active audit, not a claim of completeness. The unexplained SMP
-corruption is **not** closed: a concrete teardown race was found and fixed, but
-the preserved failure has not been deterministically reproduced against the old
-code. Ordinary applications therefore remain pinned to CPU 0.
+corruption is **not** closed: a concrete teardown race and a separate TLB
+acknowledgement race were found and fixed, but the preserved failure has not
+been deterministically reproduced against the old code. Ordinary applications
+therefore remain pinned to CPU 0.
 
 **Baseline:** local `main` at `491116d2a902975ae3962de3df3470c3e909cfba`
 (the Phase 6 brief's reported `d555a58` was not the checked-out commit).
-Host free space was 3.9 GiB before and after this pass. No TigerWeb/TigerMC
-files, saved worlds, persistent images or physical disks were modified.
+Host free space was 3.9 GiB before this pass and 3.5 GiB after it. No
+TigerWeb/TigerMC files, saved worlds, persistent images or physical disks were
+modified by the audit commits.
 
 ## Findings
 
@@ -25,6 +27,7 @@ actually reproduced against the defective code.
 | TIG-SEC-005 | LOW | Page cache truncate/read interleaving | SUSPECTED; fixed defensively; no deterministic reproducer |
 | TIG-SEC-006 | LOW | GUI owner cleanup | CONFIRMED CORRECTNESS DEFECT, FIXED (introduced and caught in this pass) |
 | TIG-SEC-007 | — | Exact cause of preserved `q35-smp2-user` fault | BLOCKED / UNCONFIRMED |
+| TIG-SEC-008 | HIGH | Cross-CPU TLB acknowledgement | CONFIRMED CORRECTNESS DEFECT, FIXED; stress-verified; no deterministic pre-fix reproducer |
 
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
@@ -70,7 +73,8 @@ had the same omission when a shared surface was detached.
 
 **Fix.** Both paths now call `arch::smp::mark_tlb_dirty()`. Deferred data-frame
 reclamation already performs a bounded shootdown before reuse; the dirty bit
-also forces a shootdown for permission changes that free no frame.
+also forces a shootdown for permission changes that free no frame. TIG-SEC-008
+makes the acknowledgement itself sequence-stamped rather than counter-based.
 
 **Limitation.** The current barrier is timer-driven, not synchronous inside
 `mprotect`. With ordinary processes pinned to CPU 0 this is contained, but it
@@ -156,10 +160,41 @@ introduced and fixed in the same pass, not a pre-existing security finding.
 ### TIG-SEC-007 — preserved SMP fault is not fully explained
 
 The exact cause of the preserved `q35-smp2-user` fault remains **UNCONFIRMED**.
-The teardown race above is a real defect on the same path and is consistent
-with the evidence, but a deterministic old-code reproduction was not achieved.
-The conservative policy remains in force. Do not describe the SMP corruption
-investigation as complete.
+The teardown race and the TLB acknowledgement race below are real defects on the
+same path and are consistent with the evidence, but a deterministic old-code
+reproduction was not achieved. The conservative policy remains in force. Do not
+describe the SMP corruption investigation as complete.
+
+### TIG-SEC-008 — a stale TLB IPI could acknowledge a newer barrier
+
+**Classification: CONFIRMED CORRECTNESS DEFECT, HIGH.** Source evidence and the
+post-fix gate are in
+[`docs/evidence/tlb-ack-sequence.md`](evidence/tlb-ack-sequence.md). The old
+`shootdown()` recorded each AP's `tlb_acks` counter before sending an IPI, then
+waited for the counter to become greater than that snapshot. The counter is
+monotonic and not tied to a sequence. An IPI from an earlier barrier could
+increment it after the snapshot and be mistaken for acknowledgement of the new
+barrier. `housekeeping()` calls `shootdown(0)` with interrupts enabled and can
+be interrupted by the timer's `frames::reclaim_deferred()` shootdown, so two
+barriers can overlap on the same CPU; independent callers can also overlap.
+
+A false acknowledgement lets the caller free deferred frames while another CPU
+may still have a stale translation, which is the same class of failure as
+TIG-SEC-001. The preserved fault has not been tied to this race deterministically,
+so the finding is fixed and stress-verified rather than called the proven root
+cause of TIG-SEC-007.
+
+**Fix.** `shootdown()` publishes a sequence and waits for each CPU's
+`tlb_seen >= sequence`; `on_tlb_ipi()` stores the sequence only after `invlpg`
+and the CR3 reload. An old IPI cannot satisfy a new request. A timed-out
+barrier still leaves frames deferred; no unsafe reuse is introduced.
+
+**Verification.** `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024`
+passed the focused `q35-smp2-user` variant 1/1 after the change, and the full
+`cargo xtask smp --tcg --mem 1024` gate passed 6/6. Both included the concurrent
+page-allocation and process-group teardown checks with no kernel fault. No
+deterministic pre-fix sequence-race reproducer exists yet; that remains a
+coverage gap.
 
 ## Attack-surface coverage
 
@@ -187,8 +222,13 @@ investigation as complete.
 | `cargo xtask build` | PASS |
 | `cargo xtask test` | PASS: 558 host tests, 0 failures |
 | `cargo xtask security --tcg --mem 1024` | PASS: host tests + C suite 63/63 + SMP matrix 6/6, no kernel fault |
+| `cargo xtask security --tcg --mem 1024` after TIG-SEC-008 | PASS: 558 host tests, C suite 63/63, SMP matrix 6/6, no kernel fault |
+| `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-008 | PASS: 63 checks, 0 failures, two boots |
 | `cargo xtask ctest --tcg --mem 1024` | PASS on fixed kernel: 63 checks, 0 failures; two boots |
 | `cargo xtask ctest` against pre-fix `sigreturn` | Expected FAIL: 63 checks, 3 failures; child status 139. Evidence: `docs/evidence/sigreturn-regression-pre-fix.txt` |
+| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-008 | PASS: focused `q35-smp2-user` 1/1, no kernel fault |
+| `cargo xtask smp --tcg --mem 1024` after TIG-SEC-008 | PASS: full hardware gate 6/6, no kernel fault |
+| Pre-fix TIG-SEC-008 comparison | Five focused `q35-smp2-user` boots with the old counter ack: 5/5 PASS, no reproduction; attribution remains unconfirmed |
 | `cargo xtask smp --tcg --mem 1024` | PASS 6/6 variants |
 | Extra `q35-smp4-user` boots | 4/4 PASS after the fixes |
 | Extra `q35-smp2-user` boots | 3/3 PASS after the fixes |
@@ -218,8 +258,8 @@ that SMP is safe.
 ## Readiness assessment
 
 The confirmed `sigreturn` kernel-fault vector is fixed and has a real
-adversarial regression test. The process-teardown and remote-TLB defects found
-on the SMP path are fixed and stress-tested. The preserved SMP crash still has
-no deterministic explanation, so TigerOS is **not ready** to remove CPU-0
-pinning or to claim general SMP safety. Disk space is exhausted to 3.9 GiB;
-broad fuzzing and the remaining full-system suites are blocked or deferred.
+adversarial regression test. The process-teardown, remote-TLB and TLB
+acknowledgement defects found on the SMP path are fixed and stress-tested. The
+preserved SMP crash still has no deterministic explanation, so TigerOS is **not
+ready** to remove CPU-0 pinning or to claim general SMP safety. Disk space is exhausted to 3.5 GiB; broad fuzzing and the remaining full-system suites are
+blocked or deferred.
