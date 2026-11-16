@@ -331,6 +331,37 @@ static void test_cycles_are_collected(void)
     close(sv[1]);
 }
 
+/* A non-zero control length with a null control pointer is not a usable
+ * ancillary buffer. The received descriptor must be closed and reported with
+ * MSG_CTRUNC, not installed where the caller can never learn its number. */
+static void test_null_control_discards(void)
+{
+    long before = description_count();
+    CHECK(before > 0);
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+    int fd = open(FILE_PATH, O_RDONLY);
+    CHECK(fd >= 0);
+    int sent = fd;
+    CHECK(send_with_fd(sv[0], "N", 1, &sent, 1) == 1);
+    close(fd);
+
+    char byte = 0;
+    struct iovec iov = {.iov_base = &byte, .iov_len = 1};
+    struct msghdr message;
+    memset(&message, 0, sizeof message);
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = NULL;
+    message.msg_controllen = CMSG_SPACE(sizeof(int));
+    CHECK(recvmsg(sv[1], &message, 0) == 1 && byte == 'N');
+    CHECK((message.msg_flags & MSG_CTRUNC) != 0);
+    close(sv[0]);
+    close(sv[1]);
+    CHECK(description_count() == before);
+    printf("fdpass: null control buffer closes received descriptor\n");
+}
+
 /* recvmsg fails after the kernel has already installed the descriptor (the
  * control buffer is unwritable). The descriptor must not stay installed in a
  * process that was told the call failed (TOS-1.2-F3). */
@@ -409,6 +440,7 @@ int main(void)
     test_no_leak();
     test_plain_read_discards();
     test_cycles_are_collected();
+    test_null_control_discards();
     test_failed_recvmsg_leaves_nothing();
     test_received_descriptors_are_freed();
     printf("fdpass: PASS\n");
