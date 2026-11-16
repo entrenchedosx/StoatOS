@@ -54,6 +54,10 @@ struct Cpu {
     started_ms: AtomicU64,
     pings: AtomicU64,
     tlb_acks: AtomicU64,
+    /// Last TLB shootdown sequence this CPU finished. A monotonic ack counter
+    /// alone can mistake an old IPI for the acknowledgement of a newer
+    /// invalidation; the caller waits for this exact sequence instead.
+    tlb_seen: AtomicU64,
     ticks: AtomicU64,
 }
 
@@ -65,6 +69,7 @@ impl Cpu {
             started_ms: AtomicU64::new(0),
             pings: AtomicU64::new(0),
             tlb_acks: AtomicU64::new(0),
+            tlb_seen: AtomicU64::new(0),
             ticks: AtomicU64::new(0),
         }
     }
@@ -346,7 +351,12 @@ pub fn on_ipi() {
 /// sent; `invlpg` is safe for any canonical address, including one that is not
 /// currently mapped in this address space.
 pub fn on_tlb_ipi() {
+    // Read the payload and sequence before flushing. A newer shootdown may
+    // publish another page while this CPU is here; reloading CR3 below still
+    // discards the complete non-global TLB, so acknowledging the newer sequence
+    // is safe and cannot leave an older translation behind.
     let page = TLB_PAGE.load(Ordering::Acquire);
+    let sequence = TLB_SEQUENCE.load(Ordering::Acquire);
     if page != 0 {
         // SAFETY: executes on the interrupted CPU and invalidates one
         // translation. `invlpg` is safe for any canonical address.
@@ -362,6 +372,10 @@ pub fn on_tlb_ipi() {
     unsafe { Cr3::write(root, Cr3Flags::empty()) };
     let id = crate::arch::apic::local_id();
     if let Some(index) = index_for_apic(id) {
+        // Publish the completed sequence only after the invalidation. The
+        // caller uses an acquire load of this exact sequence, so an IPI from a
+        // previous shootdown cannot satisfy the new request.
+        CPUS[index].tlb_seen.store(sequence, Ordering::Release);
         CPUS[index].tlb_acks.fetch_add(1, Ordering::Release);
     }
     crate::arch::apic::eoi();
@@ -373,9 +387,9 @@ pub fn on_tlb_ipi() {
 /// must be flushed too when the change was made elsewhere.
 pub fn shootdown(addr: u64) -> usize {
     TLB_PAGE.store(addr, Ordering::Release);
-    TLB_SEQUENCE.fetch_add(1, Ordering::AcqRel);
+    let sequence = TLB_SEQUENCE.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     flush_local(addr);
-    shootdown_after_publish()
+    shootdown_after_publish(sequence)
 }
 
 /// Drops the calling CPU's translation for `addr`, or every non-global
@@ -408,38 +422,28 @@ pub fn take_tlb_dirty() -> bool {
     TLB_DIRTY.swap(false, Ordering::AcqRel)
 }
 
-fn shootdown_after_publish() -> usize {
+fn shootdown_after_publish(sequence: u64) -> usize {
     let mut targets = 0usize;
-    let mut before = [0u64; MAX_CPUS];
-    for (index, cpu) in CPUS.iter().enumerate().skip(1) {
+    for cpu in CPUS.iter().skip(1) {
         if !cpu.online.load(Ordering::Acquire) {
             continue;
         }
-        before[index] = cpu.tlb_acks.load(Ordering::Acquire);
         if crate::arch::apic::send_ipi(cpu.apic_id.load(Ordering::Acquire), VECTOR_SMP_TLB) {
             targets += 1;
         }
     }
     let mut deadline = crate::time::Deadline::after_ms(1_000);
     loop {
-        let acked = CPUS
-            .iter()
-            .enumerate()
-            .skip(1)
-            .all(|(index, cpu)| !cpu.online.load(Ordering::Acquire) || cpu.tlb_acks.load(Ordering::Acquire) > before[index]);
+        let acked = CPUS.iter().skip(1).all(|cpu| !cpu.online.load(Ordering::Acquire) || cpu.tlb_seen.load(Ordering::Acquire) >= sequence);
         if acked || deadline.expired() {
             break;
         }
         core::hint::spin_loop();
     }
-    let acked = CPUS
-        .iter()
-        .enumerate()
-        .skip(1)
-        .filter(|(index, cpu)| cpu.online.load(Ordering::Acquire) && cpu.tlb_acks.load(Ordering::Acquire) > before[*index])
-        .count();
+    let acked =
+        CPUS.iter().skip(1).filter(|cpu| cpu.online.load(Ordering::Acquire) && cpu.tlb_seen.load(Ordering::Acquire) >= sequence).count();
     if acked < targets {
-        crate::log::warn!("smp", "TLB shootdown {acked}/{targets} CPUs acknowledged");
+        crate::log::warn!("smp", "TLB shootdown {acked}/{targets} CPUs acknowledged sequence {sequence}");
     }
     acked
 }
