@@ -323,6 +323,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
         let mut log = wait_for(&mut child, &serial, first, Duration::from_secs(150))?;
         if variant.smp_user_test {
             wait_for(&mut child, &serial, "smp-mem-test: PASS", Duration::from_secs(150))?;
+            wait_for(&mut child, &serial, "smp-exit-test: PASS", Duration::from_secs(150))?;
             log = wait_for(&mut child, &serial, "kernel: boot complete", Duration::from_secs(150))?;
         }
         if usb_test {
@@ -433,6 +434,11 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                     && log.contains("threads=4 rounds=600 errors=0")
                     && mem_distinct.is_some_and(|cpus| cpus >= required),
                 format!("required {required} distinct CPUs, observed {mem_distinct:?}, 600 alloc/free rounds, no data errors"),
+            );
+            check(
+                "process-group teardown under concurrent exits",
+                log.contains("smp-exit-test: PASS rounds=40") && !log.contains("smp-exit-test: FAIL"),
+                "40 child groups each terminated while four Ring 3 workers could still be running".into(),
             );
         }
         if variant.require_ecam {
@@ -713,7 +719,7 @@ pub fn run(opts: &Options) -> Result<()> {
             &[],
             &[],
             Some("tigeros-smp-user.img"),
-            &[("/etc/startup-apps".to_string(), b"smp-test\nsmp-mem-test\n".to_vec())],
+            &[("/etc/startup-apps".to_string(), b"smp-test\nsmp-mem-test\nsmp-exit-test\n".to_vec())],
         )?)
     } else {
         None

@@ -51,10 +51,11 @@ emulated keyboard input: [TigerMC native scene](docs/images/tigermc-native.png).
 > [BROWSER_PORT.md](docs/BROWSER_PORT.md) lists exactly what stands in the way.
 > A partial TigerMC component executes real Horizon terrain code and exported world data in a Ring 3
 > process; the complete gameplay client still does not run. Multicore Ring 3
-> scheduling is guest-verified on QEMU with 2 and 4 vCPUs for the `smp-test`
-> and page-allocation stress workloads; command-line applications may use every
-> CPU, while window-owning applications remain pinned to CPU 0 while
-> desktop/driver SMP safety is audited. Tested only
+> scheduling is guest-verified on QEMU with 2 and 4 vCPUs for the `smp-test`,
+> page-allocation and process-teardown acceptance workloads. Those exact
+> trusted initramfs images are the only unpinned workloads; ordinary command-line
+> and window-owning applications, their forks and kernel workers remain pinned
+> to CPU 0 while the SMP corruption investigation is open. Tested only
 > under QEMU TCG: no physical-hardware, acceleration or crash-consistency claim.
 > See [status](docs/STATUS.md) and [validation](docs/VALIDATION.md).
 

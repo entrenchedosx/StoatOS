@@ -1115,6 +1115,9 @@ impl AddressSpace {
                 vma.prot = prot;
             }
         }
+        // The calling CPU was flushed above; every other CPU must drop its
+        // stale executable/writable translation before it can reuse it.
+        crate::arch::smp::mark_tlb_dirty();
         self.merge_adjacent();
         Ok(())
     }
@@ -1449,6 +1452,10 @@ impl AddressSpace {
                 }
             }
         }
+        // A process can have executed on another CPU before its window was
+        // detached. Do not leave that CPU with a translation to a released
+        // surface frame.
+        crate::arch::smp::mark_tlb_dirty();
     }
 
     /// Removes this space's mapping of `run` and drops its reference. Returns

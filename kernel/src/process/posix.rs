@@ -740,7 +740,11 @@ fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
     }
     let request = parse_spawn_request(s, leader, a[0], a[1], true)?;
     let SpawnRequest { path, name, argv, env, cwd, fds } = request;
-    let options = SpawnOptions { argv, env, cwd: cwd.clone(), fds, console_defaults: false, unpinned: false };
+    // A child inherits AP eligibility only from an already-unpinned trusted
+    // acceptance process. A user process cannot acquire it by choosing a path
+    // whose basename resembles a test binary.
+    let unpinned = s.tasks[leader].pinned_cpu.is_none();
+    let options = SpawnOptions { argv, env, cwd: cwd.clone(), fds, console_defaults: false, unpinned };
     s.defer_fs(
         i,
         Box::new(move || {

@@ -251,7 +251,15 @@ pub fn frame(id: CacheId, page: usize) -> Option<u64> {
 
 pub fn read(id: CacheId, output: &mut [u8], offset: u64) -> Option<usize> {
     let cache = CACHE.lock();
-    let file = cache.files.get(cache.index(id)?)?;
+    let index = cache.index(id)?;
+    let file = cache.files.get(index)?;
+    // A truncate/remove/rename claim owns the file's size transition. The
+    // VFS is authoritative while the claim is held; reading the old cache
+    // image here could return bytes beyond the new EOF. Falling through to
+    // the VFS makes the concurrent read observe one complete state.
+    if file.exclusive {
+        return None;
+    }
     let start = usize::try_from(offset).ok()?.min(file.size as usize);
     let count = output.len().min(file.size as usize - start);
     let mut done = 0;
