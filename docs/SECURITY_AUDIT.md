@@ -681,6 +681,10 @@ on the fixed tree. There is no deterministic interleaving reproducer that
 shows a frame being reused under a stale translation; the conclusion rests on
 the ordering in the allocator, timer and teardown paths.
 
+**Phase 9 audit commit.** The implementation and regression changes above are
+recorded in local commit `6a99624` on `main` (not pushed). The evidence logs
+named in this section are generated under `build/validation/`.
+
 ## Attack-surface coverage
 
 | Area | Status | Notes |
