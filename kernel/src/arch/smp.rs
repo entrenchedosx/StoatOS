@@ -77,6 +77,9 @@ static BSP_APIC_ID: AtomicU32 = AtomicU32::new(u32::MAX);
 static BSP_CR3: AtomicU64 = AtomicU64::new(0);
 static TLB_PAGE: AtomicU64 = AtomicU64::new(0);
 static TLB_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// A mapping permission or presence change needs a remote invalidation even
+/// when it does not free a frame (for example `mprotect`).
+static TLB_DIRTY: AtomicBool = AtomicBool::new(false);
 static START_LOCK: SpinLock<()> = SpinLock::new("smp-start", ());
 /// Set once the scheduler exists and an AP may enter it. Before this, an AP
 /// only services IPIs and halts; it never touches the task table.
@@ -364,13 +367,48 @@ pub fn on_tlb_ipi() {
     crate::arch::apic::eoi();
 }
 
-/// Invalidates `addr` on every online AP and waits, with a bound, for each one
-/// to acknowledge. The caller must already have invalidated its own CPU. No AP
-/// currently runs a user address space, so this is infrastructure plus a real
-/// delivery test; callers that change a *user* mapping have no AP readers yet.
+/// Invalidates `addr` on the calling CPU and every online AP, then waits with a
+/// bound for each AP to acknowledge. A zero address means the whole address
+/// space changed. APs can run the same address space, so the caller's own TLB
+/// must be flushed too when the change was made elsewhere.
 pub fn shootdown(addr: u64) -> usize {
     TLB_PAGE.store(addr, Ordering::Release);
     TLB_SEQUENCE.fetch_add(1, Ordering::AcqRel);
+    flush_local(addr);
+    shootdown_after_publish()
+}
+
+/// Drops the calling CPU's translation for `addr`, or every non-global
+/// translation when `addr` is zero.
+fn flush_local(addr: u64) {
+    if addr != 0 {
+        // SAFETY: `invlpg` invalidates one translation and is safe for any
+        // canonical address, mapped or not.
+        unsafe { core::arch::asm!("invlpg [{}]", in(reg) addr, options(nostack)) };
+    }
+    let root = Cr3::read().0;
+    // SAFETY: writing the active CR3 back is a TLB invalidation. Kernel
+    // mappings are global and therefore retained; user entries are dropped.
+    unsafe { Cr3::write(root, Cr3Flags::empty()) };
+}
+
+/// Current shootdown sequence. Frames queued at or after this value are not
+/// safe to release until the next barrier.
+pub fn tlb_epoch() -> u64 {
+    TLB_SEQUENCE.load(Ordering::Acquire)
+}
+
+/// Records that the current address space changed a translation on this CPU.
+/// The BSP timer turns this into one bounded broadcast and clears the flag.
+pub fn mark_tlb_dirty() {
+    TLB_DIRTY.store(true, Ordering::Release);
+}
+
+pub fn take_tlb_dirty() -> bool {
+    TLB_DIRTY.swap(false, Ordering::AcqRel)
+}
+
+fn shootdown_after_publish() -> usize {
     let mut targets = 0usize;
     let mut before = [0u64; MAX_CPUS];
     for (index, cpu) in CPUS.iter().enumerate().skip(1) {

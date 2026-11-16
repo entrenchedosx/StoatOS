@@ -754,11 +754,12 @@ impl Scheduler {
             released: false,
             runner: None,
             // The shared-window refcount, compositor flip protocol and input
-            // routing are still single-CPU code. Keep every window-owning
-            // application (and therefore its threads) on CPU 0, where the
-            // desktop compositor also runs, until those paths are audited for
-            // concurrent producers. Non-GUI workloads still use every CPU.
-            pinned_cpu: if options.unpinned { None } else { Some(0) },
+            // routing are still single-CPU code. Window-owning applications
+            // (and therefore their threads) stay on CPU 0 with the compositor.
+            // Command-line and test programs may use every CPU: their kernel
+            // work is serialised by the scheduler lock, and freed frames wait
+            // for a cross-CPU TLB barrier.
+            pinned_cpu: if options.unpinned || identity.is_none() { None } else { Some(0) },
             thread_slots: 1,
             live_threads: 1,
             tls_template,
@@ -1682,6 +1683,10 @@ pub fn wake_net(changed: bool) {
 
 pub fn on_timer(frame: &mut TrapFrame) {
     if ENABLED.load(Ordering::Acquire) {
+        // Frames freed by mapping changes are held until every online CPU has
+        // dropped the matching translation. The timer runs outside all
+        // address-space locks, so the bounded IPI wait is legal here.
+        crate::memory::frames::reclaim_deferred();
         if IN_IDLE[0].load(Ordering::Relaxed) || (!frame.is_user() && DESKTOP_IDLE.load(Ordering::Relaxed)) {
             IDLE_SAMPLES.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -1717,6 +1722,13 @@ pub fn ap_main(cpu: usize) -> ! {
     // SAFETY: `enter_cpu` installed the chosen task's CR3, FS base and FPU
     // state, and the frame is that task's saved context on its own stack.
     unsafe { crate::arch::idt::resume(&frame) }
+}
+
+/// Whether a freed frame must wait for a cross-CPU TLB barrier. True only once
+/// the scheduler is live and at least one AP is online; boot and single-CPU
+/// operation keep the immediate free path.
+pub fn smp_reclaim_deferred() -> bool {
+    ENABLED.load(Ordering::Acquire) && crate::arch::smp::online_count() > 1
 }
 
 /// Diagnostic: the PID currently executing on `cpu`, if the scheduler lock is
@@ -2421,6 +2433,12 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 {
                     s.tasks[leader].app_kind = Some(kind);
                     s.tasks[leader].had_window = true;
+                    // A process started as a command-line program may create
+                    // a window later. Once it owns a surface it joins the
+                    // compositor on CPU 0; subsequent scheduling obeys this.
+                    for task in s.tasks.iter_mut().filter(|task| task.pid == pid) {
+                        task.pinned_cpu = Some(0);
+                    }
                 }
                 result
             }

@@ -778,6 +778,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "gui-stress-child",
         "exhaust-test",
         "smp-test",
+        "smp-mem-test",
     ] {
         let path = target.join(KERNEL_TARGET).join(profile).join(name);
         if !path.is_file() {

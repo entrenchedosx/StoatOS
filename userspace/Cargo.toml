@@ -223,5 +223,11 @@ path = "src/smp_test.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "smp-mem-test"
+path = "src/smp_mem_test.rs"
+test = false
+bench = false
+
 [lints]
 workspace = true
