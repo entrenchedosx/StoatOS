@@ -14,8 +14,8 @@ const THREADS: usize = 4;
 // The workload must outlive at least one scheduler redistribution window. The
 // original 150 rounds could finish on the first AP before the BSP timer had a
 // chance to place a worker on CPU 0, making the test report
-// `distinct_cpus=1` even though the kernel was healthy. `smp-test` uses a
-// 500 ms CPU-bound window for the same reason.
+// `distinct_cpus=1` without exercising the intended second CPU. `smp-test`
+// uses a 500 ms CPU-bound window for the same reason.
 const ROUNDS: u64 = 600;
 const PAGES: usize = 4;
 
