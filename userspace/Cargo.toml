@@ -229,5 +229,17 @@ path = "src/smp_mem_test.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "smp-exit-test"
+path = "src/smp_exit_test.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "smp-exit-child"
+path = "src/smp_exit_child.rs"
+test = false
+bench = false
+
 [lints]
 workspace = true

@@ -543,7 +543,7 @@ impl Task {
     fn kernel(pid: u64, name: &str, frame: TrapFrame) -> Task {
         // Kernel workers share VFS, driver and heap state that was written for
         // one CPU. Keep them with the desktop; an AP only runs its own idle
-        // task unless an explicitly unpinned workload (smp-test) is ready.
+        // task unless an explicit SMP acceptance workload is ready.
         Task { pid, name: name.to_string(), frame: Some(frame), pinned_cpu: Some(0), ..Task::blank() }
     }
 }

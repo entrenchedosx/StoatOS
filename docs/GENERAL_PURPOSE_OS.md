@@ -86,12 +86,13 @@ real Ring 3 threads on every online CPU: **GUEST-VERIFIED** on QEMU.
   recorded `cpus=15` (all four logical CPUs), the aggregate result was
   `distinct_cpus=4 mask=15 threads=4`, and all four joins returned status 0.
   Aggregate iterations were 253,755,392–319,299,584 over repeated boots.
-* **Scheduling policy is deliberately bring-up safe.** Command-line and test
-  programs run unpinned; window-owning applications, their forked children and
-  kernel workers stay on CPU 0 with the desktop compositor, because shared
-  window surfaces and driver request paths are not yet audited for concurrent
-  producers. This proves real Ring 3 concurrency but does **not** claim the
-  graphical desktop is SMP-ready.
+* **Scheduling policy is deliberately bring-up safe.** Only the exact trusted
+  `/bin/smp-*.elf` acceptance images (and children of an already-unpinned
+  acceptance process) run unpinned. Ordinary command-line and window-owning
+  applications, their forked children and kernel workers stay on CPU 0 with the
+  desktop compositor, because the SMP corruption investigation and shared
+  window/driver concurrency audit remain open. This proves real Ring 3
+  concurrency but does **not** claim the graphical desktop is SMP-ready.
 * The four-thread `smp-mem-test` allocated, wrote, verified and released 600
   private 4-page mappings while running on all four CPUs
   (`distinct_cpus=4 mask=15 rounds=600 errors=0`). It also passed on two vCPUs
@@ -275,7 +276,7 @@ evidence, **not physical-hardware validation**.
 | Per-CPU state | GUEST-VERIFIED | per-CPU current task, idle task, APIC identity, online state, GDT/TSS/IST and boot stacks, FPU/SSE enablement, tick/ping/TLB counters in `CPUS[8]` | one shared run queue; no per-CPU run queues or work stealing |
 | Interprocessor interrupts | GUEST-VERIFIED | vectors `0x82`/`0x83`/`0x84`; targeted ping, TLB-shootdown and broadcast reschedule IPIs acknowledge on every online AP | bounded wait; an unresponsive AP causes teardown to defer reclamation rather than recover the CPU |
 | Cross-CPU TLB shootdown | PARTIAL | `smp::shootdown` publishes a page and waits for acknowledgement; process teardown uses a full-address-space barrier before freeing page tables, and defers reclamation if an AP misses the bound | not yet synchronous on every live `mmap`/`munmap`/`mprotect`; no per-page shootdown batching |
-| Multicore scheduling | GUEST-VERIFIED (acceptance workload), PARTIAL (general policy) | `kernel/src/process.rs`; `smp-test` ran four CPU-bound Ring 3 threads with `distinct_cpus=4` on `q35-smp4-user` and `distinct_cpus=2` on `q35-smp2-user`; `cargo xtask smp` passes 6/6 | only `smp-test` is unpinned; ordinary processes and forks remain on CPU 0 until GUI/driver concurrency is audited; one global run queue and global syscall lock; no native-hardware benchmark |
+| Multicore scheduling | GUEST-VERIFIED (acceptance workload), PARTIAL (general policy) | `kernel/src/process.rs`; `smp-test` ran four CPU-bound Ring 3 threads with `distinct_cpus=4` on `q35-smp4-user` and `distinct_cpus=2` on `q35-smp2-user`; `cargo xtask smp` passes 6/6 | only the trusted SMP acceptance binaries are unpinned; ordinary processes, forks and kernel workers remain on CPU 0 until the SMP corruption investigation and GUI/driver concurrency audit are complete; one global run queue and global syscall lock; no native-hardware benchmark |
 | Safe deferred work | PARTIAL | existing kernel threads and filesystem worker | no generalized workqueue API |
 
 ## Storage, installation and data safety

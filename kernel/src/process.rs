@@ -754,12 +754,13 @@ impl Scheduler {
             released: false,
             runner: None,
             // The shared-window refcount, compositor flip protocol and input
-            // routing are still single-CPU code. Window-owning applications
-            // (and therefore their threads) stay on CPU 0 with the compositor.
-            // Command-line and test programs may use every CPU: their kernel
-            // work is serialised by the scheduler lock, and freed frames wait
-            // for a cross-CPU TLB barrier.
-            pinned_cpu: if options.unpinned || identity.is_none() { None } else { Some(0) },
+            // routing are still single-CPU code. Until the SMP corruption
+            // investigation is conclusive, every ordinary process (including
+            // command-line programs and their forks) stays on CPU 0. The
+            // kernel sets `unpinned` only for trusted acceptance images or for
+            // children of an already-unpinned acceptance process; a filename
+            // chosen by a user cannot change this policy.
+            pinned_cpu: if options.unpinned { None } else { Some(0) },
             thread_slots: 1,
             live_threads: 1,
             tls_template,
@@ -1088,11 +1089,15 @@ impl Scheduler {
         if timer && self.tasks[old].user {
             self.tasks[old].preemptions += 1;
         }
-        self.tasks[old].runner = None;
         self.current[cpu] = next;
         self.tasks[next].runner = Some(cpu as u8);
         self.tasks[next].switches += 1;
         self.load_context(next);
+        // Keep `old` owned until this CPU has actually installed the next
+        // CR3. If the owner were cleared first, housekeeping could see a
+        // terminated group as unreferenced and free its page tables while
+        // this CPU was still walking them.
+        self.tasks[old].runner = None;
         *frame = self.tasks[next].frame.expect("runnable context");
         self.tasks[next].fx.restore();
     }
@@ -1163,7 +1168,12 @@ impl Scheduler {
     }
 
     fn group_alive(&self, pid: u64) -> bool {
-        self.tasks.iter().any(|t| t.user && t.pid == pid && !matches!(t.state, State::Terminated(_)))
+        // A task marked Terminated by another CPU can still be executing in
+        // this group's address space until its own context switch clears
+        // `runner`. Reclaiming the address space at that point frees page
+        // tables still installed in that CPU's CR3 and can corrupt an
+        // unrelated task after the frames are reused.
+        self.tasks.iter().any(|t| t.user && t.pid == pid && (!matches!(t.state, State::Terminated(_)) || t.runner.is_some()))
     }
 
     /// Ends every thread in a process. The leader keeps its address space in a
@@ -1179,6 +1189,9 @@ impl Scheduler {
         if self.tasks[leader].space.is_none() {
             return;
         }
+        // Capture the GUI kind before clearing every group task's authority.
+        // `owner_exit_with_status` needs it to remove the exited app's window.
+        let kind = self.tasks[leader].app_kind.filter(|_| !self.tasks[leader].had_window);
         self.tasks[leader].state = State::Terminated(status);
         self.tasks[leader].wait_signal = wait_signal;
         crate::log::info!(
@@ -1192,6 +1205,11 @@ impl Scheduler {
         for t in self.tasks.iter_mut().filter(|t| t.user && t.pid == pid) {
             t.state = State::Terminated(status);
             t.wait_signal = wait_signal;
+            // A sibling can still be in Ring 3 on another CPU until its next
+            // scheduling event. It must not retain the authority of a process
+            // that has already been declared dead.
+            t.caps = 0;
+            t.app_kind = None;
         }
         self.tasks[leader].live_threads = 0;
         self.tasks[leader].thread_slots = 0;
@@ -1206,7 +1224,6 @@ impl Scheduler {
             self.wake_io();
         }
         self.release_sockets();
-        let kind = self.tasks[leader].app_kind.filter(|_| !self.tasks[leader].had_window);
         crate::gui::owner_exit_with_status(pid, status, kind);
         for i in 0..self.tasks.len() {
             if self.tasks[i].user && self.tasks[i].pid == pid {
@@ -1500,10 +1517,9 @@ pub fn init() {
 pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
     let bytes = crate::fs::with(|vfs| vfs.read_file(path)).map_err(|_| "executable not found")?;
     let mut options = SpawnOptions::plain(path);
-    // The four-thread acceptance program is the only workload allowed on APs
-    // in this milestone. Everything else remains on the desktop's CPU until
-    // the shared GUI, driver and syscall paths are audited for concurrency.
-    options.unpinned = path.ends_with("/smp-test.elf");
+    // Only exact trusted initramfs paths may start unpinned. `spawn_path` is
+    // used by the kernel's startup list, not by a user-controlled filename.
+    options.unpinned = matches!(path, "/bin/smp-test.elf" | "/bin/smp-mem-test.elf" | "/bin/smp-exit-test.elf");
     let mut s = SCHEDULER.expect("scheduler").lock();
     let parent = s.tasks[s.current()].pid;
     s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, options)
@@ -2203,6 +2219,16 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     let mut s = SCHEDULER.expect("scheduler").lock();
     let i = s.current();
     assert!(i != 0);
+    // A sibling may reach the syscall gate after another CPU terminated its
+    // process group. Do not let it execute one more privileged operation.
+    // Sibling tasks intentionally have no `space` of their own, so the live
+    // address space belongs to the leader.
+    let group_space = s.leader_index(i).and_then(|leader| s.tasks[leader].space.as_ref()).is_some();
+    if matches!(s.tasks[i].state, State::Terminated(_)) || !group_space {
+        frame.rax = (-3i64) as u64;
+        s.switch(frame, false);
+        return;
+    }
     // A trap that re-executes after a blocked call starts from a clean slate.
     s.tasks[i].restart_syscall = false;
     let Some(leader) = s.leader_index(i) else {
@@ -3033,6 +3059,10 @@ pub fn housekeeping() {
             else {
                 break;
             };
+            // The owner check above must hold when the space is detached, not
+            // only when the group was selected. Otherwise a CPU that has not
+            // yet switched away can still walk freed page tables.
+            assert!(s.tasks.iter().all(|t| !(t.user && t.pid == pid && t.runner.is_some())));
             let Some(t) = s.tasks.iter_mut().find(|t| t.leader && t.pid == pid) else { break };
             let space = t.space.take().expect("space checked above");
             let frames = space.frame_count();

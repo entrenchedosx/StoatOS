@@ -76,6 +76,7 @@ COMMANDS:
     firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
     hardware    Boot ACPI/PCI discovery on q35 and pc QEMU models with multiple CPU counts (--tcg, --mem)
     smp         Focused SMP gate: single-CPU fallback plus 2- and 4-vCPU AP startup/IPI runs (--tcg, --mem)
+    security    Host tests, C pointer/signal/containment tests and the SMP matrix in one gate (--tcg, --mem)
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
@@ -255,6 +256,26 @@ fn real_main() -> Result<()> {
             data_mib: opts.data_mib.unwrap_or(128),
             only: None,
         }),
+        "security" => {
+            test()?;
+            ctest::run(&ctest::Options {
+                release: opts.release,
+                tcg: opts.tcg,
+                memory_mib: opts.memory_mib.unwrap_or(1024),
+                data_mib: opts.data_mib.unwrap_or(128),
+            })?;
+            hardware::run(&hardware::Options {
+                tcg: opts.tcg,
+                memory_mib: opts.memory_mib.unwrap_or(1024),
+                data_mib: opts.data_mib.unwrap_or(128),
+                only: Some(
+                    ["q35-smp1", "q35-smp4", "pc-smp2", "q35-ioapic-intx-smp2", "q35-smp2-user", "q35-smp4-user"]
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect(),
+                ),
+            })
+        }
         "smp" => hardware::run(&hardware::Options {
             tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(512),
@@ -779,6 +800,8 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "exhaust-test",
         "smp-test",
         "smp-mem-test",
+        "smp-exit-test",
+        "smp-exit-child",
     ] {
         let path = target.join(KERNEL_TARGET).join(profile).join(name);
         if !path.is_file() {

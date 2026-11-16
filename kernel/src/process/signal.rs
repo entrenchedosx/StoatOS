@@ -570,16 +570,23 @@ pub fn sigreturn(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Resul
     if saved.frame.cs != u64::from(user_cs) || saved.frame.ss != u64::from(user_ss) || !saved.frame.is_user() {
         return Err(-22); // a frame can never restore a Ring 0 selector
     }
-    if saved.frame.rip >= USER_END || !space.is_executable(saved.frame.rip) {
-        return Err(-22);
-    }
-    if saved.frame.rsp >= USER_END {
+    if saved.frame.rip >= USER_END || !space.is_executable(saved.frame.rip) || saved.frame.rsp >= USER_END {
         return Err(-22);
     }
     let mut restored = saved.frame;
     // A SA_SIGINFO handler may change registers (for example to resume at a
-    // recovery PC); apply the user-visible context before revalidating it.
+    // recovery PC). Apply those edits before checking the values that iretq
+    // will load: the saved frame above is only the pre-handler context, while
+    // the handler-controlled ucontext is what is about to become live.
     saved.ucontext.apply(&mut restored);
+    if restored.cs != u64::from(user_cs)
+        || restored.ss != u64::from(user_ss)
+        || !restored.is_user()
+        || restored.rip >= USER_END
+        || restored.rsp >= USER_END
+    {
+        return Err(-22);
+    }
     // Keep only arithmetic and condition flags: IOPL, NT, VM, AC, RF and TF are
     // never taken from a user frame.
     restored.rflags = 0x202 | (restored.rflags & 0x8d5);

@@ -331,6 +331,36 @@ static void check_register_restore(void)
     signal(SIGUSR1, SIG_DFL);
 }
 
+/* A SA_SIGINFO handler may edit its ucontext_t. Editing RIP to a noncanonical
+ * value must not make the kernel load that value with iretq from Ring 0: the
+ * child should die in user mode while the parent and the kernel keep running. */
+static void hostile_sigreturn_handler(int number, siginfo_t *info, void *context)
+{
+    (void)number;
+    (void)info;
+    ucontext_t *uc = context;
+    uc->uc_mcontext.gregs[REG_RIP] = 0x8000000000000000UL;
+}
+
+static void check_hostile_sigreturn(void)
+{
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        struct sigaction action = {0};
+        action.sa_sigaction = hostile_sigreturn_handler;
+        action.sa_flags = SA_SIGINFO | SA_NODEFER;
+        if (sigaction(SIGUSR2, &action, NULL) != 0) {
+            _exit(10);
+        }
+        raise(SIGUSR2);
+        _exit(11); /* sigreturn must not resume this process at the forged RIP */
+    }
+    int status = 0;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status)); /* contained as a user fault, not a kernel panic */
+}
+
 static void check_child_exit_signal(void)
 {
     signal(SIGCHLD, record);
@@ -363,6 +393,7 @@ int main(int argc, char **argv)
     check_altstack();
     check_fault_handler();
     check_register_restore();
+    check_hostile_sigreturn();
     check_child_exit_signal();
     printf("sigtest PASS handlers, masks, SA_SIGINFO, SIGSEGV repair, SIGCHLD, fault addresses, altstack\n");
     return 0;
