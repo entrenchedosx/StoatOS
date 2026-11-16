@@ -19,7 +19,6 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU64, Ordering};
 
 use smoltcp::iface::{Config as IfaceConfig, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
@@ -48,8 +47,6 @@ const IPPROTO_TCP: u64 = 6;
 const IPPROTO_UDP: u64 = 17;
 
 static NET: Once<crate::sync::SpinLock<Option<Network>>> = Once::new();
-/// Identifies the DNS query id sequence without a random-number dependency.
-static DNS_SEED: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
 /// Interface state shown by `ip`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,12 +224,34 @@ struct DnsState {
     cache: [Option<DnsCacheEntry>; DNS_CACHE],
     pending: Option<DnsPending>,
     last_error: Option<(i64, u64)>,
-    next_id: u16,
+    /// Per-boot state for transaction ids and source ports. It is seeded from the kernel CSPRNG
+    /// when that is ready and from boot timing otherwise, so it is never a fixed compile-time
+    /// sequence that an off-path attacker can predict from a previous boot.
+    random: u64,
 }
 
-impl Default for DnsState {
-    fn default() -> Self {
-        Self { cache: core::array::from_fn(|_| None), pending: None, last_error: None, next_id: 1 }
+impl DnsState {
+    fn new() -> Self {
+        let mut bytes = [0u8; 8];
+        let mut seed = if crate::random::fill(&mut bytes).is_ok() {
+            u64::from_le_bytes(bytes)
+        } else {
+            crate::time::tsc_now() ^ crate::time::uptime_ms() ^ (&bytes as *const _ as u64)
+        };
+        if seed == 0 {
+            seed = 0x9e37_79b9_7f4a_7c15;
+        }
+        Self { cache: core::array::from_fn(|_| None), pending: None, last_error: None, random: seed }
+    }
+
+    /// SplitMix64: cheap, non-repeating output for DNS ids and source ports. This is not used as a
+    /// cryptographic primitive on its own; its state starts from the kernel CSPRNG per boot.
+    fn next_random(&mut self) -> u64 {
+        self.random = self.random.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut value = self.random;
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        value ^ (value >> 31)
     }
 }
 
@@ -267,7 +286,7 @@ impl Network {
             entries: core::array::from_fn(|_| None),
             generations: [0; MAX_SOCKETS],
             config: ConfigState::default(),
-            dns: DnsState::default(),
+            dns: DnsState::new(),
             next_port: 49152,
             mac,
             link_up: true,
@@ -1018,17 +1037,27 @@ impl Network {
         if name.is_empty() || name.len() > dns::MAX_NAME {
             return Err(EINVAL);
         }
-        let id = self.dns.next_id;
-        self.dns.next_id = self.dns.next_id.wrapping_add(1).max(1);
+        let random = self.dns.next_random();
+        let id = (random >> 32) as u16;
         let mut query = [0u8; dns::MAX_PACKET];
         let length = dns::build_query(id, name, &mut query).ok_or(EINVAL)?;
-        let socket = udp::Socket::new(
+        let mut socket = udp::Socket::new(
             udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 2], vec![0u8; 1500]),
             udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 2], vec![0u8; 1500]),
         );
-        let mut socket = socket;
-        let port = 40000 + (DNS_SEED.fetch_add(1, Ordering::Relaxed) % 20000) as u16;
-        socket.bind(IpListenEndpoint { addr: None, port }).map_err(|_| EADDRINUSE)?;
+        // A random source port in the ephemeral range, retried if another socket owns it. The
+        // transaction id and port together are the anti-spoofing nonce; neither may be sequential.
+        let mut bound = false;
+        for _ in 0..8 {
+            let port = 49152 + (self.dns.next_random() as u16 & 0x3fff);
+            if socket.bind(IpListenEndpoint { addr: None, port }).is_ok() {
+                bound = true;
+                break;
+            }
+        }
+        if !bound {
+            return Err(EADDRINUSE);
+        }
         socket.send_slice(&query[..length], IpEndpoint::new(IpAddress::Ipv4(server), self.config.dns_port)).map_err(|_| ENETUNREACH)?;
         let handle = self.sockets.add(socket);
         let mut stored = [0u8; dns::MAX_NAME + 1];
@@ -1041,6 +1070,10 @@ impl Network {
     fn dns_tick(&mut self) -> bool {
         let Some(pending) = self.dns.pending.as_ref() else { return false };
         let (handle, id, sent, sends) = (pending.handle, pending.id, pending.started_ms, pending.sends);
+        let mut name_buffer = [0u8; dns::MAX_NAME + 1];
+        let name_len = pending.name_len;
+        name_buffer[..name_len].copy_from_slice(&pending.name[..name_len]);
+        let query_name = core::str::from_utf8(&name_buffer[..name_len]).unwrap_or("");
         let now = crate::time::uptime_ms();
         let mut answer = None;
         let mut failure = None;
@@ -1059,7 +1092,7 @@ impl Network {
                         if !from_server {
                             continue;
                         }
-                        match dns::classify(id, &buffer[..length]) {
+                        match dns::classify_for(id, Some(query_name), &buffer[..length]) {
                             dns::Reply::Answer(parsed) => {
                                 answer = Some(parsed);
                                 break;
@@ -1140,7 +1173,7 @@ impl Network {
                 Some(dns::DnsError::Server(5)) => ECONNREFUSED,
                 Some(dns::DnsError::Server(_)) => EIO,
                 Some(dns::DnsError::NoAnswer) => ENOENT,
-                Some(dns::DnsError::WrongId) | Some(dns::DnsError::Malformed) => EIO,
+                Some(dns::DnsError::WrongId) | Some(dns::DnsError::WrongName) | Some(dns::DnsError::Malformed) => EIO,
                 None => ETIMEDOUT,
             };
             self.dns.last_error = Some((code, now));
