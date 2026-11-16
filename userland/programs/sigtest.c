@@ -331,15 +331,24 @@ static void check_register_restore(void)
     signal(SIGUSR1, SIG_DFL);
 }
 
-/* A SA_SIGINFO handler may edit its ucontext_t. Editing RIP to a noncanonical
- * value must not make the kernel load that value with iretq from Ring 0: the
- * child should die in user mode while the parent and the kernel keep running. */
+/* A SA_SIGINFO handler may edit its ucontext_t. A kernel RSP cannot be
+ * resumed at CPL3: the fixed kernel rejects it with EINVAL, so the child dies
+ * at the kernel-supplied trampoline with SIGILL. The old kernel validated only
+ * the pre-handler frame, accepted the forged stack, and iretq returned to Ring
+ * 3 with a kernel stack pointer; the first stack access was a SIGSEGV. */
 static void hostile_sigreturn_handler(int number, siginfo_t *info, void *context)
 {
     (void)number;
     (void)info;
+    /* Prevent a second delivery from creating another frame before the forged
+     * context is returned; old kernels therefore reach the forged stack. */
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR2);
+    (void)sigprocmask(SIG_BLOCK, &block, NULL);
+    (void)signal(SIGUSR2, SIG_IGN);
     ucontext_t *uc = context;
-    uc->uc_mcontext.gregs[REG_RIP] = 0x8000000000000000UL;
+    uc->uc_mcontext.gregs[REG_RSP] = (long)0xfffffffffffff000ULL;
 }
 
 static void check_hostile_sigreturn(void)
@@ -354,11 +363,11 @@ static void check_hostile_sigreturn(void)
             _exit(10);
         }
         raise(SIGUSR2);
-        _exit(11); /* sigreturn must not resume this process at the forged RIP */
+        _exit(11); /* sigreturn must not resume this process with the forged context */
     }
     int status = 0;
     CHECK(waitpid(child, &status, 0) == child);
-    CHECK(WIFSIGNALED(status)); /* contained as a user fault, not a kernel panic */
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGILL);
 }
 
 static void check_child_exit_signal(void)

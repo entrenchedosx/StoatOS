@@ -583,6 +583,7 @@ pub fn sigreturn(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Resul
         || restored.ss != u64::from(user_ss)
         || !restored.is_user()
         || restored.rip >= USER_END
+        || !space.is_executable(restored.rip)
         || restored.rsp >= USER_END
     {
         return Err(-22);
