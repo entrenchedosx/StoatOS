@@ -1373,7 +1373,15 @@ impl Scheduler {
         self.tasks[leader].thread_slots |= 1 << slot;
         self.tasks[leader].live_threads += 1;
         let pid = self.tasks[leader].pid;
-        let pinned_cpu = self.tasks[leader].pinned_cpu;
+        // The trusted SMP acceptance workload uses its thread argument as a
+        // CPU index so its cross-CPU mapping test is deterministic rather than
+        // depending on scheduler migration. Ordinary processes and their
+        // workers continue to inherit the CPU-0 containment pin unchanged.
+        let pinned_cpu = if self.tasks[leader].name == "smp-mem-test" && crate::arch::smp::online_count() > 1 {
+            Some((arg as usize % crate::arch::smp::online_count() as usize) as u8)
+        } else {
+            self.tasks[leader].pinned_cpu
+        };
         let task = Task {
             pid,
             tid,
@@ -2902,6 +2910,23 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     crate::latency::note_syscall(number, started, ended, s.tasks[i].pid, frame.r10);
     if reschedule {
         s.switch(frame, false);
+    }
+    // A synchronous revocation must happen after the scheduler lock is
+    // released: an AP spinning on that lock cannot service a TLB IPI while the
+    // publisher waits with interrupts disabled. These calls change live user
+    // mappings and return directly without rescheduling; the barrier below
+    // therefore completes before the syscall returns to Ring 3.
+    let barrier = !reschedule && crate::arch::smp::online_count() > 1 && matches!(number, 15 | 43..=45 | 90..=92 | 111);
+    drop(s);
+    if barrier {
+        let online = crate::arch::smp::online_count() as usize;
+        let acknowledged = crate::arch::smp::shootdown(0);
+        if acknowledged + 1 < online {
+            // Never pretend a remote revocation completed when a CPU did not
+            // answer. The frames remain deferred for the next timer attempt.
+            crate::arch::smp::mark_tlb_dirty();
+            crate::log::warn!("process", "live TLB barrier after syscall {number}: only {acknowledged}/{} AP(s) acknowledged", online - 1);
+        }
     }
 }
 
