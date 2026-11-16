@@ -21,6 +21,8 @@ use crate::arch;
 pub fn run() {
     frame_allocator();
     page_mapper();
+    cow_teardown();
+    file_mapping_quota();
     kernel_protections();
     kernel_heap();
     crate::log::info!("selftest", "memory: all self-tests passed");
@@ -70,6 +72,39 @@ fn frame_allocator() {
     // SAFETY: frame is owned; no references remain.
     unsafe { frames::free(clean) };
     crate::log::info!("selftest", "frames: ok ({} allocations, contiguous 2 MiB, zeroing)", N);
+}
+
+/// A COW frame is shared by an address space and every fork that inherited
+/// it. Only when both sides are gone may the frame be returned to the frame
+/// allocator. This catches a reference count that reaches zero while the
+/// physical frame is leaked.
+fn cow_teardown() {
+    let before = frames::stats().free_frames;
+    let kernel_root = x86_64::registers::control::Cr3::read().0.start_address().as_u64();
+    let mut parent = super::user::AddressSpace::new(kernel_root).expect("COW test: parent address space");
+    parent.map(0x4000_0000, 1, true, false).expect("COW test: parent data page");
+    let child = parent.fork_copy().expect("COW test: fork");
+    drop(child);
+    drop(parent);
+    let after = frames::stats().free_frames;
+    assert_eq!(after, before, "COW teardown leaked {} frame(s)", before.saturating_sub(after));
+    crate::log::info!("selftest", "cow: ok (last fork reference returns its frames)");
+}
+
+/// File-backed private mappings must honor the per-process frame quota. The
+/// second page exceeding the quota also exercises rollback of the first page
+/// and of the VMA reserved for the whole mapping.
+fn file_mapping_quota() {
+    let kernel_root = x86_64::registers::control::Cr3::read().0.start_address().as_u64();
+    let mut space = super::user::AddressSpace::new(kernel_root).expect("quota test: address space");
+    let committed = space.committed_frames();
+    space.set_frame_quota(committed + 1);
+    let bytes = [0u8; super::user::PAGE as usize * 2];
+    let result = space.map_file_contents(2, super::user::Prot::RW, &bytes);
+    assert!(result.is_err(), "file mapping bypassed the frame quota");
+    assert_eq!(space.committed_frames(), committed, "failed file mapping leaked frames");
+    drop(space);
+    crate::log::info!("selftest", "cow: ok (file mapping quota and rollback)");
 }
 
 fn page_mapper() {

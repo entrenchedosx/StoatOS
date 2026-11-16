@@ -922,8 +922,26 @@ impl AddressSpace {
         let start = self.reserve_kind(pages, prot, VmaKind::File, true)?;
         let before = self.data_frames.get();
         for index in 0..pages {
+            // A file-backed mapping is still private committed memory and must
+            // obey the same sandbox frame quota as an anonymous mapping. A
+            // failed allocation rolls back the whole mapping, not just the
+            // current page, so a failed mmap cannot leak a VMA or frames.
+            if !self.within_quota() {
+                self.free_pages(start, index);
+                self.data_frames.set(before);
+                self.vmas.retain(|vma| vma.start != start);
+                return Err("process memory quota exhausted");
+            }
             let virt = start + index * PAGE;
-            let frame = frames::alloc_user_zeroed().ok_or("out of user frames")?;
+            let frame = match frames::alloc_user_zeroed() {
+                Some(frame) => frame,
+                None => {
+                    self.free_pages(start, index);
+                    self.data_frames.set(before);
+                    self.vmas.retain(|vma| vma.start != start);
+                    return Err("out of user frames");
+                }
+            };
             let phys = frame.start_address().as_u64();
             let from = (index * PAGE) as usize;
             let to = ((index + 1) * PAGE) as usize;
@@ -968,7 +986,14 @@ impl AddressSpace {
                         // SAFETY: a private frame this space installed. A COW
                         // frame is freed only when no other fork holds it.
                         let last = if value & COW != 0 {
-                            cow_release(phys)
+                            let last = cow_release(phys);
+                            if last {
+                                // SAFETY: this was the last COW reference and the
+                                // leaf no longer points at the frame. Return the
+                                // frame instead of only adjusting accounting.
+                                unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(phys))) };
+                            }
+                            last
                         } else {
                             // SAFETY: this space owns the non-COW private frame
                             // and has just removed the only PTE that referenced it.
@@ -1540,7 +1565,14 @@ impl AddressSpace {
                 // SAFETY: shared mappings were detached before this walk. A
                 // private COW frame is freed after the last fork drops it.
                 let last = if value & COW != 0 {
-                    cow_release(phys)
+                    let last = cow_release(phys);
+                    if last {
+                        // SAFETY: the last COW reference is gone and the leaf
+                        // was detached from this dying address space. Return
+                        // the frame that the reference had been keeping alive.
+                        unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(phys))) };
+                    }
+                    last
                 } else {
                     // SAFETY: the leaf was detached from this dying space and
                     // no other mapping references the private frame.

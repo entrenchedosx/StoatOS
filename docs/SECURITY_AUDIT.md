@@ -4,7 +4,9 @@
 corruption is **not** closed: a concrete teardown race and a separate TLB
 acknowledgement race were found and fixed, but the preserved failure has not
 been deterministically reproduced against the old code. Ordinary applications
-therefore remain pinned to CPU 0.
+therefore remain pinned to CPU 0. A last-COW-reference frame leak, a private
+file-mapping sandbox quota bypass, a deferred-I/O offset error and two
+device-input arithmetic defects were also found and fixed in this pass.
 
 **Baseline:** local `main` at `491116d2a902975ae3962de3df3470c3e909cfba`
 (the Phase 6 brief's reported `d555a58` was not the checked-out commit).
@@ -28,6 +30,11 @@ actually reproduced against the defective code.
 | TIG-SEC-006 | LOW | GUI owner cleanup | CONFIRMED CORRECTNESS DEFECT, FIXED (introduced and caught in this pass) |
 | TIG-SEC-007 | — | Exact cause of preserved `q35-smp2-user` fault | BLOCKED / UNCONFIRMED |
 | TIG-SEC-008 | HIGH | Cross-CPU TLB acknowledgement | CONFIRMED CORRECTNESS DEFECT, FIXED; stress-verified; no deterministic pre-fix reproducer |
+| TIG-SEC-009 | MEDIUM | Last COW reference / address-space teardown | CONFIRMED RESOURCE-LIFETIME DEFECT, FIXED; boot regression |
+| TIG-SEC-010 | MEDIUM | Private file mapping / sandbox frame quota | CONFIRMED QUOTA BYPASS AND ROLLBACK DEFECT, FIXED; boot regression |
+| TIG-SEC-011 | LOW | Deferred file read result delivery | CONFIRMED CORRECTNESS DEFECT, FIXED; source-level only |
+| TIG-SEC-012 | LOW | NVMe `CAP.MQES` arithmetic | CONFIRMED DEVICE-INPUT OVERFLOW, FIXED; no malicious-controller test |
+| TIG-SEC-013 | LOW | Snapshot bank capacity arithmetic | CONFIRMED DEVICE-INPUT OVERFLOW, FIXED; host regression |
 
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
@@ -192,9 +199,78 @@ barrier still leaves frames deferred; no unsafe reuse is introduced.
 **Verification.** `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024`
 passed the focused `q35-smp2-user` variant 1/1 after the change, and the full
 `cargo xtask smp --tcg --mem 1024` gate passed 6/6. Both included the concurrent
-page-allocation and process-group teardown checks with no kernel fault. No
-deterministic pre-fix sequence-race reproducer exists yet; that remains a
+page-allocation and process-group teardown checks with no kernel fault. No deterministic pre-fix sequence-race reproducer exists yet; that remains a
 coverage gap.
+
+### TIG-SEC-009 — the last COW reference leaked its physical frame
+
+**Classification: CONFIRMED RESOURCE-LIFETIME DEFECT, MEDIUM.** `cow_release()`
+removes a frame's reference entry and returns `true` when the count reaches
+zero. Both `free_pages()` (used by `munmap`, `MADV_DONTNEED`, `MAP_FIXED`
+replacement and rollback) and `release_table()` (the final address-space walk)
+used that return value only to decrement `USER_FRAMES`; neither returned the
+frame to the allocator. The non-COW branch did free its frame. A process whose
+private page was still COW at its last teardown therefore leaked that physical
+page permanently. The PTE had already been cleared and the COW reference count
+was zero, so this is a leak rather than a use-after-free.
+
+The fix frees the frame after `cow_release()` reports the last reference, in
+both paths. The new boot self-test creates a parent and child, drops both, and
+requires `frames::stats().free_frames` to return exactly to its starting value.
+Evidence and the post-fix log are in
+[`docs/evidence/frame-lifetime-and-parser-fixes.md`](evidence/frame-lifetime-and-parser-fixes.md).
+The pre-fix kernel was not separately reverted and re-run for this regression.
+
+### TIG-SEC-010 — private file mappings bypassed the sandbox frame quota
+
+**Classification: CONFIRMED QUOTA BYPASS AND ROLLBACK DEFECT, MEDIUM.** The
+private-file `mmap` path loads the file and calls
+`AddressSpace::map_file_contents()`. That function committed frames with
+`frames::alloc_user_zeroed()` without checking `within_quota()`. The sandbox
+policy defines `frame_limit` as committed **private data frames**, page tables
+excluded. A restricted process with the default 4 MiB floor could therefore map
+up to the 64 MiB private-file limit and exceed its budget; repeating the
+mapping could exhaust machine memory despite the confinement policy. The
+second defect was failure handling: a mid-loop allocation error returned
+immediately, leaving earlier frames and the reserved VMA behind.
+
+The fix checks the quota before every page and rolls back all installed pages,
+`data_frames` and the VMA on quota or allocation failure. The boot regression
+sets a quota one page above the current commitment, asks for a two-page mapping,
+and requires both `E`-class failure and unchanged committed frame accounting.
+No privilege escalation or code execution was demonstrated; this is erosion of
+a resource-confinement policy.
+
+### TIG-SEC-011 — failed copy-out advanced the shared file position
+
+**Classification: CONFIRMED CORRECTNESS DEFECT, LOW.** A deferred read updated
+`description.offset` before `copy_out()`. If the user buffer became invalid
+while the filesystem worker held the job, `copy_out()` returned `EFAULT`; the
+syscall reported the error but the shared open-file description had already
+advanced. A retry skipped the bytes that the failed call had read. The result
+is now copied first and the offset is committed only on success. No concurrent
+unmap/read regression was added; the existing bad-pointer and file tests pass.
+
+### TIG-SEC-012 — NVMe `CAP.MQES` overflowed before the queue check
+
+**Classification: CONFIRMED DEVICE-INPUT OVERFLOW, LOW.** `mqes + 1 < QSIZE`
+used 16-bit arithmetic. A controller reporting `CAP.MQES = 0xffff` panics a
+debug kernel during probe; the optimized build wraps to zero and rejects the
+queue. The comparison now uses widened arithmetic. The normal controller path
+is exercised by the hardware gate's read-only NVMe probe; a malicious
+controller was not available for testing.
+
+### TIG-SEC-013 — snapshot bank capacity could overflow
+
+**Classification: CONFIRMED DEVICE-INPUT OVERFLOW, LOW.** `SnapshotFs` computed
+`(bank_sectors - 1) * 512` in `commit()`, `decode_header()` and `space()`.
+`BlockDevice::sector_count()` is device-supplied and may exceed the range whose
+byte capacity fits in `u64`. The multiplication can panic a debug build or wrap
+in an optimized build. A checked `bank_capacity()` now refuses such a device;
+the host regression mounts a fake `u64::MAX`-sector device and expects
+`NoSpace` rather than an overflow. This is a robustness defect, not a
+demonstrated data exposure: a wrapped capacity would most likely reject a valid
+archive rather than accept an invalid one.
 
 ## Attack-surface coverage
 
@@ -203,11 +279,11 @@ coverage gap.
 | Syscall dispatch and user pointers | REVIEWED (bounded) | Existing Rust `syscall-test`, C `badptr`/isolation tests; pointer/range helpers inspect complete ranges before copies. Not an exhaustive per-syscall proof. |
 | ELF loading | REVIEWED (bounded) | `tiger-elf` validates headers, bounds, W^X, overlap, entry, TLS and stack size; host tests plus malformed-executable guest tests. Dynamic relocations/symbol resolution not re-audited here. |
 | Signals / `sigreturn` | REVIEWED, fixed and fails-first tested | TIG-SEC-004; post-ucontext selectors, RIP/RSP and flags validated. Queued signals/job control remain absent. |
-| Page tables / COW / shared memory | PARTIAL | TLB dirty markers added; page-table and frame lifetime invariants exercised by SMP memory stress. Full walk/overflow audit remains open. |
+| Page tables / COW / shared memory | PARTIAL | TLB dirty markers added; TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003; slot reuse and join paths stress-tested. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested. Exact pre-existing corruption attribution blocked. |
-| Filesystem / page cache | PARTIAL | Truncate/mmap claim already existed; TIG-SEC-005 hardening. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
-| AHCI / NVMe | NOT REVIEWED (full) | Read-only capability probes only; DMA buffer and PRP/list lifetime audit remains. |
+| Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
+| AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
 | PCI / IOMMU / DMA | PARTIAL / BLOCKED | BAR/IRQ claims and read-only probes exist; no IOMMU isolation. Do not claim DMA isolation against malicious devices. |
 | Network / IPC | PARTIAL | smoltcp-backed stack; DNS parser has mutation tests and bounded lengths. Full socket/TCP state and descriptor-passing lifetime audit remains. |
@@ -223,8 +299,13 @@ coverage gap.
 | `cargo xtask test` | PASS: 558 host tests, 0 failures |
 | `cargo xtask security --tcg --mem 1024` | PASS: host tests + C suite 63/63 + SMP matrix 6/6, no kernel fault |
 | `cargo xtask security --tcg --mem 1024` after TIG-SEC-008 | PASS: 558 host tests, C suite 63/63, SMP matrix 6/6, no kernel fault |
+| `cargo xtask security --tcg --mem 1024` after TIG-SEC-009..013 | PASS for host tests and C suite: 559 host tests, 63/63 C checks; `q35-smp1`, `q35-smp4`, `pc-smp2`, `q35-ioapic-intx-smp2` each 0 failures; invocation cut by the 295 s tool limit during `q35-smp2-user` |
+| Focused `q35-smp2-user` rerun after the timeout | First rerun FAILED the two-CPU `smp-mem-test` (`distinct_cpus=1 mask=2`) and timed out; immediate rerun PASS 25/25. Unexplained intermittent failure, not counted as a matrix pass. |
+| Focused `q35-smp4-user` rerun | PASS: 25/25, no kernel fault |
 | `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-008 | PASS: 63 checks, 0 failures, two boots |
 | `cargo xtask ctest --tcg --mem 1024` | PASS on fixed kernel: 63 checks, 0 failures; two boots |
+| `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-009/010 | PASS: 63 checks, 0 failures; boot log records both new memory self-tests |
+| `cargo test -p tiger-vfs --lib` after TIG-SEC-013 | PASS: 59 tests, 0 failures, including the huge-capacity regression |
 | `cargo xtask ctest` against pre-fix `sigreturn` | Expected FAIL: 63 checks, 3 failures; child status 139. Evidence: `docs/evidence/sigreturn-regression-pre-fix.txt` |
 | `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-008 | PASS: focused `q35-smp2-user` 1/1, no kernel fault |
 | `cargo xtask smp --tcg --mem 1024` after TIG-SEC-008 | PASS: full hardware gate 6/6, no kernel fault |
@@ -258,8 +339,11 @@ that SMP is safe.
 ## Readiness assessment
 
 The confirmed `sigreturn` kernel-fault vector is fixed and has a real
-adversarial regression test. The process-teardown, remote-TLB and TLB
-acknowledgement defects found on the SMP path are fixed and stress-tested. The
-preserved SMP crash still has no deterministic explanation, so TigerOS is **not
-ready** to remove CPU-0 pinning or to claim general SMP safety. Disk space is exhausted to 3.5 GiB; broad fuzzing and the remaining full-system suites are
-blocked or deferred.
+adversarial regression test. The process-teardown, remote-TLB, last-COW-frame
+and private-file quota defects are fixed and covered at boot; the TLB
+acknowledgement defect is stress-tested. The preserved SMP crash still has no
+deterministic explanation, and one final `q35-smp2-user` boot failed the
+`distinct_cpus=2` requirement before an immediate rerun passed. Neither result
+is explained, so TigerOS is **not ready** to remove CPU-0 pinning or to claim
+general SMP safety. Disk space is exhausted to 3.5 GiB; broad fuzzing and the
+remaining full-system suites are blocked or deferred.

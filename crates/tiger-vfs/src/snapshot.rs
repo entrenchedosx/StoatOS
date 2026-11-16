@@ -6,7 +6,6 @@
 //! NOT a promise of crash consistency or power-loss durability on every device.
 
 use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::fs::{DirEntry, FileSystem, Metadata, NodeKind, SpaceInfo};
@@ -60,6 +59,14 @@ pub struct SnapshotFs<D: BlockDevice> {
     poisoned: bool,
 }
 
+/// Bytes available for one snapshot bank. Device capacities are firmware or
+/// partition data, so the arithmetic must not assume they fit comfortably in
+/// a `u64`; a wrapped capacity would turn a malformed device into an
+/// out-of-bounds-sized format decision.
+fn bank_capacity(bank_sectors: u64) -> Option<u64> {
+    bank_sectors.checked_sub(1)?.checked_mul(SECTOR_SIZE as u64)
+}
+
 impl<D: BlockDevice> SnapshotFs<D> {
     /// Mount existing snapshots. Initialise only an entirely zeroed pair of
     /// headers; an unknown or corrupt volume is never silently reformatted.
@@ -75,7 +82,13 @@ impl<D: BlockDevice> SnapshotFs<D> {
         let mut best: Option<(u64, usize, RamFs)> = None;
         for (bank, h) in headers.iter().enumerate() {
             let Some((generation, length, checksum)) = decode_header(h, bank_sectors) else { continue };
-            let mut bytes = vec![0; length.div_ceil(SECTOR_SIZE) * SECTOR_SIZE];
+            // A corrupt header must not reach the infallible allocator: on a
+            // low-memory boot that would abort the kernel instead of skipping
+            // the bank.
+            let mut bytes = Vec::new();
+            let padded = length.div_ceil(SECTOR_SIZE).checked_mul(SECTOR_SIZE).ok_or(VfsError::NoSpace)?;
+            bytes.try_reserve_exact(padded).map_err(|_| VfsError::NoSpace)?;
+            bytes.resize(padded, 0);
             let mut failed = false;
             for (i, sector) in bytes.as_chunks_mut::<SECTOR_SIZE>().0.iter_mut().enumerate() {
                 if device.read_sector(bank as u64 * bank_sectors + 1 + i as u64, sector).is_err() {
@@ -113,10 +126,14 @@ impl<D: BlockDevice> SnapshotFs<D> {
         if self.poisoned {
             return Err(VfsError::Io);
         }
-        let mut archive = tar::Builder::new();
+        // The limit is enforced while the tree is walked: a tree larger than
+        // the bank fails with ENOSPC instead of first materialising an archive
+        // many times the volume's size in kernel memory.
+        let mut archive = tar::Builder::with_limit(MAX_ARCHIVE);
         archive_tree(&self.tree, "/", &mut archive)?;
-        let bytes = archive.finish();
-        if bytes.len() > MAX_ARCHIVE || bytes.len() as u64 > (self.bank_sectors - 1) * SECTOR_SIZE as u64 {
+        let bytes = archive.finish().map_err(archive_error)?;
+        let capacity = bank_capacity(self.bank_sectors).ok_or(VfsError::NoSpace)?;
+        if bytes.len() > MAX_ARCHIVE || bytes.len() as u64 > capacity {
             return Err(VfsError::NoSpace);
         }
         let generation = self.generation.checked_add(1).ok_or(VfsError::NoSpace)?;
@@ -162,15 +179,24 @@ impl<D: BlockDevice> SnapshotFs<D> {
     }
 }
 
+/// Maps an archive-builder failure onto the filesystem error the caller sees:
+/// a size or memory limit is `NoSpace`, a name problem is `InvalidPath`.
+fn archive_error(error: tar::TarError) -> VfsError {
+    match error {
+        tar::TarError::TooLarge | tar::TarError::OutOfMemory => VfsError::NoSpace,
+        _ => VfsError::InvalidPath,
+    }
+}
+
 fn archive_tree(fs: &RamFs, path: &str, archive: &mut tar::Builder) -> Result<()> {
     for entry in fs.read_dir(path)? {
         let child = if path == "/" { format!("/{}", entry.name) } else { format!("{path}/{}", entry.name) };
         match entry.kind {
             NodeKind::Directory => {
-                archive.add_dir(&child, 0o755).map_err(|_| VfsError::InvalidPath)?;
+                archive.add_dir(&child, 0o755).map_err(archive_error)?;
                 archive_tree(fs, &child, archive)?;
             }
-            NodeKind::File => archive.add_file(&child, 0o644, &fs.read_file(&child)?).map_err(|_| VfsError::InvalidPath)?,
+            NodeKind::File => archive.add_file(&child, 0o644, &fs.read_file(&child)?).map_err(archive_error)?,
         }
     }
     Ok(())
@@ -185,7 +211,7 @@ fn decode_header(h: &[u8; SECTOR_SIZE], bank_sectors: u64) -> Option<(u64, usize
     }
     let generation = u64::from_le_bytes(h[16..24].try_into().ok()?);
     let length = u64::from_le_bytes(h[24..32].try_into().ok()?);
-    if generation == 0 || length < 1024 || length > MAX_ARCHIVE as u64 || length > (bank_sectors - 1) * SECTOR_SIZE as u64 {
+    if generation == 0 || length < 1024 || length > MAX_ARCHIVE as u64 || length > bank_capacity(bank_sectors)? {
         return None;
     }
     Some((generation, length as usize, u32::from_le_bytes(h[32..36].try_into().ok()?)))
@@ -236,7 +262,7 @@ impl<D: BlockDevice> FileSystem for SnapshotFs<D> {
     }
     fn space(&self) -> Result<SpaceInfo> {
         Ok(SpaceInfo {
-            total_bytes: (MAX_ARCHIVE as u64).min((self.bank_sectors - 1) * SECTOR_SIZE as u64),
+            total_bytes: (MAX_ARCHIVE as u64).min(bank_capacity(self.bank_sectors).ok_or(VfsError::NoSpace)?),
             used_bytes: self.tree.used_bytes() as u64,
             persistent: true,
         })
@@ -260,6 +286,23 @@ mod tests {
             Self { bytes: Arc::new(Mutex::new(vec![[0; 512]; 256])), fail_after: None, writes: 0, flush_error: false }
         }
     }
+    struct HugeDisk;
+    impl BlockDevice for HugeDisk {
+        fn sector_count(&self) -> u64 {
+            u64::MAX
+        }
+        fn read_sector(&mut self, _s: u64, b: &mut [u8; 512]) -> Result<()> {
+            *b = [0; 512];
+            Ok(())
+        }
+        fn write_sector(&mut self, _s: u64, _b: &[u8; 512]) -> Result<()> {
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
     impl BlockDevice for Disk {
         fn sector_count(&self) -> u64 {
             self.bytes.lock().unwrap().len() as u64
@@ -349,6 +392,13 @@ mod tests {
     }
 
     #[test]
+    fn huge_device_capacity_is_refused_without_overflowing() {
+        // A device that claims more sectors than a u64 byte count can express
+        // must not wrap the bank-capacity multiplication into a tiny value.
+        assert!(matches!(SnapshotFs::mount(HugeDisk, RamFs::new()), Err(VfsError::NoSpace)));
+    }
+
+    #[test]
     fn malformed_lengths_are_rejected_before_allocating_or_reading_payload() {
         let disk = Disk::new();
         let mut h = [0; SECTOR_SIZE];
@@ -360,5 +410,29 @@ mod tests {
         h[36..40].copy_from_slice(&checksum.to_le_bytes());
         disk.bytes.lock().unwrap()[0] = h;
         assert!(matches!(SnapshotFs::mount(disk, RamFs::new()), Err(VfsError::Io)));
+    }
+
+    #[test]
+    fn corrupted_images_never_panic_on_mount() {
+        let disk = Disk::new();
+        let mut fs = SnapshotFs::mount(disk.clone(), RamFs::new()).unwrap();
+        fs.create_dir("/docs").unwrap();
+        fs.write_file("/docs/note", b"content").unwrap();
+        drop(fs);
+        let original = disk.bytes.lock().unwrap().clone();
+        let mut state = 0x51ed_270bu32;
+        for round in 0..400usize {
+            let mut image = original.clone();
+            for _ in 0..1 + round % 6 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let sector = (state as usize) % image.len();
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                image[sector][(state as usize) % SECTOR_SIZE] = (state >> 16) as u8;
+            }
+            let damaged = Disk { bytes: Arc::new(Mutex::new(image)), fail_after: None, writes: 0, flush_error: false };
+            // Either a valid older generation mounts or the volume is refused;
+            // neither may panic or allocate an unbounded archive.
+            let _ = SnapshotFs::mount(damaged, RamFs::new());
+        }
     }
 }
