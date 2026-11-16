@@ -81,7 +81,19 @@ static ONLINE: AtomicU32 = AtomicU32::new(0);
 static BSP_APIC_ID: AtomicU32 = AtomicU32::new(u32::MAX);
 static BSP_CR3: AtomicU64 = AtomicU64::new(0);
 static TLB_PAGE: AtomicU64 = AtomicU64::new(0);
+/// Even values are stable request generations, odd values mean a publisher is
+/// between the generation and payload stores. This is a seqlock so a target can
+/// never pair an old sequence with a newer page (see `on_tlb_ipi`).
 static TLB_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Serialises publishers. Without it two CPUs could interleave `TLB_PAGE` and
+/// `TLB_SEQUENCE`, and the older shooter could accept an acknowledgement after
+/// a target had flushed the newer page instead of the older one.
+static TLB_LOCK: SpinLock<()> = SpinLock::new("smp-tlb", ());
+/// A CPU already waiting in `shootdown` must not re-enter it from a timer
+/// interrupt and spin on the lock held by its own outer invocation. A nested
+/// request returns zero acknowledgements, which every caller treats as a
+/// failed barrier (frames remain deferred).
+static TLB_ACTIVE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 /// A mapping permission or presence change needs a remote invalidation even
 /// when it does not free a frame (for example `mprotect`).
 static TLB_DIRTY: AtomicBool = AtomicBool::new(false);
@@ -351,15 +363,23 @@ pub fn on_ipi() {
 /// sent; `invlpg` is safe for any canonical address, including one that is not
 /// currently mapped in this address space.
 pub fn on_tlb_ipi() {
-    // Read the sequence *before* its payload. `shootdown` stores the page with
-    // release ordering and only then publishes the sequence, so an acquire load
-    // of a new sequence guarantees the matching page is visible. The old order
-    // (page first, sequence second) could read a stale page with a newer
-    // sequence and acknowledge an invalidation that was never executed for the
-    // younger request. A full CR3 reload still covers non-global mappings, but
-    // an address-specific global mapping would have been missed.
-    let sequence = TLB_SEQUENCE.load(Ordering::Acquire);
-    let page = TLB_PAGE.load(Ordering::Acquire);
+    // Seqlock read of one request (sequence, page). A publisher marks the
+    // generation odd while it replaces the payload. Reading the payload first
+    // and the sequence second (the previous order) could pair an older
+    // sequence with a newer page, acknowledge the older shootdown after
+    // invalidating the wrong address, and let the older caller release a frame
+    // that still has a stale translation on this CPU.
+    let (sequence, page) = loop {
+        let first = TLB_SEQUENCE.load(Ordering::Acquire);
+        if first & 1 != 0 {
+            core::hint::spin_loop();
+            continue;
+        }
+        let page = TLB_PAGE.load(Ordering::Acquire);
+        if TLB_SEQUENCE.load(Ordering::Acquire) == first {
+            break (first, page);
+        }
+    };
     if page != 0 {
         // SAFETY: executes on the interrupted CPU and invalidates one
         // translation. `invlpg` is safe for any canonical address.
@@ -389,10 +409,22 @@ pub fn on_tlb_ipi() {
 /// space changed. APs can run the same address space, so the caller's own TLB
 /// must be flushed too when the change was made elsewhere.
 pub fn shootdown(addr: u64) -> usize {
-    TLB_PAGE.store(addr, Ordering::Release);
-    let sequence = TLB_SEQUENCE.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    let cpu = cpu_index();
+    if TLB_ACTIVE[cpu].swap(true, Ordering::AcqRel) {
+        return 0;
+    }
+    let _publisher = TLB_LOCK.lock();
+    let sequence = TLB_SEQUENCE.load(Ordering::Relaxed).wrapping_add(1) | 1;
+    TLB_SEQUENCE.store(sequence, Ordering::Release);
+    TLB_PAGE.store(addr, Ordering::Relaxed);
+    core::sync::atomic::fence(Ordering::Release);
+    let sequence = sequence.wrapping_add(1);
+    TLB_SEQUENCE.store(sequence, Ordering::Release);
     flush_local(addr);
-    shootdown_after_publish(sequence)
+    let acknowledged = shootdown_after_publish(sequence);
+    drop(_publisher);
+    TLB_ACTIVE[cpu].store(false, Ordering::Release);
+    acknowledged
 }
 
 /// Drops the calling CPU's translation for `addr`, or every non-global
@@ -409,8 +441,10 @@ fn flush_local(addr: u64) {
     unsafe { Cr3::write(root, Cr3Flags::empty()) };
 }
 
-/// Current shootdown sequence. Frames queued at or after this value are not
-/// safe to release until the next barrier.
+/// Current stable shootdown sequence. Frames queued at or after this value
+/// are not safe to release until the next barrier. An in-progress publisher
+/// leaves an odd value; callers only use this as a conservative cutoff, so a
+/// transient odd value merely defers more frames.
 pub fn tlb_epoch() -> u64 {
     TLB_SEQUENCE.load(Ordering::Acquire)
 }

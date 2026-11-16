@@ -319,19 +319,31 @@ impl AddressSpace {
             frame_quota: Cell::new(self.frame_quota.get()),
         };
         // A shared file/object VMA owns one mapping reference. The child needs
-        // its own reference for every cloned VMA.
-        for vma in &child.vmas {
-            match vma.kind {
-                VmaKind::SharedFile { cache, .. } if !page_cache::retain(cache) => {
-                    child.abandon_tables();
-                    return Err("file cache disappeared during fork");
+        // its own reference for every cloned VMA. If a retain fails, release
+        // only the references this child actually acquired and clear the
+        // cloned VMA list: dropping the child with a partial clone would make
+        // `detach_shared_vmas` release the parent's references too.
+        let mut retained = 0usize;
+        for index in 0..child.vmas.len() {
+            let vma = child.vmas[index];
+            let kept = match vma.kind {
+                VmaKind::SharedFile { cache, .. } => page_cache::retain(cache),
+                VmaKind::Shared { object, .. } => shm::retain_mapping(object),
+                _ => true,
+            };
+            if !kept {
+                for previous in &child.vmas[..retained] {
+                    match previous.kind {
+                        VmaKind::SharedFile { cache, .. } => page_cache::release(cache),
+                        VmaKind::Shared { object, .. } => shm::release_mapping(object),
+                        _ => {}
+                    }
                 }
-                VmaKind::Shared { object, .. } if !shm::retain_mapping(object) => {
-                    child.abandon_tables();
-                    return Err("shared object disappeared during fork");
-                }
-                _ => {}
+                child.vmas.clear();
+                child.abandon_tables();
+                return Err("shared mapping disappeared during fork");
             }
+            retained += 1;
         }
         let mut private_pages = 0u64;
         for index in 0..KERNEL_ENTRIES {
@@ -636,13 +648,16 @@ impl AddressSpace {
         }
         self.split_at(start);
         self.split_at(end);
+        // Request the barrier before any frame can be returned to the
+        // allocator. A timer can otherwise drain the just-freed frame with a
+        // stale translation still present on another CPU.
+        crate::arch::smp::mark_tlb_dirty();
         self.free_pages(start, pages);
         for vma in &mut self.vmas {
             if vma.start >= start && vma.end <= end {
                 vma.prot = prot;
             }
         }
-        crate::arch::smp::mark_tlb_dirty();
         self.merge_adjacent();
         Ok(())
     }
@@ -848,13 +863,17 @@ impl AddressSpace {
         // lock. The new frame is reachable only through this leaf.
         unsafe { entry.write(page_pte(phys, prot)) };
         USER_FRAMES.fetch_add(1, Ordering::Relaxed);
+        // The old COW frame may still be cached on another CPU (or on this one)
+        // until the replaced leaf is flushed. Publish the barrier before the
+        // last reference can return the frame to the allocator.
+        crate::arch::smp::mark_tlb_dirty();
+        x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
         if cow_release(old_phys) {
             // SAFETY: the last COW reference is gone and the leaf no longer
             // points at this frame.
             unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(old_phys))) };
             USER_FRAMES.fetch_sub(1, Ordering::Relaxed);
         }
-        x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
         Ok(phys)
     }
 
@@ -903,6 +922,7 @@ impl AddressSpace {
         let before = self.data_frames.get();
         for index in 0..pages {
             if self.commit_page(start + index * PAGE, prot).is_err() {
+                crate::arch::smp::mark_tlb_dirty();
                 self.free_pages(start, pages);
                 self.data_frames.set(before);
                 let end = start + pages * PAGE;
@@ -927,6 +947,7 @@ impl AddressSpace {
             // failed allocation rolls back the whole mapping, not just the
             // current page, so a failed mmap cannot leak a VMA or frames.
             if !self.within_quota() {
+                crate::arch::smp::mark_tlb_dirty();
                 self.free_pages(start, index);
                 self.data_frames.set(before);
                 self.vmas.retain(|vma| vma.start != start);
@@ -936,6 +957,7 @@ impl AddressSpace {
             let frame = match frames::alloc_user_zeroed() {
                 Some(frame) => frame,
                 None => {
+                    crate::arch::smp::mark_tlb_dirty();
                     self.free_pages(start, index);
                     self.data_frames.set(before);
                     self.vmas.retain(|vma| vma.start != start);
@@ -954,6 +976,7 @@ impl AddressSpace {
             let entry = match self.leaf(virt) {
                 Ok(entry) => entry,
                 Err(error) => {
+                    crate::arch::smp::mark_tlb_dirty();
                     // SAFETY: the frame was just allocated and never installed.
                     unsafe { frames::free(frame) };
                     self.free_pages(start, index);
@@ -971,6 +994,10 @@ impl AddressSpace {
     }
 
     fn free_pages(&self, start: u64, pages: u64) {
+        // Every caller that can return a frame must publish the epoch first;
+        // doing it here also protects future callers. The timer turns this into
+        // a full barrier before the deferred queue can be drained.
+        crate::arch::smp::mark_tlb_dirty();
         let active = Cr3::read().0.start_address().as_u64() == self.root;
         for index in 0..pages {
             let virt = start + index * PAGE;
@@ -1168,9 +1195,10 @@ impl AddressSpace {
             addr = vma.end.min(end);
         }
         // Only the leaves are cleared: the VMA keeps the range reserved with its
-        // protection, so the next touch commits a fresh zeroed page.
-        self.free_pages(start, pages);
+        // protection, so the next touch commits a fresh zeroed page. Publish the
+        // dirty epoch before freeing so reclamation cannot run without a barrier.
         crate::arch::smp::mark_tlb_dirty();
+        self.free_pages(start, pages);
         Ok(())
     }
 
@@ -1207,8 +1235,8 @@ impl AddressSpace {
                 _ => {}
             }
         }
-        self.free_pages(start, pages);
         crate::arch::smp::mark_tlb_dirty();
+        self.free_pages(start, pages);
         self.vmas.retain(|vma| !(vma.start >= start && vma.end <= end));
         for object in released {
             shm::release_mapping(object);
@@ -1440,26 +1468,46 @@ impl AddressSpace {
         if run_pages != pages || !shared::retain(run) {
             return Err(SharedMapError::Invalid);
         }
+        let active = Cr3::read().0.start_address().as_u64() == self.root;
         for index in 0..pages {
             let virt = start + index as u64 * PAGE;
             match self.leaf(virt) {
                 // SAFETY: an entry of this space's own tables for a page no
                 // other mapping uses; the frame belongs to the run, which this
                 // function holds a reference to.
-                Ok(entry) => unsafe { entry.write((base + index as u64 * PAGE) | PRESENT | USER | WRITE | NX) },
+                Ok(entry) => {
+                    unsafe { entry.write((base + index as u64 * PAGE) | PRESENT | USER | WRITE | NX) };
+                    // A surface can be unmapped and remapped at the same fixed
+                    // slot after a resize. The old translation may still be in
+                    // this CPU's TLB; a new user-visible mapping must never
+                    // inherit it.
+                    if active {
+                        x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
+                    }
+                }
                 Err(_) => {
                     for done in 0..index {
-                        if let Some(entry) = Self::existing_leaf(self.root, start + done as u64 * PAGE) {
-                            // SAFETY: undoing entries written above; never reached user code.
+                        let virt = start + done as u64 * PAGE;
+                        if let Some(entry) = Self::existing_leaf(self.root, virt) {
+                            // SAFETY: undoing entries written above; no user
+                            // store can rely on them after the failed call.
                             unsafe { entry.write(0) };
+                            if active {
+                                x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(virt));
+                            }
                         }
                     }
+                    crate::arch::smp::mark_tlb_dirty();
                     shared::release(run);
                     return Err(SharedMapError::OutOfMemory);
                 }
             }
         }
         self.shared.push(SharedMapping { start, pages, run });
+        // The window server maps a surface on behalf of a client that may have
+        // executed on another CPU. Make the fixed-slot replacement a global
+        // barrier, not just a local flush.
+        crate::arch::smp::mark_tlb_dirty();
         Ok(())
     }
 
@@ -1506,6 +1554,10 @@ impl AddressSpace {
     /// in `Drop`: those frames belong to the object, not to this space.
     fn detach_shared_vmas(&mut self) {
         let active = Cr3::read().0.start_address().as_u64() == self.root;
+        // Shared object/file frames can become free when the last mapping
+        // reference is dropped below. Publish the barrier before that release
+        // so a timer cannot reclaim them without invalidating other CPUs.
+        crate::arch::smp::mark_tlb_dirty();
         let vmas = core::mem::take(&mut self.vmas);
         for vma in vmas {
             if matches!(vma.kind, VmaKind::Shared { .. } | VmaKind::SharedFile { .. }) {
@@ -1590,6 +1642,9 @@ impl AddressSpace {
 impl Drop for AddressSpace {
     fn drop(&mut self) {
         assert_ne!(Cr3::read().0.start_address().as_u64(), self.root, "freeing active address space");
+        // Every frame released while dropping this dead space must be deferred
+        // behind a TLB barrier: another CPU may still hold a translation to it.
+        crate::arch::smp::mark_tlb_dirty();
         // Detach shared mappings first: their frames belong to the object or
         // run, not to this space, and must not be freed by the walk below.
         self.detach_shared_vmas();

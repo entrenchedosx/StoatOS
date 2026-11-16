@@ -130,6 +130,11 @@ pub fn run(opts: &Options) -> Result<()> {
     };
     check("boot completed", boot_error.is_none(), boot_error.unwrap_or_default());
     check("guest ICMP", log.contains("nettest: PASS icmp"), String::new());
+    check(
+        "guest RECVFROM2 rejects a read-only source record without consuming the datagram",
+        log.contains("nettest: PASS recvfrom2-record-fault"),
+        String::new(),
+    );
     // The public-name lookup depends on the host's resolver, which this test does not control, so a
     // timeout there is reported as unavailable, not as a guest failure (any other DNS error still
     // fails). TIGEROS_REQUIRE_EXTERNAL_DNS=1 makes the timeout fail too. The guest resolver's own
