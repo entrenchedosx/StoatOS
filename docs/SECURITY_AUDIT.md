@@ -313,7 +313,7 @@ kernel passes 63/63. The pre-fix and post-fix commands and excerpts are in
 ### TIG-SEC-016 — virtio-net truncated a legacy DMA address before the PFN shift
 
 **Classification: CONFIRMED DEFECT (HIGH if the DMA arena can be allocated
-above 4 GiB); FIXED WITH LIMITED VERIFICATION.** The legacy virtio queue
+above 4 GiB); FIXED WITH LIMITED VERIFICATION.** **Commit:** `5695951`. The legacy virtio queue
 address field is a 32-bit page frame number. `virtio_net` computed it as
 `(physical_address as u32) >> 12`: the cast to `u32` happens before the shift,
 so a DMA arena at or above 4 GiB wraps. At exactly 4 GiB the programmed PFN is
@@ -341,6 +341,7 @@ a reproduced crash.
 ### TIG-SEC-017 — socket address copy ignored the caller's capacity
 
 **Classification: CONFIRMED CORRECTNESS AND USER-BUFFER OVERRUN DEFECT, LOW.**
+**Commit:** `5695951`.
 `process::sockets::write_address()` always copied 16 bytes for an IPv4
 `sockaddr_in`. `accept`, `getsockname` and `getpeername` pass a value-result
 `socklen_t *`; a caller may provide a smaller buffer. The kernel read the
@@ -373,7 +374,8 @@ arbitrary callers.
 
 ### TIG-SEC-018 — virtio MSI-X table bounds were not checked before programming entries
 
-**Classification: CONFIRMED DEVICE-INPUT MEMORY-SAFETY DEFECT, LOW.** Both
+**Classification: CONFIRMED DEVICE-INPUT MEMORY-SAFETY DEFECT, LOW.**
+**Commit:** `5695951`. Both
 virtio drivers trust device-supplied PCI MSI-X metadata. `virtio_net`
 programmed two table entries unconditionally; a function declaring a one-entry
 table received writes at `entry + 4`, past the mapped 16-byte entry, which can
