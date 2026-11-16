@@ -793,6 +793,57 @@ scheduling or expected pass criteria. Focused `q35-smp2-user` passed twice with
 `phase9-smp2-user-hardened2.log`, `phase9-smp2-user-hardened3.log`,
 `phase9-smp-final2.log`, `phase9-smp-final3.log`.
 
+## Phase 10 — live cross-CPU revocation and SMP diagnostics
+
+### TIG-SEC-030 — AP TLB shootdown could wait for its own acknowledgement
+
+- **Component:** `kernel/src/arch/smp.rs`, `kernel/src/arch/apic.rs`, `kernel/src/arch/interrupts.rs`.
+- **Trigger:** an AP performed a post-syscall `mprotect`/`munmap` barrier (or a timer/deferred-frame barrier) while another CPU was issuing a request, or an AP was itself the publisher.
+- **Root cause:** `shootdown_after_publish` iterated only `CPUS.iter().skip(1)` (the APs) and never excluded the caller. An AP publisher therefore waited for a TLB acknowledgement from itself. Its fixed-vector IPI could not be delivered while it was spinning with interrupts disabled, so the request timed out. The timer could delay the pending request until another fixed IPI, which made one request’s acknowledgement appear on the following sequence and obscured the deadlock. A competing publisher could also hold the publisher lock while waiting, leaving both CPUs waiting on each other.
+- **Reachability:** normal user `mprotect`/`munmap` on a trusted SMP workload, and kernel timer reclamation on any system with more than one CPU. This is an availability/correctness defect, not a demonstrated privilege escalation.
+- **Impact:** a multi-second stall or permanent wedge of both CPUs, a missed hardware-gate deadline, and a false sense that a remote mapping had been revoked. It does not itself expose a stale writable mapping once the lock path completes.
+- **Severity:** high (SMP liveness).
+- **Evidence:** manual QEMU monitor inspection during a failed matrix boot showed both CPUs spinning at the same kernel wait loop with `IF=0`; the serial log reported `TLB PASS` followed by a request still pending on the next sequence. The old matrix completed with a deferred request and occasional timeout. The fixed matrix passed twice, 6/6 variants each (`build/validation/phase10-smp-matrix5.log`, `phase10-smp-matrix6.log`).
+- **Fix:** target every other online CPU, including the BSP when an AP publishes; skip the caller; deliver requests with NMI so an `IF=0` target can still invalidate and acknowledge; keep a per-target pending flag; acquire the publisher lock with a bounded `try_lock` retry and hold it until acknowledgements are collected; leave frames and the dirty bit queued if any online CPU does not acknowledge.
+- **Regression:** `userspace/src/smp_mem_test.rs` cross-CPU RW→RO fixture, plus the existing allocator/frame stress. The fixture warms a writable translation on the accessor CPU before revocation, so a cold page walk cannot produce a false pass. Trusted `smp-mem-test` workers use their spawn argument as a CPU index for deterministic placement; ordinary processes still inherit the CPU-0 containment pin.
+- **Validation strength:** source-confirmed deadlock, guest-reproduced, fixed and matrix-tested. NMI reentrancy with a real hardware NMI and CPU hot-plug/offline acknowledgement are not fault-injected; those remain coverage gaps.
+- **Commit:** `3fb6959`.
+
+### TIG-SEC-031 — live mapping changes could report success before remote invalidation
+
+- **Component:** `kernel/src/process.rs` syscall return path; `kernel/src/memory/user.rs` dirty publication; `kernel/src/memory/frames.rs` deferred reclamation.
+- **Trigger:** a user thread changes a mapping with `mprotect`, `munmap`, `mmap`, `madvise(DONTNEED)`, or a GUI surface map/unmap on one CPU while another CPU continues to use the old translation.
+- **Root cause:** these operations marked `TLB_DIRTY` and flushed only the local CPU. Remote invalidation was left to the next BSP timer `reclaim_deferred`, so a syscall could return success while another CPU still held a writable/present translation. TIG-SEC-024/029 ordered page-table publication and frame deferral but did not make syscall completion synchronous.
+- **Impact:** a stale write after `mprotect` could modify a page that should be read-only; a stale present translation could access a frame after unmap/remap. If a frame were reclaimed before the remote flush, the stale user mapping could alias a reused frame. That is a memory-confidentiality/integrity risk. No exploit was constructed.
+- **Severity:** high.
+- **Fix:** after the scheduler lock is dropped, direct live-mapping syscalls (`15 | 43..=45 | 90..=92 | 111`) issue a synchronous full-CPU shootdown and do not return to Ring 3 until every online CPU acknowledges. If acknowledgement is incomplete, the dirty bit is restored and the frames remain deferred; the syscall warning is emitted rather than claiming a complete revocation. NMI delivery makes the wait possible without a target’s `IF` state. The barrier is deliberately after `s.switch`/guard drop so a competing publisher can service its acknowledgement.
+- **Evidence:** focused `q35-smp2-user` passed with the barrier and the cross-CPU fixture (`phase10-tlb-pinned1.log`); full matrix passed 6/6 twice (`phase10-smp-matrix5.log`, `phase10-smp-matrix6.log`). **Fails-first limitation:** with the post-syscall barrier disabled, the fixture still passed because unrelated timer/process shootdowns can flush the accessor after the revocation. No isolated fails-first run was established. The fixture also does not yet cover RW→RX, PROT_NONE, frame replacement, COW, shared detach, or concurrent exit.
+- **Regression:** the RW→RO fixture is a meaningful two-CPU guest test and fails on the cold-translation defect it was designed to catch, but it is not a complete proof of every revocation path. **TIG-SEC-002 is not marked resolved.**
+- **Remaining risk:** deferred file-backed `mmap` completion, COW, and other paths that reschedule cannot use the post-syscall barrier in their current form; timer/containment still covers them. Shared-memory and direct file mappings were not all exercised under two CPUs.
+- **Commit:** `3fb6959`.
+
+### Test correction and evidence boundaries
+
+The first Phase 10 fixture wrote the page only after revocation, so a cold page walk would fault even with no remote shootdown. The fixture now writes once while writable, records the accessor CPU, waits for the main thread’s revocation syscall to return, and only then performs the measured write. It also requires a CPU-distinct accessor and a CPU-stable main publisher for each attempt. These are test corrections, not weakening of the assertion; the first-run failure and the exact serial evidence are retained in `build/validation/phase10-smp-matrix4.log` and `phase10-tlb-failsfirst-final.log`.
+
+The matrix still does not reproducibly explain the original Phase 5 corruption. TIG-SEC-030 explains an SMP stall/deadlock that could previously masquerade as a hung stress test, but no evidence ties it to a corrupted frame or task. The historical corruption therefore remains **unresolved**, not attributed to this fix.
+
+### Phase 10 checks actually run
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | PASS |
+| `cargo check -p tiger-kernel --target x86_64-unknown-none` | PASS |
+| `cargo check -p tiger-kernel --release --target x86_64-unknown-none` | PASS |
+| `cargo xtask test` | PASS: 563 host tests, 0 failures |
+| `cargo xtask ctest --tcg --mem 1024` | PASS: 63 checks, 0 failures, two boots |
+| `cargo xtask nettest --tcg --mem 1024` | PASS: 8 checks, 0 failures |
+| `cargo xtask dnstest --tcg --mem 1024` | PASS: 29 checks, 0 failures |
+| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` | PASS 1/1 with the pinned fixture |
+| `cargo xtask smp --tcg --mem 1024` | PASS 6/6 twice after the final edits |
+
+Not run in this pass: MSI-X malformed fixtures, high-memory DMA, disk-fault/disk-full, GUI-fault, bootlimit, smoke/smoke02, UX, applications, SDK/native runtime suites, fault-injection harnesses and physical hardware. Those gaps are not passes.
+
 ## Current SMP safety restriction
 
 Only the exact trusted initramfs paths `/bin/smp-test.elf`,
@@ -813,10 +864,13 @@ acknowledgement defect is stress-tested. Phase 8 closed a direct raw-socket
 overrun, a DNS response-matching/nonce weakness, a joined-thread mapping
 teardown race and an early shared-surface release. The preserved SMP crash
 still has no deterministic explanation. TigerOS is **not ready** to remove
-CPU-0 pinning or to claim general SMP safety. Phase 9 added six source-confirmed
-fixes and one fail-first socket regression, but the deferred `TLB_DIRTY` design
-still means an `mprotect`/`munmap` result can be observed by another CPU only
-after the next timer barrier; the CPU-0 containment remains the mitigation.
-Free host space was approximately 3.8 GiB when the final checks were run;
-broad fuzzing and the remaining full-system suites were still not executed in
-this pass.
+CPU-0 pinning or to claim general SMP safety. Phase 10 fixed an AP TLB
+shootdown self-deadlock and made direct live-mapping syscalls synchronously
+acknowledge remote invalidation, with a real two-CPU RW→RO guest fixture. That
+fixture does not yet cover all revocation paths, and fails-first isolation was
+confounded by unrelated timer/process shootdowns, so TIG-SEC-002 remains
+**unresolved** rather than being claimed complete. Deferred file-backed
+mapping completion and some COW/remap paths still rely on containment and the
+timer barrier. Free host space was approximately 14 GiB after the generated
+image cleanup and final checks; broad fuzzing and the remaining full-system
+suites were not executed in this pass.
