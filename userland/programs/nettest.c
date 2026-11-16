@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <tiger/tiger.h>
@@ -100,6 +101,70 @@ static int test_ping(void)
     result("icmp", 0, detail);
     close(fd);
     return 0;
+}
+
+/* A read-only source-address record must be rejected before the kernel
+ * consumes a datagram. The old RECVFROM2 path received first and only then
+ * discovered that the record could not be written, losing the packet. */
+static void test_recvfrom2_readonly_record(void)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+    if (fd < 0) {
+        result("recvfrom2-record-fault", 0, "socket failed");
+        return;
+    }
+    struct timeval timeout = {2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+    struct sockaddr_in destination;
+    memset(&destination, 0, sizeof destination);
+    destination.sin_family = AF_INET;
+    inet_pton(AF_INET, "10.0.2.2", &destination.sin_addr);
+    unsigned char packet[32];
+    memset(packet, 0, sizeof packet);
+    packet[0] = 8;
+    packet[4] = 0x54;
+    packet[5] = 0x02;
+    packet[7] = 2;
+    for (int i = 8; i < 32; i++) {
+        packet[i] = (unsigned char)(i + 1);
+    }
+    unsigned short sum = checksum(packet, 32);
+    packet[2] = (unsigned char)(sum >> 8);
+    packet[3] = (unsigned char)sum;
+    ssize_t sent = sendto(fd, packet, sizeof packet, 0, (struct sockaddr *)&destination, sizeof destination);
+
+    struct tiger_recvfrom2 *record = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (record == MAP_FAILED) {
+        result("recvfrom2-record-fault", 0, "record mapping failed");
+        close(fd);
+        return;
+    }
+    record->capacity = sizeof(struct sockaddr_in);
+    record->length = 0;
+    if (mprotect(record, 4096, PROT_READ) != 0) {
+        result("recvfrom2-record-fault", 0, "protecting the record failed");
+        munmap(record, 4096);
+        close(fd);
+        return;
+    }
+    unsigned char reply[128];
+    long status = sent > 0
+        ? tiger_syscall(TIGER_SYS_RECVFROM2, fd, (long)reply, sizeof reply, (long)record)
+        : -1;
+    int rejected = status == -EFAULT;
+    int untouched = record->length == 0;
+
+    /* The same echo reply must still be available after the rejected call. */
+    struct sockaddr_in from;
+    socklen_t from_length = sizeof from;
+    ssize_t received = recvfrom(fd, reply, sizeof reply, 0, (struct sockaddr *)&from, &from_length);
+    int preserved = received > 0 && reply[0] == 0;
+    char detail[96];
+    snprintf(detail, sizeof detail, "status=%ld untouched=%s reply=%s", status, untouched ? "yes" : "no", preserved ? "yes" : "no");
+    result("recvfrom2-record-fault", sent > 0 && rejected && untouched && preserved, detail);
+
+    munmap(record, 4096);
+    close(fd);
 }
 
 static void test_sockname_capacity(void)
@@ -287,6 +352,7 @@ int main(void)
     test_ping();
     test_sockname_capacity();
     test_raw_recvfrom_rejects_address();
+    test_recvfrom2_readonly_record();
     test_dns();
     test_http();
     printf("nettest: SUMMARY fail=%d\n", failures);

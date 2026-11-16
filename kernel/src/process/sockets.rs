@@ -530,6 +530,14 @@ fn recvfrom_call(
             return Err(EINVAL);
         }
         capacity = capacity.min(SOCKADDR_IN_BYTES);
+        // The record is read and written by this call. Validate every byte the
+        // success path will write *before* consuming a datagram: a read-only
+        // record must fail without silently discarding the packet. The old
+        // path wrote the capacity and then discovered the write fault after
+        // `net::recvfrom` had already removed the datagram from the socket.
+        if !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(record, 8 + capacity, true) {
+            return Err(EFAULT);
+        }
     }
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(length).map_err(|_| ENOMEM)?;

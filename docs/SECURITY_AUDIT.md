@@ -34,7 +34,7 @@ actually reproduced against the defective code.
 | ID | Severity | Component | Status |
 | --- | --- | --- | --- |
 | TIG-SEC-001 | HIGH | Address-space teardown / scheduler | FIXED; stress-verified; exact preserved-crash attribution UNCONFIRMED |
-| TIG-SEC-002 | HIGH | `mprotect` / cross-CPU TLB | FIXED; source-level regression coverage only |
+| TIG-SEC-002 | HIGH | `mprotect` / cross-CPU TLB | MITIGATED, NOT FULLY CLOSED: local flush plus deferred `TLB_DIRTY` timer barrier; no live cross-CPU permission-race fixture; CPU-0 containment retained |
 | TIG-SEC-003 | HIGH | Process-group exit / syscall authority | FIXED; stress-verified |
 | TIG-SEC-004 | MEDIUM | `sigreturn` / user context restoration | CONFIRMED VULNERABILITY, FIXED AND REGRESSION-TESTED (fails on pre-fix kernel) |
 | TIG-SEC-005 | LOW | Page cache truncate/read interleaving | SUSPECTED; fixed defensively; no deterministic reproducer |
@@ -56,6 +56,12 @@ actually reproduced against the defective code.
 | TIG-SEC-021 | HIGH | Raw `TIGER_SYS_RECVFROM` address write | CONFIRMED USER-BUFFER OVERRUN, FIXED; guest canaries for the old rejection and the 8-byte safe path |
 | TIG-SEC-022 | MEDIUM | Shared mapping release during group exit | CONFIRMED LIFETIME DEFECT, FIXED; C suite and concurrent group-exit stress passed |
 | TIG-SEC-023 | LOW (latent) | TLB IPI payload/sequence ordering | CONFIRMED MEMORY-ORDERING DEFECT, FIXED; source-level only; production callers use full-address-space shootdown |
+| TIG-SEC-024 | HIGH (latent) | TLB request publication / re-entry | CONFIRMED CONCURRENCY DEFECT, FIXED; repeated 6/6 SMP matrix runs; no deterministic pre-fix reproducer |
+| TIG-SEC-025 | MEDIUM | `RECVFROM2` source-record prevalidation | CONFIRMED DATAGRAM-LOSS DEFECT, FIXED; fails-first guest regression |
+| TIG-SEC-026 | MEDIUM | `fork_copy` partial shared-reference rollback | CONFIRMED LIFETIME DEFECT, FIXED; C suite and reboot persistence |
+| TIG-SEC-027 | MEDIUM | GUI surface remap TLB invalidation | CONFIRMED CROSS-CPU DEFECT, FIXED; C suite; no live cross-CPU fixture |
+| TIG-SEC-028 | MEDIUM | Kernel worker stack retirement vs. parked state | CONFIRMED LIFETIME DEFECT, FIXED; boot self-test and C suite |
+| TIG-SEC-029 | HIGH (latent) | Deferred frame release before TLB barrier | CONFIRMED RECLAMATION ORDERING DEFECT, FIXED; C suite and SMP matrix; no deterministic stale-access reproducer |
 
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
@@ -550,6 +556,131 @@ the old lower bound. On the pre-fix source the targeted test panicked at
 `tar.rs:205:49` with `min > max. min = 4096, max = 2`; after the fix the host
 suite passes 60/60.
 
+### TIG-SEC-024 — TLB request publication could pair a sequence with the wrong page
+
+**Classification: CONFIRMED CONCURRENCY DEFECT, HIGH (latent; no reproduced
+privilege escalation).** `shootdown()` wrote `TLB_PAGE` and then advanced
+`TLB_SEQUENCE`; two publishers could interleave those stores, so an older
+shooter could observe an acknowledgement produced for a newer page. The
+address-specific path could then release a frame while a target still held a
+translation to it. The same entry path could also re-enter from a timer while
+the outer publisher held the lock.
+
+**Fix.** `TLB_PAGE`/`TLB_SEQUENCE` are now a seqlock: even values are stable,
+odd values mean a publisher is replacing the payload. `on_tlb_ipi()` retries
+until it reads a stable `(sequence, page)` pair. `TLB_LOCK` serialises
+publishers, and a per-CPU `TLB_ACTIVE` flag makes a nested timer request return
+zero acknowledgements instead of spinning on the outer invocation. Every
+caller treats fewer than `online - 1` acknowledgements as a failed barrier and
+keeps frames deferred.
+
+**Verification.** Source-confirmed. `cargo xtask smp --tcg --mem 1024` passed
+6/6 variants on the fixed tree; the two- and four-CPU acceptance workloads ran
+their TLB self-test, allocation stress and group-exit stress without a kernel
+fault. No deterministic pre-fix interleaving was captured, and the preserved
+SMP crash remains unattributed.
+
+### TIG-SEC-025 — `RECVFROM2` consumed a datagram before rejecting a read-only record
+
+**Classification: CONFIRMED DATAGRAM-LOSS DEFECT, MEDIUM.** `recvfrom_call()`
+read the caller's capacity and received into a kernel buffer before writing the
+source record. A read-only or otherwise unwritable record failed only in the
+final `user_output`, after `net::recvfrom` had removed the packet. The caller
+got `-EFAULT` and the packet was lost.
+
+**Fix.** The complete `8 + capacity` record range is validated for write before
+the receive. A bad record now returns `-EFAULT` without consuming anything.
+The capacity is still bounded to `sockaddr_in` and the write is still capped at
+the declared capacity.
+
+**Verification.** New `nettest` case `recvfrom2-record-fault` maps a record,
+sets its capacity, changes the page to `PROT_READ`, then calls `RECVFROM2`.
+With the fix the result is `-EFAULT`, the record is untouched and the queued
+echo reply remains available (`untouched=yes reply=yes`). With the
+prevalidation temporarily removed, the same image reports
+`status=-14 untouched=yes reply=no` and the check fails; evidence is in
+`build/validation/phase9-nettest-failsfirst.log`. The fixed rerun passes 8/8
+checks.
+
+### TIG-SEC-026 — failed `fork_copy` released the parent's shared references
+
+**Classification: CONFIRMED LIFETIME DEFECT, MEDIUM.** The child VMA list was
+cloned before each shared file/object mapping reference was retained. On a
+retain failure, `abandon_tables()` freed page tables but the partially cloned
+VMA list was left in the child. Dropping the child then called
+`detach_shared_vmas()` and released references owned by the parent, potentially
+freeing a shared object or cache while the parent still mapped it.
+
+**Fix.** `fork_copy` now tracks exactly the references acquired by this child.
+On failure it releases only those references, clears `child.vmas`, then
+abandons the child tables, so `Drop` cannot double-release the parent's
+references. The ordinary success path is unchanged.
+
+**Verification.** Source-confirmed; `ctest` passes 63/63 on two boots,
+including the fork, shared-memory and persistence tests. No deterministic
+allocation-failure injector was added for the retain-failure path, so this is
+not a fails-first demonstrated fix.
+
+### TIG-SEC-027 — GUI fixed-slot remap could keep a stale surface translation
+
+**Classification: CONFIRMED CROSS-CPU DEFECT, MEDIUM.** `map_shared()` replaced
+PTEs at a fixed surface address without invalidating the local TLB, and did not
+request a remote barrier. A resize/unmap/remap could therefore leave a CPU
+using the previous surface frame through an old translation.
+
+**Fix.** Every replaced leaf is flushed locally when the address space is
+active, and the mapping change marks the global TLB dirty epoch. The failure
+rollback also clears and flushes the partially installed leaves before marking
+the epoch and releasing the run reference.
+
+**Verification.** Source-confirmed; `ctest` 63/63, including `cachetest`,
+`shmtest` and the GUI/vm tests. The cross-CPU live remap fixture described in
+the Phase 9 brief is not yet implemented, so the remote barrier is covered by
+source inspection and the SMP acceptance workload, not by a targeted stale-TLB
+observation.
+
+### TIG-SEC-028 — kernel worker stack was reusable before the worker was parked
+
+**Classification: CONFIRMED LIFETIME DEFECT, MEDIUM.** `join_worker()` treated
+the worker's `FINISHED` flag as proof that its static stack was free. The
+worker sets that flag before entering its permanent kernel sleep, so a new
+worker could overwrite the stack while the old task was still executing its
+parking sequence. Two simultaneous joiners could also retire the same slot.
+
+**Fix.** Retirement now requires the scheduler to show the task in
+`KernelSleep(u64::MAX)` with no CPU runner, and a `compare_exchange` claims the
+slot so only one joiner can retire it. A second joiner continues waiting or
+times out rather than reusing the stack.
+
+**Verification.** Source-confirmed; the boot self-test reports
+`kernel threads: ok (spawn, sleep/wake, exit, join and slot reuse on 6 guarded
+stacks)` and `ctest` passes 63/63. No pre-fix reproducer was captured.
+
+### TIG-SEC-029 — deferred frames could be reclaimed before the TLB barrier
+
+**Classification: CONFIRMED RECLAMATION ORDERING DEFECT, HIGH (latent).**
+Several paths cleared PTEs and freed private frames before publishing
+`TLB_DIRTY` (`unmap_range`, `remap_fixed_anonymous`, `discard`, eager-map
+rollback, `cow_copy`, and `AddressSpace::Drop`). `frames::free` queues a frame
+with the current epoch, and the timer drains frames whose sequence is below the
+epoch.
+A timer interrupt between the free and the mark could therefore reuse a frame
+while another CPU still had a stale translation to it. `detach_shared_vmas()`
+had the same ordering hazard when dropping the last shared-object reference.
+
+**Fix.** Publish the dirty epoch before any path that can return a frame or
+release a shared mapping reference, mark at the start of address-space
+destruction, and mark centrally in `free_pages` so future callers cannot omit
+the barrier. `cow_copy` also flushes the replaced leaf and marks before the
+last COW reference can free the old frame. The timer's existing drain still runs
+only after a successful full-space shootdown; an unresponsive CPU leaves frames
+queued.
+
+**Verification.** Source-confirmed. `ctest` 63/63 and the 6/6 SMP matrix pass
+on the fixed tree. There is no deterministic interleaving reproducer that
+shows a frame being reused under a stale translation; the conclusion rests on
+the ordering in the allocator, timer and teardown paths.
+
 ## Attack-surface coverage
 
 | Area | Status | Notes |
@@ -557,15 +688,15 @@ suite passes 60/60.
 | Syscall dispatch and user pointers | REVIEWED (bounded) | Existing Rust `syscall-test`, C `badptr`/isolation tests; pointer/range helpers inspect complete ranges before copies. Not an exhaustive per-syscall proof. |
 | ELF loading | REVIEWED (bounded) | `tiger-elf` validates headers, bounds, W^X, overlap, entry, TLS and stack size; host tests plus malformed-executable guest tests. Dynamic relocations/symbol resolution not re-audited here. |
 | Signals / `sigreturn` | REVIEWED, fixed and fails-first tested | TIG-SEC-004; post-ucontext selectors, RIP/RSP and flags validated. Queued signals/job control remain absent. |
-| Page tables / COW / shared memory | PARTIAL | TLB dirty markers added; TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open. |
-| Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003; slot reuse and join paths stress-tested. |
-| Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested. Exact pre-existing corruption attribution blocked. |
+| Page tables / COW / shared memory | PARTIAL | TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota; TIG-SEC-024/027/029 close a TLB publication race, a fixed-surface remap hole and several free-before-barrier windows. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open, and no live cross-CPU stale-translation fixture exists. |
+| Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003/020/026/028; slot reuse, join and fork-reference rollback paths stress-tested. Multiple concurrent joiners and detached-thread matrices remain incomplete. |
+| Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested; TIG-SEC-024 serialises TLB publishers and TIG-SEC-029 orders frame release behind the barrier. Exact pre-existing corruption attribution blocked. |
 | Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
 | PCI / IOMMU / DMA | PARTIAL / BLOCKED | BAR/IRQ claims and read-only probes exist; TIG-SEC-016/018 bound virtio DMA PFNs and MSI-X table programming; no IOMMU isolation. Do not claim DMA isolation against malicious devices. |
-| Network / IPC | PARTIAL | smoltcp-backed stack; DNS parser has mutation tests and bounded lengths. TIG-SEC-014 fixes a descriptor-lifetime leak in `recvmsg`; TIG-SEC-016 bounds legacy virtio-net DMA addressing; TIG-SEC-017 fixes short socket-address buffers and is fails-first tested. TCP state/timing and the remaining `SCM_RIGHTS` matrix still need review. |
-| GUI / TigerGlass | PARTIAL | Surface geometry, stride, byte lengths and ownership checks; shared-surface TLB dirty marker added. No redesign; GUI fault attach timeout not resolved. |
+| Network / IPC | PARTIAL | smoltcp-backed stack; DNS parser has mutation tests and bounded lengths. TIG-SEC-014 fixes a descriptor-lifetime leak in `recvmsg`; TIG-SEC-016 bounds legacy virtio-net DMA addressing; TIG-SEC-017 fixes short socket-address buffers and is fails-first tested; TIG-SEC-025 prevalidates the `RECVFROM2` source record and is fails-first tested. TCP state/timing and the remaining `SCM_RIGHTS` matrix still need review. |
+| GUI / TigerGlass | PARTIAL | Surface geometry, stride, byte lengths and ownership checks; TIG-SEC-027 flushes replaced surface leaves and publishes a global TLB dirty epoch. No redesign; GUI fault attach timeout not resolved. |
 | Boot/firmware | NOT REVIEWED (full) | Limine handoff, ACPI/MADT/MCFG parsing and memory-map bounds are partially checked; no adversarial firmware image campaign. |
 | Firefox/SpiderMonkey | NOT REVIEWED | Not rebuilt or modified in this phase; existing validation unchanged. |
 
@@ -619,16 +750,44 @@ suite passes 60/60.
 | `cargo xtask ctest --tcg --mem 1024` after Phase 8 fixes | PASS: 63 checks, 0 failures, two boots |
 | `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after Phase 8 fixes | PASS: 1/1 variant, 25 checks, 0 failures; two CPUs, concurrent group exit |
 | `cargo fmt --all -- --check` and kernel check after Phase 8 fixes | PASS |
+| `cargo fmt --all -- --check` and kernel check after Phase 9 fixes | PASS |
+| `cargo xtask test` after Phase 9 fixes | PASS: 563 host tests, 0 failures |
+| `cargo xtask ctest --tcg --mem 1024` after Phase 9 memory fixes | PASS: 63 checks, 0 failures; two boots; rerun after the final `cow_copy`/`free_pages` ordering edits (`phase9-ctest-final3.log`) |
+| `cargo xtask nettest --tcg --mem 1024` after TIG-SEC-025 | PASS: 8 checks, 0 failures; `recvfrom2-record-fault status=-14 untouched=yes reply=yes` |
+| Pre-fix `recvfrom2-record-fault` comparison | Expected FAIL: `status=-14 untouched=yes reply=no`, `SUMMARY fail=1`; evidence `build/validation/phase9-nettest-failsfirst.log` |
+| SMP baseline runs before edits | 4 consecutive `cargo xtask smp --tcg --mem 1024` runs: 6/6 variants each, no kernel fault |
+| `cargo xtask smp --tcg --mem 1024` after TLB/memory fixes | PASS 6/6 on the final full run; evidence `build/validation/phase9-smp-final2.log` |
+| First final SMP matrix run | FAILED `q35-smp2-user` before the test workload was lengthened: all four `smp-mem-test` workers ran on CPU 1, guest printed `distinct_cpus=1 mask=2 ... FAIL`, and the harness waited out its PASS timeout; no kernel fault. Evidence `build/validation/phase9-smp2-user-first-failure.log` |
+| Focused `q35-smp2-user` after the workload fix | PASS 25/25 twice in a row (`phase9-smp2-user-hardened2.log`, `hardened3.log`), 2400 alloc/free rounds on two distinct CPUs, no data errors; PASS again after the final COW/free ordering edits (`phase9-smp2-user-final-cow.log`) |
+| `cargo xtask smp` after the workload fix | PASS 6/6 variants, no kernel fault, repeated three times (`phase9-smp-final2.log`, `phase9-smp-final3.log`, `phase9-smp-final4.log` after the final COW/free ordering edits) |
 | MSI-X malformed-table fixture | NOT RUN; source-level bounds only |
 | Cross-CPU `mprotect`/unmap/remap race fixture | NOT RUN; TIG-SEC-002 remains timer-driven and TIG-SEC-023 source-only |
 
 Not run in this pass (coverage gap, not a pass): `ux`, `apps`, `sdk`,
-`diskfull`, `disk-fault`, `gui-fault`, `bootlimit`, the full SMP matrix,
-fault-injection suites, host fuzzers, and all physical-hardware validation.
-The focused two-CPU hardware gate was run, but the full six-variant matrix was
-not. The new `cargo xtask security` command is intended as the repeatable gate
-for the kernel/C/SMP tests above, not as proof that the unrun suites are clean.
-The GUI-fault attach-timeout flake was not reproduced or resolved in this pass.
+`diskfull`, `disk-fault`, `gui-fault`, `bootlimit`, fault-injection suites,
+host fuzzers, and all physical-hardware validation. The full six-variant SMP
+matrix was run; it had one first-run failure in `smp-mem-test` that was a
+test-workload sizing race, not a kernel fault (see below), and then passed 6/6
+twice after the workload was lengthened. No live cross-CPU permission-race
+fixture, malformed MSI-X fixture or hostile-disk fixture was added. The new
+`cargo xtask security` command is intended as the repeatable gate for the
+kernel/C/SMP tests above, not as proof that the unrun suites are clean. The
+GUI-fault attach-timeout flake was not reproduced or resolved in this pass.
+
+**First-run SMP failure, preserved.** The first final matrix boot of
+`q35-smp2-user` printed `smp-mem-test: distinct_cpus=1 mask=2 threads=4
+rounds=600 errors=0` followed by `FAIL`. The desktop and all other checks kept
+running; there was no kernel exception. The four workers completed 600
+alloc/free rounds entirely on CPU 1 because the short workload finished before
+the BSP timer redistributed one to CPU 0. The existing `smp-test` CPU-bound
+workload already runs for 500 ms for this reason. The acceptance workload now
+uses 600 rounds per worker (2400 total), yields once after `START`, and gives
+the scheduler a 900 ms window; this changes test duration, not kernel
+scheduling or expected pass criteria. Focused `q35-smp2-user` passed twice with
+`distinct_cpus=2 mask=3 ... rounds=2400 errors=0`, and the full matrix passed
+6/6 twice. Evidence: `build/validation/phase9-smp2-user-first-failure.log`,
+`phase9-smp2-user-hardened2.log`, `phase9-smp2-user-hardened3.log`,
+`phase9-smp-final2.log`, `phase9-smp-final3.log`.
 
 ## Current SMP safety restriction
 
@@ -650,6 +809,10 @@ acknowledgement defect is stress-tested. Phase 8 closed a direct raw-socket
 overrun, a DNS response-matching/nonce weakness, a joined-thread mapping
 teardown race and an early shared-surface release. The preserved SMP crash
 still has no deterministic explanation. TigerOS is **not ready** to remove
-CPU-0 pinning or to claim general SMP safety. Free host space fell from about
-4.2 GiB to 3.9 GiB after the focused builds and guest runs; broad fuzzing and
-the remaining full-system suites were still not executed in this pass.
+CPU-0 pinning or to claim general SMP safety. Phase 9 added six source-confirmed
+fixes and one fail-first socket regression, but the deferred `TLB_DIRTY` design
+still means an `mprotect`/`munmap` result can be observed by another CPU only
+after the next timer barrier; the CPU-0 containment remains the mitigation.
+Free host space was approximately 3.8 GiB when the final checks were run;
+broad fuzzing and the remaining full-system suites were still not executed in
+this pass.

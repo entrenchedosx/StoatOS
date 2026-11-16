@@ -431,9 +431,9 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
             check(
                 "concurrent page allocation and release",
                 log.contains("smp-mem-test: PASS")
-                    && log.contains("threads=4 rounds=600 errors=0")
+                    && log.contains("threads=4 rounds=2400 errors=0")
                     && mem_distinct.is_some_and(|cpus| cpus >= required),
-                format!("required {required} distinct CPUs, observed {mem_distinct:?}, 600 alloc/free rounds, no data errors"),
+                format!("required {required} distinct CPUs, observed {mem_distinct:?}, 2400 alloc/free rounds, no data errors"),
             );
             check(
                 "process-group teardown under concurrent exits",

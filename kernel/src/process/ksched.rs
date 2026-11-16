@@ -328,15 +328,33 @@ pub fn join_worker(slot: usize, timeout_ms: u64) -> bool {
     let deadline = crate::time::uptime_ms().saturating_add(timeout_ms);
     loop {
         if WORKER_STATE[slot].load(Ordering::Acquire) == WORKER_FINISHED {
-            let task = WORKER_TASK[slot].swap(usize::MAX, Ordering::AcqRel);
-            if let Some(s) = SCHEDULER.get()
-                && let Some(entry) = s.lock().tasks.get_mut(task)
-            {
-                entry.state = State::Terminated(0);
+            let task = WORKER_TASK[slot].load(Ordering::Acquire);
+            // FINISHED is published by the worker before it yields into its
+            // permanent sleep. Retiring the slot from that hint alone would
+            // allow a new worker to start on the same static stack while the
+            // old one is still executing its parking sequence. Require the
+            // scheduler to have actually saved it as a kernel sleeper and
+            // cleared its CPU ownership before the stack can be reused.
+            let parked = task != usize::MAX
+                && SCHEDULER.get().is_some_and(|s| {
+                    let s = s.lock();
+                    s.tasks.get(task).is_some_and(|t| matches!(t.state, State::KernelSleep(u64::MAX)) && t.runner.is_none())
+                });
+            if parked {
+                // Claim the slot so two simultaneous joiners cannot both retire
+                // it and reuse the same static stack.
+                let Ok(task) = WORKER_TASK[slot].compare_exchange(task, usize::MAX, Ordering::AcqRel, Ordering::Acquire) else {
+                    continue;
+                };
+                if let Some(s) = SCHEDULER.get()
+                    && let Some(entry) = s.lock().tasks.get_mut(task)
+                {
+                    entry.state = State::Terminated(0);
+                }
+                WORKER_ENTRY[slot].store(0, Ordering::Release);
+                WORKER_STATE[slot].store(WORKER_FREE, Ordering::Release);
+                return true;
             }
-            WORKER_ENTRY[slot].store(0, Ordering::Release);
-            WORKER_STATE[slot].store(WORKER_FREE, Ordering::Release);
-            return true;
         }
         if crate::time::uptime_ms() >= deadline {
             return false;

@@ -11,7 +11,12 @@
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const THREADS: usize = 4;
-const ROUNDS: u64 = 150;
+// The workload must outlive at least one scheduler redistribution window. The
+// original 150 rounds could finish on the first AP before the BSP timer had a
+// chance to place a worker on CPU 0, making the test report
+// `distinct_cpus=1` even though the kernel was healthy. `smp-test` uses a
+// 500 ms CPU-bound window for the same reason.
+const ROUNDS: u64 = 600;
 const PAGES: usize = 4;
 
 tiger_rt::entry!(main);
@@ -82,9 +87,13 @@ fn main() -> ! {
     let main_cpu = tiger_rt::cpu_index();
     record(0, main_cpu);
     START.store(1, Ordering::Release);
+    // Let the scheduler redistribute the workers before the measured work can
+    // finish entirely on the AP that accepted the initial spawn.
+    tiger_rt::thread::yield_now();
     // Workers run in parallel; the main thread sleeps so it does not keep one
-    // CPU busy merely waiting.
-    let _ = tiger_rt::sleep(350);
+    // CPU busy merely waiting. The window is long enough for the BSP timer to
+    // take a worker, as it does for the 500 ms `smp-test` workload.
+    let _ = tiger_rt::sleep(900);
     let mut total = 0u64;
     for (index, tid) in tids.iter().enumerate() {
         if tiger_rt::thread::join(*tid).is_err() {
