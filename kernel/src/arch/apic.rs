@@ -352,6 +352,55 @@ pub fn init_ap() -> u32 {
     }
 }
 
+/// Sends a physical-destination NMI to `destination`. Returns false when the
+/// local APIC is disabled or the ICR never becomes idle. Called with the
+/// destination online; the caller applies the bounded retry policy.
+pub fn send_nmi(destination: u32) -> bool {
+    const ICR_DELIVERY_NMI: u32 = 0b100 << 8;
+    match LAPIC_MODE.load(Ordering::Relaxed) {
+        2 => {
+            // SAFETY: x2APIC mode is active; ICR is a per-CPU MSR. The NMI
+            // delivery mode ignores the vector field.
+            unsafe {
+                let mut icr = Msr::new(MSR_X2APIC_ICR);
+                icr.write((u64::from(destination) << 32) | u64::from(ICR_DELIVERY_NMI));
+                for _ in 0..1_000_000 {
+                    if icr.read() as u32 & ICR_DELIVERY_PENDING == 0 {
+                        return true;
+                    }
+                    core::hint::spin_loop();
+                }
+            }
+            false
+        }
+        1 => {
+            if destination > 0xff {
+                return false;
+            }
+            let mmio = LAPIC_MMIO.load(Ordering::Relaxed);
+            if mmio == 0 {
+                return false;
+            }
+            let low = (mmio + REG_ICR_LOW as u64) as *mut u32;
+            let high = (mmio + REG_ICR_HIGH as u64) as *mut u32;
+            // SAFETY: the mapped local APIC page owns these registers; the
+            // destination is bounded to the 8-bit xAPIC address space.
+            unsafe {
+                core::ptr::write_volatile(high, destination << 24);
+                core::ptr::write_volatile(low, ICR_DELIVERY_NMI);
+                for _ in 0..1_000_000 {
+                    if core::ptr::read_volatile(low) & ICR_DELIVERY_PENDING == 0 {
+                        return true;
+                    }
+                    core::hint::spin_loop();
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Sends a fixed, physical-destination IPI to `destination`. Returns false when
 /// the local APIC is disabled or the ICR never becomes idle. Called with the
 /// destination online; the caller applies the bounded retry policy.

@@ -97,6 +97,14 @@ static TLB_ACTIVE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; M
 /// A mapping permission or presence change needs a remote invalidation even
 /// when it does not free a frame (for example `mprotect`).
 static TLB_DIRTY: AtomicBool = AtomicBool::new(false);
+/// Diagnostic count of IPIs that reached the TLB handler, before APIC identity
+/// and sequence validation. It distinguishes missing delivery from a handler
+/// that cannot identify or acknowledge its CPU.
+static TLB_IPIS: AtomicU64 = AtomicU64::new(0);
+/// A target CPU has a pending NMI-based TLB request. NMI delivery is not
+/// masked by IF, so a CPU spinning in a kernel critical section can still
+/// invalidate its translations and acknowledge before the publisher times out.
+static TLB_NMI_PENDING: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 static START_LOCK: SpinLock<()> = SpinLock::new("smp-start", ());
 /// Set once the scheduler exists and an AP may enter it. Before this, an AP
 /// only services IPIs and halts; it never touches the task table.
@@ -363,6 +371,7 @@ pub fn on_ipi() {
 /// sent; `invlpg` is safe for any canonical address, including one that is not
 /// currently mapped in this address space.
 pub fn on_tlb_ipi() {
+    TLB_IPIS.fetch_add(1, Ordering::Release);
     // Seqlock read of one request (sequence, page). A publisher marks the
     // generation odd while it replaces the payload. Reading the payload first
     // and the sequence second (the previous order) could pair an older
@@ -400,6 +409,8 @@ pub fn on_tlb_ipi() {
         // previous shootdown cannot satisfy the new request.
         CPUS[index].tlb_seen.store(sequence, Ordering::Release);
         CPUS[index].tlb_acks.fetch_add(1, Ordering::Release);
+    } else {
+        crate::log::warn!("smp", "TLB IPI local_id={id} has no CPU slot, seq={sequence}");
     }
     crate::arch::apic::eoi();
 }
@@ -413,7 +424,21 @@ pub fn shootdown(addr: u64) -> usize {
     if TLB_ACTIVE[cpu].swap(true, Ordering::AcqRel) {
         return 0;
     }
-    let _publisher = TLB_LOCK.lock();
+    // A competing publisher may be waiting for this CPU's acknowledgement.
+    // Acquire the publisher lock with a bounded retry rather than spinning
+    // without a bound: NMI delivery lets the active publisher complete even
+    // while this CPU has interrupts disabled, then this request can publish.
+    let mut lock_deadline = crate::time::Deadline::after_ms(1_000);
+    let _publisher = loop {
+        if let Some(guard) = TLB_LOCK.try_lock() {
+            break guard;
+        }
+        if lock_deadline.expired() {
+            TLB_ACTIVE[cpu].store(false, Ordering::Release);
+            return 0;
+        }
+        core::hint::spin_loop();
+    };
     let sequence = TLB_SEQUENCE.load(Ordering::Relaxed).wrapping_add(1) | 1;
     TLB_SEQUENCE.store(sequence, Ordering::Release);
     TLB_PAGE.store(addr, Ordering::Relaxed);
@@ -421,7 +446,12 @@ pub fn shootdown(addr: u64) -> usize {
     let sequence = sequence.wrapping_add(1);
     TLB_SEQUENCE.store(sequence, Ordering::Release);
     flush_local(addr);
-    let acknowledged = shootdown_after_publish(sequence);
+    // Keep the publisher lock until every acknowledgement is collected. This
+    // prevents a second barrier from publishing while the first is waiting;
+    // a competing CPU retries without disabling the NMI path, so it can answer
+    // the active publisher. The previous unbounded spin-then-drop arrangement
+    // let two CPUs wait for each other.
+    let acknowledged = shootdown_after_publish(sequence, cpu);
     drop(_publisher);
     TLB_ACTIVE[cpu].store(false, Ordering::Release);
     acknowledged
@@ -459,30 +489,60 @@ pub fn take_tlb_dirty() -> bool {
     TLB_DIRTY.swap(false, Ordering::AcqRel)
 }
 
-fn shootdown_after_publish(sequence: u64) -> usize {
+fn shootdown_after_publish(sequence: u64, caller: usize) -> usize {
     let mut targets = 0usize;
-    for cpu in CPUS.iter().skip(1) {
-        if !cpu.online.load(Ordering::Acquire) {
+    // The caller already flushed its own CR3. Every other online CPU that may
+    // run this address space must acknowledge, including the BSP when an AP is
+    // the publisher.
+    for (index, cpu) in CPUS.iter().enumerate() {
+        if index == caller || !cpu.online.load(Ordering::Acquire) {
             continue;
         }
-        if crate::arch::apic::send_ipi(cpu.apic_id.load(Ordering::Acquire), VECTOR_SMP_TLB) {
+        TLB_NMI_PENDING[index].store(true, Ordering::Release);
+        if crate::arch::apic::send_nmi(cpu.apic_id.load(Ordering::Acquire)) {
             targets += 1;
+        } else {
+            TLB_NMI_PENDING[index].store(false, Ordering::Release);
         }
     }
     let mut deadline = crate::time::Deadline::after_ms(1_000);
     loop {
-        let acked = CPUS.iter().skip(1).all(|cpu| !cpu.online.load(Ordering::Acquire) || cpu.tlb_seen.load(Ordering::Acquire) >= sequence);
+        let acked = CPUS
+            .iter()
+            .enumerate()
+            .all(|(index, cpu)| index == caller || !cpu.online.load(Ordering::Acquire) || cpu.tlb_seen.load(Ordering::Acquire) >= sequence);
         if acked || deadline.expired() {
             break;
         }
         core::hint::spin_loop();
     }
-    let acked =
-        CPUS.iter().skip(1).filter(|cpu| cpu.online.load(Ordering::Acquire) && cpu.tlb_seen.load(Ordering::Acquire) >= sequence).count();
+    let acked = CPUS
+        .iter()
+        .enumerate()
+        .filter(|(index, cpu)| *index != caller && cpu.online.load(Ordering::Acquire) && cpu.tlb_seen.load(Ordering::Acquire) >= sequence)
+        .count();
     if acked < targets {
-        crate::log::warn!("smp", "TLB shootdown {acked}/{targets} CPUs acknowledged sequence {sequence}");
+        let ipis = TLB_IPIS.load(Ordering::Acquire);
+        let states = CPUS.iter().enumerate().skip(1).map(|(index, cpu)| {
+            format!(
+                "cpu{index}:online={} seen={} acks={} ipis={}",
+                cpu.online.load(Ordering::Acquire),
+                cpu.tlb_seen.load(Ordering::Acquire),
+                cpu.tlb_acks.load(Ordering::Acquire),
+                ipis
+            )
+        });
+        let detail = states.collect::<alloc::vec::Vec<_>>().join("; ");
+        crate::log::warn!("smp", "TLB shootdown {acked}/{targets} CPUs acknowledged sequence {sequence} [{detail}]",);
     }
     acked
+}
+
+/// Consumes a pending NMI-based TLB request for `cpu`. Called only from the
+/// NMI exception path; the NMI handler must not take scheduler or publisher
+/// locks.
+pub fn take_tlb_nmi(cpu: usize) -> bool {
+    TLB_NMI_PENDING[cpu.min(MAX_CPUS - 1)].swap(false, Ordering::AcqRel)
 }
 
 /// Sends one ping to each online AP and waits for the counter to move. This is

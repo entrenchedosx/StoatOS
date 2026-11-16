@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 const THREADS: usize = 4;
 // The workload must outlive at least one scheduler redistribution window. The
@@ -27,6 +27,239 @@ static ERRORS: AtomicU32 = AtomicU32::new(0);
 static CPU_MASK: AtomicU32 = AtomicU32::new(0);
 static CPU_SEEN: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
 static ROUNDS_DONE: [AtomicU64; THREADS] = [const { AtomicU64::new(0) }; THREADS];
+
+const SIGSEGV: usize = 11;
+const SIGACTION: usize = 94;
+const MPROTECT: usize = 90;
+static TLB_PAGE: AtomicUsize = AtomicUsize::new(0);
+static TLB_GENERATION: AtomicU32 = AtomicU32::new(0);
+static TLB_STOP: AtomicU32 = AtomicU32::new(0);
+static TLB_REVOKER_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+static TLB_ACCESSOR_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+static TLB_REVOKED: AtomicU32 = AtomicU32::new(0);
+static TLB_TOUCHED: AtomicU32 = AtomicU32::new(0);
+static TLB_ACCESSOR_DONE: AtomicU32 = AtomicU32::new(0);
+static TLB_MPROTECT_OK: AtomicU32 = AtomicU32::new(0);
+static TLB_ACCESSOR_CHOSEN: AtomicU32 = AtomicU32::new(0);
+static TLB_HANDLED: AtomicU32 = AtomicU32::new(0);
+static TLB_PHASE: AtomicU32 = AtomicU32::new(0);
+static TLB_ROLE: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
+static PARK_CPU: [AtomicUsize; THREADS] = [const { AtomicUsize::new(usize::MAX) }; THREADS];
+
+/// Raw five-argument SIGACTION. The normal runtime helper only exposes four
+/// argument registers; this test needs the old-state output register to be
+/// explicitly zero.
+unsafe fn install_segv(handler: usize) -> i64 {
+    let result: i64;
+    // SAFETY: called before any signal is enabled, with an executable function
+    // pointer and explicit zero mask/flags/old-state pointer.
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") SIGACTION as u64 => result,
+            in("rdi") SIGSEGV as u64,
+            in("rsi") handler as u64,
+            in("rdx") 0u64,
+            in("r10") 0u64,
+            in("r8") 0u64,
+        );
+    }
+    result
+}
+
+/// Repairs the page after a cross-CPU revocation fault. Returning from a
+/// signal handler executes the kernel's SIGRETURN trampoline, which retries the
+/// faulting store.
+unsafe extern "C" fn tlb_segv(_signal: i32) {
+    TLB_HANDLED.store(1, Ordering::SeqCst);
+    let addr = TLB_PAGE.load(Ordering::Acquire);
+    // SAFETY: the page remains owned by the main thread until this test joins.
+    unsafe {
+        let _ = tiger_rt::syscall(MPROTECT, addr, 4096, 3, 0);
+    }
+}
+
+/// Accessor worker: waits for the revoker's syscall to return, records its CPU,
+/// and writes the page. On a correct remote barrier this store faults, the
+/// SIGSEGV handler repairs the page, and the retried store succeeds.
+extern "C" fn tlb_accessor(_arg: usize) -> ! {
+    let mut seen = 0u32;
+    loop {
+        while TLB_GENERATION.load(Ordering::Acquire) == seen && TLB_STOP.load(Ordering::Acquire) == 0 {
+            core::hint::spin_loop();
+        }
+        if TLB_STOP.load(Ordering::Acquire) != 0 {
+            tiger_rt::thread::exit(0);
+        }
+        seen = TLB_GENERATION.load(Ordering::Acquire);
+        let touched_cpu = tiger_rt::cpu_index();
+        let page = TLB_PAGE.load(Ordering::Acquire);
+        // Cache a writable translation on this CPU before revocation. Without
+        // this warm-up a write would page-walk to the read-only PTE and fault
+        // even if the remote shootdown never happened, making the test pass for
+        // the wrong reason.
+        unsafe { (page as *mut u8).write_volatile(0x11) };
+        TLB_ACCESSOR_CPU.store(touched_cpu, Ordering::Release);
+        TLB_TOUCHED.store(seen, Ordering::Release);
+        while TLB_REVOKED.load(Ordering::Acquire) != seen && TLB_STOP.load(Ordering::Acquire) == 0 {
+            core::hint::spin_loop();
+        }
+        if TLB_STOP.load(Ordering::Acquire) != 0 {
+            tiger_rt::thread::exit(0);
+        }
+        let revoker_cpu = TLB_REVOKER_CPU.load(Ordering::Acquire);
+        if touched_cpu != revoker_cpu && TLB_ACCESSOR_CHOSEN.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            // Volatile prevents the compiler from eliding the store that proves
+            // the remote protection change.
+            unsafe { (page as *mut u8).write_volatile(0x5a) };
+            let after = tiger_rt::cpu_index();
+            if after == touched_cpu {
+                TLB_ACCESSOR_CPU.store(after, Ordering::Release);
+                TLB_ACCESSOR_DONE.store(seen, Ordering::Release);
+            } else {
+                TLB_ACCESSOR_CPU.store(usize::MAX, Ordering::Release);
+            }
+        }
+    }
+}
+
+fn tlb_revocation_test() -> bool {
+    let mut page = match tiger_rt::Pages::allocate(1) {
+        Ok(page) => page,
+        Err(_) => {
+            tiger_rt::print("smp-mem-test: TLB FAIL page allocation\n");
+            TLB_PHASE.store(2, Ordering::Release);
+            return false;
+        }
+    };
+    let address = page.as_mut_slice().as_mut_ptr() as usize;
+    TLB_PAGE.store(address, Ordering::Release);
+    TLB_GENERATION.store(0, Ordering::Release);
+    TLB_STOP.store(0, Ordering::Release);
+    TLB_REVOKED.store(0, Ordering::Release);
+    TLB_ACCESSOR_DONE.store(0, Ordering::Release);
+    TLB_HANDLED.store(0, Ordering::Release);
+    TLB_REVOKER_CPU.store(usize::MAX, Ordering::Release);
+    TLB_ACCESSOR_CPU.store(usize::MAX, Ordering::Release);
+    TLB_PHASE.store(0, Ordering::Release);
+    for role in &TLB_ROLE {
+        role.store(0, Ordering::Release);
+    }
+    // SAFETY: the handler and page stay valid until both TLB workers join.
+    if unsafe { install_segv(tlb_segv as *const () as usize) } < 0 {
+        tiger_rt::print("smp-mem-test: TLB FAIL sigaction\n");
+        TLB_PHASE.store(2, Ordering::Release);
+        return false;
+    }
+    // Main performs the revoking syscall; an already-resident worker that was
+    // last seen on another CPU performs the access. Main's own CPU is checked
+    // before and after the syscall, so a migration cannot be mistaken for a
+    // cross-CPU result.
+    // Allocator workers have been observed to finish on CPU 0 even after the
+    // workload recorded both CPUs. Give the scheduler a chance to place main on
+    // the other CPU so the revoker and accessor are genuinely different CPUs.
+    let deadline = tiger_rt::time_ms().saturating_add(3_000);
+    let main_cpu = loop {
+        let cpu = tiger_rt::cpu_index();
+        if PARK_CPU.iter().any(|parked| {
+            let parked = parked.load(Ordering::Acquire);
+            parked != usize::MAX && parked != cpu
+        }) {
+            break cpu;
+        }
+        if tiger_rt::time_ms() >= deadline {
+            tiger_rt::print("smp-mem-test: TLB FAIL no distributed workers\n");
+            TLB_PHASE.store(2, Ordering::Release);
+            return false;
+        }
+        let _ = tiger_rt::sleep(1);
+    };
+    let mut accessor = usize::MAX;
+    for (index, parked) in PARK_CPU.iter().enumerate() {
+        let cpu = parked.load(Ordering::Acquire);
+        if cpu != usize::MAX && cpu != main_cpu {
+            accessor = index;
+            break;
+        }
+    }
+    if accessor == usize::MAX {
+        tiger_rt::print("smp-mem-test: TLB FAIL no distributed workers\n");
+        TLB_PHASE.store(2, Ordering::Release);
+        return false;
+    }
+    TLB_ROLE[accessor].store(2, Ordering::Release);
+    TLB_PHASE.store(1, Ordering::Release);
+    let mut passed = false;
+    let mut stale = false;
+    for attempt in 1..=5u32 {
+        if attempt > 1 {
+            let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+        }
+        TLB_HANDLED.store(0, Ordering::Release);
+        TLB_MPROTECT_OK.store(0, Ordering::Release);
+        TLB_ACCESSOR_CHOSEN.store(0, Ordering::Release);
+        TLB_REVOKER_CPU.store(usize::MAX, Ordering::Release);
+        TLB_ACCESSOR_CPU.store(usize::MAX, Ordering::Release);
+        TLB_TOUCHED.store(0, Ordering::Release);
+        TLB_GENERATION.store(attempt, Ordering::Release);
+        let touch_wait = tiger_rt::time_ms().saturating_add(2_000);
+        while TLB_TOUCHED.load(Ordering::Acquire) != attempt && tiger_rt::time_ms() < touch_wait {
+            let _ = tiger_rt::sleep(1);
+        }
+        if TLB_TOUCHED.load(Ordering::Acquire) != attempt {
+            tiger_rt::print("smp-mem-test: TLB FAIL accessor-not-touched\n");
+            break;
+        }
+        let before = tiger_rt::cpu_index();
+        let result = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 1, 0) };
+        let after = tiger_rt::cpu_index();
+        let revoker_cpu = if before == after { before } else { usize::MAX };
+        TLB_REVOKER_CPU.store(revoker_cpu, Ordering::Release);
+        TLB_MPROTECT_OK.store((result == 0) as u32, Ordering::Release);
+        TLB_REVOKED.store(attempt, Ordering::Release);
+        let wait = tiger_rt::time_ms().saturating_add(2_000);
+        while TLB_ACCESSOR_DONE.load(Ordering::Acquire) != attempt && tiger_rt::time_ms() < wait {
+            let _ = tiger_rt::sleep(1);
+        }
+        if TLB_ACCESSOR_DONE.load(Ordering::Acquire) != attempt {
+            // A migration between the warm-up and the post-revocation store is
+            // not a result. Restore writability and try another window.
+            let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+            continue;
+        }
+        if TLB_MPROTECT_OK.load(Ordering::Acquire) == 0 {
+            tiger_rt::print("smp-mem-test: TLB FAIL mprotect\n");
+            break;
+        }
+        let accessor_cpu = TLB_ACCESSOR_CPU.load(Ordering::Acquire);
+        if revoker_cpu == usize::MAX || accessor_cpu == usize::MAX || revoker_cpu == accessor_cpu {
+            // Both halves happened to run on the same CPU; that is not a
+            // cross-CPU result, so restore writability and try another window.
+            let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+            continue;
+        }
+        if TLB_HANDLED.load(Ordering::Acquire) != 0 {
+            passed = true;
+        } else {
+            // The accessor's write succeeded without a fault after a completed
+            // mprotect on another CPU. That is a stale writable translation.
+            stale = true;
+        }
+        break;
+    }
+    TLB_STOP.store(1, Ordering::Release);
+    TLB_PHASE.store(2, Ordering::Release);
+    if passed {
+        tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RO fault\n");
+        true
+    } else {
+        if stale {
+            tiger_rt::print("smp-mem-test: TLB FAIL no fault\n");
+        }
+        tiger_rt::print("smp-mem-test: TLB FAIL cross-CPU revocation\n");
+        false
+    }
+}
 
 fn record(index: usize, cpu: usize) {
     if cpu < 32 {
@@ -69,7 +302,22 @@ extern "C" fn worker(arg: usize) -> ! {
     }
     ROUNDS_DONE[index].store(completed, Ordering::Release);
     record(index, tiger_rt::cpu_index());
+    PARK_CPU[index].store(tiger_rt::cpu_index(), Ordering::Release);
     FINISHED.fetch_add(1, Ordering::Release);
+    // Keep the already-distributed workers alive for the cross-CPU revocation
+    // phase. The main thread chooses one revoker and leaves the others as
+    // accessor candidates, so the test does not depend on the scheduler moving
+    // a newly created thread to the second CPU.
+    while TLB_PHASE.load(Ordering::Acquire) == 0 {
+        let _ = tiger_rt::sleep(1);
+    }
+    match TLB_ROLE[index].load(Ordering::Acquire) {
+        2 => tlb_accessor(0),
+        _ => {}
+    }
+    while TLB_PHASE.load(Ordering::Acquire) != 2 {
+        let _ = tiger_rt::sleep(1);
+    }
     tiger_rt::thread::exit(0)
 }
 
@@ -94,12 +342,12 @@ fn main() -> ! {
     // CPU busy merely waiting. The window is long enough for the BSP timer to
     // take a worker, as it does for the 500 ms `smp-test` workload.
     let _ = tiger_rt::sleep(900);
+    let wait = tiger_rt::time_ms().saturating_add(5_000);
+    while FINISHED.load(Ordering::Acquire) != THREADS as u32 && tiger_rt::time_ms() < wait {
+        let _ = tiger_rt::sleep(1);
+    }
     let mut total = 0u64;
-    for (index, tid) in tids.iter().enumerate() {
-        if tiger_rt::thread::join(*tid).is_err() {
-            tiger_rt::print("smp-mem-test: FAIL thread-join\n");
-            tiger_rt::exit(1);
-        }
+    for index in 0..THREADS {
         total = total.saturating_add(ROUNDS_DONE[index].load(Ordering::Acquire));
     }
     let finished = FINISHED.load(Ordering::Acquire);
@@ -133,7 +381,19 @@ fn main() -> ! {
         buffer.len
     };
     tiger_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
-    if finished == THREADS as u32 && total == ROUNDS * THREADS as u64 && errors == 0 && distinct >= 2 {
+    let tlb_ok = if finished == THREADS as u32 {
+        tlb_revocation_test()
+    } else {
+        TLB_PHASE.store(2, Ordering::Release);
+        false
+    };
+    for tid in tids {
+        if tiger_rt::thread::join(tid).is_err() {
+            tiger_rt::print("smp-mem-test: FAIL thread-join\n");
+            tiger_rt::exit(1);
+        }
+    }
+    if finished == THREADS as u32 && total == ROUNDS * THREADS as u64 && errors == 0 && distinct >= 2 && tlb_ok {
         tiger_rt::print("smp-mem-test: PASS\n");
         tiger_rt::exit(0);
     }

@@ -284,8 +284,17 @@ fn handle_irq(irq: u8) {
 fn handle_exception(frame: &mut TrapFrame) {
     match frame.vector() {
         2 => {
-            // Non-maskable interrupt: report and resume. Real hardware raises
-            // these for memory errors; there is nothing safe to recover here.
+            // A TLB shootdown uses NMI delivery so a target stays reachable
+            // while interrupts are disabled in a kernel critical section. The
+            // handler only performs a CR3 reload and publishes an atomic
+            // acknowledgement; it takes no scheduler or publisher locks.
+            let cpu = crate::arch::smp::cpu_index();
+            if crate::arch::smp::take_tlb_nmi(cpu) {
+                crate::arch::smp::on_tlb_ipi();
+                return;
+            }
+            // Real hardware raises NMIs for memory errors; there is nothing
+            // safe to recover here.
             NMIS.fetch_add(1, Ordering::Relaxed);
             crate::log::warn!("interrupt", "NMI at {:#018x}", frame.rip);
         }
