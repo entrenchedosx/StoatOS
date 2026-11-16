@@ -490,21 +490,29 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
             }
         }
         FsOutcome::Io { desc, output, value, new_offset } => {
-            if value >= 0 {
-                if let Some(offset) = new_offset
-                    && let Some(description) = s.files.get_mut(desc)
-                {
-                    description.offset = offset;
-                }
-                match output {
-                    Some((addr, bytes)) => match s.leader_index(i).and_then(|leader| s.tasks[leader].space.as_ref()) {
-                        Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok() => value,
-                        _ => -14,
-                    },
-                    None => value,
-                }
-            } else {
+            if value < 0 {
                 value
+            } else {
+                let delivered = match output {
+                    Some((addr, bytes)) => match s.leader_index(i).and_then(|leader| s.tasks[leader].space.as_ref()) {
+                        Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok() => true,
+                        _ => false,
+                    },
+                    None => true,
+                };
+                if !delivered {
+                    // The read completed, but its result could not be returned
+                    // to userspace. Do not advance the shared file position in
+                    // that case: a retry must return the same bytes.
+                    -14
+                } else {
+                    if let Some(offset) = new_offset
+                        && let Some(description) = s.files.get_mut(desc)
+                    {
+                        description.offset = offset;
+                    }
+                    value
+                }
             }
         }
         FsOutcome::Chdir(path) => match s.leader_index(i) {

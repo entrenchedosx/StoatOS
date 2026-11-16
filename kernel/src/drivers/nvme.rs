@@ -322,7 +322,9 @@ impl NvmeDisk {
     fn initialize(&mut self) -> Result<()> {
         let cap = self.read64(REG_CAP);
         let mqes = (cap & 0xffff) as u16;
-        if mqes + 1 < QSIZE || cap & (1 << 37) == 0 {
+        // A hostile or broken controller can report 0xffff entries; adding one
+        // in u16 would overflow (a debug-build panic) before the queue check.
+        if u32::from(mqes) + 1 < u32::from(QSIZE) || cap & (1 << 37) == 0 {
             return Err(VfsError::Unsupported);
         }
         self.dstrd = ((cap >> 32) & 0xf) as u8;
