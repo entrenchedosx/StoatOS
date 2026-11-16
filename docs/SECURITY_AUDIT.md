@@ -476,6 +476,7 @@ suite passes 60/60.
 | `cargo xtask test` after TIG-SEC-016/017/018 | PASS: 560 host tests, 0 failures |
 | `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-016/017/018 | PASS: 63 checks, 0 failures, two boots; `fdpass` and Unix-socket tests retained |
 | `cargo xtask nettest --tcg --mem 1024` final after TIG-SEC-018 | PASS: 7 checks, 0 failures; `sockname-capacity ... guard=intact`; evidence `build/nettest-final-20261116.log` |
+| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-018 | PASS: 1/1 variant, 25 checks, 0 failures, no kernel fault; two CPUs observed |
 | MSI-X malformed-table fixture | NOT RUN; source-level bounds only |
 | `cargo xtask dnstest --tcg --mem 1024` | BLOCKED before boot: initramfs 3380 KiB exceeds the 3328 KiB 128 MiB Limine budget; no DNS fixture result claimed. Evidence `build/dnstest-final-20261116.log` |
 
