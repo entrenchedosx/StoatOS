@@ -220,6 +220,10 @@ struct Task {
     /// The stack, TLS and thread slot have been given back. Together with
     /// `Terminated` this makes a thread's table entry reusable.
     released: bool,
+    /// A join asked for the resources while this task still had a CPU owner.
+    /// They must not be unmapped under a thread that may still be executing;
+    /// the owning CPU releases them after it clears `runner`.
+    release_pending: bool,
     /// Logical CPU currently executing this task, or `None` when it is not
     /// running. A task with an owner is never picked by another CPU, so two
     /// processors can never execute one thread at the same time.
@@ -297,6 +301,7 @@ impl Task {
             tls: None,
             thread_slot: 0,
             released: false,
+            release_pending: false,
             runner: None,
             pinned_cpu: None,
             thread_slots: 0,
@@ -752,6 +757,7 @@ impl Scheduler {
             tls: Some(tls),
             thread_slot: 0,
             released: false,
+            release_pending: false,
             runner: None,
             // The shared-window refcount, compositor flip protocol and input
             // routing are still single-CPU code. Until the SMP corruption
@@ -895,6 +901,7 @@ impl Scheduler {
             tls: None,
             thread_slot: 0,
             released: false,
+            release_pending: false,
             runner: None,
             // A forked child inherits the parent's CPU restriction; forking
             // must not move an ordinary application onto a secondary CPU while
@@ -1098,6 +1105,15 @@ impl Scheduler {
         // terminated group as unreferenced and free its page tables while
         // this CPU was still walking them.
         self.tasks[old].runner = None;
+        // A thread join may have arrived while this CPU still owned the exited
+        // task's user stack and TLS. Now that the CPU has installed the next
+        // address space and no longer executes the task, those mappings can be
+        // removed without pulling the stack out from under a running thread.
+        if self.tasks[old].release_pending {
+            if let Some(leader) = self.leader_index(old) {
+                self.release_thread_resources_now(old, leader);
+            }
+        }
         *frame = self.tasks[next].frame.expect("runnable context");
         self.tasks[next].fx.restore();
     }
@@ -1213,9 +1229,11 @@ impl Scheduler {
         }
         self.tasks[leader].live_threads = 0;
         self.tasks[leader].thread_slots = 0;
-        if let Some(space) = self.tasks[leader].space.as_mut() {
-            space.release_all_shared();
-        }
+        // Do not unmap shared surfaces or drop their object references while a
+        // sibling can still be in Ring 3 on another CPU. The leader keeps the
+        // space until `housekeeping` has seen every runner clear; dropping the
+        // AddressSpace then releases the shared mappings (its Drop calls
+        // `release_all_shared`) after the last user of the page tables is gone.
         // Every descriptor closes with the process. A pipe end it held may be
         // the last one, so tasks blocked on that pipe must look again.
         if let Some(mut table) = self.tasks[leader].fds.take()
@@ -1399,8 +1417,24 @@ impl Scheduler {
     }
 
     fn release_thread_resources(&mut self, target: usize, leader: usize) {
+        if self.tasks[target].released || self.tasks[target].release_pending {
+            return; // repeated joins must not free a slot a newer thread now holds
+        }
+        if self.tasks[target].runner.is_some() {
+            // The task is still owned by a CPU: it may be in Ring 3 on another
+            // processor, or still on its exit path here. Unmapping its stack
+            // now would fault it on a live mapping. The owner calls
+            // `release_thread_resources_now` after clearing `runner`.
+            self.tasks[target].release_pending = true;
+            return;
+        }
+        self.release_thread_resources_now(target, leader);
+    }
+
+    fn release_thread_resources_now(&mut self, target: usize, leader: usize) {
+        self.tasks[target].release_pending = false;
         if self.tasks[target].released {
-            return; // a repeated join must not free a slot that a newer thread now holds
+            return;
         }
         self.tasks[target].released = true;
         let slot = self.tasks[target].thread_slot as usize;
@@ -2276,6 +2310,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             // ABI 1.10: the logical CPU executing this thread. It is real
             // per-CPU scheduler state, not a firmware CPU count.
             118 => Ok(crate::arch::smp::cpu_index() as i64),
+            119 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),

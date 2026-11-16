@@ -70,20 +70,33 @@ static int test_ping(void)
     uint64_t started = tiger_monotonic_us();
     ssize_t sent = sendto(fd, packet, sizeof packet, 0, (struct sockaddr *)&destination, sizeof destination);
     unsigned char reply[128];
-    struct sockaddr_in from;
-    socklen_t from_length = sizeof from;
-    ssize_t received = sent > 0 ? recvfrom(fd, reply, sizeof reply, 0, (struct sockaddr *)&from, &from_length) : -1;
+    struct {
+        struct sockaddr_in from;
+        unsigned char guard[16];
+    } probe;
+    memset(&probe, 0, sizeof probe);
+    memset(probe.guard, 0xa5, sizeof probe.guard);
+    /* An 8-byte source buffer still includes family, port and IPv4 address. A
+     * 16-byte write would damage the canary behind it. */
+    socklen_t from_length = 8;
+    ssize_t received = sent > 0 ? recvfrom(fd, reply, sizeof reply, 0, (struct sockaddr *)&probe.from, &from_length) : -1;
     uint64_t elapsed = tiger_monotonic_us() - started;
-    char detail[96];
-    if (received > 0 && reply[0] == 0) {
+    int guard_intact = 1;
+    for (size_t i = 0; i < sizeof probe.guard; i++) {
+        if (probe.guard[i] != 0xa5) {
+            guard_intact = 0;
+        }
+    }
+    char detail[128];
+    if (received > 0 && reply[0] == 0 && guard_intact && from_length == sizeof(struct sockaddr_in)) {
         char address[INET_ADDRSTRLEN];
-        inet_ntop(AF_INET, &from.sin_addr, address, sizeof address);
+        inet_ntop(AF_INET, &probe.from.sin_addr, address, sizeof address);
         snprintf(detail, sizeof detail, "from=%s bytes=%zd time_us=%llu", address, received, (unsigned long long)elapsed);
         result("icmp", 1, detail);
         close(fd);
         return 1;
     }
-    snprintf(detail, sizeof detail, "sent=%zd received=%zd errno=%d", sent, received, errno);
+    snprintf(detail, sizeof detail, "sent=%zd received=%zd errno=%d guard=%s addrlen=%u", sent, received, errno, guard_intact ? "intact" : "damaged", (unsigned)from_length);
     result("icmp", 0, detail);
     close(fd);
     return 0;
@@ -115,6 +128,35 @@ static void test_sockname_capacity(void)
     char detail[64];
     snprintf(detail, sizeof detail, "capacity=%u guard=%s", (unsigned)capacity, ok ? "intact" : "damaged");
     result("sockname-capacity", ok, detail);
+    close(fd);
+}
+
+static void test_raw_recvfrom_rejects_address(void)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        result("recvfrom-raw-address", 0, "socket failed");
+        return;
+    }
+    struct {
+        unsigned char buffer[16];
+        unsigned char address[16];
+        unsigned char guard[16];
+    } probe;
+    memset(&probe, 0, sizeof probe);
+    memset(probe.guard, 0xa5, sizeof probe.guard);
+    /* The old ABI cannot know the address capacity. A non-null address must be
+     * refused rather than writing 16 bytes into an unknown-sized object. */
+    long status = tiger_syscall(TIGER_SYS_RECVFROM, fd, (long)probe.buffer, sizeof probe.buffer, (long)probe.address);
+    int ok = status == -EINVAL;
+    for (size_t i = 0; i < sizeof probe.guard; i++) {
+        if (probe.guard[i] != 0xa5) {
+            ok = 0;
+        }
+    }
+    char detail[80];
+    snprintf(detail, sizeof detail, "result=%ld guard=%s", status, ok ? "intact" : "damaged");
+    result("recvfrom-raw-address", ok, detail);
     close(fd);
 }
 
@@ -244,6 +286,7 @@ int main(void)
     }
     test_ping();
     test_sockname_capacity();
+    test_raw_recvfrom_rejects_address();
     test_dns();
     test_http();
     printf("nettest: SUMMARY fail=%d\n", failures);

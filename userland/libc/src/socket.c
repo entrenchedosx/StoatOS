@@ -84,23 +84,29 @@ ssize_t recvfrom(int fd, void *buffer, size_t length, int flags, struct sockaddr
         errno = EOPNOTSUPP;
         return -1;
     }
-    /* The syscall currently carries no address capacity argument. Receive into
-     * a local full-size address and copy only the capacity the caller supplied,
-     * rather than letting the kernel overwrite the end of a short buffer. */
-    struct sockaddr_in source;
+    /* RECVFROM2 carries the caller's capacity in the record. The old RECVFROM
+     * has no capacity argument and now rejects a non-null address instead of
+     * writing a 16-byte sockaddr_in into an unknown-sized buffer. A caller that
+     * supplies an address without an address_length still receives its data,
+     * but no source address: there is no capacity to validate in that case. */
+    struct tiger_recvfrom2 record;
+    struct tiger_recvfrom2 *source = 0;
     socklen_t capacity = 0;
-    struct sockaddr *destination = address;
     if (address && address_length) {
         capacity = *address_length;
-        destination = (struct sockaddr *)&source;
-    } else if (address) {
-        destination = 0;
+        record.capacity = capacity;
+        record.length = 0;
+        memset(record.address, 0, sizeof record.address);
+        source = &record;
     }
-    long result = __tiger_result(SYS(TIGER_SYS_RECVFROM, fd, buffer, length, destination));
+    long result = __tiger_result(SYS(TIGER_SYS_RECVFROM2, fd, buffer, length, source));
     if (result >= 0 && address && address_length) {
-        socklen_t actual = sizeof(struct sockaddr_in);
+        socklen_t actual = record.length;
         socklen_t copied = capacity < actual ? capacity : actual;
-        memcpy(address, &source, copied);
+        if (copied > sizeof record.address) {
+            copied = sizeof record.address;
+        }
+        memcpy(address, record.address, copied);
         *address_length = actual;
     }
     return result;

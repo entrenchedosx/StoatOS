@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 14;
+pub const ABI_MINOR: u32 = 15;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -104,9 +104,20 @@ pub mod syscall {
     pub const WAIT4: u64 = 115;
     /// Advisory record and whole-file locks, non-blocking (ABI 1.14).
     pub const FILE_LOCK: u64 = 116;
+    /// Registers a per-thread signal stack (ABI 1.14).
+    pub const SIGALTSTACK: u64 = 117;
+    /// Returns the logical CPU executing the calling thread (ABI 1.10).
+    pub const GETCPU: u64 = 118;
+    /// Receives a datagram and a source address with an explicit capacity (ABI 1.15).
+    ///
+    /// The fourth argument points to [`crate::abi::net::RECVFROM2_ADDRESS_BYTES`]
+    /// bytes: `capacity: u32`, `length: u32`, then 16 address bytes. The old
+    /// RECVFROM has no capacity argument, so it now rejects a non-null address
+    /// rather than writing 16 bytes into a caller buffer of unknown size.
+    pub const RECVFROM2: u64 = 119;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 60] = [
+    pub const ALL: [(&str, u64); 63] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -167,6 +178,9 @@ pub mod syscall {
         ("RANDOM_INFO", RANDOM_INFO),
         ("WAIT4", WAIT4),
         ("FILE_LOCK", FILE_LOCK),
+        ("SIGALTSTACK", SIGALTSTACK),
+        ("GETCPU", GETCPU),
+        ("RECVFROM2", RECVFROM2),
     ];
 }
 
@@ -304,6 +318,9 @@ pub mod net {
     pub const IPPROTO_TCP: u64 = 6;
     pub const IPPROTO_UDP: u64 = 17;
     pub const SOCKADDR_IN_BYTES: usize = 16;
+    /// `struct tiger_recvfrom2`: capacity, written length, then a full
+    /// `sockaddr_in`. The capacity is read before the kernel writes anything.
+    pub const RECVFROM2_ADDRESS_BYTES: usize = 24;
     pub const POLLFD_BYTES: usize = 8;
     pub const POLLIN: i16 = 1;
     pub const POLLOUT: i16 = 4;
@@ -769,7 +786,7 @@ mod tests {
     fn abi_info_round_trips_and_advertises_every_feature() {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
-        assert_eq!((info.major, info.minor), (1, 14));
+        assert_eq!((info.major, info.minor), (u64::from(ABI_MAJOR), u64::from(ABI_MINOR)));
         assert_eq!(info.features.count_ones(), 26);
     }
 
