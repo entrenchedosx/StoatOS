@@ -1,5 +1,5 @@
 /*
- * TigerOS system call numbers and wire structures (ABI 1.14).
+ * TigerOS system call numbers and wire structures (ABI 1.15).
  *
  * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-72 are the ABI 1.1
  * POSIX-style extension. A host test (tiger-protocol) checks every
@@ -113,6 +113,16 @@ __BEGIN_DECLS
 #define TIGER_SYS_WAIT4 115
 #define TIGER_SYS_FILE_LOCK 116
 #define TIGER_SYS_SIGALTSTACK 117
+#define TIGER_SYS_GETCPU 118
+
+/* ABI 1.15: capacity-aware recvfrom. The old call has no socklen_t argument;
+ * passing it a non-null address is now rejected with EINVAL. */
+#define TIGER_SYS_RECVFROM2 119
+struct tiger_recvfrom2 {
+    uint32_t capacity; /* in: bytes available in address[] */
+    uint32_t length;   /* out: sizeof(struct sockaddr_in), even if truncated */
+    unsigned char address[16];
+};
 
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */

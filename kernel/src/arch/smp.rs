@@ -351,12 +351,15 @@ pub fn on_ipi() {
 /// sent; `invlpg` is safe for any canonical address, including one that is not
 /// currently mapped in this address space.
 pub fn on_tlb_ipi() {
-    // Read the payload and sequence before flushing. A newer shootdown may
-    // publish another page while this CPU is here; reloading CR3 below still
-    // discards the complete non-global TLB, so acknowledging the newer sequence
-    // is safe and cannot leave an older translation behind.
-    let page = TLB_PAGE.load(Ordering::Acquire);
+    // Read the sequence *before* its payload. `shootdown` stores the page with
+    // release ordering and only then publishes the sequence, so an acquire load
+    // of a new sequence guarantees the matching page is visible. The old order
+    // (page first, sequence second) could read a stale page with a newer
+    // sequence and acknowledge an invalidation that was never executed for the
+    // younger request. A full CR3 reload still covers non-global mappings, but
+    // an address-specific global mapping would have been missed.
     let sequence = TLB_SEQUENCE.load(Ordering::Acquire);
+    let page = TLB_PAGE.load(Ordering::Acquire);
     if page != 0 {
         // SAFETY: executes on the interrupted CPU and invalidates one
         // translation. `invlpg` is safe for any canonical address.

@@ -17,8 +17,8 @@ use tiger_fd::Object;
 use tiger_protocol::abi::{
     errno::*,
     net::{
-        self as netabi, AF_INET, AF_UNIX, MAX_POLL_FDS, POLLHUP, POLLIN, POLLOUT, SHUT_RDWR, SHUT_WR, SO_ERROR, SO_RCVTIMEO, SO_REUSEADDR,
-        SO_SNDTIMEO, SOCKADDR_IN_BYTES, SOL_SOCKET,
+        self as netabi, AF_INET, AF_UNIX, MAX_POLL_FDS, POLLHUP, POLLIN, POLLOUT, RECVFROM2_ADDRESS_BYTES, SHUT_RDWR, SHUT_WR, SO_ERROR,
+        SO_RCVTIMEO, SO_REUSEADDR, SO_SNDTIMEO, SOCKADDR_IN_BYTES, SOL_SOCKET,
     },
     open::{O_NONBLOCK, O_RDWR},
     syscall as sys,
@@ -359,32 +359,21 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             }
         }
         sys::RECVFROM => {
+            // The original ABI has no destination-capacity argument. Writing a
+            // 16-byte sockaddr_in to an arbitrary pointer can overrun a short
+            // caller buffer, so a non-null address is refused. The safe call is
+            // RECVFROM2; libc uses it and keeps the old entry point for callers
+            // that only need the payload.
+            if a[3] != 0 {
+                return Err(EINVAL);
+            }
             let (id, flags) = socket_id(s, leader, a[0])?;
-            let length = a[2].min(MAX_IO as u64) as usize;
-            let mut buffer = Vec::new();
-            buffer.try_reserve_exact(length).map_err(|_| ENOMEM)?;
-            buffer.resize(length, 0);
-            if !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(a[1], length, true) {
-                return Err(EFAULT);
-            }
-            match crate::net::recvfrom(id, &mut buffer) {
-                Ok((count, ip, port)) => {
-                    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(a[1], &buffer[..count]).map_err(|_| EFAULT)?;
-                    if a[3] != 0 {
-                        // recvfrom(fd, buffer, length, sockaddr_in): the kernel
-                        // writes the 16-byte address, the libc wrapper stores
-                        // the address length in the caller's socklen_t.
-                        write_address(s, a[3], 0, ip, port)?;
-                    }
-                    finish(s, i, Ok(count as i64))
-                }
-                Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
-                Err(EAGAIN) => {
-                    let (rx, _) = io_timeouts(id);
-                    wait(s, i, flow, if rx == 0 { u64::MAX } else { rx })
-                }
-                Err(code) => finish(s, i, Err(code)),
-            }
+            recvfrom_call(s, i, leader, flow, id, a[1], a[2].min(MAX_IO as u64) as usize, None, flags)
+        }
+        sys::RECVFROM2 => {
+            let (id, flags) = socket_id(s, leader, a[0])?;
+            let record = if a[3] == 0 { None } else { Some(a[3]) };
+            recvfrom_call(s, i, leader, flow, id, a[1], a[2].min(MAX_IO as u64) as usize, record, flags)
         }
         sys::SHUTDOWN => {
             let (id, _) = socket_id(s, leader, a[0])?;
@@ -516,6 +505,59 @@ pub(super) fn send_bytes(
             }
             finish(s, i, Err(code))
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // mirrors the recvfrom() argument list
+fn recvfrom_call(
+    s: &mut Scheduler,
+    i: usize,
+    leader: usize,
+    flow: &mut Flow,
+    id: u32,
+    address: u64,
+    length: usize,
+    source: Option<u64>,
+    flags: u32,
+) -> Result<i64, i64> {
+    let mut capacity = SOCKADDR_IN_BYTES;
+    if let Some(record) = source {
+        // Read the caller's capacity before receiving. A short buffer must be
+        // rejected before the datagram is consumed, not after it is lost.
+        let raw = user_bytes(s, record, RECVFROM2_ADDRESS_BYTES as u64)?;
+        capacity = u32::from_le_bytes(raw[0..4].try_into().expect("four bytes")) as usize;
+        if capacity < 2 {
+            return Err(EINVAL);
+        }
+        capacity = capacity.min(SOCKADDR_IN_BYTES);
+    }
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(length).map_err(|_| ENOMEM)?;
+    buffer.resize(length, 0);
+    if !s.tasks[leader].space.as_ref().ok_or(EFAULT)?.validate(address, length, true) {
+        return Err(EFAULT);
+    }
+    match crate::net::recvfrom(id, &mut buffer) {
+        Ok((count, ip, port)) => {
+            s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(address, &buffer[..count]).map_err(|_| EFAULT)?;
+            if let Some(record) = source {
+                let mut output = [0u8; RECVFROM2_ADDRESS_BYTES];
+                output[4..8].copy_from_slice(&(SOCKADDR_IN_BYTES as u32).to_le_bytes());
+                output[8..10].copy_from_slice(&AF_INET.to_le_bytes());
+                output[10..12].copy_from_slice(&port.to_be_bytes());
+                output[12..16].copy_from_slice(&ip);
+                // Only `capacity` address bytes are exposed; the rest of the
+                // record stays inside the kernel's full-size buffer.
+                user_output(s, record, RECVFROM2_ADDRESS_BYTES as u64, &output[..8 + capacity])?;
+            }
+            finish(s, i, Ok(count as i64))
+        }
+        Err(EAGAIN) if flags & O_NONBLOCK != 0 => Err(EAGAIN),
+        Err(EAGAIN) => {
+            let (rx, _) = io_timeouts(id);
+            wait(s, i, flow, if rx == 0 { u64::MAX } else { rx })
+        }
+        Err(code) => finish(s, i, Err(code)),
     }
 }
 
