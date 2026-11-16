@@ -26,6 +26,8 @@ enum Script {
     Malformed,
     /// A reply carrying another query's id (and an address that must never be used), then the real one.
     WrongIdThenAnswer([u8; 4]),
+    /// A reply with the right id but a different question, then the real one.
+    WrongQuestionThenAnswer([u8; 4]),
     /// Answer every query after this many milliseconds.
     Delayed(u64, [u8; 4]),
     /// Ignore the first `n` queries, answer the next.
@@ -42,6 +44,7 @@ fn script_for(name: &str) -> Script {
         "refused.test" => Script::Rcode(5),
         "bad.test" => Script::Malformed,
         "wrongid.test" => Script::WrongIdThenAnswer([192, 0, 2, 12]),
+        "wrongname.test" => Script::WrongQuestionThenAnswer([192, 0, 2, 17]),
         "slow.test" => Script::Delayed(700, [192, 0, 2, 13]),
         "late.test" => Script::Delayed(2100, [192, 0, 2, 14]),
         "lose1.test" => Script::DropFirst(1, [192, 0, 2, 15]),
@@ -139,6 +142,16 @@ fn serve(socket: UdpSocket, stop: Arc<AtomicBool>, seen: Arc<Mutex<HashMap<Strin
                 send(reply(&packet, 0, Some([192, 0, 2, 99]), id ^ 0x5555), 0);
                 send(reply(&packet, 0, Some(ip), id), 40)
             }
+            Script::WrongQuestionThenAnswer(ip) => {
+                let mut forged = reply(&packet, 0, Some([192, 0, 2, 99]), id);
+                // Same id, same answer pointer, one byte of the echoed question changed. A
+                // resolver that matches only the id accepts the forged address.
+                if forged.len() > 14 {
+                    forged[14] ^= 1;
+                }
+                send(forged, 0);
+                send(reply(&packet, 0, Some(ip), id), 40)
+            }
             Script::Delayed(ms, ip) => send(reply(&packet, 0, Some(ip), id), ms),
             Script::DropFirst(drops, ip) => {
                 if count > drops {
@@ -174,7 +187,9 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
     let toolchain = crate::cbuild::Toolchain::find()?;
     let libc = crate::cbuild::build_libc(&toolchain)?;
-    let programs = crate::cbuild::build_programs(&toolchain, &libc)?;
+    // Only this test's program belongs in the image. Building every user program made the
+    // initramfs exceed the 128 MiB guest's payload budget before the resolver could run.
+    let programs = crate::cbuild::build_named(&toolchain, &libc, &["dnstest"])?;
 
     let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("cannot bind the DNS fixture: {e}"))?;
     let port = socket.local_addr()?.port();
@@ -249,7 +264,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let mut checks: Vec<(String, bool, String)> = Vec::new();
     checks.push(("guest ran the DNS program to the end".into(), boot_error.is_none(), boot_error.unwrap_or_default().into()));
     // (name, expected address, expected errno, expected queries, guest time range in ms)
-    let cases: [Case; 11] = [
+    let cases: [Case; 12] = [
         ("ok.test", Some("192.0.2.10"), None, 1, (0, 1400)),
         ("nx.test", None, Some(2), 1, (0, 1400)),
         ("noanswer.test", None, Some(2), 1, (0, 1400)),
@@ -257,6 +272,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
         ("refused.test", None, Some(111), 1, (0, 1400)),
         ("bad.test", None, Some(5), 1, (0, 1400)),
         ("wrongid.test", Some("192.0.2.12"), None, 1, (0, 1400)),
+        ("wrongname.test", Some("192.0.2.17"), None, 1, (0, 1400)),
         ("slow.test", Some("192.0.2.13"), None, 1, (600, 1450)),
         ("late.test", Some("192.0.2.14"), None, 2, (1900, 3300)),
         ("lose1.test", Some("192.0.2.15"), None, 2, (1450, 3000)),

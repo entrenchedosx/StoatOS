@@ -48,8 +48,8 @@ int main(void)
         usleep(100000);
     }
     static const char *const names[] = {
-        "ok.test",       "nx.test",      "noanswer.test", "servfail.test", "refused.test", "bad.test", "wrongid.test", "slow.test",
-        "late.test",     "lose1.test",   "lose2.test",    "dead.test",     "ok.test",      /* second lookup: cached, no query */
+        "ok.test",       "nx.test",      "noanswer.test", "servfail.test", "refused.test", "bad.test", "wrongid.test", "wrongname.test",
+        "slow.test",     "late.test",    "lose1.test",    "lose2.test",    "dead.test",     "ok.test", /* second lookup: cached, no query */
     };
     for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
         lookup(names[i]);
