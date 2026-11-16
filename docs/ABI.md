@@ -1080,3 +1080,15 @@ stack top with the ABI-required 16-byte alignment, nested delivery stays on the 
 `SIGRETURN` restores the previous on-stack state. Disabling an active alternate stack is refused with `EINVAL`; invalid
 configurations return `EINVAL` or `EFAULT` without changing state. `si_addr` on `SA_SIGINFO` faults is the CR2 value
 captured at the page-fault trap boundary, kept per task through deferred delivery.
+
+## ABI 1.15: capacity-aware `RECVFROM2`
+
+ABI minor version 15 adds call 119, `RECVFROM2(fd, buffer, length, record)`. The fourth argument points to a 24-byte
+record: `capacity: u32` (input), `length: u32` (output), then 16 address bytes. The kernel reads `capacity` before it
+receives, rejects a capacity below 2 with `EINVAL` before consuming a datagram, and writes at most
+`min(capacity, 16)` address bytes. `length` reports the full `sockaddr_in` size even when the copy was truncated.
+
+ABI 1.2's `RECVFROM` has no capacity argument. It now refuses a non-null address with `EINVAL`; a null address still
+receives the payload and reports no source. This is a deliberate compatibility constraint: the old entry point cannot
+be made safe for arbitrary direct callers, and the libc `recvfrom()` uses `RECVFROM2`. Call 118 is documented here as
+`GETCPU`, returning the logical CPU index that the kernel already implements.

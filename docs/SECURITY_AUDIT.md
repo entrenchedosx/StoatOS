@@ -1,4 +1,4 @@
-# TigerOS 3.1 — Phase 7 Security Audit
+# TigerOS 3.1 — Phase 8 Security Audit
 
 **Status:** active audit, not a claim of completeness. The unexplained SMP
 corruption is **not** closed: a concrete teardown race and a separate TLB
@@ -11,12 +11,16 @@ further pass found an AF_UNIX `SCM_RIGHTS` descriptor-lifetime leak and a
 bounded-decompression panic; both are fixed and regression-tested. The latest
 pass found a legacy virtio-net queue-PFN truncation above 4 GiB, unchecked
 virtio MSI-X table bounds, and a socket address-length overrun; all are fixed,
-with the socket defect fails-first tested.
+with the socket defect fails-first tested. Phase 8 added capacity-aware raw
+`RECVFROM`, DNS transaction/question validation with unpredictable query
+nonces, deferred thread-resource release while a CPU still owns the task, and
+deferred shared-surface release until every sibling has stopped. The preserved
+SMP crash remains unexplained.
 
-**Baseline:** the current stabilization pass started on local `main` at
-`429e8c5cfd3cda03935af83214487a7edc3a5623` (the Phase 6 audit baseline was
-`491116d2a902975ae3962de3df3470c3e909cfba`; the brief's reported `d555a58`
-was not the checked-out commit). Host free space was 5.3 GiB before this pass;
+**Baseline:** Phase 8 started on local `main` at
+`d432a52` (Phase 7 source fixes `5695951`; ledger commits `c7b92f6` and
+`d432a52`). Host free space was 4.2 GiB before this pass and about 3.9 GiB
+after the focused builds and guest runs.
 a bounded generated-cache prune brought it to 6.5 GiB before validation. No
 TigerWeb/TigerMC files, saved worlds, persistent images or physical disks were
 modified by the audit commits.
@@ -47,6 +51,11 @@ actually reproduced against the defective code.
 | TIG-SEC-016 | HIGH (latent) | Virtio-net legacy queue PFN | CONFIRMED DEFECT, FIXED; normal-path guest regression only |
 | TIG-SEC-017 | LOW | Socket address length / caller buffer | CONFIRMED CORRECTNESS AND USER-BUFFER OVERRUN DEFECT, FIXED; fails-first guest regression |
 | TIG-SEC-018 | LOW | Virtio MSI-X table bounds | CONFIRMED DEVICE-INPUT MEMORY-SAFETY DEFECT, FIXED; normal-path guest regression only |
+| TIG-SEC-019 | MEDIUM | DNS transaction nonce and response matching | CONFIRMED SPOOFING/CACHE-POISONING WEAKNESS, FIXED; host parser tests and guest wrong-question fixture |
+| TIG-SEC-020 | HIGH | Thread stack/TLS release vs. CPU ownership | CONFIRMED LIFETIME DEFECT, FIXED; SMP teardown stress passed, no deterministic pre-fix reproducer |
+| TIG-SEC-021 | HIGH | Raw `TIGER_SYS_RECVFROM` address write | CONFIRMED USER-BUFFER OVERRUN, FIXED; guest canaries for the old rejection and the 8-byte safe path |
+| TIG-SEC-022 | MEDIUM | Shared mapping release during group exit | CONFIRMED LIFETIME DEFECT, FIXED; C suite and concurrent group-exit stress passed |
+| TIG-SEC-023 | LOW (latent) | TLB IPI payload/sequence ordering | CONFIRMED MEMORY-ORDERING DEFECT, FIXED; source-level only; production callers use full-address-space shootdown |
 
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
@@ -396,6 +405,132 @@ are unchanged.
 MSI-X path; the boot disk exercises virtio-blk. No malformed MSI-X table
 fixture was available, so the malicious-device path is source-verified only.
 
+### TIG-SEC-019 — predictable DNS nonces and unchecked response question
+
+**Classification: CONFIRMED SPOOFING/CACHE-POISONING WEAKNESS, MEDIUM.**
+`kernel/src/net/mod.rs` allocated transaction ids from `next_id = 1` on every
+boot and source ports from `40000 + DNS_SEED.fetch_add(1) % 20000`, a fixed
+compile-time sequence. `kernel/src/net/dns.rs::parse_response()` checked the
+id and header but did not require exactly one question, did not compare the
+question name to the outstanding query, and returned the first A record even
+when its owner name was unrelated. An attacker able to deliver a forged UDP
+datagram from the configured resolver address (for example on the local
+segment) could predict both nonce components and poison the cache without
+knowing the query contents.
+
+**Fix.** `DnsState::new()` seeds a per-boot SplitMix64 state from the kernel
+CSPRNG when ready, falling back to boot timing/address entropy (the fallback is
+not claimed to be cryptographic). Every query draws a random id and a random
+ephemeral source port; bind collisions are retried eight times. The parser now
+requires one question, compares it to the stored query case-insensitively,
+parses compressed names with a backward-pointer and jump bound, follows a
+bounded CNAME chain, and accepts an A record only when its owner is the
+question or the current CNAME target. `classify_for()` ignores wrong ids and
+wrong questions so a forged packet cannot end the lookup.
+
+**Verification.** Host DNS tests cover wrong-id, wrong-question, unrelated
+answer-owner and CNAME-chain packets. `cargo xtask dnstest --tcg --mem 1024`
+passes 29 checks, including a forged response carrying the right id but a
+mutated question followed by the real response; the guest receives the real
+address. The earlier `dnstest` initramfs oversize blocker was fixed by building
+only `dnstest` in `xtask/src/scenario15.rs`; startup payload is now 5498 KiB.
+
+**Remaining risk.** The fallback seed is not a substitute for a ready CSPRNG;
+the resolver has no DNSSEC or source-port/ID collision history. No off-path
+Internet attacker was simulated.
+
+### TIG-SEC-020 — joined thread resources were unmapped while a CPU still owned the thread
+
+**Classification: CONFIRMED LIFETIME DEFECT, HIGH.**
+`Scheduler::release_thread_resources()` immediately removed the target thread's
+stack and TLS mappings and cleared its thread-slot bit. A sibling could call
+`THREAD_JOIN` on another CPU while the target was marked `Terminated` but still
+had `runner = Some(cpu)` (the scheduler explicitly allows that window and
+`group_alive()` treats it as alive). The target could therefore still be
+executing Ring 3 or its exit path with a mapping that the joiner had just
+removed. Slot reuse was separately guarded by `runner.is_none()`, so this was a
+live-mapping teardown rather than a table-slot overwrite.
+
+**Fix.** A task now records `release_pending` when a join asks for its
+resources while `runner` is set. The owning CPU calls
+`release_thread_resources_now()` only after it installs the next CR3 and clears
+`runner`; repeated joins observe the pending state and do not double-free. The
+thread slot is not marked `released` (and therefore not reusable) until that
+point.
+
+**Verification.** `q35-smp2-user` 25/25, including 40 concurrent process-group
+exits with Ring 3 workers and the SMP allocation stress, and `ctest` 63/63 on
+two boots. There is no deterministic pre-fix reproducer; attribution to the
+preserved SMP crash is not claimed.
+
+### TIG-SEC-021 — raw `RECVFROM` wrote an unchecked 16-byte address
+
+**Classification: CONFIRMED USER-BUFFER OVERRUN, HIGH.**
+The ABI 1.2 `TIGER_SYS_RECVFROM(fd, buffer, length, address)` has no
+`socklen_t` argument. The kernel called `write_address(s, a[3], 0, ...)`, which
+treated a null length pointer as a 16-byte capacity and copied the whole
+`sockaddr_in` to `a[3]`. The libc wrapper hid this by receiving into a local
+full-size object, but a direct syscall caller passing a 2-, 4- or 8-byte object
+had the kernel overwrite the bytes after it.
+
+**Fix.** ABI 1.15 adds `RECVFROM2` (119). Its fourth argument points to a
+24-byte record: caller `capacity: u32`, output `length: u32`, then 16 address
+bytes. The kernel validates the record, rejects capacity below 2 before
+consuming the datagram, and writes at most `min(capacity, 16)` address bytes.
+The old `RECVFROM` now returns `EINVAL` for a non-null address instead of
+writing; a null-address call still receives payload. libc uses the new record
+and preserves the old public `recvfrom()` behaviour, including reporting the
+full 16-byte address length after a truncated copy.
+
+**Verification.** `nettest` passes the ICMP receive with an 8-byte destination
+and an intact guard canary, and a direct old-syscall probe returns `-EINVAL`
+with the guard intact. `ctest` 63/63 and the protocol ABI test (63 calls,
+header consistency) pass. The old raw entry point is deliberately constrained;
+compatibility impact is documented in `docs/ABI.md`.
+
+### TIG-SEC-022 — shared mappings released while a sibling could still run
+
+**Classification: CONFIRMED LIFETIME DEFECT, MEDIUM.**
+`Scheduler::end_group_with()` called `AddressSpace::release_all_shared()` as
+soon as it marked every group task `Terminated`. A sibling can still have
+`runner = Some(cpu)` at that point and may be accessing a shared surface. The
+release cleared its PTEs and dropped the shared-object run reference before the
+last user stopped.
+
+**Fix.** The early release is removed. The leader's `AddressSpace` remains
+until `housekeeping()` observes that every user task in the group has no
+runner; its `Drop` then calls `release_all_shared()` / `detach_shared_vmas()`
+after the final TLB barrier. Window removal and descriptor closure still happen
+at exit time.
+
+**Verification.** `ctest` 63/63 on two boots and the focused `q35-smp2-user`
+gate (25/25) pass, including the concurrent group-exit workload. No dedicated
+shared-surface SMP fault injector exists; this is a source-level lifetime fix
+with stress coverage.
+
+### TIG-SEC-023 — TLB IPI read the page before the sequence
+
+**Classification: CONFIRMED MEMORY-ORDERING DEFECT, LOW (latent).**
+`on_tlb_ipi()` loaded `TLB_PAGE` before `TLB_SEQUENCE`, while `shootdown()`
+stores the page and then publishes the sequence with release ordering. The
+handler could therefore observe a stale page together with a newer sequence
+and acknowledge an invalidation it had not performed. Reloading CR3 still
+discards non-global user translations, so the production callers (which use
+`shootdown(0)`) were not shown to leave a stale user mapping. An
+address-specific kernel/global mapping would not be covered by CR3 and was the
+latent hazard.
+
+**Fix.** The handler now loads the sequence first (acquire), then the page, so
+the release/acquire pair guarantees a matching page for the observed sequence.
+The caller-side comment records that address-specific shootdowns are not
+supported concurrently with another publication; production paths use the
+full-space barrier. A complete per-page queue for concurrent global shootdowns
+remains future work.
+
+**Verification.** Source-level only. The focused two-CPU boot exercises the
+TLB self-test and the SMP workload without a fault; no cross-CPU `mprotect`
+RW→RO/RX/unmap/remap race test was added in this pass.
+
 ### TIG-SEC-015 — a small decompression budget panicked in the tar inflater
 
 **Classification: CONFIRMED PANIC/DoS, LOW.** `tar::inflate_zlib()` used
@@ -477,17 +612,23 @@ suite passes 60/60.
 | `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-016/017/018 | PASS: 63 checks, 0 failures, two boots; `fdpass` and Unix-socket tests retained |
 | `cargo xtask nettest --tcg --mem 1024` final after TIG-SEC-018 | PASS: 7 checks, 0 failures; `sockname-capacity ... guard=intact`; evidence `build/nettest-final-20261116.log` |
 | `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-018 | PASS: 1/1 variant, 25 checks, 0 failures, no kernel fault; two CPUs observed |
+| `cargo xtask dnstest --tcg --mem 1024` after image repair and DNS fixes | PASS: 29 checks, 0 failures; initramfs 2548 KiB, startup payload 5498 KiB; wrong-id and wrong-question forged responses ignored |
+| `cargo xtask nettest --tcg --mem 1024` after TIG-SEC-021 | PASS: 7 checks, 0 failures; ICMP 8-byte destination `guard=intact`, raw old call `result=-22 guard=intact` |
+| `cargo test -p tiger-protocol --lib` after ABI 1.15 | PASS: 18 tests, 0 failures; 63-call density/header consistency retained |
+| `cargo xtask test` after Phase 8 fixes | PASS: 560 host tests, 0 failures |
+| `cargo xtask ctest --tcg --mem 1024` after Phase 8 fixes | PASS: 63 checks, 0 failures, two boots |
+| `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after Phase 8 fixes | PASS: 1/1 variant, 25 checks, 0 failures; two CPUs, concurrent group exit |
+| `cargo fmt --all -- --check` and kernel check after Phase 8 fixes | PASS |
 | MSI-X malformed-table fixture | NOT RUN; source-level bounds only |
-| `cargo xtask dnstest --tcg --mem 1024` | BLOCKED before boot: initramfs 3380 KiB exceeds the 3328 KiB 128 MiB Limine budget; no DNS fixture result claimed. Evidence `build/dnstest-final-20261116.log` |
+| Cross-CPU `mprotect`/unmap/remap race fixture | NOT RUN; TIG-SEC-002 remains timer-driven and TIG-SEC-023 source-only |
 
 Not run in this pass (coverage gap, not a pass): `ux`, `apps`, `sdk`,
-`diskfull`, `disk-fault`, `gui-fault`, `bootlimit`, the SMP matrix, fault-injection
-suites, host fuzzers, and all physical-hardware validation. `dnstest` was
-attempted but blocked by the existing oversized initramfs budget before boot.
-The
-new `cargo xtask security` command is intended as the repeatable gate for the
-kernel/C/SMP tests above, not as proof that the unrun suites are clean. The
-GUI-fault attach-timeout flake was not reproduced or resolved in this pass.
+`diskfull`, `disk-fault`, `gui-fault`, `bootlimit`, the full SMP matrix,
+fault-injection suites, host fuzzers, and all physical-hardware validation.
+The focused two-CPU hardware gate was run, but the full six-variant matrix was
+not. The new `cargo xtask security` command is intended as the repeatable gate
+for the kernel/C/SMP tests above, not as proof that the unrun suites are clean.
+The GUI-fault attach-timeout flake was not reproduced or resolved in this pass.
 
 ## Current SMP safety restriction
 
@@ -505,11 +646,10 @@ that SMP is safe.
 The confirmed `sigreturn` kernel-fault vector is fixed and has a real
 adversarial regression test. The process-teardown, remote-TLB, last-COW-frame
 and private-file quota defects are fixed and covered at boot; the TLB
-acknowledgement defect is stress-tested. The preserved SMP crash still has no
-deterministic explanation, and one final `q35-smp2-user` boot failed the
-`distinct_cpus=2` requirement before an immediate rerun passed. Neither result
-is explained, so TigerOS is **not ready** to remove CPU-0 pinning or to claim
-general SMP safety. The bounded cache prune left 6.5 GiB free before validation
-and 4.2 GiB after the builds, enough for the focused gates above, but broad
-fuzzing and the remaining full-system suites were still not executed in this
-pass.
+acknowledgement defect is stress-tested. Phase 8 closed a direct raw-socket
+overrun, a DNS response-matching/nonce weakness, a joined-thread mapping
+teardown race and an early shared-surface release. The preserved SMP crash
+still has no deterministic explanation. TigerOS is **not ready** to remove
+CPU-0 pinning or to claim general SMP safety. Free host space fell from about
+4.2 GiB to 3.9 GiB after the focused builds and guest runs; broad fuzzing and
+the remaining full-system suites were still not executed in this pass.
