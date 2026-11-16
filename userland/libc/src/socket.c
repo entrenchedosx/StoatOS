@@ -84,9 +84,24 @@ ssize_t recvfrom(int fd, void *buffer, size_t length, int flags, struct sockaddr
         errno = EOPNOTSUPP;
         return -1;
     }
-    long result = __tiger_result(SYS(TIGER_SYS_RECVFROM, fd, buffer, length, address));
+    /* The syscall currently carries no address capacity argument. Receive into
+     * a local full-size address and copy only the capacity the caller supplied,
+     * rather than letting the kernel overwrite the end of a short buffer. */
+    struct sockaddr_in source;
+    socklen_t capacity = 0;
+    struct sockaddr *destination = address;
+    if (address && address_length) {
+        capacity = *address_length;
+        destination = (struct sockaddr *)&source;
+    } else if (address) {
+        destination = 0;
+    }
+    long result = __tiger_result(SYS(TIGER_SYS_RECVFROM, fd, buffer, length, destination));
     if (result >= 0 && address && address_length) {
-        *address_length = sizeof(struct sockaddr_in);
+        socklen_t actual = sizeof(struct sockaddr_in);
+        socklen_t copied = capacity < actual ? capacity : actual;
+        memcpy(address, &source, copied);
+        *address_length = actual;
     }
     return result;
 }

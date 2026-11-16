@@ -15,12 +15,10 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 
-use x86_64::PhysAddr;
 use x86_64::instructions::port::Port;
-use x86_64::structures::paging::PhysFrame;
 
 use crate::arch::interrupts::register_irq;
-use crate::memory::{frames, phys_to_virt};
+use crate::drivers::dma::DmaBuffer;
 
 /// Largest Ethernet frame, excluding the FCS.
 pub const MAX_FRAME: usize = 1514;
@@ -167,7 +165,10 @@ impl Layout {
 /// The NIC. One instance exists for the lifetime of the kernel network stack.
 pub struct VirtioNet {
     io: u16,
-    dma: PhysFrame,
+    /// Owns the contiguous, legacy-32-bit DMA arena. The guard frees every
+    /// frame only after the device has acknowledged a reset; `leak` keeps the
+    /// arena alive when ownership cannot be recovered.
+    dma: DmaBuffer,
     size: usize,
     layout: Layout,
     mac: [u8; 6],
@@ -210,10 +211,10 @@ impl VirtioNet {
     }
     fn ptr(&self, offset: usize) -> *mut u8 {
         assert!(offset < self.layout.pages * 4096, "virtio-net offset outside the arena");
-        phys_to_virt(self.dma.start_address() + offset as u64).as_mut_ptr()
+        self.dma.ptr(offset)
     }
     fn dma_address(&self, offset: usize) -> u64 {
-        self.dma.start_address().as_u64() + offset as u64
+        self.dma.physical().as_u64() + offset as u64
     }
     fn descriptor(&self, base: usize, index: usize, address: u64, len: u32, flags: u16, next: u16) {
         let offset = base + index * 16;
@@ -418,12 +419,22 @@ impl VirtioNet {
         if usize::from(self.r16(REG_QUEUE_SIZE)) != self.size || self.r32(REG_QUEUE_PFN) != 0 {
             return Err("receive queue size changed");
         }
-        self.w32(REG_QUEUE_PFN, self.dma_address(0) as u32 >> 12);
+        // The legacy PFN register holds a 32-bit page-frame number. Shift the
+        // full physical address before narrowing; narrowing first turns a
+        // 4 GiB-aligned arena into PFN 0 and programs the device to DMA into
+        // unrelated low memory. `DmaBuffer::allocate_legacy` already rejects
+        // any arena whose end crosses the 4 GiB legacy boundary.
+        let rx_pfn = self.dma.physical().as_u64() >> 12;
+        let tx_pfn = self.dma_address(self.layout.tx_start) >> 12;
+        if rx_pfn > u64::from(u32::MAX) || tx_pfn > u64::from(u32::MAX) {
+            return Err("NIC DMA arena is outside the legacy PFN range");
+        }
+        self.w32(REG_QUEUE_PFN, rx_pfn as u32);
         self.w16(REG_QUEUE_SELECT, 1);
         if usize::from(self.r16(REG_QUEUE_SIZE)) != self.size || self.r32(REG_QUEUE_PFN) != 0 {
             return Err("transmit queue size changed");
         }
-        self.w32(REG_QUEUE_PFN, self.dma_address(self.layout.tx_start) as u32 >> 12);
+        self.w32(REG_QUEUE_PFN, tx_pfn as u32);
 
         // Publish the receive buffers before the device is started.
         for id in 0..RX_BUFFERS {
@@ -482,14 +493,10 @@ impl VirtioNet {
             return Err("unsupported virtqueue size");
         }
         let layout = Layout::new(size);
-        let dma = frames::alloc_contiguous(layout.pages, 1).ok_or("out of memory for the NIC DMA arena")?;
-        if dma.start_address().as_u64() >> 12 > u64::from(u32::MAX) {
-            for page in 0..layout.pages {
-                // SAFETY: nothing else references the frames just allocated.
-                unsafe { frames::free(PhysFrame::containing_address(dma.start_address() + page as u64 * 4096)) };
-            }
-            return Err("NIC DMA arena is above the legacy PFN range");
-        }
+        // A legacy virtio function uses a 32-bit PFN; allocate with the same
+        // checked ownership guard as the other DMA drivers so an arena that
+        // crosses 4 GiB is refused rather than truncated or aliased.
+        let dma = DmaBuffer::allocate_legacy(layout.pages, 1).ok_or("no legacy-32-bit DMA arena for the NIC")?;
         let mut device = Self {
             io,
             dma,
@@ -558,11 +565,8 @@ impl Drop for VirtioNet {
         }
         if self.r8(REG_STATUS) != 0 {
             crate::log::error!("virtio-net", "reset timeout; leaking the DMA arena");
+            self.dma.leak();
             return;
-        }
-        for page in 0..self.layout.pages {
-            // SAFETY: the reset was acknowledged and no descriptor is live.
-            unsafe { frames::free(PhysFrame::containing_address(PhysAddr::new(self.dma.start_address().as_u64() + page as u64 * 4096))) };
         }
         IO_BASE.store(0, Ordering::Relaxed);
     }
@@ -610,7 +614,15 @@ fn msix_capability(pci: Pci) -> Option<(u8, usize)> {
         }
         let header = pci.read(pointer);
         if header & 0xff == 0x11 {
-            return Some((pointer, ((header >> 16) & 0x7ff) as usize + 1));
+            // The table offset is read at `pointer + 4` and the table size at
+            // `pointer + 8`-ish; reject a capability too close to the end of
+            // the 256-byte configuration space instead of wrapping the u8 and
+            // reading an unrelated register.
+            if pointer > 0xf8 {
+                return None;
+            }
+            let entries = (((header >> 16) & 0x7ff) as usize).checked_add(1)?;
+            return Some((pointer, entries));
         }
         pointer = ((header >> 8) & 0xfc) as u8;
     }
@@ -623,6 +635,12 @@ fn enable_msix(pci: Pci) -> bool {
         return false;
     }
     let Some((cap, entries)) = msix_capability(pci) else { return false };
+    // Two vectors (receive and transmit) are programmed below. A device that
+    // declares a smaller table would have the second entry written past the end
+    // of its MSI-X table, so it is left on the INTx path instead.
+    if entries < 2 {
+        return false;
+    }
     let table = pci.read(cap + 4);
     let (bir, offset) = ((table & 7) as u8, u64::from(table & !7));
     if bir > 5 {
@@ -639,7 +657,8 @@ fn enable_msix(pci: Pci) -> bool {
     if base == 0 {
         return false;
     }
-    let Ok(mapped) = crate::memory::paging::map_mmio(base + offset, 16 * entries as u64) else { return false };
+    let Some(address) = base.checked_add(offset) else { return false };
+    let Ok(mapped) = crate::memory::paging::map_mmio(address, 16 * entries as u64) else { return false };
     let entry = mapped.as_u64() as *mut u32;
     // SAFETY: `entry` maps the device's MSI-X table (at least two 16-byte
     // entries); each entry is masked while it is rewritten.
