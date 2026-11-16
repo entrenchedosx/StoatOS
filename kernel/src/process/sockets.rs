@@ -570,6 +570,16 @@ fn write_u32(s: &Scheduler, leader: usize, address: u64, value: u32) -> Result<(
     s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(address, &value.to_le_bytes()).map_err(|_| EFAULT)
 }
 
+/// How many descriptors a receive control buffer can carry. A null control
+/// pointer with a non-zero length is not a usable buffer: treating it as one
+/// would install descriptors the caller can never learn or close.
+fn control_capacity(control: u64, control_len: u64) -> usize {
+    if control == 0 || control_len < netabi::CMSG_HEADER_BYTES as u64 {
+        return 0;
+    }
+    (((control_len as usize) - netabi::CMSG_HEADER_BYTES) / 4).min(netabi::MAX_PASS_FDS)
+}
+
 /// Reads the iovec array and returns `(address, length)` pairs, rejecting an
 /// array longer than the ABI allows and a total above one transfer.
 fn gather_iovecs(s: &Scheduler, leader: usize, base: u64, count: u64, write: bool) -> Result<Vec<(u64, usize)>, i64> {
@@ -611,6 +621,10 @@ fn parse_rights(s: &Scheduler, base: u64, length: u64) -> Result<Vec<u32>, i64> 
     }
     let raw = user_bytes(s, base, length)?;
     let mut fds = Vec::new();
+    // Each descriptor takes at least four bytes of control data, so the
+    // control length bounds the array; reserve it fallibly instead of letting
+    // a hostile `sendmsg` abort the kernel on allocation failure.
+    fds.try_reserve_exact((length as usize) / 4).map_err(|_| ENOMEM)?;
     let mut offset = 0usize;
     while offset + netabi::CMSG_HEADER_BYTES <= raw.len() {
         let header_len = u64::from_le_bytes(raw[offset..offset + 8].try_into().expect("eight bytes"));
@@ -745,19 +759,19 @@ fn recvmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64;
             Err(code) => finish(s, i, Err(code)),
         };
     }
-    let capacity = if header.control_len >= netabi::CMSG_HEADER_BYTES as u64 {
-        (((header.control_len as usize) - netabi::CMSG_HEADER_BYTES) / 4).min(netabi::MAX_PASS_FDS)
-    } else {
-        0
-    };
+    let capacity = control_capacity(header.control, header.control_len);
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(total).map_err(|_| ENOMEM)?;
     buffer.resize(total, 0);
+    // Reserve before taking bytes or descriptors off the socket queue. If this
+    // allocation fails after `local::recvmsg` succeeds, the queue references
+    // would be dropped without ever reaching the fd table.
+    let mut installed: Vec<i32> = Vec::new();
+    installed.try_reserve_exact(capacity).map_err(|_| ENOMEM)?;
     match local::recvmsg(id, &mut buffer) {
         Ok((count, descs)) => {
             // Bytes and descriptors have left the queue: from here every exit
             // either hands them to the caller or releases them, never leaks.
-            let mut installed: Vec<i32> = Vec::new();
             let mut lost = false;
             for desc in descs {
                 if installed.len() == capacity {
@@ -843,11 +857,7 @@ fn write_rights(s: &Scheduler, leader: usize, msghdr: u64, header: &MsgHeader, f
     if header.control == 0 || header.control_len == 0 {
         return Ok(());
     }
-    let room = if header.control_len >= netabi::CMSG_HEADER_BYTES as u64 {
-        (((header.control_len as usize) - netabi::CMSG_HEADER_BYTES) / 4).min(fds.len())
-    } else {
-        0
-    };
+    let room = control_capacity(header.control, header.control_len).min(fds.len());
     let used = if room == 0 { 0u64 } else { (netabi::CMSG_HEADER_BYTES + room * 4) as u64 };
     s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(msghdr + 40, &used.to_le_bytes()).map_err(|_| EFAULT)?;
     if room == 0 {

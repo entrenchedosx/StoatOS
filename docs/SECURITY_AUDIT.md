@@ -6,7 +6,9 @@ acknowledgement race were found and fixed, but the preserved failure has not
 been deterministically reproduced against the old code. Ordinary applications
 therefore remain pinned to CPU 0. A last-COW-reference frame leak, a private
 file-mapping sandbox quota bypass, a deferred-I/O offset error and two
-device-input arithmetic defects were also found and fixed in this pass.
+device-input arithmetic defects were also found and fixed in this pass. A
+further pass found an AF_UNIX `SCM_RIGHTS` descriptor-lifetime leak and a
+bounded-decompression panic; both are fixed and regression-tested.
 
 **Baseline:** local `main` at `491116d2a902975ae3962de3df3470c3e909cfba`
 (the Phase 6 brief's reported `d555a58` was not the checked-out commit).
@@ -35,6 +37,8 @@ actually reproduced against the defective code.
 | TIG-SEC-011 | LOW | Deferred file read result delivery | CONFIRMED CORRECTNESS DEFECT, FIXED; source-level only |
 | TIG-SEC-012 | LOW | NVMe `CAP.MQES` arithmetic | CONFIRMED DEVICE-INPUT OVERFLOW, FIXED; no malicious-controller test |
 | TIG-SEC-013 | LOW | Snapshot bank capacity arithmetic | CONFIRMED DEVICE-INPUT OVERFLOW, FIXED; host regression |
+| TIG-SEC-014 | MEDIUM | AF_UNIX `SCM_RIGHTS` null control buffer | CONFIRMED DESCRIPTOR-LIFETIME DEFECT, FIXED; fails-first C regression |
+| TIG-SEC-015 | LOW | Tar/zlib bounded decompression | CONFIRMED PANIC/DoS, FIXED; fails-first host regression |
 
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
@@ -272,6 +276,51 @@ the host regression mounts a fake `u64::MAX`-sector device and expects
 demonstrated data exposure: a wrapped capacity would most likely reject a valid
 archive rather than accept an invalid one.
 
+### TIG-SEC-014 — a null control buffer installed received SCM_RIGHTS descriptors
+
+**Classification: CONFIRMED DESCRIPTOR-LIFETIME DEFECT, MEDIUM.**
+`process::sockets::recvmsg()` derived its installation capacity only from
+`msg_controllen`. It then removed bytes and descriptor references from the
+AF_UNIX receive queue and installed up to that capacity in the caller's
+open-file table. `write_rights()` returns early when `msg_control` is null, so
+those installed descriptor numbers were never written to userspace and
+`MSG_CTRUNC` was not set. The caller saw a successful receive with its data but
+could not close the descriptor; the open-file description and any socket
+behind it stayed alive. Reserving the `installed` vector after consuming the
+queue also meant an allocation failure there stranded the queue references.
+
+This is reachable by an unprivileged local process and can fill its descriptor
+table (`EMFILE`) or retain broker-provided descriptions past the receive that
+should have discarded them. No privilege escalation or kernel memory
+corruption was demonstrated. The fix makes a null control pointer yield zero
+capacity, closes every received descriptor with `MSG_CTRUNC`, and reserves the
+installation vector before consuming the queue. `write_rights()` shares the
+same capacity helper.
+
+**Evidence.** `fdpass.c::test_null_control_discards()` fails on the pre-fix
+kernel at the `MSG_CTRUNC` assertion (ctest: 63 checks, 3 failures); the fixed
+kernel passes 63/63. The pre-fix and post-fix commands and excerpts are in
+[`docs/evidence/scm-rights-and-inflate-fixes.md`](evidence/scm-rights-and-inflate-fixes.md).
+
+### TIG-SEC-015 — a small decompression budget panicked in the tar inflater
+
+**Classification: CONFIRMED PANIC/DoS, LOW.** `tar::inflate_zlib()` used
+`clamp(4096, max_output.max(1))` for its initial output allocation. Rust panics
+when the lower bound exceeds the upper bound, so every call with
+`max_output < 4096` panicked instead of reporting `TooLarge`. `unpack_with()`
+passes the remaining member/total decompression budget as that limit, so a
+valid compressed initramfs member near the total budget could abort the kernel
+(`panic = "abort"`) or a host unpack tool. The archive cannot cross a privilege
+boundary by itself; the security relevance is the availability failure and the
+contradiction of the function's documented bounded-allocation contract.
+
+The fix rejects zero output immediately and uses `max(4096).min(max_output)`
+so a small legal budget gets a small buffer. The regression covers 0-, 1- and
+2-byte limits and a two-member archive whose remaining total budget is below
+the old lower bound. On the pre-fix source the targeted test panicked at
+`tar.rs:205:49` with `min > max. min = 4096, max = 2`; after the fix the host
+suite passes 60/60.
+
 ## Attack-surface coverage
 
 | Area | Status | Notes |
@@ -282,11 +331,11 @@ archive rather than accept an invalid one.
 | Page tables / COW / shared memory | PARTIAL | TLB dirty markers added; TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003; slot reuse and join paths stress-tested. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested. Exact pre-existing corruption attribution blocked. |
-| Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
+| Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
 | PCI / IOMMU / DMA | PARTIAL / BLOCKED | BAR/IRQ claims and read-only probes exist; no IOMMU isolation. Do not claim DMA isolation against malicious devices. |
-| Network / IPC | PARTIAL | smoltcp-backed stack; DNS parser has mutation tests and bounded lengths. Full socket/TCP state and descriptor-passing lifetime audit remains. |
+| Network / IPC | PARTIAL | smoltcp-backed stack; DNS parser has mutation tests and bounded lengths. TIG-SEC-014 fixes a descriptor-lifetime leak in `recvmsg`; full socket/TCP state, TCP timing, and the remaining `SCM_RIGHTS` matrix still need review. |
 | GUI / TigerGlass | PARTIAL | Surface geometry, stride, byte lengths and ownership checks; shared-surface TLB dirty marker added. No redesign; GUI fault attach timeout not resolved. |
 | Boot/firmware | NOT REVIEWED (full) | Limine handoff, ACPI/MADT/MCFG parsing and memory-map bounds are partially checked; no adversarial firmware image campaign. |
 | Firefox/SpiderMonkey | NOT REVIEWED | Not rebuilt or modified in this phase; existing validation unchanged. |
@@ -305,6 +354,13 @@ archive rather than accept an invalid one.
 | `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-008 | PASS: 63 checks, 0 failures, two boots |
 | `cargo xtask ctest --tcg --mem 1024` | PASS on fixed kernel: 63 checks, 0 failures; two boots |
 | `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-009/010 | PASS: 63 checks, 0 failures; boot log records both new memory self-tests |
+| `cargo fmt --all -- --check` after TIG-SEC-014/015 | PASS |
+| `cargo check -p tiger-kernel --target x86_64-unknown-none` after TIG-SEC-014/015 | PASS |
+| `cargo xtask test` after TIG-SEC-014/015 | PASS: 560 host tests, 0 failures |
+| `cargo test -p tiger-vfs --lib` after TIG-SEC-015 | PASS: 60 tests, 0 failures, including the small-budget regression |
+| `cargo xtask ctest --tcg --mem 1024` after TIG-SEC-014/015 | PASS: 63 checks, 0 failures, two boots; `fdpass` includes the null-control regression |
+| Pre-fix `fdpass` ctest (null-control guard removed) | Expected FAIL: `fdpass` failed the `MSG_CTRUNC` check; 63 checks, 3 failures |
+| Pre-fix targeted tar regression | Expected FAIL: `min > max. min = 4096, max = 2` panic |
 | `cargo test -p tiger-vfs --lib` after TIG-SEC-013 | PASS: 59 tests, 0 failures, including the huge-capacity regression |
 | `cargo xtask ctest` against pre-fix `sigreturn` | Expected FAIL: 63 checks, 3 failures; child status 139. Evidence: `docs/evidence/sigreturn-regression-pre-fix.txt` |
 | `TIGEROS_HW_ONLY=q35-smp2-user cargo xtask hardware --tcg --mem 1024` after TIG-SEC-008 | PASS: focused `q35-smp2-user` 1/1, no kernel fault |

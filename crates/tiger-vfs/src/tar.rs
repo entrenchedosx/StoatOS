@@ -28,6 +28,10 @@ pub enum TarError {
     Unsupported,
     /// A member path is invalid or too long for the ustar format.
     InvalidPath,
+    /// The archive would grow past the builder's limit.
+    TooLarge,
+    /// A buffer for the archive could not be allocated.
+    OutOfMemory,
     /// Unpacking into the filesystem failed.
     Fs(VfsError),
 }
@@ -40,6 +44,8 @@ impl fmt::Display for TarError {
             Self::BadNumber => f.write_str("malformed numeric field"),
             Self::Unsupported => f.write_str("unsupported tar feature"),
             Self::InvalidPath => f.write_str("invalid member path"),
+            Self::TooLarge => f.write_str("archive exceeds the configured size limit"),
+            Self::OutOfMemory => f.write_str("out of memory for the archive"),
             Self::Fs(e) => write!(f, "filesystem error: {e}"),
         }
     }
@@ -195,8 +201,16 @@ pub fn inflate_zlib(data: &[u8], max_output: usize) -> Result<Vec<u8>, InflateEr
     }
 
     let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    if max_output == 0 {
+        // No output is allowed. Returning before the initial allocation also
+        // avoids constructing an inverted clamp when a member's remaining
+        // share of the total budget is zero.
+        return Err(InflateError::TooLarge);
+    }
     let mut out: Vec<u8> = Vec::new();
-    grow(&mut out, data.len().saturating_mul(2).clamp(4096, max_output.max(1)).min(max_output))?;
+    // The lower bound is a performance hint, not a requirement; it must not
+    // exceed the caller's limit or `clamp` panics for limits below 4 KiB.
+    grow(&mut out, data.len().saturating_mul(2).max(4096).min(max_output))?;
     let mut state = alloc::boxed::Box::<DecompressorOxide>::default();
     let mut input = data;
     let mut written = 0usize;
@@ -281,15 +295,33 @@ pub fn unpack_with(archive: &[u8], fs: &mut dyn FileSystem, limits: Option<Infla
     Ok(stats)
 }
 
-/// Builds an archive in memory.
+/// Builds an archive in memory. Growth is checked: a builder created with a
+/// limit refuses to allocate past it, and a failed allocation is an error (not
+/// a panic), so archiving a large tree cannot abort the kernel through the
+/// infallible allocator path.
 #[derive(Default)]
 pub struct Builder {
     out: Vec<u8>,
+    limit: Option<usize>,
 }
 
 impl Builder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A builder that refuses to grow the archive past `limit` bytes.
+    pub fn with_limit(limit: usize) -> Self {
+        Self { out: Vec::new(), limit: Some(limit) }
+    }
+
+    /// Reserves room for `len` total bytes, refusing before allocating.
+    fn reserve_to(&mut self, len: usize) -> Result<(), TarError> {
+        if self.limit.is_some_and(|limit| len > limit) {
+            return Err(TarError::TooLarge);
+        }
+        let extra = len.checked_sub(self.out.len()).ok_or(TarError::TooLarge)?;
+        self.out.try_reserve_exact(extra).map_err(|_| TarError::OutOfMemory)
     }
 
     /// Adds a directory member.
@@ -310,16 +342,24 @@ impl Builder {
         if name.is_empty() {
             return Err(TarError::InvalidPath);
         }
+        // Reserve the whole member (header, body and padding) before writing
+        // anything, so a member refused for size or memory leaves the archive
+        // exactly as it was instead of ending in a header with no body.
+        let body_end = self.out.len().checked_add(BLOCK).and_then(|end| end.checked_add(data.len())).ok_or(TarError::TooLarge)?;
+        let padded = body_end.checked_add(BLOCK - 1).ok_or(TarError::TooLarge)? / BLOCK * BLOCK;
+        self.reserve_to(padded)?;
         self.push_header(&name, mode, data.len() as u64, b'0')?;
         self.out.extend_from_slice(data);
-        self.out.resize(self.out.len().div_ceil(BLOCK) * BLOCK, 0);
+        self.out.resize(padded, 0);
         Ok(())
     }
 
     /// Terminates the archive and returns its bytes.
-    pub fn finish(mut self) -> Vec<u8> {
-        self.out.resize(self.out.len() + 2 * BLOCK, 0);
-        self.out
+    pub fn finish(mut self) -> Result<Vec<u8>, TarError> {
+        let end = self.out.len().checked_add(2 * BLOCK).ok_or(TarError::TooLarge)?;
+        self.reserve_to(end)?;
+        self.out.resize(end, 0);
+        Ok(self.out)
     }
 
     fn push_header(&mut self, name: &str, mode: u32, size: u64, typeflag: u8) -> Result<(), TarError> {
@@ -340,6 +380,7 @@ impl Builder {
         h[148..154].copy_from_slice(sum.as_bytes());
         h[154] = 0;
         h[155] = b' ';
+        self.reserve_to(self.out.len().checked_add(BLOCK).ok_or(TarError::TooLarge)?)?;
         self.out.extend_from_slice(&h);
         Ok(())
     }
@@ -392,7 +433,7 @@ mod tests {
         b.add_file("/bin/prog.elf.z", 0o755, &zlib(&program)).unwrap();
         b.add_file("/bin/empty.elf.z", 0o755, &zlib(b"")).unwrap();
         b.add_file("/etc/plain", 0o644, b"as is").unwrap();
-        let archive = b.finish();
+        let archive = b.finish().unwrap();
         let mut fs = RamFs::new();
         let stats = unpack_with(&archive, &mut fs, Some(LIMITS)).unwrap();
         assert_eq!(stats.files, 3);
@@ -405,7 +446,7 @@ mod tests {
         let mut fs = RamFs::new();
         let mut b = Builder::new();
         b.add_file("/y.z", 0o644, b"raw").unwrap();
-        unpack(&b.finish(), &mut fs).unwrap();
+        unpack(&b.finish().unwrap(), &mut fs).unwrap();
         assert_eq!(fs.read_file("/y.z").unwrap(), b"raw");
     }
 
@@ -444,7 +485,7 @@ mod tests {
         b.add_file("/bin/f-trailing.elf.z", 0o755, &trailing).unwrap();
         b.add_file("/bin/g-good.elf.z", 0o755, &good).unwrap();
         let mut fs = RamFs::new();
-        let stats = unpack_with(&b.finish(), &mut fs, Some(LIMITS)).unwrap();
+        let stats = unpack_with(&b.finish().unwrap(), &mut fs, Some(LIMITS)).unwrap();
         let names: Vec<(&str, InflateError)> = stats.damaged.iter().map(|(n, e)| (n.as_str(), *e)).collect();
         assert_eq!(
             names,
@@ -480,11 +521,33 @@ mod tests {
         }
         let limits = InflateLimits { member_bytes: 64 * 1024, total_bytes: 100 * 1024 };
         let mut fs = RamFs::new();
-        let stats = unpack_with(&b.finish(), &mut fs, Some(limits)).unwrap();
+        let stats = unpack_with(&b.finish().unwrap(), &mut fs, Some(limits)).unwrap();
         assert_eq!(stats.files, 2);
         let reasons: Vec<InflateError> = stats.damaged.iter().map(|(_, e)| *e).collect();
         assert_eq!(reasons, [InflateError::TooLarge, InflateError::TooLarge]);
         assert!(stats.bytes <= limits.total_bytes);
+    }
+
+    #[test]
+    fn small_output_limits_are_refused_without_panicking() {
+        let stream = zlib(b"hi");
+        assert_eq!(inflate_zlib(&stream, 2).unwrap(), b"hi");
+        assert_eq!(inflate_zlib(&stream, 1), Err(InflateError::TooLarge));
+        assert_eq!(inflate_zlib(&stream, 0), Err(InflateError::TooLarge));
+
+        // A later compressed member gets whatever is left of the total budget.
+        // Once that remainder is below the old 4 KiB lower bound, the initial
+        // allocation used to panic before reporting TooLarge.
+        let mut b = Builder::new();
+        b.add_file("/a.z", 0o644, &stream).unwrap();
+        b.add_file("/b.z", 0o644, &stream).unwrap();
+        let limits = InflateLimits { member_bytes: 64, total_bytes: 3 };
+        let mut fs = RamFs::new();
+        let stats = unpack_with(&b.finish().unwrap(), &mut fs, Some(limits)).unwrap();
+        assert_eq!(stats.files, 1);
+        assert_eq!(fs.read_file("/a").unwrap(), b"hi");
+        assert!(fs.read_file("/b").is_err());
+        assert_eq!(stats.damaged, [(String::from("/b.z"), InflateError::TooLarge)]);
     }
 
     #[test]
@@ -504,7 +567,7 @@ mod tests {
         b.add_file("/etc/os-release", 0o644, b"NAME=TigerOS\n").unwrap();
         b.add_file("/big", 0o600, &[7u8; 1300]).unwrap();
         b.add_file("/empty", 0o644, b"").unwrap();
-        let archive = b.finish();
+        let archive = b.finish().unwrap();
         assert_eq!(archive.len() % 512, 0);
 
         let entries = entries(&archive).unwrap();
@@ -522,7 +585,7 @@ mod tests {
         let mut b = Builder::new();
         b.add_file("/home/tiger/readme.txt", 0o644, b"hi").unwrap();
         b.add_dir("/tmp", 0o777).unwrap();
-        let archive = b.finish();
+        let archive = b.finish().unwrap();
         let mut fs = RamFs::new();
         let stats = unpack(&archive, &mut fs).unwrap();
         assert_eq!(stats, UnpackStats { directories: 1, files: 1, bytes: 2, damaged: Vec::new() });
@@ -536,7 +599,7 @@ mod tests {
         let path = alloc::format!("/{dir}/{dir}/{}", "f".repeat(50));
         let mut b = Builder::new();
         b.add_file(&path, 0o644, b"x").unwrap();
-        let archive = b.finish();
+        let archive = b.finish().unwrap();
         let got = entries(&archive).unwrap();
         assert_eq!(got[0].path, path);
     }
@@ -545,19 +608,19 @@ mod tests {
     fn detects_corruption() {
         let mut b = Builder::new();
         b.add_file("/f", 0o644, b"data").unwrap();
-        let mut archive = b.finish();
+        let mut archive = b.finish().unwrap();
         archive[3] ^= 0xFF; // damage the name
         assert_eq!(entries(&archive), Err(TarError::BadChecksum));
 
         let mut b = Builder::new();
         b.add_file("/f", 0o644, &[1u8; 600]).unwrap();
-        let archive = b.finish();
+        let archive = b.finish().unwrap();
         assert_eq!(entries(&archive[..700]), Err(TarError::Truncated));
     }
 
     #[test]
     fn empty_archive_is_valid() {
-        assert!(entries(&Builder::new().finish()).unwrap().is_empty());
+        assert!(entries(&Builder::new().finish().unwrap()).unwrap().is_empty());
         assert!(entries(&[]).unwrap().is_empty());
     }
 
@@ -572,5 +635,41 @@ mod tests {
         assert_eq!(parse_octal(b"0000644\0").unwrap(), 0o644);
         assert_eq!(parse_octal(b"  17 \0\0").unwrap(), 0o17);
         assert_eq!(parse_octal(b"12x"), Err(TarError::BadNumber));
+    }
+
+    #[test]
+    fn a_limited_builder_refuses_to_grow_instead_of_allocating() {
+        let mut b = Builder::with_limit(2048);
+        b.add_dir("/etc", 0o755).unwrap();
+        assert_eq!(b.add_file("/big", 0o644, &[0u8; 4096]), Err(TarError::TooLarge));
+        // The refused member left the archive usable: what was written before
+        // it is valid and the finished archive stays inside the limit.
+        let archive = b.finish().unwrap();
+        assert!(archive.len() <= 2048, "{} bytes", archive.len());
+        assert_eq!(entries(&archive).unwrap()[0].path, "/etc");
+    }
+
+    #[test]
+    fn mutated_archives_never_panic() {
+        let mut b = Builder::new();
+        b.add_file("/a/b", 0o644, b"payload").unwrap();
+        b.add_dir("/c", 0o755).unwrap();
+        let good = b.finish().unwrap();
+        let mut state = 0x9e37_79b9u32;
+        for round in 0..2_000usize {
+            let mut sample = good.clone();
+            for _ in 0..1 + round % 8 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let at = (state as usize) % sample.len();
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                sample[at] = (state >> 24) as u8;
+            }
+            if round % 3 == 0 && !sample.is_empty() {
+                sample.truncate((state as usize) % sample.len());
+            }
+            let _ = entries(&sample);
+            let mut fs = RamFs::new();
+            let _ = unpack(&sample, &mut fs);
+        }
     }
 }
