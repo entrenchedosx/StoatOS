@@ -370,3 +370,186 @@ desktop loop is the correct drain point.
   `apps`, `gui-fault`, disk-fault, disk-full and `bootlimit` were **not** rerun
   in this phase; the documented `bootlimit` failure at 128 MiB is unchanged and
   was not investigated.
+
+# Phase 15 — measuring the compositor properly
+
+Phase 14 ended with a warning: end-to-end launch, install, boot and frame
+numbers drift 2–4× between host campaigns, so cross-campaign comparisons are
+worthless. Phase 15 therefore did not start with a speedup claim. It started by
+splitting the frame itself, in the guest, with the same clock, and only then
+changed the code the split pointed at.
+
+Starting `HEAD`: **`f144f4f`** (`5c99474` kernel console work, `f144f4f` docs),
+working tree with the same pre-existing unrelated edits as Phase 14.
+
+## Method
+
+All new numbers below are **in-guest**, from counters the guest maintains while
+it paints (TSC deltas), not from host wall-clock sampling of log lines. That is
+deliberate: it is the only way to attribute a 50–140 ms frame to a stage
+without the host's scheduling noise entering the measurement.
+
+New permanent instruments (no behaviour change when nothing is measured):
+
+| Instrument | Reads | Where |
+|---|---|---|
+| Frame split | paint (into the back buffer) vs present (to video memory) | `/sys/latency`: `frame_paint_mean_us`, `frame_paint_max_us`, `frame_present_mean_us`, `frame_present_max_us`; `desktop: compose:` line gains `paint max`, `present max` |
+| Paint groups | backdrop, windows, shell chrome | `/sys/latency`: `paint_backdrop_mean_us`, `paint_windows_mean_us`, `paint_chrome_mean_us`, `paint_other_mean_us`; `desktop: paint:` line |
+| Window split | shadow, glass, client content, rim light | `desktop: paint:` line (`windows ... (shadow, glass, content, light)`) |
+| Glass split | blur grid, lensed edge records, body write | `desktop: liquid:` line: `tiger_gfx::liquid::liquid_stages()` |
+
+The paint means divide by **frames that painted**, including frames a
+preemption cut short — those frames still did the work, and `FRAME_COUNT`
+deliberately excludes them.
+
+## The frame, attributed
+
+Session: `cargo xtask perf --tcg --mem 1024`, 1024 MiB, 1280x800, ~108 one-second
+windows, six application launches and closes, one drag/animation workload.
+
+| Term | Value | Share of frame |
+|---|---:|---:|
+| Frame mean per window (median) | 53.4 ms | — |
+| Frame worst per window (median) | 143.6 ms | — |
+| **Present (copy to video memory), worst frame** | **1.345 ms** | **1.2%** |
+| Paint (everything drawn), worst frame | 142.5 ms | 98.8% |
+
+Present is not the problem. The framebuffer copy is already row-wise `memcpy`
+into video memory with one `sfence` per rectangle; on this machine it is a
+rounding error in the frame.
+
+Inside paint (cumulative sums over the session, shares are what is meaningful):
+
+| Group | Share of paint |
+|---|---:|
+| Windows (`wm.paint`) | 89% |
+| Shell chrome (taskbar, launcher, toasts, switcher, menus, cursor) | 11% |
+| Backdrop (wallpaper, desktop icons) | 2.6% |
+
+Inside the window stage:
+
+| Stage | Share of window paint |
+|---|---:|
+| **Glass (`glass::frost` → `Canvas::liquid`)** | **49%** |
+| Client content (`blit_shaped`) | 15% |
+| Elevation shadow | 7% |
+| Rim light | 4% |
+
+Inside one glass surface (`liquid`), per call, from `liquid_stages()`:
+
+| Pass | Before | After |
+|---|---:|---:|
+| Blur grid (`build_grid`) | 1.58 ms | 1.50 ms |
+| Lens (`sdf` + bilinear backdrop + tint over the bezel band) | 7.21 ms | **6.54 ms** |
+| Body write (interior lift + edge records) | 5.16 ms | 4.83 ms |
+| **Total** | **13.96 ms** | **12.78 ms** |
+
+Per-surface, the desktop composes ~31 glass surfaces per second, so glass is
+roughly 0.40 s of CPU per second of desktop activity — the single largest
+recurring cost in the system after application work itself.
+
+### What this rules out
+
+- **Present / framebuffer**: 1.2%, already a row memcpy.
+- **The wallpaper and icons**: 2.6%.
+- **Damage-rect merging**: `Region` merges rectangles whenever the bounding
+  union wastes ≤ 25% over the exact area and collapses to the bounding box past
+  `MAX_REGION_RECTS`, so overlapping rects cannot multiply a window's glass work
+  by more than a bounded factor.
+- **The odd 140 ms frame is not a delayed frame, a scheduler stall or a
+  presentation problem.** It is a genuine composition pass that repaints a
+  window (plus the 32 px glass margin) at 350–680 thousand damaged pixels; the
+  produced frame is on screen 1.3 ms later.
+
+## What was optimized
+
+### Interior fast path in the glass lens sampler (`crates/tiger-gfx/src/liquid.rs`)
+
+The lens band samples the sharp backdrop up to three times per edge pixel
+(once per channel when dispersion is non-zero) through `sample()`, which
+clamped all four bilinear taps into the readable rectangle on every call. For
+the overwhelming majority of edge pixels — anything not within one pixel of the
+readable rectangle's border — the taps are already inside, so the four clamps
+were dead work on the hottest per-pixel path in the compositor.
+
+The fast path tests the four taps once per pixel and, when they are inside,
+performs the identical arithmetic without clamping; the clamped path remains for
+the outer band. The pixels produced are **bit-identical** (same taps, same
+weights, same `lerp_packed` calls), which is why no visual comparison is needed
+to justify it.
+
+Measured with the same per-surface instrument, same session shape:
+
+| | Before | After | Change |
+|---|---:|---:|---:|
+| Lens per glass surface | 7.21 ms | 6.54 ms | **−9.3%** |
+| Whole `liquid` per surface | 13.96 ms | 12.78 ms | **−8.5%** |
+
+Across three consecutive one-second samples the after-run reported lens 6655 /
+6598 / 6538 µs against 7083 / 7141 / 7213 µs before — a consistent shift, not a
+single sample. End-to-end frame medians moved 53.4 → 49.7 ms mean and 143.6 →
+132.9 ms worst in the same pair of runs, which is consistent in direction but
+**is not claimed as a frame improvement**: the two runs are separate campaigns
+and Phase 14 established that such comparisons cannot carry a claim. The
+per-surface numbers above are the claim.
+
+Classification: **VERIFIED IMPROVEMENT, small** (fewer instructions on the same
+path, bit-identical output).
+
+## What was investigated and deliberately not changed
+
+- **Loader segment copy (10.9–34.7 ms).** `AddressSpace::load_segment` is
+  already a validated range plus per-page `copy_nonoverlapping`; the 47 MB/s it
+  reports is x86 `rep movsb` emulated instruction-by-instruction under TCG. On
+  hardware this is a bulk copy. Optimizing it here would be optimizing the
+  emulator, so no change was made and the Phase 14 loader experiment stays
+  reverted.
+- **COWFS flush policy.** Installation is ~700 ms in the current host regime
+  (163 ms in the opening campaign with the same code). COWFS deliberately
+  publishes a prepared tree only after both ordered flushes succeed
+  (`cowfs.rs`, `snapshot.rs`), and each package write is a separate transaction.
+  Grouping writes would mean new transaction semantics with new recovery
+  obligations; the phase's rules forbid introducing those, and removing a flush
+  is not a performance optimization. Left exactly as it is; the durable
+  improvement here is a *batching* design with its own recovery testing, not a
+  quick change.
+- **A composed-window layer cache.** This is the obvious next architectural
+  step, and the measurements explain why it cannot be bolted on: the window
+  content is a translucent client surface (alpha 200/208) over backdrop-sampled
+  glass, so the composed pixels are a function of the pixels *behind* the
+  window. Every repaint of a window is accompanied by a repaint of the backdrop
+  under it, so a cached layer would be invalidated by the very frame that wants
+  to use it. The correct design is a per-window cached *glass body* with an
+  explicit backdrop epoch maintained by the window manager, which is a change to
+  compositor ownership rather than a micro-optimization and is not attempted
+  here.
+- **Skipping the glass under the title bar.** Tempting (36 rows are overwritten
+  by the client surface at opacity 255) but not exact: the title-bar pixels of
+  the window surface are themselves translucent — that is what makes the bar
+  read as glass — so the body behind them is visible and must stay.
+- **Adaptive quality tiers.** Making the compositor drop tiers when frames run
+  long would "fix" the numbers by changing the visuals. Not done.
+
+## Correctness
+
+- `ctest`: 63/63, `smoke02`: 150/150 on the final source
+  (`build/validation/phase15-final-chain.log`).
+- The lens fast path is arithmetic-identical to the clamped path; the clamped
+  path still handles the readable rectangle's border, which is the only place
+  the two differ in control flow.
+- No change to zeroing, validation, flushing, durability, TLB protocols or
+  CPU-0 containment. TIG-SEC-002 remains open and untouched.
+
+## Limitations
+
+- All numbers are QEMU TCG. Per-byte and per-pixel work is much more expensive
+  there than on hardware, so the *shares* are more transferable than the
+  absolute milliseconds.
+- The paint-group means are cumulative over a session and include animation and
+  drag frames; they answer "what does a painted frame cost", not "what does an
+  idle desktop cost".
+- `liquid_stages()` timestamps two `rdtsc` reads per surface and is always
+  compiled in; its own cost (tens of cycles) is inside the "total" and does not
+  affect per-pass shares materially.
+- The glass body/backdrop cache, the largest remaining opportunity, is designed
+  above but not implemented or measured.
