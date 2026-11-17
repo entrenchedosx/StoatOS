@@ -1,0 +1,13 @@
+idle: 21 frame(s) composed in 7 s, 86556 us of composition (12365 us per second)
+dock-sweep0: 3 frames at host ms [7, 16, 23]
+dock-sweep1: 3 frames at host ms [7, 14, 22]
+dock-sweep2: 3 frames at host ms [8, 16, 24]
+open-files: 12 frames at host ms [7, 32, 56, 81, 104, 129, 153, 177, 201, 225, 249, 273]
+focus-switch: 8 frames at host ms [8, 35, 62, 89, 117, 144, 170, 197]
+drag: 10 frames at host ms [37, 76, 116, 156, 196, 237, 278, 318, 358, 396]
+minimise: 12 frames at host ms [8, 44, 78, 114, 150, 183, 217, 249, 282, 317, 349, 382]
+restore: 12 frames at host ms [8, 41, 75, 107, 140, 173, 204, 237, 271, 302, 335, 367]
+maximise: 10 frames at host ms [7, 40, 72, 105, 136, 170, 203, 237, 268, 301]
+unmaximise: 10 frames at host ms [8, 42, 74, 106, 140, 173, 207, 240, 273, 306]
+menu-open: 8 frames at host ms [7, 34, 61, 89, 116, 143, 171, 198]
+close: 10 frames at host ms [9, 37, 66, 95, 123, 152, 180, 209, 238, 268]
