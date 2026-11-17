@@ -887,12 +887,18 @@ The earlier Phase 10 fixture passed when the post-syscall barrier was disabled b
 | Focused negative control (temporary all-shootdowns-zero build) | EXPECTED FAIL: `TLB FAIL no fault`; harness timed out waiting for PASS |
 | `cargo xtask smp --tcg --mem 1024` | PASS 6/6 |
 | Focused unmapped/protection fixture | PASS; all four modes printed PASS |
+| `cargo xtask hardware --tcg --mem 1024` | PASS 14/14 variants, including 4-vCPU workloads |
 | `cargo xtask test` | PASS: 563 host tests, 0 failures |
 | `cargo xtask ctest --tcg --mem 1024` | PASS: 63 checks, 0 failures, two boots |
 | `cargo xtask nettest --tcg --mem 1024` | PASS: 8 checks, 0 failures |
 | `cargo xtask dnstest --tcg --mem 1024` | PASS: 29 checks, 0 failures |
+| `cargo xtask gui-fault --tcg --mem 1024` | PASS: 47 checks, 0 failures |
+| `cargo xtask disk-fault --tcg --mem 1024` | PASS: 151 checks, 0 failures |
+| `cargo xtask diskfull --tcg --mem 1024` | PASS: 30 checks, 0 failures |
+| `cargo xtask smoke --tcg --mem 1024` | PASS: 94 checks, 0 failures |
+| `cargo xtask smoke02 --tcg --mem 1024` | PASS: 150 checks, 0 failures |
 
-Not run in this pass: full non-SMP hardware matrix, disk-fault/disk-full, GUI-fault, bootlimit, smoke/smoke02, UX, interactions, applications, SDK/native runtimes, thread/worker fault injection, MSI-X/DMA malformed fixtures, high-memory DMA, and physical hardware. Those gaps are not passes. The historical SMP corruption remains unattributed. Host space was approximately 17 GiB free.
+Not run in this pass: bootlimit, UX, interactions, applications, SDK/native runtimes, thread/worker fault injection, MSI-X/DMA malformed fixtures, high-memory DMA, and physical hardware. Those gaps are not passes. The historical SMP corruption remains unattributed. Host space was approximately 15 GiB free after validation-artifact pruning.
 
 ## Current SMP safety restriction
 
@@ -917,7 +923,8 @@ still has no deterministic explanation. TigerOS is **not ready** to remove
 CPU-0 pinning or to claim general SMP safety. Phase 10 fixed an AP TLB
 shootdown self-deadlock and added a direct live-mapping barrier. Phase 11 found
 and fixed an NMI EOI/logging safety defect, and made the cross-CPU fixture
-discriminating with a controlled negative run: RW→RO and RW→RX now pass with
+discriminating with a controlled negative run: RW→RO, RW→RX, RW→PROT_NONE and
+true unmap now pass with
 the barrier, while disabling all remote shootdowns produces `TLB FAIL no
 fault`. That verifies RW→RO, RW→RX, RW→PROT_NONE and true unmap, but not frame
 replacement, COW, shared-memory detach, file-backed invalidation or concurrent
