@@ -4,10 +4,14 @@
 pub mod cursor;
 #[path = "../../../../kernel/src/ui/glass.rs"]
 pub mod glass;
+// Window motion (springs, minimise and geometry transforms). The window manager
+// is the only user; it is compiled here so its tests run on the host.
 #[path = "../../../../kernel/src/ui/icons.rs"]
 pub mod icons;
 #[path = "../../../../kernel/src/ui/menu.rs"]
 pub mod menu;
+#[path = "../../../../kernel/src/wm/motion.rs"]
+pub mod motion;
 #[path = "../../../../kernel/src/ui/theme.rs"]
 pub mod theme;
 #[path = "../../../../kernel/src/ui/wallpaper.rs"]

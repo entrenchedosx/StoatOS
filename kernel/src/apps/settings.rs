@@ -38,7 +38,7 @@ struct Layout {
     clock_toggle: Rect,
     motion_toggle: Rect,
     slider: Rect,
-    glass: [Rect; 4],
+    glass: [Rect; 5],
 }
 
 impl Layout {
@@ -56,7 +56,7 @@ impl Layout {
             slider: Rect::new(MARGIN, 448, size.w - 2 * MARGIN - 70, 20),
             glass: {
                 let gap = 8;
-                let width = (size.w - 2 * MARGIN - 3 * gap) / 4;
+                let width = (size.w - 2 * MARGIN - 4 * gap) / 5;
                 core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * (width + gap), 528, width, 32))
             },
         }
@@ -245,7 +245,7 @@ impl App for SettingsApp {
         for (rect, label, on, target) in [
             (layout.icons_toggle, "Show desktop shortcuts", settings.show_desktop_icons, Target::DesktopIcons),
             (layout.clock_toggle, "24-hour clock", settings.clock_24h, Target::Clock24h),
-            (layout.motion_toggle, "Reduce motion (no window animations)", settings.reduce_motion, Target::ReduceMotion),
+            (layout.motion_toggle, "Reduce motion (no animations)", settings.reduce_motion, Target::ReduceMotion),
         ] {
             canvas.draw_text_in(Fonts::BODY, Rect::new(MARGIN, rect.y, rect.x - MARGIN, rect.h), Align::Left, label, palette::TEXT);
             widgets::toggle(canvas, rect, on, self.hover == Some(target), theme);
@@ -276,6 +276,12 @@ impl App for SettingsApp {
         // Glass quality.
         canvas.hline(MARGIN, 484, self.size.w - 2 * MARGIN, palette::BORDER);
         canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 492), "Glass quality", palette::TEXT);
+        canvas.draw_text(
+            Fonts::SMALL,
+            Point::new(MARGIN + 142, 499),
+            "Opaque turns transparency off for maximum contrast.",
+            palette::TEXT_FAINT,
+        );
         for (i, quality) in GlassQuality::ALL.into_iter().enumerate() {
             let rect = layout.glass[i];
             let selected = settings.glass == quality;

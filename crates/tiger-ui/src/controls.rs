@@ -145,9 +145,10 @@ impl Scroll {
 /// Shared row renderer for lists and menus; keyboard selection remains app state.
 pub fn list_row(canvas: &mut Canvas<'_>, rect: Rect, text: &str, selected: bool, hover: bool, theme: &Theme) {
     if selected {
-        canvas.fill_rounded_rect(rect, 4, theme.accent.with_alpha(40));
+        canvas.fill_rounded_rect(rect, 8, theme.accent.with_alpha(62));
+        canvas.stroke_rounded_rect(rect, 8, 1, tiger_gfx::color::Color::WHITE.with_alpha(26));
     } else if hover {
-        canvas.fill_rounded_rect(rect, 4, palette::SURFACE_HOVER);
+        canvas.fill_rounded_rect(rect, 8, tiger_gfx::color::Color::WHITE.with_alpha(18));
     }
     canvas.draw_text_in(Fonts::BODY, rect.inset(8), Align::Left, text, palette::TEXT);
 }
@@ -230,8 +231,8 @@ impl Button {
             let state = widgets::Interaction { hover: self.hover, pressed: self.pressed && self.hover, focused };
             widgets::button(canvas, rect, &self.label, self.kind, state, theme);
         } else {
-            canvas.fill_rounded_rect(rect, 6, palette::SURFACE);
-            canvas.stroke_rounded_rect(rect, 6, 1, palette::BORDER);
+            canvas.fill_rounded_rect(rect, 8, palette::SURFACE);
+            canvas.stroke_rounded_rect(rect, 8, 1, tiger_gfx::color::Color::WHITE.with_alpha(16));
             canvas.draw_text_in(Fonts::BODY_MEDIUM, rect, Align::Center, &self.label, palette::TEXT_FAINT);
         }
     }
@@ -547,9 +548,17 @@ impl ContextMenu {
         if !self.open {
             return;
         }
-        canvas.fill_rounded_rect(self.rect.translate(0, 3).outset(1), 8, tiger_gfx::color::Color::BLACK.with_alpha(110));
-        canvas.fill_rounded_rect(self.rect, 8, palette::SURFACE_RAISED);
-        canvas.stroke_rounded_rect(self.rect, 8, 1, palette::BORDER_STRONG);
+        // An application menu lives inside the application's own surface, where
+        // there is no backdrop to sample: it is drawn as a dense glass tint with
+        // the same shadow, rim and light as the desktop's menus.
+        crate::ui::glass::shadow(canvas, self.rect, 12, crate::ui::glass::Material::Menu, 200);
+        canvas.fill_rounded_rect(self.rect, 12, palette::SURFACE_RAISED);
+        canvas.fill_rounded_rect(
+            self.rect,
+            12,
+            tiger_gfx::canvas::Paint::Vertical(tiger_gfx::color::Color::WHITE.with_alpha(18), tiger_gfx::color::Color::WHITE.with_alpha(4)),
+        );
+        crate::ui::glass::light(canvas, self.rect, 12, crate::ui::glass::Material::Menu, crate::ui::glass::Touch::default());
         for (index, item) in self.items.iter().enumerate() {
             let rect = self.item_rect(index);
             if item.separator {

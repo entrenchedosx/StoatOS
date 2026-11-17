@@ -12,7 +12,7 @@ pub mod palette {
     pub const SURFACE: Color = Color::hex(0x242830);
     pub const SURFACE_SUNKEN: Color = Color::hex(0x1D2229);
     pub const SURFACE_RAISED: Color = Color::hex(0x2B3039);
-    pub const SURFACE_HOVER: Color = Color::hex(0x2B2F37);
+    pub const SURFACE_HOVER: Color = Color::hex(0x2C313A);
     pub const SURFACE_PRESSED: Color = Color::hex(0x353A45);
     pub const BORDER: Color = Color::hex(0x343B46);
     pub const BORDER_STRONG: Color = Color::hex(0x424853);
@@ -86,13 +86,11 @@ impl Fonts {
 /// Shared layout and material tokens, in framebuffer pixels.
 pub mod metrics {
     pub const SPACE: i32 = 8;
-    pub const CONTROL_RADIUS: i32 = 6;
+    pub const CONTROL_RADIUS: i32 = 8;
     pub const PANEL_HEIGHT: i32 = 30;
     pub const ICON_APP: i32 = 32;
-    pub const WINDOW_RADIUS: i32 = 10;
+    pub const WINDOW_RADIUS: i32 = 12;
     /// Compositor opacity of window surfaces over their frosted backdrop.
     pub const ALPHA_WINDOW: u8 = 200;
     pub const ALPHA_TERMINAL: u8 = 208;
-    pub const ALPHA_TITLE_ACTIVE: u8 = 142;
-    pub const ALPHA_TITLE_INACTIVE: u8 = 124;
 }

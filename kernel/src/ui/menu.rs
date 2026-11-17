@@ -13,9 +13,15 @@ use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
 use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 
-use crate::ui::glass::{self, Material};
+use tiger_gfx::geom::Rect as GeomRect;
+use tiger_gfx::liquid::Hotspot;
+use tiger_gfx::spring::{ONE, lerp, to_alpha};
+
+use crate::ui::glass::{self, Material, Touch};
 use crate::ui::theme::{Fonts, Theme, palette};
 
+/// Corner radius of a menu.
+const RADIUS: i32 = 14;
 const ITEM_H: i32 = 28;
 const SEP_H: i32 = 9;
 const PAD: i32 = 4;
@@ -65,6 +71,8 @@ pub struct ContextMenu {
     rect: Rect,
     highlight: Option<usize>,
     open: bool,
+    /// Where the menu was opened from: it grows out of this point.
+    anchor: Point,
 }
 
 impl ContextMenu {
@@ -104,6 +112,7 @@ impl ContextMenu {
         self.rect = Rect::new(x, y, width, height);
         self.highlight = None;
         self.items = items;
+        self.anchor = anchor;
         self.open = true;
     }
 
@@ -209,28 +218,56 @@ impl ContextMenu {
     }
 
     pub fn paint(&self, canvas: &mut Canvas, theme: &Theme) {
+        self.paint_reveal(canvas, theme, ONE);
+    }
+
+    /// Paints the menu `progress` (Q16.16, `ONE` is finished) of the way through
+    /// emerging from the point it was opened at: the glass shape grows out of
+    /// that point, its material fades in, and the entries are revealed as it
+    /// widens. The entries themselves never move, so a click lands where it is
+    /// aimed even while the menu is still opening.
+    pub fn paint_reveal(&self, canvas: &mut Canvas, theme: &Theme, progress: i32) {
         if !self.open {
             return;
         }
-        canvas.fill_rounded_rect(self.rect.translate(0, 4).outset(2), 12, Color::BLACK.with_alpha(46));
-        canvas.fill_rounded_rect(self.rect.translate(0, 2).outset(1), 10, Color::BLACK.with_alpha(70));
-        glass::frost(canvas, self.rect, 10, Material::Elevated);
-        glass::rim(canvas, self.rect, 10, 58);
-        for (index, item) in self.items.iter().enumerate() {
-            let rect = self.item_rect(index);
-            if item.separator {
-                canvas.hline(rect.x + 8, rect.y - SEP_H / 2, rect.w - 16, palette::BORDER);
-            }
-            if self.highlight == Some(index) && item.enabled {
-                canvas.fill_rounded_rect(rect, 5, theme.accent.with_alpha(48));
-                canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 6, 3, rect.h - 12), 1, theme.accent);
-            }
-            let color = if item.enabled { palette::TEXT } else { palette::TEXT_FAINT };
-            canvas.draw_text_in(Fonts::BODY, rect.inset_xy(12, 0), Align::Left, item.label, color);
-            if !item.shortcut.is_empty() {
-                canvas.draw_text_in(Fonts::SMALL, rect.inset_xy(12, 0), Align::Right, item.shortcut, palette::TEXT_FAINT);
+        let t = progress.clamp(0, ONE);
+        let full = self.rect;
+        let shown = if t >= ONE {
+            full
+        } else {
+            let seed = GeomRect::new(
+                self.anchor.x.clamp(full.x, (full.right() - 24).max(full.x)),
+                self.anchor.y.clamp(full.y, (full.bottom() - 24).max(full.y)),
+                24.min(full.w),
+                24.min(full.h),
+            );
+            GeomRect::new(lerp(seed.x, full.x, t), lerp(seed.y, full.y, t), lerp(seed.w, full.w, t), lerp(seed.h, full.h, t))
+        };
+        let fade = to_alpha(t.max(ONE / 4));
+        glass::shadow(canvas, shown, RADIUS, Material::Menu, ((256 * t as i64) >> 16) as u32);
+        glass::frost_faded(canvas, shown, RADIUS, Material::Menu, fade);
+        {
+            let mut c = canvas.clipped(shown);
+            for (index, item) in self.items.iter().enumerate() {
+                let rect = self.item_rect(index);
+                if item.separator {
+                    c.hline(rect.x + 10, rect.y - SEP_H / 2, rect.w - 20, Color::WHITE.with_alpha(26));
+                }
+                if self.highlight == Some(index) && item.enabled {
+                    c.fill_rounded_rect(rect, 8, theme.accent.with_alpha(70));
+                    c.stroke_rounded_rect(rect, 8, 1, Color::WHITE.with_alpha(34));
+                }
+                let color = if item.enabled { palette::TEXT } else { palette::TEXT_FAINT };
+                c.draw_text_in(Fonts::BODY, rect.inset_xy(12, 0), Align::Left, item.label, color);
+                if !item.shortcut.is_empty() {
+                    c.draw_text_in(Fonts::SMALL, rect.inset_xy(12, 0), Align::Right, item.shortcut, palette::TEXT_FAINT);
+                }
             }
         }
+        // The rim catches light beside the highlighted entry.
+        let hot =
+            self.highlight.filter(|_| t >= ONE).map(|i| Hotspot { x: full.x, y: self.item_rect(i).center().y, radius: 56, strength: 150 });
+        glass::light(canvas, shown, RADIUS, Material::Menu, Touch { boost: 0, hot, tilt: (0, 0), dim: 255 - fade });
     }
 }
 

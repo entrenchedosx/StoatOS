@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use tiger_gfx::canvas::{Canvas, Surface};
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Region, Size};
+use tiger_gfx::spring::{ONE, Spring, SpringCfg};
 use tiger_input::{Button, InputEvent, Key, KeyEvent, Modifiers, PointerEvent, PointerKind};
 use tiger_util::datetime::DateTime;
 use tiger_util::dockpins::{self, PinRecord};
@@ -29,7 +30,7 @@ use tiger_vfs::{VfsError, path};
 use crate::apps::{AppKind, Request};
 use crate::drivers::ps2;
 use crate::ui::cursor::{CursorKind, Cursors};
-use crate::ui::glass;
+use crate::ui::glass::{self};
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::wallpaper;
@@ -42,6 +43,11 @@ use settings::Settings;
 use shortcuts::Shortcuts;
 use taskbar::{Taskbar, TaskbarHit, TaskbarState};
 use toast::Toasts;
+
+/// How menus, tooltips and the launcher open: quick, with a little give.
+const OPEN_SPRING: SpringCfg = SpringCfg::new(240, 215);
+/// How far outside a menu or a tooltip its shadow reaches.
+const OVERLAY_SHADOW: i32 = 44;
 
 /// Quiet time after the last settings change before they are written to disk.
 const SETTINGS_PERSIST_DELAY_MS: u64 = 500;
@@ -106,6 +112,14 @@ pub struct Desktop {
     switcher_shown: Option<(Rect, u64)>,
     /// Uptime of the last check that pinned installed applications still exist.
     pins_checked_ms: u64,
+    /// Consecutive checks that found a pinned package missing.
+    pins_missing: u8,
+    /// Opening motion of the context menu, the tooltip and the launcher.
+    menu_anim: Spring,
+    tooltip_anim: Spring,
+    launcher_anim: Spring,
+    /// Uptime at the last `update`, for the springs above.
+    anim_ms: Option<u64>,
 }
 
 /// Builds an [`Env`] borrowing only the fields it needs, so the window manager
@@ -121,7 +135,8 @@ impl Desktop {
         let theme = settings.theme();
         glass::set_tier(settings.glass.tier(crate::memory::stats().usable_bytes));
         crate::log::info!("desktop", "glass quality {} -> {}", settings.glass.name(), glass::tier().name());
-        let taskbar = Taskbar::new(screen);
+        let mut taskbar = Taskbar::new(screen);
+        taskbar.set_reduce_motion(settings.reduce_motion);
         let anchor_top = taskbar.rect().y;
         let work_area = Rect::new(0, taskbar::PANEL_HEIGHT, screen.w, anchor_top - taskbar::PANEL_HEIGHT);
         let started = crate::time::uptime_ms();
@@ -169,7 +184,14 @@ impl Desktop {
             meta_tap: false,
             switcher_shown: None,
             pins_checked_ms: 0,
+            pins_missing: 0,
+            menu_anim: Spring::at(ONE),
+            tooltip_anim: Spring::at(ONE),
+            launcher_anim: Spring::at(ONE),
+            anim_ms: None,
         };
+        desktop.wm.set_reduce_motion(desktop.settings.reduce_motion);
+        desktop.toasts.set_reduce_motion(desktop.settings.reduce_motion);
         settings_channel::publish(&desktop.settings, None);
         desktop.damage(desktop.screen);
         desktop.load_pins();
@@ -253,7 +275,15 @@ impl Desktop {
             PinRecord::Installed(id) => crate::fs::with(|vfs| tiger_pkg::load(vfs, id)).is_none(),
             PinRecord::App(_) => false,
         });
-        if gone {
+        // An update replaces a package's files, so a check can land while the
+        // manifest is briefly absent: the pin goes only after two misses in a row.
+        if !gone {
+            self.pins_missing = 0;
+            return;
+        }
+        self.pins_missing += 1;
+        if self.pins_missing >= 2 {
+            self.pins_missing = 0;
             self.load_pins();
         }
     }
@@ -378,7 +408,7 @@ impl Desktop {
     /// Removes a visible tooltip and damages only its card.
     fn clear_tooltip(&mut self) {
         if let Some(tooltip) = self.tooltip.take().filter(|tooltip| tooltip.visible) {
-            self.damage(self.tooltip_card(&tooltip));
+            self.damage(self.tooltip_card(&tooltip).outset(OVERLAY_SHADOW));
             crate::log::info!("desktop", "tooltip hidden");
         }
     }
@@ -406,7 +436,8 @@ impl Desktop {
             if let Some(tooltip) = &mut self.tooltip {
                 tooltip.visible = true;
             }
-            self.damage(card);
+            self.tooltip_anim = if self.settings.reduce_motion { Spring::at(ONE) } else { Spring::from_to(0, ONE) };
+            self.damage(card.outset(OVERLAY_SHADOW));
             let label = self.tooltip.as_ref().map_or("", |tooltip| tooltip.label.as_str());
             crate::log::info!("desktop", "tooltip shown: {label}");
         }
@@ -605,6 +636,8 @@ impl Desktop {
             });
             self.launcher.set_installed(installed);
             self.launcher.open();
+            self.launcher_anim = if self.settings.reduce_motion { Spring::at(ONE) } else { Spring::from_to(0, ONE) };
+            self.launcher.set_progress(self.launcher_anim.value);
             self.damage(self.launcher.extent());
             crate::log::info!("desktop", "launcher opened");
         }
@@ -689,6 +722,10 @@ impl Desktop {
         );
         let old_preview = self.drag_preview_rect();
         let old_highlight = self.wm.drag_highlight();
+        if self.taskbar.pointer(p, self.wm.windows()) {
+            let extent = self.taskbar.extent(self.wm.windows());
+            self.damage(extent);
+        }
         if p != self.pointer {
             let old = self.cursor_rect();
             self.damage(old);
@@ -892,6 +929,7 @@ impl Desktop {
         match hit {
             Some(TaskbarHit::Launcher) => self.toggle_launcher(),
             Some(TaskbarHit::Pin(i)) => {
+                self.taskbar.launch_feedback(i);
                 if let Some(pin) = self.taskbar.pins().get(i).cloned() {
                     match (pin.kind, &pin.record) {
                         (Some(kind), _) => self.open_app(kind, None, now_ms),
@@ -933,7 +971,7 @@ impl Desktop {
         let bounds = self.menu_bounds();
         self.menu.open(items, anchor, bounds);
         self.menu_owner = Some(MenuOwner::Window(id));
-        self.damage(self.menu.rect());
+        self.menu_opened();
         let rect = self.menu.rect();
         crate::log::info!(
             "desktop",
@@ -952,7 +990,7 @@ impl Desktop {
         let bounds = Rect::new(0, 0, self.screen.w, self.screen.h);
         self.menu.open(items, anchor, bounds);
         self.menu_owner = Some(owner);
-        self.damage(self.menu.rect());
+        self.menu_opened();
         let rect = self.menu.rect();
         crate::log::info!(
             "desktop",
@@ -980,7 +1018,7 @@ impl Desktop {
         let bounds = self.menu_bounds();
         self.menu.open(items, anchor, bounds);
         self.menu_owner = Some(MenuOwner::Desktop);
-        self.damage(self.menu.rect());
+        self.menu_opened();
         let rect = self.menu.rect();
         crate::log::info!(
             "desktop",
@@ -999,9 +1037,21 @@ impl Desktop {
         Rect::new(0, 0, self.screen.w, self.taskbar.rect().y)
     }
 
+    /// The menu was just opened: start it growing out of its anchor.
+    fn menu_opened(&mut self) {
+        self.menu_anim = if self.settings.reduce_motion { Spring::at(ONE) } else { Spring::from_to(0, ONE) };
+        let extent = self.menu_extent();
+        self.damage(extent);
+    }
+
+    /// Everything the open menu can paint: its rectangle and its shadow.
+    fn menu_extent(&self) -> Rect {
+        self.menu.rect().outset(OVERLAY_SHADOW)
+    }
+
     fn dismiss_menu(&mut self) {
         if self.menu.is_open() {
-            let rect = self.menu.rect();
+            let rect = self.menu_extent();
             self.menu.close();
             self.menu_owner = None;
             self.damage(rect);
@@ -1017,13 +1067,13 @@ impl Desktop {
                 self.damage(self.menu.rect());
             }
             MenuEvent::Dismissed => {
-                let rect = self.menu.rect();
+                let rect = self.menu_extent();
                 self.menu_owner = None;
                 self.damage(rect);
                 crate::log::info!("desktop", "context menu dismissed");
             }
             MenuEvent::Chosen(index) => {
-                let rect = self.menu.rect();
+                let rect = self.menu_extent();
                 let owner = self.menu_owner.take();
                 self.damage(rect);
                 crate::log::info!("desktop", "context menu: chose entry {index}");
@@ -1147,11 +1197,32 @@ impl Desktop {
         for handle in crate::gui::take_closed() {
             self.wm.close_gui_handle(handle, &mut env!(self, now_ms));
         }
+        // Opening motion of the overlays, by the real time since the last update.
+        let dt = self.anim_ms.map_or(0, |at| now_ms.saturating_sub(at).min(250) as u32);
+        self.anim_ms = Some(now_ms);
+        if self.menu.is_open() && self.menu_anim.step(&OPEN_SPRING, dt) {
+            let extent = self.menu_extent();
+            self.damage(extent);
+        }
+        if self.launcher.is_open() && self.launcher_anim.step(&OPEN_SPRING, dt) {
+            self.launcher.set_progress(self.launcher_anim.value);
+            let extent = self.launcher.extent();
+            self.damage(extent);
+        } else if self.launcher.is_open() {
+            self.launcher.set_progress(self.launcher_anim.value);
+        }
+        if let Some(tooltip) = self.tooltip.as_ref().filter(|t| t.visible) {
+            let card = self.tooltip_card(tooltip).outset(OVERLAY_SHADOW);
+            if self.tooltip_anim.step(&OPEN_SPRING, dt) {
+                self.damage(card);
+            }
+        }
         let mut notices_changed = false;
         for notice in crate::gui::take_notifications() {
             notices_changed |= self.toasts.push(now_ms, &notice.title, &notice.message);
         }
         notices_changed |= self.toasts.expire(now_ms);
+        notices_changed |= self.toasts.is_animating();
         if notices_changed {
             let extent = self.toasts.extent();
             self.damage(extent);
@@ -1161,6 +1232,10 @@ impl Desktop {
             self.finish_desktop_drop(p, now_ms);
         }
         self.wm.update(&mut env!(self, now_ms), &mut self.actions);
+        if self.taskbar.step(now_ms, self.wm.windows()) {
+            let extent = self.taskbar.extent(self.wm.windows());
+            self.damage(extent);
+        }
         // A pending tooltip is the only thing here that the clock changes: it
         // becomes visible after its delay. Re-resolving the target on every tick
         // rebuilt its label and scanned the taskbar and both icon grids at the
@@ -1202,6 +1277,10 @@ impl Desktop {
         if self.wm.take_tasks_changed() {
             let bar = self.taskbar.rect();
             self.damage(bar);
+            let extent = self.taskbar.extent(self.wm.windows());
+            self.damage(extent);
+            let targets: Vec<(WindowId, Rect)> = self.taskbar.task_rects(self.wm.windows()).iter().collect();
+            self.wm.set_dock_targets(&targets);
             // The panel names the application in front.
             self.damage(Rect::new(142, 0, 240, taskbar::PANEL_HEIGHT));
             for (id, rect) in self.taskbar.task_rects(self.wm.windows()).iter() {
@@ -1234,6 +1313,12 @@ impl Desktop {
                 crate::ui::theme::ACCENT_PRESETS[new.accent].0,
                 new.wallpaper.name()
             );
+        }
+        if new.reduce_motion != old.reduce_motion {
+            self.wm.set_reduce_motion(new.reduce_motion);
+            self.taskbar.set_reduce_motion(new.reduce_motion);
+            self.toasts.set_reduce_motion(new.reduce_motion);
+            crate::log::info!("desktop", "reduced motion {}", if new.reduce_motion { "on" } else { "off" });
         }
         if new.glass != old.glass {
             let tier = new.glass.tier(crate::memory::stats().usable_bytes);
@@ -1318,7 +1403,7 @@ impl Desktop {
             switcher::paint(&mut c, self.screen, &switcher::View { windows, selected }, &self.theme);
         }
         // Menus are overlays: they paint above windows, taskbar and toasts.
-        self.menu.paint(&mut c, &self.theme);
+        self.menu.paint_reveal(&mut c, &self.theme, self.menu_anim.value);
 
         // Destination outline and the compositor-owned drag preview. Both are
         // clipped to the damaged rectangle and to the screen by the canvas.
@@ -1335,7 +1420,7 @@ impl Desktop {
         if let Some(tooltip) = &self.tooltip
             && tooltip.visible
         {
-            widgets::tooltip(&mut c, tooltip.anchor, &tooltip.label, self.screen, &self.theme);
+            widgets::tooltip_reveal(&mut c, tooltip.anchor, &tooltip.label, self.screen, &self.theme, self.tooltip_anim.value);
         }
 
         glass::end();

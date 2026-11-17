@@ -1,5 +1,14 @@
-//! The taskbar: launcher button, one button per window, and the status tray
-//! with the (clearly labelled) uptime and UTC clock.
+//! The top bar and the dock: launcher button, pinned applications, one button
+//! per window, and the status area with the (clearly labelled) uptime and UTC
+//! clock.
+//!
+//! The dock is floating liquid glass. Its icons magnify toward the pointer:
+//! each icon owns a spring that chases a scale computed from its distance to
+//! the pointer, the neighbours of a growing icon are pushed aside by exactly
+//! the width it gained, and the pill grows to hold them, so the motion is one
+//! continuous material rather than a row of independently resizing sprites.
+//! Hit testing uses the icons' *resting* slots, so a target never moves under
+//! the pointer that is aiming at it.
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -10,10 +19,13 @@ use tiger_gfx::canvas::Canvas;
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
+use tiger_gfx::liquid::Hotspot;
+use tiger_gfx::spring::{ONE, Spring, SpringCfg, fx};
+use tiger_gfx::trig::cos_q10;
 use tiger_util::datetime::{DateTime, MONTH_NAMES};
 use tiger_util::dockpins::PinRecord;
 
-use crate::ui::glass::{self, Material};
+use crate::ui::glass::{self, Material, Touch};
 use crate::ui::icons;
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::wm::window::{Window, WindowId};
@@ -27,6 +39,18 @@ const MAX_TASK_W: i32 = 48;
 const MIN_TASK_W: i32 = 20;
 const TRAY_UPTIME_W: i32 = 100;
 const TRAY_CLOCK_W: i32 = 104;
+/// Corner radius of the dock pill.
+const DOCK_RADIUS: i32 = 22;
+/// Biggest icon scale under the pointer, and how far (pixels) the pointer's
+/// influence reaches along the dock.
+const MAGNIFY: i32 = ONE * 6 / 10;
+const REACH: i32 = 104;
+/// Pixels above the bar that magnified icons and their glow can reach.
+const POP: i32 = 44;
+/// Dock springs: icons follow the pointer quickly with a little give; a
+/// launching icon bounces.
+const FOLLOW: SpringCfg = SpringCfg::new(150, 215);
+const BOUNCE: SpringCfg = SpringCfg::new(380, 90);
 
 /// Where a taskbar click landed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +103,7 @@ impl TaskRects {
     }
 
     /// Width of the dock's body: the buttons plus the space reserved for the
-    /// launcher and the two pinned applications on its left.
+    /// launcher and the pinned applications on its left.
     fn dock_total(&self) -> i32 {
         match (self.first(), self.last()) {
             (Some((_, first)), Some((_, last))) => last.right() - first.x + self.lead,
@@ -110,22 +134,55 @@ pub struct PinEntry {
     pub icon: Option<Rc<tiger_pkg::icon::Icon>>,
 }
 
+/// An icon of the dock, in order from the left: the launcher, the pins, then
+/// the window buttons.
+#[derive(Clone, Copy)]
+enum Slot {
+    Launcher,
+    Pin(usize),
+    Task(WindowId),
+}
+
 pub struct Taskbar {
     bar: Rect,
     pins: Vec<PinEntry>,
+    /// Pointer x while it is over the dock, which magnifies the icons near it.
+    pointer_x: Option<i32>,
+    /// Pointer position for the glass highlight.
+    pointer: Option<Point>,
+    /// One magnification spring per slot (launcher, pins, window buttons).
+    scales: Vec<Spring>,
+    /// A launching pin's bounce, in pixels (negative is up), one per pin.
+    bounces: Vec<Spring>,
+    last_ms: Option<u64>,
+    reduce_motion: bool,
 }
 
 impl Taskbar {
     pub fn new(screen: Size) -> Self {
-        Self { bar: Rect::new(0, screen.h - HEIGHT, screen.w, HEIGHT), pins: Vec::new() }
+        Self {
+            bar: Rect::new(0, screen.h - HEIGHT, screen.w, HEIGHT),
+            pins: Vec::new(),
+            pointer_x: None,
+            pointer: None,
+            scales: Vec::new(),
+            bounces: Vec::new(),
+            last_ms: None,
+            reduce_motion: false,
+        }
     }
 
     pub fn set_pins(&mut self, pins: Vec<PinEntry>) {
         self.pins = pins;
+        self.bounces.clear();
     }
 
     pub fn pins(&self) -> &[PinEntry] {
         &self.pins
+    }
+
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
     }
 
     /// Width reserved for the launcher button and the pins: 56 for the
@@ -189,12 +246,25 @@ impl Taskbar {
         self.dock_launcher(windows).translate(54 * (i as i32 + 1), 0)
     }
 
+    /// The resting pill of the dock.
+    fn pill(&self, windows: &[Window]) -> Rect {
+        let total = self.task_rects(windows).dock_total();
+        Rect::new((self.bar.w - total) / 2 - 8, self.bar.y + 2, total + 16, 58)
+    }
+
     pub fn panel(&self) -> Rect {
         Rect::new(0, 0, self.bar.w, PANEL_HEIGHT)
     }
 
     pub fn contains(&self, p: Point) -> bool {
         self.bar.contains(p) || self.panel().contains(p)
+    }
+
+    /// Everything the dock can paint: the bar, the icons that grow above it and
+    /// the glow and shadow around the pill. Damaged whenever the dock animates.
+    pub fn extent(&self, windows: &[Window]) -> Rect {
+        let pill = self.pill(windows);
+        Rect::new((pill.x - 90).max(0), self.bar.y - POP, (pill.w + 180).min(self.bar.w), self.bar.h + POP)
     }
 
     pub fn hit_test(&self, p: Point, windows: &[Window]) -> Option<TaskbarHit> {
@@ -225,99 +295,258 @@ impl Taskbar {
         }
     }
 
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
-        // Top panel is independently clipped so normal window damage cannot erase it.
-        {
-            let mut c = canvas.clipped(clip.intersection(&self.panel()));
-            // The panel carries small text over whatever the wallpaper is: dense material.
-            glass::frost(&mut c, self.panel(), 0, Material::Dense);
-            c.hline(0, PANEL_HEIGHT - 1, self.bar.w, Color::WHITE.with_alpha(30));
-            c.hline(0, 0, self.bar.w, Color::WHITE.with_alpha(14));
-            if state.hover == Some(TaskbarHit::Launcher) {
-                c.fill_rounded_rect(self.launcher_button().inset(2), 5, Color::WHITE.with_alpha(14));
-            }
-            if state.hover == Some(TaskbarHit::Tray) {
-                c.fill_rounded_rect(self.tray().inset(2), 5, Color::WHITE.with_alpha(14));
-            }
-            icons::draw_logo(&mut c, Rect::new(12, 5, 20, 20), theme);
-            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "TigerOS", palette::TEXT);
-            // The context: the application in front, or the desktop itself.
-            let context = state
-                .focused
-                .and_then(|id| state.windows.iter().find(|w| w.id == id && !w.is_minimized()))
-                .map_or("Desktop", |w| w.kind.name());
-            c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, context, palette::TEXT_DIM);
-            let text = match state.wall_clock {
-                Some(now) => {
-                    let (time, date) = format_clock(&now, state.clock_24h);
-                    format!("{}   {}", date, time)
-                }
-                None => format!("Uptime {}", format_uptime(state.uptime_secs)),
-            };
-            c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 285, 0, 265, PANEL_HEIGHT), Align::Right, &text, palette::TEXT);
+    /* ------------------------------------------------------------ motion */
+
+    /// Tells the dock where the pointer is. Returns whether the dock needs
+    /// repainting (the pointer entered, left or moved along it).
+    pub fn pointer(&mut self, p: Point, windows: &[Window]) -> bool {
+        let pill = self.pill(windows);
+        let over = self.bar.contains(p) && p.x >= pill.x - 80 && p.x < pill.right() + 80;
+        let (x, at) = if over { (Some(p.x), Some(p)) } else { (None, None) };
+        // Repaint while the pointer is over the dock (the glass highlight follows
+        // it) and once more when it leaves.
+        let changed = x.is_some() || self.pointer_x.is_some();
+        self.pointer_x = x;
+        self.pointer = at;
+        changed
+    }
+
+    /// Starts the bounce of pin `index`: a launch acknowledged in the dock.
+    pub fn launch_feedback(&mut self, index: usize) {
+        if self.reduce_motion || index >= self.pins.len() {
+            return;
         }
-        let area = clip.intersection(&self.bar);
+        self.bounces.resize(self.pins.len(), Spring::at(0));
+        self.bounces[index] = Spring { value: 0, velocity: -fx(210), target: 0 };
+    }
+
+    /// The scale an icon centred at `cx` is heading for given the pointer.
+    fn target_scale(&self, cx: i32) -> i32 {
+        let Some(px) = self.pointer_x else { return ONE };
+        let d = (cx - px).abs();
+        if d >= REACH {
+            return ONE;
+        }
+        // Raised cosine: full under the pointer, none at the edge of its reach.
+        let bump = (1024 + cos_q10(180 * d / REACH)) / 2; // 0..=1024
+        ONE + (MAGNIFY as i64 * bump as i64 / 1024) as i32
+    }
+
+    /// The slots of the dock with their resting rectangles.
+    fn slots(&self, windows: &[Window]) -> Vec<(Slot, Rect)> {
+        let mut slots = Vec::with_capacity(2 + self.pins.len() + windows.len());
+        slots.push((Slot::Launcher, self.dock_launcher(windows)));
+        for i in 0..self.pins.len() {
+            slots.push((Slot::Pin(i), self.pin_rect(windows, i)));
+        }
+        for (id, rect) in self.task_rects(windows).iter() {
+            slots.push((Slot::Task(id), rect));
+        }
+        slots
+    }
+
+    /// Advances the magnification and bounce springs to `now_ms`. Returns
+    /// whether anything is still moving (the dock must keep being repainted).
+    pub fn step(&mut self, now_ms: u64, windows: &[Window]) -> bool {
+        let dt = self.last_ms.map_or(0, |last| now_ms.saturating_sub(last).min(250) as u32);
+        self.last_ms = Some(now_ms);
+        // Idle: no pointer over the dock and nothing moving. This runs on every
+        // pass of the desktop loop, so it must not allocate.
+        if self.pointer_x.is_none() && self.scales.iter().all(|s| s.at_rest()) && self.bounces.iter().all(|s| s.at_rest()) {
+            return false;
+        }
+        let slots = self.slots(windows);
+        if self.scales.len() != slots.len() {
+            self.scales = alloc::vec![Spring::at(ONE); slots.len()];
+        }
+        let mut moving = false;
+        let targets: Vec<i32> =
+            slots.iter().map(|(_, rect)| if self.reduce_motion { ONE } else { self.target_scale(rect.center().x) }).collect();
+        for (spring, target) in self.scales.iter_mut().zip(targets) {
+            spring.set_target(target);
+            moving |= spring.step(&FOLLOW, dt);
+        }
+        for bounce in &mut self.bounces {
+            moving |= bounce.step(&BOUNCE, dt);
+        }
+        moving
+    }
+
+    /* ------------------------------------------------------------- paint */
+
+    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
+        self.paint_panel(canvas, clip, state, theme);
+        let area = clip.intersection(&self.extent(state.windows));
         if area.is_empty() {
             return;
         }
         let mut c = canvas.clipped(area);
-        let tasks = self.task_rects(state.windows);
-        let total = tasks.dock_total();
-        let dock = Rect::new((self.bar.w - total) / 2 - 8, self.bar.y + 2, total + 16, 58);
-        c.fill_rounded_rect(dock.translate(0, 6).outset(2), 20, Color::BLACK.with_alpha(34));
-        c.fill_rounded_rect(dock.translate(0, 3).outset(1), 18, Color::BLACK.with_alpha(52));
-        glass::frost(&mut c, dock, 18, Material::Clear);
-        glass::rim(&mut c, dock, 18, 52);
-        let lb = Rect::new(dock.x + 8, self.bar.y + crate::ui::theme::metrics::SPACE, 44, 44);
-        if state.launcher_open || state.hover == Some(TaskbarHit::Launcher) {
-            c.fill_rounded_rect(lb, 9, palette::SURFACE_HOVER);
-        }
-        icons::draw_logo(&mut c, lb.inset(6), theme);
-        for (i, pin) in self.pins.iter().enumerate() {
-            let r = self.pin_rect(state.windows, i);
-            if state.hover == Some(TaskbarHit::Pin(i)) {
-                c.fill_rounded_rect(r, 8, palette::SURFACE_HOVER);
+        let slots = self.slots(state.windows);
+        let scale_of = |index: usize| self.scales.get(index).map_or(ONE, |s| s.value.max(ONE * 9 / 10));
+        // The pill grows by the width its icons gained, symmetrically.
+        let extra: i32 = slots.iter().enumerate().map(|(i, (_, r))| (((scale_of(i) - ONE) as i64 * r.w as i64) >> 16) as i32).sum();
+        let rest = self.pill(state.windows);
+        let dock = Rect::new(rest.x - extra / 2, rest.y, rest.w + extra, rest.h);
+
+        // Elevation, then the glass, then what sits on it, then the light.
+        glass::shadow(&mut c, dock, DOCK_RADIUS, Material::Clear, 256);
+        glass::frost(&mut c, dock, DOCK_RADIUS, Material::Clear);
+
+        // A faint gloss across the upper half, as on a curved surface.
+        let gloss = Rect::new(dock.x + 10, dock.y + 3, dock.w - 20, dock.h / 2 - 4);
+        c.fill_rounded_rect(
+            gloss,
+            DOCK_RADIUS - 8,
+            tiger_gfx::canvas::Paint::Vertical(Color::WHITE.with_alpha(16), Color::WHITE.with_alpha(0)),
+        );
+
+        // Separator between the pinned applications and the running windows.
+        let tasks_exist = slots.iter().any(|(s, _)| matches!(s, Slot::Task(_)));
+        let mut shift = -extra / 2;
+        let mut separator_x = None;
+        for (index, (slot, rect)) in slots.iter().enumerate() {
+            let s = scale_of(index);
+            let grow = (((s - ONE) as i64 * rect.w as i64) >> 16) as i32;
+            let slot_x = rect.x + shift;
+            let width = rect.w + grow;
+            shift += grow;
+            if tasks_exist && matches!(slot, Slot::Task(_)) && separator_x.is_none() {
+                separator_x = Some(slot_x - 3);
             }
-            match (&pin.kind, &pin.icon) {
-                (Some(kind), _) => icons::draw_app_icon(&mut c, kind.icon(), r.centered(32, 32), theme),
-                (None, Some(icon)) => icons::draw_rgba(&mut c, icon.width, icon.height, &icon.rgba, r.centered(32, 32)),
-                (None, None) => icons::draw_app_icon(&mut c, icons::AppIcon::Package, r.centered(32, 32), theme),
-            }
-        }
-        // Window buttons.
-        for (id, rect) in tasks.iter() {
-            let Some(w) = state.windows.iter().find(|w| w.id == id) else { continue };
-            let active = state.focused == Some(w.id) && !w.is_minimized();
-            let hovered = state.hover == Some(TaskbarHit::Window(w.id));
-            let fill = if active {
-                palette::SURFACE_PRESSED
-            } else if hovered {
-                palette::SURFACE_HOVER
-            } else {
-                palette::SURFACE_RAISED.with_alpha(150)
+            let height = ((rect.h as i64 * s as i64) >> 16) as i32;
+            // Icons grow upward from the dock floor.
+            let cell = Rect::new(slot_x, rect.bottom() - height, width, height);
+            let bounce = match slot {
+                Slot::Pin(i) => self.bounces.get(*i).map_or(0, |b| b.px()),
+                _ => 0,
             };
-            c.fill_rounded_rect(rect, 8, fill);
-            if active {
-                c.fill_rounded_rect(Rect::new(rect.x + 10, rect.bottom() - 3, rect.w - 20, 3), 1, theme.accent);
+            let cell = cell.translate(0, bounce);
+            self.paint_slot(&mut c, *slot, cell, rect, s, state, theme);
+        }
+        if let Some(x) = separator_x {
+            let y = dock.y + 12;
+            c.fill_rect(Rect::new(x, y, 1, dock.h - 24), Color::WHITE.with_alpha(46));
+        }
+
+        let hot = self.pointer.map(|p| Hotspot { x: p.x, y: dock.y, radius: 110, strength: 150 });
+        let boost = if self.pointer_x.is_some() { 36 } else { 0 };
+        glass::light(&mut c, dock, DOCK_RADIUS, Material::Clear, Touch { boost, hot, ..Touch::default() });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_slot(&self, c: &mut Canvas, slot: Slot, cell: Rect, rest: &Rect, scale: i32, state: &TaskbarState, theme: &Theme) {
+        let size = ((crate::ui::theme::metrics::ICON_APP as i64 * scale as i64) >> 16) as i32;
+        let icon = Rect::new(cell.x + (cell.w - size) / 2, cell.bottom() - size - 6 * scale / ONE, size, size);
+        // Running indicator under the icon.
+        let dot = |c: &mut Canvas, bright: bool, active: bool| {
+            let color = if active { theme.accent.lighten(40) } else { Color::WHITE.with_alpha(if bright { 210 } else { 120 }) };
+            c.fill_circle(cell.x + cell.w / 2, rest.bottom() - 3, if active { 3 } else { 2 }, color);
+        };
+        match slot {
+            Slot::Launcher => {
+                if state.launcher_open || state.hover == Some(TaskbarHit::Launcher) {
+                    c.fill_rounded_rect(cell.inset(1), 11, Color::WHITE.with_alpha(if state.launcher_open { 40 } else { 24 }));
+                }
+                icons::draw_logo(c, icon.inset(1), theme);
             }
-            icons::draw_app_icon(
-                &mut c,
-                w.kind.icon(),
-                rect.centered(crate::ui::theme::metrics::ICON_APP, crate::ui::theme::metrics::ICON_APP),
-                theme,
-            );
-            let text_color = if w.is_minimized() {
-                palette::TEXT_FAINT
-            } else if active {
-                palette::TEXT
-            } else {
-                palette::TEXT_DIM
-            };
-            if rect.w > 70 {
-                c.draw_text_in(Fonts::BODY, Rect::new(rect.x + 34, rect.y, rect.w - 40, rect.h), Align::Left, &w.title, text_color);
+            Slot::Pin(i) => {
+                let Some(pin) = self.pins.get(i) else { return };
+                let hovered = state.hover == Some(TaskbarHit::Pin(i));
+                if hovered {
+                    c.fill_rounded_rect(cell.inset(1), 11, Color::WHITE.with_alpha(20));
+                }
+                match (&pin.kind, &pin.icon) {
+                    (Some(kind), _) => icons::draw_app_icon(c, kind.icon(), icon, theme),
+                    (None, Some(img)) => icons::draw_rgba(c, img.width, img.height, &img.rgba, icon),
+                    (None, None) => icons::draw_app_icon(c, icons::AppIcon::Package, icon, theme),
+                }
+                if let Some(kind) = pin.kind {
+                    let mut running = false;
+                    let mut front = false;
+                    for w in state.windows.iter().filter(|w| w.kind == kind) {
+                        running = true;
+                        front |= state.focused == Some(w.id) && !w.is_minimized();
+                    }
+                    if running {
+                        dot(c, true, front);
+                    }
+                }
+            }
+            Slot::Task(id) => {
+                let Some(w) = state.windows.iter().find(|w| w.id == id) else { return };
+                let active = state.focused == Some(w.id) && !w.is_minimized();
+                let hovered = state.hover == Some(TaskbarHit::Window(w.id));
+                let fill = if active {
+                    Color::WHITE.with_alpha(34)
+                } else if hovered {
+                    Color::WHITE.with_alpha(22)
+                } else {
+                    Color::WHITE.with_alpha(10)
+                };
+                c.fill_rounded_rect(cell, 11, fill);
+                if w.is_minimized() {
+                    // A minimised window is drawn dimmer: it is on its way back.
+                    icons::draw_app_icon(c, w.kind.icon(), icon, theme);
+                    c.fill_rounded_rect(icon, size_radius(size), Color::BLACK.with_alpha(70));
+                } else {
+                    icons::draw_app_icon(c, w.kind.icon(), icon, theme);
+                }
+                dot(c, !w.is_minimized(), active);
+                if rest.w > 70 {
+                    let text_color = if w.is_minimized() {
+                        palette::TEXT_FAINT
+                    } else if active {
+                        palette::TEXT
+                    } else {
+                        palette::TEXT_DIM
+                    };
+                    c.draw_text_in(Fonts::BODY, Rect::new(cell.x + 34, cell.y, cell.w - 40, cell.h), Align::Left, &w.title, text_color);
+                }
             }
         }
     }
+
+    fn paint_panel(&self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
+        let panel = self.panel();
+        let area = clip.intersection(&panel);
+        if area.is_empty() {
+            return;
+        }
+        // Top panel is independently clipped so normal window damage cannot erase it.
+        let mut c = canvas.clipped(area);
+        // The glass extends past the screen on three sides, so only its lower
+        // edge has a lens and catches light.
+        let glass_rect = Rect::new(-24, -24, self.bar.w + 48, PANEL_HEIGHT + 24);
+        glass::shadow(&mut c, glass_rect, 0, Material::Dense, 120);
+        glass::frost(&mut c, glass_rect, 0, Material::Dense);
+        glass::light(&mut c, glass_rect, 0, Material::Dense, Touch::default());
+        if state.hover == Some(TaskbarHit::Launcher) {
+            c.fill_rounded_rect(self.launcher_button().inset_xy(1, 3), 8, Color::WHITE.with_alpha(22));
+        }
+        if state.hover == Some(TaskbarHit::Tray) {
+            c.fill_rounded_rect(self.tray().inset_xy(2, 3), 8, Color::WHITE.with_alpha(22));
+        }
+        icons::draw_logo(&mut c, Rect::new(12, 6, 18, 18), theme);
+        c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "TigerOS", palette::TEXT);
+        // The context: the application in front, or the desktop itself.
+        let context = state
+            .focused
+            .and_then(|id| state.windows.iter().find(|w| w.id == id && !w.is_minimized()))
+            .map_or("Desktop", |w| w.kind.name());
+        c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, context, palette::TEXT_DIM);
+        let text = match state.wall_clock {
+            Some(now) => {
+                let (time, date) = format_clock(&now, state.clock_24h);
+                format!("{}   {}", date, time)
+            }
+            None => format!("Uptime {}", format_uptime(state.uptime_secs)),
+        };
+        c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 285, 0, 265, PANEL_HEIGHT), Align::Right, &text, palette::TEXT);
+    }
+}
+
+fn size_radius(size: i32) -> i32 {
+    size / 4
 }
 
 /// `H:MM:SS` (or `D d HH:MM` once past a day).

@@ -8,7 +8,9 @@ use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
 
-use super::glass::{self, Material};
+use tiger_gfx::spring::{ONE, to_alpha};
+
+use super::glass::{self, Material, Touch};
 use super::icons::{self, Glyph};
 use super::theme::{Fonts, Theme, metrics, palette};
 
@@ -37,9 +39,11 @@ pub enum ButtonKind {
     Ghost,
 }
 
-/// Draws a text button.
+/// Draws a text button: a raised glass key with a lit top edge. Hover lifts it,
+/// pressing sinks it; the primary button is filled with the accent.
 pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Interaction, theme: &Theme) {
-    let (fill, border, text) = match kind {
+    let r = metrics::CONTROL_RADIUS;
+    let text = match kind {
         ButtonKind::Primary => {
             let base = if st.pressed {
                 theme.accent_lo
@@ -48,47 +52,59 @@ pub fn button(c: &mut Canvas, rect: Rect, label: &str, kind: ButtonKind, st: Int
             } else {
                 theme.accent
             };
-            (Paint::Vertical(base.lighten(14), base), base.darken(40), theme.on_accent)
+            c.fill_rounded_rect(rect, r, Paint::Vertical(base.lighten(22), base.darken(10)));
+            c.stroke_rounded_rect(rect, r, 1, base.darken(48).with_alpha(220));
+            c.hline(rect.x + r, rect.y + 1, rect.w - 2 * r, Color::WHITE.with_alpha(if st.pressed { 24 } else { 78 }));
+            theme.on_accent
         }
         ButtonKind::Normal | ButtonKind::Ghost => {
-            let base = if st.pressed {
-                palette::SURFACE_PRESSED
+            let lift = if st.pressed {
+                4
             } else if st.hover {
-                palette::SURFACE_HOVER
-            } else if kind == ButtonKind::Ghost {
-                Color::TRANSPARENT
+                30
             } else {
-                palette::SURFACE_RAISED
+                16
             };
-            let border = if kind == ButtonKind::Ghost && !st.hover { Color::TRANSPARENT } else { palette::BORDER_STRONG };
-            (Paint::Solid(base), border, palette::TEXT)
+            if kind == ButtonKind::Normal || st.hover || st.pressed {
+                let (top, bottom) = if st.pressed { (lift, lift + 6) } else { (lift + 12, lift) };
+                c.fill_rounded_rect(rect, r, Color::hex(0x2D323C));
+                c.fill_rounded_rect(rect, r, Paint::Vertical(Color::WHITE.with_alpha(top), Color::WHITE.with_alpha(bottom / 2)));
+                c.stroke_rounded_rect(rect, r, 1, Color::WHITE.with_alpha(if st.hover { 40 } else { 26 }));
+                if !st.pressed {
+                    c.hline(rect.x + r, rect.y + 1, rect.w - 2 * r, Color::WHITE.with_alpha(34));
+                }
+            }
+            palette::TEXT
         }
     };
-    c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, fill);
-    if border.a() != 0 {
-        c.stroke_rounded_rect(rect, metrics::CONTROL_RADIUS, 1, border);
-    }
     if st.focused {
-        c.stroke_rounded_rect(rect.outset(2), 8, 1, theme.accent.with_alpha(160));
+        c.stroke_rounded_rect(rect.outset(2), r + 2, 2, theme.accent.with_alpha(170));
     }
-    c.draw_text_in(Fonts::BODY_MEDIUM, rect, Align::Center, label, text);
+    let label_rect = if st.pressed { rect.translate(0, 1) } else { rect };
+    c.draw_text_in(Fonts::BODY_MEDIUM, label_rect, Align::Center, label, text);
 }
 
 /// Draws a square-ish button containing a vector glyph.
 pub fn icon_button(c: &mut Canvas, rect: Rect, glyph: Glyph, st: Interaction, theme: &Theme) {
     if st.hover || st.pressed {
-        let fill = if st.pressed { palette::SURFACE_PRESSED } else { palette::SURFACE_HOVER };
-        c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, fill);
+        c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, Color::WHITE.with_alpha(if st.pressed { 34 } else { 20 }));
+        c.stroke_rounded_rect(rect, metrics::CONTROL_RADIUS, 1, Color::WHITE.with_alpha(22));
     }
     let size = rect.w.min(rect.h) * 5 / 9;
     let target = rect.centered(size, size);
     icons::draw_glyph(c, glyph, target, if st.hover { palette::TEXT } else { palette::TEXT_DIM }, theme);
 }
 
-/// Draws a single-line text input. `caret` is a byte offset into `text`.
+/// Draws a single-line text input: an inset field whose border becomes an
+/// accent ring with a soft halo when focused. `caret` is a byte offset into `text`.
 pub fn text_input(c: &mut Canvas, rect: Rect, text: &str, placeholder: &str, caret: Option<usize>, focused: bool, theme: &Theme) {
-    c.fill_rounded_rect(rect, metrics::CONTROL_RADIUS, palette::SURFACE_SUNKEN);
-    c.stroke_rounded_rect(rect, metrics::CONTROL_RADIUS, 1, if focused { theme.accent } else { palette::BORDER_STRONG });
+    let r = metrics::CONTROL_RADIUS;
+    if focused {
+        c.stroke_rounded_rect(rect.outset(2), r + 2, 2, theme.accent.with_alpha(46));
+    }
+    c.fill_rounded_rect(rect, r, palette::SURFACE_SUNKEN);
+    c.hline(rect.x + r, rect.y + 1, rect.w - 2 * r, Color::BLACK.with_alpha(54));
+    c.stroke_rounded_rect(rect, r, 1, if focused { theme.accent } else { Color::WHITE.with_alpha(30) });
     let inner = rect.inset_xy(10, 0);
     let face = Fonts::BODY;
     if text.is_empty() {
@@ -108,12 +124,16 @@ pub fn text_input(c: &mut Canvas, rect: Rect, text: &str, placeholder: &str, car
     }
 }
 
-/// Draws a vertical scrollbar track with its thumb (`thumb` empty = no thumb).
+/// Draws a vertical scrollbar: a slim pill that widens to the accent on hover
+/// (`thumb` empty = no thumb).
 pub fn scrollbar(c: &mut Canvas, track: Rect, thumb: Rect, hover: bool, theme: &Theme) {
-    c.fill_rounded_rect(track, track.w / 2, palette::SURFACE_SUNKEN);
+    if hover {
+        c.fill_rounded_rect(track, track.w / 2, Color::WHITE.with_alpha(10));
+    }
     if !thumb.is_empty() {
-        let color = if hover { theme.accent } else { palette::BORDER_STRONG };
-        c.fill_rounded_rect(thumb.inset_xy(1, 0), thumb.w / 2, color);
+        let thumb = if hover { thumb.inset_xy(1, 0) } else { thumb.inset_xy(track.w / 4 + 1, 0) };
+        let color = if hover { theme.accent.with_alpha(210) } else { Color::WHITE.with_alpha(64) };
+        c.fill_rounded_rect(thumb, thumb.w / 2, color);
     }
 }
 
@@ -137,24 +157,33 @@ pub fn tooltip_rect(anchor: Rect, text: &str, bounds: Rect) -> Rect {
 /// Callers own the delay and pass the anchor of the control they are hovering;
 /// this function performs only clipping, placement and painting. It never
 /// changes focus or app state, so it is safe to call from any paint path.
-pub fn tooltip(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, _theme: &Theme) -> Rect {
+pub fn tooltip(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, theme: &Theme) -> Rect {
+    tooltip_reveal(c, anchor, text, bounds, theme, ONE)
+}
+
+/// [`tooltip`] `progress` (Q16.16, `ONE` is finished) of the way through
+/// appearing: it rises a few pixels into place as its glass fades in.
+pub fn tooltip_reveal(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, _theme: &Theme, progress: i32) -> Rect {
     let card = tooltip_rect(anchor, text, bounds);
-    c.fill_rounded_rect(card.translate(0, 3).outset(1), 9, Color::BLACK.with_alpha(60));
-    glass::frost(c, card, 8, Material::Elevated);
-    glass::rim(c, card, 8, 56);
-    c.draw_text_in(Fonts::SMALL, card.inset_xy(9, 0), Align::Left, text, palette::TEXT);
+    let t = progress.clamp(0, ONE);
+    let shown = card.translate(0, (((ONE - t) as i64 * 6) >> 16) as i32);
+    let fade = to_alpha(t);
+    glass::shadow(c, shown, 10, Material::Elevated, ((210 * t as i64) >> 16) as u32);
+    glass::frost_faded(c, shown, 10, Material::Elevated, fade);
+    c.draw_text_in(Fonts::SMALL, shown.inset_xy(9, 0), Align::Left, text, palette::TEXT.fade(fade));
+    glass::light(c, shown, 10, Material::Elevated, Touch { dim: 255 - fade, ..Touch::default() });
     card
 }
 
 /// Draws a sunken (inset) panel, e.g. a list or editor background.
 pub fn sunken(c: &mut Canvas, rect: Rect, radius: i32) {
     c.fill_rounded_rect(rect, radius, palette::SURFACE_SUNKEN);
-    c.stroke_rounded_rect(rect, radius, 1, palette::BORDER);
+    c.stroke_rounded_rect(rect, radius, 1, Color::WHITE.with_alpha(20));
 }
 
 /// Draws a horizontal separator line.
 pub fn separator(c: &mut Canvas, x: i32, y: i32, len: i32) {
-    c.hline(x, y, len, palette::BORDER);
+    c.hline(x, y, len, Color::WHITE.with_alpha(18));
 }
 
 /// Draws a labelled colour swatch (accent chooser).
@@ -167,20 +196,24 @@ pub fn swatch(c: &mut Canvas, rect: Rect, color: Color, selected: bool, hover: b
     c.fill_circle(center.x, center.y, r - 3, color);
 }
 
-/// Draws a toggle switch.
+/// Draws a toggle switch: a pill that fills with the accent, and a knob that
+/// carries a soft shadow and a lit top edge.
 pub fn toggle(c: &mut Canvas, rect: Rect, on: bool, hover: bool, theme: &Theme) {
     let track = if on {
         theme.accent
     } else if hover {
-        palette::SURFACE_PRESSED
+        Color::hex(0x3A404B)
     } else {
-        palette::SURFACE_HOVER
+        Color::hex(0x2F343E)
     };
     c.fill_rounded_rect(rect, rect.h / 2, track);
+    c.stroke_rounded_rect(rect, rect.h / 2, 1, if on { theme.accent_lo.with_alpha(200) } else { Color::WHITE.with_alpha(26) });
     let knob_r = rect.h / 2 - 3;
     let cx = if on { rect.right() - rect.h / 2 } else { rect.x + rect.h / 2 };
-    let knob = if on { theme.on_accent } else { palette::TEXT };
-    c.fill_circle(cx, rect.y + rect.h / 2, knob_r, knob);
+    let cy = rect.y + rect.h / 2;
+    c.fill_circle(cx, cy + 1, knob_r + 1, Color::BLACK.with_alpha(70));
+    c.fill_circle(cx, cy, knob_r, if on { Color::WHITE } else { Color::hex(0xE4E7EC) });
+    c.fill_rect(Rect::new(cx - knob_r / 2, cy - knob_r + 1, knob_r, 1), Color::WHITE.with_alpha(180));
 }
 
 /// Draws a small status chip (e.g. "WORKING").
