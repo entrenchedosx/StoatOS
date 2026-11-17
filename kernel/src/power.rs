@@ -19,6 +19,9 @@ pub fn reboot() -> ! {
     }
     arch::disable_interrupts();
     crate::log::info!("power", "restarting");
+    // The log is queued for the wire now; a reset would end the boot before the
+    // record reached the serial port, and a test reads its evidence from there.
+    crate::log::flush();
     // SAFETY: 0xFE on the 8042 command port pulses the reset line; this is the
     // documented way to restart a PC and has no other side effects.
     unsafe { Port::<u8>::new(0x64).write(0xFE) };
@@ -46,15 +49,18 @@ pub fn shutdown() -> ! {
     let log = crate::log::stats();
     crate::log::info!(
         "power",
-        "log: {} records, {} bytes, {} dropped, {} truncated; max holds ring {} us, wire {} us",
+        "log: {} records, {} bytes, {} dropped, {} truncated, {} pending; max holds ring {} us, wire {} us",
         log.records,
         log.bytes,
         log.dropped,
         log.truncated,
+        log.pending,
         log.max_ring_us,
         log.max_wire_us
     );
     crate::log::info!("power", "powering off");
+    // Powering off ends the log: finish the queue before the machine stops.
+    crate::log::flush();
     match acpi::power_off_info() {
         Some(info) => {
             crate::log::info!(

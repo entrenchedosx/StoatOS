@@ -127,6 +127,13 @@ pub fn tsc_micros_since(start_tsc: u64) -> u64 {
     }
 }
 
+/// Calibrated TSC cycles per microsecond, or zero before calibration. A caller
+/// that converts several intervals can read this once instead of dividing per
+/// interval.
+pub fn tsc_per_us() -> u64 {
+    TSC_PER_US.load(Ordering::Relaxed)
+}
+
 /// Raw TSC reading for [`tsc_micros_since`].
 pub fn tsc_now() -> u64 {
     if arch::cpu::info().features.tsc { read_tsc() } else { 0 }
