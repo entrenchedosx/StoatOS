@@ -844,6 +844,55 @@ The matrix still does not reproducibly explain the original Phase 5 corruption. 
 
 Not run in this pass: MSI-X malformed fixtures, high-memory DMA, disk-fault/disk-full, GUI-fault, bootlimit, smoke/smoke02, UX, applications, SDK/native runtime suites, fault-injection harnesses and physical hardware. Those gaps are not passes.
 
+## Phase 11 — NMI shootdown safety and isolated revocation verification
+
+### TIG-SEC-032 — NMI TLB handler could acknowledge an unrelated interrupt
+
+- **Component:** `kernel/src/arch/smp.rs` (`on_tlb_ipi`, `handle_tlb_request`), `kernel/src/arch/interrupts.rs` (`handle_exception`).
+- **Trigger:** an NMI-delivered TLB shootdown arrived while the target CPU was inside a device IRQ handler, or a real hardware NMI arrived while a shootdown was pending.
+- **Root cause:** `handle_tlb_ipi` unconditionally executed a local-APIC EOI. A fixed-vector IPI has an in-service entry, but an NMI does not. EOI from the NMI path could therefore retire the device interrupt that was interrupted, causing lost or duplicated completions. The real-NMI path also called `log::warn!` from the NMI IST stack; logging can allocate or take the logger lock while the NMI has interrupted the allocator/logger. The no-slot warning and the timeout diagnostic could also allocate from contexts that must remain bounded.
+- **Impact:** lost device interrupts, delayed TLB acknowledgement, or a deadlock/corruption in the NMI/allocator/logging path. No privilege escalation was demonstrated.
+- **Severity:** high (interrupt and NMI safety).
+- **Fix:** split the fixed-vector handler (`on_tlb_ipi`, which EOIs) from `on_tlb_nmi` (which does not). The real-NMI path now records `NMIS` and `NMI_LAST_RIP` with atomics only; the no-slot case increments `TLB_ORPHAN_IPIS`; timeout diagnostics no longer allocate a `String`/`Vec`. Diagnostics are exposed from `/sys/cpu` in task context. The NMI path takes no scheduler, allocator or logging lock.
+- **Regression:** the trusted cross-CPU fixture passes with RW→RO and RW→RX after the change. A direct concurrent device-IRQ/NMI fixture was not built, so the EOI defect is source-confirmed and the fix is guest-stress-tested rather than externally fault-injected.
+- **Remaining risk:** QEMU does not exercise real hardware NMI delivery, nested physical NMIs, SMM blocking, or CPU hot-plug. NMI latency was not instrumented. Those are explicitly not claimed as hardware-compatible.
+- **Commit:** `d6fb101`.
+
+### TIG-SEC-002 — live revocation status after Phase 11
+
+The trusted `smp-mem-test` fixture was strengthened so it can actually distinguish a missing shootdown from an incidental flush:
+
+- The accessor warms a writable translation, records its CPU, and verifies the warm-up itself did not fault.
+- The test waits for unrelated boot-time SMP processes to finish; a context switch to another address space would otherwise flush the accessor for the wrong reason.
+- The accessor is not timer-preempted while it performs the cross-CPU check. This exemption is limited to the exact trusted `smp-mem-test` task names; ordinary processes, forks, applications and kernel workers retain normal preemption and CPU-0 containment.
+- The accessor and revoker must be CPU-stable and distinct. Both RW→RO and RW→RX are checked.
+
+**Negative control:** a disposable kernel build made `shootdown` return zero without sending any request. With the same quiet window and accessor residency, the fixture printed `TLB FAIL no fault`, proving it observes a stale writable translation when no remote invalidation occurs. Evidence: `build/validation/phase11-tlb-negative-final-serial.log`; the harness timed out waiting for a PASS, which is the expected negative result. The bypass was removed before commit.
+
+**Positive:** with the real barrier, `TLB PASS cross-CPU RW->RO fault` and `TLB PASS cross-CPU RW->RX fault` occurred on the same run (`build/validation/phase11-tlb-positive-final.log`), and the full SMP gate passed 6/6 (`build/validation/phase11-smp-matrix-final.log`).
+
+**Still open:** the direct permission path is now verified for two transitions, but the fixture does not cover `PROT_NONE`, present→unmapped, frame replacement, COW, shared-memory detachment, file-backed mapping invalidation, or concurrent process exit. Deferred file-backed `mmap` completion and COW paths have not received the same isolated negative control. **TIG-SEC-002 is therefore not fully resolved.**
+
+### Test correction
+
+The earlier Phase 10 fixture passed when the post-syscall barrier was disabled because unrelated timer/process shootdowns flushed the accessor. That was a test-validity defect, not evidence that live revocation was correct. The new warm-up, quiet window, resident-accessor policy and negative control address it. The exact failed negative log and the positive log are retained; no assertion was weakened.
+
+### Phase 11 checks actually run
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all -- --check` | PASS |
+| `cargo check -p tiger-kernel --target x86_64-unknown-none` | PASS |
+| Focused `q35-smp2-user` with real barrier | PASS 1/1; RW→RO and RW→RX |
+| Focused negative control (temporary all-shootdowns-zero build) | EXPECTED FAIL: `TLB FAIL no fault`; harness timed out waiting for PASS |
+| `cargo xtask smp --tcg --mem 1024` | PASS 6/6 |
+| `cargo xtask test` | PASS: 563 host tests, 0 failures |
+| `cargo xtask ctest --tcg --mem 1024` | PASS: 63 checks, 0 failures, two boots |
+| `cargo xtask nettest --tcg --mem 1024` | PASS: 8 checks, 0 failures |
+| `cargo xtask dnstest --tcg --mem 1024` | PASS: 29 checks, 0 failures |
+
+Not run in this pass: full non-SMP hardware matrix, disk-fault/disk-full, GUI-fault, bootlimit, smoke/smoke02, UX, interactions, applications, SDK/native runtimes, thread/worker fault injection, MSI-X/DMA malformed fixtures, high-memory DMA, and physical hardware. Those gaps are not passes. The historical SMP corruption remains unattributed. Host space was approximately 17 GiB free.
+
 ## Current SMP safety restriction
 
 Only the exact trusted initramfs paths `/bin/smp-test.elf`,
@@ -865,12 +914,14 @@ overrun, a DNS response-matching/nonce weakness, a joined-thread mapping
 teardown race and an early shared-surface release. The preserved SMP crash
 still has no deterministic explanation. TigerOS is **not ready** to remove
 CPU-0 pinning or to claim general SMP safety. Phase 10 fixed an AP TLB
-shootdown self-deadlock and made direct live-mapping syscalls synchronously
-acknowledge remote invalidation, with a real two-CPU RW→RO guest fixture. That
-fixture does not yet cover all revocation paths, and fails-first isolation was
-confounded by unrelated timer/process shootdowns, so TIG-SEC-002 remains
-**unresolved** rather than being claimed complete. Deferred file-backed
-mapping completion and some COW/remap paths still rely on containment and the
-timer barrier. Free host space was approximately 14 GiB after the generated
-image cleanup and final checks; broad fuzzing and the remaining full-system
-suites were not executed in this pass.
+shootdown self-deadlock and added a direct live-mapping barrier. Phase 11 found
+and fixed an NMI EOI/logging safety defect, and made the cross-CPU fixture
+discriminating with a controlled negative run: RW→RO and RW→RX now pass with
+the barrier, while disabling all remote shootdowns produces `TLB FAIL no
+fault`. That verifies the direct permission path, but not `PROT_NONE`, unmap,
+frame replacement, COW, shared-memory detach, file-backed invalidation or
+concurrent exit; TIG-SEC-002 therefore remains **unresolved** overall. The
+NMI mechanism has not been validated against physical hardware NMIs or CPU
+hot-plug. Free host space was approximately 17 GiB after the generated image
+cleanup and final checks; broad fuzzing and the remaining full-system suites
+were not executed in this pass.
