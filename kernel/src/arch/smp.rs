@@ -101,6 +101,9 @@ static TLB_DIRTY: AtomicBool = AtomicBool::new(false);
 /// and sequence validation. It distinguishes missing delivery from a handler
 /// that cannot identify or acknowledge its CPU.
 static TLB_IPIS: AtomicU64 = AtomicU64::new(0);
+/// Requests whose local APIC id had no CPU slot. Counted rather than logged:
+/// this runs in the NMI path and must not allocate or take a log lock.
+static TLB_ORPHAN_IPIS: AtomicU64 = AtomicU64::new(0);
 /// A target CPU has a pending NMI-based TLB request. NMI delivery is not
 /// masked by IF, so a CPU spinning in a kernel critical section can still
 /// invalidate its translations and acknowledge before the publisher times out.
@@ -371,6 +374,21 @@ pub fn on_ipi() {
 /// sent; `invlpg` is safe for any canonical address, including one that is not
 /// currently mapped in this address space.
 pub fn on_tlb_ipi() {
+    handle_tlb_request();
+    // This vector was delivered through the local APIC's in-service path and
+    // must be acknowledged after the invalidation. The NMI path deliberately
+    // does not do this: an NMI has no in-service vector, and an EOI there could
+    // retire an unrelated device interrupt that was interrupted by the NMI.
+    crate::arch::apic::eoi();
+}
+
+/// Handles a TLB request delivered by NMI. NMI does not participate in the
+/// local APIC in-service mechanism, so this path must not issue an EOI.
+pub fn on_tlb_nmi() {
+    handle_tlb_request();
+}
+
+fn handle_tlb_request() {
     TLB_IPIS.fetch_add(1, Ordering::Release);
     // Seqlock read of one request (sequence, page). A publisher marks the
     // generation odd while it replaces the payload. Reading the payload first
@@ -410,9 +428,8 @@ pub fn on_tlb_ipi() {
         CPUS[index].tlb_seen.store(sequence, Ordering::Release);
         CPUS[index].tlb_acks.fetch_add(1, Ordering::Release);
     } else {
-        crate::log::warn!("smp", "TLB IPI local_id={id} has no CPU slot, seq={sequence}");
+        TLB_ORPHAN_IPIS.fetch_add(1, Ordering::Release);
     }
-    crate::arch::apic::eoi();
 }
 
 /// Invalidates `addr` on the calling CPU and every online AP, then waits with a
@@ -522,18 +539,16 @@ fn shootdown_after_publish(sequence: u64, caller: usize) -> usize {
         .filter(|(index, cpu)| *index != caller && cpu.online.load(Ordering::Acquire) && cpu.tlb_seen.load(Ordering::Acquire) >= sequence)
         .count();
     if acked < targets {
-        let ipis = TLB_IPIS.load(Ordering::Acquire);
-        let states = CPUS.iter().enumerate().skip(1).map(|(index, cpu)| {
-            format!(
-                "cpu{index}:online={} seen={} acks={} ipis={}",
-                cpu.online.load(Ordering::Acquire),
-                cpu.tlb_seen.load(Ordering::Acquire),
-                cpu.tlb_acks.load(Ordering::Acquire),
-                ipis
-            )
-        });
-        let detail = states.collect::<alloc::vec::Vec<_>>().join("; ");
-        crate::log::warn!("smp", "TLB shootdown {acked}/{targets} CPUs acknowledged sequence {sequence} [{detail}]",);
+        // Keep this diagnostic allocation-free: a timer or process teardown can
+        // reach it with interrupts disabled, and the timeout path must not
+        // depend on the heap or a logging lock being available.
+        crate::log::warn!(
+            "smp",
+            "TLB shootdown {acked}/{targets} CPUs acknowledged sequence {sequence}; ipis={} orphan={} cpus={}",
+            TLB_IPIS.load(Ordering::Acquire),
+            TLB_ORPHAN_IPIS.load(Ordering::Acquire),
+            CPUS.iter().filter(|cpu| cpu.online.load(Ordering::Acquire)).count()
+        );
     }
     acked
 }
@@ -543,6 +558,13 @@ fn shootdown_after_publish(sequence: u64, caller: usize) -> usize {
 /// locks.
 pub fn take_tlb_nmi(cpu: usize) -> bool {
     TLB_NMI_PENDING[cpu.min(MAX_CPUS - 1)].swap(false, Ordering::AcqRel)
+}
+
+/// Number of TLB requests whose APIC id did not map to a CPU slot. This is a
+/// diagnostic only; such a target cannot be acknowledged and the publisher
+/// treats the barrier as incomplete.
+pub fn orphan_tlb_requests() -> u64 {
+    TLB_ORPHAN_IPIS.load(Ordering::Acquire)
 }
 
 /// Sends one ping to each online AP and waits for the counter to move. This is
@@ -584,7 +606,14 @@ pub fn online_count() -> u32 {
 
 /// Human-readable per-CPU status for the System panel and `/sys/cpu`.
 pub fn report_text() -> String {
-    let mut out = format!("cpus_detected={}\ncpus_online={}\n", detected_count(), online_count());
+    let mut out = format!(
+        "cpus_detected={}\ncpus_online={}\ntlb_orphan_requests={}\nnmis={}\nlast_nmi_rip={:#x}\n",
+        detected_count(),
+        online_count(),
+        orphan_tlb_requests(),
+        crate::arch::interrupts::nmi_count(),
+        crate::arch::interrupts::last_nmi_rip()
+    );
     for (index, cpu) in CPUS.iter().enumerate().take(MAX_CPUS) {
         let apic = cpu.apic_id.load(Ordering::Acquire);
         if apic == u32::MAX {

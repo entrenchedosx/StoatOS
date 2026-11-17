@@ -40,6 +40,10 @@ static SPURIOUS_IRQS: AtomicU64 = AtomicU64::new(0);
 static UNEXPECTED_INTERRUPTS: AtomicU64 = AtomicU64::new(0);
 static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
 static NMIS: AtomicU64 = AtomicU64::new(0);
+/// RIP of the most recent NMI that was not a TLB shootdown. Reported through
+/// diagnostics instead of logging from the NMI stack: logging can allocate and
+/// can deadlock if the NMI interrupted the logger or allocator.
+static NMI_LAST_RIP: AtomicU64 = AtomicU64::new(0);
 
 /// Installs `handler` for legacy IRQ line `irq` and unmasks it at the PIC.
 ///
@@ -143,6 +147,17 @@ pub fn ioapic_counts_text() -> alloc::string::String {
         }
     }
     out
+}
+
+/// Number of NMIs that were not recognised as TigerOS TLB requests. Read from
+/// task context so a real-hardware NMI never has to log from its IST stack.
+pub fn nmi_count() -> u64 {
+    NMIS.load(Ordering::Acquire)
+}
+
+/// RIP of the most recent non-TLB NMI, or zero if none has been recorded.
+pub fn last_nmi_rip() -> u64 {
+    NMI_LAST_RIP.load(Ordering::Acquire)
 }
 
 /// Number of breakpoint exceptions (`int3`) handled so far.
@@ -290,13 +305,16 @@ fn handle_exception(frame: &mut TrapFrame) {
             // acknowledgement; it takes no scheduler or publisher locks.
             let cpu = crate::arch::smp::cpu_index();
             if crate::arch::smp::take_tlb_nmi(cpu) {
-                crate::arch::smp::on_tlb_ipi();
+                // NMI has no local-APIC in-service entry, so this path must not
+                // EOI. It only reloads CR3 and publishes an atomic ack.
+                crate::arch::smp::on_tlb_nmi();
                 return;
             }
             // Real hardware raises NMIs for memory errors; there is nothing
-            // safe to recover here.
+            // safe to recover here. Record the location without allocating or
+            // logging from the NMI stack.
             NMIS.fetch_add(1, Ordering::Relaxed);
-            crate::log::warn!("interrupt", "NMI at {:#018x}", frame.rip);
+            NMI_LAST_RIP.store(frame.rip, Ordering::Release);
         }
         3 => {
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);

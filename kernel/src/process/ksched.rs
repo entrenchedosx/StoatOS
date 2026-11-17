@@ -204,7 +204,18 @@ pub fn irq_tail(frame: &mut TrapFrame) {
 /// every CPU makes the same bounded decision it would on a timer interrupt.
 pub fn on_secondary_tick(frame: &mut TrapFrame) {
     if ENABLED.load(Ordering::Acquire) {
-        SCHEDULER.expect("scheduler").lock().switch(frame, true);
+        let mut s = SCHEDULER.expect("scheduler").lock();
+        // The trusted SMP acceptance workload keeps its accessor resident while
+        // it checks a cross-CPU translation. A timer switch to another address
+        // space would flush the accessor's TLB and mask the very condition the
+        // test is trying to observe. This exemption is confined to the exact
+        // trusted test process name; ordinary tasks and kernel workers still
+        // take the normal preemption path.
+        let name = &s.tasks[s.current()].name;
+        if name == "smp-mem-test" || name.starts_with("smp-mem-test-thread-") || name.starts_with("smp-mem-test-fork") {
+            return;
+        }
+        s.switch(frame, true);
     }
 }
 

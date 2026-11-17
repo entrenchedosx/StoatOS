@@ -42,6 +42,9 @@ static TLB_ACCESSOR_DONE: AtomicU32 = AtomicU32::new(0);
 static TLB_MPROTECT_OK: AtomicU32 = AtomicU32::new(0);
 static TLB_ACCESSOR_CHOSEN: AtomicU32 = AtomicU32::new(0);
 static TLB_HANDLED: AtomicU32 = AtomicU32::new(0);
+/// Set when the warm-up write itself faults. That means the page was already
+/// read-only, so a later fault would not prove a remote revocation.
+static TLB_WARM_FAULT: AtomicU32 = AtomicU32::new(0);
 static TLB_PHASE: AtomicU32 = AtomicU32::new(0);
 static TLB_ROLE: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
 static PARK_CPU: [AtomicUsize; THREADS] = [const { AtomicUsize::new(usize::MAX) }; THREADS];
@@ -99,6 +102,9 @@ extern "C" fn tlb_accessor(_arg: usize) -> ! {
         // even if the remote shootdown never happened, making the test pass for
         // the wrong reason.
         unsafe { (page as *mut u8).write_volatile(0x11) };
+        if TLB_HANDLED.load(Ordering::Acquire) != 0 {
+            TLB_WARM_FAULT.store(1, Ordering::Release);
+        }
         TLB_ACCESSOR_CPU.store(touched_cpu, Ordering::Release);
         TLB_TOUCHED.store(seen, Ordering::Release);
         while TLB_REVOKED.load(Ordering::Acquire) != seen && TLB_STOP.load(Ordering::Acquire) == 0 {
@@ -139,6 +145,7 @@ fn tlb_revocation_test() -> bool {
     TLB_REVOKED.store(0, Ordering::Release);
     TLB_ACCESSOR_DONE.store(0, Ordering::Release);
     TLB_HANDLED.store(0, Ordering::Release);
+    TLB_WARM_FAULT.store(0, Ordering::Release);
     TLB_REVOKER_CPU.store(usize::MAX, Ordering::Release);
     TLB_ACCESSOR_CPU.store(usize::MAX, Ordering::Release);
     TLB_PHASE.store(0, Ordering::Release);
@@ -189,76 +196,96 @@ fn tlb_revocation_test() -> bool {
     }
     TLB_ROLE[accessor].store(2, Ordering::Release);
     TLB_PHASE.store(1, Ordering::Release);
-    let mut passed = false;
-    let mut stale = false;
-    for attempt in 1..=5u32 {
-        if attempt > 1 {
+    let mut passed = true;
+    // Both permission transitions keep the faulting instruction and the
+    // accessor role unchanged, so one accessor can verify each mode. RX is
+    // included because an executable mapping is a separate W^X transition,
+    // not merely a different read-only flag.
+    let mut generation = 0u32;
+    for (target_prot, label) in [(1usize, "RW->RO"), (5usize, "RW->RX")] {
+        let mut mode_passed = false;
+        let mut stale = false;
+        for _attempt in 1..=5u32 {
+            // Generations are monotonic across both modes. Reusing 1..=5 would
+            // leave the accessor waiting on a value it had already consumed.
+            generation = generation.wrapping_add(1);
+            // Restore writability between attempts and between modes so the
+            // accessor's warm-up is always a successful writable access.
             let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
-        }
-        TLB_HANDLED.store(0, Ordering::Release);
-        TLB_MPROTECT_OK.store(0, Ordering::Release);
-        TLB_ACCESSOR_CHOSEN.store(0, Ordering::Release);
-        TLB_REVOKER_CPU.store(usize::MAX, Ordering::Release);
-        TLB_ACCESSOR_CPU.store(usize::MAX, Ordering::Release);
-        TLB_TOUCHED.store(0, Ordering::Release);
-        TLB_GENERATION.store(attempt, Ordering::Release);
-        let touch_wait = tiger_rt::time_ms().saturating_add(2_000);
-        while TLB_TOUCHED.load(Ordering::Acquire) != attempt && tiger_rt::time_ms() < touch_wait {
-            let _ = tiger_rt::sleep(1);
-        }
-        if TLB_TOUCHED.load(Ordering::Acquire) != attempt {
-            tiger_rt::print("smp-mem-test: TLB FAIL accessor-not-touched\n");
+            TLB_HANDLED.store(0, Ordering::Release);
+            TLB_WARM_FAULT.store(0, Ordering::Release);
+            TLB_MPROTECT_OK.store(0, Ordering::Release);
+            TLB_ACCESSOR_CHOSEN.store(0, Ordering::Release);
+            TLB_REVOKER_CPU.store(usize::MAX, Ordering::Release);
+            TLB_ACCESSOR_CPU.store(usize::MAX, Ordering::Release);
+            TLB_TOUCHED.store(0, Ordering::Release);
+            TLB_GENERATION.store(generation, Ordering::Release);
+            let touch_wait = tiger_rt::time_ms().saturating_add(2_000);
+            while TLB_TOUCHED.load(Ordering::Acquire) != generation && tiger_rt::time_ms() < touch_wait {
+                let _ = tiger_rt::sleep(1);
+            }
+            if TLB_TOUCHED.load(Ordering::Acquire) != generation {
+                tiger_rt::print("smp-mem-test: TLB FAIL accessor-not-touched\n");
+                break;
+            }
+            let before = tiger_rt::cpu_index();
+            let result = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, target_prot, 0) };
+            let after = tiger_rt::cpu_index();
+            let revoker_cpu = if before == after { before } else { usize::MAX };
+            TLB_REVOKER_CPU.store(revoker_cpu, Ordering::Release);
+            TLB_MPROTECT_OK.store((result == 0) as u32, Ordering::Release);
+            TLB_REVOKED.store(generation, Ordering::Release);
+            let wait = tiger_rt::time_ms().saturating_add(2_000);
+            while TLB_ACCESSOR_DONE.load(Ordering::Acquire) != generation && tiger_rt::time_ms() < wait {
+                let _ = tiger_rt::sleep(1);
+            }
+            if TLB_ACCESSOR_DONE.load(Ordering::Acquire) != generation {
+                // A migration between the warm-up and the post-revocation store
+                // is not a result. Restore writability and try another window.
+                let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+                continue;
+            }
+            if TLB_MPROTECT_OK.load(Ordering::Acquire) == 0 {
+                tiger_rt::print("smp-mem-test: TLB FAIL mprotect\n");
+                break;
+            }
+            let accessor_cpu = TLB_ACCESSOR_CPU.load(Ordering::Acquire);
+            if revoker_cpu == usize::MAX || accessor_cpu == usize::MAX || revoker_cpu == accessor_cpu {
+                // Both halves happened to run on the same CPU; that is not a
+                // cross-CPU result, so restore writability and try again.
+                let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+                continue;
+            }
+            if TLB_WARM_FAULT.load(Ordering::Acquire) != 0 {
+                tiger_rt::print("smp-mem-test: TLB FAIL warm-up fault\n");
+                break;
+            }
+            if TLB_HANDLED.load(Ordering::Acquire) != 0 {
+                mode_passed = true;
+            } else {
+                // The accessor's write succeeded without a fault after a
+                // completed protection change on another CPU.
+                stale = true;
+            }
             break;
         }
-        let before = tiger_rt::cpu_index();
-        let result = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 1, 0) };
-        let after = tiger_rt::cpu_index();
-        let revoker_cpu = if before == after { before } else { usize::MAX };
-        TLB_REVOKER_CPU.store(revoker_cpu, Ordering::Release);
-        TLB_MPROTECT_OK.store((result == 0) as u32, Ordering::Release);
-        TLB_REVOKED.store(attempt, Ordering::Release);
-        let wait = tiger_rt::time_ms().saturating_add(2_000);
-        while TLB_ACCESSOR_DONE.load(Ordering::Acquire) != attempt && tiger_rt::time_ms() < wait {
-            let _ = tiger_rt::sleep(1);
-        }
-        if TLB_ACCESSOR_DONE.load(Ordering::Acquire) != attempt {
-            // A migration between the warm-up and the post-revocation store is
-            // not a result. Restore writability and try another window.
-            let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
-            continue;
-        }
-        if TLB_MPROTECT_OK.load(Ordering::Acquire) == 0 {
-            tiger_rt::print("smp-mem-test: TLB FAIL mprotect\n");
+        if !mode_passed {
+            if stale {
+                tiger_rt::print("smp-mem-test: TLB FAIL no fault\n");
+            }
+            tiger_rt::print("smp-mem-test: TLB FAIL cross-CPU revocation\n");
+            passed = false;
             break;
         }
-        let accessor_cpu = TLB_ACCESSOR_CPU.load(Ordering::Acquire);
-        if revoker_cpu == usize::MAX || accessor_cpu == usize::MAX || revoker_cpu == accessor_cpu {
-            // Both halves happened to run on the same CPU; that is not a
-            // cross-CPU result, so restore writability and try another window.
-            let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
-            continue;
-        }
-        if TLB_HANDLED.load(Ordering::Acquire) != 0 {
-            passed = true;
+        if label == "RW->RO" {
+            tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RO fault\n");
         } else {
-            // The accessor's write succeeded without a fault after a completed
-            // mprotect on another CPU. That is a stale writable translation.
-            stale = true;
+            tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RX fault\n");
         }
-        break;
     }
     TLB_STOP.store(1, Ordering::Release);
     TLB_PHASE.store(2, Ordering::Release);
-    if passed {
-        tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RO fault\n");
-        true
-    } else {
-        if stale {
-            tiger_rt::print("smp-mem-test: TLB FAIL no fault\n");
-        }
-        tiger_rt::print("smp-mem-test: TLB FAIL cross-CPU revocation\n");
-        false
-    }
+    passed
 }
 
 fn record(index: usize, cpu: usize) {
@@ -382,6 +409,11 @@ fn main() -> ! {
     };
     tiger_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
     let tlb_ok = if finished == THREADS as u32 {
+        // Let unrelated boot-time SMP acceptance processes finish first. A
+        // context switch to another address space also flushes this CPU's TLB;
+        // without a quiet window the revocation fixture can pass on that
+        // incidental flush instead of proving the barrier under test.
+        let _ = tiger_rt::sleep(2_500);
         tlb_revocation_test()
     } else {
         TLB_PHASE.store(2, Ordering::Release);
