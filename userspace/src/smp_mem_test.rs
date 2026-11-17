@@ -31,6 +31,8 @@ static ROUNDS_DONE: [AtomicU64; THREADS] = [const { AtomicU64::new(0) }; THREADS
 const SIGSEGV: usize = 11;
 const SIGACTION: usize = 94;
 const MPROTECT: usize = 90;
+const MUNMAP: usize = 91;
+const MMAP: usize = 92;
 static TLB_PAGE: AtomicUsize = AtomicUsize::new(0);
 static TLB_GENERATION: AtomicU32 = AtomicU32::new(0);
 static TLB_STOP: AtomicU32 = AtomicU32::new(0);
@@ -45,6 +47,10 @@ static TLB_HANDLED: AtomicU32 = AtomicU32::new(0);
 /// Set when the warm-up write itself faults. That means the page was already
 /// read-only, so a later fault would not prove a remote revocation.
 static TLB_WARM_FAULT: AtomicU32 = AtomicU32::new(0);
+/// The current attempt removes the VMA rather than only changing protection.
+/// The signal handler must re-map a fresh page, because mprotect cannot repair
+/// an address that is no longer covered by a VMA.
+static TLB_UNMAPPED_MODE: AtomicU32 = AtomicU32::new(0);
 static TLB_PHASE: AtomicU32 = AtomicU32::new(0);
 static TLB_ROLE: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
 static PARK_CPU: [AtomicUsize; THREADS] = [const { AtomicUsize::new(usize::MAX) }; THREADS];
@@ -70,6 +76,33 @@ unsafe fn install_segv(handler: usize) -> i64 {
     result
 }
 
+/// Raw six-argument MMAP used only to repair a genuinely unmapped test page.
+/// The runtime helper exposes four argument registers, so this mirrors the
+/// SIGACTION entry above and passes the full x86-64 syscall convention.
+unsafe fn map_fixed_rw(addr: usize) -> i64 {
+    const MAP_PRIVATE: u64 = 2;
+    const MAP_FIXED: u64 = 0x10;
+    const MAP_ANONYMOUS: u64 = 0x20;
+    let result: i64;
+    // SAFETY: the address is page-aligned and owned by the test reservation;
+    // the kernel validates the fixed mapping and returns an error otherwise.
+    unsafe {
+        core::arch::asm!(
+            "int 0x80",
+            inlateout("rax") MMAP as u64 => result,
+            in("rdi") addr as u64,
+            in("rsi") 4096u64,
+            in("rdx") 3u64,
+            in("r10") MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS,
+            in("r8") u64::MAX,
+            in("r9") 0u64,
+            lateout("rcx") _,
+            lateout("r11") _,
+        );
+    }
+    result
+}
+
 /// Repairs the page after a cross-CPU revocation fault. Returning from a
 /// signal handler executes the kernel's SIGRETURN trampoline, which retries the
 /// faulting store.
@@ -78,7 +111,11 @@ unsafe extern "C" fn tlb_segv(_signal: i32) {
     let addr = TLB_PAGE.load(Ordering::Acquire);
     // SAFETY: the page remains owned by the main thread until this test joins.
     unsafe {
-        let _ = tiger_rt::syscall(MPROTECT, addr, 4096, 3, 0);
+        if TLB_UNMAPPED_MODE.load(Ordering::Acquire) != 0 {
+            let _ = map_fixed_rw(addr);
+        } else {
+            let _ = tiger_rt::syscall(MPROTECT, addr, 4096, 3, 0);
+        }
     }
 }
 
@@ -197,23 +234,27 @@ fn tlb_revocation_test() -> bool {
     TLB_ROLE[accessor].store(2, Ordering::Release);
     TLB_PHASE.store(1, Ordering::Release);
     let mut passed = true;
-    // Both permission transitions keep the faulting instruction and the
-    // accessor role unchanged, so one accessor can verify each mode. RX is
-    // included because an executable mapping is a separate W^X transition,
-    // not merely a different read-only flag.
+    // Same accessor and faulting store for every protection/removal mode. RX
+    // is included because an executable mapping is a separate W^X transition,
+    // and the last mode removes the VMA entirely.
     let mut generation = 0u32;
-    for (target_prot, label) in [(1usize, "RW->RO"), (5usize, "RW->RX")] {
+    for (target_prot, unmap, label) in
+        [(1usize, false, "RW->RO"), (5usize, false, "RW->RX"), (0usize, false, "RW->NONE"), (0usize, true, "RW->unmapped")]
+    {
         let mut mode_passed = false;
         let mut stale = false;
         for _attempt in 1..=5u32 {
             // Generations are monotonic across both modes. Reusing 1..=5 would
             // leave the accessor waiting on a value it had already consumed.
             generation = generation.wrapping_add(1);
-            // Restore writability between attempts and between modes so the
-            // accessor's warm-up is always a successful writable access.
+            // Restore and commit writability between attempts and between
+            // modes so the accessor's warm-up is always a successful writable
+            // access. A discarded page is committed by this store.
             let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+            unsafe { (address as *mut u8).write_volatile(0x33) };
             TLB_HANDLED.store(0, Ordering::Release);
             TLB_WARM_FAULT.store(0, Ordering::Release);
+            TLB_UNMAPPED_MODE.store(u32::from(unmap), Ordering::Release);
             TLB_MPROTECT_OK.store(0, Ordering::Release);
             TLB_ACCESSOR_CHOSEN.store(0, Ordering::Release);
             TLB_REVOKER_CPU.store(usize::MAX, Ordering::Release);
@@ -229,7 +270,15 @@ fn tlb_revocation_test() -> bool {
                 break;
             }
             let before = tiger_rt::cpu_index();
-            let result = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, target_prot, 0) };
+            let result = if unmap {
+                // A real present->unmapped transition removes the VMA. The
+                // signal handler installs a fresh fixed page so the retried
+                // store can complete; a stale accessor instead writes the old
+                // (now unmapped) frame and produces no fault.
+                unsafe { tiger_rt::syscall(MUNMAP, address, 4096, 0, 0) }
+            } else {
+                unsafe { tiger_rt::syscall(MPROTECT, address, 4096, target_prot, 0) }
+            };
             let after = tiger_rt::cpu_index();
             let revoker_cpu = if before == after { before } else { usize::MAX };
             TLB_REVOKER_CPU.store(revoker_cpu, Ordering::Release);
@@ -277,10 +326,11 @@ fn tlb_revocation_test() -> bool {
             passed = false;
             break;
         }
-        if label == "RW->RO" {
-            tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RO fault\n");
-        } else {
-            tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RX fault\n");
+        match label {
+            "RW->RO" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RO fault\n"),
+            "RW->RX" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RX fault\n"),
+            "RW->NONE" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->NONE fault\n"),
+            _ => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU unmapped fault\n"),
         }
     }
     TLB_STOP.store(1, Ordering::Release);
