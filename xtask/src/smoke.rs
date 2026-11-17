@@ -31,6 +31,8 @@ pub struct Options {
     pub interactions: bool,
     pub ux: bool,
     pub shots: bool,
+    /// With `shots`: run the liquid-glass animation and material tour instead.
+    pub liquid: bool,
     pub productivity: bool,
     /// Run the Tiger Browser acceptance scenario.
     pub browser: bool,
@@ -369,6 +371,8 @@ pub fn run(opts: &Options) -> Result<()> {
             "interactions"
         } else if opts.ux {
             "ux"
+        } else if opts.shots && opts.liquid {
+            "liquid"
         } else if opts.shots {
             "shots"
         } else if opts.browser {
@@ -424,6 +428,7 @@ pub fn run(opts: &Options) -> Result<()> {
         None if opts.gui_fault => crate::gui_fault::run(&mut guest, &shots, &mut report),
         None if opts.interactions => crate::scenario03::run(&mut guest, &shots, &mut report, opts.reboot),
         None if opts.ux => crate::scenario04::run(&mut guest, &shots, &mut report, opts.reboot),
+        None if opts.shots && opts.liquid => crate::scenario16::run(&mut guest, &shots, &mut report),
         None if opts.shots => crate::scenario05::run(&mut guest, &shots, &mut report),
         None if opts.browser => crate::scenario06::run(&mut guest, &shots, &mut report),
         None if opts.productivity => crate::scenario08::run(&mut guest, &shots, &mut report),
