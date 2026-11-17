@@ -22,9 +22,11 @@ pub mod color;
 pub mod font;
 pub mod geom;
 pub mod glass;
+pub mod liquid;
 pub mod pixel;
 pub mod shadow;
 pub mod shape;
+pub mod spring;
 pub mod trig;
 
 /// The generated font faces (see `build.rs`), e.g. [`fonts::INTER_REGULAR_13`].
@@ -39,4 +41,5 @@ pub use color::Color;
 pub use font::{Align, FontFace};
 pub use geom::{Point, Rect, Region, Size};
 pub use glass::{GlassParams, GlassScratch};
+pub use liquid::{Hotspot, Lens, Lighting, LiquidParams};
 pub use shadow::BoxShadow;
