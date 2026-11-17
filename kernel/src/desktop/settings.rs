@@ -21,10 +21,12 @@ pub enum GlassQuality {
     Full,
     Balanced,
     Lite,
+    /// Reduced transparency: opaque, high-contrast surfaces.
+    Opaque,
 }
 
 impl GlassQuality {
-    pub const ALL: [Self; 4] = [Self::Auto, Self::Full, Self::Balanced, Self::Lite];
+    pub const ALL: [Self; 5] = [Self::Auto, Self::Full, Self::Balanced, Self::Lite, Self::Opaque];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -32,6 +34,7 @@ impl GlassQuality {
             Self::Full => "Full",
             Self::Balanced => "Balanced",
             Self::Lite => "Lite",
+            Self::Opaque => "Opaque",
         }
     }
 
@@ -44,6 +47,7 @@ impl GlassQuality {
             Self::Full => Tier::Full,
             Self::Balanced => Tier::Balanced,
             Self::Lite => Tier::Lite,
+            Self::Opaque => Tier::Reduced,
             Self::Auto if usable_bytes >= 256 * 1024 * 1024 => Tier::Full,
             Self::Auto => Tier::Balanced,
         }
@@ -151,6 +155,7 @@ mod tests {
         assert_eq!(GlassQuality::Auto.tier(128 * mib), Tier::Balanced);
         assert_eq!(GlassQuality::Auto.tier(512 * mib), Tier::Full);
         assert_eq!(GlassQuality::Lite.tier(4096 * mib), Tier::Lite);
+        assert_eq!(GlassQuality::Opaque.tier(4096 * mib), Tier::Reduced);
         assert_eq!(GlassQuality::Full.tier(64 * mib), Tier::Full);
     }
 }

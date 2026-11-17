@@ -1,0 +1,382 @@
+//! Window motion: the springs that drive opening, closing, minimising,
+//! restoring, maximising, focus changes and the lift of a dragged window.
+//!
+//! Every window owns a [`WindowAnim`]. The window manager only ever *retargets*
+//! its springs ("this window should now be on screen", "this one should now be
+//! collapsed into the dock"); [`WindowAnim::step`] advances them by the real
+//! time since the last frame, so a slow frame covers more of the curve instead
+//! of stretching it, and retargeting in the middle of a motion keeps position
+//! and velocity, so interrupted animations (a window closed while still
+//! opening, a minimise reversed half way, a drag started during an open) bend
+//! instead of jumping.
+//!
+//! Timing tokens are springs, not durations. `SpringCfg::new(response, damping)`
+//! settles in roughly 0.7 (critically damped) to 0.8 (slightly bouncy) times
+//! the response: open 320 ms settles in about 250 ms, close 230 ms in about
+//! 170 ms, focus 180 ms in about 130 ms, minimise 420 ms in about 330 ms.
+//!
+//! With **reduce motion** on, nothing animates: every spring snaps to its
+//! target, and the window appears, disappears and moves in one step.
+
+use tiger_gfx::geom::Rect;
+use tiger_gfx::spring::{ONE, Spring, SpringCfg, fx, lerp};
+
+/// Spring constants for each kind of motion.
+pub mod cfg {
+    use super::SpringCfg;
+    /// Scale and rise of a window that is opening (slightly bouncy).
+    pub const OPEN: SpringCfg = SpringCfg::new(320, 205);
+    /// Visibility while opening.
+    pub const APPEAR: SpringCfg = SpringCfg::new(200, 256);
+    /// Everything about a window that is closing.
+    pub const CLOSE: SpringCfg = SpringCfg::new(230, 256);
+    /// Active/inactive emphasis.
+    pub const FOCUS: SpringCfg = SpringCfg::new(180, 256);
+    /// Lift of a dragged window: a little give on pick-up and on landing.
+    pub const LIFT: SpringCfg = SpringCfg::new(240, 170);
+    /// Collapsing into the dock and coming back.
+    pub const MINIMIZE: SpringCfg = SpringCfg::new(420, 235);
+    /// Maximise, snap and restore.
+    pub const GEOMETRY: SpringCfg = SpringCfg::new(340, 235);
+}
+
+/// Scale a window starts opening from.
+const OPEN_SCALE: i32 = ONE * 92 / 100;
+/// How far a window rises while opening, in pixels.
+const OPEN_RISE: i32 = 14;
+/// Scale a window closes down to.
+const CLOSE_SCALE: i32 = ONE * 95 / 100;
+/// Fraction of the minimised window's size that is left at the dock.
+const MINIMIZED_SIZE: i32 = 40;
+
+/// The animation state of one window.
+#[derive(Clone, Debug)]
+pub struct WindowAnim {
+    /// Scale about the window centre (`ONE` at rest).
+    pub scale: Spring,
+    /// Vertical offset in pixels (0 at rest; positive is down).
+    pub rise: Spring,
+    /// Visibility from opening and closing (`ONE` when fully there).
+    pub fade: Spring,
+    /// Active emphasis: `ONE` when focused.
+    pub focus: Spring,
+    /// Lift while being dragged: `ONE` when carried.
+    pub lift: Spring,
+    /// `ONE` when the window is on screen at its frame, 0 when it has
+    /// collapsed into the dock.
+    pub morph: Spring,
+    /// `ONE` when the window is at its frame, 0 when it is still at `from`
+    /// (maximise, snap and restore move the frame in one step; this walks the
+    /// picture there).
+    pub geo: Spring,
+    /// Where the window was before the last geometry change.
+    pub from: Rect,
+    /// The dock button a minimising window collapses into, centre and size.
+    pub dock: Rect,
+    /// Smoothed pointer-driven velocity of a dragged window, pixels per
+    /// second: tilts the light.
+    pub velocity: (i32, i32),
+    /// Uptime of the last step.
+    last_ms: Option<u64>,
+}
+
+impl WindowAnim {
+    /// A window at rest on screen.
+    pub fn at_rest(frame: Rect) -> Self {
+        Self {
+            scale: Spring::at(ONE),
+            rise: Spring::at(0),
+            fade: Spring::at(ONE),
+            focus: Spring::at(0),
+            lift: Spring::at(0),
+            morph: Spring::at(ONE),
+            geo: Spring::at(ONE),
+            from: frame,
+            dock: Rect::new(0, 0, 0, 0),
+            velocity: (0, 0),
+            last_ms: None,
+        }
+    }
+
+    /// Starts the opening motion (or finishes it at once with reduced motion).
+    pub fn open(&mut self, reduced: bool) {
+        if reduced {
+            return;
+        }
+        self.scale = Spring::from_to(OPEN_SCALE, ONE);
+        self.rise = Spring::from_to(fx(OPEN_RISE), 0);
+        self.fade = Spring::from_to(0, ONE);
+    }
+
+    /// Starts the closing motion from wherever the window is now.
+    pub fn close(&mut self, reduced: bool) {
+        self.scale.set_target(CLOSE_SCALE);
+        self.rise.set_target(fx(6));
+        self.fade.set_target(0);
+        if reduced {
+            self.fade.snap(0);
+        }
+    }
+
+    /// Collapses toward `dock` (minimise) or returns from it (restore).
+    pub fn set_minimized(&mut self, minimized: bool, dock: Rect, reduced: bool) {
+        if dock.w > 0 {
+            self.dock = dock;
+        }
+        let target = if minimized { 0 } else { ONE };
+        self.morph.set_target(target);
+        if reduced {
+            self.morph.snap(target);
+        }
+    }
+
+    /// The frame changed in one step from `old`: animate the picture across.
+    pub fn move_from(&mut self, old: Rect, current_visual: Rect, reduced: bool) {
+        if reduced {
+            self.geo.snap(ONE);
+            return;
+        }
+        self.from = if self.geo.at_rest() { old } else { current_visual };
+        self.geo = Spring::from_to(0, ONE);
+    }
+
+    /// Sets the active emphasis.
+    pub fn set_focused(&mut self, focused: bool, reduced: bool) {
+        let target = if focused { ONE } else { 0 };
+        self.focus.set_target(target);
+        if reduced {
+            self.focus.snap(target);
+        }
+    }
+
+    /// Picks the window up (drag) or puts it down.
+    pub fn set_carried(&mut self, carried: bool, reduced: bool) {
+        let target = if carried { ONE } else { 0 };
+        self.lift.set_target(target);
+        if reduced {
+            self.lift.snap(target);
+        }
+    }
+
+    /// Advances every spring to `now_ms`. Returns whether anything is still
+    /// moving, so the compositor knows to keep painting.
+    pub fn step(&mut self, now_ms: u64) -> bool {
+        let dt = match self.last_ms {
+            Some(last) => now_ms.saturating_sub(last).min(250) as u32,
+            None => 0,
+        };
+        self.last_ms = Some(now_ms);
+        let mut moving = false;
+        moving |= self.scale.step(&cfg::OPEN, dt);
+        moving |= self.rise.step(&cfg::OPEN, dt);
+        moving |= self.fade.step(&if self.fade.target == 0 { cfg::CLOSE } else { cfg::APPEAR }, dt);
+        moving |= self.focus.step(&cfg::FOCUS, dt);
+        moving |= self.lift.step(&cfg::LIFT, dt);
+        moving |= self.morph.step(&cfg::MINIMIZE, dt);
+        moving |= self.geo.step(&cfg::GEOMETRY, dt);
+        // The light tilt relaxes on its own when the window stops.
+        if self.velocity != (0, 0) {
+            self.velocity = (self.velocity.0 * 7 / 8, self.velocity.1 * 7 / 8);
+            if self.velocity.0.abs() < 8 && self.velocity.1.abs() < 8 {
+                self.velocity = (0, 0);
+            }
+            moving = true;
+        }
+        moving
+    }
+
+    /// True when no transform applies and the window paints on its plain path.
+    pub fn is_identity(&self) -> bool {
+        self.scale.value == ONE && self.rise.value == 0 && self.geo.value == ONE && self.morph.value == ONE && self.fade.value == ONE
+    }
+
+    /// True while a closing window still has something left to show.
+    pub fn closed(&self) -> bool {
+        self.fade.target == 0 && self.fade.value <= 0
+    }
+
+    /// Opacity of the whole window, 0..=ONE: its own fade, and the fade-out in
+    /// the second half of a minimise (the window stays solid while it travels).
+    pub fn opacity(&self) -> i32 {
+        let travel = (self.morph.value * 2).clamp(0, ONE);
+        ((self.fade.value.clamp(0, ONE) as i64 * travel as i64) >> 16) as i32
+    }
+
+    /// Where the window is drawn, given its logical `frame`.
+    pub fn visual(&self, frame: Rect) -> Rect {
+        let base = lerp_rect(self.from, frame, self.geo.value);
+        let scaled = scale_about_center(base, self.scale.value);
+        let risen = scaled.translate(0, self.rise.px());
+        if self.morph.value >= ONE {
+            return risen;
+        }
+        // Minimising: travel to a small rectangle at the dock button.
+        let size = (self.dock.w.max(MINIMIZED_SIZE), self.dock.h.max(MINIMIZED_SIZE));
+        let dock = Rect::new(self.dock.center().x - size.0 / 2, self.dock.center().y - size.1 / 2, size.0, size.1);
+        lerp_rect(dock, risen, self.morph.value.clamp(0, ONE))
+    }
+}
+
+/// Rectangle interpolation.
+pub fn lerp_rect(a: Rect, b: Rect, t: i32) -> Rect {
+    Rect::new(lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.w, b.w, t).max(1), lerp(a.h, b.h, t).max(1))
+}
+
+/// `rect` scaled about its centre by `scale` (Q16.16).
+pub fn scale_about_center(rect: Rect, scale: i32) -> Rect {
+    if scale == ONE {
+        return rect;
+    }
+    let w = ((rect.w as i64 * scale as i64) >> 16) as i32;
+    let h = ((rect.h as i64 * scale as i64) >> 16) as i32;
+    Rect::new(rect.x + (rect.w - w) / 2, rect.y + (rect.h - h) / 2, w.max(1), h.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(anim: &mut WindowAnim, from_ms: u64, to_ms: u64, frame_ms: u64) -> u64 {
+        let mut t = from_ms;
+        while t < to_ms {
+            t += frame_ms;
+            if !anim.step(t) {
+                break;
+            }
+        }
+        t
+    }
+
+    const FRAME: Rect = Rect::new(100, 100, 600, 400);
+
+    #[test]
+    fn opening_starts_small_and_transparent_and_ends_exactly_at_rest() {
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.open(false);
+        a.step(1000);
+        assert!(!a.is_identity() && a.opacity() < ONE / 4);
+        let first = a.visual(FRAME);
+        assert!(first.w < FRAME.w && first.y > FRAME.y - 20);
+        let end = run(&mut a, 1000, 3000, 16);
+        assert!(a.is_identity(), "{a:?}");
+        assert_eq!(a.visual(FRAME), FRAME);
+        assert!(end - 1000 <= 700, "an open should settle in well under a second, took {} ms", end - 1000);
+    }
+
+    #[test]
+    fn opening_takes_the_same_path_whatever_the_frame_rate() {
+        let mut fast = WindowAnim::at_rest(FRAME);
+        let mut slow = WindowAnim::at_rest(FRAME);
+        fast.open(false);
+        slow.open(false);
+        fast.step(0);
+        slow.step(0);
+        for i in 1..=15 {
+            fast.step(i * 10);
+        }
+        for i in 1..=3 {
+            slow.step(i * 50);
+        }
+        let (a, b) = (fast.visual(FRAME), slow.visual(FRAME));
+        assert!((a.w - b.w).abs() <= 3 && (a.y - b.y).abs() <= 3, "{a:?} vs {b:?}");
+        assert!((fast.opacity() - slow.opacity()).abs() < ONE / 50);
+    }
+
+    #[test]
+    fn reduced_motion_opens_instantly() {
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.open(true);
+        assert!(a.is_identity());
+        a.set_minimized(true, Rect::new(300, 700, 44, 44), true);
+        assert_eq!(a.morph.value, 0);
+        a.close(true);
+        assert!(a.closed());
+    }
+
+    #[test]
+    fn minimise_travels_to_the_dock_and_restore_reverses_it_without_a_jump() {
+        let dock = Rect::new(500, 740, 44, 44);
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.step(0);
+        a.set_minimized(true, dock, false);
+        let mut t = 0;
+        for _ in 0..8 {
+            t += 16;
+            a.step(t);
+        }
+        let mid = a.visual(FRAME);
+        assert!(mid.y > FRAME.y && mid.w < FRAME.w, "{mid:?}");
+        // Reverse half way: the picture continues from where it is.
+        let before = a.visual(FRAME);
+        a.set_minimized(false, dock, false);
+        assert_eq!(a.visual(FRAME), before, "retargeting must not move the picture");
+        run(&mut a, t, t + 3000, 16);
+        assert_eq!(a.visual(FRAME), FRAME);
+        assert!(a.is_identity());
+        // And a full minimise ends invisible at the dock.
+        a.set_minimized(true, dock, false);
+        run(&mut a, 0, 3000, 16);
+        assert_eq!(a.morph.value, 0);
+        assert_eq!(a.opacity(), 0);
+        let end = a.visual(FRAME);
+        assert!(end.w <= 44 && (end.center().x - dock.center().x).abs() <= 2);
+    }
+
+    #[test]
+    fn closing_fades_out_and_reports_done_only_when_invisible() {
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.step(0);
+        a.close(false);
+        assert!(!a.closed());
+        a.step(60);
+        assert!(a.opacity() < ONE && a.opacity() > 0, "{}", a.opacity());
+        run(&mut a, 60, 2000, 16);
+        assert!(a.closed());
+    }
+
+    #[test]
+    fn closing_while_still_opening_continues_from_the_current_picture() {
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.step(0);
+        a.open(false);
+        run(&mut a, 0, 50, 10);
+        let at_interrupt = a.opacity();
+        a.close(false);
+        assert_eq!(a.opacity(), at_interrupt, "no jump when the close begins");
+        run(&mut a, 50, 3000, 16);
+        assert!(a.closed());
+    }
+
+    #[test]
+    fn a_geometry_change_walks_the_picture_from_the_old_frame_to_the_new_one() {
+        let new = Rect::new(0, 30, 1280, 700);
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.step(0);
+        a.move_from(FRAME, FRAME, false);
+        assert_eq!(a.visual(new), FRAME, "starts where the window was");
+        run(&mut a, 0, 3000, 16);
+        assert_eq!(a.visual(new), new);
+        // Interrupted: starts from the current picture, not the previous frame.
+        let mut b = WindowAnim::at_rest(FRAME);
+        b.step(0);
+        b.move_from(FRAME, FRAME, false);
+        run(&mut b, 0, 80, 16);
+        let current = b.visual(new);
+        b.move_from(new, current, false);
+        assert_eq!(b.visual(FRAME), current);
+    }
+
+    #[test]
+    fn the_light_tilt_decays_to_nothing_and_a_stalled_frame_is_bounded() {
+        let mut a = WindowAnim::at_rest(FRAME);
+        a.velocity = (900, -400);
+        a.step(0);
+        run(&mut a, 0, 5000, 16);
+        assert_eq!(a.velocity, (0, 0));
+        let mut b = WindowAnim::at_rest(FRAME);
+        b.open(false);
+        b.step(0);
+        b.step(10_000_000);
+        assert!(b.opacity() <= ONE);
+    }
+}

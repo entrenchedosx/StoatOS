@@ -12,7 +12,9 @@ use tiger_input::{Button, Key, KeyEvent, PointerEvent, PointerKind};
 use tiger_util::dockpins::PinRecord;
 
 use crate::apps::AppKind;
-use crate::ui::glass::{self, Material};
+use tiger_gfx::spring::{ONE, lerp, to_alpha};
+
+use crate::ui::glass::{self, Material, Touch};
 use crate::ui::icons::{self, Glyph};
 use crate::ui::theme::{Fonts, Theme, palette};
 use crate::ui::widgets::{ButtonKind, Interaction, button, separator};
@@ -116,6 +118,9 @@ pub struct Launcher {
     base: Vec<Entry>,
     /// What the dock currently has pinned, shown as a marker on the rows.
     pinned: Vec<PinRecord>,
+    /// How far (Q16.16, `ONE` is finished) the panel is into growing out of the
+    /// top bar button.
+    progress: i32,
 }
 
 impl Launcher {
@@ -137,6 +142,7 @@ impl Launcher {
             apps,
             anchor_top,
             pinned: Vec::new(),
+            progress: ONE,
         };
         launcher.resize();
         launcher
@@ -162,6 +168,11 @@ impl Launcher {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Sets how far the panel is into opening (the shell drives this from a spring).
+    pub fn set_progress(&mut self, progress: i32) {
+        self.progress = progress;
     }
 
     /// Tells the launcher what is pinned so rows can show it.
@@ -358,58 +369,84 @@ impl Launcher {
         if !self.open || !self.extent().intersects(&clip) {
             return;
         }
-        let mut c = canvas.clipped(clip);
-        c.draw_shadow(&self.shadow, Point::new(self.panel.x, self.panel.y + 8), Color::rgba(0, 0, 0, 170), self.panel.inset(RADIUS));
-        glass::frost(&mut c, self.panel, RADIUS, Material::Elevated);
-        glass::rim(&mut c, self.panel, RADIUS, 60);
-
-        // Header.
-        let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
-        icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
-        c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "Tiger Desktop", palette::TEXT);
-        let hint = if self.query.is_empty() { "Type to search applications" } else { &self.query };
-        c.draw_text(
-            Fonts::SMALL,
-            Point::new(header.x + 56, header.y + 32),
-            hint,
-            if self.query.is_empty() { palette::TEXT_DIM } else { theme.accent },
-        );
-        separator(&mut c, header.x, header.bottom() + 2, header.w);
-
-        // Application rows.
-        for (i, kind) in self.matches.iter().enumerate() {
-            let row = self.row_rect(i);
-            if self.hover == Some(Item::App(i)) {
-                c.fill_rounded_rect(row, 8, palette::SURFACE_HOVER);
-                c.fill_rounded_rect(Rect::new(row.x, row.y + 10, 3, row.h - 20), 1, theme.accent);
-            }
-            let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 36) / 2, 36, 36);
-            match kind {
-                Entry::Installed { icon: Some(icon), .. } => icons::draw_rgba(&mut c, icon.width, icon.height, &icon.rgba, icon_rect),
-                _ => icons::draw_app_icon(&mut c, kind.icon(), icon_rect, theme),
-            }
-            c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 58, row.y + 5), kind.name(), palette::TEXT);
-            c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 23), kind.description(), palette::TEXT_DIM);
-            if kind.record().is_some_and(|record| self.pinned.contains(&record)) {
-                let tag = Rect::new(row.right() - 54, row.y + (row.h - 18) / 2, 46, 18);
-                c.fill_rounded_rect(tag, 5, theme.accent.with_alpha(60));
-                c.draw_text_in(Fonts::CAPTION, tag, tiger_gfx::font::Align::Center, "Pinned", palette::TEXT);
-            }
+        let mut outer = canvas.clipped(clip);
+        // The panel grows out of the top bar button, its glass fading in; the
+        // rows are revealed as it widens and never move.
+        let t = self.progress.clamp(0, ONE);
+        let shown = if t >= ONE {
+            self.panel
+        } else {
+            let seed = Rect::new(self.panel.x, self.panel.y, 140, 34);
+            Rect::new(
+                lerp(seed.x, self.panel.x, t),
+                lerp(seed.y, self.panel.y, t),
+                lerp(seed.w, self.panel.w, t),
+                lerp(seed.h, self.panel.h, t),
+            )
+        };
+        let fade = to_alpha(t.max(ONE / 4));
+        if t > ONE / 3 {
+            let alpha = ((170 * t as i64) >> 16) as u8;
+            outer.draw_shadow(
+                &self.shadow,
+                Point::new(self.panel.x, self.panel.y + 8),
+                Color::rgba(0, 0, 0, alpha),
+                self.panel.inset(RADIUS),
+            );
         }
-        if self.matches.is_empty() {
-            let row = self.row_rect(0);
-            c.draw_text(Fonts::BODY, Point::new(row.x + 12, row.y + 16), "No matching applications", palette::TEXT_DIM);
-        }
+        glass::frost_faded(&mut outer, shown, RADIUS, Material::Thick, fade);
+        {
+            let mut c = outer.clipped(shown);
 
-        // Power actions.
-        let footer = self.footer();
-        separator(&mut c, footer.x, footer.y, footer.w);
-        let restart = Interaction::new(self.hover == Some(Item::Restart), false);
-        let shutdown = Interaction::new(self.hover == Some(Item::Shutdown), false);
-        button(&mut c, self.restart_rect(), "Restart", ButtonKind::Normal, restart, theme);
-        button(&mut c, self.shutdown_rect(), "Shut down", ButtonKind::Normal, shutdown, theme);
-        let (r, s) = (self.restart_rect(), self.shutdown_rect());
-        icons::draw_glyph(&mut c, Glyph::Restart, Rect::new(r.x + 12, r.y + 9, 16, 16), palette::TEXT_DIM, theme);
-        icons::draw_glyph(&mut c, Glyph::Power, Rect::new(s.x + 12, s.y + 9, 16, 16), palette::DANGER, theme);
+            // Header.
+            let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
+            icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
+            c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "Tiger Desktop", palette::TEXT);
+            let hint = if self.query.is_empty() { "Type to search applications" } else { &self.query };
+            c.draw_text(
+                Fonts::SMALL,
+                Point::new(header.x + 56, header.y + 32),
+                hint,
+                if self.query.is_empty() { palette::TEXT_DIM } else { theme.accent },
+            );
+            separator(&mut c, header.x, header.bottom() + 2, header.w);
+
+            // Application rows.
+            for (i, kind) in self.matches.iter().enumerate() {
+                let row = self.row_rect(i);
+                if self.hover == Some(Item::App(i)) {
+                    c.fill_rounded_rect(row, 10, theme.accent.with_alpha(54));
+                    c.stroke_rounded_rect(row, 10, 1, Color::WHITE.with_alpha(30));
+                }
+                let icon_rect = Rect::new(row.x + 10, row.y + (row.h - 36) / 2, 36, 36);
+                match kind {
+                    Entry::Installed { icon: Some(icon), .. } => icons::draw_rgba(&mut c, icon.width, icon.height, &icon.rgba, icon_rect),
+                    _ => icons::draw_app_icon(&mut c, kind.icon(), icon_rect, theme),
+                }
+                c.draw_text(Fonts::BODY_MEDIUM, Point::new(row.x + 58, row.y + 5), kind.name(), palette::TEXT);
+                c.draw_text(Fonts::SMALL, Point::new(row.x + 58, row.y + 23), kind.description(), palette::TEXT_DIM);
+                if kind.record().is_some_and(|record| self.pinned.contains(&record)) {
+                    let tag = Rect::new(row.right() - 54, row.y + (row.h - 18) / 2, 46, 18);
+                    c.fill_rounded_rect(tag, 5, theme.accent.with_alpha(60));
+                    c.draw_text_in(Fonts::CAPTION, tag, tiger_gfx::font::Align::Center, "Pinned", palette::TEXT);
+                }
+            }
+            if self.matches.is_empty() {
+                let row = self.row_rect(0);
+                c.draw_text(Fonts::BODY, Point::new(row.x + 12, row.y + 16), "No matching applications", palette::TEXT_DIM);
+            }
+
+            // Power actions.
+            let footer = self.footer();
+            separator(&mut c, footer.x, footer.y, footer.w);
+            let restart = Interaction::new(self.hover == Some(Item::Restart), false);
+            let shutdown = Interaction::new(self.hover == Some(Item::Shutdown), false);
+            button(&mut c, self.restart_rect(), "Restart", ButtonKind::Normal, restart, theme);
+            button(&mut c, self.shutdown_rect(), "Shut down", ButtonKind::Normal, shutdown, theme);
+            let (r, s) = (self.restart_rect(), self.shutdown_rect());
+            icons::draw_glyph(&mut c, Glyph::Restart, Rect::new(r.x + 12, r.y + 9, 16, 16), palette::TEXT_DIM, theme);
+            icons::draw_glyph(&mut c, Glyph::Power, Rect::new(s.x + 12, s.y + 9, 16, 16), palette::DANGER, theme);
+        }
+        glass::light(&mut outer, shown, RADIUS, Material::Thick, Touch { dim: 255 - fade, ..Touch::default() });
     }
 }

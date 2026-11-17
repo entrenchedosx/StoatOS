@@ -5,12 +5,13 @@
 //! them and maps a click to the card under it.
 
 use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect};
 use tiger_util::notices::{MAX_VISIBLE, NoticeQueue};
 
-use crate::ui::glass::{self, Material};
+use tiger_gfx::spring::{ONE, ease_out_cubic, to_alpha};
+
+use crate::ui::glass::{self, Material, Touch};
 use crate::ui::theme::{Fonts, Theme, palette};
 
 const WIDTH: i32 = 344;
@@ -19,17 +20,24 @@ const GAP: i32 = 10;
 const MARGIN: i32 = 14;
 const RADIUS: i32 = 10;
 const ACCENT_BAR: i32 = 4;
+/// How long a notification takes to slide in, and to slide away at the end of
+/// its life.
+const SLIDE_MS: u64 = 260;
 
 pub struct Toasts {
     queue: NoticeQueue,
     /// Right edge and taskbar top of the screen the cards are anchored to.
     right: i32,
     anchor_top: i32,
+    /// Uptime at the last `expire`, the clock the slide animations run on.
+    now_ms: u64,
+    /// Reduced motion: notifications appear and disappear without sliding.
+    reduce_motion: bool,
 }
 
 impl Toasts {
     pub fn new(screen_width: i32, anchor_top: i32) -> Self {
-        Self { queue: NoticeQueue::new(), right: screen_width, anchor_top }
+        Self { queue: NoticeQueue::new(), right: screen_width, anchor_top, now_ms: 0, reduce_motion: false }
     }
 
     pub fn push(&mut self, now_ms: u64, title: &str, message: &str) -> bool {
@@ -38,7 +46,30 @@ impl Toasts {
     }
 
     pub fn expire(&mut self, now_ms: u64) -> bool {
+        self.now_ms = now_ms;
         self.queue.expire(now_ms)
+    }
+
+    /// How far (0..=ONE) notice `notice` is into appearing or, near the end of
+    /// its life, disappearing.
+    fn presence(&self, expires_ms: u64) -> i32 {
+        if self.reduce_motion {
+            return ONE;
+        }
+        let born = expires_ms.saturating_sub(tiger_util::notices::LIFETIME_MS);
+        let age = self.now_ms.saturating_sub(born);
+        let left = expires_ms.saturating_sub(self.now_ms);
+        let t = age.min(left).min(SLIDE_MS) as i32 * ONE / SLIDE_MS as i32;
+        ease_out_cubic(t)
+    }
+
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+    }
+
+    /// Whether any notification is sliding in or out and needs repainting.
+    pub fn is_animating(&self) -> bool {
+        self.queue.visible().iter().any(|n| self.presence(n.expires_ms) < ONE)
     }
 
     /// Screen area every possible card lives in; damaged whenever the set of
@@ -75,10 +106,13 @@ impl Toasts {
             if !card.intersects(&clip) {
                 continue;
             }
-            c.fill_rounded_rect(card.translate(0, 4).outset(2), RADIUS + 3, Color::rgba(0, 0, 0, 52));
-            glass::frost(&mut c, card, RADIUS, Material::Frosted);
-            glass::rim(&mut c, card, RADIUS, 58);
-            c.fill_rect(Rect::new(card.x + 6, card.y + 12, ACCENT_BAR, card.h - 24), theme.accent);
+            // Slide in from the right and fade in; the same on the way out.
+            let presence = self.presence(notice.expires_ms);
+            let card = card.translate((((ONE - presence) as i64 * 44) >> 16) as i32, 0);
+            let fade = to_alpha(presence);
+            glass::shadow(&mut c, card, RADIUS, Material::Standard, ((230 * presence as i64) >> 16) as u32);
+            glass::frost_faded(&mut c, card, RADIUS, Material::Standard, fade);
+            c.fill_rounded_rect(Rect::new(card.x + 6, card.y + 12, ACCENT_BAR, card.h - 24), 2, theme.accent.fade(fade));
 
             let text_x = card.x + 6 + ACCENT_BAR + 12;
             let text_w = card.w - (text_x - card.x) - 14;
@@ -87,7 +121,7 @@ impl Toasts {
                 title.push_str(&alloc::format!("  ×{}", notice.repeats));
             }
             let title = Fonts::BODY_MEDIUM.ellipsize(&title, text_w);
-            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(text_x, card.y + 10, text_w, 20), Align::Left, &title, palette::TEXT);
+            c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(text_x, card.y + 10, text_w, 20), Align::Left, &title, palette::TEXT.fade(fade));
 
             // Two lines of body text; the second is ellipsized.
             let message = notice.message.as_str();
@@ -99,11 +133,24 @@ impl Toasts {
                 split = space;
             }
             let (first, rest) = message.split_at(split);
-            c.draw_text_in(Fonts::SMALL, Rect::new(text_x, card.y + 32, text_w, 18), Align::Left, first.trim_end(), palette::TEXT_DIM);
+            c.draw_text_in(
+                Fonts::SMALL,
+                Rect::new(text_x, card.y + 32, text_w, 18),
+                Align::Left,
+                first.trim_end(),
+                palette::TEXT_DIM.fade(fade),
+            );
             if !rest.trim().is_empty() {
                 let second = Fonts::SMALL.ellipsize(rest.trim(), text_w);
-                c.draw_text_in(Fonts::SMALL, Rect::new(text_x, card.y + 50, text_w, 18), Align::Left, &second, palette::TEXT_DIM);
+                c.draw_text_in(
+                    Fonts::SMALL,
+                    Rect::new(text_x, card.y + 50, text_w, 18),
+                    Align::Left,
+                    &second,
+                    palette::TEXT_DIM.fade(fade),
+                );
             }
+            glass::light(&mut c, card, RADIUS, Material::Standard, Touch { dim: 255 - fade, ..Touch::default() });
         }
     }
 }

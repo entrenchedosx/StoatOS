@@ -5,6 +5,7 @@
 //! parts of the screen changed ([`take_damage`](WindowManager::take_damage));
 //! the desktop compositor repaints only those parts.
 
+pub mod motion;
 pub mod window;
 
 use alloc::boxed::Box;
@@ -12,7 +13,6 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use tiger_gfx::canvas::Canvas;
-use tiger_gfx::color::Color;
 use tiger_gfx::geom::{Point, Rect, Region, Size};
 use tiger_input::{Button, KeyEvent, PointerEvent, PointerKind};
 
@@ -20,7 +20,8 @@ use crate::apps::{App, AppEvent, AppKind, Request};
 use crate::desktop::settings::Settings;
 use crate::ui::cursor::CursorKind;
 use crate::ui::theme::Theme;
-use window::{Edges, Hit, SnapSide, TITLE_HEIGHT, TitleButton, Window, WindowId, WindowState};
+use tiger_gfx::spring::ONE;
+use window::{Edges, Ghost, Hit, SnapSide, TITLE_HEIGHT, TitleButton, Window, WindowId, WindowState};
 
 /// Double-click interval for the title bar (maximise toggle).
 const DOUBLE_CLICK_MS: u64 = 450;
@@ -29,6 +30,8 @@ const MIN_VISIBLE_X: i32 = 120;
 /// Largest frame a window may have: the surface limit the clients negotiate.
 const MAX_FRAME_W: i32 = 1922;
 const MAX_FRAME_H: i32 = 1117;
+/// Most closing windows kept on screen at once; more are simply removed.
+const MAX_GHOSTS: usize = 6;
 /// Pointer distance from the press point before a snapped or maximised window
 /// is pulled out of its state by dragging its title bar.
 const UNSNAP_DRAG: i32 = 6;
@@ -119,6 +122,15 @@ pub struct WindowManager {
     pending_end: Option<(WindowId, u64, bool)>,
     /// Set when anything the taskbar shows (window list, focus, titles) changed.
     tasks_changed: bool,
+    /// Windows that have been closed and are animating away. They own only a
+    /// copy of their last picture, never an application.
+    ghosts: Vec<Ghost>,
+    /// Dock buttons, so a minimising window can travel to its own.
+    dock_targets: Vec<(WindowId, Rect)>,
+    /// Reduced motion: nothing animates.
+    reduce_motion: bool,
+    /// Uptime and position of the last window move, for the light tilt.
+    last_move: Option<(u64, Point)>,
     /// Test-only one-shot: the next native window attachment is refused. Only a
     /// `fault-test-gui-attach` build contains this, and only the desktop's
     /// kernel-side key handler can arm it; no syscall, file or window message
@@ -151,6 +163,10 @@ impl WindowManager {
             desktop_drop: None,
             pending_end: None,
             tasks_changed: false,
+            ghosts: Vec::new(),
+            dock_targets: Vec::new(),
+            reduce_motion: false,
+            last_move: None,
             #[cfg(feature = "fault-test-gui-attach")]
             attach_fault_armed: false,
         }
@@ -163,7 +179,8 @@ impl WindowManager {
 
     /// Heap bytes of every window's backing store, for `/sys/memory`.
     pub fn backing_bytes(&self) -> u64 {
-        self.windows.iter().map(|w| w.backing_bytes() as u64).sum()
+        self.windows.iter().map(|w| w.backing_bytes() as u64).sum::<u64>()
+            + self.ghosts.iter().map(|g| g.backing_bytes() as u64).sum::<u64>()
     }
 
     pub fn focused(&self) -> Option<WindowId> {
@@ -303,7 +320,8 @@ impl WindowManager {
         };
         crate::log::info!("wm", "open window {id} \"{}\" at ({x}, {y}) {}x{}", window.title, frame_size.w, frame_size.h);
         let mut window = window;
-        window.opened_ms = (!env.settings.reduce_motion).then_some(env.now_ms);
+        self.reduce_motion = env.settings.reduce_motion;
+        window.anim.open(self.reduce_motion);
         self.windows.push(window);
         self.tasks_changed = true;
         self.focus_window(id, env);
@@ -323,7 +341,8 @@ impl WindowManager {
         let window = self.windows.remove(index);
         self.tasks_changed = true;
         crate::log::info!("wm", "close window {id} \"{}\"", window.title);
-        self.damage(window.paint_extent());
+        let extent = window.paint_extent();
+        self.damage(extent);
         if self.grab.is_some_and(|g| grab_window(g) == id) {
             // The pointer was captured by a window that no longer exists:
             // release it and drop any snap outline drawn for that drag.
@@ -339,6 +358,17 @@ impl WindowManager {
             if let Some(top) = self.windows.iter().rev().find(|w| !w.is_minimized()).map(|w| w.id) {
                 self.focus_window(top, env);
             }
+        }
+        // The window is gone, but its last picture stays up while it recedes.
+        // `into_ghost` drops the application (releasing its surface and
+        // everything else it owned) and keeps only the compositor's own pixel
+        // copy, so nothing drawn from here on can reach freed state.
+        if !self.reduce_motion && window.is_drawn() && self.ghosts.len() < MAX_GHOSTS {
+            let ghost = window.into_ghost(false);
+            let extent = ghost.extent();
+            self.ghosts.push(ghost);
+            self.damage(extent);
+            crate::log::info!("wm", "window {id} receding ({} closing)", self.ghosts.len());
         }
     }
 
@@ -381,6 +411,14 @@ impl WindowManager {
         window.state = WindowState::Minimized;
         window.hover_button = None;
         window.pressed_button = None;
+        let dock = self
+            .dock_targets
+            .iter()
+            .find(|(w, _)| *w == id)
+            .map(|(_, r)| *r)
+            .unwrap_or_else(|| Rect::new(self.screen.w / 2 - 22, self.screen.bottom() - 54, 44, 44));
+        let window = &mut self.windows[index];
+        window.anim.set_minimized(true, dock, self.reduce_motion);
         let extent = window.paint_extent();
         self.tasks_changed = true;
         crate::log::info!("wm", "minimize window {id}");
@@ -392,12 +430,26 @@ impl WindowManager {
     /// uncovers and tells the client its new size. Returns false (leaving the
     /// window untouched) when the new backing surface cannot be allocated.
     fn place(&mut self, id: WindowId, frame: Rect, state: WindowState, snap: Option<SnapSide>, env: &mut Env) -> bool {
+        self.place_with(id, frame, state, snap, true, env)
+    }
+
+    /// [`place`](Self::place), choosing whether the picture travels to the new
+    /// frame (maximise, snap, restore) or jumps (a window pulled out from under
+    /// the pointer, which must stay with the pointer).
+    fn place_with(&mut self, id: WindowId, frame: Rect, state: WindowState, snap: Option<SnapSide>, animate: bool, env: &mut Env) -> bool {
         let Some(index) = self.index_of(id) else { return false };
+        let reduced = self.reduce_motion;
         let window = &mut self.windows[index];
         let old_extent = window.paint_extent();
+        let (old_frame, shown) = (window.frame, window.visual_frame());
         let resized = window.set_frame(frame);
         if window.frame != frame {
             return false;
+        }
+        if animate && old_frame != frame {
+            window.anim.move_from(old_frame, shown, reduced);
+        } else {
+            window.anim.geo.snap(ONE);
         }
         window.state = state;
         window.snap = snap;
@@ -564,6 +616,7 @@ impl WindowManager {
             let Some(index) = self.index_of(id) else { continue };
             let w = &mut self.windows[index];
             w.state = if w.minimized_from_maximized { WindowState::Maximized } else { WindowState::Normal };
+            w.anim.set_minimized(false, Rect::new(0, 0, 0, 0), self.reduce_motion);
             w.invalidate_all();
             let extent = w.paint_extent();
             crate::log::info!("wm", "restore window {id}");
@@ -585,6 +638,7 @@ impl WindowManager {
         if self.windows[index].is_minimized() {
             let w = &mut self.windows[index];
             w.state = if w.minimized_from_maximized { WindowState::Maximized } else { WindowState::Normal };
+            w.anim.set_minimized(false, Rect::new(0, 0, 0, 0), self.reduce_motion);
             w.invalidate_all();
             crate::log::info!("wm", "restore window {id}");
         }
@@ -609,6 +663,7 @@ impl WindowManager {
         if let Some(old) = old {
             if let Some(i) = self.index_of(old) {
                 self.windows[i].focused = false;
+                self.windows[i].anim.set_focused(false, self.reduce_motion);
                 self.windows[i].invalidate_frame();
             }
             self.deliver_to(old, &AppEvent::FocusChanged(false), env, &mut Vec::new());
@@ -616,6 +671,7 @@ impl WindowManager {
         if let Some(new) = id {
             if let Some(i) = self.index_of(new) {
                 self.windows[i].focused = true;
+                self.windows[i].anim.set_focused(true, self.reduce_motion);
                 self.windows[i].invalidate_all();
             }
             crate::log::info!("wm", "focus window {new}");
@@ -1047,6 +1103,7 @@ impl WindowManager {
             let pull = (w.is_maximized() || w.snap.is_some()).then_some(p);
             self.grab =
                 Some(Grab::Move { window: id, offset: Point::new(p.x - w.frame.x, p.y - w.frame.y), start: w.frame.origin(), pull });
+            self.last_move = None;
         }
     }
 
@@ -1149,7 +1206,7 @@ impl WindowManager {
                                 let size = Size::new(size.w.min(self.work_area.w), size.h.min(self.work_area.h));
                                 let held = ((p.x - old.x) * size.w / old.w.max(1)).clamp(0, size.w - 1);
                                 let frame = Rect::new(p.x - held, old.y, size.w, size.h);
-                                if self.place(window, frame, WindowState::Normal, None, env) {
+                                if self.place_with(window, frame, WindowState::Normal, None, false, env) {
                                     if let Some(i) = self.index_of(window) {
                                         self.windows[i].restore = None;
                                     }
@@ -1162,13 +1219,16 @@ impl WindowManager {
                         }
                     }
                     if pull.is_none() {
-                        self.move_window(window, Point::new(p.x - offset.x, p.y - offset.y));
+                        self.carry(window, offset, true);
+                        self.move_window(window, Point::new(p.x - offset.x, p.y - offset.y), env.now_ms);
                         let target = self.snap_target_at(p);
                         self.set_snap_preview(target);
                     }
                 }
                 if released {
                     self.grab = None;
+                    self.carry(window, offset, false);
+                    self.last_move = None;
                     let landing = self.snap_preview;
                     self.set_snap_preview(None);
                     if let Some((target, _)) = landing {
@@ -1240,7 +1300,23 @@ impl WindowManager {
         }
     }
 
-    fn move_window(&mut self, id: WindowId, desired: Point) {
+    /// Picks a window up (the glass lifts and catches light where it is held)
+    /// or puts it down.
+    fn carry(&mut self, id: WindowId, offset: Point, carried: bool) {
+        let Some(i) = self.index_of(id) else { return };
+        let reduced = self.reduce_motion;
+        let w = &mut self.windows[i];
+        let already = (w.anim.lift.target == ONE) == carried;
+        if already {
+            return;
+        }
+        w.anim.set_carried(carried, reduced);
+        w.grab_local = carried.then_some(offset);
+        let extent = w.paint_extent();
+        self.damage(extent);
+    }
+
+    fn move_window(&mut self, id: WindowId, desired: Point, now_ms: u64) {
         let Some(i) = self.index_of(id) else { return };
         let work = self.work_area;
         let w = &mut self.windows[i];
@@ -1251,7 +1327,16 @@ impl WindowManager {
             return;
         }
         let old = w.paint_extent();
+        let before = w.frame.origin();
         w.set_frame(Rect::new(x, y, w.frame.w, w.frame.h));
+        // Speed of the carry, smoothed: it only tilts the light.
+        if let Some((at, _)) = self.last_move {
+            let dt = now_ms.saturating_sub(at).clamp(4, 200) as i32;
+            let v = ((x - before.x) * 1000 / dt, (y - before.y) * 1000 / dt);
+            let (ox, oy) = w.anim.velocity;
+            w.anim.velocity = ((ox * 3 + v.0) / 4, (oy * 3 + v.1) / 4);
+        }
+        self.last_move = Some((now_ms, Point::new(x, y)));
         let new = w.paint_extent();
         self.damage(old);
         self.damage(new);
@@ -1300,25 +1385,36 @@ impl WindowManager {
     pub fn update(&mut self, env: &mut Env, actions: &mut Vec<SystemAction>) {
         let now = env.now_ms;
         self.clock_ms = now;
-        // Open animation: repaint each animating window until it has finished.
-        // Time-based, so a slow frame shortens the animation instead of
-        // stretching it; nothing here waits, and input is handled as usual.
+        self.reduce_motion = env.settings.reduce_motion;
+        // Motion: every window's springs advance by the real time since the
+        // last frame (see `motion`), so a slow frame covers more of the curve
+        // instead of stretching it. A window that moved, or just stopped moving,
+        // has the area it covered before and after repainted.
         let mut animating: Vec<Rect> = Vec::new();
         for w in &mut self.windows {
-            if let Some(start) = w.opened_ms {
-                w.anim_frames += 1;
-                if now.saturating_sub(start) >= window::OPEN_ANIMATION_MS {
-                    crate::log::info!(
-                        "wm",
-                        "window {} open animation: {} frame(s) in {} ms",
-                        w.id,
-                        w.anim_frames,
-                        now.saturating_sub(start)
-                    );
-                    w.opened_ms = None;
+            let before = w.paint_extent();
+            let was_moving = w.anim_frames > 0;
+            let moving = w.anim.step(now);
+            if moving || was_moving {
+                animating.push(before.union(&w.paint_extent()));
+                if moving {
+                    w.anim_frames += 1;
+                } else {
+                    crate::log::info!("wm", "window {} motion settled after {} frame(s)", w.id, w.anim_frames);
+                    w.anim_frames = 0;
                 }
-                animating.push(w.paint_extent());
             }
+        }
+        // Closing windows recede, then are released.
+        for ghost in &mut self.ghosts {
+            let before = ghost.extent();
+            ghost.anim.step(now);
+            animating.push(before.union(&ghost.extent()));
+        }
+        let before = self.ghosts.len();
+        self.ghosts.retain(|g| !g.anim.closed());
+        if self.ghosts.len() != before {
+            crate::log::info!("wm", "{} closing window(s) released", before - self.ghosts.len());
         }
         for extent in animating {
             self.damage(extent);
@@ -1355,6 +1451,18 @@ impl WindowManager {
         }
     }
 
+    /// Records where each window's dock button is, so a minimising window can
+    /// travel to it and a restored one come back from it.
+    pub fn set_dock_targets(&mut self, targets: &[(WindowId, Rect)]) {
+        self.dock_targets.clear();
+        self.dock_targets.extend_from_slice(targets);
+    }
+
+    /// Reduced motion changed (Settings).
+    pub fn set_reduce_motion(&mut self, on: bool) {
+        self.reduce_motion = on;
+    }
+
     /// Composites all windows into `canvas`, limited to `clip`.
     pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
         for w in &self.windows {
@@ -1362,12 +1470,23 @@ impl WindowManager {
                 w.paint(canvas, clip, theme, self.clock_ms);
             }
         }
+        // A window travelling to or from the dock stays in front of the others
+        // for the whole trip, whichever window took focus when it left.
+        for w in &self.windows {
+            if w.is_minimized() && w.is_drawn() {
+                w.paint(canvas, clip, theme, self.clock_ms);
+            }
+        }
+        for ghost in &self.ghosts {
+            ghost.paint(canvas, clip);
+        }
         if let Some((_, rect)) = self.snap_preview
             && rect.intersects(&clip)
         {
             let area = Rect::new(rect.x + 6, rect.y + 6, rect.w - 12, rect.h - 12);
-            canvas.fill_rounded_rect(area, 12, Color::rgba(120, 170, 255, 46));
-            canvas.stroke_rounded_rect(area, 12, 2, Color::rgba(150, 190, 255, 150));
+            crate::ui::glass::frost_faded(canvas, area, 14, crate::ui::glass::Material::Clear, 200);
+            canvas.stroke_rounded_rect(area, 14, 2, theme.accent.with_alpha(150));
+            crate::ui::glass::light(canvas, area, 14, crate::ui::glass::Material::Clear, crate::ui::glass::Touch::default());
         }
     }
 }
