@@ -400,7 +400,9 @@ New permanent instruments (no behaviour change when nothing is measured):
 
 The paint means divide by **frames that painted**, including frames a
 preemption cut short — those frames still did the work, and `FRAME_COUNT`
-deliberately excludes them.
+deliberately excludes them. `cargo xtask perf` now copies the last `paint:` and
+`liquid:` lines into `perf.txt`, so the attribution travels with the numbers it
+explains.
 
 ## The frame, attributed
 
@@ -417,6 +419,22 @@ windows, six application launches and closes, one drag/animation workload.
 Present is not the problem. The framebuffer copy is already row-wise `memcpy`
 into video memory with one `sfence` per rectangle; on this machine it is a
 rounding error in the frame.
+
+The final run, with the divisor counting every painted frame, reports a coherent
+absolute split — the stages add up to the frame:
+
+| Per painted frame | Value |
+|---|---:|
+| Frame mean (median of one-second windows) | 51.2 ms |
+| **Paint, all stages** | **52.6 ms** |
+| — windows | 45.9 ms (shadow 3.2, glass 22.3, content 7.5, light 1.6) |
+| — shell chrome | 5.5 ms |
+| — backdrop | 1.3 ms |
+
+The first publication of these counters divided by `FRAME_COUNT`, which excludes
+preempted frames while the paint time still includes them; that inflated the
+per-frame figures without changing any share. The divisor is now every frame
+that painted.
 
 Inside paint (cumulative sums over the session, shares are what is meaningful):
 
