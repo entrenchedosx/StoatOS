@@ -1058,10 +1058,24 @@ cause.
 - `cargo xtask ctest --tcg --mem 1024`: PASS, 63 checks.
 - `cargo xtask nettest --tcg --mem 1024`: PASS.
 - `cargo xtask dnstest --tcg --mem 1024`: PASS, 29 checks.
+- `cargo xtask smoke02 --tcg --mem 1024`: PASS, 150 checks.
+- `cargo xtask gui-fault --tcg --mem 1024`: PASS, 47 checks.
+- `cargo xtask disk-fault --tcg --mem 1024`: PASS, 151 checks.
+- `cargo xtask diskfull --tcg --mem 1024`: PASS, 30 checks.
+- `cargo xtask ux --tcg --mem 1024`: PASS, 135 checks.
+- `cargo xtask interactions --tcg --mem 1024`: PASS, 114 checks.
+- `cargo xtask apps --tcg --mem 1024`: PASS, 52 checks.
+- `cargo xtask bootlimit --tcg --mem 1024`: **FAIL, 1 of 7 checks.** The
+  documented 3,327 KiB initramfs at the 128 MiB limit panicked in Limine's
+  high-memory allocator. The 512 MiB control and damaged-member checks still
+  passed. The kernel boot ELF was not changed in Phase 13, so this is recorded
+  as an unresolved boot-memory boundary rather than attributed to the test
+  addition. Do not raise `MODULE_BUDGET_KIB` or weaken the assertion to turn
+  this into a pass.
 
-Not run in Phase 13: bootlimit, UX, interactions, applications, SDK/native
-runtimes, thread/worker fault injection, MSI-X/DMA hostile fixtures, physical
-hardware and physical NMI/hot-plug. Those gaps are not passes.
+Not run in Phase 13: SDK/native runtimes, thread/worker fault injection,
+MSI-X/DMA hostile fixtures, physical hardware and physical NMI/hot-plug. Those
+gaps are not passes.
 
 ## Current SMP safety restriction
 
