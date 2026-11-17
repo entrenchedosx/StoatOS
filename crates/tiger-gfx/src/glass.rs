@@ -58,27 +58,35 @@ impl GlassParams {
     }
 }
 
-/// Reusable grid memory for [`Canvas::frost`].
+/// Largest number of per-pixel records the refractive pass keeps for one
+/// surface (see [`crate::liquid`]). 4 bytes each, so 768 KiB at most.
+pub const MAX_BAND: usize = 196_608;
+
+/// Reusable grid memory for [`Canvas::frost`] and [`Canvas::liquid`].
 #[derive(Default)]
 pub struct GlassScratch {
-    a: Vec<u32>,
-    b: Vec<u32>,
+    pub(crate) a: Vec<u32>,
+    pub(crate) b: Vec<u32>,
+    /// Per-pixel results of the refracting rim, kept apart from the canvas so
+    /// the lens always reads untouched backdrop pixels.
+    pub(crate) band: Vec<u32>,
 }
 
 impl GlassScratch {
     pub const fn new() -> Self {
-        Self { a: Vec::new(), b: Vec::new() }
+        Self { a: Vec::new(), b: Vec::new(), band: Vec::new() }
     }
 
     /// Bytes currently held.
     pub fn bytes(&self) -> usize {
-        (self.a.capacity() + self.b.capacity()) * 4
+        (self.a.capacity() + self.b.capacity() + self.band.capacity()) * 4
     }
 
     /// Frees the buffers (e.g. when switching to a lighter quality tier).
     pub fn release(&mut self) {
         self.a = Vec::new();
         self.b = Vec::new();
+        self.band = Vec::new();
     }
 
     fn prepare(&mut self, cells: usize) -> bool {
@@ -91,16 +99,137 @@ impl GlassScratch {
         }
         true
     }
+
+    /// Makes room for `records` band entries. Returns false when the memory
+    /// cannot be had, in which case the caller falls back to plain frost.
+    #[allow(dead_code)]
+    pub(crate) fn prepare_band(&mut self, records: usize) -> bool {
+        self.band.clear();
+        records <= MAX_BAND && self.band.try_reserve(records).is_ok()
+    }
 }
 
 #[inline]
-fn channels(p: u32) -> (u32, u32, u32) {
+pub(crate) fn channels(p: u32) -> (u32, u32, u32) {
     ((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF)
 }
 
 #[inline]
-fn pack(r: u32, g: u32, b: u32) -> u32 {
+pub(crate) fn pack(r: u32, g: u32, b: u32) -> u32 {
     r << 16 | g << 8 | b
+}
+
+/// Placement of the blurred backdrop grid built by [`build_grid`]: its cell
+/// size is `1 << shift` pixels and cell `(0, 0)` covers buffer pixel
+/// `(cx0 << shift, cy0 << shift)`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Grid {
+    pub shift: u32,
+    pub cx0: i32,
+    pub cy0: i32,
+    pub gw: usize,
+    pub gh: usize,
+}
+
+/// Samples the backdrop below `dest` into a coarse grid, blurs it and applies
+/// the saturation and adaptive tint of `params`; the finished grid is left in
+/// `scratch.a`. `readable` is the part of the buffer that may be sampled.
+pub(crate) fn build_grid(
+    pixels: &[u32],
+    stride: usize,
+    dest: Rect,
+    readable: Rect,
+    params: &GlassParams,
+    scratch: &mut GlassScratch,
+) -> Option<Grid> {
+    let reach_cells = params.radius * params.passes as i32 + 1;
+
+    // Pick the finest grid that fits the memory cap.
+    let mut shift = params.shift;
+    let (mut cx0, mut cy0, mut gw, mut gh);
+    loop {
+        cx0 = (dest.x >> shift) - reach_cells;
+        cy0 = (dest.y >> shift) - reach_cells;
+        let cx1 = ((dest.right() - 1) >> shift) + reach_cells + 1;
+        let cy1 = ((dest.bottom() - 1) >> shift) + reach_cells + 1;
+        gw = (cx1 - cx0) as usize;
+        gh = (cy1 - cy0) as usize;
+        if gw * gh <= MAX_CELLS || shift >= 6 {
+            break;
+        }
+        shift += 1;
+    }
+    if gw * gh > MAX_CELLS || !scratch.prepare(gw * gh) {
+        return None;
+    }
+
+    // 1. Average the backdrop into cells (every second pixel).
+    for gy in 0..gh {
+        let py0 = ((cy0 + gy as i32) << shift).clamp(readable.y, readable.bottom() - 1);
+        let py1 = (((cy0 + gy as i32 + 1) << shift) - 1).clamp(py0, readable.bottom() - 1);
+        for gx in 0..gw {
+            let px0 = ((cx0 + gx as i32) << shift).clamp(readable.x, readable.right() - 1);
+            let px1 = (((cx0 + gx as i32 + 1) << shift) - 1).clamp(px0, readable.right() - 1);
+            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+            let mut y = py0;
+            while y <= py1 {
+                let row = y as usize * stride;
+                let mut x = px0;
+                while x <= px1 {
+                    let (pr, pg, pb) = channels(pixels[row + x as usize]);
+                    r += pr;
+                    g += pg;
+                    b += pb;
+                    n += 1;
+                    x += 2;
+                }
+                y += 2;
+            }
+            scratch.a[gy * gw + gx] = pack(r / n, g / n, b / n);
+        }
+    }
+
+    // 2. Blur the grid: horizontal then vertical, `passes` times.
+    if params.radius > 0 {
+        for _ in 0..params.passes {
+            box_blur(&scratch.a, &mut scratch.b, gw, gh, params.radius, true);
+            box_blur(&scratch.b, &mut scratch.a, gw, gh, params.radius, false);
+        }
+    }
+
+    // 3. Saturate and tint at grid resolution: the colour of a cell is final
+    // before it is spread over 16 or 64 pixels, so the per-pixel loop that
+    // follows is only an interpolation.
+    for cell_color in scratch.a[..gw * gh].iter_mut() {
+        let (r, g, b) = channels(*cell_color);
+        let (r, g, b) = treat(r, g, b, params, 255);
+        *cell_color = pack(r, g, b);
+    }
+    Some(Grid { shift, cx0, cy0, gw, gh })
+}
+
+/// Saturation and luminance-adaptive tint of one colour. `clarity` (0-255)
+/// scales how much of the tint is kept: the refracting rim of a surface is
+/// clearer than its body.
+#[inline]
+pub(crate) fn treat(mut r: u32, mut g: u32, mut b: u32, params: &GlassParams, clarity: u32) -> (u32, u32, u32) {
+    let luma = (r * 77 + g * 150 + b * 29) >> 8;
+    if params.saturation != 256 {
+        let s = params.saturation as i32;
+        let boost = |c: u32| (luma as i32 + (((c as i32 - luma as i32) * s) >> 8)).clamp(0, 255) as u32;
+        r = boost(r);
+        g = boost(g);
+        b = boost(b);
+    }
+    let base = params.tint.a() as u32;
+    let ta = (base + ((luma.saturating_sub(96) * params.adapt as u32) >> 8)).min(params.max_tint as u32).min(255);
+    let ta = if clarity >= 255 { ta } else { ta * clarity / 255 };
+    let ia = 255 - ta;
+    (
+        div255(r * ia + params.tint.r() as u32 * ta),
+        div255(g * ia + params.tint.g() as u32 * ta),
+        div255(b * ia + params.tint.b() as u32 * ta),
+    )
 }
 
 /// Blurs `src` into `dst` along rows (`horizontal`) or columns with a box of
@@ -147,82 +276,13 @@ impl Canvas<'_> {
             return;
         }
         let shape = rect.translate(origin.x, origin.y);
-        let reach_cells = params.radius * params.passes as i32 + 1;
-
-        // Pick the finest grid that fits the memory cap.
-        let mut shift = params.shift;
-        let (mut cx0, mut cy0, mut gw, mut gh);
-        loop {
-            cx0 = (dest.x >> shift) - reach_cells;
-            cy0 = (dest.y >> shift) - reach_cells;
-            let cx1 = ((dest.right() - 1) >> shift) + reach_cells + 1;
-            let cy1 = ((dest.bottom() - 1) >> shift) + reach_cells + 1;
-            gw = (cx1 - cx0) as usize;
-            gh = (cy1 - cy0) as usize;
-            if gw * gh <= MAX_CELLS || shift >= 6 {
-                break;
-            }
-            shift += 1;
-        }
-        if gw * gh > MAX_CELLS || !scratch.prepare(gw * gh) {
-            return;
-        }
         let pixels = self.raw_pixels();
-
-        // 1. Average the backdrop into cells (every second pixel).
+        let Some(Grid { shift, cx0, cy0, gw, gh }) = build_grid(pixels, stride, dest, readable, params, scratch) else {
+            return;
+        };
         let cell = 1i32 << shift;
-        for gy in 0..gh {
-            let py0 = ((cy0 + gy as i32) << shift).clamp(readable.y, readable.bottom() - 1);
-            let py1 = (((cy0 + gy as i32 + 1) << shift) - 1).clamp(py0, readable.bottom() - 1);
-            for gx in 0..gw {
-                let px0 = ((cx0 + gx as i32) << shift).clamp(readable.x, readable.right() - 1);
-                let px1 = (((cx0 + gx as i32 + 1) << shift) - 1).clamp(px0, readable.right() - 1);
-                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-                let mut y = py0;
-                while y <= py1 {
-                    let row = y as usize * stride;
-                    let mut x = px0;
-                    while x <= px1 {
-                        let (pr, pg, pb) = channels(pixels[row + x as usize]);
-                        r += pr;
-                        g += pg;
-                        b += pb;
-                        n += 1;
-                        x += 2;
-                    }
-                    y += 2;
-                }
-                scratch.a[gy * gw + gx] = pack(r / n, g / n, b / n);
-            }
-        }
 
-        // 2. Blur the grid: horizontal then vertical, `passes` times.
-        for _ in 0..params.passes {
-            box_blur(&scratch.a, &mut scratch.b, gw, gh, params.radius, true);
-            box_blur(&scratch.b, &mut scratch.a, gw, gh, params.radius, false);
-        }
-
-        // 3. Saturate and tint at grid resolution: the colour of a cell is final
-        // before it is spread over 16 or 64 pixels, so the per-pixel loop below
-        // is only an interpolation.
-        let tint = (params.tint.r() as u32, params.tint.g() as u32, params.tint.b() as u32);
-        let base_alpha = params.tint.a() as u32;
-        for cell_color in scratch.a[..gw * gh].iter_mut() {
-            let (mut r, mut g, mut b) = channels(*cell_color);
-            let luma = (r * 77 + g * 150 + b * 29) >> 8;
-            if params.saturation != 256 {
-                let s = params.saturation as i32;
-                let boost = |c: u32| (luma as i32 + (((c as i32 - luma as i32) * s) >> 8)).clamp(0, 255) as u32;
-                r = boost(r);
-                g = boost(g);
-                b = boost(b);
-            }
-            let ta = (base_alpha + ((luma.saturating_sub(96) * params.adapt as u32) >> 8)).min(params.max_tint as u32).min(255);
-            let ia = 255 - ta;
-            *cell_color = pack(div255(r * ia + tint.0 * ta), div255(g * ia + tint.1 * ta), div255(b * ia + tint.2 * ta));
-        }
-
-        // 4. Upsample bilinearly and write. Each destination row first blends the
+        // Upsample bilinearly and write. Each destination row first blends the
         // two grid rows it lies between (into `scratch.b`), then every pixel
         // blends two entries of that row. Colours are blended two channels at a
         // time (red and blue together, green alone).
@@ -265,7 +325,7 @@ impl Canvas<'_> {
 
 /// Blends two `0x00RRGGBB` colours: `a * (256 - f) + b * f`, shifted back.
 #[inline]
-fn lerp_packed(a: u32, b: u32, f: u32) -> u32 {
+pub(crate) fn lerp_packed(a: u32, b: u32, f: u32) -> u32 {
     let rb = ((a & 0x00FF_00FF) * (256 - f) + (b & 0x00FF_00FF) * f) >> 8 & 0x00FF_00FF;
     let g = ((a & 0x0000_FF00) * (256 - f) + (b & 0x0000_FF00) * f) >> 8 & 0x0000_FF00;
     rb | g
