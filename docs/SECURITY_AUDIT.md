@@ -865,13 +865,13 @@ The trusted `smp-mem-test` fixture was strengthened so it can actually distingui
 - The accessor warms a writable translation, records its CPU, and verifies the warm-up itself did not fault.
 - The test waits for unrelated boot-time SMP processes to finish; a context switch to another address space would otherwise flush the accessor for the wrong reason.
 - The accessor is not timer-preempted while it performs the cross-CPU check. This exemption is limited to the exact trusted `smp-mem-test` task names; ordinary processes, forks, applications and kernel workers retain normal preemption and CPU-0 containment.
-- The accessor and revoker must be CPU-stable and distinct. Both RW→RO and RW→RX are checked.
+- The accessor and revoker must be CPU-stable and distinct. RW→RO, RW→RX, RW→PROT_NONE and a true present→unmapped transition are checked. The unmapped mode removes the VMA and re-maps a fresh fixed page from the SIGSEGV handler; a lazy `MADV_DONTNEED` access is deliberately not used because the VMA would legitimately demand-page a fresh frame.
 
 **Negative control:** a disposable kernel build made `shootdown` return zero without sending any request. With the same quiet window and accessor residency, the fixture printed `TLB FAIL no fault`, proving it observes a stale writable translation when no remote invalidation occurs. Evidence: `build/validation/phase11-tlb-negative-final-serial.log`; the harness timed out waiting for a PASS, which is the expected negative result. The bypass was removed before commit.
 
-**Positive:** with the real barrier, `TLB PASS cross-CPU RW->RO fault` and `TLB PASS cross-CPU RW->RX fault` occurred on the same run (`build/validation/phase11-tlb-positive-final.log`), and the full SMP gate passed 6/6 (`build/validation/phase11-smp-matrix-final.log`).
+**Positive:** with the real barrier, `TLB PASS cross-CPU RW->RO fault`, `RW->RX fault`, `RW->NONE fault` and `unmapped fault` occurred on the same focused run (`build/validation/phase11-tlb-unmapped-positive2.log`), and the full SMP gate passed 6/6 (`build/validation/phase11-smp-matrix4.log`). The test extension is commit `60faba1`.
 
-**Still open:** the direct permission path is now verified for two transitions, but the fixture does not cover `PROT_NONE`, present→unmapped, frame replacement, COW, shared-memory detachment, file-backed mapping invalidation, or concurrent process exit. Deferred file-backed `mmap` completion and COW paths have not received the same isolated negative control. **TIG-SEC-002 is therefore not fully resolved.**
+**Still open:** the direct permission/removal path is now verified for four transitions, but the fixture does not cover frame replacement, COW, shared-memory detachment, file-backed mapping invalidation, mapping destruction during a concurrent thread exit, or concurrent process exit. Deferred file-backed `mmap` completion and COW paths have not received the same isolated negative control. **TIG-SEC-002 is therefore not fully resolved.**
 
 ### Test correction
 
@@ -883,9 +883,10 @@ The earlier Phase 10 fixture passed when the post-syscall barrier was disabled b
 |---|---|
 | `cargo fmt --all -- --check` | PASS |
 | `cargo check -p tiger-kernel --target x86_64-unknown-none` | PASS |
-| Focused `q35-smp2-user` with real barrier | PASS 1/1; RW→RO and RW→RX |
+| Focused `q35-smp2-user` with real barrier | PASS 1/1; RW→RO, RW→RX, RW→PROT_NONE and true unmap |
 | Focused negative control (temporary all-shootdowns-zero build) | EXPECTED FAIL: `TLB FAIL no fault`; harness timed out waiting for PASS |
 | `cargo xtask smp --tcg --mem 1024` | PASS 6/6 |
+| Focused unmapped/protection fixture | PASS; all four modes printed PASS |
 | `cargo xtask test` | PASS: 563 host tests, 0 failures |
 | `cargo xtask ctest --tcg --mem 1024` | PASS: 63 checks, 0 failures, two boots |
 | `cargo xtask nettest --tcg --mem 1024` | PASS: 8 checks, 0 failures |
@@ -918,9 +919,9 @@ shootdown self-deadlock and added a direct live-mapping barrier. Phase 11 found
 and fixed an NMI EOI/logging safety defect, and made the cross-CPU fixture
 discriminating with a controlled negative run: RW→RO and RW→RX now pass with
 the barrier, while disabling all remote shootdowns produces `TLB FAIL no
-fault`. That verifies the direct permission path, but not `PROT_NONE`, unmap,
-frame replacement, COW, shared-memory detach, file-backed invalidation or
-concurrent exit; TIG-SEC-002 therefore remains **unresolved** overall. The
+fault`. That verifies RW→RO, RW→RX, RW→PROT_NONE and true unmap, but not frame
+replacement, COW, shared-memory detach, file-backed invalidation or concurrent
+exit; TIG-SEC-002 therefore remains **unresolved** overall. The
 NMI mechanism has not been validated against physical hardware NMIs or CPU
 hot-plug. Free host space was approximately 17 GiB after the generated image
 cleanup and final checks; broad fuzzing and the remaining full-system suites
