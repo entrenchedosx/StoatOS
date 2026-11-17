@@ -900,6 +900,72 @@ The earlier Phase 10 fixture passed when the post-syscall barrier was disabled b
 
 Not run in this pass: bootlimit, UX, interactions, applications, SDK/native runtimes, thread/worker fault injection, MSI-X/DMA malformed fixtures, high-memory DMA, and physical hardware. Those gaps are not passes. The historical SMP corruption remains unattributed. Host space was approximately 15 GiB free after validation-artifact pruning.
 
+## Phase 12 — measured page-scoped invalidation and performance baseline
+
+**No new security defect was confirmed in this phase.** The changes below are
+a correctness-preserving reduction in invalidation work plus test and lint
+cleanup; they do not close TIG-SEC-002 or attribute the historical SMP
+corruption. The measurement record is `docs/PERFORMANCE_BASELINE.md`.
+
+### Scope change
+
+Single-page `mprotect`, `munmap` and `MADVISE(DONTNEED)` calls publish the
+changed virtual address to the post-syscall barrier. A remote CPU then executes
+`invlpg` for that page instead of reloading CR3. The local and NMI paths make
+the same distinction. Multi-page ranges, `mmap`/fixed replacement, GUI surface
+operations, process teardown, address-space destruction and deferred-frame
+reclamation keep the full-address-space barrier.
+
+This is valid only because the syscall changes one leaf in an existing page
+table. `user::free_pages` does not free intermediate page-table frames, so a
+one-page invalidation cannot leave other virtual addresses covered by a freed
+table. TigerOS does not enable PCID, and a CPU switching to the changed address
+space reloads CR3. The full barrier remains the default for any path that can
+touch more than the named page or whose page list is not carried to the
+post-syscall site.
+
+New `/sys/cpu` counters expose `tlb_page_shootdowns`,
+`tlb_full_shootdowns` and `tlb_remote_targets`. They count work; they are not a
+latency measurement.
+
+### Verification
+
+- `cargo fmt --all -- --check`: PASS.
+- `cargo xtask lint`: PASS (kernel, legacy desktop, userspace and host gates).
+- Focused `q35-smp2-user`, normal build: PASS with all four revocation modes.
+- Full SMP matrix: PASS 6/6.
+- Full hardware matrix: PASS 14/14, including 4-vCPU workloads.
+- Timer barrier suppressed, page invalidation enabled: all four revocation
+  modes PASS. This prevents the periodic full flush from masking the page path.
+- Timer barrier suppressed and page invalidation suppressed: the fixture fails
+  at `RW->NONE` with `TLB FAIL no fault`. RW→RO and RW→RX still passed in that
+  deliberately disabled build; the partial negative is recorded as partial,
+  not as a clean per-mode proof.
+- All-shootdown negative control from Phase 11 still fails with
+  `TLB FAIL no fault`.
+
+**First-run failure:** the first page-specific negative build passed because
+the timer's full shootdown masked the missing operation. The control was
+repeated with the timer barrier suppressed; the corrected experiment exposed
+the failure above. That was a test-control defect, not a kernel regression.
+
+### Performance
+
+TCG desktop measurements are inconclusive: boot and frame composition were
+flat or worse, Notes and Alt+Tab medians improved, and several application
+launches regressed. No speedup is claimed. The mechanism is a verified
+reduction from a CR3 reload to `invlpg` for one-page changes; latency and
+throughput on physical hardware remain unmeasured.
+
+### Still open
+
+TIG-SEC-002 remains open for COW replacement, file-backed invalidation,
+deferred completion, shared-memory detachment, fixed replacement and
+concurrent thread/process teardown. The historical SMP corruption remains
+unattributed. NMI behavior on physical hardware, physical hot-plug, thread
+lifetime fault injection, MSI-X/DMA malformed fixtures and high-memory DMA
+were not added in this phase.
+
 ## Current SMP safety restriction
 
 Only the exact trusted initramfs paths `/bin/smp-test.elf`,
@@ -930,6 +996,8 @@ fault`. That verifies RW→RO, RW→RX, RW→PROT_NONE and true unmap, but not f
 replacement, COW, shared-memory detach, file-backed invalidation or concurrent
 exit; TIG-SEC-002 therefore remains **unresolved** overall. The
 NMI mechanism has not been validated against physical hardware NMIs or CPU
-hot-plug. Free host space was approximately 17 GiB after the generated image
-cleanup and final checks; broad fuzzing and the remaining full-system suites
-were not executed in this pass.
+hot-plug. Phase 12 validated page-scoped invalidation for one-page changes and
+made the lint gates clean, but did not close TIG-SEC-002 and did not produce a
+reliable performance speedup. Free host space was approximately 14 GiB after
+the final validation campaign; broad fuzzing and the remaining full-system
+suites were not executed in this pass.
