@@ -1,5 +1,9 @@
 # TigerGlass
 
+> **Superseded.** The frosted-glass pass described below is now the *body* of a surface in a larger system with lensing
+> rims, lighting, elevation and spring motion: see [LIQUID_GLASS.md](LIQUID_GLASS.md). The measurements, materials and
+> the "NOT IMPLEMENTED" list below describe the previous implementation (commit `3758f3f` era) and are kept as history.
+
 TigerGlass is the desktop's material system: surfaces that frost what is really behind them. This page says what is
 implemented, how it works, what it costs (measured), and what is **not** done. Status words: **IMPLEMENTED AND VISUALLY
 VERIFIED** (I looked at real QEMU screenshots), **IMPLEMENTED BUT VISUALLY UNVERIFIED**, **PARTIAL**, **NOT IMPLEMENTED**.
