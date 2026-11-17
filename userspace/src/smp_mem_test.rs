@@ -51,6 +51,10 @@ static TLB_WARM_FAULT: AtomicU32 = AtomicU32::new(0);
 /// The signal handler must re-map a fresh page, because mprotect cannot repair
 /// an address that is no longer covered by a VMA.
 static TLB_UNMAPPED_MODE: AtomicU32 = AtomicU32::new(0);
+/// The current mode replaces the leaf with a fresh MAP_FIXED page. The
+/// accessor must land its store in the new frame; a stale translation would
+/// write the old frame and leave the new page untouched.
+static TLB_REPLACE_MODE: AtomicU32 = AtomicU32::new(0);
 static TLB_PHASE: AtomicU32 = AtomicU32::new(0);
 static TLB_ROLE: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
 static PARK_CPU: [AtomicUsize; THREADS] = [const { AtomicUsize::new(usize::MAX) }; THREADS];
@@ -111,7 +115,11 @@ unsafe extern "C" fn tlb_segv(_signal: i32) {
     let addr = TLB_PAGE.load(Ordering::Acquire);
     // SAFETY: the page remains owned by the main thread until this test joins.
     unsafe {
-        if TLB_UNMAPPED_MODE.load(Ordering::Acquire) != 0 {
+        if TLB_REPLACE_MODE.load(Ordering::Acquire) != 0 {
+            // A fixed replacement clears the old leaf; a fault is expected and
+            // the handler installs a fresh page so the worker can retry.
+            let _ = map_fixed_rw(addr);
+        } else if TLB_UNMAPPED_MODE.load(Ordering::Acquire) != 0 {
             let _ = map_fixed_rw(addr);
         } else {
             let _ = tiger_rt::syscall(MPROTECT, addr, 4096, 3, 0);
@@ -242,9 +250,13 @@ fn tlb_revocation_test() -> bool {
     // is included because an executable mapping is a separate W^X transition,
     // and the last mode removes the VMA entirely.
     let mut generation = 0u32;
-    for (target_prot, unmap, label) in
-        [(1usize, false, "RW->RO"), (5usize, false, "RW->RX"), (0usize, false, "RW->NONE"), (0usize, true, "RW->unmapped")]
-    {
+    for (target_prot, unmap, replace, label) in [
+        (1usize, false, false, "RW->RO"),
+        (5usize, false, false, "RW->RX"),
+        (0usize, false, false, "RW->NONE"),
+        (0usize, true, false, "RW->unmapped"),
+        (0usize, false, true, "fixed replacement"),
+    ] {
         let mut mode_passed = false;
         let mut stale = false;
         for _attempt in 1..=5u32 {
@@ -263,6 +275,7 @@ fn tlb_revocation_test() -> bool {
             TLB_HANDLED.store(0, Ordering::Release);
             TLB_WARM_FAULT.store(0, Ordering::Release);
             TLB_UNMAPPED_MODE.store(u32::from(unmap), Ordering::Release);
+            TLB_REPLACE_MODE.store(u32::from(replace), Ordering::Release);
             TLB_MPROTECT_OK.store(0, Ordering::Release);
             TLB_ACCESSOR_CHOSEN.store(0, Ordering::Release);
             TLB_REVOKER_CPU.store(usize::MAX, Ordering::Release);
@@ -278,7 +291,19 @@ fn tlb_revocation_test() -> bool {
                 break;
             }
             let before = tiger_rt::cpu_index();
-            let result = if unmap {
+            let result = if replace {
+                // A fixed anonymous mapping replaces the VMA and installs a new
+                // zeroed frame. This is the frame-replacement case: the old PTE
+                // must not survive on the accessor CPU.
+                // SAFETY: the fixed address belongs to this test reservation;
+                // the kernel validates the fixed mapping.
+                let mapped = unsafe { map_fixed_rw(address) };
+                if mapped != address as i64 {
+                    tiger_rt::print("smp-mem-test: TLB FAIL fixed-map\n");
+                    break;
+                }
+                mapped
+            } else if unmap {
                 // A real present->unmapped transition removes the VMA. The
                 // signal handler installs a fresh fixed page so the retried
                 // store can complete; a stale accessor instead writes the old
@@ -294,7 +319,8 @@ fn tlb_revocation_test() -> bool {
             let after = tiger_rt::cpu_index();
             let revoker_cpu = if before == after { before } else { usize::MAX };
             TLB_REVOKER_CPU.store(revoker_cpu, Ordering::Release);
-            TLB_MPROTECT_OK.store((result == 0) as u32, Ordering::Release);
+            let completed = if replace { result == address as i64 } else { result == 0 };
+            TLB_MPROTECT_OK.store(completed as u32, Ordering::Release);
             TLB_REVOKED.store(generation, Ordering::Release);
             let wait = tiger_rt::time_ms().saturating_add(2_000);
             while TLB_ACCESSOR_DONE.load(Ordering::Acquire) != generation && tiger_rt::time_ms() < wait {
@@ -325,7 +351,19 @@ fn tlb_revocation_test() -> bool {
                 tiger_rt::print("smp-mem-test: TLB FAIL warm-up fault\n");
                 break;
             }
-            if TLB_HANDLED.load(Ordering::Acquire) != 0 {
+            if replace {
+                // The new page must contain the accessor's marker. If the
+                // accessor wrote through a stale translation, its store landed
+                // in the old frame and this fresh page remains zero.
+                // SAFETY: the mapping is live and owned by this test until the
+                // final unmap/drop.
+                let observed = unsafe { (address as *const u8).read_volatile() };
+                if observed == 0x5a {
+                    mode_passed = true;
+                } else {
+                    stale = true;
+                }
+            } else if TLB_HANDLED.load(Ordering::Acquire) != 0 {
                 mode_passed = true;
             } else {
                 // The accessor's write succeeded without a fault after a
@@ -346,12 +384,69 @@ fn tlb_revocation_test() -> bool {
             "RW->RO" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RO fault\n"),
             "RW->RX" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->RX fault\n"),
             "RW->NONE" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU RW->NONE fault\n"),
+            "fixed replacement" => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU fixed replacement\n"),
             _ => tiger_rt::print("smp-mem-test: TLB PASS cross-CPU unmapped fault\n"),
         }
     }
+    TLB_REPLACE_MODE.store(0, Ordering::Release);
     TLB_STOP.store(1, Ordering::Release);
     TLB_PHASE.store(2, Ordering::Release);
+    if passed {
+        let samples = tlb_barrier_cycles(address);
+        print_tlb_benchmark(&samples);
+    }
     passed
+}
+
+/// Raw TSC delta for one completed mapping barrier. The TSC is a guest clock;
+/// under TCG it is useful for relative comparison only, not hardware latency.
+fn tlb_barrier_cycles(address: usize) -> [u64; 32] {
+    let mut samples = [0u64; 32];
+    for sample in &mut samples {
+        // The store makes the page present and writable before the measured
+        // protection change; the restore is outside the timed interval.
+        // SAFETY: this is the live test page and the raw syscall wrapper takes
+        // the same page-aligned arguments as the earlier modes.
+        unsafe { (address as *mut u8).write_volatile(0x33) };
+        // SAFETY: RDTSC is available on x86-64 and has no memory effects; it is
+        // used only as a relative guest-cycle timestamp.
+        let start = unsafe { core::arch::x86_64::_rdtsc() };
+        // SAFETY: page-aligned user range owned by this test.
+        let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 1, 0) };
+        // SAFETY: RDTSC is available on x86-64 and has no memory effects.
+        let end = unsafe { core::arch::x86_64::_rdtsc() };
+        *sample = end.wrapping_sub(start);
+        // SAFETY: restore writability for the next sample.
+        let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+    }
+    samples.sort_unstable();
+    samples
+}
+
+fn print_tlb_benchmark(samples: &[u64; 32]) {
+    let mut line = [0u8; 160];
+    let text = {
+        use core::fmt::Write;
+        struct Buffer<'a> {
+            bytes: &'a mut [u8],
+            len: usize,
+        }
+        impl core::fmt::Write for Buffer<'_> {
+            fn write_str(&mut self, text: &str) -> core::fmt::Result {
+                let end = self.len + text.len();
+                if end > self.bytes.len() {
+                    return Err(core::fmt::Error);
+                }
+                self.bytes[self.len..end].copy_from_slice(text.as_bytes());
+                self.len = end;
+                Ok(())
+            }
+        }
+        let mut buffer = Buffer { bytes: &mut line, len: 0 };
+        let _ = writeln!(buffer, "smp-mem-test: TLB barrier cycles min={} median={} p95={}", samples[0], samples[16], samples[30]);
+        buffer.len
+    };
+    tiger_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
 }
 
 fn record(index: usize, cpu: usize) {
