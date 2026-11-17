@@ -208,11 +208,17 @@ All of it is from the real guest, boot to desktop, driven with real input by `ca
 | Dragging (10 frames) | [liquid-seq-drag.png](images/liquid-seq-drag.png) |
 | Minimise (12 frames) and restore (12 frames) | [minimise](images/liquid-seq-minimise.png), [restore](images/liquid-seq-restore.png) |
 | Maximise (10 frames) | [liquid-seq-maximise.png](images/liquid-seq-maximise.png) |
-| A menu emerging (8 frames) | [liquid-seq-menu.png](images/liquid-seq-menu.png) |
 
 The frames of a burst are 8 to 35 ms apart on the host, so a 250 ms motion is a handful of frames, and the minimise
 burst starts a few frames into the motion (the first frame already shows the window small and near the dock). There is
 no video; the sheets are the closest honest substitute I could capture.
+
+**Status of each motion.** Captured in motion in the real guest: window opening, closing, dragging, minimise, restore,
+maximise (the sheets above) and the dock magnifying (the hover frames). **Implemented, but seen only as settled states
+(the burst began after the motion had finished, so it is not evidence of the motion itself):** the menu emerging from its
+anchor, the tooltip rising in, notifications sliding in and out, the launcher growing out of the top bar, and the dock
+launch bounce. They are driven by the same springs and use the same reveal code, and the settled frames show the
+result, but I have not seen those animations play.
 
 ## Not implemented, or known limits
 
