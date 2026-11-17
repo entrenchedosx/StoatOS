@@ -37,6 +37,7 @@ mod scenario12;
 mod scenario13;
 mod scenario14;
 mod scenario15;
+mod scenario16;
 mod sdk;
 mod smoke;
 mod stress;
@@ -104,6 +105,7 @@ COMMANDS:
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
     interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
     shots       Boot, open every application and capture screenshots (no assertions)
+    liquid      Liquid-glass evidence tour: real input, animation bursts, reduced transparency
     browser     Drive Tiger Browser from its desktop icon against local HTTP fixtures
     ux          Desktop usability acceptance: terminal, notes, files, window management, input
     gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
@@ -353,6 +355,12 @@ fn real_main() -> Result<()> {
             options.shots = true;
             smoke::run(&options)
         }
+        "liquid" => {
+            let mut options = opts_for_smoke(&opts, false);
+            options.shots = true;
+            options.liquid = true;
+            smoke::run(&options)
+        }
         "ux" => {
             let mut options = opts_for_smoke(&opts, false);
             options.ux = true;
@@ -401,6 +409,7 @@ fn opts_for_smoke(o: &Options, graphical_apps: bool) -> smoke::Options {
         interactions: false,
         ux: false,
         shots: false,
+        liquid: false,
         browser: false,
         productivity: false,
         gui_fault: false,
