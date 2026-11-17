@@ -966,6 +966,103 @@ unattributed. NMI behavior on physical hardware, physical hot-plug, thread
 lifetime fault injection, MSI-X/DMA malformed fixtures and high-memory DMA
 were not added in this phase.
 
+## Phase 13 — fixed-address replacement and direct TLB measurement
+
+**No new security or kernel-correctness defect was confirmed.** Phase 13 added
+one missing revocation case and a reproducible TLB barrier benchmark; it did
+not close TIG-SEC-002.
+
+### Fixed-address frame replacement
+
+The trusted SMP fixture now performs a cross-CPU `MAP_FIXED` anonymous
+replacement after the accessor has cached and touched the old writable leaf.
+The replacement clears the old leaf, so the accessor is expected to fault and
+the handler installs a fresh page. The test passes only if the retried store
+lands in the new frame and the new page contains the accessor marker. A stale
+writable translation would instead write the old frame and leave the new page
+zero.
+
+Positive result:
+
+```
+TLB PASS cross-CPU fixed replacement
+smp-mem-test: PASS
+```
+
+Evidence: `build/validation/phase13-final-hardware2.log`.
+
+Disposable negative result: only whole-address-space requests were suppressed,
+while the timer barrier was suppressed and the four page-scoped modes stayed
+enabled. All four page-scoped modes still passed; fixed replacement then
+reported `TLB FAIL no fault`. This proves the new case is discriminating for
+its required full barrier. Evidence:
+`build/validation/phase13-fixed-negative-serial.log`.
+
+The first attempt to run the new case was a fixture defect, not a kernel
+failure: it compared the successful `mmap` return address with zero, then
+reported the return value as an mprotect failure. Both checks were corrected
+and the case now passes. The failed attempt remains in the raw log history.
+
+### TLB implementation audit
+
+Reviewed for the page-scoped change:
+
+- `mprotect`, `munmap` and `madvise` require page-aligned start and length and
+  reject zero length before selecting a barrier address.
+- `checked_add`/`checked_mul` reject range overflow in `protect`, `discard`,
+  `unmap_range` and fixed remapping.
+- A one-page request cannot free an intermediate page-table frame; `free_pages`
+  clears leaf entries and allocation of intermediate tables remains owned by
+  address-space teardown.
+- Whole-address-space requests, ranges, fixed replacement, GUI surfaces,
+  process teardown and deferred reclamation still use the full CR3 path.
+- TigerOS does not enable PCID; switching address spaces reloads CR3.
+- Offline CPUs are skipped by the target loop; online targets must acknowledge
+  the exact sequence or the caller treats the barrier as incomplete.
+- NMI delivery still does not issue a local-APIC EOI; fixed-vector delivery
+  still does.
+
+No narrower invalidation was introduced for COW, file-backed, shared-memory or
+teardown paths.
+
+### TIG-SEC-002 status
+
+Verified now:
+
+- RW→RO
+- RW→RX
+- RW→PROT_NONE
+- Present→unmapped
+- Fixed-address frame replacement
+
+Still unverified: COW replacement, file-backed invalidation, lazy/deferred
+completion, shared-memory detachment, mapping destruction during thread exit,
+mapping destruction during process exit, and reclamation ownership after
+those operations. **TIG-SEC-002 remains open.**
+
+### Historical SMP corruption
+
+Still unattributed. No new thread-lifetime or scheduler fault injector was
+added. Repeated 6/6 SMP and 14/14 hardware passes do not establish a root
+cause.
+
+### Phase 13 verification
+
+- `cargo fmt --all -- --check`: PASS.
+- `cargo xtask lint`: PASS, all gates clean.
+- Focused `q35-smp2-user`: PASS, five revocation cases.
+- Fixed-replacement negative: expected FAIL (`TLB FAIL no fault`).
+- Full SMP matrix: PASS 6/6.
+- Full hardware matrix: PASS 14/14.
+- `cargo xtask test`: PASS, 563 host tests.
+- `cargo xtask ctest --tcg --mem 1024`: PASS, 63 checks.
+- `cargo xtask nettest --tcg --mem 1024`: PASS.
+- `cargo xtask dnstest --tcg --mem 1024`: PASS, 29 checks.
+
+Not run in Phase 13: bootlimit, UX, interactions, applications, SDK/native
+runtimes, thread/worker fault injection, MSI-X/DMA hostile fixtures, physical
+hardware and physical NMI/hot-plug. Those gaps are not passes.
+
 ## Current SMP safety restriction
 
 Only the exact trusted initramfs paths `/bin/smp-test.elf`,
@@ -998,6 +1095,9 @@ exit; TIG-SEC-002 therefore remains **unresolved** overall. The
 NMI mechanism has not been validated against physical hardware NMIs or CPU
 hot-plug. Phase 12 validated page-scoped invalidation for one-page changes and
 made the lint gates clean, but did not close TIG-SEC-002 and did not produce a
-reliable performance speedup. Free host space was approximately 14 GiB after
-the final validation campaign; broad fuzzing and the remaining full-system
-suites were not executed in this pass.
+reliable performance speedup. Phase 13 added fixed-address replacement
+coverage and a direct, timer-isolated TLB barrier benchmark; COW, file-backed,
+shared-memory, lazy-completion and concurrent-exit paths remain unresolved.
+Free host space was approximately 14 GiB after the final validation campaign;
+broad fuzzing and the remaining full-system suites were not executed in this
+pass.

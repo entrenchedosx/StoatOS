@@ -1,4 +1,4 @@
-# TigerOS performance baseline — Phase 12
+# TigerOS performance baseline — Phases 12–13
 
 This is a measurement record, not a claim that TigerOS is optimized.
 
@@ -55,6 +55,54 @@ The optimization removes one full CR3 reload per acknowledging CPU for a single-
 - All-shootdown negative control from Phase 11: `TLB FAIL no fault` (`phase11-tlb-negative-final-serial.log`).
 
 The page-specific change is only used where the syscall changes exactly one page and the page-table leaf remains in an existing table. `unmap` does not free page-table frames, so a one-page invalidation cannot leave another address covered by a freed intermediate table. TigerOS does not enable PCID. A CPU running a different address space also reloads CR3 when switching to the changed space.
+
+## Phase 13 — direct TLB barrier measurement
+
+Phase 13 added a direct 32-sample `mprotect(4096)` barrier measurement to the
+trusted `smp-mem-test` fixture. The measured interval is one completed
+single-page syscall, including its post-syscall TLB barrier. The source is
+committed at `95cb7df`; the kernel behavior is the same page-scoped code as
+`52e469c`.
+
+The benchmark was run with the timer's `take_tlb_dirty` full barrier suppressed
+in a disposable build, so periodic full shootdowns could not dominate the
+sample. This control is recorded in the raw logs and was not committed.
+
+### Method
+
+- QEMU TCG, 1024 MiB, project default optimized debug profile, two vCPUs for the
+  focused `q35-smp2-user` run.
+- The fixture first completes all five revocation modes, then stops the
+  accessor and samples 32 `MPROTECT RW→RO` barriers with RDTSC.
+- The RW restore is outside the measured interval.
+- Two independent page-scoped runs and two independent full-address-space runs
+  were made with the same binary except for the barrier-scope control.
+- Raw serial logs:
+  - `build/validation/phase13-bench-page-timerless-1-serial.log`
+  - `build/validation/phase13-bench-page-timerless-2-serial.log`
+  - `build/validation/phase13-bench-full-timerless-1-serial.log`
+  - `build/validation/phase13-bench-full-timerless-2-serial.log`
+
+### Results
+
+| Run | Scope | Min cycles | Median cycles | p95 cycles |
+|---|---|---:|---:|---:|
+| 1 | page-scoped | 13,838 | 15,577 | 59,829 |
+| 2 | page-scoped | 15,207 | 20,128 | 155,974 |
+| 1 | full CR3 | 53,687 | 58,793 | 99,382 |
+| 2 | full CR3 | 52,503 | 54,353 | 151,404 |
+
+Median of the two per-run medians:
+
+- Page-scoped: **17,852.5 cycles**
+- Full CR3: **56,573 cycles**
+- Difference: **68.4% lower median** for the measured one-page barrier.
+
+The minima are consistently separated by roughly 70%, but p95 ranges overlap
+because timer, scheduling and TCG effects produce long tails. The result is a
+credible QEMU-TCG median improvement for this exact benchmark; it is not a
+hardware claim and not an end-to-end desktop claim. The full-address-space
+control still passes all five revocation cases; only the measured scope changed.
 
 ## Limitations
 
