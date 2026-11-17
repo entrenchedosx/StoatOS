@@ -138,6 +138,8 @@ extern "C" fn tlb_accessor(_arg: usize) -> ! {
         // this warm-up a write would page-walk to the read-only PTE and fault
         // even if the remote shootdown never happened, making the test pass for
         // the wrong reason.
+        // SAFETY: `page` is the live allocation published by the revoker and
+        // remains mapped until both TLB workers have joined.
         unsafe { (page as *mut u8).write_volatile(0x11) };
         if TLB_HANDLED.load(Ordering::Acquire) != 0 {
             TLB_WARM_FAULT.store(1, Ordering::Release);
@@ -154,6 +156,8 @@ extern "C" fn tlb_accessor(_arg: usize) -> ! {
         if touched_cpu != revoker_cpu && TLB_ACCESSOR_CHOSEN.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             // Volatile prevents the compiler from eliding the store that proves
             // the remote protection change.
+            // SAFETY: the page remains owned by this test and the allocation
+            // outlives the accessor thread until it is joined.
             unsafe { (page as *mut u8).write_volatile(0x5a) };
             let after = tiger_rt::cpu_index();
             if after == touched_cpu {
@@ -250,7 +254,11 @@ fn tlb_revocation_test() -> bool {
             // Restore and commit writability between attempts and between
             // modes so the accessor's warm-up is always a successful writable
             // access. A discarded page is committed by this store.
+            // SAFETY: the raw syscall wrapper requires a page-aligned user
+            // address and length; both are supplied by this fixture.
             let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
+            // SAFETY: `address` names the live, writable test page owned by
+            // this process.
             unsafe { (address as *mut u8).write_volatile(0x33) };
             TLB_HANDLED.store(0, Ordering::Release);
             TLB_WARM_FAULT.store(0, Ordering::Release);
@@ -275,8 +283,12 @@ fn tlb_revocation_test() -> bool {
                 // signal handler installs a fresh fixed page so the retried
                 // store can complete; a stale accessor instead writes the old
                 // (now unmapped) frame and produces no fault.
+                // SAFETY: the wrapper's arguments are page-aligned and refer
+                // to this fixture's live allocation.
                 unsafe { tiger_rt::syscall(MUNMAP, address, 4096, 0, 0) }
             } else {
+                // SAFETY: the wrapper's arguments are page-aligned and refer
+                // to this fixture's live allocation.
                 unsafe { tiger_rt::syscall(MPROTECT, address, 4096, target_prot, 0) }
             };
             let after = tiger_rt::cpu_index();
@@ -291,6 +303,8 @@ fn tlb_revocation_test() -> bool {
             if TLB_ACCESSOR_DONE.load(Ordering::Acquire) != generation {
                 // A migration between the warm-up and the post-revocation store
                 // is not a result. Restore writability and try another window.
+                // SAFETY: the wrapper's arguments are page-aligned and refer
+                // to this fixture's live allocation.
                 let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
                 continue;
             }
@@ -302,6 +316,8 @@ fn tlb_revocation_test() -> bool {
             if revoker_cpu == usize::MAX || accessor_cpu == usize::MAX || revoker_cpu == accessor_cpu {
                 // Both halves happened to run on the same CPU; that is not a
                 // cross-CPU result, so restore writability and try again.
+                // SAFETY: the wrapper's arguments are page-aligned and refer
+                // to this fixture's live allocation.
                 let _ = unsafe { tiger_rt::syscall(MPROTECT, address, 4096, 3, 0) };
                 continue;
             }
@@ -388,9 +404,8 @@ extern "C" fn worker(arg: usize) -> ! {
     while TLB_PHASE.load(Ordering::Acquire) == 0 {
         let _ = tiger_rt::sleep(1);
     }
-    match TLB_ROLE[index].load(Ordering::Acquire) {
-        2 => tlb_accessor(0),
-        _ => {}
+    if TLB_ROLE[index].load(Ordering::Acquire) == 2 {
+        tlb_accessor(0);
     }
     while TLB_PHASE.load(Ordering::Acquire) != 2 {
         let _ = tiger_rt::sleep(1);
@@ -424,8 +439,8 @@ fn main() -> ! {
         let _ = tiger_rt::sleep(1);
     }
     let mut total = 0u64;
-    for index in 0..THREADS {
-        total = total.saturating_add(ROUNDS_DONE[index].load(Ordering::Acquire));
+    for rounds in &ROUNDS_DONE {
+        total = total.saturating_add(rounds.load(Ordering::Acquire));
     }
     let finished = FINISHED.load(Ordering::Acquire);
     let errors = ERRORS.load(Ordering::Acquire);
@@ -450,9 +465,9 @@ fn main() -> ! {
             }
         }
         let mut buffer = Buffer { bytes: &mut line, len: 0 };
-        let _ = write!(
+        let _ = writeln!(
             buffer,
-            "smp-mem-test: distinct_cpus={} mask={} threads={} rounds={} errors={}\n",
+            "smp-mem-test: distinct_cpus={} mask={} threads={} rounds={} errors={}",
             distinct, mask, finished, total, errors
         );
         buffer.len

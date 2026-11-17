@@ -104,6 +104,12 @@ static TLB_IPIS: AtomicU64 = AtomicU64::new(0);
 /// Requests whose local APIC id had no CPU slot. Counted rather than logged:
 /// this runs in the NMI path and must not allocate or take a log lock.
 static TLB_ORPHAN_IPIS: AtomicU64 = AtomicU64::new(0);
+/// Number of published shootdowns by scope and the number of remote NMIs sent.
+/// These make the cost of the invalidation path observable without timing it
+/// from a guest, where TCG timing is not representative of hardware.
+static TLB_PAGE_SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
+static TLB_FULL_SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
+static TLB_REMOTE_TARGETS: AtomicU64 = AtomicU64::new(0);
 /// A target CPU has a pending NMI-based TLB request. NMI delivery is not
 /// masked by IF, so a CPU spinning in a kernel critical section can still
 /// invalidate its translations and acknowledge before the publisher times out.
@@ -409,17 +415,21 @@ fn handle_tlb_request() {
     };
     if page != 0 {
         // SAFETY: executes on the interrupted CPU and invalidates one
-        // translation. `invlpg` is safe for any canonical address.
+        // translation. `invlpg` is safe for any canonical address. A page
+        // request names the only virtual page whose leaf changed; flushing
+        // the whole CR3 here would discard unrelated resident translations.
         unsafe { core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack)) };
+    } else {
+        // A zero page means "the whole address space changed". Reloading CR3
+        // is the architectural way to drop every non-global translation;
+        // TigerOS's kernel mappings are global or shared, so this only
+        // discards user TLB entries. It also covers a stale entry whose
+        // address was not published.
+        let root = Cr3::read().0;
+        // SAFETY: writing the current CR3 back is a TLB invalidation, not an
+        // address-space change; the PCID field is preserved.
+        unsafe { Cr3::write(root, Cr3Flags::empty()) };
     }
-    // A zero page means "the whole address space changed". Reloading CR3 is
-    // the architectural way to drop every non-global translation; TigerOS's
-    // kernel mappings are global or shared, so this only discards user TLB
-    // entries. It also covers a stale entry whose address was not published.
-    let root = Cr3::read().0;
-    // SAFETY: writing the current CR3 back is a TLB invalidation, not an
-    // address-space change; the PCID field is preserved.
-    unsafe { Cr3::write(root, Cr3Flags::empty()) };
     let id = crate::arch::apic::local_id();
     if let Some(index) = index_for_apic(id) {
         // Publish the completed sequence only after the invalidation. The
@@ -456,6 +466,11 @@ pub fn shootdown(addr: u64) -> usize {
         }
         core::hint::spin_loop();
     };
+    if addr == 0 {
+        TLB_FULL_SHOOTDOWNS.fetch_add(1, Ordering::Relaxed);
+    } else {
+        TLB_PAGE_SHOOTDOWNS.fetch_add(1, Ordering::Relaxed);
+    }
     let sequence = TLB_SEQUENCE.load(Ordering::Relaxed).wrapping_add(1) | 1;
     TLB_SEQUENCE.store(sequence, Ordering::Release);
     TLB_PAGE.store(addr, Ordering::Relaxed);
@@ -479,8 +494,10 @@ pub fn shootdown(addr: u64) -> usize {
 fn flush_local(addr: u64) {
     if addr != 0 {
         // SAFETY: `invlpg` invalidates one translation and is safe for any
-        // canonical address, mapped or not.
+        // canonical address, mapped or not. The caller only publishes an
+        // address for a change that is confined to that one virtual page.
         unsafe { core::arch::asm!("invlpg [{}]", in(reg) addr, options(nostack)) };
+        return;
     }
     let root = Cr3::read().0;
     // SAFETY: writing the active CR3 back is a TLB invalidation. Kernel
@@ -522,6 +539,7 @@ fn shootdown_after_publish(sequence: u64, caller: usize) -> usize {
             TLB_NMI_PENDING[index].store(false, Ordering::Release);
         }
     }
+    TLB_REMOTE_TARGETS.fetch_add(targets as u64, Ordering::Relaxed);
     let mut deadline = crate::time::Deadline::after_ms(1_000);
     loop {
         let acked = CPUS
@@ -607,10 +625,13 @@ pub fn online_count() -> u32 {
 /// Human-readable per-CPU status for the System panel and `/sys/cpu`.
 pub fn report_text() -> String {
     let mut out = format!(
-        "cpus_detected={}\ncpus_online={}\ntlb_orphan_requests={}\nnmis={}\nlast_nmi_rip={:#x}\n",
+        "cpus_detected={}\ncpus_online={}\ntlb_orphan_requests={}\ntlb_page_shootdowns={}\ntlb_full_shootdowns={}\ntlb_remote_targets={}\nnmis={}\nlast_nmi_rip={:#x}\n",
         detected_count(),
         online_count(),
         orphan_tlb_requests(),
+        TLB_PAGE_SHOOTDOWNS.load(Ordering::Acquire),
+        TLB_FULL_SHOOTDOWNS.load(Ordering::Acquire),
+        TLB_REMOTE_TARGETS.load(Ordering::Acquire),
         crate::arch::interrupts::nmi_count(),
         crate::arch::interrupts::last_nmi_rip()
     );
