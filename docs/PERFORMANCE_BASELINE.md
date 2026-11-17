@@ -1,4 +1,4 @@
-# TigerOS performance baseline — Phases 12–13
+# TigerOS performance baseline — Phases 12–14
 
 This is a measurement record, not a claim that TigerOS is optimized.
 
@@ -6,7 +6,7 @@ This is a measurement record, not a claim that TigerOS is optimized.
 
 - Host: Windows desktop, repository at `C:\Users\aawad\Desktop\TigerOS`.
 - Emulator: QEMU, **TCG software emulation** (not accelerated, not physical hardware).
-- Guest: debug/optimized kernel, 1024 MiB RAM, 1280x800, 128 MiB data disk.
+- Guest: debug/optimized kernel (opt-level 2), 1024 MiB RAM, 1280x800, 128 MiB data disk.
 - Comparison points:
   - Baseline: commit `04c5733`.
   - After: commit `52e469c`.
@@ -111,3 +111,262 @@ control still passes all five revocation cases; only the measured scope changed.
 - No syscall-level or shootdown-latency benchmark exists yet.
 - COW replacement, file-backed invalidation, shared-memory detach, fixed replacement and concurrent teardown remain unverified; TIG-SEC-002 is still open.
 - Bootlimit, UX, interactions, applications, SDK/native runtimes and hardware-NMI testing were not part of this phase’s completed measurements.
+
+# Phase 14 — profile, console latency, and what the numbers actually support
+
+Phase 14 profiled the running system, optimized the one bottleneck the profile
+proved, and **reverted** the optimization the profile suggested but could not
+confirm end to end.
+
+## Starting state
+
+- `HEAD` at the start: **`3e633ba`** ("Docs: drag optimisation, final measurements,
+  and the maximised title-bar bug"), the commit after `580e55d`.
+- The working tree already held unrelated changes that were **kept**: the
+  TigerWeb and TigerMC trees, `kernel/src/net/mod.rs` (fallible socket buffers),
+  `userland/libc/src/start.c`, `crates/tiger-vfs/src/cowfs.rs`,
+  `.cargo/config.toml`, `xtask/src/native.rs` and others. Every image measured
+  here therefore contains `3e633ba` **plus those pre-existing edits**.
+- Disk: 2.3 GiB free. The repository's bounded cleanup
+  (`cargo xtask prune --apply --build-caches`) removed 3.20 GiB of regenerable
+  Cargo incremental caches, and completed runs trimmed their disposable images;
+  free space was 14 GiB before the measurement campaigns.
+
+## Method
+
+Two existing harnesses were reused; no new host tooling was written.
+
+- `cargo xtask perf --tcg --mem 1024` — guest-clock application launches, boot,
+  Alt+Tab, and the desktop's own per-2-second frame statistics. Samples: n=3
+  boots, n=5 launches per application, n=10 key presses, n≈108 frame windows.
+- `cargo xtask ctest --tcg --mem 1024` — the in-guest `bench.c` microbenchmarks:
+  20,000 `getpid` calls, 1,024 pipe round trips, 2×2 MiB file I/O at 4 KiB and
+  64 KiB, 100,000 malloc/free pairs, 30 spawns, 30 forks, 200 `SCM_RIGHTS` round
+  trips, 2,000 eventfd round trips, 1,000 epoll waits, 100 console lines and
+  four 16 KiB console writes plus one 16 KiB ABI 1.0 write.
+- New, permanent loader instrumentation: per-stage loader cost in the kernel log
+  and in `/sys/spawn` (see below).
+
+All numbers are QEMU TCG on one Windows host with the project's debug
+(opt-level 2) kernel. They are not hardware numbers.
+
+## The measurement trap this phase had to survive
+
+The first campaign measured launches at 141–160 ms and a package install at
+163 ms. Every campaign after it measured launches at 78–95 ms and the same
+install at 680–850 ms — with *and* without the new code. To settle it, the
+kernel changes were saved to a patch, the original files restored, rebuilt and
+measured again on the same host within the hour:
+
+| Metric | Baseline campaign | Original kernel, re-measured | Optimized kernel, same session |
+|---|---:|---:|---:|
+| Launch Tiger Notes (median ms) | 141.0 | **77.6** | 79.3 |
+| Launch Tiger Files | 152.6 | **94.4** | 33.1 |
+| Launch Calculator | 131.9 | **79.2** | 124.7 |
+| Launch Tiger Help | 146.0 | **79.3** | 78.4 |
+| Launch Settings | 159.6 | **89.3** | 93.8 |
+| Launch Processes | 155.7 | **45.8** | 49.1 |
+| Install a small package | 162.6 | **709.7** | 682.1 |
+| Frame composition mean (µs) | 62402 | **53631** | 60072 |
+| Cold boot, guest clock (ms) | 1220.4 | **1277.2** | 1331.3 |
+
+The original kernel reproduces the "improved" launch numbers and the "regressed"
+install **without any of the new code**. The launch, install, frame and boot
+metrics in this harness are therefore dominated by host/campaign conditions
+(host load, page cache, QEMU image placement) and cannot be compared across
+campaigns. Evidence logs: `build/validation/phase14-perf-baseline.txt`,
+`phase14-perf-ab-baseline.log`, `phase14-perf-final.run3.log`.
+
+**Nothing in this phase is claimed from a cross-campaign comparison.** What
+follows is either a same-session A/B or a direct in-guest measurement of the
+changed code path.
+
+## What the profile found
+
+### 1. The executable loader's cost was segment staging
+
+The new per-stage profiler reported, for the first launch of Tiger Notes:
+
+```text
+loader: load 10973 us (parse 11 space 26 map 1 copy 10866 stack 55 tls 12) 131 frames
+loader: load 34918 us (parse 20 space 50 map 1 copy 34735 stack 90 tls 19) 129 frames
+loader: load  4125 us (parse 953 space 1548 map 61 copy 397 stack 951 tls 212) 36 frames
+```
+
+Parsing, the new address space, the stack and TLS are microsecond-scale. The
+copy stage was 10.9–34.7 ms. The cost was not the byte copy: the loader mapped
+each segment page with a page-table walk and a **zeroed** frame allocation, and
+then walked the same page table again to overwrite that frame with the segment's
+contents. Two walks, one zeroing pass and one copy per page.
+
+### 2. A console write was the longest interrupt-off section in the kernel
+
+`bench.c`, in-guest, original kernel, same session as the final build:
+
+Same session, original kernel versus the final build; `µs` windows are maxima of
+one run, and the two optimized columns are two builds of the same code family
+(they bracket the build-to-build spread):
+
+| Measurement | Original | Optimized (a) | Optimized (b) |
+|---|---:|---:|---:|
+| One 16 KiB ABI 1.0 console write, total | 100.13 ms | 70.22 ms | 156.59 ms (shared wire; not claimed) |
+| **Longest interrupt-off window during it** | **44,678 µs** | **982 µs** | **918 µs** |
+| Longest *system call* during it | 44,678 µs | 150 µs | 119 µs |
+| Four 16 KiB console writes | 90.74 ms/write | 59.96 ms/write | 62.00 ms/write |
+| Longest interrupt-off window during those | 880 µs | 905 µs | 823 µs |
+| Longest system call during those | 104 µs | 391 µs | 111 µs |
+| 100 console lines (130 bytes each) | 1018.69 µs/line | 398.48 µs/line | 785.44 µs/line (not claimed) |
+| Longest interrupt-off window during that burst | 761 µs | 632 µs | 680 µs |
+| `spawn + run + wait` of a minimal C program | 5.56 ms | 5.63 ms | 7.71 ms (noise) |
+| `syscall getpid` | 0.89 µs | 1.04 µs | noise (0.89–1.22 across runs) |
+
+The **interrupt-off maximum is the invariant result**: 44,678 µs before, 918–982 µs
+in every optimized build. It is a direct consequence of the code change (the
+system call no longer writes 16 KiB to COM1 with interrupts disabled) and is far
+outside the run-to-run spread. The *total* time for a 16 KiB record and the
+per-line cost are dominated by the shared emulated UART and by whatever else is
+logging during the same session; they are reported above but not claimed.
+
+Every byte was written to COM1 by spinning on the transmitter *inside the
+system call*, with interrupts disabled, so the 16 KiB write blocked the whole
+machine for 44.7 ms. Short lines paid a smaller version of the same cost: 845 µs
+of interrupt-off time for a 130-byte line.
+
+### Candidates measured and left alone
+
+- **Scheduler deadline scan.** `switch` walks every task slot (MAX_TASKS is 512;
+  ~30 live after several launches) on every switch and every 1 ms tick. At
+  roughly 60 ns per switch on hardware that is about 0.006% of one CPU, and
+  replacing it needs new per-task state whose omission would delay a timeout
+  indefinitely. Not worth the risk.
+- **Double user-buffer validation.** `user_output` validates the buffer and
+  `copy_out` validates it again. The redundant pass is one binary search over a
+  handful of VMAs — tens of nanoseconds, unmeasurable next to the copy. Left in
+  place: it is the syscall's security check.
+- **Compositor.** Not re-tuned. It was optimized in `580e55d` and is a separate
+  campaign; it is recorded here as the largest remaining launch component.
+
+## What was implemented
+
+### Console and log output no longer wait for the UART (`log.rs`, `arch/serial.rs`)
+
+- Records are queued in a bounded 32 KiB ring, and only bytes the transmitter
+  accepts immediately are written (`serial::write_ready`); nothing spins.
+  `drain(FLUSH_CHUNK)` moves at most 128 bytes per call, so no interrupt-off
+  section is longer than one chunk. It runs at the top of the desktop loop and
+  after each log record, which keeps output moving without any single long hold.
+- Order is guaranteed by the queue alone: every writer takes bytes from the
+  head, so concurrent producers and drainers cannot reorder output, which is
+  what allows backpressure in bounded pieces instead of one long lock hold. A
+  full queue makes the producer pay for the backlog — the wire is a fixed-rate
+  device — but never in a single unbounded section, and a wedged or absent UART
+  cannot loop forever.
+- ABI 1.0 console writes larger than 192 bytes are no longer logged inside the
+  system call. They are validated in the trap (same `EINVAL` on invalid UTF-8),
+  deferred to the filesystem worker like the descriptor path already did, and
+  logged there as one record per line, with interrupts enabled.
+- `log::flush()` finishes the queue before a panic, a reboot or ACPI power-off.
+- `log::stats()` (printed at shutdown) reports bytes still queued for the wire.
+
+The total time on the wire did not change: a 16 KiB write still spends ~70 ms
+in the emulated UART. What changed is that the time is no longer spent by a
+system call with interrupts disabled.
+
+### Loader and queue observability (`/sys/spawn`)
+
+`/sys/spawn` reports the loader's sample count, last and worst total, and the
+worst parse / address-space / map / copy / stack / TLS stages plus the largest
+image in frames. The kernel log gains one `loader:` line when a new worst case
+is set — bounded and rare. This is the instrument that produced the stage split
+above, and it stays for the next phase.
+
+## What was implemented, measured and reverted
+
+**The loader's one-pass staging.** A `map_segment` that installed a leaf and
+copied the segment through the same page-table walk, a `commit_page` that
+skipped `invlpg` for a space that is not in CR3, and a loader that zeroed only
+the bytes the segment does not supply were implemented, tested
+(`ctest` 63/63, `smoke02` 150/150, `phase14-smoke02-loader.log`) and measured:
+the loader's own profiler showed the copy stage shrinking, but the end-to-end
+launch metric did not move in the same-session A/B above (77.6 ms original vs
+79.3 ms optimized for Notes; Files 94.4 vs 33.1 has a spread larger than any
+effect). The launch metric is quantized by the compositor's frame cadence
+(~54–60 ms mean frame), so a loader saving of a few milliseconds does not cross
+the visible boundary.
+
+Because the change buys no demonstrable end-to-end improvement and it rewrites
+the loader's zero-fill path — the security-sensitive part of process creation —
+it was **reverted** (`git checkout` of `memory/user.rs`, loader call restored,
+rebuilt, re-verified). The profiler and `time::tsc_per_us` remain. This is the
+rule for the next phase too: an optimization that cannot be shown to help does
+not ship, and the zeroing path is not refactored on faith.
+
+**The per-job log drain in the filesystem worker** was removed after it
+measured slower rather than faster: it cost up to 128 bytes of port I/O after
+every job, and during a busy session the queue usually has bytes pending. The
+desktop loop is the correct drain point.
+
+## Correctness and security
+
+- `cargo xtask ctest --tcg --mem 1024`: **PASS, 63/63** on the final source
+  (`build/validation/phase14-final3-chain.log`). This gate covers exec,
+  malformed executables, process memory, low memory, many processes, pipes,
+  sockets, `SCM_RIGHTS`, signals, pthreads and the benchmarks.
+- `cargo xtask smoke02 --tcg --mem 1024`: **PASS, 150/150** on the final source.
+- Earlier intermediate builds were gated the same way; the logs are
+  `phase14-ctest-*.log` and `phase14-smoke02-*.log`.
+- The loader is byte-for-byte the original algorithm (map with a zeroed frame +
+  `load_segment` copy); nothing about zeroing, frame accounting or validation
+  changed.
+- The console queue never drops a record silently: a full queue blocks its
+  producer (interrupts enabled) or ends the wait after four stalled chunks, and
+  the existing `DROPPED` counter still reports level-filtered records. Panic,
+  reboot and power-off flush first.
+- TIG-SEC-002 is **unchanged and still open**. Nothing here touches COW
+  replacement, file-backed invalidation, shared-memory detach, fixed
+  replacement or concurrent teardown, and no synchronization was weakened.
+- SMP containment is unchanged: ordinary processes and kernel workers remain
+  pinned to CPU 0, and no lock-free or per-CPU queue was introduced.
+
+## Failed experiments (kept as evidence)
+
+- **The first queue implementation made one metric worse.** Relieving a full
+  queue in a single blocking write produced an 89 ms interrupt-off section
+  during four 16 KiB console writes (868 µs before). Replaced with bounded-chunk
+  backpressure before any commit: `build/validation/phase14-ctest-after.log`.
+- **The first ABI 1.0 fix was insufficient.** Deferring the write to the worker
+  removed 42.5 ms from the system call (427 µs longest call) but left 43.0 ms
+  with interrupts off, because the worker formatted a 16 KiB record into the log
+  ring while holding the ring lock across the wire. Logging one record per line
+  removed that path. Found by re-running the same benchmark, not by inspection.
+- **Cross-campaign comparisons were invalid.** Documented above; they were
+  caught and replaced with same-session A/B runs.
+
+## What is still slow (measured, not fixed)
+
+1. **Desktop composition**: 54–60 ms mean frame, 142–155 ms worst frame; an
+   application waits roughly one frame for the window manager to show it. This
+   is now the dominant term in a visible launch and the recommended next target.
+2. **Serial throughput**: a 16 KiB console record still costs ~70 ms of wire
+   time in the emulated UART. The fix removed the *latency* defect, not the
+   bandwidth cost. A real console write of that size is inherently slow at this
+   baud rate.
+3. **Package install**: 680–710 ms in the current host regime versus 163 ms in
+   the opening campaign, unchanged by code — a COWFS flush-per-mutation path
+   worth profiling on a fixed host baseline, but not attributable to this phase.
+4. `fork` (2.3–3.9 ms) and `fork + execve` (7.6–8.5 ms) — the address-space copy
+   dominates and was not touched.
+
+## Known limitations
+
+- All numbers are QEMU TCG. No hardware, WHPX, SMP-user or physical-disk
+  measurement was made in this phase.
+- The launch/boot/frame/install metrics have a host-dependent regime that this
+  phase could not control; they are reported as inconclusive, not as changes.
+- The console benchmark is a single 16 KiB write and a 100-line burst per run,
+  sampled once per run; the interrupt-off figures were reproduced across five
+  builds and are far larger than the run-to-run spread.
+- `cargo xtask nettest`, `dnstest`, `smp`, `hardware`, `ux`, `interactions`,
+  `apps`, `gui-fault`, disk-fault, disk-full and `bootlimit` were **not** rerun
+  in this phase; the documented `bootlimit` failure at 128 MiB is unchanged and
+  was not investigated.
