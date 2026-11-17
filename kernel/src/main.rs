@@ -220,6 +220,9 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     let mut first_frame = true;
     // Composition cost since the last report: frames, microseconds, pixels.
     let (mut stat_frames, mut stat_us, mut stat_max_us, mut stat_px, mut stat_since) = (0u64, 0u64, 0u64, 0u64, time::uptime_ms());
+    // The frame split, at its worst in the same window: a slow frame that is
+    // all paint and a slow frame that is all copy need different fixes.
+    let (mut stat_paint_max_us, mut stat_present_max_us) = (0u64, 0u64);
     loop {
         // Console and log output produced by a system call is queued instead of
         // waited out with interrupts disabled; this is where it goes to the
@@ -261,10 +264,17 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                     desktop.paint(&mut canvas, rect);
                 }
             }
+            let painted = time::tsc_now();
             display.present(&damage);
+            let presented = time::tsc_now();
             display::record_frame(time::uptime_ms() - frame_start, damage.iter().map(|r| r.area() as u64).sum());
-            let frame_us = time::tsc_micros_since(frame_started);
-            latency::note_frame(frame_us, process::context_switches() != switches_before);
+            let per_us = time::tsc_per_us().max(1);
+            let paint_us = painted.saturating_sub(frame_started) / per_us;
+            let present_us = presented.saturating_sub(painted) / per_us;
+            let frame_us = presented.saturating_sub(frame_started) / per_us;
+            latency::note_frame(frame_us, paint_us, present_us, process::context_switches() != switches_before);
+            stat_paint_max_us = stat_paint_max_us.max(paint_us);
+            stat_present_max_us = stat_present_max_us.max(present_us);
             stat_frames += 1;
             stat_us += frame_us;
             stat_max_us = stat_max_us.max(frame_us);
@@ -272,13 +282,32 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             if time::uptime_ms().saturating_sub(stat_since) >= 1000 {
                 log::info!(
                     "desktop",
-                    "compose: {stat_frames} frame(s), mean {} us, max {stat_max_us} us, {} px/frame, glass grid {} KiB, {}",
+                    "compose: {stat_frames} frame(s), mean {} us, max {stat_max_us} us, paint max {stat_paint_max_us} us, present max {stat_present_max_us} us, {} px/frame, glass grid {} KiB, {}",
                     stat_us / stat_frames,
                     stat_px / stat_frames,
                     ui::glass::scratch_bytes() / 1024,
                     ui::glass::tier().name()
                 );
+                let (backdrop, windows, chrome) = latency::paint_means();
+                let (shadow, glass, content, light) = latency::window_paint_means();
+                let (calls, grid, lens, write, total) = tiger_gfx::liquid::liquid_stages();
+                let surfaces = calls.max(1);
+                let per_us = time::tsc_per_us().max(1);
+                log::info!(
+                    "desktop",
+                    "liquid: {surfaces} surface(s), per surface grid {} us, lens {} us, write {} us, all {} us",
+                    grid / surfaces / per_us,
+                    lens / surfaces / per_us,
+                    write / surfaces / per_us,
+                    total / surfaces / per_us
+                );
+                log::info!(
+                    "desktop",
+                    "paint: backdrop {backdrop} us, windows {windows} us (shadow {shadow}, glass {glass}, content {content}, light {light}), chrome {chrome} us per frame"
+                );
                 (stat_frames, stat_us, stat_max_us, stat_px, stat_since) = (0, 0, 0, 0, time::uptime_ms());
+                stat_paint_max_us = 0;
+                stat_present_max_us = 0;
             }
             if first_frame {
                 first_frame = false;

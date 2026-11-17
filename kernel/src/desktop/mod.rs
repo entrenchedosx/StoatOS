@@ -1380,11 +1380,21 @@ impl Desktop {
         let rect = damaged.outset(glass::MARGIN).intersection(&self.screen);
         glass::begin(rect);
         let mut c = canvas.clipped(rect);
+        // Paint is 98% of a frame under emulation, so the three groups a
+        // repaint touches are timed separately; a single total cannot say
+        // whether the backdrop, the windows or the shell is the cost.
+        let per_us = crate::time::tsc_per_us().max(1);
+        let backdrop_started = crate::time::tsc_now();
         c.blit_opaque(&self.wallpaper, rect, rect.origin());
         if self.settings.show_desktop_icons {
             self.shortcuts.paint(&mut c, rect, &self.theme);
         }
+        let windows_started = crate::time::tsc_now();
+        crate::latency::note_paint(crate::latency::PAINT_BACKDROP, windows_started.saturating_sub(backdrop_started) / per_us);
         self.wm.paint(&mut c, rect, &self.theme);
+        let windows_ended = crate::time::tsc_now();
+        crate::latency::note_paint(crate::latency::PAINT_WINDOWS, windows_ended.saturating_sub(windows_started) / per_us);
+        let chrome_started = windows_ended;
 
         let (uptime_secs, wall_clock) = self.tray_inputs.unwrap_or((0, None));
         let state = TaskbarState {
@@ -1429,6 +1439,8 @@ impl Desktop {
             let sprite = self.cursors.sprite(self.cursor_kind);
             c.blit(&sprite.image, cursor.origin());
         }
+        let chrome_ended = crate::time::tsc_now();
+        crate::latency::note_paint(crate::latency::PAINT_CHROME, chrome_ended.saturating_sub(chrome_started) / per_us);
     }
 }
 

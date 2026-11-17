@@ -59,6 +59,11 @@ static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
 static FRAMES_PREEMPTED: AtomicU64 = AtomicU64::new(0);
 static FRAME_SUM_US: AtomicU64 = AtomicU64::new(0);
 static FRAME_MAX_US: AtomicU64 = AtomicU64::new(0);
+/// Frame split: drawing into the back buffer versus copying it to the screen.
+static FRAME_PAINT_SUM_US: AtomicU64 = AtomicU64::new(0);
+static FRAME_PAINT_MAX_US: AtomicU64 = AtomicU64::new(0);
+static FRAME_PRESENT_SUM_US: AtomicU64 = AtomicU64::new(0);
+static FRAME_PRESENT_MAX_US: AtomicU64 = AtomicU64::new(0);
 
 static INPUT_EVENTS: AtomicU64 = AtomicU64::new(0);
 static INPUT_TOTAL_US: AtomicU64 = AtomicU64::new(0);
@@ -155,11 +160,21 @@ pub fn note_syscall(number: u64, started: u64, ended: u64, pid: u64, argument: u
 
 /// Records one composed desktop frame: everything from taking the damage list
 /// to the pixels being in the framebuffer.
-pub fn note_frame(us: u64, preempted: bool) {
+///
+/// `paint_us` is the part spent drawing into the back buffer and `present_us`
+/// the part spent copying damaged rows to video memory. A frame that is slow
+/// because of the write-combined copy is a different problem from a slow
+/// paint, and only the split tells them apart.
+pub fn note_frame(us: u64, paint_us: u64, present_us: u64, preempted: bool) {
+    PAINT_FRAMES.fetch_add(1, Ordering::Relaxed);
     if preempted {
         FRAMES_PREEMPTED.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    FRAME_PAINT_SUM_US.fetch_add(paint_us, Ordering::Relaxed);
+    FRAME_PAINT_MAX_US.fetch_max(paint_us, Ordering::Relaxed);
+    FRAME_PRESENT_SUM_US.fetch_add(present_us, Ordering::Relaxed);
+    FRAME_PRESENT_MAX_US.fetch_max(present_us, Ordering::Relaxed);
     FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
     FRAME_SUM_US.fetch_add(us, Ordering::Relaxed);
     FRAME_MAX_US.fetch_max(us, Ordering::Relaxed);
@@ -184,6 +199,50 @@ fn frame_percentile(percent: u64) -> u64 {
         }
     }
     FRAME_MAX_US.load(Ordering::Relaxed)
+}
+
+/// Where a frame's paint time goes, in damage-rect order: the backdrop, the
+/// windows (frames and glass), and the shell chrome. Cumulative microseconds,
+/// reported per frame so the three shares are directly comparable.
+pub const PAINT_STAGES: usize = 8;
+/// Backdrop (wallpaper and desktop icons).
+pub const PAINT_BACKDROP: usize = 0;
+/// Window frames, shadows and glass, painted by the window manager.
+pub const PAINT_WINDOWS: usize = 1;
+/// Taskbar, launcher, toasts, switcher, menus and the cursor.
+pub const PAINT_CHROME: usize = 2;
+/// Anything else drawn by the desktop while repainting a damage rectangle.
+pub const PAINT_OTHER: usize = 3;
+/// The window stage split: elevation shadow, glass, client content, rim light.
+pub const PAINT_WINDOW_SHADOW: usize = 4;
+pub const PAINT_WINDOW_GLASS: usize = 5;
+pub const PAINT_WINDOW_CONTENT: usize = 6;
+pub const PAINT_WINDOW_LIGHT: usize = 7;
+static PAINT_US: [AtomicU64; PAINT_STAGES] = [const { AtomicU64::new(0) }; PAINT_STAGES];
+/// Frames that painted at least one damage rectangle, preempted or not: the
+/// divisor for the paint means. `FRAME_COUNT` deliberately excludes preempted
+/// frames, but their paint work still happened.
+static PAINT_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// Adds one paint stage's duration for one damage rectangle.
+pub fn note_paint(stage: usize, us: u64) {
+    if let Some(slot) = PAINT_US.get(stage) {
+        slot.fetch_add(us, Ordering::Relaxed);
+    }
+}
+
+/// Per-frame means of the backdrop, window and chrome paint groups since boot.
+pub fn paint_means() -> (u64, u64, u64) {
+    let frames = PAINT_FRAMES.load(Ordering::Relaxed).max(1);
+    let mean = |stage: usize| PAINT_US[stage].load(Ordering::Relaxed) / frames;
+    (mean(PAINT_BACKDROP), mean(PAINT_WINDOWS), mean(PAINT_CHROME))
+}
+
+/// Per-frame means of the window stage: shadow, glass, content and light.
+pub fn window_paint_means() -> (u64, u64, u64, u64) {
+    let frames = PAINT_FRAMES.load(Ordering::Relaxed).max(1);
+    let mean = |stage: usize| PAINT_US[stage].load(Ordering::Relaxed) / frames;
+    (mean(PAINT_WINDOW_SHADOW), mean(PAINT_WINDOW_GLASS), mean(PAINT_WINDOW_CONTENT), mean(PAINT_WINDOW_LIGHT))
 }
 
 /// Records how long an input event waited between the interrupt that produced
@@ -218,7 +277,20 @@ pub fn reset() {
     for slot in &FRAMES {
         slot.store(0, Ordering::Relaxed);
     }
-    for counter in [&FRAME_COUNT, &FRAME_SUM_US, &FRAME_MAX_US, &FRAMES_PREEMPTED] {
+    for slot in &PAINT_US {
+        slot.store(0, Ordering::Relaxed);
+    }
+    PAINT_FRAMES.store(0, Ordering::Relaxed);
+    for counter in [
+        &FRAME_COUNT,
+        &FRAME_SUM_US,
+        &FRAME_MAX_US,
+        &FRAME_PAINT_SUM_US,
+        &FRAME_PAINT_MAX_US,
+        &FRAME_PRESENT_SUM_US,
+        &FRAME_PRESENT_MAX_US,
+        &FRAMES_PREEMPTED,
+    ] {
         counter.store(0, Ordering::Relaxed);
     }
 }
@@ -288,7 +360,8 @@ pub fn report() -> String {
          irq_off_sections={}\nirq_off_under_10us={}\nirq_off_under_100us={}\nirq_off_under_1ms={}\nirq_off_under_10ms={}\nirq_off_under_100ms={}\nirq_off_over_100ms={}\n\
          input_events={events}\ninput_latency_mean_us={}\ninput_latency_max_us={}\nslowest_syscalls_us={slowest_text}\n\
          slow_syscalls_over_{SLOW_US}us_total={}\nslow_syscalls_over_{SLOW_US}us={busy_text}\n\
-         frames={}\nframes_preempted={}\nframe_mean_us={}\nframe_p50_us={}\nframe_p95_us={}\nframe_p99_us={}\nframe_max_us={}\n",
+         frames={}\nframes_preempted={}\nframe_mean_us={}\nframe_p50_us={}\nframe_p95_us={}\nframe_p99_us={}\nframe_max_us={}\n\
+         frame_paint_mean_us={}\nframe_paint_max_us={}\nframe_present_mean_us={}\nframe_present_max_us={}\n",
         cycles_to_us(MAX_CYCLES.load(Ordering::Relaxed)),
         cycles_to_us(MAX_SYSCALL.load(Ordering::Relaxed)),
         cycles_to_us(MAX_IRQ.load(Ordering::Relaxed)),
@@ -310,5 +383,15 @@ pub fn report() -> String {
         frame_percentile(95),
         frame_percentile(99),
         FRAME_MAX_US.load(Ordering::Relaxed),
+        FRAME_PAINT_SUM_US.load(Ordering::Relaxed).checked_div(FRAME_COUNT.load(Ordering::Relaxed)).unwrap_or(0),
+        FRAME_PAINT_MAX_US.load(Ordering::Relaxed),
+        FRAME_PRESENT_SUM_US.load(Ordering::Relaxed).checked_div(FRAME_COUNT.load(Ordering::Relaxed)).unwrap_or(0),
+        FRAME_PRESENT_MAX_US.load(Ordering::Relaxed),
+    ) + &format!(
+        "paint_backdrop_mean_us={}\npaint_windows_mean_us={}\npaint_chrome_mean_us={}\npaint_other_mean_us={}\n",
+        PAINT_US[PAINT_BACKDROP].load(Ordering::Relaxed).checked_div(PAINT_FRAMES.load(Ordering::Relaxed).max(1)).unwrap_or(0),
+        PAINT_US[PAINT_WINDOWS].load(Ordering::Relaxed).checked_div(PAINT_FRAMES.load(Ordering::Relaxed).max(1)).unwrap_or(0),
+        PAINT_US[PAINT_CHROME].load(Ordering::Relaxed).checked_div(PAINT_FRAMES.load(Ordering::Relaxed).max(1)).unwrap_or(0),
+        PAINT_US[PAINT_OTHER].load(Ordering::Relaxed).checked_div(PAINT_FRAMES.load(Ordering::Relaxed).max(1)).unwrap_or(0),
     )
 }
