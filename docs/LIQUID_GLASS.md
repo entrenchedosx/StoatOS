@@ -69,6 +69,15 @@ bright, saturated or busy backdrop each therefore gives a different result; a fi
 Bounded memory: the blur grid is at most 160,000 cells per buffer, and the rim records at most 196,608 entries (768 KiB).
 A surface that would exceed either falls back to a tinted shape; it never allocates more.
 
+*Occlusion.* A window is drawn from what the windows above it leave visible (`kernel/src/wm/occlusion.rs`). Under an
+*opaque* window (a maximised one, the browser's page) it is not drawn at all. Under the *translucent client area* of
+another window its content is still drawn, but its glass (shadow and blur) is not: that glass is seen through two layers
+of 75 % opaque content, about 5 % of the pixel, a few levels of brightness. The decision uses only window geometry
+(at most the three largest occluders per window, none for a window that is animating), never the rectangle being
+repainted, so repainting any part of the screen yields exactly the pixels a full repaint would (`subtract_all` is tested
+to be pointwise and independent of how the rectangle is cut). The first version of this pipeline repainted every window
+under the damaged rectangle in full; with five stacked windows that was the whole cost of a drag.
+
 ### Materials (one table, not per-widget constants)
 
 | Material | Used by | Tint (base α) | Blur | Rim width / reach | Notes |
@@ -146,43 +155,58 @@ tests cover each).
 ## Measurements
 
 Same machine, same QEMU configuration (512 MiB, 1280x800), same `cargo xtask shots` tour on the baseline (HEAD
-`c944a84`, unmodified) and on the final tree: open every application, then drag windows around. The numbers are the
-guest's own `desktop: compose:` log lines, which report frames, mean and maximum microseconds, and pixels per frame once a
-second while the compositor is repainting. Only seconds with five or more frames are counted as sustained repainting.
-This is composition CPU time as the guest measures it, not a frame rate, and not a measurement of real hardware. One
-run of each was kept for the table; two earlier runs of the liquid tree were within 15 % of it (mean 16.7 and 18.3 ms).
+`c944a84`, unmodified), on the first liquid tree, and on the tree after the drag optimisation. The numbers are the guest's
+own `desktop: compose:` log lines (frames, mean and maximum microseconds, pixels per frame, once a second while the
+compositor is repainting); only seconds with five or more frames count as sustained repainting. This is composition CPU
+time as the guest measures it, not a frame rate, and not a measurement of real hardware. Single runs; repeated runs of
+the first liquid tree varied by up to 15 %.
 
-| | Baseline | Liquid |
-| --- | --- | --- |
-| Sustained-repaint seconds, frames | 37 s, 558 frames | 41 s, 924 frames |
-| Mean composition per frame | 12.1 ms | 17.9 ms |
-| Pixels repainted per frame | 262k | 384k |
-| Cost per 1000 pixels | 46.2 us | 46.5 us |
-| Worst single frame | 47.2 ms | 58.8 ms |
-| **Window drags** (the last 12 report lines): mean per frame | 13.4 ms | 26.2 ms |
-| Window drags: pixels per frame, cost per 1000 pixels | 210k, 63.6 us | 383k, 68.6 us |
-| Window drags: worst frame | 35.3 ms | 51.3 ms |
-| Glass scratch memory, peak | 408 KiB | 332 KiB (425 KiB while a window is maximised) |
-| Idle: nothing touched for 7 s, Terminal only | not measured on the baseline | 21 frames, 12.4 ms of composition per second |
+| | Baseline | Liquid, first version | Liquid, optimised |
+| --- | --- | --- | --- |
+| Sustained-repaint seconds, frames | 37 s, 558 frames | 41 s, 924 frames | 44 s, 1135 frames |
+| Mean composition per frame | 12.1 ms | 17.9 ms | 12.6 ms |
+| Pixels repainted per frame | 262k | 384k | 378k |
+| Cost per 1000 pixels | 46.2 us | 46.5 us | 33.5 us |
+| **Window drags** (last 12 report lines): mean per frame | 13.4 ms | 26.2 ms | 15.1 ms |
+| Window drags: pixels per frame, cost per 1000 pixels | 210k, 63.6 us | 383k, 68.6 us | 386k, 39.2 us |
+| Window drags: worst frame | 35.3 ms | 51.3 ms | 35.9 ms |
+| Glass scratch memory, peak | 408 KiB | 332 KiB | 332 KiB |
+| Idle: nothing touched for 7 s, Terminal only | not measured | 21 frames, 12.4 ms of composition per second | 19 frames, 10.2 ms of composition per second |
+
+What the optimisation was (found by profiling a drag frame on the host with the guest's own compositing calls, in the
+guest's build profile: shadows 10 %, blur 56 %, window blit 30 %): **overdraw**, not slow loops. The per-pixel costs were
+already tight (the blur is about 8 cycles per pixel), but every window under the damaged rectangle was frosted, shadowed
+and blitted in full, so a pixel under three windows was painted three times. The fixes, in order of effect:
+
+* *Occlusion* (above): a synthetic five-window drag frame went from 7.0 to 4.2 ms on the host.
+* A blend loop specialised for the window surface (constant opacity, opaque source pixels, inverse opacity hoisted) and a
+  blur interior fill that does not recompute the cell index per pixel (bit-identical output; the existing tests pass
+  unchanged): 7.0 to 5.6 ms on its own, 3.5 ms together with occlusion, about half.
+* Not kept: a coarser backdrop sampling for large blur cells changed nothing measurable (3.5 to 3.45 ms) and altered output.
 
 Reading it honestly:
 
-* **The cost per pixel is unchanged for ordinary repainting** (46.2 vs 46.5 us per thousand pixels): the lens, the lighting
-  and the shaped blit are paid for by the coarser blur grid on large surfaces.
-* **Window drags got slower: about twice the time per frame** (13.4 to 26.2 ms mean, 35 to 51 ms worst). They repaint
-  about 1.8 times the area (the shadow of a lifted window is bigger, and the lift, the light tilt and the focus spring all
-  repaint the window while they settle) at about 8 % more per pixel. At 26 ms a drag frame is about 38 frames per second
-  of composition on this host, under QEMU. **The 60 fps target is not met for dragging, and I have not measured real
-  hardware.** The frames are time-compensated and the window stays under the pointer, so a slow frame costs smoothness,
-  not precision.
-* More frames are repainted overall (924 against 558) because windows now animate; that is the intended cost of motion.
+* **Window drags are back to about baseline**: 15.1 ms mean against 13.4 ms, and the worst drag frame is the same
+  (35.9 against 35.3 ms). The compositor still repaints about 1.8 times the area it did (a lifted window's bigger shadow,
+  and the lift, light-tilt and focus springs repaint the window while they settle), which is now paid for by the cheaper
+  per-pixel cost. At 15 ms a drag frame is about 66 frames per second of *composition* on this host, under QEMU, with
+  nothing else running; **I have not measured real hardware** and have not measured the full path including presenting.
+* The worst frames of the whole tour (up to 140 ms) are the seconds in which a new application process is created: the
+  desktop is task 0 and the new process preempts it. They are not composition cost, and they are not new (the baseline's
+  worst frame, 47 ms, is in the same kind of second).
+* More frames are repainted overall (1135 against 558) because windows now animate; that is the intended cost of motion.
 * Memory did not grow: the glass scratch is smaller in the ordinary tour because large windows use the coarse grid. The
   rim records add at most 768 KiB while a very large surface (a maximised window) is being drawn. A closing window keeps
   its pixel surface for about 170 ms (the same memory it already used), at most six at once.
 * Idle: with nothing touched, the compositor repaints about three times a second (the clock and the terminal caret).
   The dock does no work and allocates nothing while the pointer is away and its springs are at rest.
-* Not measured: input latency, resize smoothness, frame-time variance beyond mean and worst, total desktop memory (the
-  About page shows the whole system, not the desktop).
+* Not measured: input latency, resize smoothness, frame-time variance beyond mean and worst, total desktop memory.
+
+**A bug found while re-examining my own evidence.** The first evidence set included a maximised-window frame in which the
+title bar was a solid white strip with an unreadable title. A maximised window is copied to the screen verbatim and my
+new title bar is a translucent sheen, so there was nothing behind it. I had not noticed. A maximised window's bar now has
+an opaque body of its own (`draw_chrome`), which also makes maximised windows exact occluders; the frame in
+[liquid-maximised.png](images/liquid-maximised.png) was recaptured after the fix.
 
 ## Evidence
 
