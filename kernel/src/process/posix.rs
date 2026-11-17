@@ -28,7 +28,7 @@ use tiger_vfs::{NodeKind, Vfs, VfsError};
 /// A write to the console this small is logged inside the trap. Larger ones
 /// are handed to the worker thread, which runs with interrupts enabled, so a
 /// slow serial port cannot hold interrupts off for the length of a big write.
-const INLINE_CONSOLE_BYTES: usize = 192;
+pub(super) const INLINE_CONSOLE_BYTES: usize = 192;
 /// Executables larger than this are refused before they are read into memory.
 const MAX_EXECUTABLE_BYTES: u64 = 24 * 1024 * 1024;
 const DIR_RECORD: usize = 272;
@@ -433,7 +433,7 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
     }
 }
 
-fn log_console(pid: u64, tid: u64, name: &str, error: bool, bytes: &[u8]) {
+pub(super) fn log_console(pid: u64, tid: u64, name: &str, error: bool, bytes: &[u8]) {
     let text = String::from_utf8_lossy(bytes);
     let target = if error { "user.err" } else { "user" };
     for line in text.trim_end_matches('\n').split('\n') {

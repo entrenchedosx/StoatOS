@@ -58,17 +58,6 @@ pub fn is_present() -> bool {
     PRESENT.load(Ordering::Acquire)
 }
 
-/// Writes one byte, translating `\n` to `\r\n`. Drops the byte on timeout.
-pub fn write_byte(byte: u8) {
-    if !is_present() {
-        return;
-    }
-    if byte == b'\n' {
-        write_raw(b'\r');
-    }
-    write_raw(byte);
-}
-
 fn write_raw(byte: u8) {
     for _ in 0..TX_SPIN_LIMIT {
         if read(LINE_STATUS) & LSR_TX_EMPTY != 0 {
@@ -79,9 +68,29 @@ fn write_raw(byte: u8) {
     }
 }
 
-/// Writes raw bytes to the serial port, translating `\n` to `\r\n`.
-pub fn write_bytes(bytes: &[u8]) {
+/// Writes bytes exactly as given, waiting for the transmitter. For output that
+/// is already newline-expanded (the log's pending queue) or for a fatal path
+/// that must be complete before the machine stops.
+pub fn write_expanded(bytes: &[u8]) {
     for &byte in bytes {
-        write_byte(byte);
+        if is_present() {
+            write_raw(byte);
+        }
     }
+}
+
+/// Writes one byte if the transmitter is ready, and reports whether it was.
+///
+/// This never waits. A caller that must not hold interrupts disabled for the
+/// time a record takes on the wire queues the rest of the record and tries
+/// again later; a full-transmitter result of `false` costs one port read.
+pub fn write_ready(byte: u8) -> bool {
+    if !is_present() {
+        return true;
+    }
+    if read(LINE_STATUS) & LSR_TX_EMPTY == 0 {
+        return false;
+    }
+    write(DATA, byte);
+    true
 }

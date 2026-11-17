@@ -1,11 +1,20 @@
 //! Kernel logging: every record is formatted once into a small stack buffer,
-//! appended to the in-memory ring under `kernel-log`, and only afterwards
-//! written to COM1 with the ring lock released.
+//! appended to the in-memory ring under `kernel-log`, and then queued for COM1.
 //!
-//! Serial output is the slow part (about 87 us per byte at 115200 baud, less
-//! when the FIFO absorbs a burst). Holding the ring lock across it made a
-//! single log record the longest lock hold in the kernel; keeping the wire
-//! outside the lock bounds that hold to the memcpy into the ring.
+//! Serial output is the slow part (about 87 us per byte at 115200 baud, and
+//! several microseconds per byte of emulated port I/O under QEMU). Writing a
+//! record to the wire inside the caller is what made a single console write
+//! the longest interrupt-off section in the kernel: a 16 KiB console record
+//! measured 42.5 ms with interrupts disabled, because every byte waited for
+//! the transmitter. Records are therefore queued in [`PENDING`] and handed to
+//! the UART in bounded chunks, never waiting for it: [`drain`] runs from the
+//! desktop loop and the filesystem worker, where the port can be serviced
+//! while other work continues. Order is preserved because every producer and
+//! the drainer use the same queue.
+//!
+//! When the queue is full the record is written directly, as before. That is
+//! backpressure, not a lost line: a machine producing output faster than the
+//! wire can carry it pays for the difference in the producer.
 
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -48,6 +57,65 @@ static RING: SpinLock<RingLog<RING_BYTES>> = SpinLock::new("kernel-log", RingLog
 /// Serialises bytes on the wire so records from different callers never
 /// interleave. Never held together with `RING`.
 static WIRE: SpinLock<()> = SpinLock::new("kernel-wire", ());
+
+/// Room for output that has been produced but not yet accepted by the UART.
+/// Boot writes about 26 KiB of log, so the queue is sized to hold a whole boot
+/// burst; a full queue falls back to writing directly.
+const PENDING_BYTES: usize = 32 * 1024;
+/// Most bytes one call hands to the UART. A larger chunk holds the pending
+/// lock (interrupts disabled) for longer without carrying more output, because
+/// the transmitter accepts only what its FIFO can take.
+pub(crate) const FLUSH_CHUNK: usize = 128;
+
+/// Bytes waiting for the transmitter, oldest first, with `\n` already expanded
+/// to `\r\n` so the drainer writes raw bytes and needs no per-byte decision.
+struct Pending {
+    bytes: [u8; PENDING_BYTES],
+    head: usize,
+    len: usize,
+}
+
+impl Pending {
+    const fn new() -> Self {
+        Self { bytes: [0; PENDING_BYTES], head: 0, len: 0 }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> usize {
+        let mut taken = 0;
+        for &byte in bytes {
+            let expanded = if byte == b'\n' { 2 } else { 1 };
+            if self.len + expanded > PENDING_BYTES {
+                break;
+            }
+            let put = |value: u8, this: &mut Self| {
+                let at = (this.head + this.len) % PENDING_BYTES;
+                this.bytes[at] = value;
+                this.len += 1;
+            };
+            if expanded == 2 {
+                put(b'\r', self);
+                put(b'\n', self);
+            } else {
+                put(byte, self);
+            }
+            taken += 1;
+        }
+        taken
+    }
+
+    fn peek(&self) -> Option<u8> {
+        (self.len != 0).then(|| self.bytes[self.head])
+    }
+
+    fn advance(&mut self) {
+        if self.len != 0 {
+            self.head = (self.head + 1) % PENDING_BYTES;
+            self.len -= 1;
+        }
+    }
+}
+
+static PENDING: SpinLock<Pending> = SpinLock::new("serial-pending", Pending::new());
 
 static RECORDS: AtomicU64 = AtomicU64::new(0);
 /// Longest time the ring lock was held (microseconds).
@@ -100,7 +168,7 @@ impl Write for Sink<'_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         self.ring.push(s.as_bytes());
         self.bytes += s.len() as u64;
-        serial::write_bytes(s.as_bytes());
+        queue(s.as_bytes());
         Ok(())
     }
 }
@@ -108,6 +176,80 @@ impl Write for Sink<'_> {
 fn write_record(record: &mut dyn Write, level: Level, target: &str, args: fmt::Arguments<'_>) {
     let us = crate::time::uptime_us();
     let _ = writeln!(record, "[{:>5}.{:06}] {} {}: {}", us / 1_000_000, us % 1_000_000, level.label(), target, args);
+}
+
+/// Hands up to `budget` queued bytes to the UART, stopping as soon as the
+/// transmitter cannot take another one. Never waits, so the interrupt-off
+/// section it runs in is bounded by port I/O alone and not by the baud rate.
+/// Returns how many bytes were written.
+pub fn drain(budget: usize) -> usize {
+    if !serial::is_present() {
+        return 0;
+    }
+    let mut pending = PENDING.lock();
+    let mut written = 0;
+    while written < budget {
+        let Some(byte) = pending.peek() else { break };
+        if !serial::write_ready(byte) {
+            break;
+        }
+        pending.advance();
+        written += 1;
+    }
+    written
+}
+
+/// Bytes produced but not yet accepted by the UART.
+pub fn pending_bytes() -> usize {
+    PENDING.lock().len
+}
+
+/// Queues `bytes` for the wire and hands the UART what it can take now.
+///
+/// Order is guaranteed by the queue alone: every writer takes bytes from the
+/// head, so two contexts writing at once still emit the log in order. That is
+/// what lets a full queue be relieved in bounded pieces instead of one long
+/// blocking write while the lock is held.
+fn queue(bytes: &[u8]) {
+    if !serial::is_present() {
+        return;
+    }
+    let mut rest = bytes;
+    // A wedged transmitter must not loop forever; `write_expanded` drops bytes
+    // after its own bounded retry, so this only ends the waiting early.
+    let mut stalled = 0;
+    loop {
+        let queued = PENDING.lock().push(rest);
+        rest = &rest[queued..];
+        if rest.is_empty() {
+            drain(FLUSH_CHUNK);
+            return;
+        }
+        // The queue is full, so the wire is the bottleneck: wait for it for one
+        // bounded chunk. The producer pays for the backlog, but no interrupt-off
+        // section is ever longer than that chunk.
+        drain_blocking(FLUSH_CHUNK);
+        stalled = if queued == 0 { stalled + 1 } else { 0 };
+        if stalled > 4 {
+            serial::write_expanded(rest);
+            return;
+        }
+    }
+}
+
+/// Writes up to `budget` queued bytes, waiting for the transmitter. Each byte
+/// is written under the queue's lock, so the caller's interrupt-off section is
+/// bounded by `budget` and not by however much output is backed up.
+fn drain_blocking(budget: usize) -> usize {
+    let mut pending = PENDING.lock();
+    let mut written = 0;
+    while written < budget {
+        let Some(byte) = pending.peek() else { break };
+        serial::write_expanded(&[byte]);
+        pending.advance();
+        written += 1;
+    }
+    written
 }
 
 /// Records a message. Use the `info!`/`warn!`/... macros instead of calling
@@ -128,6 +270,7 @@ pub fn log(level: Level, target: &str, args: fmt::Arguments<'_>) {
         let _wire = WIRE.lock();
         let mut sink = Sink { ring: &mut ring, bytes: 0 };
         write_record(&mut sink, level, target, args);
+        drain(FLUSH_CHUNK);
         RECORDS.fetch_add(1, Ordering::Relaxed);
         BYTES.fetch_add(sink.bytes, Ordering::Relaxed);
         return;
@@ -142,8 +285,10 @@ pub fn log(level: Level, target: &str, args: fmt::Arguments<'_>) {
     let wired = crate::time::uptime_us();
     RING_MAX_US.fetch_max(wired.saturating_sub(queued), Ordering::Relaxed);
     // The wire is slow; hold its own lock, never the ring lock, across it.
+    // The record is queued and only as much of it as the transmitter accepts
+    // now is written, so this section cannot be stretched by the baud rate.
     let wire = WIRE.lock();
-    serial::write_bytes(record.as_bytes());
+    queue(record.as_bytes());
     drop(wire);
     let done = crate::time::uptime_us();
     WIRE_MAX_US.fetch_max(done.saturating_sub(wired), Ordering::Relaxed);
@@ -158,7 +303,23 @@ pub fn emergency(args: fmt::Arguments<'_>) {
         ring.push(record.as_bytes());
     }
     let _wire = WIRE.try_lock();
-    serial::write_bytes(record.as_bytes());
+    // Nothing may be left behind: finish the queue, then the record, before a
+    // panic or triple fault stops the machine. This path waits for the wire on
+    // purpose.
+    flush();
+    serial::write_expanded(record.as_bytes());
+}
+
+/// Writes everything queued, waiting for the transmitter. Used by the fatal
+/// path and before power off; ordinary logging never blocks on the wire. The
+/// lock is held for the whole backlog on purpose: the machine is about to stop
+/// and a complete record matters more than the length of that section.
+pub fn flush() {
+    loop {
+        if drain_blocking(FLUSH_CHUNK) == 0 {
+            return;
+        }
+    }
 }
 
 /// Copies the retained log into `out` (oldest first) in two chunks.
@@ -178,6 +339,8 @@ pub struct Stats {
     pub truncated: u64,
     pub max_ring_us: u64,
     pub max_wire_us: u64,
+    /// Bytes produced but not yet accepted by the UART.
+    pub pending: usize,
 }
 
 pub fn stats() -> Stats {
@@ -188,6 +351,7 @@ pub fn stats() -> Stats {
         truncated: TRUNCATED.load(Ordering::Relaxed),
         max_ring_us: RING_MAX_US.load(Ordering::Relaxed),
         max_wire_us: WIRE_MAX_US.load(Ordering::Relaxed),
+        pending: pending_bytes(),
     }
 }
 

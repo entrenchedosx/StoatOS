@@ -144,6 +144,9 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("gui", crate::gui::status_text)
         .with_file("memory", sysinfo::memory_report_text)
         .with_file("latency", crate::latency::report)
+        // Executable loader cost, separate from the program's own start-up and
+        // from the desktop's composition of its first window.
+        .with_file("spawn", crate::process::loader_report)
         .with_file("pagecache", crate::memory::page_cache::stats_text)
         .with_file("random", crate::random::status_text)
         .with_file("files", crate::process::files_text)

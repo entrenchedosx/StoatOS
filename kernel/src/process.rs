@@ -387,6 +387,100 @@ struct LoadedImage {
     tls_template: Option<TlsTemplate>,
 }
 
+/// What one executable load cost, in microseconds, split by stage. Application
+/// start-up is either the loader (these numbers), the program's own start-up or
+/// the desktop compositing its first frame; without the split a slow launch
+/// cannot be attributed to any of them.
+#[derive(Clone, Copy, Default)]
+struct LoadStats {
+    samples: u64,
+    last_total: u64,
+    max_total: u64,
+    /// Elf header/segment parsing.
+    max_parse: u64,
+    /// New address space, including the signal trampoline.
+    max_space: u64,
+    /// Eager segment mapping: page-table walk, frame allocation, zeroing.
+    max_map: u64,
+    /// Copying segment contents into the mapped pages.
+    max_copy: u64,
+    /// Stack mapping and the System V argument block.
+    max_stack: u64,
+    /// Thread-local storage block.
+    max_tls: u64,
+    /// Largest image mapped, in frames.
+    max_frames: u64,
+}
+
+static LOAD_STATS: SpinLock<LoadStats> = SpinLock::new(
+    "load-stats",
+    LoadStats {
+        samples: 0,
+        last_total: 0,
+        max_total: 0,
+        max_parse: 0,
+        max_space: 0,
+        max_map: 0,
+        max_copy: 0,
+        max_stack: 0,
+        max_tls: 0,
+        max_frames: 0,
+    },
+);
+
+/// Records one load and reports a new worst case. Called once per process
+/// creation, so the cost is negligible; the log line is emitted only when the
+/// total is worse than any load since boot, which makes it bounded.
+fn record_load(stats: LoadStats) {
+    let mut recorded = LOAD_STATS.lock();
+    recorded.samples += 1;
+    recorded.last_total = stats.last_total;
+    recorded.max_total = recorded.max_total.max(stats.last_total);
+    recorded.max_parse = recorded.max_parse.max(stats.max_parse);
+    recorded.max_space = recorded.max_space.max(stats.max_space);
+    recorded.max_map = recorded.max_map.max(stats.max_map);
+    recorded.max_copy = recorded.max_copy.max(stats.max_copy);
+    recorded.max_stack = recorded.max_stack.max(stats.max_stack);
+    recorded.max_tls = recorded.max_tls.max(stats.max_tls);
+    recorded.max_frames = recorded.max_frames.max(stats.max_frames);
+    let worst = recorded.max_total == stats.last_total;
+    drop(recorded);
+    if worst && stats.last_total >= 2_000 {
+        crate::log::info!(
+            "loader",
+            "load {} us (parse {} space {} map {} copy {} stack {} tls {}) {} frames",
+            stats.last_total,
+            stats.max_parse,
+            stats.max_space,
+            stats.max_map,
+            stats.max_copy,
+            stats.max_stack,
+            stats.max_tls,
+            stats.max_frames
+        );
+    }
+}
+
+/// Text for `/sys/spawn`: the executable loader's own cost, separate from the
+/// program's start-up and from the desktop. A loader figure is not a launch
+/// figure.
+pub fn loader_report() -> String {
+    let s = *LOAD_STATS.lock();
+    alloc::format!(
+        "samples={}\nlast_total_us={}\nmax_total_us={}\nmax_parse_us={}\nmax_space_us={}\nmax_map_us={}\nmax_copy_us={}\nmax_stack_us={}\nmax_tls_us={}\nmax_frames={}\n",
+        s.samples,
+        s.last_total,
+        s.max_total,
+        s.max_parse,
+        s.max_space,
+        s.max_map,
+        s.max_copy,
+        s.max_stack,
+        s.max_tls,
+        s.max_frames
+    )
+}
+
 /// The text a [`Scheduler::load_image`] failure is reported with; `spawn_error_code`
 /// maps it back to the errno a SPAWNV caller sees.
 fn loader_text(code: i64) -> &'static str {
@@ -406,8 +500,15 @@ impl Scheduler {
         const ENOEXEC: i64 = -8;
         const E2BIG: i64 = -7;
         const ENOMEM: i64 = -12;
+        let started = time::tsc_now();
         let elf = tiger_elf::parse(image).map_err(|_| ENOEXEC)?;
+        let parsed = time::tsc_now();
         let mut space = AddressSpace::new(self.kernel_root).map_err(|_| ENOMEM)?;
+        let space_at = time::tsc_now();
+        let mut cursor = space_at;
+        // Segment mapping and the copy that fills it are timed separately: the
+        // first is page-table and frame work, the second is memory bandwidth.
+        let (mut map_cycles, mut copy_cycles) = (0u64, 0u64);
         for seg in &elf.segments {
             let start = seg.vaddr & !4095;
             // The validator bounds this already; keep the loader free of
@@ -415,10 +516,15 @@ impl Scheduler {
             let segment_end = seg.vaddr.checked_add(seg.memory_size).ok_or(ENOEXEC)?;
             let rounded_end = segment_end.checked_add(4095).ok_or(ENOEXEC)?;
             let pages = (rounded_end - start) / 4096;
+            let mapped = time::tsc_now();
             if pages != 0 {
                 space.map(start, pages, seg.writable(), seg.executable()).map_err(|_| ENOMEM)?;
             }
+            let copied = time::tsc_now();
             space.load_segment(seg.vaddr, seg.data);
+            map_cycles = map_cycles.saturating_add(mapped.saturating_sub(cursor));
+            copy_cycles = copy_cycles.saturating_add(copied.saturating_sub(mapped));
+            cursor = copied;
         }
         // The main stack (64 KiB unless the image asks for another size with
         // PT_GNU_STACK) has unmapped pages above and below it. The arguments
@@ -429,8 +535,26 @@ impl Scheduler {
         let environment: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();
         let initial = tiger_fd::stack::build(STACK_TOP, &arguments, &environment, (stack_bytes / 2) as usize).map_err(|_| E2BIG)?;
         space.copy_out(initial.rsp, &initial.bytes).map_err(|_| -14i64)?;
+        let stacked = time::tsc_now();
         let tls_template = elf.tls.map(|tls| TlsTemplate { data: tls.data.to_vec(), memory_size: tls.memory_size, align: tls.align });
         let (tls, fs_base) = setup_tls(&mut space, tls_template.as_ref(), 0).map_err(|_| ENOMEM)?;
+        let finished = time::tsc_now();
+        // Stage durations are TSC deltas converted once; `tsc_micros_since`
+        // measures to the present, which is not what a finished interval needs.
+        let per_us = time::tsc_per_us().max(1);
+        let us = |from: u64, to: u64| to.saturating_sub(from) / per_us;
+        record_load(LoadStats {
+            samples: 0,
+            last_total: us(started, finished),
+            max_total: 0,
+            max_parse: us(started, parsed),
+            max_space: us(parsed, space_at),
+            max_map: map_cycles / per_us,
+            max_copy: copy_cycles / per_us,
+            max_stack: us(cursor, stacked),
+            max_tls: us(stacked, finished),
+            max_frames: space.frame_count() as u64,
+        });
         Ok(LoadedImage { space, entry: elf.entry, rsp: initial.rsp, tls, fs_base, tls_template })
     }
 
@@ -2328,9 +2452,32 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             98 => shm_truncate_call(&mut s, leader, a, b),
             1 => {
                 let bytes = user_bytes(&s, a, b)?;
-                let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
-                crate::log::info!("user", "pid={} tid={} {}: {}", s.tasks[i].pid, s.tasks[i].tid, s.tasks[i].name, text.trim_end());
-                Ok(b as i64)
+                // A short write is logged in the trap. A long one is handed to
+                // the filesystem worker: this system call runs with interrupts
+                // disabled under the scheduler lock, and a large record used to
+                // hold them off for the whole time the serial port needed it
+                // (measured at 42.5 ms for 16 KiB). The worker runs with
+                // interrupts enabled, so the wire can be fed there instead.
+                if bytes.len() <= posix::INLINE_CONSOLE_BYTES {
+                    let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
+                    crate::log::info!("user", "pid={} tid={} {}: {}", s.tasks[i].pid, s.tasks[i].tid, s.tasks[i].name, text.trim_end());
+                    Ok(b as i64)
+                } else {
+                    // The same validation the inline path applies, decided before
+                    // the call returns; only the logging itself moves.
+                    core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
+                    let (pid, tid, name) = (s.tasks[i].pid, s.tasks[i].tid, s.tasks[leader].name.clone());
+                    s.defer_fs(
+                        i,
+                        Box::new(move || {
+                            // One record per line: a single record holding the
+                            // whole buffer stays in the log ring under its lock
+                            // for as long as the wire needs it.
+                            posix::log_console(pid, tid, &name, false, &bytes);
+                            FsOutcome::Done(Ok(b as i64))
+                        }),
+                    )
+                }
             }
             2 => {
                 s.terminate((a & 255) as i64);

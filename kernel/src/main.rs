@@ -221,6 +221,10 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     // Composition cost since the last report: frames, microseconds, pixels.
     let (mut stat_frames, mut stat_us, mut stat_max_us, mut stat_px, mut stat_since) = (0u64, 0u64, 0u64, 0u64, time::uptime_ms());
     loop {
+        // Console and log output produced by a system call is queued instead of
+        // waited out with interrupts disabled; this is where it goes to the
+        // wire, while the desktop can still be preempted between chunks.
+        log::drain(log::FLUSH_CHUNK);
         drivers::xhci::poll();
         process::desktop_idle(false);
         process::housekeeping();
