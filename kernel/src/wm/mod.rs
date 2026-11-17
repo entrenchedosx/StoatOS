@@ -6,6 +6,7 @@
 //! the desktop compositor repaints only those parts.
 
 pub mod motion;
+pub mod occlusion;
 pub mod window;
 
 use alloc::boxed::Box;
@@ -1465,16 +1466,28 @@ impl WindowManager {
 
     /// Composites all windows into `canvas`, limited to `clip`.
     pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
-        for w in &self.windows {
+        for (index, w) in self.windows.iter().enumerate() {
             if !w.is_minimized() {
-                w.paint(canvas, clip, theme, self.clock_ms);
+                // What the windows above leave of this one (geometry only: see
+                // `occlusion`), so the glass and the pixels nobody can see are not drawn.
+                let mut above = [(Rect::new(0, 0, 0, 0), false); occlusion::MAX_CANDIDATES];
+                let mut n = 0;
+                for upper in &self.windows[index + 1..] {
+                    if let Some(hole) = upper.occluder()
+                        && n < above.len()
+                    {
+                        above[n] = hole;
+                        n += 1;
+                    }
+                }
+                w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::from_candidates(&above[..n]));
             }
         }
         // A window travelling to or from the dock stays in front of the others
         // for the whole trip, whichever window took focus when it left.
         for w in &self.windows {
             if w.is_minimized() && w.is_drawn() {
-                w.paint(canvas, clip, theme, self.clock_ms);
+                w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE);
             }
         }
         for ghost in &self.ghosts {

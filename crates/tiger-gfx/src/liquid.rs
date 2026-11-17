@@ -286,8 +286,13 @@ fn mix(old: u32, new: u32, cov: u32) -> u32 {
 /// `Canvas::blit_rect_opacity`.
 #[inline]
 fn blend_px(d: &mut u32, s: u32, opacity: u32) {
-    let alpha = div255((s >> 24) * opacity);
+    // An opaque source pixel (the whole client area) needs no multiply.
+    let alpha = if s >> 24 == 255 { opacity } else { div255((s >> 24) * opacity) };
     if alpha == 0 {
+        return;
+    }
+    if alpha == 255 {
+        *d = s | 0xFF00_0000;
         return;
     }
     if *d >> 24 == 255 {
@@ -298,6 +303,47 @@ fn blend_px(d: &mut u32, s: u32, opacity: u32) {
         *d = 0xFF00_0000 | rb | g << 8;
     } else {
         *d = blend_over(*d, Color(s).fade(opacity as u8).0);
+    }
+}
+
+/// Blends a run of source pixels over `out` at one `opacity`: [`blend_px`] with
+/// the per-pixel work that does not change along a run (the inverse opacity)
+/// hoisted, and a straight copy at full opacity.
+#[inline]
+fn blend_run(out: &mut [u32], src: &[u32], opacity: u32) {
+    if opacity == 0 {
+        return;
+    }
+    let ia = 255 - opacity;
+    for (d, &s) in out.iter_mut().zip(src) {
+        if s >> 24 == 255 && *d >> 24 == 255 {
+            if opacity == 255 {
+                *d = s;
+                continue;
+            }
+            let t = (*d & 0x00FF_00FF) * ia + (s & 0x00FF_00FF) * opacity + 0x0080_0080;
+            let rb = (t + ((t >> 8) & 0x00FF_00FF)) >> 8 & 0x00FF_00FF;
+            let g = div255(((*d >> 8) & 0xFF) * ia + ((s >> 8) & 0xFF) * opacity);
+            *d = 0xFF00_0000 | rb | g << 8;
+        } else {
+            blend_px(d, s, opacity);
+        }
+    }
+}
+
+/// Writes the blurred backdrop colour of the plain interior run starting at
+/// column `x0` into `out`: the same values as [`grid_color`] per pixel, without
+/// recomputing the cell index and its clamps for every one.
+fn fill_interior(out: &mut [u32], row: &[u32], info: &Grid, x0: i32) {
+    let shift = info.shift;
+    let half = (1i32 << shift) / 2;
+    let mask = (1i32 << shift) - 1;
+    let last = info.gw - 1;
+    for (k, px) in out.iter_mut().enumerate() {
+        let t = x0 + k as i32 - half;
+        let i = ((t >> shift) - info.cx0) as usize;
+        let f = ((t & mask) << (8 - shift)) as u32;
+        *px = 0xFF00_0000 | lerp_packed(row[i], row[(i + 1).min(last)], f);
     }
 }
 
@@ -411,10 +457,14 @@ impl Canvas<'_> {
                 }
             }
             let (x0, x1) = z.inner;
-            for x in x0..x1 {
-                let body = grid_color(row, &info, x);
-                let index = out_row + x as usize;
-                pixels[index] = if fade >= 255 { 0xFF00_0000 | body } else { mix(pixels[index], body, fade) };
+            if x0 < x1 && fade >= 255 {
+                fill_interior(&mut pixels[out_row + x0 as usize..out_row + x1 as usize], row, &info, x0);
+            } else {
+                for x in x0..x1 {
+                    let body = grid_color(row, &info, x);
+                    let index = out_row + x as usize;
+                    pixels[index] = mix(pixels[index], body, fade);
+                }
             }
         }
     }
@@ -595,8 +645,12 @@ impl Canvas<'_> {
                 }
             }
             let (x0, x1) = z.inner;
-            for x in x0..x1 {
-                blend_px(&mut out[(x - vis.x) as usize], src_row[(x + dx) as usize], row_opacity);
+            if x0 < x1 {
+                blend_run(
+                    &mut out[(x0 - vis.x) as usize..(x1 - vis.x) as usize],
+                    &src_row[(x0 + dx) as usize..(x1 + dx) as usize],
+                    row_opacity,
+                );
             }
         }
     }

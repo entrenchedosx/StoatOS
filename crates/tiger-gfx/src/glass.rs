@@ -164,6 +164,7 @@ pub(crate) fn build_grid(
     }
 
     // 1. Average the backdrop into cells (every second pixel).
+    let step = 2;
     for gy in 0..gh {
         let py0 = ((cy0 + gy as i32) << shift).clamp(readable.y, readable.bottom() - 1);
         let py1 = (((cy0 + gy as i32 + 1) << shift) - 1).clamp(py0, readable.bottom() - 1);
@@ -181,9 +182,9 @@ pub(crate) fn build_grid(
                     g += pg;
                     b += pb;
                     n += 1;
-                    x += 2;
+                    x += step;
                 }
-                y += 2;
+                y += step;
             }
             scratch.a[gy * gw + gx] = pack(r / n, g / n, b / n);
         }

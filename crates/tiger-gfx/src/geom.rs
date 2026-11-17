@@ -168,6 +168,79 @@ impl Rect {
     pub fn centered(&self, w: i32, h: i32) -> Rect {
         Rect::new(self.x + (self.w - w) / 2, self.y + (self.h - h) / 2, w, h)
     }
+
+    /// The parts of this rectangle that `hole` does not cover, as up to four
+    /// disjoint rectangles (a band above, a band below, then left and right of
+    /// the hole). Returns them and how many there are.
+    pub fn subtract(&self, hole: &Rect) -> ([Rect; 4], usize) {
+        let mut out = [Rect::new(0, 0, 0, 0); 4];
+        let cut = self.intersection(hole);
+        if self.is_empty() {
+            return (out, 0);
+        }
+        if cut.is_empty() {
+            out[0] = *self;
+            return (out, 1);
+        }
+        let mut n = 0;
+        if cut.y > self.y {
+            out[n] = Rect::new(self.x, self.y, self.w, cut.y - self.y);
+            n += 1;
+        }
+        if cut.bottom() < self.bottom() {
+            out[n] = Rect::new(self.x, cut.bottom(), self.w, self.bottom() - cut.bottom());
+            n += 1;
+        }
+        if cut.x > self.x {
+            out[n] = Rect::new(self.x, cut.y, cut.x - self.x, cut.h);
+            n += 1;
+        }
+        if cut.right() < self.right() {
+            out[n] = Rect::new(cut.right(), cut.y, self.right() - cut.right(), cut.h);
+            n += 1;
+        }
+        (out, n)
+    }
+}
+
+/// Most pieces [`subtract_all`] can return: every hole splits a piece into at
+/// most four, and it is used with at most three holes.
+pub const MAX_PIECES: usize = 64;
+
+/// `rect` minus every rectangle of `holes`, as disjoint pieces written to
+/// `out`; returns how many. Whether a pixel is in a piece depends only on the
+/// holes, never on how `rect` was cut, so painting `rect` in any partition
+/// gives the same pixels. If the pieces would not fit (more than three holes
+/// that all split a piece four ways), the remaining holes are ignored: that can
+/// only paint *more*, never less.
+pub fn subtract_all(rect: Rect, holes: &[Rect], out: &mut [Rect; MAX_PIECES]) -> usize {
+    let mut current = [Rect::new(0, 0, 0, 0); MAX_PIECES];
+    let mut count = 0;
+    if !rect.is_empty() {
+        current[0] = rect;
+        count = 1;
+    }
+    for hole in holes {
+        let mut next = [Rect::new(0, 0, 0, 0); MAX_PIECES];
+        let mut n = 0;
+        for piece in &current[..count] {
+            let (parts, k) = piece.subtract(hole);
+            if n + k > MAX_PIECES {
+                // No room to split: keep the piece whole.
+                if n < MAX_PIECES {
+                    next[n] = *piece;
+                    n += 1;
+                }
+                continue;
+            }
+            next[n..n + k].copy_from_slice(&parts[..k]);
+            n += k;
+        }
+        current = next;
+        count = n;
+    }
+    out[..count].copy_from_slice(&current[..count]);
+    count
 }
 
 /// Maximum number of rectangles a [`Region`] keeps before collapsing to its
@@ -368,5 +441,52 @@ mod tests {
                 assert!(region.rects().iter().any(|r| r.contains(p)), "{p:?} not covered");
             }
         }
+    }
+
+    #[test]
+    fn subtract_leaves_exactly_the_uncovered_pixels() {
+        let rect = Rect::new(10, 10, 40, 30);
+        for hole in [
+            Rect::new(20, 15, 10, 10),
+            Rect::new(0, 0, 100, 100),
+            Rect::new(45, 5, 20, 50),
+            Rect::new(60, 60, 5, 5),
+            Rect::new(10, 10, 40, 5),
+        ] {
+            let (parts, n) = rect.subtract(&hole);
+            let mut seen = 0;
+            for y in rect.y..rect.bottom() {
+                for x in rect.x..rect.right() {
+                    let p = Point::new(x, y);
+                    let in_parts = parts[..n].iter().filter(|r| r.contains(p)).count();
+                    assert_eq!(in_parts, if hole.contains(p) { 0 } else { 1 }, "{hole:?} at ({x},{y})");
+                    seen += in_parts;
+                }
+            }
+            assert_eq!(seen as i64, rect.area() - rect.intersection(&hole).area());
+        }
+    }
+
+    #[test]
+    fn subtract_all_is_pointwise_and_independent_of_how_the_rect_is_cut() {
+        let holes = [Rect::new(30, 20, 40, 40), Rect::new(60, 10, 30, 30), Rect::new(5, 50, 50, 10)];
+        let whole = Rect::new(0, 0, 100, 80);
+        let mut out = [Rect::default(); MAX_PIECES];
+        let n = subtract_all(whole, &holes, &mut out);
+        for y in 0..80 {
+            for x in 0..100 {
+                let p = Point::new(x, y);
+                let covered = holes.iter().any(|h| h.contains(p));
+                let hits = out[..n].iter().filter(|r| r.contains(p)).count();
+                assert_eq!(hits, if covered { 0 } else { 1 }, "({x},{y})");
+            }
+        }
+        // Cutting the rectangle first and subtracting from each part gives the same pixels.
+        let (left, right) = (Rect::new(0, 0, 37, 80), Rect::new(37, 0, 63, 80));
+        let (mut a, mut b) = ([Rect::default(); MAX_PIECES], [Rect::default(); MAX_PIECES]);
+        let (na, nb) = (subtract_all(left, &holes, &mut a), subtract_all(right, &holes, &mut b));
+        let area = |pieces: &[Rect]| pieces.iter().map(|r| r.area()).sum::<i64>();
+        assert_eq!(area(&a[..na]) + area(&b[..nb]), area(&out[..n]));
+        assert_eq!(subtract_all(Rect::new(0, 0, 0, 0), &holes, &mut out), 0);
     }
 }
