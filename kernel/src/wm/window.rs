@@ -6,12 +6,13 @@ use alloc::string::String;
 use tiger_gfx::canvas::{Canvas, Paint, Surface};
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect, Size};
+use tiger_gfx::geom::{MAX_PIECES, Point, Rect, Size, subtract_all};
 use tiger_gfx::liquid::Hotspot;
 use tiger_gfx::shadow::BoxShadow;
 use tiger_gfx::spring::{ONE, to_alpha};
 
 use super::motion::WindowAnim;
+use super::occlusion::{self, Occlusion};
 use crate::apps::{App, AppCtx, AppEvent, AppKind, PaintCtx, Request};
 use crate::desktop::settings::Settings;
 use crate::ui::glass::{self, Blend, Material, Touch};
@@ -202,6 +203,24 @@ impl Window {
         self.anim.visual(self.frame)
     }
 
+    /// The part of this window that hides what is beneath it, if it is at rest
+    /// and on screen: the whole frame of a maximised window, an opaque page, or
+    /// the translucent client area (the `bool` is true when what is beneath is
+    /// hidden entirely). A window that is animating covers nothing.
+    pub fn occluder(&self) -> Option<(Rect, bool)> {
+        if self.is_minimized() || !self.anim.is_identity() {
+            return None;
+        }
+        let hole = if self.is_maximized() {
+            (self.frame, true)
+        } else if self.kind == AppKind::Browser {
+            (occlusion::opaque_part(self.frame, TITLE_HEIGHT, EDGE_RING), true)
+        } else {
+            (occlusion::covering_part(self.frame, TITLE_HEIGHT), false)
+        };
+        (!hole.0.is_empty()).then_some(hole)
+    }
+
     /// Whether the window has anything to show: not minimised, or still
     /// travelling to or from the dock.
     pub fn is_drawn(&self) -> bool {
@@ -355,7 +374,7 @@ impl Window {
 
     /// Composites this window (shadow, glass, surface, light) into `canvas`,
     /// limited to `clip`.
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, _theme: &Theme, _now_ms: u64) {
+    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, _theme: &Theme, _now_ms: u64, occlusion: &Occlusion) {
         paint_surface(
             canvas,
             clip,
@@ -368,6 +387,7 @@ impl Window {
                 grab: self.grab_local,
                 extent: self.paint_extent(),
                 shadows: Some((&self.shadow, &self.contact)),
+                occlusion,
             },
         );
     }
@@ -416,6 +436,7 @@ impl Ghost {
                 grab: None,
                 extent: self.extent(),
                 shadows: None,
+                occlusion: &Occlusion::NONE,
             },
         );
     }
@@ -433,6 +454,8 @@ struct Subject<'a> {
     /// Precomputed shadow profiles of a live window; a ghost has none and
     /// draws its shadow from the distance field.
     shadows: Option<(&'a BoxShadow, &'a BoxShadow)>,
+    /// What the windows above hide of this one.
+    occlusion: &'a Occlusion,
 }
 
 /// `frame` plus everything its shadow can touch.
@@ -466,10 +489,19 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
         _ => metrics::ALPHA_WINDOW,
     };
 
-    if w.maximized && anim.is_identity() {
-        let visible = w.frame.intersection(&clip);
-        if !visible.is_empty() {
-            view.blit_opaque(w.surface, visible.translate(-w.frame.x, -w.frame.y), visible.origin());
+    // What the windows above leave visible. Only a window at rest is cut up;
+    // the pieces depend on geometry alone, so any repaint gives the same pixels.
+    let at_rest = anim.is_identity();
+    let hidden = if at_rest { w.occlusion.hidden() } else { &[][..] };
+    let mut content = [Rect::new(0, 0, 0, 0); MAX_PIECES];
+    let content_len = subtract_all(clip, hidden, &mut content);
+
+    if w.maximized && at_rest {
+        for piece in &content[..content_len] {
+            let visible = w.frame.intersection(piece);
+            if !visible.is_empty() {
+                view.clipped(*piece).blit_opaque(w.surface, visible.translate(-w.frame.x, -w.frame.y), visible.origin());
+            }
         }
         return;
     }
@@ -489,32 +521,45 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
         dim: (255 - opacity) as u8,
     };
 
-    if anim.is_identity() {
+    if at_rest {
         let frame = w.frame;
-        match w.shadows {
-            Some((ambient, contact)) => {
-                let (a, c, drop) = glass::shadow_levels(blend, elevation);
-                let exclude = frame.inset(RADIUS);
-                view.draw_shadow(ambient, Point::new(frame.x, frame.y + drop.min(SHADOW_DROP_MAX)), Color::BLACK.with_alpha(a), exclude);
-                view.draw_shadow(contact, Point::new(frame.x, frame.y + 1 + drop / 4), Color::BLACK.with_alpha(c), exclude);
+        // The glass (shadow and blur) is skipped under the translucent client
+        // areas of the windows above as well as under opaque ones.
+        let (holes, hole_count) = w.occlusion.glass_holes();
+        let mut glass_pieces = [Rect::new(0, 0, 0, 0); MAX_PIECES];
+        let glass_len = subtract_all(clip, &holes[..hole_count], &mut glass_pieces);
+        for piece in &glass_pieces[..glass_len] {
+            let mut part_view = view.clipped(*piece);
+            match w.shadows {
+                Some((ambient, contact)) => {
+                    let (a, c, drop) = glass::shadow_levels(blend, elevation);
+                    let exclude = frame.inset(RADIUS);
+                    let (ambient_at, contact_at) =
+                        (Point::new(frame.x, frame.y + drop.min(SHADOW_DROP_MAX)), Point::new(frame.x, frame.y + 1 + drop / 4));
+                    part_view.draw_shadow(ambient, ambient_at, Color::BLACK.with_alpha(a), exclude);
+                    part_view.draw_shadow(contact, contact_at, Color::BLACK.with_alpha(c), exclude);
+                }
+                None => glass::shadow(&mut part_view, frame, RADIUS, blend, elevation),
             }
-            None => glass::shadow(&mut view, frame, RADIUS, blend, elevation),
+            glass::frost(&mut part_view, frame, RADIUS, blend);
         }
-        glass::frost(&mut view, frame, RADIUS, blend);
-        let part = frame.intersection(&clip);
-        if !part.is_empty() {
-            view.blit_shaped(
-                w.surface,
-                part.translate(-frame.x, -frame.y),
-                part.origin(),
-                frame,
-                RADIUS,
-                EDGE_RING,
-                EDGE_ALPHA,
-                (TITLE_HEIGHT.min(frame.h), 255, client_alpha),
-            );
+        for piece in &content[..content_len] {
+            let mut part_view = view.clipped(*piece);
+            let part = frame.intersection(piece);
+            if !part.is_empty() {
+                part_view.blit_shaped(
+                    w.surface,
+                    part.translate(-frame.x, -frame.y),
+                    part.origin(),
+                    frame,
+                    RADIUS,
+                    EDGE_RING,
+                    EDGE_ALPHA,
+                    (TITLE_HEIGHT.min(frame.h), 255, client_alpha),
+                );
+            }
+            glass::light(&mut part_view, frame, RADIUS, blend, touch);
         }
-        glass::light(&mut view, frame, RADIUS, blend, touch);
         return;
     }
 
@@ -568,7 +613,10 @@ fn draw_chrome(c: &mut Canvas, w: &ChromeState<'_>, theme: &Theme) {
     let bar = Rect::new(0, 0, w.size.w, TITLE_HEIGHT);
     {
         let mut view = c.clipped(bar);
-        view.clear(Color::TRANSPARENT);
+        // A maximised window is copied to the screen as it is, with nothing
+        // behind it, so its bar needs a body of its own; any other window's bar
+        // is a sheen over the glass the compositor draws behind it.
+        view.clear(if w.maximized { Color::hex(0x242A34) } else { Color::TRANSPARENT });
         let (top, bottom) = if focused { (34, 10) } else { (16, 5) };
         view.fill_rect_paint(bar, Paint::Vertical(Color::WHITE.with_alpha(top), Color::WHITE.with_alpha(bottom)));
     }

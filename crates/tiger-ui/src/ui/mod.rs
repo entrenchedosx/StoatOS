@@ -12,6 +12,8 @@ pub mod icons;
 pub mod menu;
 #[path = "../../../../kernel/src/wm/motion.rs"]
 pub mod motion;
+#[path = "../../../../kernel/src/wm/occlusion.rs"]
+pub mod occlusion;
 #[path = "../../../../kernel/src/ui/theme.rs"]
 pub mod theme;
 #[path = "../../../../kernel/src/ui/wallpaper.rs"]
