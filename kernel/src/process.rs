@@ -1109,10 +1109,10 @@ impl Scheduler {
         // task's user stack and TLS. Now that the CPU has installed the next
         // address space and no longer executes the task, those mappings can be
         // removed without pulling the stack out from under a running thread.
-        if self.tasks[old].release_pending {
-            if let Some(leader) = self.leader_index(old) {
-                self.release_thread_resources_now(old, leader);
-            }
+        if self.tasks[old].release_pending
+            && let Some(leader) = self.leader_index(old)
+        {
+            self.release_thread_resources_now(old, leader);
         }
         *frame = self.tasks[next].frame.expect("runnable context");
         self.tasks[next].fx.restore();
@@ -2917,10 +2917,18 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     // mappings and return directly without rescheduling; the barrier below
     // therefore completes before the syscall returns to Ring 3.
     let barrier = !reschedule && crate::arch::smp::online_count() > 1 && matches!(number, 15 | 43..=45 | 90..=92 | 111);
+    // A single-page mprotect/munmap/madvise changes exactly one leaf. Publish
+    // that virtual address so remote CPUs can use `invlpg` instead of dropping
+    // every resident user translation with a CR3 reload. Ranges and the
+    // mmap/surface paths keep the full-address-space barrier: they can replace
+    // or remove several leaves, and their callers do not carry a per-page list
+    // to the post-syscall barrier. `rsi` holds the length argument in all three
+    // syscalls and is still intact when the scheduler lock is released.
+    let barrier_addr = if matches!(number, 90 | 91 | 111) && frame.rsi == 4096 { frame.rdi } else { 0 };
     drop(s);
     if barrier {
         let online = crate::arch::smp::online_count() as usize;
-        let acknowledged = crate::arch::smp::shootdown(0);
+        let acknowledged = crate::arch::smp::shootdown(barrier_addr);
         if acknowledged + 1 < online {
             // Never pretend a remote revocation completed when a CPU did not
             // answer. The frames remain deferred for the next timer attempt.

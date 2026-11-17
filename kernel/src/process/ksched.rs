@@ -523,10 +523,10 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
                 value
             } else {
                 let delivered = match output {
-                    Some((addr, bytes)) => match s.leader_index(i).and_then(|leader| s.tasks[leader].space.as_ref()) {
-                        Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok() => true,
-                        _ => false,
-                    },
+                    Some((addr, bytes)) => matches!(
+                        s.leader_index(i).and_then(|leader| s.tasks[leader].space.as_ref()),
+                        Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok()
+                    ),
                     None => true,
                 };
                 if !delivered {

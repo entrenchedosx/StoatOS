@@ -323,9 +323,7 @@ impl AddressSpace {
         // only the references this child actually acquired and clear the
         // cloned VMA list: dropping the child with a partial clone would make
         // `detach_shared_vmas` release the parent's references too.
-        let mut retained = 0usize;
-        for index in 0..child.vmas.len() {
-            let vma = child.vmas[index];
+        for (retained, &vma) in child.vmas.iter().enumerate() {
             let kept = match vma.kind {
                 VmaKind::SharedFile { cache, .. } => page_cache::retain(cache),
                 VmaKind::Shared { object, .. } => shm::retain_mapping(object),
@@ -343,7 +341,6 @@ impl AddressSpace {
                 child.abandon_tables();
                 return Err("shared mapping disappeared during fork");
             }
-            retained += 1;
         }
         let mut private_pages = 0u64;
         for index in 0..KERNEL_ENTRIES {
@@ -1472,10 +1469,10 @@ impl AddressSpace {
         for index in 0..pages {
             let virt = start + index as u64 * PAGE;
             match self.leaf(virt) {
-                // SAFETY: an entry of this space's own tables for a page no
-                // other mapping uses; the frame belongs to the run, which this
-                // function holds a reference to.
                 Ok(entry) => {
+                    // SAFETY: an entry of this space's own tables for a page no
+                    // other mapping uses; the frame belongs to the run, which this
+                    // function holds a reference to.
                     unsafe { entry.write((base + index as u64 * PAGE) | PRESENT | USER | WRITE | NX) };
                     // A surface can be unmapped and remapped at the same fixed
                     // slot after a resize. The old translation may still be in
