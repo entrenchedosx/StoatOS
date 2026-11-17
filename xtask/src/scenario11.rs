@@ -220,6 +220,15 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
     }
     lines.push(format!("frame composition, mean per 2 s window as logged by the desktop (us): {}", means.summary()));
     lines.push(format!("frame composition, worst frame per 2 s window (us): {}", maxes.summary()));
+
+    // ---- where that frame time goes, from the desktop's own stage counters ----
+    for (label, needle) in [("paint stages", "desktop: paint:"), ("glass stages", "desktop: liquid:")] {
+        if let Some(line) = log.lines().filter(|l| l.contains(needle)).last()
+            && let Some(at) = line.find(needle)
+        {
+            lines.push(format!("{label} (guest, cumulative per painted frame or per surface): {}", &line[at + needle.len()..].trim()));
+        }
+    }
     lines.push(
         "not measured: Terminal scroll latency, file-navigation latency, Notes typing latency (the guest logs no start/end for them)"
             .to_string(),
