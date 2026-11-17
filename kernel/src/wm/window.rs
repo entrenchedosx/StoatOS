@@ -528,8 +528,11 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
         let (holes, hole_count) = w.occlusion.glass_holes();
         let mut glass_pieces = [Rect::new(0, 0, 0, 0); MAX_PIECES];
         let glass_len = subtract_all(clip, &holes[..hole_count], &mut glass_pieces);
+        let per_us = crate::time::tsc_per_us().max(1);
+        let (mut shadow_us, mut glass_us) = (0u64, 0u64);
         for piece in &glass_pieces[..glass_len] {
             let mut part_view = view.clipped(*piece);
+            let stage_started = crate::time::tsc_now();
             match w.shadows {
                 Some((ambient, contact)) => {
                     let (a, c, drop) = glass::shadow_levels(blend, elevation);
@@ -541,11 +544,16 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
                 }
                 None => glass::shadow(&mut part_view, frame, RADIUS, blend, elevation),
             }
+            let glass_started = crate::time::tsc_now();
+            shadow_us += glass_started.saturating_sub(stage_started) / per_us;
             glass::frost(&mut part_view, frame, RADIUS, blend);
+            glass_us += crate::time::tsc_now().saturating_sub(glass_started) / per_us;
         }
+        let (mut content_us, mut light_us) = (0u64, 0u64);
         for piece in &content[..content_len] {
             let mut part_view = view.clipped(*piece);
             let part = frame.intersection(piece);
+            let content_started = crate::time::tsc_now();
             if !part.is_empty() {
                 part_view.blit_shaped(
                     w.surface,
@@ -558,8 +566,15 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
                     (TITLE_HEIGHT.min(frame.h), 255, client_alpha),
                 );
             }
+            let light_started = crate::time::tsc_now();
+            content_us += light_started.saturating_sub(content_started) / per_us;
             glass::light(&mut part_view, frame, RADIUS, blend, touch);
+            light_us += crate::time::tsc_now().saturating_sub(light_started) / per_us;
         }
+        crate::latency::note_paint(crate::latency::PAINT_WINDOW_SHADOW, shadow_us);
+        crate::latency::note_paint(crate::latency::PAINT_WINDOW_GLASS, glass_us);
+        crate::latency::note_paint(crate::latency::PAINT_WINDOW_CONTENT, content_us);
+        crate::latency::note_paint(crate::latency::PAINT_WINDOW_LIGHT, light_us);
         return;
     }
 

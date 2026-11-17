@@ -129,6 +129,47 @@ impl Lighting {
     }
 }
 
+/* ---- stage profiling ----------------------------------------------------
+ * Glass is the largest single term in a composed frame, so the three passes
+ * of one surface are counted separately: preparing the blur grid, computing
+ * the lensed edge records, and writing the surface. The stamps are two RDTSC
+ * reads per call and are always compiled in; readers divide by the call count.
+ */
+static STAGE_CALLS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static STAGE_GRID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static STAGE_LENS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static STAGE_WRITE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static STAGE_PIXELS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn stage_stamp() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: RDTSC is an unprivileged read of the time-stamp counter.
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}
+
+fn stage_note(call: u64, grid_start: u64, grid_end: u64, phase1_end: u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let end = stage_stamp();
+    STAGE_CALLS.fetch_add(1, Relaxed);
+    STAGE_GRID.fetch_add(grid_end.saturating_sub(grid_start), Relaxed);
+    STAGE_LENS.fetch_add(phase1_end.saturating_sub(grid_end), Relaxed);
+    STAGE_WRITE.fetch_add(end.saturating_sub(phase1_end), Relaxed);
+    STAGE_PIXELS.fetch_add(end.saturating_sub(call), Relaxed);
+}
+
+/// Cycles spent in `liquid` since boot, as (calls, grid, lens, write, total).
+pub fn liquid_stages() -> (u64, u64, u64, u64, u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    (STAGE_CALLS.load(Relaxed), STAGE_GRID.load(Relaxed), STAGE_LENS.load(Relaxed), STAGE_WRITE.load(Relaxed), STAGE_PIXELS.load(Relaxed))
+}
+
 /// Signed distance to a rounded rectangle, in 1/16 pixel.
 #[derive(Clone, Copy)]
 struct Sdf {
@@ -231,6 +272,15 @@ fn sample(pixels: &[u32], stride: usize, readable: Rect, x16: i32, y16: i32) -> 
     let (fx, fy) = (x16 - 8, y16 - 8);
     let (ix, iy) = (fx >> 4, fy >> 4);
     let (wx, wy) = (((fx & 15) * 16) as u32, ((fy & 15) * 16) as u32);
+    // Interior of the readable area: every tap is in bounds, so the four
+    // clamps are not needed. The arithmetic below is the same either way; the
+    // edge-band case falls through to the clamping path.
+    if ix >= readable.x && iy >= readable.y && ix + 1 < readable.right() && iy + 1 < readable.bottom() {
+        let (x0, y0) = (ix as usize, iy as usize);
+        let top = lerp_packed(pixels[y0 * stride + x0], pixels[y0 * stride + x0 + 1], wx);
+        let bottom = lerp_packed(pixels[(y0 + 1) * stride + x0], pixels[(y0 + 1) * stride + x0 + 1], wx);
+        return lerp_packed(top, bottom, wy);
+    }
     let cx = |v: i32| v.clamp(readable.x, readable.right() - 1) as usize;
     let cy = |v: i32| v.clamp(readable.y, readable.bottom() - 1) as usize;
     let (x0, x1, y0, y1) = (cx(ix), cx(ix + 1), cy(iy), cy(iy + 1));
@@ -355,6 +405,7 @@ impl Canvas<'_> {
     /// rectangle being repainted grown by [`LiquidParams::reach`]. Writes are
     /// limited to the canvas clip.
     pub fn liquid(&mut self, rect: Rect, corner: i32, params: &LiquidParams, scratch: &mut GlassScratch, read: Rect) {
+        let call_start = stage_stamp();
         let (stride, origin, clip, buf_w, buf_h) = self.raw_geometry();
         let shape = rect.translate(origin.x, origin.y);
         let dest = shape.intersection(&clip);
@@ -367,10 +418,12 @@ impl Canvas<'_> {
         let reach = lens.bezel.max(2);
         let sdf = Sdf::new(shape, r);
         let pixels = self.raw_pixels();
+        let grid_start = stage_stamp();
         let Some(info) = build_grid(pixels, stride, dest, readable, &params.glass, scratch) else {
             self.fallback_fill(rect, r, params);
             return;
         };
+        let grid_end = stage_stamp();
         let GlassScratch { a: grid, b: row, band } = scratch;
 
         // How many per-pixel records the zones need.
@@ -437,6 +490,7 @@ impl Canvas<'_> {
             }
         }
 
+        let phase1_end = stage_stamp();
         // Phase 2: write. Interior runs come straight from the blurred grid;
         // zone pixels from the records.
         let mut cursor = 0usize;
@@ -467,6 +521,7 @@ impl Canvas<'_> {
                 }
             }
         }
+        stage_note(call_start, grid_start, grid_end, phase1_end);
     }
 
     /// Used when the blur grid or the record buffer cannot be had: a plain
