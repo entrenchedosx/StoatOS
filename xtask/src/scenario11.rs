@@ -360,6 +360,43 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
             mean_of(&extra),
             mean_of(&chrome)
         ));
+        // Which part of the shell chrome the time belongs to.
+        let chrome_part = || -> Vec<f64> {
+            let mut sums = [0f64; 8];
+            let mut n = 0f64;
+            for line in phase.lines().filter(|l| l.contains("desktop: chrome:")) {
+                if let Some(rest) = line.split("dock ").nth(1) {
+                    let quad: Vec<f64> = rest.split_whitespace().next().unwrap_or("").split('+').filter_map(|v| v.parse().ok()).collect();
+                    if quad.len() == 4 {
+                        sums[1] += quad[0];
+                        sums[2] += quad[1];
+                        sums[3] += quad[2];
+                        sums[4] += quad[3];
+                        let one = |key: &str| -> f64 {
+                            line.split(key).nth(1).and_then(|r| r.split_whitespace().next()).and_then(|v| v.parse().ok()).unwrap_or(0.0)
+                        };
+                        sums[0] += one("chrome: panel ");
+                        sums[5] += one(", overlays ");
+                        sums[6] += one(", drag ");
+                        sums[7] += one(", cursor ");
+                        n += 1.0;
+                    }
+                }
+            }
+            sums.iter().map(|v| if n == 0.0 { 0.0 } else { v / n }).collect()
+        };
+        let chrome_split = chrome_part();
+        lines.push(format!(
+            "window drag, chrome per painted frame (us): panel {:.0}, dock shadow {:.0}, dock glass {:.0}, dock items {:.0}, dock light {:.0}, overlays {:.0}, drag {:.0}, cursor {:.0}",
+            chrome_split[0],
+            chrome_split[1],
+            chrome_split[2],
+            chrome_split[3],
+            chrome_split[4],
+            chrome_split[5],
+            chrome_split[6],
+            chrome_split[7]
+        ));
         let gained = match (reused.first(), reused.last()) {
             (Some(first), Some(last)) => last.saturating_sub(*first),
             _ => 0,
@@ -367,6 +404,81 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
         lines.push(format!("window drag, frame mean per 2 s window (us): {}", means.summary()));
         lines.push(format!("window drag, worst frame per 2 s window (us): {}", maxes.summary()));
         lines.push(format!("window drag, glass pieces reused during the phase: {gained}"));
+    }
+
+    // ---- the snap preview, deliberately kept up ----
+    // Reaching the top edge raises the maximise preview, which is a frosted card
+    // over most of the screen. The pointer then jiggles along the edge: the
+    // window follows it by a pixel or two, so the compositor really paints
+    // frames, while the preview itself stays up. This is the only workload that
+    // measures the preview's cost.
+    if let Some(win) = notes {
+        crate::scenario02::focus(&mut d, win)?;
+        let from = d.title_point(win)?;
+        d.goto(from)?;
+        d.qmp.mouse_button("left", true)?;
+        std::thread::sleep(Duration::from_millis(80));
+        let mut at = from;
+        // Up to the physical top edge (the preview needs y <= 0, not the top of
+        // the work area): the preview appears and stays.
+        let top = (d.layout.screen_w / 2 - 60, 0);
+        for i in 1..=24 {
+            let t = i as f64 / 24.0;
+            let target = (from.0 + ((top.0 - from.0) as f64 * t) as i32, from.1 + ((top.1 - from.1) as f64 * t) as i32);
+            d.drag_to(at, target)?;
+            at = target;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let mark_held = d.mark();
+        // A small jiggle: every step paints a frame, the preview never closes.
+        for i in 0..90 {
+            let dx = if i % 2 == 0 { 3 } else { -3 };
+            let target = (at.0 + dx, at.1);
+            d.drag_to(at, target)?;
+            at = target;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        d.qmp.mouse_button("left", false)?;
+        std::thread::sleep(Duration::from_millis(400));
+        let log = d.guest.log();
+        let phase = log.get(mark_held..).unwrap_or_default();
+        let mut means = Samples::default();
+        let mut maxes = Samples::default();
+        for line in phase.lines().filter(|l| l.contains("desktop: compose:")) {
+            let number = |key: &str| line.split(key).nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<f64>().ok());
+            if let (Some(mean), Some(max)) = (number("mean "), number("max ")) {
+                means.push(mean);
+                maxes.push(max);
+            }
+        }
+        let staged = |key: &str| -> f64 {
+            let values: Vec<f64> = phase
+                .lines()
+                .filter(|l| l.contains("desktop: paint:"))
+                .filter_map(|l| l.split(key).nth(1)?.split_whitespace().next()?.trim_end_matches([',', ')']).parse().ok())
+                .collect();
+            if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 }
+        };
+        let previews = phase.lines().filter(|l| l.contains("wm: snap preview Some")).count();
+        let clears = phase.lines().filter(|l| l.contains("wm: snap preview None")).count();
+        lines.push(format!(
+            "snap preview, frame mean per 2 s window (us): {}; worst frame per 2 s window (us): {}; transitions some={previews} none={clears}",
+            means.summary(),
+            maxes.summary()
+        ));
+        lines.push(format!(
+            "snap preview, stage means per painted frame (us): backdrop {:.0}, windows {:.0} (glass {:.0}, content {:.0}), chrome {:.0}, overlays before the preview {:.0} (dock {:.0}, ghosts {:.0}, snap {:.0})",
+            staged("backdrop "),
+            staged("windows "),
+            staged(", glass "),
+            staged(", content "),
+            staged("chrome "),
+            staged(", extra "),
+            staged(" dock "),
+            staged(" ghosts "),
+            staged(" snap ")
+        ));
     }
 
     // ---- frame composition, from the desktop's own periodic log ----
