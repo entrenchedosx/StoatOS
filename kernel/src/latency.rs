@@ -204,7 +204,7 @@ fn frame_percentile(percent: u64) -> u64 {
 /// Where a frame's paint time goes, in damage-rect order: the backdrop, the
 /// windows (frames and glass), and the shell chrome. Cumulative microseconds,
 /// reported per frame so the three shares are directly comparable.
-pub const PAINT_STAGES: usize = 10;
+pub const PAINT_STAGES: usize = 15;
 /// Backdrop (wallpaper and desktop icons).
 pub const PAINT_BACKDROP: usize = 0;
 /// Window frames, shadows and glass, painted by the window manager.
@@ -223,7 +223,40 @@ pub const PAINT_WM_OCCLUSION: usize = 8;
 /// The rest of the window manager's paint: animated and dock-bound windows,
 /// ghosts and the snap preview, which the four window stages do not cover.
 pub const PAINT_WM_EXTRA: usize = 9;
+/// The overlay split of [`PAINT_WM_EXTRA`]: a window still travelling to or
+/// from the dock, the picture of a closing window, and the snap preview laid
+/// over the desktop while a window is dragged to an edge.
+pub const PAINT_WM_DOCK: usize = 10;
+pub const PAINT_WM_GHOSTS: usize = 11;
+pub const PAINT_WM_SNAP: usize = 12;
+/// What the window loop spends outside `Window::paint`: walking the stack and
+/// allocating a body. Together with the next stage it makes the `windows`
+/// total add up exactly instead of leaving a residue called "other".
+pub const PAINT_WM_SCAN: usize = 13;
+/// The inside of `Window::paint` that the four window stages do not describe:
+/// the at-rest decision, the visible-piece subtraction and the `Subject` setup.
+pub const PAINT_WM_SETUP: usize = 14;
 static PAINT_US: [AtomicU64; PAINT_STAGES] = [const { AtomicU64::new(0) }; PAINT_STAGES];
+
+/// The kinds of overlay a paint can draw outside the four window stages.
+pub const WM_EXTRA_DOCK: usize = 0;
+pub const WM_EXTRA_GHOST: usize = 1;
+pub const WM_EXTRA_SNAP: usize = 2;
+const WM_EXTRA_KINDS: usize = 3;
+/// Calls and visible pixels of each overlay, so a cost can be attributed to a
+/// call and to a pixel as well as to a second.
+static WM_EXTRA_CALLS: [AtomicU64; WM_EXTRA_KINDS] = [const { AtomicU64::new(0) }; WM_EXTRA_KINDS];
+static WM_EXTRA_PX: [AtomicU64; WM_EXTRA_KINDS] = [const { AtomicU64::new(0) }; WM_EXTRA_KINDS];
+/// Paint calls, which is one per damage rectangle per frame: the divisor that
+/// says whether a frame's work was one big repaint or several overlapping ones.
+static PAINT_RECTS: AtomicU64 = AtomicU64::new(0);
+/// A frame's damage: how many rectangles, the pixels they cover, and the pixels
+/// their bounding box covers. The gap between the last two is what a single
+/// pass over the box would repaint for nothing.
+static DAMAGE_RECTS: AtomicU64 = AtomicU64::new(0);
+static DAMAGE_PX: AtomicU64 = AtomicU64::new(0);
+static DAMAGE_BOUND_PX: AtomicU64 = AtomicU64::new(0);
+static DAMAGE_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// Frames that painted at least one damage rectangle, preempted or not: the
 /// divisor for the paint means. `FRAME_COUNT` deliberately excludes preempted
 /// frames, but their paint work still happened.
@@ -236,6 +269,66 @@ pub fn note_paint(stage: usize, us: u64) {
     }
 }
 
+/// Records one paint call: `Desktop::paint` runs the window manager once per
+/// damage rectangle, so a frame with three rectangles paints the scene three
+/// times, each clipped to one.
+pub fn note_paint_rect() {
+    PAINT_RECTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Records one overlay draw of `kind` and how many of its pixels the clip left
+/// visible.
+pub fn note_wm_extra(kind: usize, pixels: u64) {
+    if let (Some(calls), Some(px)) = (WM_EXTRA_CALLS.get(kind), WM_EXTRA_PX.get(kind)) {
+        calls.fetch_add(1, Ordering::Relaxed);
+        px.fetch_add(pixels, Ordering::Relaxed);
+    }
+}
+
+/// (calls, visible pixels) of each overlay kind since the last [`reset_paint`].
+pub fn wm_extra_counts() -> [(u64, u64); WM_EXTRA_KINDS] {
+    let mut out = [(0, 0); WM_EXTRA_KINDS];
+    for (slot, (calls, px)) in out.iter_mut().zip(WM_EXTRA_CALLS.iter().zip(WM_EXTRA_PX.iter())) {
+        *slot = (calls.load(Ordering::Relaxed), px.load(Ordering::Relaxed));
+    }
+    out
+}
+
+/// Paint calls per frame since the last [`reset_paint`]: one per damage
+/// rectangle, so this says whether a frame was painted in one piece or several.
+pub fn paint_rects() -> u64 {
+    PAINT_RECTS.load(Ordering::Relaxed) / PAINT_FRAMES.load(Ordering::Relaxed).max(1)
+}
+
+/// Records one frame's damage as the rectangles it is made of, the pixels they
+/// cover and the pixels their bounding box covers.
+pub fn note_damage(rects: u64, px: u64, bound_px: u64) {
+    DAMAGE_FRAMES.fetch_add(1, Ordering::Relaxed);
+    DAMAGE_RECTS.fetch_add(rects, Ordering::Relaxed);
+    DAMAGE_PX.fetch_add(px, Ordering::Relaxed);
+    DAMAGE_BOUND_PX.fetch_add(bound_px, Ordering::Relaxed);
+}
+
+/// Per-frame means of (rectangles, damaged pixels, bounding-box pixels).
+pub fn damage_means() -> (u64, u64, u64) {
+    let frames = DAMAGE_FRAMES.load(Ordering::Relaxed).max(1);
+    (
+        DAMAGE_RECTS.load(Ordering::Relaxed) / frames,
+        DAMAGE_PX.load(Ordering::Relaxed) / frames,
+        DAMAGE_BOUND_PX.load(Ordering::Relaxed) / frames,
+    )
+}
+
+/// The four window stages' accumulated microseconds, not a mean: the window
+/// manager subtracts a snapshot of this from the time its loop took to see how
+/// much of `Window::paint` the stages did not describe.
+pub fn window_stage_us() -> u64 {
+    [PAINT_WINDOW_SHADOW, PAINT_WINDOW_GLASS, PAINT_WINDOW_CONTENT, PAINT_WINDOW_LIGHT]
+        .iter()
+        .map(|&stage| PAINT_US[stage].load(Ordering::Relaxed))
+        .sum()
+}
+
 /// Glass bodies reused from a window's cache instead of being re-rendered,
 /// and the pixels that saved.
 static GLASS_REUSES: AtomicU64 = AtomicU64::new(0);
@@ -245,6 +338,124 @@ static GLASS_REUSED_PX: AtomicU64 = AtomicU64::new(0);
 /// maximised path, whose costs the four window stages do not describe.
 static WINDOWS_ANIMATED: AtomicU64 = AtomicU64::new(0);
 static WINDOWS_MAXIMIZED: AtomicU64 = AtomicU64::new(0);
+
+/// Drag responsiveness, as two separate hops. A fast frame that starts late
+/// still feels slow, so the wait for the pointer to move the window and the
+/// wait for those pixels to reach the screen are measured apart.
+///
+/// * *to geometry*: the pointer interrupt queued an event, and the grabbed
+///   window's frame changed because of it.
+/// * *to present*: that frame change was painted and copied to the screen.
+///
+/// Both are bucketed at [`DRAG_BUCKET_US`] so a median and a p95 can be
+/// reported without keeping every sample.
+const DRAG_BUCKET_US: u64 = 500;
+const DRAG_BUCKETS: usize = 300;
+static DRAG_TO_GEOMETRY: [AtomicU64; DRAG_BUCKETS] = [const { AtomicU64::new(0) }; DRAG_BUCKETS];
+static DRAG_TO_PRESENT: [AtomicU64; DRAG_BUCKETS] = [const { AtomicU64::new(0) }; DRAG_BUCKETS];
+static DRAG_GEOMETRY_COUNT: AtomicU64 = AtomicU64::new(0);
+static DRAG_PRESENT_COUNT: AtomicU64 = AtomicU64::new(0);
+static DRAG_GEOMETRY_MAX_US: AtomicU64 = AtomicU64::new(0);
+static DRAG_PRESENT_MAX_US: AtomicU64 = AtomicU64::new(0);
+/// Pointer events taken from the queue, and of those the ones that moved a
+/// grabbed window: the difference is motion the compositor never had to honour.
+static POINTER_EVENTS: AtomicU64 = AtomicU64::new(0);
+static DRAG_MOVES: AtomicU64 = AtomicU64::new(0);
+/// When the pointer event now being handled was queued (TSC, 0 if unknown).
+static POINTER_QUEUED_AT: AtomicU64 = AtomicU64::new(0);
+/// When the last unpresented grabbed move changed the frame.
+static DRAG_GEOMETRY_AT: AtomicU64 = AtomicU64::new(0);
+
+fn record(buckets: &[AtomicU64], count: &AtomicU64, max: &AtomicU64, us: u64) {
+    count.fetch_add(1, Ordering::Relaxed);
+    if us > max.load(Ordering::Relaxed) {
+        max.fetch_max(us, Ordering::Relaxed);
+    }
+    let index = (us / DRAG_BUCKET_US).min(buckets.len() as u64 - 1) as usize;
+    if let Some(slot) = buckets.get(index) {
+        slot.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Upper bound of the bucket holding the `percent`th sample, in microseconds.
+fn percentile(buckets: &[AtomicU64], count: &AtomicU64, max: &AtomicU64, percent: u64) -> u64 {
+    let total = count.load(Ordering::Relaxed);
+    if total == 0 {
+        return 0;
+    }
+    let want = total.saturating_mul(percent).div_ceil(100);
+    let mut seen = 0u64;
+    for (index, slot) in buckets.iter().enumerate() {
+        seen += slot.load(Ordering::Relaxed);
+        if seen >= want {
+            return (index as u64 + 1) * DRAG_BUCKET_US;
+        }
+    }
+    max.load(Ordering::Relaxed)
+}
+
+/// One pointer event left the queue; `queued_at` is when the interrupt that
+/// decoded it pushed it.
+pub fn note_pointer(queued_at: u64) {
+    POINTER_EVENTS.fetch_add(1, Ordering::Relaxed);
+    POINTER_QUEUED_AT.store(queued_at, Ordering::Relaxed);
+}
+
+/// A grabbed window's frame changed because of the event just handled.
+pub fn note_drag_geometry() {
+    let at = now();
+    if at == 0 {
+        return;
+    }
+    DRAG_MOVES.fetch_add(1, Ordering::Relaxed);
+    let queued = POINTER_QUEUED_AT.load(Ordering::Relaxed);
+    if queued != 0 && at > queued {
+        record(&DRAG_TO_GEOMETRY, &DRAG_GEOMETRY_COUNT, &DRAG_GEOMETRY_MAX_US, cycles_to_us(at - queued));
+    }
+    DRAG_GEOMETRY_AT.store(at, Ordering::Relaxed);
+}
+
+/// The frame carrying the last grabbed move is in the framebuffer.
+pub fn note_drag_presented() {
+    let geometry = DRAG_GEOMETRY_AT.swap(0, Ordering::Relaxed);
+    if geometry == 0 {
+        return;
+    }
+    let at = now();
+    if at == 0 || at < geometry {
+        return;
+    }
+    record(&DRAG_TO_PRESENT, &DRAG_PRESENT_COUNT, &DRAG_PRESENT_MAX_US, cycles_to_us(at - geometry));
+}
+
+/// Drag responsiveness for the second just measured.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DragLatency {
+    /// Pointer events taken from the queue.
+    pub pointer_events: u64,
+    /// Of those, the ones that moved a grabbed window's frame.
+    pub moves: u64,
+    /// Frames presented that carried a move.
+    pub presented: u64,
+    /// (median, p95, worst) of pointer arrival to frame change, microseconds.
+    pub to_geometry: (u64, u64, u64),
+    /// (median, p95, worst) of frame change to pixels on screen, microseconds.
+    pub to_present: (u64, u64, u64),
+}
+
+/// Drag responsiveness since the last [`reset_paint`].
+pub fn drag_latency() -> DragLatency {
+    let triple = |buckets: &[AtomicU64], count: &AtomicU64, max: &AtomicU64| {
+        (percentile(buckets, count, max, 50), percentile(buckets, count, max, 95), max.load(Ordering::Relaxed))
+    };
+    DragLatency {
+        pointer_events: POINTER_EVENTS.load(Ordering::Relaxed),
+        moves: DRAG_MOVES.load(Ordering::Relaxed),
+        presented: DRAG_PRESENT_COUNT.load(Ordering::Relaxed),
+        to_geometry: triple(&DRAG_TO_GEOMETRY, &DRAG_GEOMETRY_COUNT, &DRAG_GEOMETRY_MAX_US),
+        to_present: triple(&DRAG_TO_PRESENT, &DRAG_PRESENT_COUNT, &DRAG_PRESENT_MAX_US),
+    }
+}
 
 pub fn note_window_animated() {
     WINDOWS_ANIMATED.fetch_add(1, Ordering::Relaxed);
@@ -292,10 +503,23 @@ pub fn reset_paint() {
     for slot in &PAINT_US {
         slot.store(0, Ordering::Relaxed);
     }
+    for slot in WM_EXTRA_CALLS.iter().chain(WM_EXTRA_PX.iter()) {
+        slot.store(0, Ordering::Relaxed);
+    }
+    PAINT_RECTS.store(0, Ordering::Relaxed);
     // The reuse counters keep counting from boot: their report says so.
     PAINT_FRAMES.store(0, Ordering::Relaxed);
     WINDOWS_ANIMATED.store(0, Ordering::Relaxed);
     WINDOWS_MAXIMIZED.store(0, Ordering::Relaxed);
+    for slot in DRAG_TO_GEOMETRY.iter().chain(DRAG_TO_PRESENT.iter()) {
+        slot.store(0, Ordering::Relaxed);
+    }
+    for slot in [&DRAG_GEOMETRY_COUNT, &DRAG_PRESENT_COUNT, &DRAG_GEOMETRY_MAX_US, &DRAG_PRESENT_MAX_US, &POINTER_EVENTS, &DRAG_MOVES] {
+        slot.store(0, Ordering::Relaxed);
+    }
+    for slot in [&DAMAGE_RECTS, &DAMAGE_PX, &DAMAGE_BOUND_PX, &DAMAGE_FRAMES] {
+        slot.store(0, Ordering::Relaxed);
+    }
 }
 
 /// Per-frame means of the backdrop, window and chrome paint groups since the
@@ -312,6 +536,15 @@ pub fn wm_paint_means() -> (u64, u64) {
     let frames = PAINT_FRAMES.load(Ordering::Relaxed).max(1);
     let mean = |stage: usize| PAINT_US[stage].load(Ordering::Relaxed) / frames;
     (mean(PAINT_WM_OCCLUSION), mean(PAINT_WM_EXTRA))
+}
+
+/// Per-frame means of the overlay split, the loop outside `Window::paint`, and
+/// the part of `Window::paint` the four stages do not describe. With these the
+/// `windows` total is the exact sum of its parts.
+pub fn wm_split_means() -> (u64, u64, u64, u64, u64) {
+    let frames = PAINT_FRAMES.load(Ordering::Relaxed).max(1);
+    let mean = |stage: usize| PAINT_US[stage].load(Ordering::Relaxed) / frames;
+    (mean(PAINT_WM_DOCK), mean(PAINT_WM_GHOSTS), mean(PAINT_WM_SNAP), mean(PAINT_WM_SCAN), mean(PAINT_WM_SETUP))
 }
 
 /// Per-frame means of the window stage: shadow, glass, content and light.
