@@ -24,7 +24,20 @@ session; current changes are **not verified on WHPX or physical hardware**.
 
 ## Phase 2 native runtime (13 November 2026)
 
-See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader), libm (musl), advisory file locks (ABI 1.14), `mkstemp`/`pread` and friends, C++ exceptions/RTTI/unwinding, localized libc++ streams and Rust `std` are **WORKING** and guest-verified by `cargo xtask firefox-runtime` (136 checks). The genuine Mozilla SpiderMonkey shell is linked and **GUEST-VERIFIED** by `cargo xtask js` (26/26 checks, real WebAssembly execution/memory/trap, two launches with Baseline/Ion enabled). Firefox/Gecko is not ported.
+See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader), libm (musl), advisory file locks (ABI 1.14), `mkstemp`/`pread` and friends, C++ exceptions/RTTI/unwinding, localized libc++ streams and Rust `std` are **WORKING** and guest-verified by `cargo xtask firefox-runtime` (144 checks after Phase 23, including the libpng port). The genuine Mozilla SpiderMonkey shell is linked and **GUEST-VERIFIED** by `cargo xtask js` (26/26 checks, real WebAssembly execution/memory/trap, two launches with Baseline/Ion enabled). Firefox/Gecko is not ported.
+
+## Phase 23 native platform expansion (18 November 2026)
+
+| Capability | Status | Evidence / limits |
+| --- | --- | --- |
+| ABI 1.17 `MREMAP` (call 123, feature bit 26) | WORKING, GUEST-VERIFIED | Private mappings only: in-place grow/shrink, `MREMAP_MAYMOVE` moves that preserve frames and COW bits, `MREMAP_FIXED` only into free space, rollback on failure; shared mappings refused. libc `mremap`; `mremaptest` in `ctest`. No `MREMAP_DONTUNMAP`, no shared remap |
+| ABI 1.18 `timerfd` (calls 124-126, feature bit 27) | WORKING, GUEST-VERIFIED | Monotonic one-shot/periodic timers as real open-file descriptions, `TFD_NONBLOCK`/`TFD_CLOEXEC`, relative or absolute (`TFD_TIMER_ABSTIME`) deadlines, accumulating `u64` expiration reads, blocking read, `POLLIN`/`epoll`. `timerfdtest` proves a re-armed timer wakes a sleeping `epoll_wait` (62 ms wait, result 1) rather than its 500 ms timeout. `CLOCK_REALTIME` and `TFD_TIMER_CANCEL_ON_SET` refused |
+| Readiness wake for timers | WORKING, GUEST-VERIFIED | The scheduler advances timers each turn and wakes `poll`/`epoll_wait`/blocking timer readers when at least one expires; the wait rescans without treating the wake as its own timeout. Verified by `timerfdtest` and `iowait` |
+| Genuine libpng 1.6.26+apng from the Firefox 52.9.0esr tree | WORKING, GUEST-VERIFIED | Compiled unmodified from `build/ext/firefox-52.9.0esr/media/libpng` against TigerOS zlib; `c-rt-png.elf` writes, re-reads and validates a PNG, pixel-exact, and refuses truncated/corrupt data. 8 `png-*` checks in `cargo xtask firefox-runtime` (144/144). Provenance and limits in `userland/ports/libpng/README.md` |
+| Native C regression gate | PASS | `cargo xtask ctest --tcg --mem 1024`: 65/65 checks, two boots. The 3345 KiB C-test initramfs is a declared large fixture at 1024 MiB; the 128 MiB product budget is unchanged and re-verified |
+| Desktop and scheduler regression | PASS | `cargo xtask smoke02 --tcg --mem 1024`: 150 checks, 0 failed across two boots, including GUI benchmark, IPC, persistence and resource exhaustion |
+
+The earlier `mremap`-missing note in the phase-1 text and the `timerfd`-missing note in the Firefox matrix are superseded by these rows. Threading, `pthread_detach`, dynamic linking, SQLite, NSPR and SpiderMonkey were already present and are not re-claimed here.
 
 ## General-purpose OS foundations (15 November 2026)
 

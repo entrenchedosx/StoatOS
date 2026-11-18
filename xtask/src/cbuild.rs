@@ -949,7 +949,9 @@ pub fn build_named(toolchain: &Toolchain, libc: &Libc, names: &[&str]) -> Result
 fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str) -> bool) -> Result<Vec<(String, PathBuf)>> {
     let obj_dir = output_dir().join("obj");
     let mut built = Vec::new();
-    for program in programs()?.into_iter().filter(|p| wanted(&p.name) && p.name != "rt-sqlite") {
+    // The ports that need third-party headers are compiled by their own port
+    // build (SQLite's amalgamation, libpng's Firefox tree), never here.
+    for program in programs()?.into_iter().filter(|p| wanted(&p.name) && p.name != "rt-sqlite" && p.name != "rt-png") {
         let object = obj_dir.join(format!("{}.o", program.name));
         let include_dirs = [util::repo_root().join("userland/programs"), util::repo_root().join("userland/rt")];
         if modified(&object) < newest_input(std::slice::from_ref(&program.source))? {

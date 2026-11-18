@@ -406,6 +406,35 @@ fn read(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4]
                 }
             }
         }
+        Object::Timer { id } => {
+            // A timer descriptor is read as the number of expirations since the
+            // previous read. Nothing yet means a blocking read waits until the
+            // next deadline; a disarmed timer has no deadline and waits until
+            // the process closes it.
+            if want < 8 {
+                return Err(EINVAL);
+            }
+            match super::event::read_timer(id)? {
+                Some(count) => {
+                    // The read is over: a deadline left behind would make the
+                    // next readiness call think its own timeout had already
+                    // passed and return immediately.
+                    s.tasks[i].net_deadline = 0;
+                    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(buffer, &count.to_le_bytes()).map_err(|_| EFAULT)?;
+                    Ok(8)
+                }
+                None if desc.flags & O_NONBLOCK != 0 => {
+                    s.tasks[i].net_deadline = 0;
+                    Err(EAGAIN)
+                }
+                None => {
+                    s.tasks[i].net_deadline = super::event::timer_deadline(id).unwrap_or(u64::MAX);
+                    s.tasks[i].state = super::State::NetWait;
+                    flow.restart = true;
+                    Ok(0)
+                }
+            }
+        }
         Object::Event { id } => {
             // An event counter is read as one little-endian `u64`.
             if want < 8 {
@@ -505,6 +534,7 @@ fn write(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
                 Err(EPIPE)
             }
         },
+        Object::Timer { .. } => Err(EINVAL),
         Object::Event { id } => {
             if bytes.len() < 8 {
                 return Err(EINVAL);

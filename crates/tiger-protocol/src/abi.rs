@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 16;
+pub const ABI_MINOR: u32 = 18;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -124,8 +124,21 @@ pub mod syscall {
     pub const AUDIO_WRITE: u64 = 121;
     pub const AUDIO_CONTROL: u64 = 122;
 
+    /// ABI 1.17: resizes a private mapping, moving it to a new address when
+    /// asked and when the range cannot grow in place. The pages keep their
+    /// frames, so the data survives without a user-space copy.
+    pub const MREMAP: u64 = 123;
+
+    /// ABI 1.18: a descriptor that becomes readable when a timer expires.
+    /// `TIMERFD_CREATE` takes a clock and flags, `TIMERFD_SETTIME` arms or
+    /// disarms it from a 32-byte `itimerspec`, and `TIMERFD_GETTIME` reports the
+    /// remaining time in the same layout.
+    pub const TIMERFD_CREATE: u64 = 124;
+    pub const TIMERFD_SETTIME: u64 = 125;
+    pub const TIMERFD_GETTIME: u64 = 126;
+
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 66] = [
+    pub const ALL: [(&str, u64); 70] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -192,7 +205,31 @@ pub mod syscall {
         ("AUDIO_INFO", AUDIO_INFO),
         ("AUDIO_WRITE", AUDIO_WRITE),
         ("AUDIO_CONTROL", AUDIO_CONTROL),
+        ("MREMAP", MREMAP),
+        ("TIMERFD_CREATE", TIMERFD_CREATE),
+        ("TIMERFD_SETTIME", TIMERFD_SETTIME),
+        ("TIMERFD_GETTIME", TIMERFD_GETTIME),
     ];
+}
+
+/// Wire contract of the ABI 1.18 timer descriptors. The four `u64`s of a
+/// specification are `interval_sec`, `interval_nsec`, `value_sec`, `value_nsec`,
+/// the same layout as POSIX `struct itimerspec` with 64-bit fields.
+pub mod timer {
+    pub const CLOCK_REALTIME: u64 = 0;
+    pub const CLOCK_MONOTONIC: u64 = 1;
+    /// The only clock with a disciplined, suspend-free timeline in TigerOS.
+    pub const SUPPORTED_CLOCK: u64 = CLOCK_MONOTONIC;
+    /// `read` never blocks (the value is `O_NONBLOCK`, Linux's 0x800).
+    pub const TFD_NONBLOCK: u64 = 0x800;
+    /// The descriptor closes on `exec` (Linux's `O_CLOEXEC`, 0x80000).
+    pub const TFD_CLOEXEC: u64 = 0x80000;
+    /// `TIMERFD_SETTIME` interprets the value as an absolute deadline.
+    pub const TFD_TIMER_ABSTIME: u64 = 1;
+    /// Bytes of one `itimerspec` record.
+    pub const SPEC_BYTES: usize = 32;
+    /// Nanoseconds in one second, for validating a specification.
+    pub const NANOS_PER_SEC: u64 = 1_000_000_000;
 }
 
 /// Wire contract of the ABI 1.16 audio calls. The C header and the kernel
@@ -397,6 +434,17 @@ pub mod open {
     pub const KNOWN: u32 = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_NONBLOCK | O_DIRECTORY | O_CLOEXEC;
 }
 
+/// Flags of `MREMAP` (ABI 1.17).
+///
+/// `MAYMOVE` allows the kernel to return a different address; `FIXED` requires
+/// the address passed as the fifth argument, and is only valid with `MAYMOVE`.
+/// A fixed destination must be free inside the user half: the call never
+/// unmaps memory it was not asked to resize.
+pub mod remap {
+    pub const MAYMOVE: u64 = 1;
+    pub const FIXED: u64 = 2;
+}
+
 /// `fcntl` commands (Linux values).
 pub mod fcntl {
     pub const F_DUPFD: u64 = 0;
@@ -478,6 +526,11 @@ pub mod feature {
     /// `WAIT4` returns a POSIX wait status and supports `-1` and `WNOHANG`, so a
     /// supervisor can reap any child without polling by PID (ABI 1.13).
     pub const WAIT_STATUS: u64 = 1 << 25;
+    /// `MREMAP` grows, shrinks or moves a private mapping (ABI 1.17).
+    pub const MEMORY_REMAP: u64 = 1 << 26;
+    /// `TIMERFD_CREATE`, `TIMERFD_SETTIME` and `TIMERFD_GETTIME`, and timer
+    /// descriptors that report readable through `poll`/`epoll` (ABI 1.18).
+    pub const TIMERS: u64 = 1 << 27;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -503,7 +556,9 @@ pub mod feature {
         | MEMORY_ADVICE
         | SANDBOX
         | ENTROPY_REPORT
-        | WAIT_STATUS;
+        | WAIT_STATUS
+        | MEMORY_REMAP
+        | TIMERS;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -813,7 +868,7 @@ mod tests {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
         assert_eq!((info.major, info.minor), (u64::from(ABI_MAJOR), u64::from(ABI_MINOR)));
-        assert_eq!(info.features.count_ones(), 26);
+        assert_eq!(info.features.count_ones(), 28);
     }
 
     #[test]

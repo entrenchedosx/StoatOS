@@ -67,8 +67,22 @@ struct Set {
     entries: Vec<Registration>,
 }
 
+/// A timer descriptor. Deadlines are in milliseconds of uptime, the resolution
+/// the scheduler tick and the calibrated clock both provide.
+struct Timer {
+    generation: u32,
+    active: bool,
+    /// Milliseconds between expirations; zero means one-shot.
+    interval_ms: u64,
+    /// Uptime deadline of the next expiration, or `u64::MAX` when disarmed.
+    next_ms: u64,
+    /// Expirations accumulated since the last read.
+    pending: u64,
+}
+
 static COUNTERS: SpinLock<Vec<Counter>> = SpinLock::new("eventfd", Vec::new());
 static SETS: SpinLock<Vec<Set>> = SpinLock::new("epoll", Vec::new());
+static TIMERS: SpinLock<Vec<Timer>> = SpinLock::new("timerfd", Vec::new());
 
 fn pack(index: usize, generation: u32) -> u32 {
     ((generation & GENERATION_MASK) << SLOT_BITS) | index as u32
@@ -160,6 +174,143 @@ pub(super) fn add(id: u32, value: u64) -> Result<(), i64> {
     Ok(())
 }
 
+/// Creates a disarmed timer descriptor and returns its id.
+pub(super) fn create_timer() -> Result<u32, i64> {
+    let mut table = TIMERS.lock();
+    if let Some(index) = table.iter().position(|timer| !timer.active) {
+        let generation = next_generation(table[index].generation);
+        table[index] = Timer { generation, active: true, interval_ms: 0, next_ms: u64::MAX, pending: 0 };
+        return Ok(pack(index, generation));
+    }
+    if table.len() >= MAX_COUNTERS {
+        return Err(ENFILE);
+    }
+    table.try_reserve(1).map_err(|_| ENOMEM)?;
+    let index = table.len();
+    table.push(Timer { generation: 1, active: true, interval_ms: 0, next_ms: u64::MAX, pending: 0 });
+    Ok(pack(index, 1))
+}
+
+/// Frees a timer's slot when its last description is released.
+pub(super) fn release_timer(id: u32) {
+    let (index, generation) = split(id);
+    let mut table = TIMERS.lock();
+    if let Some(timer) = table.get_mut(index)
+        && timer.active
+        && timer.generation == generation
+    {
+        timer.active = false;
+        timer.next_ms = u64::MAX;
+        timer.pending = 0;
+    }
+}
+
+/// Counts every expiration that happened up to `now`. A periodic timer keeps its
+/// phase: the next deadline advances by whole intervals, so a late reader does
+/// not drift the timer.
+fn elapse(timer: &mut Timer, now: u64) {
+    if timer.next_ms == u64::MAX || now < timer.next_ms {
+        return;
+    }
+    if timer.interval_ms == 0 {
+        timer.pending = timer.pending.saturating_add(1);
+        timer.next_ms = u64::MAX;
+        return;
+    }
+    let count = (now - timer.next_ms) / timer.interval_ms + 1;
+    timer.pending = timer.pending.saturating_add(count);
+    timer.next_ms = timer.next_ms.saturating_add(count.saturating_mul(timer.interval_ms));
+}
+
+fn live_timer(table: &mut [Timer], id: u32) -> Result<&mut Timer, i64> {
+    let (index, generation) = split(id);
+    table.get_mut(index).filter(|timer| timer.active && timer.generation == generation).ok_or(EBADF)
+}
+
+/// Arms or disarms a timer. `value_ms == 0` disarms it; an absolute value is a
+/// deadline on the same uptime timeline, not an interval from now.
+pub(super) fn arm_timer(id: u32, interval_ms: u64, value_ms: u64, absolute: bool) -> Result<(), i64> {
+    let now = time::uptime_ms();
+    let mut table = TIMERS.lock();
+    let timer = live_timer(&mut table, id)?;
+    timer.pending = 0;
+    if value_ms == 0 {
+        timer.interval_ms = 0;
+        timer.next_ms = u64::MAX;
+        return Ok(());
+    }
+    timer.interval_ms = interval_ms;
+    timer.next_ms = if absolute { value_ms } else { now.saturating_add(value_ms) };
+    Ok(())
+}
+
+/// Reads and clears the accumulated expirations. `None` means none happened yet,
+/// so a blocking reader has to wait for [`timer_deadline`].
+pub(super) fn read_timer(id: u32) -> Result<Option<u64>, i64> {
+    let now = time::uptime_ms();
+    let mut table = TIMERS.lock();
+    let timer = live_timer(&mut table, id)?;
+    elapse(timer, now);
+    if timer.pending == 0 {
+        return Ok(None);
+    }
+    Ok(Some(core::mem::take(&mut timer.pending)))
+}
+
+/// The next deadline of a live timer, if it is armed. Used to park a blocking
+/// `read` until the timer can fire.
+pub(super) fn timer_deadline(id: u32) -> Option<u64> {
+    let (index, generation) = split(id);
+    let table = TIMERS.lock();
+    let timer = table.get(index).filter(|timer| timer.active && timer.generation == generation)?;
+    (timer.next_ms != u64::MAX).then_some(timer.next_ms)
+}
+
+/// Advances every live timer to `now` and reports whether at least one
+/// expiration happened. The scheduler calls this once per turn: a timer that
+/// fires must wake the tasks sleeping in `poll`, `epoll_wait` or a blocking
+/// `read`, because nothing else interrupts those sleeps. Advancing here means a
+/// periodic timer does not stay permanently due, and a reader still finds the
+/// full count in [`read_timer`].
+pub(super) fn advance_timers(now: u64) -> bool {
+    let mut table = TIMERS.lock();
+    let mut expired = false;
+    for timer in table.iter_mut().filter(|timer| timer.active) {
+        let before = timer.pending;
+        elapse(timer, now);
+        expired |= timer.pending != before;
+    }
+    expired
+}
+
+/// Whether a timer has an expiration to report, counting everything that has
+/// happened by now. This is the `poll`/`epoll` answer, so a timer registered in
+/// a readiness set wakes a waiter without any extra notification mechanism.
+pub(super) fn timer_ready(id: u32) -> bool {
+    let now = time::uptime_ms();
+    let (index, generation) = split(id);
+    let mut table = TIMERS.lock();
+    let Some(timer) = table.get_mut(index).filter(|timer| timer.active && timer.generation == generation) else {
+        return false;
+    };
+    elapse(timer, now);
+    timer.pending != 0
+}
+
+/// The remaining time and interval of a live timer, in milliseconds and whole
+/// seconds/nanoseconds, for `TIMERFD_GETTIME`.
+pub(super) fn timer_status(id: u32) -> Result<(u64, u64), i64> {
+    let now = time::uptime_ms();
+    let (index, generation) = split(id);
+    let mut table = TIMERS.lock();
+    let Some(timer) = table.get_mut(index).filter(|timer| timer.active && timer.generation == generation) else {
+        return Err(EBADF);
+    };
+    elapse(timer, now);
+    let remaining = if timer.next_ms == u64::MAX { 0 } else { timer.next_ms.saturating_sub(now) };
+    Ok((remaining, timer.interval_ms))
+}
+
 fn create_set(owner: u64) -> Result<u32, i64> {
     let mut table = SETS.lock();
     if let Some(index) = table.iter().position(|set| !set.active) {
@@ -243,6 +394,11 @@ pub(super) fn readiness(s: &Scheduler, leader: usize, fd: u64, want: i16) -> i16
                 ready |= POLLOUT;
             }
         }
+        Object::Timer { id } => {
+            if timer_ready(id) {
+                ready |= POLLIN;
+            }
+        }
         // A shared-memory object is reached through its mapping, and an epoll
         // descriptor cannot itself be polled.
         Object::Shm { .. } | Object::Epoll { .. } => ready |= POLLNVAL,
@@ -298,8 +454,103 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
         }
         sys::EPOLL_CTL => epoll_ctl(s, leader, a),
         sys::EPOLL_WAIT => epoll_wait(s, i, leader, flow, a),
+        sys::TIMERFD_CREATE => timerfd_create(s, leader, a),
+        sys::TIMERFD_SETTIME => timerfd_settime(s, leader, a),
+        sys::TIMERFD_GETTIME => timerfd_gettime(s, leader, a),
         _ => Err(ENOSYS),
     }
+}
+
+/// `TIMERFD_CREATE(clock, flags)`: the descriptor is a real open-file
+/// description, so `dup`, inheritance and `close` follow the usual rules. The
+/// monotonic clock is the only one with a disciplined timeline here; claiming
+/// `CLOCK_REALTIME` would mean rearming on every wall-clock step.
+fn timerfd_create(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    use tiger_protocol::abi::timer;
+    if a[0] != timer::SUPPORTED_CLOCK {
+        return Err(EINVAL);
+    }
+    if a[1] & !(timer::TFD_NONBLOCK | timer::TFD_CLOEXEC) != 0 {
+        return Err(EINVAL);
+    }
+    let id = create_timer()?;
+    let mode = if a[1] & timer::TFD_NONBLOCK != 0 { O_RDWR | O_NONBLOCK } else { O_RDWR };
+    match open_object(s, leader, Object::Timer { id }, mode, a[1] & timer::TFD_CLOEXEC != 0) {
+        Ok(fd) => Ok(fd),
+        Err(error) => {
+            release_timer(id);
+            Err(error)
+        }
+    }
+}
+
+/// Reads one `itimerspec` record out of user memory and validates it. Both
+/// nanoseconds fields must be below one second.
+fn timer_spec(s: &Scheduler, leader: usize, pointer: u64) -> Result<(u64, u64, u64, u64), i64> {
+    use tiger_protocol::abi::timer;
+    let mut raw = [0u8; timer::SPEC_BYTES];
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_in(pointer, &mut raw).map_err(|_| EFAULT)?;
+    let field = |at: usize| u64::from_le_bytes(raw[at..at + 8].try_into().expect("eight bytes"));
+    let interval_sec = field(0);
+    let interval_nsec = field(8);
+    let value_sec = field(16);
+    let value_nsec = field(24);
+    if interval_nsec >= timer::NANOS_PER_SEC || value_nsec >= timer::NANOS_PER_SEC {
+        return Err(EINVAL);
+    }
+    Ok((interval_sec, interval_nsec, value_sec, value_nsec))
+}
+
+fn milliseconds(sec: u64, nanos: u64) -> Result<u64, i64> {
+    // Round up: a timer asked for 1 ns must not become infinitely early. A
+    // value at the top of the range cannot be represented, so refuse it rather
+    // than wrap into a deadline in the past.
+    let from_sec = sec.checked_mul(1000).ok_or(EINVAL)?;
+    let from_nanos = nanos.div_ceil(1_000_000);
+    from_sec.checked_add(from_nanos).ok_or(EINVAL)
+}
+
+/// `TIMERFD_SETTIME(fd, flags, spec)`.
+fn timerfd_settime(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    use tiger_protocol::abi::timer;
+    if a[1] & !timer::TFD_TIMER_ABSTIME != 0 {
+        return Err(EINVAL);
+    }
+    let id = {
+        let table = s.tasks[leader].fds.as_deref().ok_or(EBADF)?;
+        let object = s.files.get(table.get(a[0])?.desc).ok_or(EBADF)?.object.clone();
+        let Object::Timer { id } = object else { return Err(EINVAL) };
+        id
+    };
+    let (interval_sec, interval_nsec, value_sec, value_nsec) = timer_spec(s, leader, a[2])?;
+    let interval_ms = milliseconds(interval_sec, interval_nsec)?;
+    let value_ms = milliseconds(value_sec, value_nsec)?;
+    arm_timer(id, interval_ms, value_ms, a[1] & timer::TFD_TIMER_ABSTIME != 0)?;
+    Ok(0)
+}
+
+/// `TIMERFD_GETTIME(fd, out)`: remaining milliseconds until the next expiration
+/// (zero when disarmed) and the configured interval, written as an
+/// `itimerspec`. A timer already expired reports zero remaining time and keeps
+/// its pending count; the next `read` still returns it.
+fn timerfd_gettime(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    use tiger_protocol::abi::timer;
+    let id = {
+        let table = s.tasks[leader].fds.as_deref().ok_or(EBADF)?;
+        let object = s.files.get(table.get(a[0])?.desc).ok_or(EBADF)?.object.clone();
+        let Object::Timer { id } = object else { return Err(EINVAL) };
+        id
+    };
+    let (remaining_ms, interval_ms) = timer_status(id)?;
+    let mut raw = [0u8; timer::SPEC_BYTES];
+    let interval = [interval_ms / 1000, (interval_ms % 1000) * 1_000_000];
+    let remaining = [remaining_ms / 1000, (remaining_ms % 1000) * 1_000_000];
+    raw[0..8].copy_from_slice(&interval[0].to_le_bytes());
+    raw[8..16].copy_from_slice(&interval[1].to_le_bytes());
+    raw[16..24].copy_from_slice(&remaining[0].to_le_bytes());
+    raw[24..32].copy_from_slice(&remaining[1].to_le_bytes());
+    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_out(a[1], &raw).map_err(|_| EFAULT)?;
+    Ok(0)
 }
 
 fn epoll_ctl(s: &mut Scheduler, leader: usize, a: [u64; 4]) -> Result<i64, i64> {

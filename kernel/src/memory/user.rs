@@ -136,6 +136,18 @@ pub enum SharedMapError {
     Invalid,
 }
 
+/// Why `mremap` could not resize or move a mapping.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemapError {
+    /// The arguments are malformed, or the range is not exactly one private
+    /// dynamic mapping.
+    Invalid,
+    /// The mapping is shared with another owner and cannot be resized here.
+    Shared,
+    /// The range cannot grow in place and there is no free range to move to.
+    NoSpace,
+}
+
 /// Why a shared-object page could not be installed.
 enum SharedPageError {
     OutOfMemory,
@@ -657,6 +669,145 @@ impl AddressSpace {
         }
         self.merge_adjacent();
         Ok(())
+    }
+
+    /// Resizes a private dynamic mapping (`mremap`). A shrinking mapping keeps
+    /// its address; a growing one keeps it too when the range above is free.
+    /// Otherwise a movable mapping moves: its committed pages keep their frames
+    /// (they are remapped, not copied), so the contents and the protection are
+    /// preserved without a user-space copy. Only one anonymous or private-file
+    /// VMA can be resized at a time. Shared file and shared-memory mappings are
+    /// refused: their pages belong to another owner, and resizing them here
+    /// would change what a peer observes. A destination requested with
+    /// `MREMAP_FIXED` must be entirely free; this implementation never unmaps
+    /// memory it was not asked to resize.
+    pub fn mremap(&mut self, start: u64, old_pages: u64, new_pages: u64, may_move: bool, fixed: Option<u64>) -> Result<u64, RemapError> {
+        if old_pages == 0 || new_pages == 0 || new_pages > MAX_RESERVE_PAGES || !start.is_multiple_of(PAGE) || start < USER_START {
+            return Err(RemapError::Invalid);
+        }
+        let old_bytes = old_pages.checked_mul(PAGE).ok_or(RemapError::Invalid)?;
+        let new_bytes = new_pages.checked_mul(PAGE).ok_or(RemapError::Invalid)?;
+        let old_end = start.checked_add(old_bytes).ok_or(RemapError::Invalid)?;
+        let new_end = start.checked_add(new_bytes).ok_or(RemapError::NoSpace)?;
+        if old_end > USER_END || new_end > USER_END || !self.covered_dynamic(start, old_end) {
+            return Err(RemapError::Invalid);
+        }
+        // The range must be exactly one mapping: a run of differently protected
+        // VMAs is not one object, and resizing it would silently pick a
+        // protection for the new pages.
+        self.split_at(start);
+        self.split_at(old_end);
+        let Some(index) = self.vma_index(start) else { return Err(RemapError::Invalid) };
+        let vma = self.vmas[index];
+        if vma.end != old_end {
+            return Err(RemapError::Invalid);
+        }
+        if matches!(vma.kind, VmaKind::Shared { .. } | VmaKind::SharedFile { .. }) {
+            return Err(RemapError::Shared);
+        }
+        // A fixed destination always moves, even when the size shrinks: that is
+        // what asking for an address means.
+        if fixed.is_none() && new_pages <= old_pages {
+            if new_pages < old_pages {
+                crate::arch::smp::mark_tlb_dirty();
+                self.free_pages(new_end, old_pages - new_pages);
+                self.vmas[index].end = new_end;
+                self.merge_adjacent();
+            }
+            return Ok(start);
+        }
+        // Grow in place when nothing occupies the new tail. The mapping keeps
+        // its identity, so pointers into it stay valid.
+        if fixed.is_none() && !self.overlaps(old_end, new_end) {
+            self.vmas[index].end = new_end;
+            self.merge_adjacent();
+            return Ok(start);
+        }
+        if !may_move {
+            return Err(RemapError::NoSpace);
+        }
+        let destination = match fixed {
+            Some(addr) => {
+                if addr < USER_START || !addr.is_multiple_of(PAGE) || addr.checked_add(new_bytes).is_none_or(|end| end > USER_END) {
+                    return Err(RemapError::Invalid);
+                }
+                // The destination must be free. Refusing an overlap, including
+                // one with the old range itself, keeps an mremap from ever
+                // unmapping somebody else's memory as a side effect.
+                if self.overlaps(addr, addr + new_bytes) {
+                    return Err(RemapError::NoSpace);
+                }
+                addr
+            }
+            None => self.arena_start(new_pages).map_err(|_| RemapError::NoSpace)?,
+        };
+        // Reserve the destination before touching any page table. A failure
+        // here leaves the original mapping exactly as it was.
+        if self.insert_vma(Vma { start: destination, end: destination + new_bytes, ..vma }).is_err() {
+            return Err(RemapError::NoSpace);
+        }
+        let active = Cr3::read().0.start_address().as_u64() == self.root;
+        let mut moved = 0u64;
+        let mut failed = false;
+        for offset in 0..old_pages {
+            let from = start + offset * PAGE;
+            let to = destination + offset * PAGE;
+            let Some(source) = Self::existing_leaf(self.root, from) else { continue };
+            // SAFETY: the source leaf belongs to this space; the destination
+            // VMA was just reserved for this call.
+            let value = unsafe { source.read() };
+            if value & PRESENT == 0 {
+                continue;
+            }
+            let target = match self.leaf(to) {
+                Ok(target) => target,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            };
+            // SAFETY: both leaves belong to this space. Only the address
+            // changes; the frame, its flags and a COW software bit move with it.
+            unsafe {
+                target.write(value);
+                source.write(0);
+            }
+            moved = offset + 1;
+            if active {
+                x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(from));
+                x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(to));
+            }
+        }
+        if failed {
+            // A page-table frame could not be allocated half-way through. Put
+            // every page already moved back and drop the destination, so the
+            // caller's mapping is unchanged.
+            for offset in 0..moved {
+                let from = start + offset * PAGE;
+                let to = destination + offset * PAGE;
+                if let (Some(source), Some(target)) = (Self::existing_leaf(self.root, from), Self::existing_leaf(self.root, to)) {
+                    // SAFETY: both leaves belong to this space and this call
+                    // installed the frame in the destination.
+                    unsafe {
+                        let value = target.read();
+                        if value & PRESENT != 0 {
+                            target.write(0);
+                            source.write(value);
+                        }
+                    }
+                }
+                if active {
+                    x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(from));
+                    x86_64::instructions::tlb::flush(x86_64::VirtAddr::new(to));
+                }
+            }
+            self.vmas.retain(|other| !(other.start == destination && other.end == destination + new_bytes));
+            return Err(RemapError::NoSpace);
+        }
+        // The range was split to exactly [start, old_end) above.
+        self.vmas.retain(|other| !(other.start == start && other.end == old_end));
+        self.merge_adjacent();
+        Ok(destination)
     }
 
     /// Reserves a range backed by a named shared-memory object. Nothing is

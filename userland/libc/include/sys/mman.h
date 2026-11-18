@@ -53,6 +53,15 @@ __BEGIN_DECLS
  * with EACCES), so generated code is written through a read/write mapping and
  * made executable with mprotect(PROT_READ|PROT_EXEC).
  */
+/* mremap resizes a private mapping. The pages keep their frames: the data and
+ * the protection survive a move without a user-space copy. Growing keeps the
+ * address when the range above is free; MREMAP_MAYMOVE allows a new address.
+ * MREMAP_FIXED requires the address passed as the fifth argument, which must be
+ * free. A shared file or shared-memory mapping cannot be resized (EINVAL):
+ * another process observes its pages. */
+#define MREMAP_MAYMOVE 1
+#define MREMAP_FIXED 2
+void *mremap(void *old_address, size_t old_size, size_t new_size, int flags, ...);
 void *mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset);
 void *mmap64(void *address, size_t length, int protection, int flags, int fd, off_t offset);
 int munmap(void *address, size_t length);

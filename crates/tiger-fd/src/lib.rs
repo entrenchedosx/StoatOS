@@ -78,6 +78,11 @@ pub enum Object {
     Epoll {
         id: u32,
     },
+    /// A timer descriptor (ABI 1.18): it becomes readable when the timer
+    /// expires, and `read` returns how many expirations have accumulated.
+    Timer {
+        id: u32,
+    },
     /// `/dev/urandom`: reads return kernel CSPRNG bytes.
     Random,
     /// `/dev/null`: reads reach end-of-file and writes are discarded.
@@ -96,6 +101,7 @@ impl Object {
             Object::Shm { .. } => kind::FILE,
             Object::Event { .. } => kind::FILE,
             Object::Epoll { .. } => kind::FILE,
+            Object::Timer { .. } => kind::FILE,
             Object::Random | Object::Null => kind::CHAR_DEVICE,
         }
     }
@@ -175,6 +181,7 @@ pub struct OpenFiles {
     /// Event counters and readiness sets whose last description was released.
     closed_events: Vec<u32>,
     closed_epolls: Vec<u32>,
+    closed_timers: Vec<u32>,
 }
 
 impl Default for OpenFiles {
@@ -199,6 +206,7 @@ impl OpenFiles {
             closed_shm: Vec::new(),
             closed_events: Vec::new(),
             closed_epolls: Vec::new(),
+            closed_timers: Vec::new(),
         }
     }
 
@@ -293,6 +301,10 @@ impl OpenFiles {
                 self.closed_epolls.push(id);
                 true
             }
+            Object::Timer { id } => {
+                self.closed_timers.push(id);
+                true
+            }
             _ => false,
         }
     }
@@ -316,6 +328,11 @@ impl OpenFiles {
     /// Readiness sets whose last description has been released.
     pub fn drain_closed_epolls(&mut self) -> Vec<u32> {
         core::mem::take(&mut self.closed_epolls)
+    }
+
+    /// Timer descriptors whose last description has been released.
+    pub fn drain_closed_timers(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.closed_timers)
     }
 
     /// `(buffered bytes, read ends, write ends)` of a pipe, for readiness.

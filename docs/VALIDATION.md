@@ -1765,3 +1765,25 @@ regression.
 - The remaining TIG-SEC-002 cases and the historical SMP corruption.
 - `cargo xtask lint` (fmt check plus clippy `-D warnings` for the kernel and
   userspace targets) and `cargo test --workspace --exclude tiger-kernel` pass.
+
+## Phase 23 native platform expansion (18 November 2026)
+
+QEMU 11.1 with OVMF on Windows 11, TCG, serial console captured. Runs were
+serial; every failure below is retained rather than overwritten.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask ctest --tcg --mem 1024` | **PASS**, 65/65 checks, two boots | `build/validation/phase23-ctest-final2.log`, `build/ctest/boot1-serial.log`, `build/ctest/boot2-serial.log` |
+| `mremaptest` | **PASS**: grow in place, shrink, move preserves bytes, `MREMAP_FIXED`, refusal without `MAYMOVE`, shared mapping refused, failed call leaves the original mapping intact, `munmap` of the result | `build/ctest/boot1-serial.log` |
+| `timerfdtest` | **PASS**: one-shot and periodic expiry, accumulating reads, `TFD_NONBLOCK`/`EAGAIN`, absolute deadline, `POLLIN` and `epoll` readiness. The epoll step re-arms the timer, sleeps, and is woken by the deadline (62 ms wait, result 1) instead of its 500 ms timeout | `build/ctest/boot1-serial.log` |
+| `cargo xtask firefox-runtime --tcg --mem 1024` | **PASS**, 144 checks, 0 failures | `build/validation/phase23-runtime.log`, `build/firefox-runtime/serial.log` |
+| libpng port | **PASS**, 8 `png-*` checks, `c-rt-png.elf` 144,360 bytes, built from unmodified `build/ext/firefox-52.9.0esr/media/libpng` | `build/firefox-runtime/serial.log`; provenance in `userland/ports/libpng/README.md` |
+| `cargo xtask bootlimit --tcg` | **PASS**, 7/7: product initramfs 2587 KiB boots at 128 MiB, 2816 KiB budget boots, 7600 KiB does not and the same image boots at 512 MiB, damaged member skipped | `build/validation/phase23-bootlimit.log` |
+| `cargo xtask lint` | **PASS**: formatting, host crates, kernel, legacy desktop, userspace; Clippy `-D warnings` clean | `build/validation/phase23-lint.log` |
+| `cargo test --workspace --exclude tiger-kernel` | **PASS**: 26 host test binaries, 0 failures | `build/validation/phase23-host-tests.log` |
+| `cargo xtask smoke02 --tcg --mem 1024` | **PASS**, 150 checks, 0 failed, two boots (desktop, GUI, persistence and the full regression set) | `build/validation/phase23-smoke02.log`; run `debug-tcg-1024m-desktop02-disk128m-run24` |
+| Previous failed C gates | Retained under `build/ctest-failed-1795031385`, `-1795031589`, `-1795031834`, `-1795032157`, `-1795032334`, `-1795032474`. Two real defects were found, not test weakness: a blocking timer read left its deadline in `net_deadline`, so the next `epoll_wait` believed its timeout had already expired; and a timer expiry did not wake a sleeping readiness wait. The fix advances timers once per scheduler turn and wakes readiness sleepers on an actual new expiration, clearing the read deadline when the read completes. The unmodified `epoll_result == 1` and 5 ms minimum-wait assertions then passed | those directories |
+
+The C-test initramfs is 3345 KiB. It is declared a large validation fixture
+(`LARGE_PAYLOAD_OK` in `xtask/src/ctest.rs`) and booted at 1024 MiB; the 128 MiB
+product budget is unchanged and was re-measured by `bootlimit`.
