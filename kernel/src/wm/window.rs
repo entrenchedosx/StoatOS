@@ -51,6 +51,10 @@ fn glass_region(frame: Rect) -> Rect {
 /// and the content blended on top. Rendered into a surface the size of the
 /// frame plus [`CACHE_MARGIN`], from a copy of the backdrop taken out of the
 /// canvas, so `liquid` samples exactly the pixels it would sample on screen.
+/// Whether to stop rebuilding glass bodies while a pointer grab is live: the
+/// bodies a drag rebuilds are invalidated by its very next move.
+const SKIP_REBUILD_WHILE_GRABBED: bool = true;
+
 struct GlassCache {
     surface: Surface,
     /// The screen rectangle the surface covers: the frame plus the margin the
@@ -90,6 +94,22 @@ impl GlassCache {
     /// part of the damage.
     /// `look` is the corner radius, material blend and focus the body is drawn
     /// with; all three are inputs to the material, so any change invalidates it.
+    /// Marks the body stale while keeping its surface, moving the region to the
+    /// window's new place when the surface is still the right size. Returns
+    /// false when it is not and the cache has to be allocated again.
+    ///
+    /// A drag invalidates every window's body on every pointer move; freeing the
+    /// surface there made each of those frames allocate and zero a fresh one.
+    fn stale_for(&mut self, frame: Rect) -> bool {
+        let region = glass_region(frame);
+        if region.size() != self.region.size() {
+            return false;
+        }
+        self.region = region;
+        self.ready = false;
+        true
+    }
+
     fn rebuild(&mut self, canvas: &mut Canvas<'_>, clip: Rect, frame: Rect, look: (i32, Blend, u8), epoch: u64) -> bool {
         let (radius, blend, focus) = look;
         self.ready = false;
@@ -127,6 +147,7 @@ impl GlassCache {
         self.focus = focus;
         self.epoch = epoch;
         self.ready = true;
+        crate::latency::note_glass_rebuild();
         true
     }
 }
@@ -499,7 +520,7 @@ impl Window {
 
     /// Composites this window (shadow, glass, surface, light) into `canvas`,
     /// limited to `clip`.
-    pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, _theme: &Theme, _now_ms: u64, occlusion: &Occlusion) {
+    pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, _theme: &Theme, _now_ms: u64, occlusion: &Occlusion, live: bool) {
         let frame = self.frame;
         let kind = self.kind;
         let maximized = self.is_maximized();
@@ -510,7 +531,7 @@ impl Window {
         // written when the body has to be rebuilt.
         let Window { surface, anim, shadow, contact, glass_cache, .. } = self;
         let subject = Subject { surface, frame, kind, maximized, anim, grab, extent, shadows: Some((shadow, contact)), occlusion };
-        paint_surface(canvas, clip, &subject, glass_cache.as_mut(), epoch);
+        paint_surface(canvas, clip, &subject, glass_cache.as_mut(), epoch, live);
     }
 
     /// Allocates the glass-body surface for the current frame if it is worth
@@ -540,9 +561,17 @@ impl Window {
         self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
     }
 
-    /// Drops the cached body (geometry, focus or material changed).
+    /// Drops the cached body (geometry, focus or material changed), keeping the
+    /// surface it lives in while that surface still fits the window.
     pub fn invalidate_glass(&mut self) {
-        self.glass_cache = None;
+        let frame = self.frame;
+        let fits = match &mut self.glass_cache {
+            Some(cache) => cache.stale_for(frame),
+            None => false,
+        };
+        if !fits {
+            self.glass_cache = None;
+        }
         self.glass_disabled = false;
     }
 
@@ -599,6 +628,9 @@ impl Ghost {
             },
             None,
             0,
+            // A ghost is a snapshot of a window that was already composited;
+            // it never keeps a glass body of its own.
+            false,
         );
     }
 }
@@ -628,7 +660,7 @@ fn base_material(kind: AppKind) -> Material {
     if matches!(kind, AppKind::Terminal | AppKind::Notes | AppKind::Browser) { Material::Dense } else { Material::Standard }
 }
 
-fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Option<&mut GlassCache>, epoch: u64) {
+fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Option<&mut GlassCache>, epoch: u64, live: bool) {
     if !w.extent.intersects(&clip) {
         return;
     }
@@ -657,6 +689,7 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
     let content_len = subtract_all(clip, hidden, &mut content);
 
     if w.maximized && at_rest {
+        crate::latency::note_window_maximized();
         let mut view = canvas.clipped(clip);
         for piece in &content[..content_len] {
             let visible = w.frame.intersection(piece);
@@ -675,7 +708,13 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
     let focus_key = focus as u8;
     let mut reuse = false;
     if at_rest && let Some(slot) = cache.as_mut() {
-        reuse = slot.matches(w.frame, focus_key, epoch) || slot.rebuild(canvas, clip, w.frame, (RADIUS, blend, focus_key), epoch);
+        // While a pointer grab is live, every move invalidates glass and the
+        // damage of a drag covers the window, so a rebuild would succeed and
+        // then be thrown away by the next move: a full material pass per frame
+        // for nothing. The direct path it falls back to is bit-identical.
+        let rebuild = !(live && SKIP_REBUILD_WHILE_GRABBED);
+        reuse =
+            slot.matches(w.frame, focus_key, epoch) || (rebuild && slot.rebuild(canvas, clip, w.frame, (RADIUS, blend, focus_key), epoch));
     }
     let cached_body: Option<(&Surface, Rect)> = if reuse { cache.as_deref().map(|c| (&c.surface, c.region)) } else { None };
     let mut view = canvas.clipped(clip);
@@ -765,6 +804,7 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
 
     // Animated: the window is drawn scaled into its current rectangle, and
     // everything about it (shadow, glass, light) follows that rectangle.
+    crate::latency::note_window_animated();
     let rect = anim.visual(w.frame);
     let radius = if w.maximized { 0 } else { (RADIUS * rect.w / w.frame.w.max(1)).clamp(2, RADIUS + 2) };
     glass::shadow(&mut view, rect, radius, blend, elevation * opacity / 255);

@@ -1507,12 +1507,18 @@ impl WindowManager {
 
     /// Composites all windows into `canvas`, limited to `clip`.
     pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
+        let per_us = crate::time::tsc_per_us().max(1);
+        // A live pointer grab is moving or resizing a window: its moves
+        // invalidate glass every frame, so no body rebuilt now would survive.
+        let live = self.grab.is_some();
+        let mut occlusion_us = 0u64;
         for index in 0..self.windows.len() {
             if self.windows[index].is_minimized() {
                 continue;
             }
             // What the windows above leave of this one (geometry only: see
             // `occlusion`), so the glass and the pixels nobody can see are not drawn.
+            let building = crate::time::tsc_now();
             let mut above = [(Rect::new(0, 0, 0, 0), false); occlusion::MAX_CANDIDATES];
             let mut n = 0;
             for upper in &self.windows[index + 1..] {
@@ -1524,16 +1530,19 @@ impl WindowManager {
                 }
             }
             let occlusion = occlusion::Occlusion::from_candidates(&above[..n]);
+            occlusion_us += crate::time::tsc_now().saturating_sub(building) / per_us;
             let clock = self.clock_ms;
             let w = &mut self.windows[index];
             w.ensure_glass_cache();
-            w.paint(canvas, clip, theme, clock, &occlusion);
+            w.paint(canvas, clip, theme, clock, &occlusion, live);
         }
+        crate::latency::note_paint(crate::latency::PAINT_WM_OCCLUSION, occlusion_us);
+        let extra_started = crate::time::tsc_now();
         // A window travelling to or from the dock stays in front of the others
         // for the whole trip, whichever window took focus when it left.
         for w in &mut self.windows {
             if w.is_minimized() && w.is_drawn() {
-                w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE);
+                w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE, live);
             }
         }
         for ghost in &self.ghosts {
@@ -1547,6 +1556,7 @@ impl WindowManager {
             canvas.stroke_rounded_rect(area, 14, 2, theme.accent.with_alpha(150));
             crate::ui::glass::light(canvas, area, 14, crate::ui::glass::Material::Clear, crate::ui::glass::Touch::default());
         }
+        crate::latency::note_paint(crate::latency::PAINT_WM_EXTRA, crate::time::tsc_now().saturating_sub(extra_started) / per_us);
     }
 }
 
