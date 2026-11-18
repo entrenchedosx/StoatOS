@@ -127,30 +127,12 @@ fn execve(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
     if s.tasks[leader].sandbox.is_some() {
         return Err(-1);
     }
-    if a[1] != SPAWN_SPEC_BYTES as u64 {
-        return Err(EINVAL);
-    }
-    let mut raw = [0u8; SPAWN_SPEC_BYTES];
-    s.tasks[leader].space.as_ref().ok_or(EFAULT)?.copy_in(a[0], &mut raw).map_err(|_| EFAULT)?;
-    let spec = SpawnSpec::from_bytes(&raw);
-    if spec.flags != 0 || spec.map_count != 0 || spec.map_ptr != 0 {
-        return Err(EINVAL);
-    }
-    let path = user_path(s, spec.path_ptr, spec.path_len)?;
-    let argc = usize::try_from(spec.argc).map_err(|_| E2BIG)?;
-    let envc = usize::try_from(spec.envc).map_err(|_| E2BIG)?;
-    if argc == 0 {
-        return Err(EINVAL);
-    }
-    if argc > abi::MAX_ARGS || envc > abi::MAX_ENV || spec.argv_len.saturating_add(spec.env_len) > abi::MAX_ARG_BYTES as u64 {
-        return Err(E2BIG);
-    }
-    let argv_block = user_bytes(s, spec.argv_ptr, spec.argv_len)?;
-    let env_block = user_bytes(s, spec.env_ptr, spec.env_len)?;
-    let argv: Vec<Vec<u8>> = tiger_fd::split_block(&argv_block, argc)?.into_iter().map(<[u8]>::to_vec).collect();
-    let env: Vec<Vec<u8>> = tiger_fd::split_block(&env_block, envc)?.into_iter().map(<[u8]>::to_vec).collect();
-    let cwd = if spec.cwd_len == 0 { None } else { Some(user_path(s, spec.cwd_ptr, spec.cwd_len)?) };
-    let name = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string();
+    // The same parser SPAWNV uses, so the wire block has exactly one
+    // interpretation. A descriptor map is refused (exec keeps the table), and
+    // an empty argv is accepted: POSIX and Linux both allow `argv == NULL`,
+    // and the initial-stack builder already lays out argc = 0 correctly.
+    let request = parse_spawn_request(s, leader, a[0], a[1], false, true)?;
+    let SpawnRequest { path, name, argv, env, cwd, .. } = request;
     s.defer_fs(
         i,
         Box::new(move || {
@@ -165,7 +147,7 @@ fn execve(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
                 vfs.read_file(&path).map_err(fs_error)
             });
             match image {
-                Ok(image) => FsOutcome::Exec { name, image, argv, env, cwd },
+                Ok(image) => FsOutcome::Exec { name, image, argv, env, cwd: Some(cwd) },
                 Err(code) => FsOutcome::Done(Err(code)),
             }
         }),
@@ -705,7 +687,14 @@ struct SpawnRequest {
     fds: Vec<(usize, Option<DescId>)>,
 }
 
-fn parse_spawn_request(s: &Scheduler, leader: usize, spec_ptr: u64, spec_len: u64, allow_map: bool) -> Result<SpawnRequest, i64> {
+fn parse_spawn_request(
+    s: &Scheduler,
+    leader: usize,
+    spec_ptr: u64,
+    spec_len: u64,
+    allow_map: bool,
+    allow_empty_argv: bool,
+) -> Result<SpawnRequest, i64> {
     if spec_len != SPAWN_SPEC_BYTES as u64 {
         return Err(EINVAL);
     }
@@ -718,7 +707,7 @@ fn parse_spawn_request(s: &Scheduler, leader: usize, spec_ptr: u64, spec_len: u6
     let path = user_path(s, spec.path_ptr, spec.path_len)?;
     let argc = usize::try_from(spec.argc).map_err(|_| E2BIG)?;
     let envc = usize::try_from(spec.envc).map_err(|_| E2BIG)?;
-    if argc == 0 {
+    if argc == 0 && !allow_empty_argv {
         return Err(EINVAL);
     }
     if argc > abi::MAX_ARGS || envc > abi::MAX_ENV || spec.argv_len.saturating_add(spec.env_len) > abi::MAX_ARG_BYTES as u64 {
@@ -768,7 +757,7 @@ fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
     if s.tasks[leader].sandbox.is_some() {
         return Err(-1); // EPERM
     }
-    let request = parse_spawn_request(s, leader, a[0], a[1], true)?;
+    let request = parse_spawn_request(s, leader, a[0], a[1], true, false)?;
     let SpawnRequest { path, name, argv, env, cwd, fds } = request;
     // A child inherits AP eligibility only from an already-unpinned trusted
     // acceptance process. A user process cannot acquire it by choosing a path
@@ -822,7 +811,7 @@ pub(super) fn sandbox_spawn(s: &mut Scheduler, i: usize, leader: usize, a: [u64;
     }
     let root = user_path(s, a[2], a[3])?;
     super::sandbox::validate_root(&root)?;
-    let request = parse_spawn_request(s, leader, a[0], a[1], true)?;
+    let request = parse_spawn_request(s, leader, a[0], a[1], true, false)?;
     let SpawnRequest { path, name, argv, env, fds, .. } = request;
     let frame_limit = super::sandbox::default_frame_limit(crate::memory::frames::stats().total_frames);
     let policy = super::sandbox::Policy::restricted(&root, frame_limit);

@@ -908,8 +908,11 @@ pub fn image_name(name: &str) -> String {
 /// The C programs every image carries so the Terminal can run C software out of
 /// the box. The test programs ship only in the `ctest` image.
 pub const DEMO_PROGRAMS: &[&str] = &[
-    "hello", "greet", "printenv", "sleeper", "args", "cat", "wc", "upper", "gen", "count", "exitcode", "crash", "ping", "ip", "nslookup",
-    "httpget", "nettest",
+    // `execrun` is the userspace half of the Terminal's `run` command: the
+    // Terminal starts it, and it launches the requested program with fork +
+    // execve + waitpid.
+    "execrun", "hello", "greet", "printenv", "sleeper", "args", "cat", "wc", "upper", "gen", "count", "exitcode", "crash", "ping", "ip",
+    "nslookup", "httpget", "nettest",
 ];
 
 /// Programs shipped only in the image that has an audio device.

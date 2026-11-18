@@ -44,6 +44,24 @@ only show the map *after* the handoff, which is what the log lines below record)
 `memory: map ...` DEBUG lines in the kernel log now print the memory map at boot, so a passing run shows where Limine put
 the kernel and the modules.
 
+## Phase 24 measurement (18 November 2026)
+
+The product initramfs is **2599 KiB** (kernel 11678 KiB, boot ELF 3234 KiB), up
+12 KiB from 2587 KiB after adding the native `execrun` launcher and the exec
+code. `cargo xtask bootlimit --tcg` booted it at 128 MiB and also booted the
+2816 KiB budget; a 7600 KiB image still fails at 128 MiB and boots at 512 MiB.
+The 3403 KiB C-test image and the 3295 KiB apps image remain large validation
+fixtures (1024/512 MiB), not product configurations. The budget was not changed.
+
+One fixture now needs 512 MiB: `dnstest` adds a virtio-net NIC and a 16 MiB data
+disk, and at 128 MiB Limine reports `PANIC: High memory allocator: Out of memory`
+loading the 2611 KiB initramfs (boot payload 5845 KiB). Phase 22's 2598 KiB image
+(5820 KiB payload) fitted the same configuration. The product image itself still
+boots at 128 MiB (`bootlimit` 7/7), so this is a device-dependent fixture margin,
+not a product regression. The 2816/9216 KiB budgets do not model the NIC/disk
+hole; recovering about 25 KiB of payload or measuring a network-aware budget is
+the follow-up.
+
 ## Fix
 
 Programs in the initramfs are stored **zlib-compressed** (`/bin/x.elf.z`, any `.elf` of 8 KiB or more). The kernel

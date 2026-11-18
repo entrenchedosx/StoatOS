@@ -48,10 +48,12 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | `ftruncate` | PARTIAL | resizes a shared-memory object (`shm_open` descriptor); a regular file descriptor is refused with `EINVAL`. Shrinking a mapped object is refused with `EBUSY` |
 | `msync`, `fsync`, `fdatasync`, `sync` | PARTIAL | `msync(MS_SYNC)` writes dirty pages of a shared regular-file mapping through the VFS and flushes the filesystem; `fsync` does the same for every dirty cached page of one regular file, and `fdatasync` aliases it. `MS_ASYNC`/`MS_INVALIDATE` are accepted but currently synchronous. `sync` flushes the whole filesystem; `persist` verifies data after a hard stop. No crash-consistency claim. `cachetest` |
 | `waitpid(pid > 0, &status, 0)` | WORKING | `crash`, `exitcode`, runner. The status is `exit_code << 8`; a hardware fault with no handler reports 128 + CPU exception vector, a default-fatal signal reports 128 + signal (`SIGKILL` 137, `SIGTERM` 143), as an ordinary exit code |
-| `waitpid(-1)`, `wait`, `WNOHANG`, process groups, sessions | NOT IMPLEMENTED | |
-| `fork` | WORKING | COW child of a single-threaded leader; parent and child return distinct values, private memory is isolated, descriptor offsets are shared, and the child's status is reaped by `waitpid`. No fork from a multithreaded process (`EAGAIN`). `forktest` |
-| `execve`, `execv`, `execvp` | PARTIAL | ABI 1.10: the image is replaced in place, keeping PID, descriptors (minus `FD_CLOEXEC`), working directory, signal mask and window; argv, environment and an optional working directory come from a `tiger_spawn_spec`. Refused with `EAGAIN` for a process with more than one live thread, `EINVAL` when a descriptor map is supplied. A failed call returns with the right errno and leaves the caller running. `execvp` does not search `PATH`; pass the path. Guest test `execve` |
-| `system`, `popen` | NOT IMPLEMENTED | return `ENOSYS`; use `fork` + `execve` + `waitpid` |
+| `waitpid(-1)`, `wait`, `WNOHANG` | WORKING | `WAIT4` (ABI 1.13) matches any child; `WNOHANG` returns 0; `ff-ipc` reaps a signalled child with `waitpid(-1, WNOHANG)`. `wait()` is `waitpid(-1, status, 0)` |
+| process groups, sessions, `WUNTRACED`/`WCONTINUED`, job control | NOT IMPLEMENTED | no `setpgid`, no stopped state |
+| `fork` | WORKING | COW child of a single-threaded leader; parent and child return distinct values, private memory is isolated, descriptor offsets are shared, and the child's status is reaped by `waitpid`. No fork from a multithreaded process (`EAGAIN`). `forktest`; the standard `fork`+`execve`+`waitpid` sequence is `exectest` and `orphantest` |
+| `execve`, `execv`, `execl`, `execle` | WORKING | ABI 1.10: the image is replaced in place, keeping PID, descriptors (minus `FD_CLOEXEC`), working directory, signal mask and window; argv, environment and an optional working directory come from a `tiger_spawn_spec`. An empty argv is accepted (`argc = 0`); an optional descriptor map is refused with `EINVAL`; `EAGAIN` for a process with more than one live thread. Transactional: a failed call returns the right errno and leaves the old image, memory and descriptors intact. `exectest` covers pipe/eventfd/timerfd/socket inheritance, CLOEXEC, malformed ELF images, raw `EFAULT`/`EINVAL`/`E2BIG`, and repeated exec reclamation |
+| `execvp`, `execvpe`, `execlp` | WORKING | POSIX `PATH` search for a name without `/` (default `/bin:/home/tiger/bin`), with `ENOEXEC`/`EACCES`/`ENOENT` precedence; `execvpe` uses the supplied environment. No shebang interpreter and no `fexecve` |
+| `system`, `popen` | NOT IMPLEMENTED | return `ENOSYS`; there is no shell binary. Use `fork` + `execve` + `waitpid`, or the native `execrun` launcher |
 | `posix_spawn` (+ `adddup2`, `addclose` file actions) | WORKING | runner exercises `tiger_spawnv`, which it wraps; `posix_spawn` itself is PARTIAL (not called in a guest test) |
 | `getpid`, `sleep`, `usleep`, `isatty`, `sysconf` | WORKING | `sysconf` knows only a few names; there is no `getppid`, `getuid` or similar (no users) |
 | `select`, `alarm` | NOT IMPLEMENTED | `epoll` covers the scalable case; there is no timer signal |
@@ -82,8 +84,8 @@ Statuses: **WORKING** (implemented and exercised by a test that ran in the guest
 | Launch a program by path with arguments, wait, report the exit status | WORKING | Tiger Terminal (`terminal: ran N program(s): exit status ...` in the smoke02 scenario) |
 | Working directory per process, inherited by children | WORKING | `fileio`, `args` |
 | `|`, `<`, `>`, `>>` in the Terminal | WORKING | pipelines of external programs, plus a builtin as the first stage; no `&&`, `;`, `$VAR`, globbing, job control or scripting |
-| `fork`, COW process creation, `waitpid` of the child | WORKING | `forktest`; single-threaded leader only, no `exec`, job control or shell language |
-| `exec`, signals, job control, a shell language | NOT IMPLEMENTED | not claimed |
+| `fork`, COW process creation, `execve`, `waitpid` of the child | WORKING | `forktest`, `exectest`, `orphantest`; single-threaded fork/exec only, no job control or shell language |
+| job control, a shell language, shebang scripts | NOT IMPLEMENTED | not claimed |
 
 ## Linux binary compatibility
 

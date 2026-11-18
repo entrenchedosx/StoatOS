@@ -136,7 +136,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "unset", usage: "unset NAME...", help: "remove environment variables", run: cmd_unset },
     Command { name: "env", usage: "env", help: "list environment variables passed to programs", run: cmd_env },
     Command { name: "which", usage: "which name...", help: "show where a command or program is found", run: cmd_which },
-    Command { name: "run", usage: "run path.elf", help: "launch a standalone ring-3 ELF executable", run: cmd_run },
+    Command { name: "run", usage: "run program [args...]", help: "launch an ELF program through the fork+exec launcher", run: cmd_run },
     Command { name: "kill", usage: "kill PID", help: "terminate a userspace process", run: cmd_kill },
     Command { name: "send", usage: "send PID text...", help: "send a line to a process's bounded stdin queue", run: cmd_send },
     Command { name: "history", usage: "history", help: "commands entered in this terminal", run: cmd_history },
@@ -578,20 +578,45 @@ fn cmd_ps(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     Flow::Continue
 }
 
+/// `run program [args...]`: starts the native launcher (`/bin/c-execrun.elf`),
+/// which forks and execs the program and waits for it. The Terminal itself is a
+/// kernel task and cannot fork, so the launcher is the userspace half of the
+/// standard process-execution path rather than a second, kernel-only spawn.
 fn cmd_run(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
-    if args.len() != 1 {
-        out.error("usage: run path.elf");
+    if args.is_empty() {
+        out.error("usage: run program [args...]");
         return Flow::Continue;
     }
-    match resolve(shell.cwd, &args[0]) {
-        Ok(path) => match crate::process::spawn_path(&path) {
-            Ok(pid) => {
-                out.ok(format!("started PID {pid}: {path}"));
-                crate::log::info!("terminal", "started PID {pid}: {path}");
+    let program = match program_path(shell.cwd, &args[0]) {
+        Some(path) => path,
+        None => {
+            match not_a_program(shell.cwd, &args[0]) {
+                Some(message) => out.error(format!("run: {message}")),
+                None => out.error(format!("run: {}: command not found", args[0])),
             }
-            Err(error) => out.error(format!("run: {error}")),
-        },
-        Err(error) => fail(out, &args[0], error),
+            return Flow::Continue;
+        }
+    };
+    const LAUNCHER: &str = "/bin/c-execrun.elf";
+    if fs::with(|v| v.metadata(LAUNCHER)).is_err() {
+        out.error(format!("run: the process launcher {LAUNCHER} is not installed"));
+        return Flow::Continue;
+    }
+    // argv[0] is the launcher, argv[1] the program it must exec, then the
+    // program's own arguments. execrun passes `program` as the new image's
+    // argv[0], so the launched program sees a conventional argument vector.
+    let mut argv: Vec<Vec<u8>> = Vec::new();
+    argv.push(LAUNCHER.as_bytes().to_vec());
+    argv.push(program.as_bytes().to_vec());
+    argv.extend(args[1..].iter().map(|argument| argument.as_bytes().to_vec()));
+    let mut environment: Vec<Vec<u8>> = shell.vars.iter().map(|(name, value)| alloc::format!("{name}={value}").into_bytes()).collect();
+    environment.push(alloc::format!("PWD={}", shell.cwd).into_bytes());
+    match crate::process::spawn_argv(LAUNCHER, argv, environment, shell.cwd) {
+        Ok(pid) => {
+            out.ok(format!("started PID {pid}: {program} (fork+exec)"));
+            crate::log::info!("terminal", "started PID {pid} via fork+exec launcher: {program}");
+        }
+        Err(error) => out.error(format!("run: {error}")),
     }
     Flow::Continue
 }

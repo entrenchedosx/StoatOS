@@ -910,7 +910,17 @@ static void test_exec(void)
              contains(&c, "execchild: argv[1]=[second]") && contains(&c, "execchild: env=[42]") &&
              contains(&c, "execchild: inherited=[hello] n=5") && contains(&c, "execchild: cloexec=closed") &&
              contains(&c, "execchild: counter=1") && contains(&c, "exectest: child pid=") && contains(&c, "status=7") &&
-             contains(&c, "exectest: failed exec reported ENOENT") && contains(&c, "exectest: non-executable image reported ENOEXEC");
+             contains(&c, "exectest: failed exec reported ENOENT") && contains(&c, "exectest: non-executable image reported ENOEXEC") &&
+             /* Descriptor kinds surviving exec, and FD_CLOEXEC acted on only at
+              * a successful commit. */
+             contains(&c, "exectest: pipe, eventfd, timerfd and socket inherited") &&
+             contains(&c, "exectest: pipe -> fork -> exec -> parent output ok") && contains(&c, "execprobe: fd3=[hello] ok") &&
+             contains(&c, "execprobe: fd6=eventfd") && contains(&c, "execprobe: fd7=timerfd") &&
+             contains(&c, "execprobe: fd8=[sock] ok") && contains(&c, "execprobe: cloexec=closed") &&
+             contains(&c, "execprobe: pid-preserved=yes") && contains(&c, "exectest: empty argv accepted (argc=0)") &&
+             contains(&c, "execprobe: empty-argv=ok") && contains(&c, "exectest: execl, execle, execvp PATH search and execvpe ok") &&
+             contains(&c, "exectest: malformed images rejected=12") && contains(&c, "exectest: raw requests refused") &&
+             contains(&c, "exectest: 4 concurrent children reaped by PID");
     char why[300];
     explain(&c, why, sizeof why);
     if (!ok) {
@@ -918,6 +928,76 @@ static void test_exec(void)
         fprintf(stderr, "ctest: execve capture: %s\n", c.text);
     }
     report("execve", ok, "%s", why);
+}
+
+/* The Terminal's `run` command starts this launcher, and the launcher uses
+ * fork + execve + waitpid. The launched image is a different executable and
+ * the launcher forwards its exit status. */
+static void test_exec_launcher(void)
+{
+    Capture c;
+    char *arguments[] = {(char *)"/bin/c-execprobe.elf", "launcher", "tail", NULL};
+    char *environment[] = {"PROBE_ENV=launcher", NULL};
+    int ran = run("execrun", arguments, environment, NULL, -1, &c) == 0;
+    int ok = ran && c.status == 0 && contains(&c, "execprobe: image=execprobe") && contains(&c, "execprobe: argv[0]=[/bin/c-execprobe.elf]") &&
+             contains(&c, "execprobe: argv[1]=[launcher]") && contains(&c, "execprobe: argv[2]=[tail]") &&
+             contains(&c, "execprobe: env=[launcher]");
+
+    /* A missing program is reported by the launcher and exits 127. */
+    Capture missing;
+    char *missing_arguments[] = {(char *)"/bin/does-not-exist.elf", NULL};
+    int missing_ran = run("execrun", missing_arguments, NULL, NULL, -1, &missing) == 0;
+    int missing_ok = missing_ran && missing.status == 127;
+
+    /* The launched program's own status is the launcher's status. */
+    Capture forwarded;
+    char *status_arguments[] = {(char *)"/bin/c-exitcode.elf", "9", NULL};
+    int status_ran = run("execrun", status_arguments, NULL, NULL, -1, &forwarded) == 0;
+    int status_ok = status_ran && forwarded.status == 9;
+
+    char why[300];
+    explain(&c, why, sizeof why);
+    report("exec-launcher", ok && missing_ok && status_ok, "probe=%s missing=%d forwarded=%d", why, missing.status, forwarded.status);
+}
+
+/* A child whose parent has already exited must still exec and run. */
+static void test_orphan_exec(void)
+{
+    Capture c;
+    int ran = run("orphantest", NULL, NULL, NULL, -1, &c) == 0;
+    int ok = ran && c.status == 0 && contains(&c, "orphantest: parent ") && contains(&c, "exits before child ") &&
+             contains(&c, "Hello from C on TigerOS! argc=2 argv0=/bin/c-hello.elf");
+    char why[300];
+    explain(&c, why, sizeof why);
+    if (!ok) {
+        fprintf(stderr, "ctest: orphan-exec capture: %s\n", c.text);
+    }
+    report("orphan-exec", ok, "%s", why);
+}
+
+/* Two genuine images exchange structured messages after fork + exec, over a
+ * socketpair inherited as descriptor 3. This is the process-model foundation a
+ * browser's content process would use. */
+static void test_exec_ipc(void)
+{
+    Capture c;
+    int ran = run("execipc", NULL, NULL, NULL, -1, &c) == 0;
+    int ok = ran && c.status == 0 && contains(&c, "execipc: 8 round trips with an exec'd image, child status=7") && contains(&c, "execipc: PASS");
+    char why[300];
+    explain(&c, why, sizeof why);
+    report("exec-ipc", ok, "%s", why);
+}
+
+/* exec from a process with a live sibling thread is refused with EAGAIN and
+ * changes nothing; the sibling remains usable and joinable. */
+static void test_exec_threads(void)
+{
+    Capture c;
+    int ran = run("execthreads", NULL, NULL, NULL, -1, &c) == 0;
+    int ok = ran && c.status == 0 && contains(&c, "execthreads: exec refused EAGAIN, process and sibling thread intact");
+    char why[300];
+    explain(&c, why, sizeof why);
+    report("exec-threads", ok, "%s", why);
 }
 
 static void test_signal_termination(void)
@@ -958,6 +1038,10 @@ int main(void)
         test_program("cachetest", "cachetest PASS");
         test_program("forktest", "forktest PASS");
         test_exec();
+        test_exec_launcher();
+        test_orphan_exec();
+        test_exec_threads();
+        test_exec_ipc();
         test_program("fdpass", "fdpass: PASS");
         test_program("iowait", "iowait: PASS");
         test_program("randtest", "randtest PASS");

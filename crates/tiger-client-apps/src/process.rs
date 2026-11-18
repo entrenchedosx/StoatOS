@@ -5,6 +5,49 @@ use tiger_util::exec::{DEFAULT_TIMEOUT_MS, ExecResult, MAX_OUTPUT, Stage};
 pub fn spawn_path(path: &str) -> Result<u64, String> {
     tiger_rt::spawn(path).map(|pid| pid as u64).map_err(message)
 }
+
+/// Starts `path` with an explicit argument vector, environment and working
+/// directory, inheriting descriptors 0-2. The Terminal uses this to start the
+/// native launcher; the launcher then performs the `fork` + `execve` + `waitpid`
+/// that actually runs the requested program. Keeping the first step as SPAWNV is
+/// deliberate: this client is not the kernel, and its standard library has no
+/// `fork` of its own.
+pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) -> Result<u64, String> {
+    let mut argv_block = Vec::new();
+    for argument in &argv {
+        argv_block.extend_from_slice(argument);
+        argv_block.push(0);
+    }
+    let mut env_block = Vec::new();
+    for entry in &env {
+        env_block.extend_from_slice(entry);
+        env_block.push(0);
+    }
+    let spec = SpawnSpec {
+        path_ptr: path.as_ptr() as u64,
+        path_len: path.len() as u64,
+        argv_ptr: argv_block.as_ptr() as u64,
+        argv_len: argv_block.len() as u64,
+        argc: argv.len() as u64,
+        env_ptr: env_block.as_ptr() as u64,
+        env_len: env_block.len() as u64,
+        envc: env.len() as u64,
+        cwd_ptr: cwd.as_ptr() as u64,
+        cwd_len: cwd.len() as u64,
+        map_ptr: 0,
+        map_count: 0,
+        ..SpawnSpec::default()
+    };
+    // SAFETY: every pointer in `spec` refers to a buffer that outlives the call
+    // and the lengths and counts are those of the buffers.
+    unsafe { posix::spawnv_raw(&spec) }.map(|pid| pid as u64).map_err(|error| match error.0 {
+        -2 => format!("{path}: not found"),
+        -8 => format!("{path}: not an executable program"),
+        -7 => String::from("argument list too long"),
+        -12 => String::from("out of memory or too many processes"),
+        code => format!("{path}: launch failed ({code})"),
+    })
+}
 pub fn kill(pid: u64) -> Result<(), String> {
     tiger_rt::kill(pid as usize).map_err(message)
 }
