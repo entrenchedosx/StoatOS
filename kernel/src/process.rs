@@ -1865,6 +1865,10 @@ pub fn wake_net(changed: bool) {
 
 pub fn on_timer(frame: &mut TrapFrame) {
     if ENABLED.load(Ordering::Acquire) {
+        // The sound engine has no interrupt of its own here: the tick is where
+        // played chunks are refilled from the mixer, and the work per tick is
+        // one index read plus (every ~21 ms) a 4 KiB copy.
+        crate::drivers::ac97::service();
         // Frames freed by mapping changes are held until every online CPU has
         // dropped the matching translation. The timer runs outside all
         // address-space locks, so the bounded IPI wait is legal here.
@@ -2442,6 +2446,11 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             // ABI 1.10: the logical CPU executing this thread. It is real
             // per-CPU scheduler state, not a firmware CPU count.
             118 => Ok(crate::arch::smp::cpu_index() as i64),
+            // ABI 1.16 audio: the mixer state, writing samples, and the
+            // volume/mute control the panel also drives.
+            120 => audio_info_call(&s, a, b),
+            121 => audio_write_call(&s, a, b),
+            122 => audio_control_call(a, b),
             119 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
@@ -3240,6 +3249,65 @@ fn encode_wait_status(raw: i64, wait_signal: Option<u32>) -> i32 {
 /// `GETRANDOM(buffer, length, flags)`: fills the buffer with secure random
 /// bytes. At most [`crate::random::MAX_REQUEST`] bytes per call, no flags;
 /// `EAGAIN` if the generator has not been seeded.
+/// Bytes reported by `AUDIO_INFO`. The C header mirrors this layout.
+const AUDIO_INFO_BYTES: u64 = 8 * 4;
+
+fn audio_info_call(s: &Scheduler, buffer: u64, length: u64) -> Result<i64, i64> {
+    if length != AUDIO_INFO_BYTES {
+        return Err(-22);
+    }
+    let info = crate::audio::info();
+    let word = |value: u32| value.to_le_bytes();
+    let mut out = [0u8; AUDIO_INFO_BYTES as usize];
+    out[0..4].copy_from_slice(&word(info.present as u32));
+    out[4..8].copy_from_slice(&word(info.rate));
+    out[8..12].copy_from_slice(&word(info.channels));
+    out[12..16].copy_from_slice(&word(info.volume));
+    out[16..20].copy_from_slice(&word(info.muted as u32));
+    out[20..24].copy_from_slice(&word(info.queued_frames as u32));
+    let played = info.played_frames.min(u32::MAX as u64) as u32;
+    out[24..28].copy_from_slice(&word(played));
+    let starved = info.starved_frames.min(u32::MAX as u64) as u32;
+    out[28..32].copy_from_slice(&word(starved));
+    user_output(s, buffer, length, &out).map(|_| length as i64)
+}
+
+fn audio_write_call(s: &Scheduler, buffer: u64, length: u64) -> Result<i64, i64> {
+    if length == 0 || length > crate::audio::MAX_REQUEST as u64 {
+        return Err(-22);
+    }
+    if !length.is_multiple_of(crate::audio::FRAME_BYTES as u64) {
+        return Err(-22);
+    }
+    if !crate::audio::present() {
+        return Err(-19);
+    }
+    let samples = user_bytes(s, buffer, length)?;
+    // A short write is the contract: the caller keeps the rest and tries again
+    // once the device has drained some of the ring.
+    Ok(crate::audio::write(&samples) as i64)
+}
+
+fn audio_control_call(volume: u64, mute: u64) -> Result<i64, i64> {
+    if !crate::audio::present() {
+        return Err(-19);
+    }
+    if volume != u64::MAX {
+        if volume > 100 {
+            return Err(-22);
+        }
+        crate::audio::set_volume(volume as u32);
+    }
+    if mute != u64::MAX {
+        if mute > 1 {
+            return Err(-22);
+        }
+        crate::audio::set_muted(mute == 1);
+    }
+    let state = (crate::audio::volume() | (crate::audio::muted() as u32) << 8) as i64;
+    Ok(state)
+}
+
 fn random_call(s: &mut Scheduler, buffer: u64, length: u64, flags: u64) -> Result<i64, i64> {
     if flags != 0 || length == 0 || length > crate::random::MAX_REQUEST as u64 {
         return Err(-22);

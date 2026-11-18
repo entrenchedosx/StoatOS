@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 15;
+pub const ABI_MINOR: u32 = 16;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -116,8 +116,16 @@ pub mod syscall {
     /// rather than writing 16 bytes into a caller buffer of unknown size.
     pub const RECVFROM2: u64 = 119;
 
+    /// ABI 1.16: the system audio mixer. `AUDIO_INFO` fills a 32-byte
+    /// [`crate::abi::audio::INFO_BYTES`] record, `AUDIO_WRITE` accepts
+    /// interleaved signed 16-bit stereo frames and returns a short count when
+    /// the ring is full, and `AUDIO_CONTROL` sets and reads volume and mute.
+    pub const AUDIO_INFO: u64 = 120;
+    pub const AUDIO_WRITE: u64 = 121;
+    pub const AUDIO_CONTROL: u64 = 122;
+
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 63] = [
+    pub const ALL: [(&str, u64); 66] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -181,7 +189,25 @@ pub mod syscall {
         ("SIGALTSTACK", SIGALTSTACK),
         ("GETCPU", GETCPU),
         ("RECVFROM2", RECVFROM2),
+        ("AUDIO_INFO", AUDIO_INFO),
+        ("AUDIO_WRITE", AUDIO_WRITE),
+        ("AUDIO_CONTROL", AUDIO_CONTROL),
     ];
+}
+
+/// Wire contract of the ABI 1.16 audio calls. The C header and the kernel
+/// build their constants from the same numbers.
+pub mod audio {
+    /// Bytes `AUDIO_INFO` writes: eight little-endian `u32` fields.
+    pub const INFO_BYTES: usize = 32;
+    /// Largest single `AUDIO_WRITE`, in bytes.
+    pub const MAX_WRITE: usize = 16 * 1024;
+    /// Interleaved signed 16-bit left and right.
+    pub const FRAME_BYTES: usize = 4;
+    pub const RATE: u32 = 48_000;
+    pub const CHANNELS: u32 = 2;
+    /// `AUDIO_CONTROL` argument meaning "leave this value alone".
+    pub const UNCHANGED: u64 = u64::MAX;
 }
 
 /// Negative error numbers, identical to the Linux values.

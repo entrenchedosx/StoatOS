@@ -1,5 +1,5 @@
 /*
- * TigerOS system call numbers and wire structures (ABI 1.15).
+ * TigerOS system call numbers and wire structures (ABI 1.16).
  *
  * The numbers 0-56 are ABI 1.0 and never change. Numbers 57-72 are the ABI 1.1
  * POSIX-style extension. A host test (tiger-protocol) checks every
@@ -123,6 +123,14 @@ struct tiger_recvfrom2 {
     uint32_t length;   /* out: sizeof(struct sockaddr_in), even if truncated */
     unsigned char address[16];
 };
+
+/* ABI 1.16: the system audio mixer. AUDIO_INFO fills struct
+ * tiger_audio_info, AUDIO_WRITE accepts interleaved S16 stereo frames and
+ * returns a short count when the ring is full, AUDIO_CONTROL sets volume
+ * (0-100) and mute (0/1), with -1 meaning "leave unchanged". */
+#define TIGER_SYS_AUDIO_INFO 120
+#define TIGER_SYS_AUDIO_WRITE 121
+#define TIGER_SYS_AUDIO_CONTROL 122
 
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */
