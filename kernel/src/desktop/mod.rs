@@ -381,6 +381,14 @@ impl Desktop {
                     }
                 }
                 TaskbarHit::Tray => String::from("UTC clock · Open Settings"),
+                TaskbarHit::Volume => {
+                    let info = crate::audio::info();
+                    if info.muted {
+                        String::from("Audio muted · Click to change")
+                    } else {
+                        alloc::format!("Volume {}% · Click to change", info.volume)
+                    }
+                }
             };
             return Some((label, anchor));
         }
@@ -952,6 +960,18 @@ impl Desktop {
                 }
             }
             Some(TaskbarHit::Tray) => self.open_app(AppKind::Settings, None, now_ms),
+            Some(TaskbarHit::Volume) => {
+                // One control, one gesture: each click steps the gain down
+                // through 100/66/33/0 and back, and says what it did.
+                let volume = crate::audio::cycle_volume();
+                if volume == 0 {
+                    crate::gui::notify("Audio", "Output muted");
+                } else {
+                    let text = alloc::format!("Volume {volume}%");
+                    crate::gui::notify("Audio", &text);
+                }
+                self.damage(self.taskbar.volume_button());
+            }
             None => {}
         }
     }
@@ -1411,6 +1431,9 @@ impl Desktop {
             uptime_secs,
             wall_clock,
             clock_24h: self.settings.clock_24h,
+            audio: crate::audio::present(),
+            volume: crate::audio::volume(),
+            muted: crate::audio::muted(),
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
         let overlays_started = crate::time::tsc_now();
