@@ -436,6 +436,11 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                 format!("required {required} distinct CPUs, observed {mem_distinct:?}, 2400 alloc/free rounds, no data errors"),
             );
             check(
+                "cross-CPU copy-on-write isolation",
+                log.contains("smp-mem-test: COW PASS") && log.contains("cross_cpu=") && !log.contains("smp-mem-test: COW FAIL"),
+                "a forked child faulted its own copy on another CPU and neither side observed the other's write".into(),
+            );
+            check(
                 "process-group teardown under concurrent exits",
                 log.contains("smp-exit-test: PASS rounds=40") && !log.contains("smp-exit-test: FAIL"),
                 "40 child groups each terminated while four Ring 3 workers could still be running".into(),

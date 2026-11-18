@@ -1387,3 +1387,159 @@ here and for the invariants above, but were not re-fuzzed. Physical hardware
 audio, device hot-plug, IOMMU-less DMA abuse by a hostile *device* (as opposed
 to a hostile guest program) and the remaining TLB paths were not tested.
 TigerOS is still not production-ready.
+
+## Phase 22 — interrupt delivery, cross-CPU COW and containment
+
+Phase 22 went after the two open problems (TIG-SEC-037, TIG-SEC-002) and the
+containment rule that makes the SMP acceptance image special. It fixed a real
+self-test defect that had been read as a hardware delivery failure, built a
+genuine cross-CPU COW fixture with a negative control, and found one new
+containment defect while building it (TIG-SEC-039). The historical SMP
+corruption remains unattributed. The Phase 21 audio fixes are unchanged.
+
+### TIG-SEC-037 — the INTx check could not distinguish delivery from reaping (FIXED)
+
+- **Severity:** MEDIUM (reliability; fixed). Affected subsystem: virtio-blk
+  boot self-test, `kernel/src/drivers/virtio_blk.rs`.
+- **Root cause:** `one_completion()` issued a read through `read_sectors()` and
+  then waited for `COMPLETED_IN_IRQ` to move. It also required the *interrupt
+  handler* to have reaped that read. The boot-time caller cannot sleep, so
+  `wait()` busy-polls the used ring; when it collects the completion first, the
+  handler enters, reads the device ISR and finds nothing left to reap, so
+  `COMPLETED_IN_IRQ` does not move even though the interrupt was delivered.
+  The check then repeated the same racy predicate for all 32 fallback IOAPIC
+  routes and for the PIC fallback, and finally downgraded the driver to
+  polling. Which side reaps first depends on host scheduling, which is why the
+  failure tracked a batch of boots rather than a memory size or a machine type.
+- **What this does and does not prove:** the predicate is defective regardless
+  of which side won: it tests "the handler reaped the request", not "the
+  interrupt arrived". The failing Phase 21 serial log was overwritten by the
+  later passing isolation run before instrumentation was added, so the exact
+  winning side in those two failing boots is inferred from the code path, not
+  recorded. The corrected check removes the race and has since passed every
+  batch run (the result table below).
+- **Fix:** the verification now submits one read directly and waits only on
+  `COMPLETED_IN_IRQ`, without reading the used ring; the request is collected
+  afterwards so its slot and DMA buffer are never abandoned. A `VERIFY_POLLED`
+  counter records any completion the ordinary wait path reaps while verification
+  is active, and the success line reports it (`polled_during_verify=0`). A
+  successful fallback route now logs `completion interrupt verified through an
+  IOAPIC route candidate`, so a working candidate is no longer scored as a
+  failure by the hardware harness. The 75 ms window, the route set, the
+  registered handler and the harness assertion are unchanged.
+- **Evidence:** `build/validation/phase21b-smp.log` and `-smp-rerun.log` (the
+  original two failures), `build/validation/phase22-smp-a.log` and
+  `phase22-smp-b.log` (6/6 each on the fixed tree),
+  `build/validation/hardware/q35-ioapic-intx-smp2/serial.log`
+  (`completion interrupt verified (1 so far, polled_during_verify=0)`,
+  23/23 checks).
+
+### TIG-SEC-039 — the trusted-SMP placement hook trusted a user-controlled name (FIXED)
+
+- **Severity:** MEDIUM (CPU-0 containment bypass). Affected subsystem:
+  `THREAD_CREATE` placement and, after this phase, `FORK` placement.
+- **Root cause:** the acceptance workload's threads were placed on a chosen CPU
+  when the *task name* was `smp-mem-test`. The name is derived from the
+  executable's basename, so an ordinary process can run a binary called
+  `smp-mem-test.elf` (the trusted ELF itself is in `/bin`, and a user-owned file
+  with that basename works too). Such a process is still created with
+  `pinned_cpu = Some(0)`, but the name check placed its threads on CPU 1 and
+  above, bypassing the containment policy that keeps unaudited application
+  execution on CPU 0.
+- **Impact:** user code reaches the scheduler, mapping and driver-adjacent
+  paths on secondary CPUs. No memory corruption was demonstrated; the policy
+  exists because the historical SMP fault is unexplained, so this is a real
+  erosion of the current safety position, not a theoretical style issue.
+- **Fix:** both placement hooks now also require `pinned_cpu.is_none()`, the
+  property only the kernel's own `spawn_path` grants to the three exact trusted
+  paths (`/bin/smp-test.elf`, `/bin/smp-mem-test.elf`,
+  `/bin/smp-exit-test.elf`). An ordinary process, whatever its name, keeps the
+  CPU-0 pin for itself and its threads. The new fork placement used by the COW
+  fixture is gated identically.
+- **Verification:** source-confirmed; the acceptance workload still runs on two
+  and four CPUs (26/26 on `q35-smp2-user` and `q35-smp4-user`). No exploit
+  program was written for the pre-fix behaviour.
+
+### TIG-SEC-002 — a real cross-CPU COW fixture (COW replacement now verified)
+
+**Design.** `smp-mem-test` runs the fixture after its four allocator threads
+have joined, so the process is again a single-threaded leader and `fork` is
+accepted. Each of eight rounds creates fresh pipes, forks, and has the parent
+and child write the same inherited page. The child is placed on the processor
+other than the forking one by the trusted test hook; it reports its own CPU and
+its observations over a pipe (a static in the child would land in its private
+COW copy, which is the guarantee under test). Assertions: the child sees its
+own `0x5a` before and after the parent writes `0xc3`; the parent's bytes and the
+untouched pattern bytes survive; the child exits 0; at least one round is
+genuinely cross-CPU or the fixture reports failure rather than a pass.
+
+**Positive result.** `q35-smp2-user` 26/26: `COW PASS rounds=8 cross_cpu=8
+failures=0 parent_cpu=1 child_cpu=0`. Both sides' writes faulted and copied on
+different processors, and neither copy observed the other.
+
+**Negative control.** In a disposable kernel, `mark_cow_tree` was changed to
+leave both sides writable while keeping the COW bookkeeping bit (so teardown
+remained balanced). The child's first stack write then landed in the parent's
+stack: the parent printed `userspace panic` and exited 101, the fixture never
+reported PASS and the variant failed. The correct kernel passed the same test.
+This shows the protection is load-bearing; the page-level assertion is
+preempted by the stack corruption, so the negative control does not produce a
+clean `COW FAIL` line. The change was reverted before commit
+(`kernel/src/memory/user.rs` has no diff).
+
+**Frame lifetime.** The fixture repeats eight forks and relies on the absence of
+corruption and the kernel's reap accounting (`free_before`/`free_after` are
+equal in the COW children's reap lines); those lines are informational under
+concurrent allocation, so the exact allocator accounting remains the boot COW
+selftest (TIG-SEC-009). Userspace has no reliable free-frame read, which is a
+gap rather than a claimed measurement.
+
+**Still open:** file-backed invalidation, shared-memory detachment, lazy
+completion, concurrent thread/process teardown and frame reclamation under
+load. **TIG-SEC-002 is not closed.**
+
+### Boot memory and payload budget
+
+- Kernel boot ELF: **3210 KiB** in the hardware-gate image and **3222 KiB** in
+  the desktop/C-test build (the same as Phase 21's measurement). Standard
+  desktop image: initramfs 2586 KiB, payload 5797 KiB. 256 MiB boot 20/20;
+  512 MiB SMP batches; 1024 MiB functional suites.
+- `cargo xtask bootlimit --tcg --mem 1024`: **7/7** — 7600 KiB stops at 128 MiB
+  with Limine's own `High memory allocator: Out of memory`, the same image
+  boots at 512 MiB, the 2816 KiB budget boots at 128 MiB, and a damaged
+  compressed member is skipped with the desktop still reached.
+- The ctest image is **3322 KiB** (Phase 21's was 3320 KiB) and the apps image
+  **3282 KiB**, both above the 2816 KiB module budget re-measured in commit
+  `975d8e9` for the 2586 KiB product image. `cargo xtask ctest` therefore stops
+  at image build. The C gate runs at 1024 MiB, where the 128 MiB limit does not
+  apply, and Phase 21's successful ctest (3320 KiB, 63/63 at 1024 MiB) predates
+  that budget commit. For validation at 1024 MiB the existing large-payload
+  override was set in a disposable edit and reverted; ctest passed 63/63 and
+  the apps suite 52/52. The guard constants were not changed. This is a
+  pre-existing budget-policy mismatch, not a Phase 22 regression; the standard
+  desktop image is unaffected.
+- `PAYLOAD_BUDGET_KIB` (9216) is now redundant: with a 3210–3222 KiB kernel and
+  a 2816 KiB module budget the largest accepted total is about 6038 KiB, so the
+  module guard always binds first. Its 9285/9345 KiB measurement predates the
+  kernel growth. It was **not** changed: no boot demonstration justifies a new
+  total limit and the current value never admits a non-booting 128 MiB image.
+  The binding guard is the re-measured module budget.
+
+### Audio after the Phase 21 fixes
+
+- `cargo xtask audiotest --tcg --mem 512`: **19/19**. The new check pins the
+  full-ring path: the tone's `waits=1` proves a write observed a full mixer
+  ring, and no write reported an error. Together with the twelve hostile
+  checks, this covers the TIG-SEC-034 clamp and the writer's starvation path.
+- Concurrent audio writers were not tested. The ABI is one shared stream and
+  `Mixer` serialises writers under an interrupts-off lock; a threaded fixture
+  would interleave into the recording used for the continuity and frequency
+  checks, so it needs its own image. This remains a gap.
+- The Phase 21 ring-copy change is still a structural claim (two slice copies
+  instead of a division per byte), not a measured speedup.
+
+### Historical SMP corruption
+
+Still unattributed. No new scheduler or lifetime injector was written; the
+TIG-SEC-039 fix removes a user-reachable route to the APs but does not explain
+the preserved fault. Repeated batches are not evidence of a root cause.
