@@ -51,10 +51,22 @@ impl Mixer {
         RING_BYTES - self.used
     }
 
+    /// Copies at most `RING_BYTES - used` bytes in, wrapping at most once.
+    ///
+    /// Both sides are contiguous, so this is two slice copies instead of a byte
+    /// loop with a modulo per byte. The writer runs with interrupts disabled,
+    /// and a 16 KiB byte loop is a measurably longer interrupt-off section than
+    /// two `memcpy`s on a path a user process controls (TIG-SEC-035).
     fn push(&mut self, source: &[u8]) -> usize {
         let count = source.len().min(self.space());
-        for (offset, &byte) in source[..count].iter().enumerate() {
-            self.bytes[(self.head + offset) % RING_BYTES] = byte;
+        if count == 0 {
+            return 0;
+        }
+        let first = (RING_BYTES - self.head).min(count);
+        self.bytes[self.head..self.head + first].copy_from_slice(&source[..first]);
+        if count > first {
+            let rest = count - first;
+            self.bytes[..rest].copy_from_slice(&source[first..count]);
         }
         self.head = (self.head + count) % RING_BYTES;
         self.used += count;
@@ -63,8 +75,14 @@ impl Mixer {
 
     fn pop(&mut self, destination: &mut [u8]) -> usize {
         let count = destination.len().min(self.used);
-        for (offset, slot) in destination[..count].iter_mut().enumerate() {
-            *slot = self.bytes[(self.tail + offset) % RING_BYTES];
+        if count == 0 {
+            return 0;
+        }
+        let first = (RING_BYTES - self.tail).min(count);
+        destination[..first].copy_from_slice(&self.bytes[self.tail..self.tail + first]);
+        if count > first {
+            let rest = count - first;
+            destination[first..count].copy_from_slice(&self.bytes[..rest]);
         }
         self.tail = (self.tail + count) % RING_BYTES;
         self.used -= count;
