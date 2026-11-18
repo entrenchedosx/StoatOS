@@ -204,7 +204,7 @@ fn frame_percentile(percent: u64) -> u64 {
 /// Where a frame's paint time goes, in damage-rect order: the backdrop, the
 /// windows (frames and glass), and the shell chrome. Cumulative microseconds,
 /// reported per frame so the three shares are directly comparable.
-pub const PAINT_STAGES: usize = 8;
+pub const PAINT_STAGES: usize = 10;
 /// Backdrop (wallpaper and desktop icons).
 pub const PAINT_BACKDROP: usize = 0;
 /// Window frames, shadows and glass, painted by the window manager.
@@ -218,6 +218,11 @@ pub const PAINT_WINDOW_SHADOW: usize = 4;
 pub const PAINT_WINDOW_GLASS: usize = 5;
 pub const PAINT_WINDOW_CONTENT: usize = 6;
 pub const PAINT_WINDOW_LIGHT: usize = 7;
+/// Building each window's occlusion from the windows above it.
+pub const PAINT_WM_OCCLUSION: usize = 8;
+/// The rest of the window manager's paint: animated and dock-bound windows,
+/// ghosts and the snap preview, which the four window stages do not cover.
+pub const PAINT_WM_EXTRA: usize = 9;
 static PAINT_US: [AtomicU64; PAINT_STAGES] = [const { AtomicU64::new(0) }; PAINT_STAGES];
 /// Frames that painted at least one damage rectangle, preempted or not: the
 /// divisor for the paint means. `FRAME_COUNT` deliberately excludes preempted
@@ -236,6 +241,38 @@ pub fn note_paint(stage: usize, us: u64) {
 static GLASS_REUSES: AtomicU64 = AtomicU64::new(0);
 static GLASS_REUSED_PX: AtomicU64 = AtomicU64::new(0);
 
+/// Windows painted through the scaled/faded animation path and through the
+/// maximised path, whose costs the four window stages do not describe.
+static WINDOWS_ANIMATED: AtomicU64 = AtomicU64::new(0);
+static WINDOWS_MAXIMIZED: AtomicU64 = AtomicU64::new(0);
+
+pub fn note_window_animated() {
+    WINDOWS_ANIMATED.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn note_window_maximized() {
+    WINDOWS_MAXIMIZED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// (animated, maximised) windows painted since the last [`reset_paint`].
+pub fn window_paths() -> (u64, u64) {
+    (WINDOWS_ANIMATED.load(Ordering::Relaxed), WINDOWS_MAXIMIZED.load(Ordering::Relaxed))
+}
+
+/// Glass bodies rendered into their cache, each a full material pass over the
+/// window's body.
+static GLASS_REBUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// Records one body rebuilt into its cache.
+pub fn note_glass_rebuild() {
+    GLASS_REBUILDS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Bodies rebuilt since boot.
+pub fn glass_rebuilds() -> u64 {
+    GLASS_REBUILDS.load(Ordering::Relaxed)
+}
+
 /// Records one damage piece drawn from a cached glass body.
 pub fn note_glass_reuse(pixels: u64) {
     GLASS_REUSES.fetch_add(1, Ordering::Relaxed);
@@ -247,11 +284,34 @@ pub fn glass_reuse() -> (u64, u64) {
     (GLASS_REUSES.load(Ordering::Relaxed), GLASS_REUSED_PX.load(Ordering::Relaxed))
 }
 
-/// Per-frame means of the backdrop, window and chrome paint groups since boot.
+/// Starts a fresh paint window. The desktop calls this after reporting a
+/// second's stages, so a stage mean describes the frames just measured instead
+/// of every frame since boot: a since-boot mean is diluted by a thousand cheap
+/// idle frames and cannot describe a drag.
+pub fn reset_paint() {
+    for slot in &PAINT_US {
+        slot.store(0, Ordering::Relaxed);
+    }
+    // The reuse counters keep counting from boot: their report says so.
+    PAINT_FRAMES.store(0, Ordering::Relaxed);
+    WINDOWS_ANIMATED.store(0, Ordering::Relaxed);
+    WINDOWS_MAXIMIZED.store(0, Ordering::Relaxed);
+}
+
+/// Per-frame means of the backdrop, window and chrome paint groups since the
+/// last [`reset_paint`].
 pub fn paint_means() -> (u64, u64, u64) {
     let frames = PAINT_FRAMES.load(Ordering::Relaxed).max(1);
     let mean = |stage: usize| PAINT_US[stage].load(Ordering::Relaxed) / frames;
     (mean(PAINT_BACKDROP), mean(PAINT_WINDOWS), mean(PAINT_CHROME))
+}
+
+/// Per-frame means of the window manager's occlusion work and of the draws
+/// outside the four window stages.
+pub fn wm_paint_means() -> (u64, u64) {
+    let frames = PAINT_FRAMES.load(Ordering::Relaxed).max(1);
+    let mean = |stage: usize| PAINT_US[stage].load(Ordering::Relaxed) / frames;
+    (mean(PAINT_WM_OCCLUSION), mean(PAINT_WM_EXTRA))
 }
 
 /// Per-frame means of the window stage: shadow, glass, content and light.
