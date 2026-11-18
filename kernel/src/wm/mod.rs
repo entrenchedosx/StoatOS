@@ -1158,6 +1158,10 @@ impl WindowManager {
         if let Some((_, rect)) = preview {
             self.damage(rect);
         }
+        // Worth a line: while a preview is up the composite pays for a
+        // half-screen refraction on every frame it covers, so a preview left
+        // behind by a drag is both a visible artefact and a frame cost.
+        crate::log::info!("wm", "snap preview {preview:?}");
         self.snap_preview = preview;
     }
 
@@ -1353,6 +1357,8 @@ impl WindowManager {
         let old = w.paint_extent();
         let before = w.frame.origin();
         w.set_frame(Rect::new(x, y, w.frame.w, w.frame.h));
+        // How long the pointer waited to move what it is holding.
+        crate::latency::note_drag_geometry();
         // Speed of the carry, smoothed: it only tilts the light.
         if let Some((at, _)) = self.last_move {
             let dt = now_ms.saturating_sub(at).clamp(4, 200) as i32;
@@ -1397,11 +1403,11 @@ impl WindowManager {
         }
         let old_extent = self.windows[i].paint_extent();
         let resized = self.windows[i].set_frame(new);
-        self.invalidate_glass();
         let new_extent = self.windows[i].paint_extent();
         let client = self.windows[i].client_rect().size();
         self.damage(old_extent);
         self.damage(new_extent);
+        self.invalidate_glass();
         if resized {
             self.deliver_to(id, &AppEvent::Resized(client), env, &mut Vec::new());
         }
@@ -1511,7 +1517,11 @@ impl WindowManager {
         // A live pointer grab is moving or resizing a window: its moves
         // invalidate glass every frame, so no body rebuilt now would survive.
         let live = self.grab.is_some();
+        crate::latency::note_paint_rect();
+        let stages_before = crate::latency::window_stage_us();
         let mut occlusion_us = 0u64;
+        let mut painted_us = 0u64;
+        let loop_started = crate::time::tsc_now();
         for index in 0..self.windows.len() {
             if self.windows[index].is_minimized() {
                 continue;
@@ -1533,28 +1543,48 @@ impl WindowManager {
             occlusion_us += crate::time::tsc_now().saturating_sub(building) / per_us;
             let clock = self.clock_ms;
             let w = &mut self.windows[index];
+            let call_started = crate::time::tsc_now();
             w.ensure_glass_cache();
             w.paint(canvas, clip, theme, clock, &occlusion, live);
+            painted_us += crate::time::tsc_now().saturating_sub(call_started) / per_us;
         }
+        let loop_us = crate::time::tsc_now().saturating_sub(loop_started) / per_us;
+        let stages_us = crate::latency::window_stage_us().saturating_sub(stages_before);
         crate::latency::note_paint(crate::latency::PAINT_WM_OCCLUSION, occlusion_us);
+        // Everything the window loop cost is either a window stage, the
+        // occlusion build, the setup inside `Window::paint`, or the loop
+        // itself: nothing is left over as "other".
+        crate::latency::note_paint(crate::latency::PAINT_WM_SCAN, loop_us.saturating_sub(occlusion_us + painted_us));
+        crate::latency::note_paint(crate::latency::PAINT_WM_SETUP, painted_us.saturating_sub(stages_us));
         let extra_started = crate::time::tsc_now();
         // A window travelling to or from the dock stays in front of the others
         // for the whole trip, whichever window took focus when it left.
         for w in &mut self.windows {
             if w.is_minimized() && w.is_drawn() {
+                let call_started = crate::time::tsc_now();
+                let extent = w.paint_extent();
                 w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE, live);
+                crate::latency::note_paint(crate::latency::PAINT_WM_DOCK, crate::time::tsc_now().saturating_sub(call_started) / per_us);
+                crate::latency::note_wm_extra(crate::latency::WM_EXTRA_DOCK, extent.intersection(&clip).area() as u64);
             }
         }
         for ghost in &self.ghosts {
+            let call_started = crate::time::tsc_now();
+            let extent = ghost.extent();
             ghost.paint(canvas, clip);
+            crate::latency::note_paint(crate::latency::PAINT_WM_GHOSTS, crate::time::tsc_now().saturating_sub(call_started) / per_us);
+            crate::latency::note_wm_extra(crate::latency::WM_EXTRA_GHOST, extent.intersection(&clip).area() as u64);
         }
         if let Some((_, rect)) = self.snap_preview
             && rect.intersects(&clip)
         {
+            let call_started = crate::time::tsc_now();
             let area = Rect::new(rect.x + 6, rect.y + 6, rect.w - 12, rect.h - 12);
             crate::ui::glass::frost_faded(canvas, area, 14, crate::ui::glass::Material::Clear, 200);
             canvas.stroke_rounded_rect(area, 14, 2, theme.accent.with_alpha(150));
             crate::ui::glass::light(canvas, area, 14, crate::ui::glass::Material::Clear, crate::ui::glass::Touch::default());
+            crate::latency::note_paint(crate::latency::PAINT_WM_SNAP, crate::time::tsc_now().saturating_sub(call_started) / per_us);
+            crate::latency::note_wm_extra(crate::latency::WM_EXTRA_SNAP, rect.intersection(&clip).area() as u64);
         }
         crate::latency::note_paint(crate::latency::PAINT_WM_EXTRA, crate::time::tsc_now().saturating_sub(extra_started) / per_us);
     }

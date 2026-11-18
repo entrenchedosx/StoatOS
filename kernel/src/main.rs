@@ -258,6 +258,11 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             // milliseconds cannot tell a 0 ms frame from a 0.9 ms one.
             let frame_started = time::tsc_now();
             let switches_before = process::context_switches();
+            latency::note_damage(
+                damage.len() as u64,
+                damage.iter().map(|r| r.area() as u64).sum(),
+                damage.iter().fold(Rect::default(), |acc, r| acc.union(r)).area() as u64,
+            );
             {
                 let mut canvas = display.canvas();
                 for &rect in &damage {
@@ -267,6 +272,9 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
             let painted = time::tsc_now();
             display.present(&damage);
             let presented = time::tsc_now();
+            // The pointer-to-pixels half of the drag measurement: the frame
+            // that carried a grabbed move is now in the framebuffer.
+            latency::note_drag_presented();
             display::record_frame(time::uptime_ms() - frame_start, damage.iter().map(|r| r.area() as u64).sum());
             let per_us = time::tsc_per_us().max(1);
             let paint_us = painted.saturating_sub(frame_started) / per_us;
@@ -291,7 +299,10 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 let (backdrop, windows, chrome) = latency::paint_means();
                 let (shadow, glass, content, light) = latency::window_paint_means();
                 let (occlusion, extra) = latency::wm_paint_means();
+                let (dock, ghosts, snap, scan, setup) = latency::wm_split_means();
+                let (rects, split) = (latency::paint_rects(), latency::wm_extra_counts());
                 let (animated, maximized) = latency::window_paths();
+                let (damage_rects, damage_px, damage_bound) = latency::damage_means();
                 let (reuses, reused_px) = latency::glass_reuse();
                 if reuses != 0 || stat_frames != 0 {
                     log::info!(
@@ -313,8 +324,30 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 );
                 log::info!(
                     "desktop",
-                    "paint: backdrop {backdrop} us, windows {windows} us (shadow {shadow}, glass {glass}, content {content}, light {light}, occlusion {occlusion}, extra {extra}), chrome {chrome} us per frame, paths animated {animated} maximized {maximized}"
+                    "paint: backdrop {backdrop} us, windows {windows} us (shadow {shadow}, glass {glass}, content {content}, light {light}, occlusion {occlusion}, extra {extra}, scan {scan}, setup {setup}), chrome {chrome} us per frame, paths animated {animated} maximized {maximized}, rects {rects} per frame, overlays dock {dock} us ghosts {ghosts} us snap {snap} us (calls {}/{}/{}, px {}/{}/{}), damage {damage_rects} rect(s) {damage_px} px in {damage_bound} px",
+                    split[0].0,
+                    split[1].0,
+                    split[2].0,
+                    split[0].1,
+                    split[1].1,
+                    split[2].1
                 );
+                let drag = latency::drag_latency();
+                if drag.pointer_events != 0 || drag.moves != 0 {
+                    log::info!(
+                        "desktop",
+                        "input: {} pointer event(s), {} grabbed move(s), {} frame(s) presented carrying one, pointer->geometry p50 {} us pointer->geometry p95 {} us pointer->geometry max {} us, geometry->present p50 {} us geometry->present p95 {} us geometry->present max {} us",
+                        drag.pointer_events,
+                        drag.moves,
+                        drag.presented,
+                        drag.to_geometry.0,
+                        drag.to_geometry.1,
+                        drag.to_geometry.2,
+                        drag.to_present.0,
+                        drag.to_present.1,
+                        drag.to_present.2
+                    );
+                }
                 latency::reset_paint();
                 tiger_gfx::liquid::reset_stages();
                 let wire = log::stats();

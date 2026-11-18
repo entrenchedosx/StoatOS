@@ -62,6 +62,11 @@ impl Queue {
         }
         let event = self.events[self.head];
         crate::latency::note_input(self.stamps[self.head]);
+        // Pointer events carry their arrival into the drag measurement, so the
+        // wait from the interrupt to the window moving is one number.
+        if matches!(event, InputEvent::Pointer(_)) {
+            crate::latency::note_pointer(self.stamps[self.head]);
+        }
         self.head = (self.head + 1) % CAPACITY;
         self.len -= 1;
         Some(event)
