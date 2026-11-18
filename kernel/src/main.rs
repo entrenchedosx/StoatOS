@@ -14,6 +14,7 @@ mod accounting;
 mod acpi;
 mod apps;
 mod arch;
+mod audio;
 mod boot;
 mod browser_net;
 mod clipboard;
@@ -108,6 +109,20 @@ pub extern "C" fn kernel_main() -> ! {
     drivers::ahci::init();
     drivers::nvme::init();
     drivers::xhci::init();
+    // Audio is a leaf device: the codec is programmed and its bus-master ring
+    // is armed here, and the timer tick refills it once playback starts.
+    drivers::ac97::init();
+    if audio::present() {
+        let info = audio::info();
+        log::info!(
+            "audio",
+            "AC'97 output ready: {} Hz, {} channels, volume {}%, {}",
+            info.rate,
+            info.channels,
+            info.volume,
+            if info.muted { "muted" } else { "unmuted" }
+        );
+    }
 
     let files = fs::init(boot.initramfs);
     log::info!("vfs", "root filesystem ready ({files} files from the initramfs)");
