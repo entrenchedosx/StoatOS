@@ -204,7 +204,7 @@ fn frame_percentile(percent: u64) -> u64 {
 /// Where a frame's paint time goes, in damage-rect order: the backdrop, the
 /// windows (frames and glass), and the shell chrome. Cumulative microseconds,
 /// reported per frame so the three shares are directly comparable.
-pub const PAINT_STAGES: usize = 15;
+pub const PAINT_STAGES: usize = 23;
 /// Backdrop (wallpaper and desktop icons).
 pub const PAINT_BACKDROP: usize = 0;
 /// Window frames, shadows and glass, painted by the window manager.
@@ -236,6 +236,21 @@ pub const PAINT_WM_SCAN: usize = 13;
 /// The inside of `Window::paint` that the four window stages do not describe:
 /// the at-rest decision, the visible-piece subtraction and the `Subject` setup.
 pub const PAINT_WM_SETUP: usize = 14;
+/// The shell chrome split: the top panel, the dock's elevation shadow, its
+/// glass, its gloss and buttons, and its rim light. They share one total today,
+/// so a frame can say the shell costs 17 ms without saying which part of it is
+/// the material and which is three icons.
+pub const PAINT_CHROME_PANEL: usize = 15;
+pub const PAINT_CHROME_DOCK_SHADOW: usize = 16;
+pub const PAINT_CHROME_DOCK_GLASS: usize = 17;
+pub const PAINT_CHROME_DOCK_ITEMS: usize = 18;
+pub const PAINT_CHROME_DOCK_LIGHT: usize = 19;
+/// The launcher, notifications, the window switcher and open menus.
+pub const PAINT_CHROME_OVERLAYS: usize = 20;
+/// The compositor's own drag feedback and a tooltip: small shapes over the scene.
+pub const PAINT_CHROME_DRAG: usize = 21;
+/// Copying the pointer sprite into the frame.
+pub const PAINT_CHROME_CURSOR: usize = 22;
 static PAINT_US: [AtomicU64; PAINT_STAGES] = [const { AtomicU64::new(0) }; PAINT_STAGES];
 
 /// The kinds of overlay a paint can draw outside the four window stages.
@@ -292,6 +307,17 @@ pub fn wm_extra_counts() -> [(u64, u64); WM_EXTRA_KINDS] {
         *slot = (calls.load(Ordering::Relaxed), px.load(Ordering::Relaxed));
     }
     out
+}
+
+/// One stage's microseconds since the last [`reset_paint`].
+pub fn paint_stage(stage: usize) -> u64 {
+    PAINT_US.get(stage).map_or(0, |slot| slot.load(Ordering::Relaxed))
+}
+
+/// One stage's microseconds per painted frame since the last reset: the same
+/// divisor the other stage means use, so the shares add up.
+pub fn paint_share(stage: usize) -> u64 {
+    paint_stage(stage) / PAINT_FRAMES.load(Ordering::Relaxed).max(1)
 }
 
 /// Paint calls per frame since the last [`reset_paint`]: one per damage
@@ -388,7 +414,11 @@ fn percentile(buckets: &[AtomicU64], count: &AtomicU64, max: &AtomicU64, percent
     for (index, slot) in buckets.iter().enumerate() {
         seen += slot.load(Ordering::Relaxed);
         if seen >= want {
-            return (index as u64 + 1) * DRAG_BUCKET_US;
+            // The **lower** edge of the bucket holding the sample. A bucket's
+            // upper edge can be above the largest sample actually recorded, so
+            // quoting it let a reported p95 come out larger than the reported
+            // maximum of the same set. A lower edge never can.
+            return ((index as u64) * DRAG_BUCKET_US).min(max.load(Ordering::Relaxed));
         }
     }
     max.load(Ordering::Relaxed)

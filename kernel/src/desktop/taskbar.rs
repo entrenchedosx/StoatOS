@@ -22,6 +22,7 @@ use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_gfx::liquid::Hotspot;
 use tiger_gfx::spring::{ONE, Spring, SpringCfg, fx};
 use tiger_gfx::trig::cos_q10;
+
 use tiger_util::datetime::{DateTime, MONTH_NAMES};
 use tiger_util::dockpins::PinRecord;
 
@@ -375,44 +376,58 @@ impl Taskbar {
     /* ------------------------------------------------------------- paint */
 
     pub fn paint(&self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
+        let per_us = crate::time::tsc_per_us().max(1);
+        let started = crate::time::tsc_now();
         self.paint_panel(canvas, clip, state, theme);
+        crate::latency::note_paint(crate::latency::PAINT_CHROME_PANEL, crate::time::tsc_now().saturating_sub(started) / per_us);
         let area = clip.intersection(&self.extent(state.windows));
         if area.is_empty() {
             return;
         }
-        let mut c = canvas.clipped(area);
         let slots = self.slots(state.windows);
         let scale_of = |index: usize| self.scales.get(index).map_or(ONE, |s| s.value.max(ONE * 9 / 10));
         // The pill grows by the width its icons gained, symmetrically.
         let extra: i32 = slots.iter().enumerate().map(|(i, (_, r))| (((scale_of(i) - ONE) as i64 * r.w as i64) >> 16) as i32).sum();
         let rest = self.pill(state.windows);
         let dock = Rect::new(rest.x - extra / 2, rest.y, rest.w + extra, rest.h);
-
-        // Elevation, then the glass, then what sits on it, then the light.
-        glass::shadow(&mut c, dock, DOCK_RADIUS, Material::Clear, 256);
-        glass::frost(&mut c, dock, DOCK_RADIUS, Material::Clear);
-
-        // A faint gloss across the upper half, as on a curved surface.
-        let gloss = Rect::new(dock.x + 10, dock.y + 3, dock.w - 20, dock.h / 2 - 4);
-        c.fill_rounded_rect(
-            gloss,
-            DOCK_RADIUS - 8,
-            tiger_gfx::canvas::Paint::Vertical(Color::WHITE.with_alpha(16), Color::WHITE.with_alpha(0)),
-        );
-
         // Separator between the pinned applications and the running windows.
         let tasks_exist = slots.iter().any(|(s, _)| matches!(s, Slot::Task(_)));
+        let separator = self.separator_x(&slots, extra, tasks_exist);
+
+        // Elevation, then the glass, then what sits on it, then the light.
+        let mut c = canvas.clipped(area);
+        self.dock_material(&mut c, dock, separator);
+        self.paint_items(&mut c, &slots, rest, extra, state, theme, per_us, area);
+
+        let hot = self.pointer.map(|p| Hotspot { x: p.x, y: dock.y, radius: 110, strength: 150 });
+        let boost = if self.pointer_x.is_some() { 36 } else { 0 };
+        let light_started = crate::time::tsc_now();
+        glass::light(&mut c, dock, DOCK_RADIUS, Material::Clear, Touch { boost, hot, ..Touch::default() });
+        crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_LIGHT, crate::time::tsc_now().saturating_sub(light_started) / per_us);
+    }
+
+    /// The dock's buttons: one cell per slot, magnified by its spring, with its
+    /// hover fill, icon, running indicator and label.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_items(
+        &self,
+        c: &mut Canvas,
+        slots: &[(Slot, Rect)],
+        rest: Rect,
+        extra: i32,
+        state: &TaskbarState,
+        theme: &Theme,
+        per_us: u64,
+        area: Rect,
+    ) {
+        let started = crate::time::tsc_now();
         let mut shift = -extra / 2;
-        let mut separator_x = None;
         for (index, (slot, rect)) in slots.iter().enumerate() {
-            let s = scale_of(index);
+            let s = self.scales.get(index).map_or(ONE, |s| s.value.max(ONE * 9 / 10));
             let grow = (((s - ONE) as i64 * rect.w as i64) >> 16) as i32;
             let slot_x = rect.x + shift;
             let width = rect.w + grow;
             shift += grow;
-            if tasks_exist && matches!(slot, Slot::Task(_)) && separator_x.is_none() {
-                separator_x = Some(slot_x - 3);
-            }
             let height = ((rect.h as i64 * s as i64) >> 16) as i32;
             // Icons grow upward from the dock floor.
             let cell = Rect::new(slot_x, rect.bottom() - height, width, height);
@@ -421,16 +436,59 @@ impl Taskbar {
                 _ => 0,
             };
             let cell = cell.translate(0, bounce);
-            self.paint_slot(&mut c, *slot, cell, rect, s, state, theme);
+            // The repaint's clip is this rectangle: a cell entirely outside it
+            // contributes no pixels, so its icon, dot and label are not laid out
+            // at all. This is what a window's shadow reaching the top of the
+            // pill does — it repaints a strip above the buttons, and every
+            // button used to be measured and drawn against it.
+            if !cell.intersects(&area) {
+                continue;
+            }
+            self.paint_slot(c, *slot, cell, &rest, s, state, theme);
         }
-        if let Some(x) = separator_x {
-            let y = dock.y + 12;
-            c.fill_rect(Rect::new(x, y, 1, dock.h - 24), Color::WHITE.with_alpha(46));
-        }
+        crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_ITEMS, crate::time::tsc_now().saturating_sub(started) / per_us);
+    }
 
-        let hot = self.pointer.map(|p| Hotspot { x: p.x, y: dock.y, radius: 110, strength: 150 });
-        let boost = if self.pointer_x.is_some() { 36 } else { 0 };
-        glass::light(&mut c, dock, DOCK_RADIUS, Material::Clear, Touch { boost, hot, ..Touch::default() });
+    /// The dock's material: its elevation shadow, its glass, the gloss across
+    /// the upper half and the separators. Everything here depends on the
+    /// backdrop under `dock` and on `dock` itself, never on the buttons.
+    fn dock_material(&self, c: &mut Canvas, dock: Rect, separator: Option<i32>) {
+        let per_us = crate::time::tsc_per_us().max(1);
+        let shadow_started = crate::time::tsc_now();
+        glass::shadow(c, dock, DOCK_RADIUS, Material::Clear, 256);
+        let glass_started = crate::time::tsc_now();
+        crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_SHADOW, glass_started.saturating_sub(shadow_started) / per_us);
+        glass::frost(c, dock, DOCK_RADIUS, Material::Clear);
+        crate::latency::note_paint(crate::latency::PAINT_CHROME_DOCK_GLASS, crate::time::tsc_now().saturating_sub(glass_started) / per_us);
+        // A faint gloss across the upper half, as on a curved surface.
+        let gloss = Rect::new(dock.x + 10, dock.y + 3, dock.w - 20, dock.h / 2 - 4);
+        c.fill_rounded_rect(
+            gloss,
+            DOCK_RADIUS - 8,
+            tiger_gfx::canvas::Paint::Vertical(Color::WHITE.with_alpha(16), Color::WHITE.with_alpha(0)),
+        );
+        if let Some(x) = separator {
+            c.fill_rect(Rect::new(x, dock.y + 12, 1, dock.h - 24), Color::WHITE.with_alpha(46));
+        }
+    }
+
+    /// The x of the separator between the pinned applications and the running
+    /// windows, if the dock has both.
+    fn separator_x(&self, slots: &[(Slot, Rect)], extra: i32, tasks_exist: bool) -> Option<i32> {
+        if !tasks_exist {
+            return None;
+        }
+        let mut shift = -extra / 2;
+        for (index, (slot, rect)) in slots.iter().enumerate() {
+            let s = self.scales.get(index).map_or(ONE, |s| s.value.max(ONE * 9 / 10));
+            let grow = (((s - ONE) as i64 * rect.w as i64) >> 16) as i32;
+            let slot_x = rect.x + shift;
+            shift += grow;
+            if matches!(slot, Slot::Task(_)) {
+                return Some(slot_x - 3);
+            }
+        }
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
