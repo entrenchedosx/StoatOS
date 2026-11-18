@@ -182,9 +182,13 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
 
     // ---- window switching (host wall clock; the guest logs no key time) ----
     let mut switch = Samples::default();
+    let mut notes = None;
     for command in ["open notes", "open files"] {
         let title = if command == "open notes" { "Tiger Notes" } else { "Tiger Files" };
-        open_app(&mut d, terminal, command, title)?;
+        let win = open_app(&mut d, terminal, command, title)?;
+        if command == "open notes" {
+            notes = Some(win);
+        }
     }
     for _ in 0..SWITCHES {
         let mark = d.mark();
@@ -206,6 +210,56 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
         "Alt+Tab: key sent over QMP -> switcher logged, HOST wall clock incl. QMP and 5 ms polling (ms): {}",
         switch.summary()
     ));
+
+    // ---- dragging, from the desktop's own periodic log for just this phase ----
+    // The guest logs a frame mean and worst frame per 2 s window; a drag is the
+    // one workload where the compositor regenerates glass it cannot reuse, so it
+    // gets its own phase instead of being averaged into the session.
+    if let Some(win) = notes {
+        crate::scenario02::focus(&mut d, win)?;
+        let (fx, fy, fw, _) = d.frame(win)?;
+        let from = d.title_point(win)?;
+        let span_x = (d.layout.screen_w - fw - 120).max(120);
+        let (x0, y0) = (fx.min(d.layout.screen_w - fw - 140).max(40), fy.max(d.layout.panel_h + 40));
+        let mark = d.mark();
+        d.goto(from)?;
+        d.qmp.mouse_button("left", true)?;
+        std::thread::sleep(Duration::from_millis(80));
+        let steps = 60;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let across = (t * 2.0 * span_x as f64) as i32;
+            let across = if across > span_x { 2 * span_x - across } else { across };
+            let bob = ((t * 2.0 * std::f64::consts::PI).sin() * 40.0) as i32;
+            d.goto((x0 + across, y0 + 60 + bob))?;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        d.qmp.mouse_button("left", false)?;
+        std::thread::sleep(Duration::from_millis(300));
+        let log = d.guest.log();
+        let phase = log.get(mark..).unwrap_or_default();
+        let mut means = Samples::default();
+        let mut maxes = Samples::default();
+        for line in phase.lines().filter(|l| l.contains("desktop: compose:")) {
+            let number = |key: &str| line.split(key).nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<f64>().ok());
+            if let (Some(mean), Some(max)) = (number("mean "), number("max ")) {
+                means.push(mean);
+                maxes.push(max);
+            }
+        }
+        let reused: Vec<u64> = phase
+            .lines()
+            .filter(|l| l.contains("glass cache:"))
+            .filter_map(|l| l.split("glass cache: ").nth(1)?.split(' ').next()?.parse().ok())
+            .collect();
+        let gained = match (reused.first(), reused.last()) {
+            (Some(first), Some(last)) => last.saturating_sub(*first),
+            _ => 0,
+        };
+        lines.push(format!("window drag, frame mean per 2 s window (us): {}", means.summary()));
+        lines.push(format!("window drag, worst frame per 2 s window (us): {}", maxes.summary()));
+        lines.push(format!("window drag, glass pieces reused during the phase: {gained}"));
+    }
 
     // ---- frame composition, from the desktop's own periodic log ----
     let log = d.guest.log();
