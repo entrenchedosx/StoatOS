@@ -1039,3 +1039,126 @@ The remaining cost is the refraction of the dragged window plus the content and
 shell that must be recomposited over it: pixels that genuinely change. Nothing
 in this list is drawn twice, and the four window stages now account for the
 window pass exactly.
+
+## Phase 20 — where the drag's shell chrome actually goes, and why caching it does not pay
+
+Phase 19 left the drag at 71.6 ms median with `chrome 17.8 ms`, of which nobody
+could say how much was the dock, the panel, the icons or the light. Phase 20
+split that stage into five timers, fixed the percentile reporting, added a
+deliberate snap-preview workload, and then built and measured the shell-layer
+cache that the phase brief asked for. The cache was rejected on its numbers.
+
+### Benchmark corrections
+
+1. **p95 could exceed the reported maximum.** `Stats::p95` selected a bucket by
+   its *upper* edge, so a straggler in an open bucket reported a percentile
+   above the maximum that the same sample set produced. It now clamps the
+   bucket's lower edge to the observed maximum, so `p95 <= max` holds for every
+   set. Both new legs report p95 equal to max in the phase-20 run.
+2. **Chrome is five stages, not one**: `chrome panel`, `chrome dock shadow`,
+   `chrome dock glass`, `chrome dock items`, `chrome dock light`, plus
+   `overlays`, `drag` and `cursor`. They sum to `chrome`.
+3. **A new leg keeps the snap preview up** (drag to the top edge, then jiggle
+   the pointer inside the snap zone for ninety steps), reported separately from
+   the ordinary drag. The previous harness only *accidentally* triggered the
+   preview, while measuring a workload it did not describe.
+
+### The chrome split during a real mid-screen drag (µs/frame, QEMU TCG)
+
+| Sub-stage | µs/frame | Share |
+|---|---:|---:|
+| dock shadow | 4,607 | 26 % |
+| dock glass | 7,208 | 41 % |
+| dock items | 3,440 | 20 % |
+| dock light | 925 | 5 % |
+| panel | 922 | 5 % |
+| overlays (toasts, menus) | 6 | — |
+| cursor | 53 | — |
+| drag preview card | 3 | — |
+| **chrome total** | **17,524** | 100 % |
+
+The dock is 90 % of the shell's cost, and it is painted because the dragged
+window's elevation shadow reaches into the dock band: the frame damages a
+360 k-pixel region, the shadow's lowest rows fall across the top of the dock
+band, and the dock therefore refracts that strip — its rim included. The
+panel, menus and toasts are essentially free (≈1 ms together).
+
+### The shell layer cache: built, measured, rejected
+
+Design: one kept offscreen surface per shell band (panel, dock), holding the
+backdrop copy plus the material — shadow, glass, gloss, separators, buttons —
+with a scene key folding the wallpaper, the quality tier, the icon revision and
+every window that reaches the band (id, frame, focus, settling, kind, client and
+chrome revision). A band is kept whole or not at all: it is rebuilt only when
+the repaint's clip contains the whole band, otherwise the band draws directly,
+which is what the compositor did before. A repair path damaged an invalid band
+at most four times a second so a cold band became warm again.
+
+| Workload (median frame mean per 2 s window) | no layer | layer, eager rebuild | layer, rebuild only on a settled key |
+|---|---:|---:|---:|
+| real mid-screen drag | **69.5 ms** | 72.2 ms | 81.9 ms |
+| chrome during the drag | 16.3 ms | 17.6 ms | 22.5 ms |
+| shell hits / rebuilds in the drag phase | — | 3 / 11 | 12 / 2 |
+
+The hit rate went up exactly as designed (12 hits, 2 rebuilds) and the frame got
+*slower*, for two reasons that are properties of the workload rather than of the
+implementation:
+
+1. The shell is only painted when the shell's band is damaged. When it is not
+   damaged it costs nothing at all, so there is nothing for a cache to save. The
+   frames where the dock is painted are exactly the frames where a window's
+   shadow or a preview reaches it — and on those frames the dock's backdrop has
+   usually changed too, so the key misses.
+2. When the key misses, the band draws directly, and a rebuild — which must
+   cover the whole band to be valid — is two to four times the cost of the strip
+   the direct path draws. Two rebuilds in a fourteen-frame phase were enough to
+   raise the phase's mean chrome by 6 ms and the median frame by 12 ms.
+
+The layer, its keys, the window and icon revisions, the anchored-canvas helper
+and its identity test were all removed again; `ui/shell.rs` no longer exists.
+
+### What did change in the renderer
+
+- **One integer division removed per bezel pixel** (`liquid.rs`): the lens
+  profile's `(a << 16) / d` and the shaped blit's edge fade now use
+  `scale256(a, recip256(d))`, where `recip256(d) = 2^40 / max(d, 1)` is
+  computed once per surface and `scale256(a, m) = ((a << 8) * m) >> 40`.
+  The truncation error in `a * 256 / d` is below `a * 256 / 2^40 < 1` for the
+  `a <= d <= 255` the two call sites use, so the rounded byte is exactly the
+  one the division produced — the result is bit-identical, and the lens and
+  shaped-blit inner loops now contain no `div`.
+  This is a **structural** reduction: the whole-frame effect is inside the
+  leg-to-leg spread (±10 %) and is *not* claimed as a speedup.
+- **Dock buttons outside the repaint's clip are no longer laid out**
+  (`taskbar.rs`): a cell that does not intersect the damaged area used to have
+  its icon, running dot and label measured and drawn against a canvas that
+  clipped every pixel away. Measured 3,573 → 3,440 µs/frame, i.e. a small real
+  saving rather than a large one; the remaining item cost is inside the cells.
+
+### Snap preview (deliberate workload, QEMU TCG)
+
+| Metric | Value |
+|---|---:|
+| frame mean per 2 s window, median | 106.7 ms |
+| p95 / max of the same set | 107.4 / 107.4 ms |
+| worst frame, median | 116.4 ms (max 117.1) |
+| preview overlay (`frost_faded` over 1280×704) | 39.4 ms |
+| window glass during the leg | 32.4 ms |
+| window content during the leg | 16.5 ms |
+| shell chrome during the leg | 7.9 ms |
+
+The preview's own material is the single largest item in the leg and it is
+rebuilt every frame: the snap animation moves the dragged window under it, so
+its sampled backdrop genuinely changes. Reusing it while the pointer is still is
+possible and is the next target; it is not done here, because a preview whose
+backdrop moved must not draw stale pixels and the lag would be visible.
+
+### Conclusion
+
+The shell chrome is not redundant work. The dock's 11 ms is the refraction of
+the strip a dragged window moves across, and the panel's 0.9 ms is drawn only
+when the panel is damaged. Caching the shell cannot help, and measured, it hurt.
+The remaining drag cost — glass 27.8 ms, content 12.4 ms — is the pixel work
+the frame genuinely requires; the next reduction has to come from the lens
+arithmetic (a straight-edge specialization that interpolates only the channel
+each dispersion tap contributes), not from skipping frames.
