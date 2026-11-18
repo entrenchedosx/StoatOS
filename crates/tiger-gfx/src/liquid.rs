@@ -175,6 +175,14 @@ pub fn liquid_stages() -> (u64, u64, u64, u64, u64) {
     (STAGE_CALLS.load(Relaxed), STAGE_GRID.load(Relaxed), STAGE_LENS.load(Relaxed), STAGE_WRITE.load(Relaxed), STAGE_PIXELS.load(Relaxed))
 }
 
+/// Starts a fresh stage window; readers report the calls since the last reset.
+pub fn reset_stages() {
+    use core::sync::atomic::Ordering::Relaxed;
+    for slot in [&STAGE_CALLS, &STAGE_GRID, &STAGE_LENS, &STAGE_WRITE, &STAGE_PIXELS] {
+        slot.store(0, Relaxed);
+    }
+}
+
 /// Signed distance to a rounded rectangle, in 1/16 pixel.
 #[derive(Clone, Copy)]
 struct Sdf {
