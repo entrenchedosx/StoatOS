@@ -278,6 +278,26 @@ fn zones(shape: Rect, r: i32, reach: i32, dest: Rect, y: i32) -> Zones {
     }
 }
 
+/// `a * 256 / d`, exactly, without the division.
+///
+/// The rim of a surface runs this every pixel (the bezel profile, the edge
+/// fade of a window), and an integer division there costs more than the rest of
+/// the pixel's arithmetic put together. `m` is `2^40 / d` truncated, so the
+/// product is at most `d * 256 * 2^40 / d = 2^48` and cannot overflow; the
+/// multiplier's truncation error is below `d * 256 / 2^40`, which for every
+/// divisor a surface can have (at most 18 bezel pixels, 288 in 1/16 px) is
+/// smaller than the smallest gap between two results, `1 / d`. The quotient is
+/// therefore the one `a * 256 / d` would give, for every `0 <= a <= d`.
+#[inline]
+fn recip256(d: i32) -> u64 {
+    (1u64 << 40) / d.max(1) as u64
+}
+
+#[inline]
+fn scale256(a: i32, recip: u64) -> u32 {
+    ((((a.max(0) as u64) << 8) * recip) >> 40) as u32
+}
+
 /// Bilinear sample of the backdrop at `(x16, y16)` (1/16 px, pixel centres at
 /// `n * 16 + 8`), clamped to the readable rectangle.
 #[inline]
@@ -454,6 +474,7 @@ impl Canvas<'_> {
         let height = shape.h.max(1);
         let lift_at = |y: i32| params.lift_top + (params.lift_bottom - params.lift_top) * (y - shape.y) / height;
         let bezel16 = lens.bezel * 16;
+        let bezel_recip = recip256(bezel16);
         let depth16 = lens.depth * 16;
         let fade = params.fade as u32;
         let lens_on = lens.bezel > 0 && lens.depth > 0;
@@ -475,7 +496,7 @@ impl Canvas<'_> {
                     let mut color = body;
                     if lens_on && inside < bezel16 {
                         let inside = inside.max(0);
-                        let t = (inside * 256 / bezel16) as u32; // 0 at the edge, 256 at the inner end
+                        let t = scale256(inside, bezel_recip); // 0 at the edge, 256 at the inner end
                         let f = ((256 - t) * (256 - t)) >> 8; // 256 at the edge, 0 at the inner end
                         let shift = (depth16 * f as i32) >> 8; // 1/16 px inward
                         let (px, py) = (x * 16 + 8, y * 16 + 8);
@@ -688,6 +709,7 @@ impl Canvas<'_> {
         let sdf = Sdf::new(shape_b, r);
         let edge = edge.max(1);
         let edge16 = edge * 16;
+        let edge_recip = recip256(edge16);
         let dx = src_rect.x - (dst.x + origin.x);
         let dy = src_rect.y - (dst.y + origin.y);
         for by in vis.y..vis.bottom() {
@@ -702,7 +724,7 @@ impl Canvas<'_> {
                 for x in x0..x1 {
                     let (inside, ..) = sdf.at(x, by);
                     let o = if inside < edge16 {
-                        let t = (inside.max(0) * 256 / edge16) as u32; // 0 at the outline
+                        let t = scale256(inside.max(0), edge_recip); // 0 at the outline
                         let factor = edge_alpha as u32 + (255 - edge_alpha as u32) * t / 256;
                         // The same distance field gives the anti-aliased silhouette.
                         row_opacity * factor / 255 * coverage(inside) / 255
