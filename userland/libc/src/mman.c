@@ -1,6 +1,7 @@
 /* mmap, munmap and mprotect over the kernel's VMA address space (see
  * sys/mman.h for the exact semantics). */
 #include "internal.h"
+#include <stdarg.h>
 #include <stdint.h>
 #include <sys/mman.h>
 
@@ -35,6 +36,27 @@ void *mmap(void *address, size_t length, int protection, int flags, int fd, off_
         return MAP_FAILED;
     }
     long result = tiger_syscall6(TIGER_SYS_MMAP, (long)address, (long)length, protection, flags, fd, (long)offset);
+    if (result < 0) {
+        errno = (int)-result;
+        return MAP_FAILED;
+    }
+    return (void *)result;
+}
+
+/* mremap keeps the pages and only changes where they are mapped; a move needs
+ * MREMAP_MAYMOVE, and MREMAP_FIXED takes the required address as a fifth
+ * argument. A fixed destination must be free: the kernel refuses to unmap
+ * memory that was not part of the request. */
+void *mremap(void *old_address, size_t old_size, size_t new_size, int flags, ...)
+{
+    uintptr_t new_address = 0;
+    if ((flags & MREMAP_FIXED) != 0) {
+        va_list arguments;
+        va_start(arguments, flags);
+        new_address = va_arg(arguments, uintptr_t);
+        va_end(arguments);
+    }
+    long result = tiger_syscall6(TIGER_SYS_MREMAP, (long)old_address, (long)old_size, (long)new_size, flags, (long)new_address, 0);
     if (result < 0) {
         errno = (int)-result;
         return MAP_FAILED;

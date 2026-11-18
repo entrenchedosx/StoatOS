@@ -132,6 +132,14 @@ struct tiger_recvfrom2 {
 #define TIGER_SYS_AUDIO_WRITE 121
 #define TIGER_SYS_AUDIO_CONTROL 122
 
+/* ABI 1.17: resize or move a private mapping without a user-space copy. */
+#define TIGER_SYS_MREMAP 123
+
+/* ABI 1.18: timer descriptors that poll and epoll report as readable. */
+#define TIGER_SYS_TIMERFD_CREATE 124
+#define TIGER_SYS_TIMERFD_SETTIME 125
+#define TIGER_SYS_TIMERFD_GETTIME 126
+
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */
 static inline long tiger_syscall(long number, long a, long b, long c, long d)

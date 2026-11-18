@@ -159,7 +159,8 @@ int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("rt: suite start\n");
-    static const char *const programs[] = {"rt-cxx", "rt-cxx-dso", "rust-std", "rt-sqlite", "dyntest", "rt-libm", "rt-posix"};
+    static const char *const programs[] =
+        {"rt-cxx", "rt-cxx-dso", "rust-std", "rt-sqlite", "rt-png", "dyntest", "rt-libm", "rt-posix"};
     for (size_t i = 0; i < sizeof programs / sizeof programs[0]; i++) {
         test_program(programs[i], NULL);
     }

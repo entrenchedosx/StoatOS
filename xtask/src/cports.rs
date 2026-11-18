@@ -80,7 +80,11 @@ const ZLIB_SOURCES: &[&str] = &[
 /// Build flags only; no zlib source file is modified.
 const ZLIB_DEFINES: &[&str] = &["HAVE_UNISTD_H=1", "HAVE_STDARG_H=1", "HAVE_VSNPRINTF=1"];
 
-fn build_zlib(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf)>> {
+/// Compiles zlib's library into `libz.a` and returns its source directory and
+/// the archive. The archive is shared with other ports (libpng links zlib), so
+/// it is built separately from zlib's own test programs.
+fn build_zlib_archive(toolchain: &Toolchain, libc: &Libc) -> Result<(PathBuf, PathBuf)> {
+    let _ = libc; // the C library flags come from `toolchain`; kept for symmetry
     let source = fetch(&ZLIB)?;
     let out = out_dir("zlib");
     let objects = out.join("obj");
@@ -113,6 +117,15 @@ fn build_zlib(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf
     let mut cmd = Command::new(toolchain.ar());
     cmd.arg("rcs").arg(&archive).args(&archive_members);
     util::run(&mut cmd)?;
+    Ok((source, archive))
+}
+
+fn build_zlib(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf)>> {
+    let (source, archive) = build_zlib_archive(toolchain, libc)?;
+    let out = out_dir("zlib");
+    let objects = out.join("obj");
+    let defines: Vec<String> = ZLIB_DEFINES.iter().map(|d| d.to_string()).collect();
+    let include_dirs = [source.clone()];
 
     let mut programs = Vec::new();
     for (program, file, stack_kib) in [("zlib-example", "test/example.c", 192), ("minigzip", "test/minigzip.c", 192)] {
@@ -126,6 +139,84 @@ fn build_zlib(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf
         programs.push((cbuild::image_name(program), elf));
     }
     Ok(programs)
+}
+
+/// libpng as vendored by the Firefox source tree (`media/libpng`, upstream
+/// libpng 1.6.26 with Mozilla's APNG patch). The files are compiled exactly as
+/// they are: no source patch is applied for TigerOS.
+const LIBPNG_TREE: &str = "build/ext/firefox-52.9.0esr/media/libpng";
+
+const LIBPNG_SOURCES: &[&str] = &[
+    "png", "pngerror", "pngget", "pngmem", "pngpread", "pngread", "pngrio", "pngrtran", "pngrutil", "pngset", "pngtrans", "pngwio",
+    "pngwrite", "pngwtran", "pngwutil",
+];
+
+/// Builds libpng and its guest test. `pnglibconf.h` in the Firefox tree leaves
+/// the ARM NEON and Intel SSE code paths disabled unless Mozilla's own build
+/// defines its `MOZ_PNG_*` switches, so the portable C sources are what this
+/// builds. `FT_CONFIG_OPTION_USE_PNG` selects the sequential-read configuration
+/// that the vendored `pnglibconf.h` provides for FreeType consumers; without it
+/// only Firefox's progressive-reader API is declared. No source file is changed.
+pub fn build_libpng(toolchain: &Toolchain, libc: &Libc) -> Result<(String, PathBuf)> {
+    let source = util::repo_root().join(LIBPNG_TREE);
+    if !source.join("png.c").is_file() {
+        return err(format!(
+            "libpng sources missing at {}; the Firefox source tree is required (build/ext/firefox-52.9.0esr)",
+            source.display()
+        ));
+    }
+    let (zlib_source, zlib_archive) = build_zlib_archive(toolchain, libc)?;
+    let out = out_dir("libpng");
+    let objects = out.join("obj");
+    std::fs::create_dir_all(&objects)?;
+    let include_dirs = [source.clone(), zlib_source];
+    let defines: Vec<String> = vec!["FT_CONFIG_OPTION_USE_PNG=1".to_string()];
+
+    let mut archive_members = Vec::new();
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = LIBPNG_SOURCES
+            .iter()
+            .map(|name| {
+                let (source, objects, defines, include_dirs) = (&source, &objects, &defines, &include_dirs);
+                let object = objects.join(format!("{name}.o"));
+                archive_members.push(object.clone());
+                scope.spawn(move || {
+                    let file = source.join(format!("{name}.c"));
+                    cbuild::compile(toolchain, &Compile { source: &file, object: &object, include_dirs, defines, strict: false })
+                        .map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().expect("compile thread").err()).collect()
+    });
+    if !failures.is_empty() {
+        return err(failures.join("\n"));
+    }
+    let archive = out.join("libpng.a");
+    let _ = std::fs::remove_file(&archive);
+    let mut cmd = Command::new(toolchain.ar());
+    cmd.arg("rcs").arg(&archive).args(&archive_members);
+    util::run(&mut cmd)?;
+
+    let program = util::repo_root().join("userland/programs/rt-png.c");
+    let object = objects.join("rt-png.o");
+    let test_includes = [source.clone(), util::repo_root().join("userland/rt")];
+    cbuild::compile(
+        toolchain,
+        &Compile { source: &program, object: &object, include_dirs: &test_includes, defines: &defines, strict: true },
+    )?;
+    let elf = cbuild::link(toolchain, libc, &LinkSpec { name: "rt-png", objects: &[object, archive, zlib_archive], stack_kib: 512 })?;
+    Ok(("c-rt-png".to_string(), elf))
+}
+
+/// `cargo xtask libpng`: builds the port without booting, so its compile errors
+/// are visible on their own. The guest run is part of `firefox-runtime`.
+pub fn run_libpng() -> Result<()> {
+    let toolchain = Toolchain::find()?;
+    let libc = cbuild::build_libc(&toolchain)?;
+    let (name, elf) = build_libpng(&toolchain, &libc)?;
+    println!("{name}: {} ({} bytes)", elf.display(), std::fs::metadata(&elf)?.len());
+    Ok(())
 }
 
 /// Builds every ported program and returns `(image name, ELF)` pairs.

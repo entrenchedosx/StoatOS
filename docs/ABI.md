@@ -1,7 +1,12 @@
-# TigerOS userspace ABI 1.9
+# TigerOS userspace ABI 1.18
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 18** adds calls 124-126, `TIMERFD_CREATE`, `TIMERFD_SETTIME` and
+`TIMERFD_GETTIME`, with feature bit 27 (`TIMERS`); see
+[ABI 1.18](#abi-118-timer-descriptors) below.
+**Minor version 17** adds call 123, `MREMAP`, with feature bit 26
+(`MEMORY_REMAP`); see [ABI 1.17](#abi-117-mremap) below.
 **Minor version 9** (TigerOS 1.1) adds call 102, `SOCKETPAIR`, AF_UNIX stream
 sockets and feature bit 17 (`UNIX_SOCKETS`); see
 [ABI 1.9](#abi-19-unix-domain-sockets).
@@ -1123,3 +1128,75 @@ report both values.
 
 The `tiger-protocol` host test compares every call number in this table, the C
 header and the Rust constants, and `ABI_INFO` now reports minor version 16.
+
+## ABI 1.17: `mremap`
+
+Call 123 resizes one existing **private** mapping without copying its bytes.
+
+| Argument | Meaning |
+| --- | --- |
+| `old_address` | page-aligned start of the mapping; zero is `EINVAL` |
+| `old_size` | current length in bytes; non-zero, a multiple of 4096, and the range must be exactly one mapping |
+| `new_size` | requested length in bytes; non-zero and a multiple of 4096 |
+| `flags` | `MREMAP_MAYMOVE` (1) and `MREMAP_FIXED` (2); any other bit is `EINVAL` |
+| `new_address` | destination for `MREMAP_FIXED`; page-aligned, free, and `MREMAP_MAYMOVE` must also be set |
+
+Shrinking frees only the pages above the new end and splits nothing else.
+Growing extends the mapping in place when the address range above it is free,
+which keeps every existing pointer valid. Otherwise `MREMAP_MAYMOVE` picks a
+free arena range, or uses `new_address` under `MREMAP_FIXED`, reserves the
+destination first, and moves the present page-table entries; mapped frames,
+permissions, file/object references and copy-on-write bits move with them. A
+page-table allocation failure rolls the whole call back, leaving the original
+mapping unchanged. `MREMAP_FIXED` refuses to unmap anything, including the
+source range, so a malformed call cannot destroy another mapping.
+
+Shared mappings (anonymous or file-backed) are refused with `EINVAL`: another
+process sees those pages, so resizing one process's view would silently change
+the peer's mapping. There is no `MREMAP_DONTUNMAP` and no huge-page support.
+Errors are `EINVAL` for a malformed or non-private range and `ENOMEM` when no
+placement is possible; the libc `mremap()` returns `MAP_FAILED` for either.
+The guest test `mremaptest` checks in-place growth, shrink, a move that keeps
+contents, `MREMAP_FIXED`, refusal without `MAYMOVE`, refusal of a shared
+mapping, and that a failed call leaves the original mapping intact.
+
+## ABI 1.18: timer descriptors
+
+ABI minor version 18 adds calls 124-126, the `timerfd` family. A timer is a
+kernel object behind an ordinary open-file description, so `dup`, `fork`
+inheritance and the usual `close` lifetime apply, and the descriptor is
+readable through `read`, `poll` and `epoll`.
+
+| Call | Number | Arguments | Result |
+| --- | ---: | --- | --- |
+| `TIMERFD_CREATE` | 124 | `clockid`, `flags` | descriptor; `EINVAL` unless the clock is `CLOCK_MONOTONIC` (1) and flags are only `TFD_NONBLOCK` (0x800) and `TFD_CLOEXEC` (0x80000) |
+| `TIMERFD_SETTIME` | 125 | `fd`, `flags`, `itimerspec` | 0; `TFD_TIMER_ABSTIME` (1) is the only accepted flag |
+| `TIMERFD_GETTIME` | 126 | `fd`, `itimerspec` | 0, filling the remaining time |
+
+The `itimerspec` wire record is four little-endian `u64` fields: interval
+seconds, interval nanoseconds, value seconds and value nanoseconds. Each
+nanoseconds field must be below 1 000 000 000 or the call fails with `EINVAL`.
+A zero value disarms the timer; a non-zero value with a zero interval fires
+once. `TFD_TIMER_ABSTIME` interprets the value as an absolute monotonic
+deadline (the same millisecond timeline as `CLOCK_MONOTONIC`); otherwise it is
+a relative delay. The kernel timeline has millisecond granularity, so
+sub-millisecond requests round **up** to one millisecond rather than firing
+always. `TIMERFD_GETTIME` reports the time remaining, not the originally
+requested setting.
+
+Reading returns one `u64` expiration count. Expirations accumulate while the
+timer is not read, so a slow reader loses no ticks; a read consumes and clears
+the count. A blocking read sleeps until the timer is due and then returns 8
+bytes, a `TFD_NONBLOCK` descriptor with nothing pending returns `EAGAIN`, and a
+non-timer descriptor returns `EINVAL`. `POLLIN`/`EPOLLIN` report readability
+while the count is non-zero.
+
+A timer that fires while a task sleeps in `poll`, `epoll_wait` or a blocking
+`timerfd` read wakes that task on the next scheduler turn, which rescans
+readiness. That wake is **not** the caller's timeout: `epoll_wait` still
+returns 0 only when its own timeout expires. `CLOCK_REALTIME` is refused rather
+than accepted without wall-clock discipline, and `TFD_TIMER_CANCEL_ON_SET` is
+not implemented. Closing the last descriptor releases the timer.
+
+`mremaptest` and `timerfdtest` are the guest regression tests; both are part of
+the 65-check `cargo xtask ctest` run.

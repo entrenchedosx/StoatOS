@@ -33,6 +33,8 @@ const FIRST_BOOT: &[&str] = &[
     "badptr",
     "threads",
     "mmaptest",
+    "mremaptest",
+    "timerfdtest",
     "vmtest",
     "cachetest",
     "forktest",
@@ -152,6 +154,12 @@ fn check_boot(report: &mut Report, log: &str, expected: &[&str], label: &str) {
 
 pub fn run(opts: &Options) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
+    // This image is a validation fixture, not a bootable product image: it
+    // carries dozens of test executables and is booted at 1 GiB. The 128 MiB
+    // product budget is measured on the real product image by `bootlimit`, so
+    // the fixture declares itself large instead of the product limit being
+    // raised or the guard being skipped silently.
+    crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let toolchain = cbuild::Toolchain::find()?;
     println!("C toolchain: {}", toolchain.describe());
     let libc = cbuild::build_libc(&toolchain)?;

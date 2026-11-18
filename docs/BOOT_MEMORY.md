@@ -103,6 +103,19 @@ longer calls `miniz_oxide` itself; the decoder lives in `tiger-vfs`, where it is
 | Byte-for-byte integrity | `round_trips_many_shapes_byte_for_byte` (random and run-length data, 10 sizes from 0 to 70 000 bytes), and `cargo xtask image` now unpacks every finished initramfs with the kernel's own unpacker and compares **every program and file with its source bytes** before writing the image (the encoder is `flate2`, the decoder `miniz_oxide`). |
 | Boot-size protection | Unchanged (`MODULE_BUDGET_KIB`, `PAYLOAD_BUDGET_KIB`, `bootlimit`). |
 
+## Phase 23 measurement (18 November 2026)
+
+* Kernel boot ELF **3234 KiB** (saved-file kernel 11680 KiB), product initramfs **2587 KiB**,
+  boot payload **5822 KiB**. The product image is unchanged in size by Phase 23.
+* `cargo xtask bootlimit --tcg` passes **7/7**: 2816 KiB boots at 128 MiB, 7600 KiB does not,
+  the same image boots at 512 MiB, and a damaged compressed member is skipped while the desktop
+  is still reached. `MODULE_BUDGET_KIB` and `PAYLOAD_BUDGET_KIB` are unchanged.
+* The C-test image is **3345 KiB** and boots at **1024 MiB**. `xtask/src/ctest.rs` now declares
+  `LARGE_PAYLOAD_OK` permanently, with a comment, because that image is a large validation
+  fixture (SQLite, NSPR, libpng, the C++/Rust runtimes). This is the scenario's existing
+  documented mechanism, not a weakened budget: the 128 MiB product path still enforces 2816 KiB.
+  The apps image likewise uses the documented 1024 MiB path.
+
 ## Phase 22 measurement (18 November 2026)
 
 * Kernel boot ELF **3210 KiB** in the hardware-gate image and **3222 KiB** in the desktop/C-test
@@ -114,13 +127,12 @@ longer calls `miniz_oxide` itself; the decoder lives in `tiger-vfs`, where it is
 * 256 MiB standard boot: **20/20**; 512 MiB SMP batches; 1024 MiB functional suites. No 128 MiB
   regression was measured beyond the budget above.
 * **Pre-existing budget-policy mismatch, not a Phase 22 regression.** The ctest image (**3322 KiB**)
-  and the apps image (**3282 KiB**) are above the 2816 KiB module budget that commit `975d8e9`
-  re-measured for the 2586 KiB product image, so the build refuses them. Phase 21's own successful
-  ctest used a **3320 KiB** image at **1024 MiB** (63/63) and predates that commit. The C gate runs at
-  1024 MiB, where the 128 MiB limit does not apply; for validation at that size the scenarios'
-  existing `LARGE_PAYLOAD_OK` override was set in a disposable edit and reverted before commit. The
-  guard constants were not changed. ctest then passed 63/63 and apps 52/52. The standard desktop image
-  is unaffected.
+  and the apps image (**3282 KiB**) were above the 2816 KiB module budget that commit `975d8e9`
+  re-measured for the 2586 KiB product image. Phase 21's own successful ctest used a **3320 KiB**
+  image at **1024 MiB** (63/63) and predates that commit. Phase 23 made the C gate's
+  `LARGE_PAYLOAD_OK` declaration permanent rather than editing it in and out for every run; the
+  guard constants were still not changed. The 128 MiB product path is unaffected and re-verified
+  by `bootlimit` (7/7).
 * `PAYLOAD_BUDGET_KIB` (9216 KiB) is now unreachable: with a 3210-3222 KiB kernel and a 2816 KiB
   module budget the largest accepted total is about 6038 KiB, so `MODULE_BUDGET_KIB` always binds first.
   The 9285/9345 measurement predates the kernel growth. It was left at 9216: lowering it would need a

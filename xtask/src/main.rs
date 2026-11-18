@@ -231,6 +231,7 @@ fn real_main() -> Result<()> {
         "elf-inspect" => elfinspect::run(opts.native_path.as_deref().ok_or("elf-inspect needs --path <file>")?),
         "fetch-libcxx" => cbuild::fetch_libcxx(),
         "cports" => cports::run(),
+        "libpng" => cports::run_libpng(),
         "nettest" => nettest::run(&nettest::Options {
             release: opts.release,
             tcg: opts.tcg,

@@ -183,6 +183,9 @@ pub fn run(opts: &Options) -> Result<()> {
     programs.extend(cbuild::build_named(&toolchain, &libc, STATIC_TESTS)?);
     programs.push(("c-rust-std".to_string(), cbuild::build_rust_std(&toolchain, &libc)?));
     programs.push(cbuild::build_sqlite(&toolchain, &libc)?);
+    // libpng comes from the Firefox source tree and links the zlib port, so
+    // this row also proves two third-party libraries coexist in one process.
+    programs.push(crate::cports::build_libpng(&toolchain, &libc)?);
     let dynamic = cbuild::build_dynamic(&toolchain, &libc)?;
     programs.extend(dynamic.programs.iter().cloned());
 

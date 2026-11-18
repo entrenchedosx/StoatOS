@@ -705,6 +705,9 @@ impl Scheduler {
         for id in self.files.drain_closed_epolls() {
             event::release_set(id);
         }
+        for id in self.files.drain_closed_timers() {
+            event::release_timer(id);
+        }
         self.wake_socket_waiters();
         for raw in self.files.drain_closed_shm() {
             if let Some(id) = crate::memory::shm::ShmId::from_raw(raw) {
@@ -1165,6 +1168,11 @@ impl Scheduler {
         CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
         let cpu = crate::arch::smp::cpu_index();
         let now = time::uptime_ms();
+        // A timer that fires is an event for every readiness wait: advance the
+        // timers here and wake the sleepers when at least one expired. Without
+        // this, a `poll`/`epoll_wait`/blocking `read` on a timer only woke at its
+        // own timeout, which is not what a timer descriptor promises.
+        let timers_expired = event::advance_timers(now);
         for i in 0..self.tasks.len() {
             let wake = match self.tasks[i].state {
                 State::Sleeping(deadline) | State::GuiWait(deadline) | State::KernelSleep(deadline) => now >= deadline,
@@ -1172,7 +1180,7 @@ impl Scheduler {
                 // A blocking readiness call (poll, epoll_wait, a socket timeout)
                 // must wake when its deadline passes, or a timeout would never
                 // be observed while nothing else happens.
-                State::NetWait => self.tasks[i].net_deadline != u64::MAX && now >= self.tasks[i].net_deadline,
+                State::NetWait => (self.tasks[i].net_deadline != u64::MAX && now >= self.tasks[i].net_deadline) || timers_expired,
                 _ => false,
             };
             if wake {
@@ -2113,6 +2121,43 @@ fn memory_call(s: &mut Scheduler, leader: usize, number: u64, addr: u64, len: u6
     space.unmap(addr, pages).map(|()| 0).map_err(|_| -22i64)
 }
 
+/// ABI 1.17 `MREMAP` (123): resize a private dynamic mapping. Growing in place
+/// requires the tail to be free; otherwise `MREMAP_MAYMOVE` lets the kernel move
+/// the mapping, keeping the committed frames rather than copying the bytes.
+/// Shared mappings are refused: another process observes their pages, so
+/// resizing one from here would change the peer's view.
+fn mremap_call(s: &mut Scheduler, leader: usize, addr: u64, old_len: u64, new_len: u64, flags: u64, new_addr: u64) -> Result<i64, i64> {
+    use crate::memory::user::RemapError;
+    use tiger_protocol::abi::errno::{EINVAL, ENOMEM};
+    use tiger_protocol::abi::remap;
+    const PAGE: u64 = 4096;
+    if addr == 0
+        || old_len == 0
+        || new_len == 0
+        || !addr.is_multiple_of(PAGE)
+        || !old_len.is_multiple_of(PAGE)
+        || !new_len.is_multiple_of(PAGE)
+        || flags & !(remap::MAYMOVE | remap::FIXED) != 0
+    {
+        return Err(EINVAL);
+    }
+    let fixed = if flags & remap::FIXED != 0 {
+        if flags & remap::MAYMOVE == 0 || new_addr == 0 || !new_addr.is_multiple_of(PAGE) {
+            return Err(EINVAL);
+        }
+        Some(new_addr)
+    } else {
+        None
+    };
+    let space = s.tasks[leader].space.as_mut().ok_or(ENOMEM)?;
+    space.mremap(addr, old_len / PAGE, new_len / PAGE, flags & remap::MAYMOVE != 0, fixed).map(|address| address as i64).map_err(|error| {
+        match error {
+            RemapError::Invalid | RemapError::Shared => EINVAL,
+            RemapError::NoSpace => ENOMEM,
+        }
+    })
+}
+
 /// ABI 1.5 MMAP. Anonymous reservations are lazy; a file mapping copies a
 /// private snapshot through the filesystem worker, so it works while the caller
 /// sleeps and is independent of the descriptor afterwards.
@@ -2464,13 +2509,14 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             // ABI 1.10: the logical CPU executing this thread. It is real
             // per-CPU scheduler state, not a firmware CPU count.
             118 => Ok(crate::arch::smp::cpu_index() as i64),
+            123 => mremap_call(&mut s, leader, a, b, c, d, e),
             // ABI 1.16 audio: the mixer state, writing samples, and the
             // volume/mute control the panel also drives.
             120 => audio_info_call(&s, a, b),
             121 => audio_write_call(&s, a, b),
             122 => audio_control_call(a, b),
             119 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
-            106..=109 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            106..=109 | 124..=126 => event::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             93 => signal::sigreturn_call(&mut s, i, frame),
             94 => signal::sigaction_call(&mut s, leader, a, b, c, d, e),
             95 => signal::sigprocmask_call(&mut s, leader, a, b, c),
