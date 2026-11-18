@@ -290,9 +290,15 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 );
                 let (backdrop, windows, chrome) = latency::paint_means();
                 let (shadow, glass, content, light) = latency::window_paint_means();
+                let (occlusion, extra) = latency::wm_paint_means();
+                let (animated, maximized) = latency::window_paths();
                 let (reuses, reused_px) = latency::glass_reuse();
                 if reuses != 0 || stat_frames != 0 {
-                    log::info!("desktop", "glass cache: {reuses} piece(s) reused, {reused_px} px since boot");
+                    log::info!(
+                        "desktop",
+                        "glass cache: {reuses} piece(s) reused, {reused_px} px since boot, {} rebuilt",
+                        latency::glass_rebuilds()
+                    );
                 }
                 let (calls, grid, lens, write, total) = tiger_gfx::liquid::liquid_stages();
                 let surfaces = calls.max(1);
@@ -307,7 +313,20 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 );
                 log::info!(
                     "desktop",
-                    "paint: backdrop {backdrop} us, windows {windows} us (shadow {shadow}, glass {glass}, content {content}, light {light}), chrome {chrome} us per frame"
+                    "paint: backdrop {backdrop} us, windows {windows} us (shadow {shadow}, glass {glass}, content {content}, light {light}, occlusion {occlusion}, extra {extra}), chrome {chrome} us per frame, paths animated {animated} maximized {maximized}"
+                );
+                latency::reset_paint();
+                tiger_gfx::liquid::reset_stages();
+                let wire = log::stats();
+                // A record the wire could not take is a hole in every log-based
+                // test; report it next to the frame it disturbed.
+                log::info!(
+                    "desktop",
+                    "log: {} byte(s) queued, {} record(s) dropped, {} byte(s) lost, wire {} us max",
+                    wire.pending,
+                    wire.wire_drops,
+                    wire.wire_lost,
+                    wire.max_wire_us
                 );
                 (stat_frames, stat_us, stat_max_us, stat_px, stat_since) = (0, 0, 0, 0, time::uptime_ms());
                 stat_paint_max_us = 0;

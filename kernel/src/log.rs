@@ -103,6 +103,19 @@ impl Pending {
         taken
     }
 
+    /// Whether all of `bytes` fits once newlines are expanded to CRLF.
+    fn fits(&self, bytes: &[u8]) -> bool {
+        let room = PENDING_BYTES - self.len;
+        let mut needed = 0;
+        for &byte in bytes {
+            needed += if byte == b'\n' { 2 } else { 1 };
+            if needed > room {
+                return false;
+            }
+        }
+        true
+    }
+
     fn peek(&self) -> Option<u8> {
         (self.len != 0).then(|| self.bytes[self.head])
     }
@@ -125,6 +138,10 @@ static WIRE_MAX_US: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static TRUNCATED: AtomicU64 = AtomicU64::new(0);
+/// Records that never reached the wire because the UART was too far behind.
+/// Whole records only: a partial line must never be emitted.
+static WIRE_DROPS: AtomicU64 = AtomicU64::new(0);
+static WIRE_LOST: AtomicU64 = AtomicU64::new(0);
 
 /// One formatted record, ready for both the ring and the wire.
 struct Record {
@@ -214,27 +231,27 @@ fn queue(bytes: &[u8]) {
     if !serial::is_present() {
         return;
     }
-    let mut rest = bytes;
-    // A wedged transmitter must not loop forever; `write_expanded` drops bytes
-    // after its own bounded retry, so this only ends the waiting early.
+    // Make room for the whole record before taking any of it. A record is queued
+    // all or nothing: half a line on the wire reads as a complete line to every
+    // consumer, and a test that parsed one as complete saw four of eight names.
     let mut stalled = 0;
-    loop {
-        let queued = PENDING.lock().push(rest);
-        rest = &rest[queued..];
-        if rest.is_empty() {
-            drain(FLUSH_CHUNK);
-            return;
-        }
-        // The queue is full, so the wire is the bottleneck: wait for it for one
-        // bounded chunk. The producer pays for the backlog, but no interrupt-off
-        // section is ever longer than that chunk.
-        drain_blocking(FLUSH_CHUNK);
-        stalled = if queued == 0 { stalled + 1 } else { 0 };
-        if stalled > 4 {
-            serial::write_expanded(rest);
-            return;
+    while !PENDING.lock().fits(bytes) {
+        // The wire is the bottleneck: wait for it in one bounded chunk, so no
+        // interrupt-off section is longer than `FLUSH_CHUNK` bytes on the wire.
+        if drain_blocking(FLUSH_CHUNK) == 0 {
+            stalled += 1;
+            if stalled > 4 {
+                WIRE_DROPS.fetch_add(1, Ordering::Relaxed);
+                WIRE_LOST.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                return;
+            }
+        } else {
+            stalled = 0;
         }
     }
+    let queued = PENDING.lock().push(bytes);
+    debug_assert_eq!(queued, bytes.len(), "a record that fits was only partly queued");
+    drain(FLUSH_CHUNK);
 }
 
 /// Writes up to `budget` queued bytes, waiting for the transmitter. Each byte
@@ -245,7 +262,11 @@ fn drain_blocking(budget: usize) -> usize {
     let mut written = 0;
     while written < budget {
         let Some(byte) = pending.peek() else { break };
-        serial::write_expanded(&[byte]);
+        if !serial::write_blocking(byte) {
+            // The transmitter is stuck: keep the byte queued for the next try
+            // rather than dropping it and cutting the record's line in half.
+            break;
+        }
         pending.advance();
         written += 1;
     }
@@ -337,6 +358,10 @@ pub struct Stats {
     pub bytes: u64,
     pub dropped: u64,
     pub truncated: u64,
+    /// Records dropped whole because the wire could not keep up, and the bytes
+    /// they held. Zero means every record reached the UART complete.
+    pub wire_drops: u64,
+    pub wire_lost: u64,
     pub max_ring_us: u64,
     pub max_wire_us: u64,
     /// Bytes produced but not yet accepted by the UART.
@@ -349,6 +374,8 @@ pub fn stats() -> Stats {
         bytes: BYTES.load(Ordering::Relaxed),
         dropped: DROPPED.load(Ordering::Relaxed),
         truncated: TRUNCATED.load(Ordering::Relaxed),
+        wire_drops: WIRE_DROPS.load(Ordering::Relaxed),
+        wire_lost: WIRE_LOST.load(Ordering::Relaxed),
         max_ring_us: RING_MAX_US.load(Ordering::Relaxed),
         max_wire_us: WIRE_MAX_US.load(Ordering::Relaxed),
         pending: pending_bytes(),

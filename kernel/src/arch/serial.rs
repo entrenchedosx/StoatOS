@@ -19,7 +19,11 @@ const LSR_TX_EMPTY: u8 = 1 << 5;
 
 /// Upper bound on polling iterations per byte so a missing or wedged UART can
 /// never hang the kernel.
-const TX_SPIN_LIMIT: u32 = 200_000;
+/// One byte at 115200 baud takes about 87 us on the wire, so a few thousand
+/// polls covers a busy FIFO. The log drainer keeps whatever this refuses, so a
+/// longer spin would only stall the desktop thread without saving output;
+/// 200_000 polls was a tenth of a second of port I/O per byte.
+const TX_SPIN_LIMIT: u32 = 5_000;
 
 static PRESENT: AtomicBool = AtomicBool::new(false);
 
@@ -58,14 +62,32 @@ pub fn is_present() -> bool {
     PRESENT.load(Ordering::Acquire)
 }
 
-fn write_raw(byte: u8) {
+/// Writes one byte if the transmitter becomes ready within the spin limit.
+///
+/// Reports whether the byte went out. A caller that must not block holds the
+/// answer: a byte that could not be sent is *not* lost by this function, it is
+/// left with the caller to retry. Dropping it here would cut a log record in
+/// half, which is worse than delivering it late.
+fn write_raw(byte: u8) -> bool {
     for _ in 0..TX_SPIN_LIMIT {
         if read(LINE_STATUS) & LSR_TX_EMPTY != 0 {
             write(DATA, byte);
-            return;
+            return true;
         }
         core::hint::spin_loop();
     }
+    false
+}
+
+/// Writes one byte, waiting for the transmitter within the spin limit.
+///
+/// The log drainer advances its queue only when this returns `true`, so a
+/// stalled UART delays output instead of silently dropping part of it.
+pub fn write_blocking(byte: u8) -> bool {
+    if !is_present() {
+        return true;
+    }
+    write_raw(byte)
 }
 
 /// Writes bytes exactly as given, waiting for the transmitter. For output that
@@ -74,7 +96,9 @@ fn write_raw(byte: u8) {
 pub fn write_expanded(bytes: &[u8]) {
     for &byte in bytes {
         if is_present() {
-            write_raw(byte);
+            // The fatal path has nowhere to retry from: it takes the byte now or
+            // never, and the machine is about to stop either way.
+            let _ = write_raw(byte);
         }
     }
 }
