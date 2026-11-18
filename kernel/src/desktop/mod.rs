@@ -1413,6 +1413,7 @@ impl Desktop {
             clock_24h: self.settings.clock_24h,
         };
         self.taskbar.paint(&mut c, rect, &state, &self.theme);
+        let overlays_started = crate::time::tsc_now();
         self.launcher.paint(&mut c, rect, &self.theme);
         self.toasts.paint(&mut c, rect, &self.theme);
         if let Some((windows, selected)) = self.wm.switch_candidates() {
@@ -1420,6 +1421,8 @@ impl Desktop {
         }
         // Menus are overlays: they paint above windows, taskbar and toasts.
         self.menu.paint_reveal(&mut c, &self.theme, self.menu_anim.value);
+        let drag_started = crate::time::tsc_now();
+        crate::latency::note_paint(crate::latency::PAINT_CHROME_OVERLAYS, drag_started.saturating_sub(overlays_started) / per_us);
 
         // Destination outline and the compositor-owned drag preview. Both are
         // clipped to the damaged rectangle and to the screen by the canvas.
@@ -1439,6 +1442,8 @@ impl Desktop {
             widgets::tooltip_reveal(&mut c, tooltip.anchor, &tooltip.label, self.screen, &self.theme, self.tooltip_anim.value);
         }
 
+        let cursor_started = crate::time::tsc_now();
+        crate::latency::note_paint(crate::latency::PAINT_CHROME_DRAG, cursor_started.saturating_sub(drag_started) / per_us);
         glass::end();
         let cursor = self.cursor_rect();
         if cursor.intersects(&damaged) {
@@ -1446,6 +1451,7 @@ impl Desktop {
             c.blit(&sprite.image, cursor.origin());
         }
         let chrome_ended = crate::time::tsc_now();
+        crate::latency::note_paint(crate::latency::PAINT_CHROME_CURSOR, chrome_ended.saturating_sub(cursor_started) / per_us);
         crate::latency::note_paint(crate::latency::PAINT_CHROME, chrome_ended.saturating_sub(chrome_started) / per_us);
     }
 }
