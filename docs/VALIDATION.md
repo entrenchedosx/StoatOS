@@ -1626,7 +1626,7 @@ INFO  ac97: output idle: engine stopped after 157 chunks
 INFO  user: pid=7 tid=7 c-tone: tone: STATUS played=80384 starved=32384 queued=0
 ```
 
-Checks (16, all passing in `build/validation/phase21-audiotest.log`): the codec
+Checks (18, all passing in `build/validation/phase21-hostile-post.log`): the codec
 is found and unmuted, the bus-master engine starts, the Ring 3 program sees the
 device, the program writes its full second without waiting on the ring
 (`waits=1`), every frame it wrote reached the device, the engine never halted and
@@ -1646,3 +1646,32 @@ accepts; a physical codec normally expects the two-step `EAMC`/`EAD` protocol.
 The starvation counter in the guest also counts the silence the device pads after
 the program's last write, which is why continuity is measured from the recording
 rather than from that counter. See [AUDIO.md](AUDIO.md).
+
+The last two checks are adversarial: the same program drives `AUDIO_INFO`,
+`AUDIO_WRITE` and `AUDIO_CONTROL` with wrong record lengths, a null pointer, an
+unmapped user pointer, a kernel address, non-frame and oversized lengths and
+out-of-range control values. Each call must be refused, the caller's guard bytes
+must survive, and the device state must not move — which is how TIG-SEC-033 (a
+refused control request that still applied its valid half) was reproduced before
+its fix and is now covered.
+
+## Boot memory at 128 MiB (Phase 21 re-measurement)
+
+`cargo xtask bootlimit --tcg --mem 1024` pads the initramfs to a target size and
+boots it at 128 MiB. With the Phase 20 kernel (boot ELF 3222 KiB) the old
+3328 KiB budget panicked in Limine's high-memory allocator, and so did 3072 KiB;
+2816 KiB boots. The build budget is now 2816 KiB and the gate proves it:
+
+```text
+[PASS] initramfs of 7600 KiB does not boot at 128 MiB - PANIC: High memory allocator: Out of memory
+[PASS] the same 7600 KiB initramfs boots at 512 MiB (a memory-layout limit, not a damaged image)
+[PASS] initramfs of 2816 KiB (the budget) boots at 128 MiB - the kernel started
+[PASS] an image with a damaged compressed member still boots to the desktop at 128 MiB
+checks=7 failures=0
+```
+
+Evidence: `build/validation/phase21b-bootlimit-2816.log` (pass),
+`phase21b-bootlimit-3072.log` and `phase21b-bootlimit.log` (the failures that
+established the boundary). The budget depends on the kernel ELF size; see
+TIG-SEC-038 in [SECURITY_AUDIT.md](SECURITY_AUDIT.md) and
+[BOOT_MEMORY.md](BOOT_MEMORY.md).
