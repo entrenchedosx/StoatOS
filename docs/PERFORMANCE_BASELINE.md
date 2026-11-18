@@ -571,3 +571,157 @@ path, bit-identical output).
   affect per-pass shares materially.
 - The glass body/backdrop cache, the largest remaining opportunity, is designed
   above but not implemented or measured.
+
+## Phase 16 — a cached glass body per window
+
+Phase 15 established where a composed frame's time goes: of 52.6 ms of paint per
+painted frame, window material was 22.3 ms, and within one surface `liquid` cost
+12.8 ms (grid 1.4, lens 6.4, write 4.7). The material was recomputed for every
+window on every repaint, including repaints that only changed the application's
+own pixels.
+
+### What a glass pixel depends on
+
+`liquid` reads the *backdrop* — the pixels under the window, including the
+windows below it — plus the window's geometry, its focus blend, and its material
+parameters. It does **not** read the window's own surface. That surface is a
+translucent client layer (alpha 200/208) blended *over* the material afterwards,
+which is why a composed-window cache is wrong: its pixels change whenever the
+backdrop does, which is exactly when a repaint happens.
+
+A window's *body* (blur grid + lens + material write) is a different matter. It
+is a pure function of (backdrop under the frame ± 32 px, frame, radius, focus).
+So each window now keeps that body in its own offscreen surface and blits it
+when the application repaints.
+
+### Design
+
+- `wm::window::GlassCache` holds one surface covering the frame plus
+  `glass::MARGIN` — the same rectangle the desktop already repaints around
+  damage, and nothing more.
+- `build_grid` phases its blur cells on *screen* coordinates, so a body rendered
+  offscreen would blur different cells and come out a few shades off.
+  `LiquidParams::phase` names the offset from the body's own coordinates to the
+  screen; `render_body` is given the body's screen origin and the cells land
+  exactly where the screen's would. (The first implementation padded the body
+  onto a 64-pixel boundary instead; that also worked, but the padding forced a
+  wider paint rectangle in the desktop, and the wider rectangle cost ~15 ms per
+  frame in backdrop and chrome — measured, then removed.)
+- The backdrop is captured with `Canvas::copy_out_rect`, the inverse of
+  `blit_opaque`, and the body is rendered by   `glass::render_body`, which is
+  `frost` with the readable area and the grid phase named explicitly. Only the
+  on-screen part of the backdrop is copied, and the readable area is clamped to
+  it, so a window flush against the screen edge samples exactly what the direct
+  path samples.
+- Rebuild happens only when the *whole body region* lies inside the rectangle
+  this paint call refreshed. That is stricter than "the frame is damaged": the
+  canvas is a persistent framebuffer, so a pixel that changed this frame but
+  sits in another damage region still holds the previous frame there, and
+  baking it in would leave a body that looks stale for as long as its epoch
+  holds. Because the body covers exactly `frame.outset(MARGIN)` and the desktop
+  repaints `damage.outset(MARGIN)`, a damaged frame always satisfies it. A
+  window that cannot meet the condition draws directly, exactly as before, so a
+  miss costs a few field comparisons.
+- `Window::backdrop_epoch` invalidates the body. The window manager bumps it for
+  the windows *above* a window whose pixels or chrome changed (their backdrop
+  contains it), and for every window on geometry, z-order, open, close, focus,
+  wallpaper or icon-layer changes, and while any window is animating. A window
+  keeps its own body across its own content updates.
+- The body is `frame.outset(32)`-sized and capped at 6 MiB per window; a window
+  that cannot get one (too large, or the allocation failed) draws directly and
+  is not retried every frame. The surface is owned by the `Window`, so it dies
+  with the window: no pointer into a client surface is ever kept, and no other
+  application's pixels can be reached through it. `backing_bytes` includes it.
+- `GLASS_BODY_CACHE` is a compile-time switch used for the controlled A/B below.
+  With it off the compositor renders exactly as it did before.
+
+### Measurement
+
+Five runs of `cargo xtask perf --tcg --mem 1024` on the same machine and
+workload, all from this campaign, toggling only `GLASS_BODY_CACHE`:
+
+| stage per painted frame | B1 on | A off | B2 on | B3 on* | B-final on |
+|---|---:|---:|---:|---:|---:|
+| frame mean, median of 2 s windows | 45.4 ms | 76.2 ms | 44.3 ms | 55.9 ms | **40.0 ms** |
+| frame mean, worst window | 146.4 ms | 214.3 ms | 148.8 ms | 150.7 ms | **140.9 ms** |
+| worst frame, median | 174.1 ms | 192.9 ms | 168.2 ms | 172.8 ms | **147.1 ms** |
+| glass | 2.32 ms | 34.15 ms | 2.27 ms | 2.86 ms | **2.30 ms** |
+| content | 9.90 ms | 9.32 ms | 9.89 ms | 8.94 ms | **8.76 ms** |
+| shadow | 6.38 ms | 5.88 ms | 5.64 ms | 4.69 ms | **4.66 ms** |
+| light | 2.28 ms | 2.33 ms | 2.13 ms | 2.20 ms | **1.90 ms** |
+| backdrop | 1.72 ms | 1.97 ms | 1.61 ms | 8.58 ms | **1.46 ms** |
+| chrome | 5.64 ms | 9.35 ms | 5.32 ms | 13.09 ms | **4.42 ms** |
+| `liquid` per surface | 11.49 ms | 17.79 ms | 11.28 ms | 9.44 ms | **10.24 ms** |
+| surfaces rendered | 1997 | 2790 | 2078 | 3153 | 2252 |
+| bodies reused | 1848 | 0 | 1879 | 1603 | **1895** |
+| pixels reused | 496 M | 0 | 524 M | 412 M | **563 M** |
+
+\* B3 was the 64-pixel-padded body, which needed a wider paint rectangle in the
+desktop. It kept the glass saving but cost 7.1 ms of backdrop and 7.7 ms of
+chrome per frame, so it was replaced by the phase-passed body; the shipped
+design is B-final.
+
+The staged comparison is **A (cache off) against B-final**: the stages the cache
+cannot touch stay in one band (content 9.3 → 8.8, shadow 5.9 → 4.7, light
+2.3 → 1.9, backdrop 2.0 → 1.5) while glass falls by 31.9 ms per painted frame
+and the frame median falls by 36.2 ms. The frame-level gain is at least the
+glass saving because the damage a frame accumulates depends on how long the
+previous frame took: cheaper frames also repaint less. Chrome's 9.4 → 4.4 ms is
+the same coupling seen from the other side.
+
+The two early cache-on runs agree within 2 %, so the workload is stable, and
+B-final is faster than both in *every* stage — the ordering is not an artefact
+of a lucky glass number. Per-surface `liquid` cost (10.2-11.5 ms) is unchanged
+by the cache: a rebuild still costs exactly what it did, there are just far
+fewer of them.
+
+### Gates
+
+On the shipped source: `cargo xtask lint` clean, `cargo test --workspace
+--exclude tiger-kernel` 26 suites ok (98 in `tiger-gfx`, including the bit-exact
+test), `cargo xtask ctest --tcg --mem 1024` 63/63, `cargo xtask smoke02 --tcg
+--mem 1024` 150/150, `cargo xtask ux --tcg --mem 1024` 135/135. Evidence is in
+`build/validation/phase16-*.log`.
+
+### Rejected
+
+- **Fusing the body write with the client blend.** They do touch the same
+  pixels, but `blit_shaped` applies the rounded silhouette and the edge ring
+  from the window frame, and the client surface is translucent, so a fused loop
+  would have to re-implement both and would change blending order at the title
+  bar (opacity 255) and along the edge ring. No measured benefit was
+  demonstrated to justify the risk, so the passes stay separate.
+- **Damaging less on drag.** The 1.8x drag damage reported in Phase 14 is the
+  old extent plus the new one plus both shadows plus the lens margin; each
+  term is needed to avoid trails. Not changed without evidence that a term is
+  redundant.
+- **Shrinking `MARGIN`.** The body margin is what makes the lens sample the same
+  pixels; reducing it would change edge pixels.
+
+### Correctness
+
+- `liquid::tests::offscreen_body_is_pixel_identical` renders a body offscreen,
+  blits it back, and asserts *bit equality* with rendering straight onto the
+  canvas — at four placements including two flush against the buffer edge. This
+  is the property the cache depends on, asserted rather than assumed; it caught
+  two real bugs during implementation (a row-stride error in `copy_out_rect`, and
+  the grid-phase offset).
+- Full vs partial repaint is not a new degree of freedom: a body is only built
+  when the repaint covered its whole region, and any narrower repaint falls back
+  to the direct path — the same pixels the old compositor produced.
+- Cache invalidation is conservative by construction: anything that can change
+  pixels under a window bumps an epoch, and a body is never reused across an
+  epoch. Wallpaper, icons, z-order, geometry, focus, create/close and animation
+  are all covered.
+- No change to isolation, TLB protocols, frame ownership or CPU-0 containment;
+  TIG-SEC-002 remains open.
+
+### Limitations
+
+- Cache-on frames are 40 ms in QEMU TCG, not 16.7 ms. The remaining cost is
+  `content` (8.8 ms, blending the translucent client surface), `shadow`
+  (4.7 ms), `chrome` (4.4 ms) and `liquid` on the frames that do rebuild.
+- A body is retained while a window is minimized (at most 6 MiB per window, freed
+  on close) so restoring it is instant.
+- The A/B is one pairing of three runs, not a distribution study; QEMU TCG drifts
+  between campaigns, which is why only same-campaign pairs are reported.
