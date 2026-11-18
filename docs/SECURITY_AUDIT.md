@@ -1025,6 +1025,82 @@ Reviewed for the page-scoped change:
 No narrower invalidation was introduced for COW, file-backed, shared-memory or
 teardown paths.
 
+### TIG-SEC-037 — the IOAPIC INTx delivery check fails intermittently under a batch of boots
+
+- **Severity:** MEDIUM (reliability; unresolved). Affected subsystem: IOAPIC
+  routing / virtio-blk interrupt delivery on `q35-ioapic-intx-smp2`.
+- **Symptom:** `cargo xtask smp` fails the variant with
+  `IOAPIC interrupt delivery virtio-blk completion arrived through the programmed
+  route` while the route itself is programmed
+  (`IOAPIC device route real INTx line programmed through the IOAPIC` passes and
+  `IOAPIC vector accounting` passes). 22 of 23 checks pass; the guest is otherwise
+  healthy (boots to the desktop, no kernel fault).
+- **Trigger conditions:** back-to-back boots of six hardware variants in one
+  `cargo xtask smp` batch. The same variant in isolation passes 2/2:
+  `TIGEROS_HW_ONLY=q35-ioapic-intx-smp2 cargo xtask hardware --tcg --mem 512`
+  (23 checks, 0 failures) and the full `hardware` gate at 1024 MiB (14/14).
+- **Evidence:** `build/validation/phase21b-smp.log` (first failure) and
+  `build/validation/phase21b-smp-rerun.log` (reproduced, same check);
+  isolation passes in `build/validation/phase21b-hw-512.log` and
+  `build/validation/phase21b-hardware.log`.
+- **Impact:** a completion interrupt that is expected through a programmed INTx
+  route does not arrive (or is not observed) within the check's window when the
+  host has just run several guests. A real driver would see a lost interrupt and
+  rely on a timeout; the kernel's device path does have polling fallbacks, which
+  is why the rest of the boot is unaffected.
+- **What was ruled out:** the memory size (512 MiB solo passes, 512 MiB in batch
+  fails), the machine type (the same variant passes in the other scenario), and
+  a stale image (the failing run builds its own). The one difference that
+  remains is the *sequence* of boots, i.e. host load and the time the guest
+  takes to reach the test.
+- **Status:** **unresolved.** No fix was attempted, because a fix without a root
+  cause would be a guess. The assertion was not weakened and the failure is
+  preserved in the log.
+- **Recommended next step:** instrument the kernel's INTx completion path with a
+  counter of interrupts seen per vector and a "route programmed at T, completion
+  polled at T+n" timestamp, then run the `smp` batch until it fails and compare
+  the two. Also check whether the first boot after `dnstest` inherits a busy host
+  timer.
+
+### TIG-SEC-038 — the 128 MiB initramfs budget no longer described a bootable image
+
+- **Severity:** MEDIUM (build-guard correctness; fixed). Affected subsystem:
+  boot memory accounting, `xtask/src/main.rs::MODULE_BUDGET_KIB`.
+- **Root cause:** `MODULE_BUDGET_KIB` bounds the one boot module a 128 MiB guest
+  loads, but the module shares a hole below 8 MiB with the kernel boot ELF. The
+  constant was measured when that ELF was 2150 KiB and carried a comment saying
+  to re-measure whenever the kernel grows. Twenty phases later the ELF is
+  3222 KiB, so the "safe" budget describes an image that panics in Limine's
+  high-memory allocator. `cargo xtask bootlimit` has been failing this one check
+  since Phase 13, and the failure was recorded as a "boundary" rather than as a
+  stale guard.
+- **Impact:** the build accepts an image at the advertised budget that cannot
+  boot at 128 MiB. The product image is currently below the real limit, so no
+  shipped image is affected today; a future 200 KiB of applications would have
+  produced a non-booting "verified" image.
+- **Reproduction:** `cargo xtask bootlimit --tcg --mem 1024` with the old
+  constant: `[FAIL] initramfs of 3328 KiB (the budget) boots at 128 MiB - PANIC:
+  High memory allocator: Out of memory`, while the same harness's 512 MiB control
+  and damaged-member cases pass.
+- **Fix:** re-measured with the current kernel — 3072 KiB still panics,
+  **2816 KiB boots** — and set the budget to 2816 KiB, which leaves 256 KiB of
+  measured margin below the last failure and 219 KiB above today's 2597 KiB
+  test image. The comment now states the dependency on the kernel ELF size and
+  the measurement, and `docs/BOOT_MEMORY.md` carries the new numbers.
+- **Verification:** `cargo xtask bootlimit --tcg --mem 1024` passes 7/7 with
+  `initramfs of 2816 KiB (the budget) boots at 128 MiB - the kernel started`
+  (`build/validation/phase21b-bootlimit-2816.log`). The measurement runs that
+  established the boundary are `phase21b-bootlimit-3072.log` (fails) and
+  `phase21b-bootlimit-2560.log` / `-2816.log` (pass).
+- **Related-variant search:** `PAYLOAD_BUDGET_KIB` (9216 KiB, the kernel plus
+  initramfs total) carries the same kind of stale measurement; it is not
+  reachable today (the debug image is 5819 KiB) and was left unchanged rather
+  than re-measured in this pass, because the module budget is the tighter guard
+  and the total was not the failing one.
+- **Remaining limitation:** the budget is empirical and kernel-size dependent.
+  It is now enforced by the gate that measures it, so a future kernel growth
+  fails `bootlimit` instead of shipping.
+
 ### TIG-SEC-002 status
 
 Verified now:
@@ -1115,3 +1191,199 @@ shared-memory, lazy-completion and concurrent-exit paths remain unresolved.
 Free host space was approximately 14 GiB after the final validation campaign;
 broad fuzzing and the remaining full-system suites were not executed in this
 pass.
+## Phase 21 — the audio subsystem, and the hostile client
+
+Phase 20 added one genuinely new attack surface: a sound driver, a kernel mixer
+and three syscalls that take a user pointer and two user numbers. This phase
+audited that surface adversarially and fixed three real defects in it, then went
+looking for the same bug classes elsewhere: that search found a stale boot-memory
+guard (TIG-SEC-038, fixed) and an intermittent interrupt-delivery failure
+(TIG-SEC-037, reproduced and unresolved). The rest of the tree is where Phase
+13–20 put it. The previous audits' open items
+(TIG-SEC-002, the historical SMP corruption) are unchanged and are reported as
+such below.
+
+Method: read every line of `kernel/src/audio/mod.rs`,
+`kernel/src/drivers/ac97.rs`, the three syscall handlers, the DMA allocator and
+the host harness; then drive the API from the guest the way a hostile program
+would, with guard bytes and a real device attached. The adversarial test lives
+in the audio image and runs on every `cargo xtask audiotest`.
+
+### TIG-SEC-033 — a refused `AUDIO_CONTROL` still applied half its request
+
+- **Severity:** MEDIUM. Affected subsystem: audio ABI (`AUDIO_CONTROL`, call
+  122), `kernel/src/process.rs::audio_control_call`.
+- **Root cause:** the handler validated and *applied* `volume`, then validated
+  `mute`. A request with a legal volume and an illegal mute returned `EINVAL`
+  after the gain had already changed.
+- **Affected code path:** `AUDIO_CONTROL(volume, mute)` with `mute > 1` and
+  `volume <= 100`.
+- **Trigger conditions:** any Ring 3 process; no capability is required.
+- **Impact:** a caller that got an error still changed the system's output gain.
+  Error handling that assumes "no change on error" is wrong, and an application
+  that retries a rejected control request can move the volume with every retry.
+  No memory-safety or privilege consequence.
+- **Reproduction (observed before the fix):** `cargo xtask audiotest` with the
+  new hostile checks reported `tone: hostile control-atomic FAIL detail=-22` —
+  the call returned `EINVAL` and the following `AUDIO_INFO` showed `volume=55`,
+  i.e. the rejected request had been half applied. Evidence:
+  `build/validation/phase21-hostile-pre.log` with the guest serial log from that
+  run.
+- **Fix:** validate both arguments before applying either. The whole request is
+  refused, or all of it is applied.
+- **Regression test:** `tone` (the audio image's program) now runs twelve
+  hostile API checks before it plays, including `control-atomic`, which sets a
+  legal volume and an illegal mute and then requires `EINVAL` *and* the
+  unchanged `volume`/`muted` from a fresh `AUDIO_INFO`. The harness checks both
+  the per-call lines and the summary; `cargo xtask audiotest` now runs 18 checks
+  instead of 16.
+- **Related-variant search:** the multi-argument handlers were read for the same
+  ordering. `NOTIFY` (the closest analogue: two buffers plus a global effect)
+  validates both strings, both lengths and its rate budget before it posts;
+  `MMAP`, `MADVISE` and `MPROTECT` validate the whole range before changing
+  anything. No other instance was found — with the caveat that this was a
+  reading pass over the handlers, not an exhaustive dataflow analysis.
+- **Verification:** 18/18 audio checks pass after the fix
+  (`build/validation/phase21-hostile-post.log`).
+- **Remaining limitation:** the check proves the observable state is unchanged;
+  it does not enumerate every argument added to the call in the future, so the
+  rule is also stated in the handler's comment.
+
+### TIG-SEC-034 — a write to a full ring paid for the whole request first
+
+- **Severity:** MEDIUM. Affected subsystem: audio ABI (`AUDIO_WRITE`, call 121),
+  `audio_write_call`.
+- **Root cause:** the handler fetched and copied the whole user request (up to
+  16 KiB, into a fresh heap `Vec`) before asking the mixer how much space it
+  had. When the ring was full the call returned `0` after allocating and copying
+  16 KiB from the caller's address space, with interrupts disabled for the copy.
+- **Affected code path:** any `AUDIO_WRITE` while the 128 KiB ring is full —
+  exactly what a caller sees when it produces audio faster than the device
+  drains it.
+- **Trigger conditions:** any Ring 3 process in a tight loop.
+- **Impact:** an unprivileged process can force unbounded allocator traffic,
+  unbounded user-memory copies and unbounded interrupt-off time while making
+  zero progress. That is a CPU/latency denial of service against the whole
+  system, not a memory-safety defect.
+- **Reproduction:** source-level; the defect is a cost, not a state change, so
+  no guest-visible assertion distinguishes it. The pre-fix path was
+  `user_bytes` (`Vec::try_reserve_exact` + `copy_in`) followed by
+  `Mixer::push`, which copied `min(len, space) = 0` bytes.
+- **Fix:** clamp the request to the ring's free space before touching user
+  memory, and return the documented short write (`0`) when there is no room.
+  The mixer still re-checks under its lock, so a race between two writers
+  remains correct.
+- **Regression test:** the short-write contract is exercised by `tone` itself,
+  which reports how many times the ring was full, and the audio test still
+  requires every written frame to reach the device.
+- **Related-variant search:** the file `WRITE`/socket `SEND` paths bound the
+  copy by the destination's capacity before allocating; `user_bytes` refuses
+  `len > MAX_IO` and returns `ENOMEM` instead of panicking. No other handler
+  allocates a full-size buffer before knowing it can accept it.
+- **Verification:** 18/18 audio checks pass; the tone is still written with one
+  wait.
+- **Remaining limitation:** the fix bounds the work per call, not the number of
+  calls; a process can still spend its whole timeslice in the syscall. That is
+  the scheduler's problem and is not specific to audio.
+
+### TIG-SEC-035 — the mixer's ring copy ran a division per byte with interrupts off
+
+- **Severity:** LOW. Affected subsystem: audio mixer, `Mixer::push`/`Mixer::pop`
+  in `kernel/src/audio/mod.rs`.
+- **Root cause:** both copies walked the ring a byte at a time and computed
+  `(index + offset) % RING_BYTES` for every byte, inside a `SpinLock` that
+  disables interrupts.
+- **Impact:** the interrupt-off section on a user-triggered path was far longer
+  than the work required — a latency and jitter cost for timers, input and the
+  network, on the same class of path the project already fixed once in the
+  logger.
+- **Fix:** two slice copies with one wrap calculation. Same semantics, same
+  bounds, no allocation.
+- **Regression test:** covered by the audio test, which still records a
+  continuous tone with no gap: a wrapped copy that dropped or duplicated bytes
+  would show as an amplitude or zero-crossing failure.
+- **Remaining limitation:** no A/B timing was recorded for this change. The
+  claim is structural (two `memcpy`s instead of thousands of divisions), not a
+  measured speedup.
+
+### TIG-SEC-036 — nothing gates the audio device (documented, not changed)
+
+- **Severity:** LOW, accepted by design for now. Affected subsystem: audio
+  policy.
+- **Description:** `AUDIO_WRITE` and `AUDIO_CONTROL` require no capability.
+  Every process can write the shared stream and change the system gain or mute,
+  and the panel reflects whatever the last writer set.
+- **Why it was not changed:** audio is a shared output device, exactly like the
+  system clipboard, and the panel itself is the intended controller. Adding an
+  `AUDIO` capability would require granting it in every image manifest and would
+  break `tone` and the panel in the images that did not get it. The capability
+  set (`KILL_ANY`, `POWER`, `SETTINGS`, `LAUNCH`) is deliberately small.
+- **Impact if abused:** a background process can mute the machine or drive the
+  volume notification. Nuisance-level denial of service; no cross-process data
+  access, no memory-safety consequence.
+- **Recommendation:** if TigerOS ever runs mutually untrusted tenants, add an
+  `AUDIO` capability and grant it to the panel and to installed applications
+  through the existing `capabilities` manifest field.
+
+### Verified, no defect found
+
+- **User-pointer validation.** `AUDIO_INFO` with a length other than 32, a null
+  pointer, or an unmapped pointer is refused (`EINVAL`/`EFAULT`) and the
+  caller's buffer is untouched (guard bytes checked). `AUDIO_WRITE` with a zero
+  length, a length that is not a whole frame, a length above 16 KiB, an unmapped
+  user address (`0x1000`) and a kernel address (`0xffff_8000_0000_0000`) is
+  refused with `EFAULT`/`EINVAL` and no kernel fault. All of these are in the
+  hostile program and run on every audio test.
+- **DMA bounds.** `DmaBuffer::allocate_legacy` refuses a run that crosses 4 GiB
+  and frees what it allocated, so the driver's `chunk_physical` cannot truncate
+  a real address. The descriptor list and every chunk lie inside the owned arena
+  (`ptr()` asserts the offset), and the arena is sized from the same constants
+  as the descriptors.
+- **Device-controlled inputs.** The only values the engine supplies are the
+  current index and the status word; the index is masked to the 32 descriptors
+  and the status bits are handled or write-one-cleared. No device-supplied
+  length reaches a copy.
+- **Lock order.** The driver takes `DEVICE` and then the mixer; no path takes
+  the mixer and then `DEVICE`. The panel, `/sys/audio` and the syscalls take one
+  at a time. `SpinLock` disables interrupts while held, so the timer cannot
+  deadlock against a user path.
+- **Clipboard.** The store is a kernel-owned `String`; `get` returns a copy, so a
+  destroyed process cannot leave a dangling reference, and file selections are
+  re-validated on decode (`valid_transfer_path`, count and byte limits).
+- **Packages.** `valid_package_path` rejects absolute paths, empty or
+  leading-dot components, non-alphanumeric characters and depth beyond
+  `MAX_DEPTH`; `valid_id` rejects `..` and constrains the id to a safe alphabet.
+  Traversal out of the install root is not reachable from a package.
+- **Serial logger.** Records are all-or-nothing (`Pending::fits` before the first
+  byte), a stuck transmitter is given up on after four bounded drains with the
+  loss accounted in `WIRE_DROPS`/`WIRE_LOST`, and the long-record path takes
+  `RING` then `WIRE` in the same order as `log`. No spin with interrupts
+  disabled is unbounded: every loop is bounded by a byte budget or the drop
+  counter.
+
+### TIG-SEC-002 status
+
+Unchanged. This phase did not add a COW replacement case to the cross-CPU
+fixture: its revocation cases run through `mprotect`/`munmap`/`MAP_FIXED` on one
+process's page with a worker parked on another CPU, while COW needs a forked
+address space and a write that replaces the leaf in one of two page tables under
+the same coordination. That is a new fixture, not a new case, and it was not
+written in this pass. **TIG-SEC-002 remains open** for COW replacement,
+file-backed invalidation, lazy completion, shared-memory detachment and
+concurrent thread/process teardown. The verified list is unchanged from Phase
+13: RW→RO, RW→RX, RW→PROT_NONE, true unmap and fixed address replacement.
+
+### Historical SMP corruption status
+
+Unchanged and still unattributed. No new scheduler instrumentation was added,
+and the audio work does not touch scheduling, task lifetime or frame
+reclamation.
+
+### Limits of this phase
+
+The audit concentrated on the one subsystem Phase 20 added. Networking/TLS,
+packages, the clipboard and the logger were re-read for the bug classes found
+here and for the invariants above, but were not re-fuzzed. Physical hardware
+audio, device hot-plug, IOMMU-less DMA abuse by a hostile *device* (as opposed
+to a hostile guest program) and the remaining TLB paths were not tested.
+TigerOS is still not production-ready.
