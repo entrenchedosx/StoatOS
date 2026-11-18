@@ -1092,3 +1092,34 @@ ABI 1.2's `RECVFROM` has no capacity argument. It now refuses a non-null address
 receives the payload and reports no source. This is a deliberate compatibility constraint: the old entry point cannot
 be made safe for arbitrary direct callers, and the libc `recvfrom()` uses `RECVFROM2`. Call 118 is documented here as
 `GETCPU`, returning the logical CPU index that the kernel already implements.
+
+## ABI 1.16: the system audio mixer
+
+ABI minor version 16 adds calls 120–122, the device-independent audio output
+documented in [AUDIO.md](AUDIO.md). One format is accepted and reported:
+48 000 Hz, two channels, interleaved signed 16-bit.
+
+| Call | Number | Arguments | Result |
+| --- | ---: | --- | --- |
+| `AUDIO_INFO` | 120 | `buffer`, `length` | 32 on success, `EINVAL` unless `length` is exactly 32, `ENODEV` when no device is initialised |
+| `AUDIO_WRITE` | 121 | `samples`, `bytes` | bytes accepted, `EINVAL` for a zero length, a length above 16 KiB or a length that is not a multiple of 4, `ENODEV` without a device |
+| `AUDIO_CONTROL` | 122 | `volume`, `mute` | `volume \| mute << 8`, `EINVAL` for a volume above 100 or a mute above 1, `ENODEV` without a device |
+
+`AUDIO_INFO` fills a 32-byte record of eight little-endian `u32` fields:
+`present`, `rate`, `channels`, `volume`, `muted`, `queued_frames`,
+`played_frames`, `starved_frames`. The buffer is validated as a writable user
+range before anything is written, exactly like the other output calls.
+
+`AUDIO_WRITE` is a **short-write** call: it copies what fits in the 128 KiB
+mixer ring and returns that count. A player that gets a short count waits and
+writes the rest; the kernel never blocks, never sleeps and never allocates on
+this path, which is what makes it safe to drain from the timer tick.
+
+`AUDIO_CONTROL` treats `-1` (`u64::MAX`) as "leave this value unchanged", so the
+same call reads the state (pass `-1, -1`), sets the gain, sets mute, or does
+both. A non-zero volume clears mute, because turning the gain up while muted
+otherwise looks like a dead control. The result packs the state so one call can
+report both values.
+
+The `tiger-protocol` host test compares every call number in this table, the C
+header and the Rust constants, and `ABI_INFO` now reports minor version 16.

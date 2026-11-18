@@ -912,6 +912,12 @@ pub const DEMO_PROGRAMS: &[&str] = &[
     "httpget", "nettest",
 ];
 
+/// Programs shipped only in the image that has an audio device.
+/// `tone` is packed by `cargo xtask audiotest`, not into every image: a program
+/// that reports "no audio device" on every ordinary boot only costs initramfs
+/// budget, which is tight at 128 MiB.
+pub const AUDIO_PROGRAMS: &[&str] = &["tone"];
+
 /// Builds the demo programs for the default image. A host without the LLVM
 /// tools still builds an image, just without them.
 pub fn demo_programs() -> Result<Vec<(String, PathBuf)>> {

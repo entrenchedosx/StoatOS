@@ -13,6 +13,15 @@ accelerator run falls back to TCG because WHPX access is denied (0x80070005) in 
 session; current changes are **not verified on WHPX or physical hardware**.
 [VALIDATION.md](VALIDATION.md) records the exact configurations and evidence.
 
+## Audio (3.x)
+
+| Feature | Status | Evidence / limits |
+| --- | --- | --- |
+| AC'97 output driver (PCI probe, codec unmute, 32-descriptor bus-master ring, tick refill, idle stop) | WORKING, GUEST-VERIFIED | `cargo xtask audiotest --tcg --mem 512` (16/16): codec `0x83847600` found and unmuted, engine started, 48 000 frames played with one wait, 47 975 frames of continuous tone in the recording with no gap of 5 ms, rms 4019, 437.5 Hz measured for 440 Hz. QEMU `AC97` + `-audiodev wav` only; physical hardware untested (see [AUDIO.md](AUDIO.md)) |
+| System mixer, 64 KiB ring, software gain and mute | WORKING, GUEST-VERIFIED | ABI 1.16 calls 120-122; `tone` plays a 440 Hz tone that the emulator's WAV output records (see the row above); the ring holds 32 768 frames (682 ms) and the engine window 16 384 (341 ms) |
+| Panel output indicator and click-to-step volume | WORKING (visual, only where a codec exists) | `TaskbarHit::Volume`; not drawn at all on images without audio, so every other panel is unchanged |
+| Native players and further formats | NOT IMPLEMENTED | one Ring 3 player (`tone`); no WAV/MP3/Ogg decoding, no capture, no HDA/USB/virtio-snd, no resampling |
+
 ## Phase 2 native runtime (13 November 2026)
 
 See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader), libm (musl), advisory file locks (ABI 1.14), `mkstemp`/`pread` and friends, C++ exceptions/RTTI/unwinding, localized libc++ streams and Rust `std` are **WORKING** and guest-verified by `cargo xtask firefox-runtime` (136 checks). The genuine Mozilla SpiderMonkey shell is linked and **GUEST-VERIFIED** by `cargo xtask js` (26/26 checks, real WebAssembly execution/memory/trap, two launches with Baseline/Ion enabled). Firefox/Gecko is not ported.
@@ -273,7 +282,7 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 
 ## Not implemented (by design, for now)
 
-USB HID, networking, audio, SMP, ACPI beyond power-off, hardware graphics drivers,
+SMP, ACPI beyond power-off, hardware graphics drivers,
 a general kernel-thread API (only the filesystem worker can block), IOAPIC routing,
 some POSIX signals (and so `pthread_cancel`), job control (`SIGSTOP`/`SIGCONT`), per-thread signal masks, `sigpending`/`sigsuspend`, `select`,
 `pthread_kill`, `waitpid(-1)`, `exec` from a multithreaded process, process-shared synchronization, shared
