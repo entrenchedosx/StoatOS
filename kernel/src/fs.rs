@@ -115,6 +115,9 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
         .with_file("install", crate::installer::report_text)
         .with_file("block", crate::drivers::block::report_text)
         .with_file("usb", crate::drivers::xhci::report_text)
+        // The mixer state and the driver's counters, so an audio problem is
+        // inspectable from the guest (`cat /sys/audio`) without a debugger.
+        .with_file("audio", || alloc::format!("{}{}", crate::audio::summary(), crate::drivers::ac97::status_text()))
         .with_file("storage", || {
             let mut text = STORAGE_TEXT.expect("storage text").clone();
             text.push_str(&crate::drivers::virtio_blk::io_stats_text());
@@ -164,7 +167,8 @@ pub fn init(initramfs: Option<&[u8]>) -> usize {
     for (point, name) in vfs.mounts() {
         crate::log::info!("vfs", "mounted {name} at {point}");
     }
-    for path in ["/sys/acpi", "/sys/pci", "/sys/net", "/sys/install", "/sys/block", "/sys/usb", "/sys/interrupts", "/sys/cpu"] {
+    for path in ["/sys/acpi", "/sys/pci", "/sys/net", "/sys/install", "/sys/block", "/sys/usb", "/sys/audio", "/sys/interrupts", "/sys/cpu"]
+    {
         match vfs.read_file(path) {
             Ok(bytes) => crate::log::info!("sysfs", "{path}: {} bytes readable", bytes.len()),
             Err(error) => crate::log::error!("sysfs", "{path}: {error}"),

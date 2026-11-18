@@ -1,5 +1,6 @@
 //! Hardware drivers.
 
+pub mod ac97;
 pub mod ahci;
 pub mod block;
 pub mod dma;
