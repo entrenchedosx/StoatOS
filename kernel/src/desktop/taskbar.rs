@@ -61,6 +61,8 @@ pub enum TaskbarHit {
     Pin(usize),
     Window(WindowId),
     Tray,
+    /// The output volume indicator, present only when a sound device exists.
+    Volume,
 }
 
 /// Upper bound on taskbar buttons. The window server caps an isolated session
@@ -122,6 +124,11 @@ pub struct TaskbarState<'a> {
     pub uptime_secs: u64,
     pub wall_clock: Option<DateTime>,
     pub clock_24h: bool,
+    /// Sound is integrated into the panel only where a device is initialised,
+    /// so an image without audio hardware draws exactly the panel it always did.
+    pub audio: bool,
+    pub volume: u32,
+    pub muted: bool,
 }
 
 /// One pinned application in the dock.
@@ -283,7 +290,15 @@ impl Taskbar {
         if let Some((id, _)) = self.task_rects(windows).iter().find(|(_, r)| r.contains(p)) {
             return Some(TaskbarHit::Window(id));
         }
+        if crate::audio::present() && self.volume_button().contains(p) {
+            return Some(TaskbarHit::Volume);
+        }
         self.tray().contains(p).then_some(TaskbarHit::Tray)
+    }
+
+    /// The speaker indicator and its volume, immediately left of the clock.
+    pub fn volume_button(&self) -> Rect {
+        Rect::new(self.tray().x - 58, 0, 54, PANEL_HEIGHT)
     }
 
     /// Screen rectangle of the hit target (for hover damage).
@@ -291,6 +306,7 @@ impl Taskbar {
         match hit {
             TaskbarHit::Launcher => self.launcher_button(),
             TaskbarHit::Tray => self.tray(),
+            TaskbarHit::Volume => self.volume_button(),
             TaskbarHit::Pin(i) => self.pin_rect(windows, i),
             TaskbarHit::Window(id) => self.task_rects(windows).rect_of(id).unwrap_or_default(),
         }
@@ -584,6 +600,9 @@ impl Taskbar {
         if state.hover == Some(TaskbarHit::Tray) {
             c.fill_rounded_rect(self.tray().inset_xy(2, 3), 8, Color::WHITE.with_alpha(22));
         }
+        if state.hover == Some(TaskbarHit::Volume) {
+            c.fill_rounded_rect(self.volume_button().inset_xy(2, 3), 8, Color::WHITE.with_alpha(22));
+        }
         icons::draw_logo(&mut c, Rect::new(12, 6, 18, 18), theme);
         c.draw_text_in(Fonts::BODY_MEDIUM, Rect::new(40, 0, 110, PANEL_HEIGHT), Align::Left, "TigerOS", palette::TEXT);
         // The context: the application in front, or the desktop itself.
@@ -600,6 +619,21 @@ impl Taskbar {
             None => format!("Uptime {}", format_uptime(state.uptime_secs)),
         };
         c.draw_text_in(Fonts::SMALL, Rect::new(self.bar.w - 285, 0, 265, PANEL_HEIGHT), Align::Right, &text, palette::TEXT);
+        // Output level: three bars that fill with the gain, and the value. Only
+        // drawn when the machine has a sound device.
+        if state.audio {
+            let button = self.volume_button();
+            let level = if state.muted { 0 } else { state.volume };
+            for (index, height) in [4, 8, 12].into_iter().enumerate() {
+                let threshold = (index as u32 + 1) * 100 / 3;
+                let bar = Rect::new(button.x + 5 + index as i32 * 4, button.y + 22 - height, 3, height);
+                let color = if level >= threshold { palette::TEXT } else { Color::WHITE.with_alpha(46) };
+                c.fill_rounded_rect(bar, 1, color);
+            }
+            let label = if state.muted { String::from("mute") } else { format!("{}%", state.volume) };
+            let color = if state.muted { palette::TEXT_DIM } else { palette::TEXT };
+            c.draw_text_in(Fonts::SMALL, Rect::new(button.x + 20, 0, button.w - 20, PANEL_HEIGHT), Align::Left, &label, color);
+        }
     }
 }
 
