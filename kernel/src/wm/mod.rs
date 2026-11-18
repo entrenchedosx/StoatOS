@@ -1479,9 +1479,12 @@ impl WindowManager {
                 // because its own content is composited over that, not under.
                 self.note_content_change(index);
             }
-            if !self.windows[index].anim.is_identity() {
+            if self.windows[index].is_settling() {
                 // A moving or scaling window changes the backdrop it covers and
                 // uncovers, and its own body cannot be reused while it moves.
+                // Its lift and focus springs count: they tilt and light it, so
+                // the pixels under its neighbours keep changing until they
+                // come to rest.
                 self.invalidate_glass();
             }
         }

@@ -527,6 +527,14 @@ impl Window {
         }
     }
 
+    /// True while the window's own pixels are still changing: a geometry or
+    /// fade animation, or a lift or focus spring that is still settling after a
+    /// drag or a focus change. While it is, the windows under it sample pixels
+    /// that are not what their cached bodies hold.
+    pub fn is_settling(&self) -> bool {
+        !self.anim.is_identity() || !self.anim.lift.at_rest() || !self.anim.focus.at_rest()
+    }
+
     /// The scene under this window changed: its glass body is stale.
     pub fn bump_backdrop(&mut self) {
         self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
