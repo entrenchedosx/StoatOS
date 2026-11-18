@@ -3282,6 +3282,16 @@ fn audio_write_call(s: &Scheduler, buffer: u64, length: u64) -> Result<i64, i64>
     if !crate::audio::present() {
         return Err(-19);
     }
+    // Never fetch more than the ring can take (TIG-SEC-034): otherwise a caller
+    // that keeps writing to a full ring still pays a 16 KiB heap allocation and
+    // user copy per call, which an unprivileged process can force indefinitely.
+    // The answer is the short write the contract already gives; the mixer
+    // re-checks the space it actually has, so a race stays correct.
+    let room = (crate::audio::space() as u64) & !(crate::audio::FRAME_BYTES as u64 - 1);
+    if room == 0 {
+        return Ok(0);
+    }
+    let length = length.min(room);
     let samples = user_bytes(s, buffer, length)?;
     // A short write is the contract: the caller keeps the rest and tries again
     // once the device has drained some of the ring.
@@ -3292,16 +3302,16 @@ fn audio_control_call(volume: u64, mute: u64) -> Result<i64, i64> {
     if !crate::audio::present() {
         return Err(-19);
     }
+    // Validate both arguments before applying either: a refused call must leave
+    // the output exactly as it found it, not with half of the request applied
+    // (TIG-SEC-033).
+    if (volume != u64::MAX && volume > 100) || (mute != u64::MAX && mute > 1) {
+        return Err(-22);
+    }
     if volume != u64::MAX {
-        if volume > 100 {
-            return Err(-22);
-        }
         crate::audio::set_volume(volume as u32);
     }
     if mute != u64::MAX {
-        if mute > 1 {
-            return Err(-22);
-        }
         crate::audio::set_muted(mute == 1);
     }
     let state = (crate::audio::volume() | (crate::audio::muted() as u32) << 8) as i64;

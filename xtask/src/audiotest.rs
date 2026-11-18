@@ -271,6 +271,18 @@ pub fn run(opts: &Options) -> Result<()> {
     check("engine did not stall", !log.contains("PCM out halted"), String::new());
     check("no FIFO errors", !log.contains("PCM out FIFO error"), String::new());
 
+    // Adversarial use of the audio API: every hostile call the guest makes has
+    // to be refused cleanly, with the device state and the caller's buffer left
+    // alone. A kernel that faults on a bad pointer, or applies half a control
+    // request, shows up as a failing line or a missing summary.
+    let hostile_fail: Vec<&str> = log.lines().filter(|line| line.contains("tone: hostile") && line.contains(" FAIL ")).collect();
+    check("hostile audio calls were refused", hostile_fail.is_empty(), format!("{hostile_fail:?}"));
+    check(
+        "hostile audio summary reports no failures",
+        log.contains("tone: hostile done failures=0"),
+        log.lines().find(|line| line.contains("tone: hostile done")).unwrap_or("no summary line").to_string(),
+    );
+
     // The host-side proof: the emulator's recording contains the tone.
     let recording = std::fs::read(&wave_path).unwrap_or_default();
     let wave = parse_wave(&recording);
