@@ -73,6 +73,11 @@ pub struct LiquidParams {
     /// 255 draws the surface fully; less blends it into the backdrop, which is
     /// how a surface fades in without a flash.
     pub fade: u8,
+    /// Offset from buffer space to screen space, which is what the blur grid is
+    /// phased on. Zero when drawing straight to the screen; an offscreen glass
+    /// body passes the screen origin of that surface, so its cells line up with
+    /// the ones the screen would have used and its pixels are identical.
+    pub phase: (i32, i32),
 }
 
 impl LiquidParams {
@@ -293,7 +298,7 @@ fn sample(pixels: &[u32], stride: usize, readable: Rect, x16: i32, y16: i32) -> 
 /// plus the surface's own top-to-bottom lift.
 fn fill_row(grid: &[u32], info: &Grid, row: &mut [u32], y: i32, lift: i32) {
     let half = (1i32 << info.shift) / 2;
-    let v = ((y - half) << 8) >> info.shift;
+    let v = ((y - info.phase.1 - half) << 8) >> info.shift;
     let j = (v >> 8) - info.cy0;
     let fy = (v & 255) as u32;
     let j0 = j.clamp(0, info.gh as i32 - 1) as usize;
@@ -315,7 +320,7 @@ fn fill_row(grid: &[u32], info: &Grid, row: &mut [u32], y: i32, lift: i32) {
 #[inline]
 fn grid_color(row: &[u32], info: &Grid, x: i32) -> u32 {
     let half = (1i32 << info.shift) / 2;
-    let u = ((x - half) << 8) >> info.shift;
+    let u = ((x - info.phase.0 - half) << 8) >> info.shift;
     let i = (u >> 8) - info.cx0;
     let fx = (u & 255) as u32;
     let i0 = i.clamp(0, info.gw as i32 - 1) as usize;
@@ -390,7 +395,7 @@ fn fill_interior(out: &mut [u32], row: &[u32], info: &Grid, x0: i32) {
     let mask = (1i32 << shift) - 1;
     let last = info.gw - 1;
     for (k, px) in out.iter_mut().enumerate() {
-        let t = x0 + k as i32 - half;
+        let t = x0 + k as i32 - info.phase.0 - half;
         let i = ((t >> shift) - info.cx0) as usize;
         let f = ((t & mask) << (8 - shift)) as u32;
         *px = 0xFF00_0000 | lerp_packed(row[i], row[(i + 1).min(last)], f);
@@ -419,7 +424,7 @@ impl Canvas<'_> {
         let sdf = Sdf::new(shape, r);
         let pixels = self.raw_pixels();
         let grid_start = stage_stamp();
-        let Some(info) = build_grid(pixels, stride, dest, readable, &params.glass, scratch) else {
+        let Some(info) = build_grid(pixels, stride, dest, readable, &params.glass, scratch, params.phase) else {
             self.fallback_fill(rect, r, params);
             return;
         };
@@ -786,13 +791,90 @@ impl Canvas<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// Rendering a glass body into an offscreen copy of the backdrop and
+    /// blitting it back must reproduce exactly the pixels of rendering it
+    /// straight onto the canvas. That identity is what lets the compositor keep
+    /// a window's body between frames, so it is asserted rather than assumed,
+    /// including flush against the buffer edge where the lens clamps and where
+    /// the body's readable area is clipped the same way.
+    #[test]
+    fn offscreen_body_is_pixel_identical() {
+        use crate::canvas::Surface;
+        use crate::color::Color;
+        use crate::geom::Point;
+        const MARGIN: i32 = 32;
+        let params = LiquidParams {
+            glass: GlassParams {
+                shift: 2,
+                radius: 2,
+                passes: 2,
+                tint: Color::rgba(20, 26, 40, 150),
+                adapt: 72,
+                max_tint: 218,
+                saturation: 310,
+            },
+            lens: Lens { bezel: 14, depth: 6, dispersion: 28, clarity: 140 },
+            lift_top: 14,
+            lift_bottom: -4,
+            fade: 255,
+            phase: (0, 0),
+        };
+        for (fx, fy) in [(30, 20), (0, 0), (40, 0), (0, 30)] {
+            let mut scene = Surface::new(120, 90);
+            for (index, px) in scene.pixels_mut().iter_mut().enumerate() {
+                *px = 0xFF00_0000 | (index as u32).wrapping_mul(2_654_435_761) & 0x00FF_FFFF;
+            }
+            let shape = Rect::new(fx, fy, 80 - fx / 2, 60 - fy / 2);
+            let bounds = scene.bounds();
+
+            let mut direct = scene.clone();
+            let mut scratch = GlassScratch::new();
+            direct.canvas().liquid(shape, 10, &params, &mut scratch, bounds);
+
+            // This mirrors `wm::window::glass_region`: the body covers the frame
+            // plus the lens margin, and its phase is its own screen origin, so
+            // its blur cells land exactly where the screen's do.
+            let region = shape.outset(MARGIN);
+            let on_screen = region.intersection(&bounds);
+            let mut body = Surface::new(region.w, region.h);
+            let place = Point::new(on_screen.x - region.x, on_screen.y - region.y);
+            assert!(scene.canvas().copy_out_rect(on_screen, &mut body, place));
+            let local = Rect::new(shape.x - region.x, shape.y - region.y, shape.w, shape.h);
+            let (got, want) =
+                (body.pixels()[(local.y * region.w + local.x) as usize], scene.pixels()[(shape.y * scene.width() + shape.x) as usize]);
+            assert_eq!(got, want, "copy at local {local:?} of region {region:?} for {fx},{fy}");
+            let (source, want) = (on_screen.y * scene.width() + on_screen.x, body.pixels()[(place.y * region.w + place.x) as usize]);
+            let (got, want) = (want, scene.pixels()[source as usize]);
+            assert_eq!(got, want, "copy at place {place:?} of region {region:?}");
+            let read = on_screen.translate(-region.x, -region.y);
+            let body_params = LiquidParams { phase: (region.x, region.y), ..params };
+            let mut body_canvas = body.canvas();
+            let mut body_scratch = GlassScratch::new();
+            body_canvas.liquid(local, 10, &body_params, &mut body_scratch, read);
+
+            let mut cached = scene.clone();
+            cached.canvas().blit_opaque(&body, local, shape.origin());
+            let (a, b) = (direct.pixels(), cached.pixels());
+            if let Some(i) = (0..a.len()).find(|&i| a[i] != b[i]) {
+                let (x, y) = (i as i32 % direct.width(), i as i32 / direct.width());
+                let count = (0..a.len()).filter(|&i| a[i] != b[i]).count();
+                let body_px = body.pixels()[((y - region.y) * region.w + (x - region.x)) as usize];
+                let scene_px = scene.pixels()[(y * scene.width() + x) as usize];
+                panic!(
+                    "offscreen body differs at {fx},{fy}: first px ({x},{y}) direct {:08x} cached {:08x} body {:08x} scene {:08x}, {count} differ",
+                    a[i], b[i], body_px, scene_px
+                );
+            }
+        }
+    }
+
     use super::*;
     use crate::canvas::Surface;
 
     const GLASS: GlassParams =
         GlassParams { shift: 2, radius: 2, passes: 2, tint: Color::rgba(0, 0, 0, 0), adapt: 0, max_tint: 0, saturation: 256 };
     const LENS: Lens = Lens { bezel: 14, depth: 6, dispersion: 0, clarity: 255 };
-    const PARAMS: LiquidParams = LiquidParams { glass: GLASS, lens: LENS, lift_top: 0, lift_bottom: 0, fade: 255 };
+    const PARAMS: LiquidParams = LiquidParams { glass: GLASS, lens: LENS, lift_top: 0, lift_bottom: 0, fade: 255, phase: (0, 0) };
 
     /// A backdrop of vertical stripes so lensing is easy to see.
     fn stripes(w: i32, h: i32) -> Surface {

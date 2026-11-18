@@ -129,6 +129,10 @@ pub(crate) struct Grid {
     pub cy0: i32,
     pub gw: usize,
     pub gh: usize,
+    /// Offset from buffer space to the space the cells are phased on. Zero when
+    /// drawing straight to the screen; an offscreen glass body passes its own
+    /// origin, so it blurs exactly the cells the screen would.
+    pub phase: (i32, i32),
 }
 
 /// Samples the backdrop below `dest` into a coarse grid, blurs it and applies
@@ -141,17 +145,19 @@ pub(crate) fn build_grid(
     readable: Rect,
     params: &GlassParams,
     scratch: &mut GlassScratch,
+    phase: (i32, i32),
 ) -> Option<Grid> {
     let reach_cells = params.radius * params.passes as i32 + 1;
+    let (px, py) = phase;
 
     // Pick the finest grid that fits the memory cap.
     let mut shift = params.shift;
     let (mut cx0, mut cy0, mut gw, mut gh);
     loop {
-        cx0 = (dest.x >> shift) - reach_cells;
-        cy0 = (dest.y >> shift) - reach_cells;
-        let cx1 = ((dest.right() - 1) >> shift) + reach_cells + 1;
-        let cy1 = ((dest.bottom() - 1) >> shift) + reach_cells + 1;
+        cx0 = ((dest.x - px) >> shift) - reach_cells;
+        cy0 = ((dest.y - py) >> shift) - reach_cells;
+        let cx1 = ((dest.right() - 1 - px) >> shift) + reach_cells + 1;
+        let cy1 = ((dest.bottom() - 1 - py) >> shift) + reach_cells + 1;
         gw = (cx1 - cx0) as usize;
         gh = (cy1 - cy0) as usize;
         if gw * gh <= MAX_CELLS || shift >= 6 {
@@ -166,11 +172,11 @@ pub(crate) fn build_grid(
     // 1. Average the backdrop into cells (every second pixel).
     let step = 2;
     for gy in 0..gh {
-        let py0 = ((cy0 + gy as i32) << shift).clamp(readable.y, readable.bottom() - 1);
-        let py1 = (((cy0 + gy as i32 + 1) << shift) - 1).clamp(py0, readable.bottom() - 1);
+        let py0 = (((cy0 + gy as i32) << shift) + py).clamp(readable.y, readable.bottom() - 1);
+        let py1 = ((((cy0 + gy as i32 + 1) << shift) - 1) + py).clamp(py0, readable.bottom() - 1);
         for gx in 0..gw {
-            let px0 = ((cx0 + gx as i32) << shift).clamp(readable.x, readable.right() - 1);
-            let px1 = (((cx0 + gx as i32 + 1) << shift) - 1).clamp(px0, readable.right() - 1);
+            let px0 = (((cx0 + gx as i32) << shift) + px).clamp(readable.x, readable.right() - 1);
+            let px1 = ((((cx0 + gx as i32 + 1) << shift) - 1) + px).clamp(px0, readable.right() - 1);
             let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
             let mut y = py0;
             while y <= py1 {
@@ -206,7 +212,7 @@ pub(crate) fn build_grid(
         let (r, g, b) = treat(r, g, b, params, 255);
         *cell_color = pack(r, g, b);
     }
-    Some(Grid { shift, cx0, cy0, gw, gh })
+    Some(Grid { shift, cx0, cy0, gw, gh, phase })
 }
 
 /// Saturation and luminance-adaptive tint of one colour. `clarity` (0-255)
@@ -278,7 +284,8 @@ impl Canvas<'_> {
         }
         let shape = rect.translate(origin.x, origin.y);
         let pixels = self.raw_pixels();
-        let Some(Grid { shift, cx0, cy0, gw, gh }) = build_grid(pixels, stride, dest, readable, params, scratch) else {
+        // Straight onto the buffer, so the cells are phased on its own origin.
+        let Some(Grid { shift, cx0, cy0, gw, gh, .. }) = build_grid(pixels, stride, dest, readable, params, scratch, (0, 0)) else {
             return;
         };
         let cell = 1i32 << shift;

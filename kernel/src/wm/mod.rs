@@ -239,6 +239,23 @@ impl WindowManager {
         self.damage.add(rect.intersection(&self.screen));
     }
 
+    /// Every window's cached glass is stale: the scene behind all of them
+    /// changed (wallpaper, icons, z-order, a window appeared or disappeared).
+    pub fn invalidate_glass(&mut self) {
+        for w in &mut self.windows {
+            w.bump_backdrop();
+        }
+    }
+
+    /// The pixels of the window at `index` changed, so every window above it
+    /// now samples a different backdrop. The window itself is not affected:
+    /// its own content is composited over its glass, not under it.
+    fn note_content_change(&mut self, index: usize) {
+        for above in &mut self.windows[index + 1..] {
+            above.bump_backdrop();
+        }
+    }
+
     /// Test-only: makes the next native window attachment fail exactly as a
     /// refused window or surface allocation would.
     #[cfg(feature = "fault-test-gui-attach")]
@@ -325,6 +342,7 @@ impl WindowManager {
         window.anim.open(self.reduce_motion);
         self.windows.push(window);
         self.tasks_changed = true;
+        self.invalidate_glass();
         self.focus_window(id, env);
         id
     }
@@ -340,6 +358,7 @@ impl WindowManager {
             self.cancel_external_drag(env);
         }
         let window = self.windows.remove(index);
+        self.invalidate_glass();
         self.tasks_changed = true;
         crate::log::info!("wm", "close window {id} \"{}\"", window.title);
         let extent = window.paint_extent();
@@ -439,6 +458,8 @@ impl WindowManager {
     /// the pointer, which must stay with the pointer).
     fn place_with(&mut self, id: WindowId, frame: Rect, state: WindowState, snap: Option<SnapSide>, animate: bool, env: &mut Env) -> bool {
         let Some(index) = self.index_of(id) else { return false };
+        // Where a window sits decides what it refracts and what it hides.
+        self.invalidate_glass();
         let reduced = self.reduce_motion;
         let window = &mut self.windows[index];
         let old_extent = window.paint_extent();
@@ -646,6 +667,8 @@ impl WindowManager {
         if index + 1 != self.windows.len() {
             let w = self.windows.remove(index);
             self.windows.push(w);
+            // The stack order changed: every backdrop changed with it.
+            self.invalidate_glass();
         }
         let extent = self.windows.last().map(|w| w.paint_extent());
         if let Some(extent) = extent {
@@ -1341,6 +1364,9 @@ impl WindowManager {
         let new = w.paint_extent();
         self.damage(old);
         self.damage(new);
+        // A dragged window refracts a different part of the scene each frame,
+        // and every window above it sees different pixels.
+        self.invalidate_glass();
     }
 
     fn resize_window(&mut self, id: WindowId, edges: Edges, start_pointer: Point, start: Rect, p: Point, env: &mut Env) {
@@ -1371,6 +1397,7 @@ impl WindowManager {
         }
         let old_extent = self.windows[i].paint_extent();
         let resized = self.windows[i].set_frame(new);
+        self.invalidate_glass();
         let new_extent = self.windows[i].paint_extent();
         let client = self.windows[i].client_rect().size();
         self.damage(old_extent);
@@ -1439,13 +1466,24 @@ impl WindowManager {
         }
 
         let mut rects = Vec::new();
-        for w in &mut self.windows {
-            if w.is_minimized() {
+        for index in 0..self.windows.len() {
+            if self.windows[index].is_minimized() {
                 continue;
             }
-            let (client, frame) = w.render(env.theme, env.settings, env.now_ms);
+            let (client, frame) = self.windows[index].render(env.theme, env.settings, env.now_ms);
             rects.extend(client);
             rects.extend(frame);
+            if client.is_some() || frame.is_some() {
+                // This window's pixels changed: every window above it now
+                // samples a different backdrop. It keeps its own glass body,
+                // because its own content is composited over that, not under.
+                self.note_content_change(index);
+            }
+            if !self.windows[index].anim.is_identity() {
+                // A moving or scaling window changes the backdrop it covers and
+                // uncovers, and its own body cannot be reused while it moves.
+                self.invalidate_glass();
+            }
         }
         for r in rects {
             self.damage(r);
@@ -1465,27 +1503,32 @@ impl WindowManager {
     }
 
     /// Composites all windows into `canvas`, limited to `clip`.
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
-        for (index, w) in self.windows.iter().enumerate() {
-            if !w.is_minimized() {
-                // What the windows above leave of this one (geometry only: see
-                // `occlusion`), so the glass and the pixels nobody can see are not drawn.
-                let mut above = [(Rect::new(0, 0, 0, 0), false); occlusion::MAX_CANDIDATES];
-                let mut n = 0;
-                for upper in &self.windows[index + 1..] {
-                    if let Some(hole) = upper.occluder()
-                        && n < above.len()
-                    {
-                        above[n] = hole;
-                        n += 1;
-                    }
-                }
-                w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::from_candidates(&above[..n]));
+    pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
+        for index in 0..self.windows.len() {
+            if self.windows[index].is_minimized() {
+                continue;
             }
+            // What the windows above leave of this one (geometry only: see
+            // `occlusion`), so the glass and the pixels nobody can see are not drawn.
+            let mut above = [(Rect::new(0, 0, 0, 0), false); occlusion::MAX_CANDIDATES];
+            let mut n = 0;
+            for upper in &self.windows[index + 1..] {
+                if let Some(hole) = upper.occluder()
+                    && n < above.len()
+                {
+                    above[n] = hole;
+                    n += 1;
+                }
+            }
+            let occlusion = occlusion::Occlusion::from_candidates(&above[..n]);
+            let clock = self.clock_ms;
+            let w = &mut self.windows[index];
+            w.ensure_glass_cache();
+            w.paint(canvas, clip, theme, clock, &occlusion);
         }
         // A window travelling to or from the dock stays in front of the others
         // for the whole trip, whichever window took focus when it left.
-        for w in &self.windows {
+        for w in &mut self.windows {
             if w.is_minimized() && w.is_drawn() {
                 w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE);
             }
