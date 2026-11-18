@@ -725,3 +725,79 @@ test), `cargo xtask ctest --tcg --mem 1024` 63/63, `cargo xtask smoke02 --tcg
   on close) so restoring it is instant.
 - The A/B is one pairing of three runs, not a distribution study; QEMU TCG drifts
   between campaigns, which is why only same-campaign pairs are reported.
+
+## Phase 17 — dragging measured, and a staleness hole closed
+
+Phase 16 left the desktop at a 40 ms frame in QEMU TCG with glass at 2.3 ms.
+This phase set out to find what a *drag* costs, whether any of it is cache
+misses that can be avoided, and whether the shell's own glass can be kept too.
+
+### Dragging, measured for the first time
+
+The perf harness now carries a window in a loop for about a second and reports
+the desktop's own frame means for that phase alone
+(`cargo xtask perf`, "window drag" lines):
+
+| drag phase | A: invalidate all (Phase 16) | B: invalidate only windows crossed |
+|---|---:|---:|
+| frame mean, median of 2 s windows | 161.1 ms | 150.7 ms |
+| worst frame, median | 295.9 ms | 277.8 ms |
+| glass pieces reused in the phase | 982 | 974 |
+| glass `liquid` calls, whole session | 3569 | 3891 |
+
+A drag frame is 150-160 ms, roughly four times a settled frame, and the split
+says why: paint is ~60 ms of it (windows 49.4, chrome 7.2, backdrop 3.0) and the
+rest is presenting the area the window swept. At 6-7 frames per second the
+pointer moves the window ~200 px between frames, so every frame repaints and
+resents *two* window-sized areas — the one it left and the one it arrived in.
+That area is genuinely changed; no cache can avoid it. The damage is not
+excessive: it is the union of the old and new extents, which is what must be
+repaired to avoid trails.
+
+Making invalidation precise (bumping only the windows whose sampling region the
+moved window crossed) changed the drag mean by 6 %, which is inside this
+emulator's run-to-run spread, and the cache-reuse count did not move at all: a
+crossed window's strip is repainted either way, and the strip is a small part of
+a swept-area frame. **The precise rule was implemented, measured, and reverted**;
+the blanket rule costs nothing measurable and is one line instead of a region
+query. The finding is the useful part: drag cost is dominated by the physics of
+the sweep, not by wasted glass, so the way to a smooth drag is a faster frame
+(which shrinks the sweep per frame), not a smarter cache.
+
+### A staleness hole in the Phase 16 cache
+
+`WindowAnim::is_identity()` covers scale, rise, geometry, morph and fade — but
+not the `lift` spring (drag elevation) or the `focus` spring. Both change the
+window's own pixels after a drag release or a focus change. Windows *under* a
+settling window kept bodies built from its mid-animation pixels, so their glass
+could show a reflection of where the window used to be for the ~200 ms the
+springs take to settle. The compositor now treats a window as settling while
+either spring moves, and invalidates glass for those frames; a body is rebuilt
+from the current scene, and a rebuilt body is bit-identical to the direct
+render, so this changes freshness only, never pixels.
+
+### Shell glass: investigated and rejected
+
+The panel and dock run a full `liquid` pass on every repaint that touches them
+(`desktop/taskbar.rs`), and chrome is 4.4-7.6 ms per painted frame — the second
+largest term after window content. Caching those two bodies was implemented with
+the same machinery as the window cache (bounded surface, `copy_out_rect`,
+`render_body`, blit, direct fallback, epoch). It was **reverted before
+shipping** because its invalidation cannot be made both simple and correct: the
+shell's glass samples the canvas *around* it, and that backdrop legitimately
+contains window shadows (which reach up under the panel and down under frames)
+and any window dragged over the dock. The shell's own content damages the same
+rectangles, so a damage-based epoch cannot separate "the dock's clock changed"
+from "a window moved under the dock" without tagging every damage source. A
+wallpaper-only epoch would have left stale glass over a window dragged onto the
+dock — the exact failure the phase forbids. The honest conclusion is that the
+shell needs the same treatment as windows (per-surface geometry keys plus a
+backdrop epoch that knows which windows overlap it), not a shortcut.
+
+### What this phase did not change
+
+Content blending (8.8-11.6 ms) and shadows (4.7-7.9 ms) were profiled but not
+optimised: the inner loops are already span-based and constant-opacity, and the
+remaining opportunity is fusing the material write with the content blend, which
+risks the compositing order for a gain that has to be measured before it is
+believed. Frame pacing, input handling and the security posture are untouched.
