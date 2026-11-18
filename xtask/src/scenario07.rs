@@ -167,6 +167,15 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
 
+    // 0. `run` starts an ELF program through the native fork+exec launcher.
+    type_command(
+        &mut d,
+        terminal,
+        "run hello world",
+        "the Terminal launches a child through fork+exec",
+        "via fork+exec launcher: /bin/c-hello.elf",
+    )?;
+
     // 1. Nothing is installed yet, and no broken package changes that.
     type_command(&mut d, terminal, "apps", "a fresh system has no installed applications", "apps: 0 installed, 0 incomplete")?;
     for (name, why) in [

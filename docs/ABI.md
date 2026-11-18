@@ -358,7 +358,7 @@ returns `-32` (`EPIPE`; `SIGPIPE` is defined but not generated). Reading standar
 delivers input with `SEND_INPUT` (29); it never reports end of file.
 
 `FCNTL`: `F_DUPFD (0)` duplicates to a number of at least `argument`; `F_GETFD`/`F_SETFD (1, 2)` read and
-set `FD_CLOEXEC` (recorded and reported, but there is no exec for it to act on); `F_GETFL`/`F_SETFL (3, 4)`
+set `FD_CLOEXEC` (`execve` closes a descriptor that carries it when the new image commits); `F_GETFL`/`F_SETFL (3, 4)`
 read the flags and change `O_APPEND` and `O_NONBLOCK`. Anything else is `-22`.
 
 ### SPAWNV
@@ -378,7 +378,7 @@ Failures: `-2` no such file, `-21` a directory, `-8` not a loadable executable, 
 `-9` a mapping that names a closed descriptor, `-22` a malformed request or a repeated child number, `-12`
 out of memory or no free process slot. `WAIT` (13) collects the status as before. The old `SPAWN` (9) is
 unchanged: the child gets `argv[0] = path`, an empty environment and fresh console descriptors. ABI 1.8
-adds `fork`; `exec` and `waitpid(-1)` remain unavailable.
+adds `fork`. `execve` arrived in ABI 1.10 and `WAIT4` with any-child support (`waitpid(-1)`, `WNOHANG`) in ABI 1.13.
 
 ### Initial stack
 
@@ -632,8 +632,9 @@ not COW and remains visible to both.
 `FORK` is accepted only from a single-threaded process leader; a process with
 live siblings, or a non-leader thread, gets `EAGAIN`. It also returns `EAGAIN`
 when no process slot is free and `ENOMEM` when the address-space or descriptor
-copy cannot be allocated. There is no `vfork`, `clone` or `waitpid(-1)`; `execve`
-arrived in ABI 1.10. `waitpid(pid, ...)` collects the child and reports the
+copy cannot be allocated. ABI 1.8 itself has no `vfork` or `clone`, and no
+any-child wait; `execve` arrived in ABI 1.10 and `waitpid(-1)`/`WNOHANG` with
+`WAIT4` in ABI 1.13. `waitpid(pid, ...)` collects the child and reports the
 ordinary exit status. Feature bit 16 is
 `PROCESS_FORK`; `ABI_INFO` reports 1.8 and `0x1ffff` at this level. Guest check:
 `forktest` (parent/child return values, COW heap and global isolation, shared
@@ -675,6 +676,16 @@ and shutdown EOF).
 is refused with `EINVAL` rather than silently ignored, because `exec` keeps the
 existing descriptor table. `cwd_len = 0` keeps the current working directory.
 
+`EXECVE` and `SPAWNV` use one parser for the wire block (`parse_spawn_request` in
+`process/posix.rs`), so a malformed block cannot mean different things to the two
+calls. An empty argument vector (`argc = 0`, `argv_len = 0`, `argv_ptr` may be
+null) is accepted for `EXECVE`: the initial stack is laid out with `argc = 0` and
+`argv[0] = NULL`, as Linux allows. `SPAWNV` still requires at least one argument.
+The libc wrappers bound the vectors at 256 arguments, 128 environment entries and
+32 KiB in total before allocating; `execvp`/`execvpe` search `PATH` (default
+`/bin:/home/tiger/bin`) for a name without `/`, while `execv`/`execve` use the path
+as written. There is no shebang interpreter and no `fexecve`.
+
 On success the call does not return: the process image is replaced and execution
 starts at the new entry point with a fresh System V initial stack. The process
 keeps its PID, TID, parent, identity and window. It keeps every descriptor except
@@ -686,6 +697,12 @@ shares, the mapping table, static TLS and the thread pointer are replaced, so th
 new image starts with no inherited address space; shared-memory and shared-file
 mappings of the old image are released.
 
+TigerOS files carry no mode bits: executable access is decided by ELF validation,
+not by an `x` bit, and there is no `setuid`/`setgid` or capability gain on exec. A
+process that already holds launcher capabilities keeps them across exec, exactly
+as POSIX keeps credentials; an installed application starts with none. This is a
+documented property, not an authentication policy.
+
 A failed `EXECVE` returns to the caller and leaves it running unchanged:
 `ENOENT` for a missing path, `ENOEXEC` for a file that is not a loadable ELF64
 image, `EISDIR` for a directory, `E2BIG` for an argv/env block above the ABI
@@ -696,9 +713,14 @@ does not pretend to do so. The replaced address space is freed by the desktop's
 housekeeping pass, after the CPU has left it, so a page table that is still the
 active CR3 is never freed underneath a running task.
 
-Feature bit 18 is `PROCESS_EXEC`. Guest check: `execve` (`exectest`+
-`execchild`: image replacement, argv, environment, inherited descriptor,
-close-on-exec, exit status through `waitpid`, `ENOENT` and `ENOEXEC` failures).
+Feature bit 18 is `PROCESS_EXEC`. Guest checks: `execve` (`exectest`,
+`execchild`, `execprobe`, `execthreads`, `orphantest`, `execrun`): image
+replacement, PID preservation, argv and environment, the empty argument list,
+`execl`/`execle`/`execvp` PATH search/`execvpe`, pipe/eventfd/timerfd/socket
+inheritance, `FD_CLOEXEC`, failed-exec descriptor and memory preservation,
+`ENOENT`/`ENOEXEC`/`EISDIR`/`EFAULT`/`EINVAL`/`E2BIG` failures, twelve malformed
+ELF images, four concurrent children, parent-exit-before-child, the `EAGAIN`
+refusal for a multithreaded process, and the native fork+exec launcher.
 
 ### `SENDMSG` (104) / `RECVMSG` (105)
 

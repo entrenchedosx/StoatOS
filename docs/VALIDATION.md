@@ -1787,3 +1787,62 @@ serial; every failure below is retained rather than overwritten.
 The C-test initramfs is 3345 KiB. It is declared a large validation fixture
 (`LARGE_PAYLOAD_OK` in `xtask/src/ctest.rs`) and booted at 1024 MiB; the 128 MiB
 product budget is unchanged and was re-measured by `bootlimit`.
+
+## Phase 24 native process execution (18 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, serial captured. Runs were serial. Every first
+failure is retained; no assertion was loosened to make a run pass.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask ctest --tcg --mem 1024` | **PASS**, 65/65 checks, two boots | `build/validation/phase24-ctest-final2.log`, `build/ctest/boot1-serial.log`, `build/ctest/boot2-serial.log` |
+| `execve` guest check | **PASS**: image replacement, PID preservation, argv/environment, empty `argv` (`argc=0`), pipe/eventfd/timerfd/socket inheritance, `FD_CLOEXEC`, failed-exec memory and descriptor preservation, 12 malformed ELF images, raw `EFAULT`/`EINVAL`/`E2BIG`/`EISDIR`, four concurrent children reaped by PID, 96 exec/failed-exec rounds with frames returned | `build/ctest/boot1-serial.log` (`ctest: PASS execve`) |
+| `exec-launcher` guest check | **PASS**: `execrun` forks, execs a different image with forwarded argv/environment, waits, forwards status 9, and reports a missing program as 127 | `build/ctest/boot1-serial.log` (`ctest: PASS exec-launcher`) |
+| `exec-threads` guest check | **PASS**: exec in a process with a live sibling is refused `EAGAIN`; memory, the sibling thread and its pipe are intact and joinable | `build/ctest/boot1-serial.log` (`ctest: PASS exec-threads`) |
+| `exec-ipc` guest check | **PASS**: 8 structured round trips between the parent and a genuine image launched by `fork`+`execve`, over a socketpair inherited as descriptor 3; child exits 7 and is reaped | `build/ctest/boot1-serial.log` (`ctest: PASS exec-ipc`) |
+| `orphan-exec` guest check | **PASS**: the parent exits first; the reparented child still execs `/bin/c-hello.elf` and its output is captured | `build/ctest/boot1-serial.log` |
+| `cargo xtask firefox-runtime --tcg --mem 1024` | **PASS**, 144 checks, 0 failures | `build/validation/phase24-runtime.log`, `build/firefox-runtime/serial.log` |
+| `cargo xtask smoke02 --tcg --mem 1024` | **PASS**, 150 checks, 0 failed, two boots | `build/validation/phase24-smoke02.log` |
+| `cargo xtask apps --tcg --mem 512` | **PASS**, 53 checks, 0 failed; includes "the Terminal launches a child through fork+exec" | `build/validation/phase24-apps3.log` |
+| `cargo xtask interactions --tcg --mem 1024` | **PASS**, 114 checks, 0 failed | `build/validation/phase24-interactions.log` |
+| `cargo xtask ux --tcg --mem 1024` | **PASS**, 135 checks, 0 failed | `build/validation/phase24-ux.log` |
+| `cargo xtask gui-fault --tcg --mem 1024` | **PASS**, 47 checks, 0 failed | `build/validation/phase24-gui-fault.log` |
+| `cargo xtask audiotest --tcg --mem 1024` | **PASS**, 19 checks, 0 failures; recorded 437.5 Hz for the requested 440 Hz | `build/validation/phase24-audiotest.log` |
+| `cargo xtask nettest --tcg --mem 512` | **PASS**, 8/8: ICMP, UDP, TCP/HTTP, host resolver, malformed RECVFROM2 record | `build/validation/phase24-nettest.log` |
+| `cargo xtask dnstest --tcg --mem 512` | **PASS**, 29/29: all 12 scripted names, retries, cache, bounded `ETIMEDOUT`, fixture-side query counts | `build/validation/phase24-dnstest-512.log` |
+| `cargo xtask dnstest --tcg` (128 MiB) | **FAIL**: 28/29. Limine prints `PANIC: High memory allocator: Out of memory` loading the initramfs before kernel entry, so the guest prints nothing. Reproduced twice (`phase24-dnstest.log`, `phase24-dnstest-128b.log`); VGA capture `build/validation/dns-screen.png`. The 128 MiB + virtio-net + 16 MiB data disk hole is now smaller than the 5845 KiB payload (Phase 22: 5820 KiB fit). The product boot path at 128 MiB still passes `bootlimit`; this fixture should be run at 512 MiB until the payload margin is recovered. | `phase24-dnstest-128b.log` |
+| `cargo xtask bootlimit --tcg` | **PASS**, 7/7: product initramfs 2599 KiB boots at 128 MiB, the 2816 KiB budget boots, 7600 KiB does not and boots at 512 MiB, damaged member skipped | `build/validation/phase24-bootlimit.log` |
+| `cargo xtask lint` | **PASS**: formatting, host crates, kernel, legacy desktop, userspace; Clippy `-D warnings` clean | `build/validation/phase24-lint.log` |
+| `cargo test --workspace --exclude tiger-kernel` | **PASS**, 0 failures | `build/validation/phase24-host-tests.log` |
+
+### First failures and fixes
+
+* `build/ctest-failed-1795036220`: the malformed-image fixture mutated program
+  header 0, which is `PT_PHDR` in the real `c-hello.elf`; those mutations left a
+  valid image and one "malformed" child actually ran. `orphantest` also passed a
+  bare `argv[0]`, so the expected output did not match. Fixed by locating the
+  first `PT_LOAD` header, appending a real `PT_INTERP` header, and passing the
+  executable path as `argv[0]`.
+* `build/ctest-failed-1795036646`: `execipc` duplicated its socket end onto
+  descriptor 3, then closed the original `pair[0]`; when `socketpair` had returned
+  descriptor 3 for that other end, the close destroyed the copy. Fixed by not
+  closing a descriptor that `dup2` had just replaced.
+
+### What was not verified in this phase
+
+* `PT_INTERP`/shebang execution: always refused. Dynamically linked executables
+  run only through their in-process loader, never through a kernel interpreter.
+* `fexecve`, `posix_spawn` PATH search (`posix_spawnp` currently aliases
+  `posix_spawn`), and `system`/`popen`.
+* exec from a process with live sibling threads: refused `EAGAIN`, not
+  implemented; no silent thread destruction.
+* Shared-memory descriptors across exec are not separately asserted; the
+  descriptor path is the tested pipe/eventfd/timerfd/socket path, and `ff-ipc`
+  covers shared memory between SPAWNV processes.
+* Physical hardware, general SMP correctness, the remaining TIG-SEC-002 cases
+  and any Gecko/NSS/Necko/XPCOM execution.
+
+The apps image is 3295 KiB and is a documented large validation fixture, not the
+product image. Its run used the temporary `LARGE_PAYLOAD_OK` override that prior
+phases used, and the override was reverted before commit. The product budget was
+not changed.

@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <spawn.h>
+#include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -307,20 +308,56 @@ pid_t fork(void)
  * mask. The kernel refuses the call for a multi-threaded process (EAGAIN) and
  * for a request that carries a descriptor map (EINVAL). Nothing here returns on
  * success.
+ *
+ * The vector is bounded here as well as in the kernel: counting all strings
+ * before allocating keeps a corrupt or hostile `argv` from turning into a
+ * multi-megabyte malloc that can only end in ENOMEM. A null `argv` is the empty
+ * vector (POSIX allows an empty argument list; the kernel lays out argc = 0).
  */
-static size_t count_strings(char *const vector[], size_t *bytes);
+#define EXEC_MAX_ARGS 256
+#define EXEC_MAX_ENV 128
+#define EXEC_MAX_BYTES 32768
+
+static size_t exec_count_strings(char *const vector[], size_t limit, size_t *bytes)
+{
+    *bytes = 0;
+    if (!vector) {
+        return 0;
+    }
+    size_t count = 0;
+    for (; vector[count]; count++) {
+        if (count >= limit) {
+            errno = E2BIG;
+            return (size_t)-1;
+        }
+        size_t length = strlen(vector[count]);
+        if (length >= EXEC_MAX_BYTES || *bytes > EXEC_MAX_BYTES - (length + 1)) {
+            errno = E2BIG;
+            return (size_t)-1;
+        }
+        *bytes += length + 1;
+    }
+    return count;
+}
 static char *pack_strings(char *const vector[], size_t count, char *out);
 
 static int tiger_exec(const char *path, char *const argv[], char *const envp[], const char *cwd)
 {
-    if (!path || !argv) {
-        errno = EINVAL;
+    if (!path || !*path) {
+        errno = ENOENT;
         return -1;
     }
     size_t arg_bytes, env_bytes;
-    size_t argc = count_strings(argv, &arg_bytes), envc = count_strings(envp, &env_bytes);
-    if (argc == 0) {
-        errno = EINVAL;
+    size_t argc = exec_count_strings(argv, EXEC_MAX_ARGS, &arg_bytes);
+    if (argc == (size_t)-1) {
+        return -1;
+    }
+    size_t envc = exec_count_strings(envp, EXEC_MAX_ENV, &env_bytes);
+    if (envc == (size_t)-1) {
+        return -1;
+    }
+    if (arg_bytes + env_bytes > EXEC_MAX_BYTES) {
+        errno = E2BIG;
         return -1;
     }
     char *blocks = malloc(arg_bytes + env_bytes + 1);
@@ -360,12 +397,136 @@ int execve(const char *path, char *const argv[], char *const envp[])
     return tiger_exec(path, argv, envp ? envp : environ, NULL);
 }
 
-/* There is no PATH search: `file` is used as written, which is also what an
- * absolute path needs. A bare name is attempted relative to the working
- * directory, and ENOENT is reported if it does not exist. */
+/* The PATH value used by a search: the supplied environment's, or this
+ * process's own when no environment was supplied. */
+static const char *environment_path(char *const envp[])
+{
+    if (envp) {
+        for (char *const *entry = envp; *entry; entry++) {
+            if (strncmp(*entry, "PATH=", 5) == 0) {
+                return *entry + 5;
+            }
+        }
+    }
+    return getenv("PATH");
+}
+
+/* POSIX PATH search for a name without '/'. An empty element means the current
+ * directory. Search failures that mean "not this entry" (ENOENT, ENOTDIR,
+ * ENOEXEC) move to the next one; EACCES is remembered and reported only if
+ * nothing runs; anything else is a real failure and stops the search. */
+static int exec_search_path(const char *file, char *const argv[], char *const envp[])
+{
+    if (!file || !*file) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (strchr(file, '/')) {
+        return tiger_exec(file, argv, envp, NULL);
+    }
+    const char *path = environment_path(envp);
+    if (!path) {
+        path = "/bin:/home/tiger/bin";
+    }
+    int denied = 0, not_executable = 0;
+    const char *segment = path;
+    for (;;) {
+        const char *end = strchr(segment, ':');
+        size_t length = end ? (size_t)(end - segment) : strlen(segment);
+        char candidate[512];
+        int written = length == 0 ? snprintf(candidate, sizeof candidate, "%s", file)
+                                  : snprintf(candidate, sizeof candidate, "%.*s/%s", (int)length, segment, file);
+        if (written > 0 && (size_t)written < sizeof candidate) {
+            tiger_exec(candidate, argv, envp, NULL);
+            if (errno == EACCES) {
+                denied = 1;
+            } else if (errno == ENOEXEC) {
+                not_executable = 1;
+            } else if (errno != ENOENT && errno != ENOTDIR) {
+                return -1;
+            }
+        }
+        if (!end) {
+            break;
+        }
+        segment = end + 1;
+    }
+    errno = denied ? EACCES : not_executable ? ENOEXEC : ENOENT;
+    return -1;
+}
+
+/* There is no PATH search for execv/execve: the path is used as written, as
+ * POSIX requires. A bare name is attempted relative to the working directory. */
 int execvp(const char *file, char *const argv[])
 {
-    return tiger_exec(file, argv, environ, NULL);
+    return exec_search_path(file, argv, environ);
+}
+
+/* GNU interface: PATH search with an explicit environment. */
+int execvpe(const char *file, char *const argv[], char *const envp[])
+{
+    return exec_search_path(file, argv, envp);
+}
+
+/* Variadic forms. The vector is built in a bounded stack array; a caller that
+ * supplies no terminating null is refused with E2BIG instead of reading past
+ * the arguments. */
+int execl(const char *path, const char *arg, ...)
+{
+    char *vector[EXEC_MAX_ARGS];
+    size_t count = 0;
+    vector[count++] = (char *)arg;
+    va_list arguments;
+    va_start(arguments, arg);
+    while (vector[count - 1]) {
+        if (count >= EXEC_MAX_ARGS) {
+            va_end(arguments);
+            errno = E2BIG;
+            return -1;
+        }
+        vector[count++] = va_arg(arguments, char *);
+    }
+    va_end(arguments);
+    return execv(path, vector);
+}
+
+int execlp(const char *file, const char *arg, ...)
+{
+    char *vector[EXEC_MAX_ARGS];
+    size_t count = 0;
+    vector[count++] = (char *)arg;
+    va_list arguments;
+    va_start(arguments, arg);
+    while (vector[count - 1]) {
+        if (count >= EXEC_MAX_ARGS) {
+            va_end(arguments);
+            errno = E2BIG;
+            return -1;
+        }
+        vector[count++] = va_arg(arguments, char *);
+    }
+    va_end(arguments);
+    return execvp(file, vector);
+}
+
+int execle(const char *path, const char *arg, ...)
+{
+    char *vector[EXEC_MAX_ARGS];
+    size_t count = 0;
+    vector[count++] = (char *)arg;
+    va_list arguments;
+    va_start(arguments, arg);
+    while (vector[count - 1]) {
+        if (count >= EXEC_MAX_ARGS) {
+            va_end(arguments);
+            errno = E2BIG;
+            return -1;
+        }
+        vector[count++] = va_arg(arguments, char *);
+    }
+    char *const *environment = va_arg(arguments, char *const *);
+    va_end(arguments);
+    return execve(path, vector, environment);
 }
 
 int system(const char *command)

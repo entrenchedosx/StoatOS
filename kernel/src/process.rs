@@ -1717,6 +1717,20 @@ pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
     s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, options)
 }
 
+/// Starts `path` as a child of the calling kernel task with an explicit
+/// argument vector, environment and working directory. The Terminal uses this
+/// to start the native launcher (`/bin/c-execrun.elf`); that program then uses
+/// `fork` + `execve` for every application it launches. A user-controlled name
+/// never changes the CPU placement: the child is pinned to CPU 0 like every
+/// other ordinary process.
+pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) -> Result<u64, &'static str> {
+    let bytes = crate::fs::with(|vfs| vfs.read_file(path)).map_err(|_| "executable not found")?;
+    let options = SpawnOptions { argv, env, cwd: cwd.to_string(), fds: Vec::new(), console_defaults: true, unpinned: false };
+    let mut s = SCHEDULER.expect("scheduler").lock();
+    let parent = s.tasks[s.current()].pid;
+    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, options)
+}
+
 /// Starts an installed third-party application by id. The executable is read
 /// from its installation directory on the persistent volume, checked again by
 /// the loader, and runs with no capabilities, like any other spawned program.

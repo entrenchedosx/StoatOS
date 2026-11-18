@@ -74,12 +74,17 @@ int usleep(useconds_t microseconds);
 _Noreturn void _exit(int status);
 long sysconf(int name);
 
-/* fork() creates a COW child of a single-threaded process. exec* remains
- * unavailable and reports ENOSYS rather than pretending. */
+/* fork() creates a COW child of a single-threaded process. exec* replaces the
+ * calling image in place and does not return on success. The kernel refuses
+ * exec for a process with more than one live thread (EAGAIN). */
 pid_t fork(void);
 int execv(const char *path, char *const argv[]);
 int execve(const char *path, char *const argv[], char *const envp[]);
 int execvp(const char *file, char *const argv[]);
+int execvpe(const char *file, char *const argv[], char *const envp[]);
+int execl(const char *path, const char *arg, ...);
+int execlp(const char *file, const char *arg, ...);
+int execle(const char *path, const char *arg, ...);
 
 int getopt(int argc, char *const argv[], const char *options);
 extern char *optarg;
