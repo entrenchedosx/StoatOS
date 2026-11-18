@@ -24,7 +24,7 @@ the serial log showed only `BdsDxe: starting Boot0001` and the kernel never prin
   | 6655 KiB | **stops in Limine** after the Phase 1 kernel growth |
   | 5120 / 4095 / 3839 KiB | **stop in Limine** after the Phase 1 kernel growth |
   | 3584 KiB | boots |
-  | 3328 KiB | boots (current budget, 128 MiB; 512 KiB below the last failure) |
+  | 2816 KiB | boots (current budget, 128 MiB; 256 KiB below the last failure) |
   | 7255 KiB | **stops in Limine** |
 
   The boundary lies between 7135 and 7195 KiB, which is the size of the one free hole the kernel's memory map
@@ -62,8 +62,8 @@ Cost: inflating the programs at unpack time did not produce a measurable boot-ti
 ## Regression protection
 
 * `cargo xtask image` (every image build) refuses a debug or release image whose initramfs exceeds `MODULE_BUDGET_KIB`
-  (3328 KiB; the pre-Phase-1 threshold was 7168 KiB, and the larger Phase 1 kernel moved the usable budget down
-  to between 3584 and 3839 KiB, so 3328 KiB keeps a 512 KiB margin; the product initramfs is about 2.5 MiB) or
+  (2816 KiB; the budget shrinks as the kernel grows, and Phase 21 re-measured it with the 3222 KiB
+  boot ELF: 3072 KiB no longer boots at 128 MiB, 2816 KiB does; the product initramfs is about 2.5 MiB) or
   whose kernel plus initramfs exceeds
   `PAYLOAD_BUDGET_KIB` (9216 KiB, measured pass 9285 KiB, fail 9345 KiB). The error lists the largest programs, as packed.
   Images that deliberately ship large fixtures and boot with 512 MiB set `LARGE_PAYLOAD_OK` and skip the check.

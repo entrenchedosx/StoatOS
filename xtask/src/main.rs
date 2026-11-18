@@ -666,11 +666,15 @@ pub fn build_image_with_resources(
 /// Userspace uses the same freestanding core but a low-address ELF linker script.
 /// Keep artifacts separate so changing kernel code-model flags cannot reuse them.
 /// Largest initramfs (the one boot module, as loaded) a 128 MiB guest loads with margin.
-/// Measured before Phase 1: 7135 KiB booted, 7195 KiB stopped. After the Phase 1 kernel grew
-/// (guarded kernel-thread stacks and sandbox state are static), the hole available to the module
-/// at 128 MiB shrank: 3839 KiB stops, 3584 KiB boots, so 3328 KiB keeps a 512 KiB margin.
-/// Re-measure whenever the kernel image grows; the product image's initramfs is about 2.5 MiB.
-pub const MODULE_BUDGET_KIB: usize = 3328;
+///
+/// This is not a property of the module alone: Limine has to fit the kernel boot ELF and the
+/// module into one hole below 8 MiB, so every phase that grows the kernel lowers the budget.
+/// The 3328 KiB value measured when the boot ELF was 2150 KiB stopped booting once the kernel
+/// reached 3222 KiB (TIG-SEC-038). Re-measured in Phase 21 with that kernel: 3072 KiB stops with
+/// "High memory allocator: Out of memory", 2816 KiB boots, so 2816 KiB is the largest verified
+/// value. Re-measure whenever the kernel image grows; the product image's initramfs is about
+/// 2.5 MiB.
+pub const MODULE_BUDGET_KIB: usize = 2816;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;
