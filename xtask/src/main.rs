@@ -3,6 +3,7 @@
 //! Works on Windows, Linux and macOS hosts with Rust, QEMU and curl installed.
 //! See `cargo xtask help` for the commands.
 
+mod audiotest;
 mod cbuild;
 mod cports;
 mod ctest;
@@ -236,6 +237,9 @@ fn real_main() -> Result<()> {
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
         }),
+        "audiotest" => {
+            audiotest::run(&audiotest::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) })
+        }
         "nspr" => nspr::run(&nspr::Options { tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) }),
         "ctest" => ctest::run(&ctest::Options {
             release: opts.release,

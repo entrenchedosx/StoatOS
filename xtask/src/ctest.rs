@@ -160,7 +160,11 @@ pub fn run(opts: &Options) -> Result<()> {
     // memory budget; only `cxxrt`, zlib/minigzip and NSPR are part of the C gate below.
     // Keeping the much larger C++/SQLite/dynamic-runtime executables out of this
     // image preserves the 128 MiB boot payload margin.
-    const RUNTIME_ONLY: &[&str] = &["c-rt-cxx", "c-rt-cxx-dso", "c-rt-sqlite", "c-dyntest", "c-rt-libm", "c-rt-posix", "c-rt-runner"];
+    // The audio player belongs to the image that has a codec (`cargo xtask
+    // audiotest`); packing it here only spends the boot payload margin on a
+    // program the C gate never runs.
+    const RUNTIME_ONLY: &[&str] =
+        &["c-rt-cxx", "c-rt-cxx-dso", "c-rt-sqlite", "c-dyntest", "c-rt-libm", "c-rt-posix", "c-rt-runner", "c-tone"];
     let mut extra: Vec<(String, PathBuf)> = programs.into_iter().filter(|(name, _)| !RUNTIME_ONLY.contains(&name.as_str())).collect();
     extra.extend(crate::cports::build_all(&toolchain, &libc)?);
     // Genuine Mozilla NSPR is part of the normal C gate: the guest runs its own

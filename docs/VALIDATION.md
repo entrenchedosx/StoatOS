@@ -1602,3 +1602,47 @@ invalid-request checks pass, but QEMU provides no AHCI/NVMe timeout-injection
 fixture, so controller timeout recovery is **PARTIAL**, not claimed. The debug
 128 MiB legacy-desktop limitation remains unchanged and was not retested.
 Physical hardware remains **BLOCKED**.
+
+
+## Audio output (AC'97 + recorded codec output)
+
+`cargo xtask audiotest --tcg --mem 512` is the evidence for the audio path. It
+builds an image whose startup program is the native `tone` player, attaches an
+emulated AC'97 codec with a `wav` audio backend configured at the guest's own
+format (`out.frequency=48000,out.channels=2,out.format=s16`), and has the
+machine play one second of 440 Hz at 70 % volume. The recording is parsed and
+measured on the host, so no check depends on a speaker or on the guest's own
+claims.
+
+```text
+INFO  ac97: codec 0x83847600 at 0000:00:02.0 nam 0x6000 nabm 0x6400, master volume 0x0000, DMA 68 KiB
+INFO  audio: AC'97 output ready: 48000 Hz, 2 channels, volume 70%, unmuted
+INFO  sysfs: /sys/audio: 234 bytes readable
+INFO  user: pid=7 tid=7 c-tone: tone: device 48000 Hz 2 ch, volume 70%
+INFO  user: pid=7 tid=7 c-tone: tone: START 440 Hz for 48000 frames at 48000 Hz
+INFO  ac97: playback started: 48000 Hz stereo s16, 32 of 32 descriptors of 2048 bytes (341 ms queued)
+INFO  user: pid=7 tid=7 c-tone: tone: DONE frames=48000 waits=1
+INFO  ac97: output idle: engine stopped after 157 chunks
+INFO  user: pid=7 tid=7 c-tone: tone: STATUS played=80384 starved=32384 queued=0
+```
+
+Checks (16, all passing in `build/validation/phase21-audiotest.log`): the codec
+is found and unmuted, the bus-master engine starts, the Ring 3 program sees the
+device, the program writes its full second without waiting on the ring
+(`waits=1`), every frame it wrote reached the device, the engine never halted and
+no FIFO error was reported, the recording is 48 kHz S16 stereo, and — the part
+that matters for quality — the recording holds 47 975 frames of **continuous**
+tone with **no gap of 5 ms or more** anywhere inside it, at rms 4019 of a
+possible 8192 for 70 % gain, measuring 437.5 Hz for the requested 440 Hz (one
+zero crossing of the 200 ms analysis window).
+
+What this does and does not establish: the samples provably left the guest
+through a real emulated codec — QEMU's WAV file is written by the audio backend
+from what the codec rendered, not by the guest — and the userspace-to-device path
+is exercised end to end. It does **not** establish physical-hardware behaviour,
+capture, or any format other than 48 kHz S16 stereo. The AC'97 extended-rate
+registers are written directly at the extended index, which the emulated codec
+accepts; a physical codec normally expects the two-step `EAMC`/`EAD` protocol.
+The starvation counter in the guest also counts the silence the device pads after
+the program's last write, which is why continuity is measured from the recording
+rather than from that counter. See [AUDIO.md](AUDIO.md).

@@ -158,6 +158,17 @@ pub fn command_with_storage(
         .unwrap_or_else(|| "1".into());
     cmd.args(["-name", "TigerOS", "-machine", &machine, "-smp", &smp]);
     cmd.arg("-m").arg(format!("{}M", config.memory_mib));
+    // The audio test attaches an emulated AC'97 codec whose output is recorded
+    // to a WAV file, which is how real samples are proven to leave the guest.
+    // It is opt-in through the environment so every other scenario keeps its
+    // exact device set; the audiodev must be defined before the device.
+    if let Some(path) = std::env::var_os("TIGEROS_AUDIO_WAV") {
+        let path = PathBuf::from(path);
+        // The recording runs at the rate the guest drives, so the WAV header
+        // describes the guest's own format instead of a resampled 44.1 kHz.
+        cmd.arg("-audiodev").arg(format!("wav,id=tigeraudio,path={},out.frequency=48000,out.channels=2,out.format=s16", path.display()));
+        cmd.args(["-device", "AC97,audiodev=tigeraudio"]);
+    }
 
     match config.accel {
         Accel::Tcg => {
