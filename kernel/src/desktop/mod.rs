@@ -1136,6 +1136,9 @@ impl Desktop {
         self.shortcuts.refresh();
         let size = Size::new(self.screen.w, self.screen.h);
         self.wallpaper = wallpaper::render(size, self.settings.wallpaper, &self.theme, taskbar::HEIGHT);
+        // Everything behind the windows was redrawn: every cached glass body
+        // now refracts pixels that no longer exist.
+        self.wm.invalidate_glass();
         self.damage(self.screen);
         crate::log::info!("desktop", "desktop refreshed");
     }
@@ -1306,6 +1309,7 @@ impl Desktop {
             let screen = Size::new(self.screen.w, self.screen.h);
             self.wallpaper = wallpaper::render(screen, new.wallpaper, &self.theme, taskbar::HEIGHT);
             self.wm.invalidate_all();
+            self.wm.invalidate_glass();
             self.damage(self.screen);
             crate::log::info!(
                 "desktop",
@@ -1333,6 +1337,8 @@ impl Desktop {
             crate::log::info!("desktop", "pointer speed set to {}/16", new.pointer_speed);
         }
         if new.show_desktop_icons != old.show_desktop_icons {
+            // The icon layer is part of the backdrop a window's glass samples.
+            self.wm.invalidate_glass();
             self.damage(Rect::new(0, 0, self.screen.w, self.taskbar.rect().y));
         }
         if new.clock_24h != old.clock_24h {

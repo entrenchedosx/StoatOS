@@ -290,6 +290,10 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 );
                 let (backdrop, windows, chrome) = latency::paint_means();
                 let (shadow, glass, content, light) = latency::window_paint_means();
+                let (reuses, reused_px) = latency::glass_reuse();
+                if reuses != 0 || stat_frames != 0 {
+                    log::info!("desktop", "glass cache: {reuses} piece(s) reused, {reused_px} px since boot");
+                }
                 let (calls, grid, lens, write, total) = tiger_gfx::liquid::liquid_stages();
                 let surfaces = calls.max(1);
                 let per_us = time::tsc_per_us().max(1);

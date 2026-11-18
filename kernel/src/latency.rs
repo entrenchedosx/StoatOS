@@ -231,6 +231,22 @@ pub fn note_paint(stage: usize, us: u64) {
     }
 }
 
+/// Glass bodies reused from a window's cache instead of being re-rendered,
+/// and the pixels that saved.
+static GLASS_REUSES: AtomicU64 = AtomicU64::new(0);
+static GLASS_REUSED_PX: AtomicU64 = AtomicU64::new(0);
+
+/// Records one damage piece drawn from a cached glass body.
+pub fn note_glass_reuse(pixels: u64) {
+    GLASS_REUSES.fetch_add(1, Ordering::Relaxed);
+    GLASS_REUSED_PX.fetch_add(pixels, Ordering::Relaxed);
+}
+
+/// (pieces reused, pixels reused) since boot.
+pub fn glass_reuse() -> (u64, u64) {
+    (GLASS_REUSES.load(Ordering::Relaxed), GLASS_REUSED_PX.load(Ordering::Relaxed))
+}
+
 /// Per-frame means of the backdrop, window and chrome paint groups since boot.
 pub fn paint_means() -> (u64, u64, u64) {
     let frames = PAINT_FRAMES.load(Ordering::Relaxed).max(1);
@@ -280,6 +296,8 @@ pub fn reset() {
     for slot in &PAINT_US {
         slot.store(0, Ordering::Relaxed);
     }
+    GLASS_REUSES.store(0, Ordering::Relaxed);
+    GLASS_REUSED_PX.store(0, Ordering::Relaxed);
     PAINT_FRAMES.store(0, Ordering::Relaxed);
     for counter in [
         &FRAME_COUNT,

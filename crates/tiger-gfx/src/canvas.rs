@@ -452,6 +452,40 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// The whole underlying buffer in local coordinates. The glass renderer
+    /// clamps what it samples to this, so an offscreen body must know it too.
+    pub fn buffer_bounds(&self) -> Rect {
+        let (_, origin, _, w, h) = self.raw_geometry();
+        Rect::new(origin.x, origin.y, w, h)
+    }
+
+    /// Copies `src` (buffer coordinates) out of this canvas into `dst` at `at`,
+    /// replacing those pixels outright. The inverse of
+    /// [`blit_opaque`](Self::blit_opaque): the compositor uses it to capture the
+    /// scene under a window into an offscreen surface, so a glass body can be
+    /// rendered there from exactly the pixels it would have sampled.
+    ///
+    /// Returns whether anything was copied.
+    pub fn copy_out_rect(&mut self, src: Rect, dst: &mut Surface, at: Point) -> bool {
+        let (stride, _origin, _clip, buf_w, buf_h) = self.raw_geometry();
+        let src = src.intersection(&Rect::new(0, 0, buf_w, buf_h));
+        let dst_rect = Rect::new(at.x, at.y, src.w, src.h).intersection(&dst.bounds());
+        if dst_rect.is_empty() {
+            return false;
+        }
+        let dst_stride = dst.width() as usize;
+        let pixels = self.raw_pixels();
+        let out = dst.pixels_mut();
+        let w = dst_rect.w as usize;
+        for y in 0..dst_rect.h {
+            let sy = (src.y + dst_rect.y + y - at.y) as usize;
+            let from = sy * stride + (src.x + dst_rect.x - at.x) as usize;
+            let to = (dst_rect.y + y) as usize * dst_stride + dst_rect.x as usize;
+            out[to..to + w].copy_from_slice(&pixels[from..from + w]);
+        }
+        true
+    }
+
     /// Multiplies the alpha of every pixel in `rect` by `factor / 255`.
     pub fn fade_rect(&mut self, rect: Rect, factor: u8) {
         let vis = self.visible(rect);

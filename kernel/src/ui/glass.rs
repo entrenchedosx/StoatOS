@@ -435,6 +435,7 @@ fn params(blend: impl Into<Blend>, tier: Tier, area: i64) -> LiquidParams {
         lift_top: s.lift_top,
         lift_bottom: s.lift_bottom,
         fade: 255,
+        phase: (0, 0),
     }
 }
 
@@ -448,6 +449,37 @@ fn opaque(blend: Blend) -> Color {
 /// `canvas`) with the given corner radius. Content drawn afterwards sits on it.
 pub fn frost(canvas: &mut Canvas, rect: Rect, radius: i32, material: impl Into<Blend>) {
     frost_faded(canvas, rect, radius, material, 255);
+}
+
+/// Renders the material of `rect` into `canvas`, sampling the backdrop from
+/// `read` (both in canvas coordinates).
+///
+/// This is [`frost`] with the readable area named explicitly, for building a
+/// window's glass body into an offscreen surface instead of the screen: the
+/// caller copies the backdrop (the frame grown by [`MARGIN`]) into that surface
+/// first, then renders with `rect` in its coordinates and `read` the whole
+/// surface. The pixels produced are exactly the ones `frost` would write over
+/// the same backdrop, which is what makes caching the body safe. Returns
+/// `false` when the shared scratch is busy; the caller then draws directly.
+pub fn render_body(canvas: &mut Canvas, rect: Rect, radius: i32, material: impl Into<Blend>, read: Rect, phase: (i32, i32)) -> bool {
+    let blend = material.into();
+    let tier = tier();
+    if tier == Tier::Reduced {
+        canvas.fill_rounded_rect(rect, radius, opaque(blend).with_alpha(255));
+        return true;
+    }
+    if BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        return false;
+    }
+    // SAFETY: `BUSY` is held until the call below returns.
+    let scratch = unsafe { &mut *SCRATCH.0.get() };
+    let mut p = params(blend, tier, rect.area());
+    p.fade = 255;
+    // The cells must land where the screen's own grid puts them.
+    p.phase = phase;
+    canvas.liquid(rect, radius, &p, scratch, read);
+    BUSY.store(false, Ordering::Release);
+    true
 }
 
 /// Like [`frost`], but only `fade` / 255 of the way into the surface: a glass

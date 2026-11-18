@@ -21,6 +21,116 @@ use crate::ui::theme::{Fonts, Theme, metrics, palette};
 
 pub type WindowId = u32;
 
+/// Padding around a cached glass body: the part of the scene the lens may read
+/// at the window's edge, so a cached body refracts exactly what the direct
+/// path would.
+const CACHE_MARGIN: i32 = crate::ui::glass::MARGIN;
+/// Ceiling for one cached body. A maximised 1280x800 window needs 4.2 MiB with
+/// the margin; anything larger is rendered directly rather than cached.
+pub const MAX_GLASS_CACHE_BYTES: usize = 6 * 1024 * 1024;
+
+/// Compile-time switch for the controlled A/B: with it off no window keeps a
+/// glass body, so the compositor renders every surface as it did before the
+/// cache existed. Only a measurement aid — both settings must agree pixel for
+/// pixel, and `liquid::tests::offscreen_body_is_pixel_identical` proves it.
+const GLASS_BODY_CACHE: bool = true;
+
+/// The screen rectangle a body for `frame` covers: the frame plus the margin
+/// the lens samples. Exactly the rectangle the desktop already repaints around
+/// damaged windows, so a body can always be rebuilt from a fresh scene.
+fn glass_region(frame: Rect) -> Rect {
+    frame.outset(CACHE_MARGIN)
+}
+
+/// A window's glass body, kept between frames.
+///
+/// The body is a function of the backdrop under the window, its geometry and
+/// its focus — never of the application's own pixels, which are composited
+/// over it afterwards. A client repaint (typing, scrolling, a tick) therefore
+/// needs none of the blur, lens or body work: the kept pixels are copied out
+/// and the content blended on top. Rendered into a surface the size of the
+/// frame plus [`CACHE_MARGIN`], from a copy of the backdrop taken out of the
+/// canvas, so `liquid` samples exactly the pixels it would sample on screen.
+struct GlassCache {
+    surface: Surface,
+    /// The screen rectangle the surface covers: the frame plus the margin the
+    /// lens samples, grown to a [`CACHE_ALIGN`] boundary.
+    region: Rect,
+    /// The screen rectangle the body was built for.
+    frame: Rect,
+    /// Focus blend (0 = inactive) the material was built with.
+    focus: u8,
+    /// The backdrop epoch the body was built against.
+    epoch: u64,
+    ready: bool,
+}
+
+impl GlassCache {
+    /// A body surface for `frame`, or `None` when it would be too large.
+    fn new(frame: Rect) -> Option<Self> {
+        let region = glass_region(frame);
+        if region.w <= 0 || region.h <= 0 || (region.w as usize * region.h as usize) * 4 > MAX_GLASS_CACHE_BYTES {
+            return None;
+        }
+        let surface = Surface::try_new(region.w, region.h).ok()?;
+        Some(Self { surface, region, frame, focus: 0, epoch: u64::MAX, ready: false })
+    }
+
+    fn bytes(&self) -> usize {
+        self.surface.pixels().len() * 4
+    }
+
+    fn matches(&self, frame: Rect, focus: u8, epoch: u64) -> bool {
+        self.ready && self.frame == frame && self.focus == focus && self.epoch == epoch
+    }
+
+    /// Copies the backdrop under `frame` out of `canvas` and renders the body
+    /// into this cache. `canvas` must hold the untouched scene across the whole
+    /// frame, which the caller guarantees by only rebuilding when the frame is
+    /// part of the damage.
+    /// `look` is the corner radius, material blend and focus the body is drawn
+    /// with; all three are inputs to the material, so any change invalidates it.
+    fn rebuild(&mut self, canvas: &mut Canvas<'_>, clip: Rect, frame: Rect, look: (i32, Blend, u8), epoch: u64) -> bool {
+        let (radius, blend, focus) = look;
+        self.ready = false;
+        let backdrop = self.region;
+        if backdrop != glass_region(frame) {
+            return false;
+        }
+        // Every pixel of the body must have been painted by *this* repaint. A
+        // pixel that changed this frame but lies in another damage region is
+        // still last frame's in the canvas, and baking it in would leave a body
+        // that looks stale for as long as its epoch holds.
+        if !clip.contains_rect(&backdrop) {
+            return false;
+        }
+        // Only the part of the backdrop that exists on screen. The direct path
+        // clamps its samples to the buffer, so the body must be told the same
+        // limit or a window at the screen edge would refract zeros.
+        let on_screen = backdrop.intersection(&canvas.buffer_bounds());
+        if on_screen.is_empty() {
+            return false;
+        }
+        // Where that part of the scene sits inside the body, which is not the
+        // body's origin when the window touches the edge of the screen.
+        let at = Point::new(on_screen.x - backdrop.x, on_screen.y - backdrop.y);
+        if !canvas.copy_out_rect(on_screen, &mut self.surface, at) {
+            return false;
+        }
+        let shape = Rect::new(frame.x - backdrop.x, frame.y - backdrop.y, frame.w, frame.h);
+        let mut body = self.surface.canvas();
+        let read = on_screen.translate(-backdrop.x, -backdrop.y);
+        if !glass::render_body(&mut body, shape, radius, blend, read, (backdrop.x, backdrop.y)) {
+            return false;
+        }
+        self.frame = frame;
+        self.focus = focus;
+        self.epoch = epoch;
+        self.ready = true;
+        true
+    }
+}
+
 /// Height of the title bar.
 pub const TITLE_HEIGHT: i32 = 36;
 /// Corner radius of normal windows.
@@ -123,6 +233,16 @@ pub struct Window {
     surface: Surface,
     shadow: BoxShadow,
     contact: BoxShadow,
+    /// The glass body of this window, kept while the backdrop under it, its
+    /// geometry and its focus are unchanged.
+    glass_cache: Option<GlassCache>,
+    /// Set when no body surface could be had for this window: it is composited
+    /// directly instead of retrying the allocation on every frame.
+    glass_disabled: bool,
+    /// Bumped by the window manager whenever the pixels *under* this window
+    /// change (a lower window's content, the wallpaper, the icon layer). The
+    /// window's own content is never part of its glass, so it does not bump it.
+    backdrop_epoch: u64,
     pub(super) dirty_client: bool,
     full_client: bool,
     pub(super) dirty_frame: bool,
@@ -134,7 +254,7 @@ pub struct Window {
 impl Window {
     /// Bytes of heap this window's own pixel store uses.
     pub fn backing_bytes(&self) -> usize {
-        self.surface.pixels().len() * 4 + self.shadow.profile_bytes() + self.contact.profile_bytes()
+        self.surface.pixels().len() * 4 + self.shadow.profile_bytes() + self.contact.profile_bytes() + self.glass_cache_bytes()
     }
 
     pub fn new(id: WindowId, kind: AppKind, app: Box<dyn App>, frame: Rect) -> Result<Self, alloc::collections::TryReserveError> {
@@ -157,6 +277,9 @@ impl Window {
             surface: Surface::try_new(frame.w, frame.h)?,
             shadow: BoxShadow::try_new(frame.w, frame.h, SHADOW_BLUR)?,
             contact: BoxShadow::try_new(frame.w, frame.h, CONTACT_BLUR)?,
+            glass_cache: None,
+            glass_disabled: false,
+            backdrop_epoch: 0,
             dirty_client: true,
             full_client: true,
             dirty_frame: true,
@@ -280,6 +403,8 @@ impl Window {
             self.surface = surface;
             self.shadow = shadow;
             self.contact = contact;
+            // A body built for the old size refracts the wrong backdrop.
+            self.invalidate_glass();
             self.dirty_client = true;
             self.full_client = true;
             self.dirty_frame = true;
@@ -374,22 +499,48 @@ impl Window {
 
     /// Composites this window (shadow, glass, surface, light) into `canvas`,
     /// limited to `clip`.
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, _theme: &Theme, _now_ms: u64, occlusion: &Occlusion) {
-        paint_surface(
-            canvas,
-            clip,
-            &Subject {
-                surface: &self.surface,
-                frame: self.frame,
-                kind: self.kind,
-                maximized: self.is_maximized(),
-                anim: &self.anim,
-                grab: self.grab_local,
-                extent: self.paint_extent(),
-                shadows: Some((&self.shadow, &self.contact)),
-                occlusion,
-            },
-        );
+    pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, _theme: &Theme, _now_ms: u64, occlusion: &Occlusion) {
+        let frame = self.frame;
+        let kind = self.kind;
+        let maximized = self.is_maximized();
+        let grab = self.grab_local;
+        let extent = self.paint_extent();
+        let epoch = self.backdrop_epoch;
+        // Split the borrows: the composited fields are read, the glass cache is
+        // written when the body has to be rebuilt.
+        let Window { surface, anim, shadow, contact, glass_cache, .. } = self;
+        let subject = Subject { surface, frame, kind, maximized, anim, grab, extent, shadows: Some((shadow, contact)), occlusion };
+        paint_surface(canvas, clip, &subject, glass_cache.as_mut(), epoch);
+    }
+
+    /// Allocates the glass-body surface for the current frame if it is worth
+    /// keeping. Called by the window manager before compositing.
+    pub fn ensure_glass_cache(&mut self) {
+        if !GLASS_BODY_CACHE || self.glass_cache.is_some() || self.glass_disabled || !self.anim.is_identity() {
+            return;
+        }
+        match GlassCache::new(self.frame) {
+            Some(cache) => self.glass_cache = Some(cache),
+            // Too large to keep, or the allocation was refused: draw directly
+            // and do not try again every frame.
+            None => self.glass_disabled = true,
+        }
+    }
+
+    /// The scene under this window changed: its glass body is stale.
+    pub fn bump_backdrop(&mut self) {
+        self.backdrop_epoch = self.backdrop_epoch.wrapping_add(1);
+    }
+
+    /// Drops the cached body (geometry, focus or material changed).
+    pub fn invalidate_glass(&mut self) {
+        self.glass_cache = None;
+        self.glass_disabled = false;
+    }
+
+    /// The cached glass body, if one is being kept.
+    pub fn glass_cache_bytes(&self) -> usize {
+        self.glass_cache.as_ref().map_or(0, GlassCache::bytes)
     }
 
     /// Turns this window into the picture of itself that a closing animation
@@ -438,6 +589,8 @@ impl Ghost {
                 shadows: None,
                 occlusion: &Occlusion::NONE,
             },
+            None,
+            0,
         );
     }
 }
@@ -467,7 +620,7 @@ fn base_material(kind: AppKind) -> Material {
     if matches!(kind, AppKind::Terminal | AppKind::Notes | AppKind::Browser) { Material::Dense } else { Material::Standard }
 }
 
-fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
+fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Option<&mut GlassCache>, epoch: u64) {
     if !w.extent.intersects(&clip) {
         return;
     }
@@ -476,7 +629,6 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
     if opacity == 0 {
         return;
     }
-    let mut view = canvas.clipped(clip);
     let focus = to_alpha(anim.focus.value) as u32;
     let lift = anim.lift.value.clamp(0, ONE) as u32;
     let blend = Blend::between(Material::Inactive, base_material(w.kind), focus as u8);
@@ -497,6 +649,7 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
     let content_len = subtract_all(clip, hidden, &mut content);
 
     if w.maximized && at_rest {
+        let mut view = canvas.clipped(clip);
         for piece in &content[..content_len] {
             let visible = w.frame.intersection(piece);
             if !visible.is_empty() {
@@ -505,6 +658,19 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
         }
         return;
     }
+
+    // The glass body is a function of the scene under the window, its geometry
+    // and its focus — not of the application's own pixels, which are blended
+    // over it afterwards. So a client repaint reuses it. Decided before the
+    // view borrows the canvas, because rebuilding copies the backdrop out of
+    // it; rebuilt only when this repaint covered the whole body.
+    let focus_key = focus as u8;
+    let mut reuse = false;
+    if at_rest && let Some(slot) = cache.as_mut() {
+        reuse = slot.matches(w.frame, focus_key, epoch) || slot.rebuild(canvas, clip, w.frame, (RADIUS, blend, focus_key), epoch);
+    }
+    let cached_body: Option<(&Surface, Rect)> = if reuse { cache.as_deref().map(|c| (&c.surface, c.region)) } else { None };
+    let mut view = canvas.clipped(clip);
 
     let elevation = ELEVATION_INACTIVE + ((ELEVATION_FOCUSED * focus) >> 8) + ((ELEVATION_CARRIED * lift) >> 16);
     let (velocity_x, velocity_y) = anim.velocity;
@@ -546,7 +712,18 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>) {
             }
             let glass_started = crate::time::tsc_now();
             shadow_us += glass_started.saturating_sub(stage_started) / per_us;
-            glass::frost(&mut part_view, frame, RADIUS, blend);
+            match cached_body {
+                Some((body, region)) => {
+                    // Same pixels the material would paint: copied out of the
+                    // body rendered over this very backdrop.
+                    let part = frame.intersection(piece);
+                    if !part.is_empty() {
+                        part_view.blit_opaque(body, part.translate(-region.x, -region.y), part.origin());
+                        crate::latency::note_glass_reuse(part.area() as u64);
+                    }
+                }
+                None => glass::frost(&mut part_view, frame, RADIUS, blend),
+            }
             glass_us += crate::time::tsc_now().saturating_sub(glass_started) / per_us;
         }
         let (mut content_us, mut light_us) = (0u64, 0u64);
