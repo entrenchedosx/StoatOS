@@ -100,6 +100,12 @@ static IRQ_GSI: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Boot-time verification deliberately leaves completion interrupts enabled so
 /// the probe observes a real device interrupt instead of a suppressed poll.
 static VERIFYING: AtomicBool = AtomicBool::new(false);
+/// Completions that the ordinary wait path reaped by polling while the boot
+/// verification was waiting for its interrupt. The verification is designed so
+/// that this stays zero: it must not be able to collect the completion itself
+/// before the interrupt handler does, or a delivered interrupt would be scored
+/// as missing.
+static VERIFY_POLLED: AtomicU64 = AtomicU64::new(0);
 /// How completions reach the driver: nothing arrives (polling), the PCI INTx
 /// line through the PIC, a message-signalled interrupt, or the same INTx line
 /// delivered through an IOAPIC redirection entry.
@@ -767,6 +773,9 @@ fn wait(slot: usize, out: Option<&mut [u8]>) -> Result<()> {
             let counter = if spun { &COMPLETED_BY_SPIN } else { &COMPLETED_BY_POLL };
             counter.fetch_add(reaped as u64, Ordering::Relaxed);
         }
+        if reaped > 0 && VERIFYING.load(Ordering::Relaxed) {
+            VERIFY_POLLED.fetch_add(reaped as u64, Ordering::Relaxed);
+        }
         match queue.slots[slot].state {
             SlotState::Done(status) => {
                 if status == 0
@@ -1243,26 +1252,50 @@ pub fn verify_interrupt() {
     }
     VERIFYING.store(true, Ordering::Release);
 
-    fn one_completion() -> bool {
+    // Issues one read and waits for the interrupt itself, without reading the
+    // used ring. A boot-time caller cannot sleep, so the ordinary `wait()`
+    // busy-polls the ring; if it collects the completion first, the interrupt
+    // handler finds nothing left to reap and `COMPLETED_IN_IRQ` does not move
+    // even though the interrupt arrived. Waiting on the interrupt counter alone
+    // makes the verdict depend on delivery and not on which path collected the
+    // request. The request is then collected normally so its slot and DMA
+    // buffer are never abandoned.
+    fn one_completion(route: &str) -> bool {
         // Clear an assertion left by the pre-route probe read so this attempt
         // observes a fresh edge and the device line starts low.
         if let Some(queue) = QUEUE.lock().as_mut() {
             let _ = queue.r8(REG_ISR);
             queue.set_interrupt_suppressed(false);
         }
-        let before = COMPLETED_IN_IRQ.load(Ordering::Relaxed);
-        let mut sector = [0u8; 512];
-        let mut disk = VirtioBlk { sectors: u64::MAX };
-        let _ = disk.read_sectors(0, &mut sector);
+        let interrupts_before = INTERRUPTS.load(Ordering::Acquire);
+        let completed_before = COMPLETED_IN_IRQ.load(Ordering::Acquire);
+        let Ok(slot) = submit(REQ_READ, 0, None, SECTOR_SIZE) else { return false };
         let mut deadline = crate::time::Deadline::after_ms(75);
-        while COMPLETED_IN_IRQ.load(Ordering::Relaxed) == before && !deadline.expired() {
+        while COMPLETED_IN_IRQ.load(Ordering::Acquire) == completed_before && !deadline.expired() {
             core::hint::spin_loop();
         }
-        COMPLETED_IN_IRQ.load(Ordering::Relaxed) != before
+        let delivered = COMPLETED_IN_IRQ.load(Ordering::Acquire) != completed_before;
+        if !delivered {
+            crate::log::warn!(
+                "virtio-blk",
+                "no completion interrupt on {route}: handler entries +{}, handler reaps +{}, polled reaps +{}",
+                INTERRUPTS.load(Ordering::Acquire).saturating_sub(interrupts_before),
+                COMPLETED_IN_IRQ.load(Ordering::Acquire).saturating_sub(completed_before),
+                VERIFY_POLLED.load(Ordering::Acquire)
+            );
+        }
+        let mut sector = [0u8; 512];
+        let _ = wait(slot, Some(&mut sector));
+        delivered
     }
 
-    if one_completion() {
-        crate::log::info!("virtio-blk", "completion interrupt verified ({} so far)", INTERRUPTS.load(Ordering::Relaxed));
+    if one_completion("the firmware route") {
+        crate::log::info!(
+            "virtio-blk",
+            "completion interrupt verified ({} so far, polled_during_verify={})",
+            INTERRUPTS.load(Ordering::Relaxed),
+            VERIFY_POLLED.load(Ordering::Relaxed)
+        );
         VERIFYING.store(false, Ordering::Release);
         return;
     }
@@ -1283,8 +1316,12 @@ pub fn verify_interrupt() {
                 IRQ_GSI.store(u64::from(gsi), Ordering::Relaxed);
                 IRQ_VECTOR.store(vector, Ordering::Relaxed);
                 IRQ_MODE.store(MODE_IOAPIC, Ordering::Relaxed);
-                if one_completion() {
-                    crate::log::info!("virtio-blk", "IOAPIC route candidate verified: gsi={gsi} vector={vector:#x} flags={flags:#x}");
+                if one_completion("an IOAPIC route candidate") {
+                    crate::log::info!(
+                        "virtio-blk",
+                        "completion interrupt verified through an IOAPIC route candidate: gsi={gsi} vector={vector:#x} flags={flags:#x}, polled_during_verify={}",
+                        VERIFY_POLLED.load(Ordering::Relaxed)
+                    );
                     VERIFYING.store(false, Ordering::Release);
                     return;
                 }
@@ -1305,7 +1342,7 @@ pub fn verify_interrupt() {
         if line < 16 {
             register_irq_named(line as u8, interrupt, "virtio-blk");
             IRQ_MODE.store(MODE_INTX, Ordering::Relaxed);
-            if one_completion() {
+            if one_completion("the legacy PIC fallback") {
                 crate::log::info!("virtio-blk", "completion interrupt verified through the legacy PIC fallback");
                 VERIFYING.store(false, Ordering::Release);
                 return;

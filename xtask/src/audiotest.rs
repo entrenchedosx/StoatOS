@@ -257,6 +257,16 @@ pub fn run(opts: &Options) -> Result<()> {
     check("tone program finished", finished, done.unwrap_or("no DONE line").to_string());
     let frames = done.and_then(|line| field(line, "frames=")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     check("tone generated a full second", frames == 48_000, format!("{frames} frames"));
+    // The program writes a second of 48 kHz stereo into a ring smaller than
+    // that, so at least one write must observe a full ring. A full ring has to
+    // return zero (the writer then sleeps and retries), never an error: this is
+    // the TIG-SEC-034 clamp and the writer's starvation path in one check.
+    let waits = done.and_then(|line| field(line, "waits=")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    check(
+        "full mixer ring returns to the writer without an error",
+        waits > 0 && !log.contains("tone: write failed"),
+        format!("{waits} ring-full wait(s)"),
+    );
     let status = log.lines().find(|line| line.contains("tone: STATUS")).unwrap_or("");
     let played = field(status, "played=").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let starved = field(status, "starved=").and_then(|v| v.parse::<u64>().ok()).unwrap_or(u64::MAX);

@@ -986,6 +986,23 @@ impl Scheduler {
         let stdin = parent_task.stdin;
         let stdin_len = parent_task.stdin_len;
         let fx = parent_task.fx;
+        // A forked child inherits the parent's CPU restriction; forking must
+        // not move an ordinary application onto a secondary CPU while shared
+        // GUI/driver paths are still single-CPU code. The trusted cross-CPU
+        // COW fixture is the one exception: its child is placed on the other
+        // processor so the write fault it exercises is genuinely cross-CPU.
+        // As with the thread hook, the trusted unpinned property is required,
+        // not merely the task name.
+        let trusted_cow_child =
+            parent_task.name == "smp-mem-test" && parent_task.pinned_cpu.is_none() && crate::arch::smp::online_count() > 1;
+        let child_pinned_cpu = if trusted_cow_child {
+            Some(((crate::arch::smp::cpu_index() + 1) % crate::arch::smp::online_count() as usize) as u8)
+        } else {
+            parent_task.pinned_cpu
+        };
+        if trusted_cow_child {
+            crate::log::info!("process", "COW fixture: forked child pinned to CPU {:?}", child_pinned_cpu);
+        }
         let task = Task {
             pid,
             tid,
@@ -1027,10 +1044,7 @@ impl Scheduler {
             released: false,
             release_pending: false,
             runner: None,
-            // A forked child inherits the parent's CPU restriction; forking
-            // must not move an ordinary application onto a secondary CPU while
-            // shared GUI/driver paths are still single-CPU code.
-            pinned_cpu: self.tasks[parent].pinned_cpu,
+            pinned_cpu: child_pinned_cpu,
             thread_slots: 1,
             live_threads: 1,
             tls_template,
@@ -1499,9 +1513,13 @@ impl Scheduler {
         let pid = self.tasks[leader].pid;
         // The trusted SMP acceptance workload uses its thread argument as a
         // CPU index so its cross-CPU mapping test is deterministic rather than
-        // depending on scheduler migration. Ordinary processes and their
-        // workers continue to inherit the CPU-0 containment pin unchanged.
-        let pinned_cpu = if self.tasks[leader].name == "smp-mem-test" && crate::arch::smp::online_count() > 1 {
+        // depending on scheduler migration. The task name alone is not
+        // authority: an ordinary process can execute the same initramfs path,
+        // so the placement also requires the trusted unpinned property that
+        // only the kernel's own startup path grants. Every other process and
+        // its workers keep the CPU-0 containment pin unchanged.
+        let trusted_smp = self.tasks[leader].name == "smp-mem-test" && self.tasks[leader].pinned_cpu.is_none();
+        let pinned_cpu = if trusted_smp && crate::arch::smp::online_count() > 1 {
             Some((arg as usize % crate::arch::smp::online_count() as usize) as u8)
         } else {
             self.tasks[leader].pinned_cpu

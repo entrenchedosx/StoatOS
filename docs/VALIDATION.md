@@ -1675,3 +1675,93 @@ Evidence: `build/validation/phase21b-bootlimit-2816.log` (pass),
 established the boundary). The budget depends on the kernel ELF size; see
 TIG-SEC-038 in [SECURITY_AUDIT.md](SECURITY_AUDIT.md) and
 [BOOT_MEMORY.md](BOOT_MEMORY.md).
+
+## Phase 22 — interrupt verification, cross-CPU COW and containment (18 November 2026)
+
+All QEMU suites ran serially on the same tree. The SMP/INTx results are from
+three independent runs (two batches plus the hardware gate).
+
+| Suite | Result |
+| --- | --- |
+| `cargo xtask smp --tcg --mem 512` (6 SMP variants) | **6/6** in each of two batches, 0 failures |
+| `cargo xtask hardware --tcg --mem 1024` (14 variants) | **14/14 variants**; `q35-ioapic-intx-smp2` 23/23, `q35-smp2-user` and `q35-smp4-user` 26/26 |
+| `cargo xtask smoke02 --tcg --mem 1024` | **150/150** (two boots, persistent disk) |
+| `cargo xtask interactions --tcg --mem 1024` | **114/114** |
+| `cargo xtask ux --tcg --mem 1024` | **135/135** |
+| `cargo xtask apps --tcg --mem 1024` | **52/52** (large-payload build, see below) |
+| `cargo xtask gui-fault --tcg --mem 1024` | **47/47** |
+| `cargo xtask disk-fault --tcg --mem 1024` | **151/151** |
+| `cargo xtask ctest --tcg --mem 1024` | **63/63** (large-payload build, see below) |
+| `cargo xtask audiotest --tcg --mem 512` | **19/19**, `waits=1` |
+| `cargo xtask nettest` / `dnstest` | **8/8** / **29/29** |
+| `cargo xtask bootlimit --tcg --mem 1024` | **7/7** on the final build |
+| 256 MiB standard boot | **20/20** |
+
+### TIG-SEC-037 — the INTx check no longer races the poller
+
+The boot verification now waits on `COMPLETED_IN_IRQ` alone and collects the
+request afterwards. The decisive line is reproduced in every run:
+
+```text
+virtio-blk: completion interrupt verified (1 so far, polled_during_verify=0)
+```
+
+Before the fix the same predicate required the interrupt handler to reap the
+request, which the boot-time polling `wait()` can do first; the original two
+batch failures are in `phase21b-smp.log` / `phase21b-smp-rerun.log`, and the
+fixed runs are `phase22-smp-a.log`, `phase22-smp-b.log` and
+`build/validation/hardware/`. A candidate IOAPIC route that works now logs
+`completion interrupt verified through an IOAPIC route candidate` instead of a
+line the harness scored as a failure. No timeout, route set or harness
+assertion was changed.
+
+### TIG-SEC-039 — placement requires the trusted unpinned property
+
+`THREAD_CREATE` and the COW `fork` placement now require both the trusted task
+name *and* `pinned_cpu.is_none()`, which only `spawn_path` grants to
+`/bin/smp-test.elf`, `/bin/smp-mem-test.elf` and `/bin/smp-exit-test.elf`.
+A user process named `smp-mem-test` stays pinned to CPU 0 with its threads.
+The legitimate workload still places threads and the COW child on the other
+CPUs (`distinct_cpus=4` on four vCPUs; `child_cpu=0` from `parent_cpu=1`).
+
+### TIG-SEC-002 — cross-CPU COW fixture and its negative control
+
+`smp-mem-test` forks from its single-threaded leader after the allocator
+threads join, eight times, with fresh pipes. The parent and child write the
+same inherited page on different CPUs; the child reports its CPU and bytes
+over a pipe; neither side may observe the other's write. Positive result:
+
+```text
+smp-mem-test: COW PASS rounds=8 cross_cpu=8 failures=0 parent_cpu=1 child_cpu=0
+```
+
+Negative control (`phase22-cow-negative-serial.log`): a disposable kernel with
+`mark_cow_tree` leaving the page writable kept the COW bookkeeping bit for a
+balanced teardown. The child's first stack write corrupted the parent's stack;
+the parent printed `userspace panic` and exited 101, the fixture did not report
+PASS and the variant failed. The correct kernel passed. The edit was reverted
+(`kernel/src/memory/user.rs` has no diff). TIG-SEC-002 remains open for
+file-backed invalidation, shared-memory detachment, lazy completion and
+concurrent teardown.
+
+### Large-payload builds (ctest, apps)
+
+Both images are above the 2816 KiB module budget re-measured in `975d8e9` for
+the 2586 KiB product image: ctest is 3322 KiB (Phase 21's own ctest used
+3320 KiB at 1024 MiB) and apps 3282 KiB. The 128 MiB guard therefore stops the
+build before boot. Both suites run at 1024 MiB, where that limit does not
+apply; for validation only, their existing `LARGE_PAYLOAD_OK` override was set
+in a disposable edit and reverted before commit. The guard constants were not
+changed. This is a pre-existing budget-policy mismatch, not a Phase 22
+regression.
+
+### Not verified in this phase
+
+- Physical hardware (all runs are QEMU/TCG).
+- ctest/apps at 128 MiB: their images exceed the module guard and were run at
+  1024 MiB only.
+- Concurrent audio writers (the mixer has one shared stream and serialises
+  writers; see the audit).
+- The remaining TIG-SEC-002 cases and the historical SMP corruption.
+- `cargo xtask lint` (fmt check plus clippy `-D warnings` for the kernel and
+  userspace targets) and `cargo test --workspace --exclude tiger-kernel` pass.

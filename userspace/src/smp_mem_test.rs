@@ -9,6 +9,7 @@
 #![no_main]
 
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use tiger_rt::posix;
 
 const THREADS: usize = 4;
 // The workload must outlive at least one scheduler redistribution window. The
@@ -29,6 +30,8 @@ static CPU_SEEN: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
 static ROUNDS_DONE: [AtomicU64; THREADS] = [const { AtomicU64::new(0) }; THREADS];
 
 const SIGSEGV: usize = 11;
+/// ABI 1.8: creates a COW child. Only a single-threaded leader is accepted.
+const FORK: usize = 101;
 const SIGACTION: usize = 94;
 const MPROTECT: usize = 90;
 const MUNMAP: usize = 91;
@@ -58,6 +61,282 @@ static TLB_REPLACE_MODE: AtomicU32 = AtomicU32::new(0);
 static TLB_PHASE: AtomicU32 = AtomicU32::new(0);
 static TLB_ROLE: [AtomicU32; THREADS] = [const { AtomicU32::new(0) }; THREADS];
 static PARK_CPU: [AtomicUsize; THREADS] = [const { AtomicUsize::new(usize::MAX) }; THREADS];
+
+// --- fork/COW fixture -------------------------------------------------------
+static COW_CHILD_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+static COW_PARENT_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
+static COW_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+fn cow_failure(reason: &str) {
+    COW_FAILURES.fetch_add(1, Ordering::Relaxed);
+    tiger_rt::print("smp-mem-test: COW FAIL ");
+    tiger_rt::print(reason);
+    tiger_rt::print("\n");
+}
+
+/// Stays runnable for a bounded interval without blocking. A forked child is
+/// made runnable on the parent's CPU; if the parent immediately blocks on the
+/// report pipe, that CPU runs the child before any other processor can be
+/// rescheduled. Keeping the parent busy across a few scheduling ticks gives an
+/// idle CPU the chance to pick the child up, which is what makes the COW write
+/// genuinely cross-CPU rather than another run on the same processor.
+fn stay_runnable_ms(ms: usize) {
+    let until = tiger_rt::time_ms().saturating_add(ms);
+    while tiger_rt::time_ms() < until {
+        core::hint::spin_loop();
+    }
+}
+
+/// Child half of one COW round. The parent has already signalled that the fork
+/// exists; this writes the inherited page (which must fault and copy), reports
+/// what it observes, and checks that the parent's later write never becomes
+/// visible here.
+fn cow_child(address: usize, go_read: usize, result_write: usize) -> ! {
+    let mut signal = [0u8; 1];
+    if posix::read(go_read, &mut signal) != Ok(1) {
+        tiger_rt::exit(20);
+    }
+    let before = tiger_rt::cpu_index();
+    // SAFETY: the page is inherited from the parent at the same virtual address
+    // and stays mapped in this address space until this process exits.
+    unsafe { (address as *mut u8).write_volatile(0x5a) };
+    let after = tiger_rt::cpu_index();
+    // A migration between the write and the sample is not a cross-CPU result.
+    // This value must travel over the pipe: the child's copy of the data
+    // segment is private after the fork, so a store to a static here would
+    // never become visible to the parent.
+    let cpu_byte = if before == after { before.saturating_add(1).min(255) as u8 } else { 0 };
+    if posix::write(result_write, &[cpu_byte]) != Ok(1) {
+        tiger_rt::exit(28);
+    }
+    // SAFETY: `address` is the inherited page, mapped at this address until
+    // this process exits; offset 0 is inside its 4096 bytes.
+    if unsafe { (address as *const u8).read_volatile() } != 0x5a {
+        tiger_rt::exit(21);
+    }
+    // SAFETY: offset 1 of the same still-mapped inherited page.
+    if unsafe { (address as *const u8).add(1).read_volatile() } != 0x11 {
+        tiger_rt::exit(22);
+    }
+    // SAFETY: offset 4095 is the last byte of the same 4096-byte page.
+    if unsafe { (address as *const u8).add(4095).read_volatile() } != 0xa5 {
+        tiger_rt::exit(23);
+    }
+    if posix::write(result_write, &[1]) != Ok(1) {
+        tiger_rt::exit(24);
+    }
+    if posix::read(go_read, &mut signal) != Ok(1) {
+        tiger_rt::exit(25);
+    }
+    // SAFETY: the same inherited page, re-read after the child reports; it is
+    // still mapped and offset 0 is inside it.
+    if unsafe { (address as *const u8).read_volatile() } != 0x5a {
+        tiger_rt::exit(26);
+    }
+    if posix::write(result_write, &[2]) != Ok(1) {
+        tiger_rt::exit(27);
+    }
+    tiger_rt::exit(0)
+}
+
+/// One fork, one COW write on each side. Returns `Some(cross_cpu)` when the
+/// round completed correctly, `None` when an assertion failed (already printed).
+/// New pipes are created for every round: the parent closes the child's ends
+/// after the fork, so they cannot be reused by a later round's child.
+fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
+    let (go_read, go_write) = match posix::pipe() {
+        Ok(pair) => pair,
+        Err(_) => {
+            cow_failure("go-pipe");
+            return None;
+        }
+    };
+    let (result_read, result_write) = match posix::pipe() {
+        Ok(pair) => pair,
+        Err(_) => {
+            cow_failure("report-pipe");
+            let _ = posix::close(go_read);
+            let _ = posix::close(go_write);
+            return None;
+        }
+    };
+    let address = page.as_mut_slice().as_mut_ptr() as usize;
+    {
+        let bytes = page.as_mut_slice();
+        bytes[0] = 0xa5;
+        bytes[1] = 0x11;
+        bytes[4095] = 0xa5;
+    }
+    COW_CHILD_CPU.store(usize::MAX, Ordering::SeqCst);
+    let parent_cpu = tiger_rt::cpu_index();
+    COW_PARENT_CPU.store(parent_cpu, Ordering::SeqCst);
+    // SAFETY: FORK takes no arguments; it returns 0 in the child, the new pid
+    // in the parent, or a negative error code.
+    let forked = unsafe { tiger_rt::syscall(FORK, 0, 0, 0, 0) };
+    if forked < 0 {
+        cow_failure("fork");
+        let _ = posix::close(go_read);
+        let _ = posix::close(go_write);
+        let _ = posix::close(result_read);
+        let _ = posix::close(result_write);
+        return None;
+    }
+    if forked == 0 {
+        // The child uses the reading end of `go` and the writing end of the
+        // report pipe; the parent's copies stay open in the parent only.
+        let _ = posix::close(go_write);
+        let _ = posix::close(result_read);
+        cow_child(address, go_read, result_write)
+    }
+    let pid = forked as usize;
+    // The child's ends belong to the child. Closing them here also makes the
+    // report pipe reach EOF if the child dies before writing.
+    let _ = posix::close(go_read);
+    let _ = posix::close(result_write);
+    let mut ok = true;
+    // SAFETY: the page is private, writable and owned by this process. The
+    // write after fork must trigger the COW fault and leave this side's copy.
+    unsafe { (address as *mut u8).write_volatile(0xc3) };
+    // SAFETY: the private page the parent just wrote through; offset 0 is
+    // mapped and owned by this process.
+    if unsafe { (address as *const u8).read_volatile() } != 0xc3 {
+        cow_failure("parent-cow-value");
+        ok = false;
+    }
+    if posix::write(go_write, &[1]) != Ok(1) {
+        cow_failure("signal-child");
+        ok = false;
+    } else {
+        // Give a second CPU the scheduling window in which to run the woken
+        // child, so its COW fault happens there rather than back on this CPU.
+        stay_runnable_ms(25);
+        let mut cpu_byte = [0u8; 1];
+        if posix::read(result_read, &mut cpu_byte) != Ok(1) {
+            cow_failure("child-cpu-report");
+            ok = false;
+        } else if cpu_byte[0] == 0 {
+            COW_CHILD_CPU.store(usize::MAX, Ordering::SeqCst);
+        } else {
+            COW_CHILD_CPU.store(usize::from(cpu_byte[0] - 1), Ordering::SeqCst);
+        }
+        let mut code = [0u8; 1];
+        if posix::read(result_read, &mut code) != Ok(1) || code[0] != 1 {
+            cow_failure("child-does-not-see-own-write");
+            ok = false;
+        }
+        if posix::write(go_write, &[1]) != Ok(1) {
+            cow_failure("signal-child-again");
+            ok = false;
+        } else if posix::read(result_read, &mut code) != Ok(1) || code[0] != 2 {
+            cow_failure("parent-write-leaked-into-child");
+            ok = false;
+        }
+    }
+    match tiger_rt::wait(pid) {
+        Ok(0) => {}
+        Ok(status) => {
+            cow_failure("child-status");
+            tiger_rt::print("smp-mem-test: COW child status=");
+            // A tiny decimal print keeps the failure attributable.
+            let mut digits = [0u8; 4];
+            let mut value = status.min(9999);
+            let mut count = 0;
+            if value == 0 {
+                digits[0] = b'0';
+                count = 1;
+            }
+            while value != 0 {
+                digits[count] = b'0' + (value % 10) as u8;
+                value /= 10;
+                count += 1;
+            }
+            let mut text = [0u8; 5];
+            for index in 0..count {
+                text[index] = digits[count - 1 - index];
+            }
+            text[count] = b'\n';
+            tiger_rt::print(core::str::from_utf8(&text[..count + 1]).unwrap_or(""));
+            ok = false;
+        }
+        Err(_) => {
+            cow_failure("wait");
+            ok = false;
+        }
+    }
+    // The child's write and its exit must not disturb this side's frame.
+    let bytes = page.as_mut_slice();
+    if bytes[0] != 0xc3 {
+        cow_failure("parent-content-changed");
+        ok = false;
+    }
+    if bytes[1] != 0x11 || bytes[4095] != 0xa5 {
+        cow_failure("parent-pattern-changed");
+        ok = false;
+    }
+    let _ = posix::close(go_write);
+    let _ = posix::close(result_read);
+    if !ok {
+        return None;
+    }
+    let after_cpu = tiger_rt::cpu_index();
+    let child_cpu = COW_CHILD_CPU.load(Ordering::SeqCst);
+    Some(parent_cpu == after_cpu && child_cpu != usize::MAX && child_cpu != parent_cpu)
+}
+
+/// Proves cross-CPU COW behaviour with real `fork` and a child process that is
+/// unpinned by inheritance. The parent and child must start from the same
+/// contents, each write must trigger its own private copy on whichever CPU runs
+/// it, and neither copy may observe the other. Eight rounds are run so the
+/// scheduler has several chances to place the child on a second CPU; at least
+/// one round must actually do so, or the fixture reports that it could not
+/// exercise the cross-CPU case rather than claiming a pass.
+fn cow_test() -> bool {
+    let mut page = match tiger_rt::Pages::allocate(1) {
+        Ok(page) => page,
+        Err(_) => {
+            cow_failure("page-allocation");
+            return false;
+        }
+    };
+    let mut cross_rounds = 0u32;
+    const ROUNDS: u32 = 8;
+    for _ in 0..ROUNDS {
+        if cow_round(&mut page) == Some(true) {
+            cross_rounds += 1;
+        }
+    }
+    let failures = COW_FAILURES.load(Ordering::Acquire);
+    let mut line = [0u8; 160];
+    let text = {
+        use core::fmt::Write;
+        struct Buffer<'a> {
+            bytes: &'a mut [u8],
+            len: usize,
+        }
+        impl core::fmt::Write for Buffer<'_> {
+            fn write_str(&mut self, text: &str) -> core::fmt::Result {
+                let end = self.len + text.len();
+                if end > self.bytes.len() {
+                    return Err(core::fmt::Error);
+                }
+                self.bytes[self.len..end].copy_from_slice(text.as_bytes());
+                self.len = end;
+                Ok(())
+            }
+        }
+        let mut buffer = Buffer { bytes: &mut line, len: 0 };
+        let _ = writeln!(
+            buffer,
+            "smp-mem-test: COW {} rounds={ROUNDS} cross_cpu={cross_rounds} failures={failures} parent_cpu={} child_cpu={}",
+            if failures == 0 && cross_rounds > 0 { "PASS" } else { "FAIL" },
+            COW_PARENT_CPU.load(Ordering::Acquire),
+            COW_CHILD_CPU.load(Ordering::Acquire)
+        );
+        buffer.len
+    };
+    tiger_rt::print(core::str::from_utf8(&line[..text]).unwrap_or(""));
+    failures == 0 && cross_rounds > 0
+}
 
 /// Raw five-argument SIGACTION. The normal runtime helper only exposes four
 /// argument registers; this test needs the old-state output register to be
@@ -585,7 +864,17 @@ fn main() -> ! {
             tiger_rt::exit(1);
         }
     }
-    if finished == THREADS as u32 && total == ROUNDS * THREADS as u64 && errors == 0 && distinct >= 2 && tlb_ok {
+    // `fork` is accepted only from a single-threaded leader, so the COW fixture
+    // runs after the workers have joined. At this point the other CPU is idle,
+    // which lets the forked child actually run (and fault its COW page) on a
+    // processor other than this one. The child inherits this trusted test's
+    // unpinned status; the fixture fails if no round is genuinely cross-CPU.
+    let _ = tiger_rt::sleep(50);
+    let cow_ok = cow_test();
+    if !cow_ok {
+        tiger_rt::print("smp-mem-test: FAIL cow\n");
+    }
+    if finished == THREADS as u32 && total == ROUNDS * THREADS as u64 && errors == 0 && distinct >= 2 && tlb_ok && cow_ok {
         tiger_rt::print("smp-mem-test: PASS\n");
         tiger_rt::exit(0);
     }
