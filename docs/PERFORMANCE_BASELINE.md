@@ -889,3 +889,153 @@ windows, with 532,701 damaged pixels per painted frame; session frame median
 157-161 ms for the two pre-change legs, which is the size of the emulator's
 leg-to-leg spread, so it is reported as a consistent direction rather than a
 precise speedup.
+
+## Phase 19 — what a drag frame actually costs
+
+Same environment as Phase 18 (TCG, 1280x800, 1024 MiB, debug/opt-2 kernel, 128 MiB
+disk). Raw evidence in `build/validation/phase19-perf-{a,b,c,d,e,f}.{log,txt}`.
+
+### The paint line now adds up
+
+The Phase 18 `paint:` line left a residue: `windows` (measured by the desktop
+around `wm.paint`) was larger than the sum of the stages measured inside it.
+Two stages were missing and are now measured, so the parts sum to the whole to
+within 0.1 ms on every line:
+
+- `scan` — the window loop outside `Window::paint`: walking the stack and
+  allocating a glass body. Measured at **6–10 µs per frame**.
+- `setup` — the inside of `Window::paint` the four window stages do not
+  describe: the at-rest decision, the visible-piece subtraction, the `Subject`
+  setup. Measured at **0.5–2.5 ms per frame**.
+- `extra` is now split into the three overlays it covers: a window travelling
+  to or from the dock, the picture of a closing window, and the snap preview,
+  each with its call count and visible pixels.
+
+The Phase 18 figure of "17.2 ms of remaining window-manager overhead" **does not
+exist on this source**. A table that compares one leg's `windows` total with
+another leg's sub-stage sums produces such a residue; a single line whose parts
+are measured in the same second does not. The window manager's own loop is
+microseconds, and everything else is pixels.
+
+New per-frame fields also record how a frame was painted: `rects` (paint calls,
+one per damage rectangle) and `damage N rect(s) P px in B px` (the damage, and
+its bounding box). Under a real drag the region collapses to **one rectangle per
+frame**, so `rects` is 1.0 and the bounding box is the damage.
+
+### The 39 ms "dock-bound/ghost/snap-preview" term is the snap preview
+
+Phase 18 attributed 39.4 ms per drag frame to dock-bound painting, drag ghosts
+and the snap preview together. Split apart on the unmodified source (leg A,
+46 one-second windows):
+
+| Component | µs/frame |
+|---|---:|
+| dock-bound windows | 0 |
+| closing-window ghosts | 0 |
+| snap preview | 40,477 |
+
+It was the preview, at 6–11 draws per second over ~306k visible pixels per
+frame. The preview is a half-screen frosted card: `frost_faded` refracts every
+pixel of it that the damage covers, at about 130 ns per pixel under TCG, so
+40 ms is the honest price of the card while it is up.
+
+### Why the preview was up: the harness was not dragging
+
+The drag phase reported a preview for 45 of its 153 guest seconds, and the newly
+logged transitions show why:
+
+```
+wm: snap preview Some((Maximize, Rect { x: 0, y: 30, w: 1280, h: 704 }))
+wm: snap preview None
+... 60 times, once per drag step
+```
+
+`Driver::goto` positions a *relative* pointer by parking it at (-4000,-4000),
+which the guest clamps to the top-left corner, and travelling from there. In the
+middle of a drag that corner is a real pointer position: every step dragged the
+window into the corner and back, so the pointer genuinely reached the top edge,
+the maximise preview appeared, and the window swept the whole screen before
+returning. The measured "drag" was a repeated corner trip.
+
+`Driver::drag_to` now moves a held pointer by its delta, the way a mouse does.
+A drag is then a drag: no preview, and the damage is the band the window swept.
+
+### What that correction does to the numbers
+
+This is a change to the **workload**, not to the renderer: the same rendering
+code measured under a real drag.
+
+| | corner-park drag (leg A) | real drag (leg F) |
+|---|---:|---:|
+| drag frame mean, median (µs) | 132,998 (n=46) | 71,605 (n=14) |
+| p95 of those window means (µs) | 151,796 | 84,732 |
+| worst frame per window, median (µs) | 238,993 | 81,100 |
+| damaged pixels per painted frame | 579,280 | 358,947 |
+| backdrop (µs/frame) | 10,105 | 1,544 |
+| snap preview (µs/frame) | 40,483 | 0 |
+| window glass (µs/frame) | 35,775 | 27,312 |
+| client content (µs/frame) | 20,351 | 14,570 |
+| shell chrome (µs/frame) | 15,803 | 17,792 |
+
+No part of the 133 → 72 ms difference is a rendering speedup. Phase 18's drag
+figures (115–133 ms) were measured with the same corner-park trip and should be
+read the same way.
+
+### Input latency, measured end to end
+
+Every frame now logs two separate hops, because a fast frame that starts late
+still feels slow. Both are on the TSC, never through the serial log:
+
+```
+desktop: input: N pointer event(s), M grabbed move(s), K frame(s) presented
+  carrying one, pointer->geometry p50 … p95 … max …, geometry->present p50 …
+```
+
+- **pointer arrival → window moving**: the interrupt queued the event, the
+  desktop took it, the grabbed window's frame changed. p50 **16.8 ms**,
+  p95 30.0 ms, worst 29.8 ms (leg F).
+- **window moving → pixels on screen**: that frame was painted and copied.
+  p50 **62.7 ms**, p95 74.3 ms (leg F).
+
+So input handling is not the bottleneck: the pointer waits ~17 ms to be
+honoured and then ~63 ms for the frame that carries it. Motion events are
+already coalesced in the input ring (consecutive moves with the same buttons
+collapse to the newest position), so a slow frame leaves one obsolete motion
+behind, not a backlog; button presses and releases are separate events and are
+never folded into a move. No further coalescing was added.
+
+### Experiments that were rejected
+
+1. **One overlay pass and one shell pass per frame** instead of one per damage
+   rectangle. Measured 133.0 → **150.3 ms** median (n=45): the per-rectangle
+   passes were already clipped to disjoint parts, so a single pass over the
+   union covered 28% more preview pixels (392k against 306k per frame) and the
+   shell covered a larger box. Reverted.
+2. **Precise glass invalidation** — bump only the bodies whose lens region
+   overlaps the pixels that changed, instead of every body. 78.9 ms (n=14)
+   against 71.6 ms (n=14) under the corrected drag, and 145.2 against 133.0 in
+   the old workload: no gain outside this emulator's leg-to-leg spread. The
+   coarse invalidation stays.
+3. **One pass over the damage's bounding box** when the box is at most 1.5× the
+   damage. Removed: it never fired. A drag frame is already one rectangle, and
+   the box is only larger than the damage when several disjoint pieces are
+   damaged, which is exactly when merging would repaint the screen.
+
+### What a drag frame costs now (leg F)
+
+| Stage | µs/frame |
+|---|---:|
+| glass (`liquid` over the window bodies) | 27,312 |
+| client content | 14,570 |
+| shell chrome (dock, panel, toasts, menus, pointer) | 17,792 |
+| elevation shadow | 3,782 |
+| rim light | 3,596 |
+| `Window::paint` setup | 2,490 |
+| backdrop | 1,544 |
+| occlusion build | 15 |
+| window loop (`scan`) | 6 |
+
+The remaining cost is the refraction of the dragged window plus the content and
+shell that must be recomposited over it: pixels that genuinely change. Nothing
+in this list is drawn twice, and the four window stages now account for the
+window pass exactly.
