@@ -801,3 +801,83 @@ optimised: the inner loops are already span-based and constant-opacity, and the
 remaining opportunity is fusing the material write with the content blend, which
 risks the compositing order for a gain that has to be measured before it is
 believed. Frame pacing, input handling and the security posture are untouched.
+
+## Phase 18 — where a drag frame actually goes, and why the log lied
+
+### The numbers were averaged over the wrong window
+
+The `paint:` stage line reported "us per frame" but divided by every frame since
+boot, so a drag frame's cost was diluted by a thousand cheap idle frames. That is
+why a 150 ms drag frame could show "windows 49 ms, chrome 7 ms": those were
+session means, not that frame's means. `latency::reset_paint()` and
+`liquid::reset_stages()` now run after each one-second report, so every line
+describes the second it was printed for. The whole drag frame now adds up:
+
+| drag frame (median of 46 one-second windows, QEMU TCG) | |
+|---|---:|
+| frame | 130.5 ms |
+| backdrop (wallpaper + icons) | 9.1 ms |
+| windows | 106.6 ms |
+| — shadow | 4.8 ms |
+| — glass (`liquid` over the swept strips) | 23.6 ms |
+| — client content | 17.4 ms |
+| — rim light | 4.2 ms |
+| — occlusion build | 0.02 ms |
+| — dock-bound/ghost/snap-preview draws | 39.4 ms |
+| — remaining window-manager overhead | 17.2 ms |
+| chrome (dock + panel) | 14.6 ms |
+| damaged pixels per painted frame | 550,692 |
+
+A drag repaints and represents the area the window swept — 550k pixels per frame
+at 6-8 fps — so the frame is paint-bound by construction. Present is 1.5-2.1 ms
+(`present max` in the compose line), not the missing time. There is no hidden
+90 ms: the earlier figure was a measurement artefact.
+
+### A record cut in half took the interactions suite down with it
+
+`interactions` aborted at check 31 of 114 with
+`copy-a.txt is missing from ["Desktop","Documents","drop","copy-a.txt,"]`, and
+the guest had logged `(8 items)` with four names. Root cause: `serial::write_raw`
+spun at most `TX_SPIN_LIMIT` polls (200_000 — about a tenth of a second of port
+I/O) and then **silently discarded the byte**. A busy transmitter therefore cut
+records mid-line, and a cut line that ends on a separator parses as a complete
+listing with fewer names.
+
+Fixed in the kernel and in the harness:
+
+- a byte that cannot be sent stays queued and is retried; `drain_blocking`
+  advances the queue only on success;
+- a record is queued all-or-nothing: if the wire cannot take it, the whole record
+  is dropped and counted (`wire_drops`, `wire_lost`, reported in the `log:` line)
+  rather than emitted in part;
+- the spin limit is 5_000 (about one byte at 115200 baud), which covers a busy
+  FIFO without stalling the desktop thread;
+- `latest_listing` only parses newline-terminated records, so the line a guest is
+  still writing can never be read as a complete listing.
+
+`cargo xtask interactions` went from **31 checks, 1 failed** to **114 checks, 0
+failed**. The `log:` line reports zero dropped records and a few dozen bytes
+queued for the whole run.
+
+### Work that is now avoided
+
+- `Window::invalidate_glass()` no longer frees the body's surface. It marks the
+  body stale and moves its region when the window is still the same size, so a
+  drag costs a rebuild rather than an allocation and zeroing of a ~2.8 MB surface
+  per window per frame. A resize still reallocates.
+- While a pointer grab is live, no body is rebuilt (`SKIP_REBUILD_WHILE_GRABBED`):
+  every pointer move invalidates glass, so a body rebuilt now would be discarded
+  by the next move. The direct path it falls back to is bit-identical by
+  construction.
+
+Controlled A/B on the same harness and scene (46 samples per leg): 133.2 ms →
+131.9 ms → 130.5 ms. **The frame-time change is inside this emulator's ±15 %
+leg-to-leg spread; it is not a measured speedup.** What changed provably is the
+work: no allocation per invalidated body, no material pass per grabbed frame.
+
+### What is left
+
+The drag frame is dominated by pixels that genuinely change: 39 ms of
+dock-bound/ghost/snap-preview drawing and 23.6 ms of glass over the swept strips.
+The next honest target is the sweep itself — a smaller damaged area per frame —
+which only a faster frame or pointer coalescing can produce, not a cache.

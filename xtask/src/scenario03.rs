@@ -39,7 +39,15 @@ fn menu_item_point(rect: LogRect, index: usize, separator: usize) -> (i32, i32) 
 }
 
 pub(crate) fn latest_listing(log: &str, cwd: &str) -> Option<Vec<String>> {
-    log.lines().rev().find_map(|line| {
+    // Only terminated records. The tail of a live log holds the line the guest
+    // is still writing, and parsing it reads a listing as complete when every
+    // name past the write position is missing: one run saw four of eight names
+    // and another saw `copy-a.t` instead of `copy-a.txt`.
+    let complete = match log.rfind('\n') {
+        Some(end) => &log[..=end],
+        None => "",
+    };
+    complete.lines().rev().find_map(|line| {
         let rest = line.split("files: listed ").nth(1)?;
         let (path, tail) = rest.split_once(" (")?;
         if path != cwd {

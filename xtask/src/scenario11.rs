@@ -252,6 +252,56 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
             .filter(|l| l.contains("glass cache:"))
             .filter_map(|l| l.split("glass cache: ").nth(1)?.split(' ').next()?.parse().ok())
             .collect();
+        // Where the drag frame goes. The stage lines are per painted frame for
+        // the second they cover, so during the drag they describe drag frames:
+        // painting is not the whole frame, and the gap is the interesting part.
+        let staged = |key: &str| -> Vec<f64> {
+            phase
+                .lines()
+                .filter(|l| l.contains("desktop: paint:"))
+                .filter_map(|l| l.split(key).nth(1)?.split_whitespace().next()?.trim_end_matches([',', ')']).parse().ok())
+                .collect()
+        };
+        let mut paint_means = Samples::default();
+        for line in phase.lines().filter(|l| l.contains("desktop: compose:")) {
+            if let Some(us) = line.split("paint max ").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse::<f64>().ok())
+            {
+                paint_means.push(us);
+            }
+        }
+        let mut pixels = Samples::default();
+        for line in phase.lines().filter(|l| l.contains("desktop: compose:")) {
+            if let Some(px) = line
+                .split(" px/frame")
+                .next()
+                .and_then(|r| r.split_whitespace().next_back())
+                .and_then(|n| n.replace(',', "").parse::<f64>().ok())
+            {
+                pixels.push(px);
+            }
+        }
+        let mean_of = |values: &[f64]| -> f64 { if values.is_empty() { 0.0 } else { values.iter().sum::<f64>() / values.len() as f64 } };
+        let (backdrop, windows, chrome) = (staged("backdrop "), staged("windows "), staged("chrome "));
+        let shadow = staged("(shadow ");
+        let glass = staged(", glass ");
+        let content = staged(", content ");
+        let light = staged(", light");
+        let occlusion = staged(", occlusion ");
+        let extra = staged(", extra ");
+        lines.push(format!("window drag, paint max per 2 s window (us): {}", paint_means.summary()));
+        lines.push(format!("window drag, damaged pixels per painted frame (px): {}", pixels.summary()));
+        lines.push(format!(
+            "window drag, stage means per painted frame (us): backdrop {:.0}, windows {:.0} (shadow {:.0}, glass {:.0}, content {:.0}, light {:.0}, occlusion {:.0}, extra {:.0}), chrome {:.0}",
+            mean_of(&backdrop),
+            mean_of(&windows),
+            mean_of(&shadow),
+            mean_of(&glass),
+            mean_of(&content),
+            mean_of(&light),
+            mean_of(&occlusion),
+            mean_of(&extra),
+            mean_of(&chrome)
+        ));
         let gained = match (reused.first(), reused.last()) {
             (Some(first), Some(last)) => last.saturating_sub(*first),
             _ => 0,
