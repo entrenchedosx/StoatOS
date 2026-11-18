@@ -881,3 +881,11 @@ The drag frame is dominated by pixels that genuinely change: 39 ms of
 dock-bound/ghost/snap-preview drawing and 23.6 ms of glass over the swept strips.
 The next honest target is the sweep itself — a smaller damaged area per frame —
 which only a faster frame or pointer coalescing can produce, not a cache.
+
+Final leg on the committed source (`build/validation/phase18-perf-final.txt`):
+drag frame mean median 115.0 ms, p95 134.3 ms, worst 215.5 ms over 46 one-second
+windows, with 532,701 damaged pixels per painted frame; session frame median
+51.9 ms. Across the three final legs the drag median is 115-133 ms against
+157-161 ms for the two pre-change legs, which is the size of the emulator's
+leg-to-leg spread, so it is reported as a consistent direction rather than a
+precise speedup.
