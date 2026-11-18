@@ -225,13 +225,24 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
         d.goto(from)?;
         d.qmp.mouse_button("left", true)?;
         std::thread::sleep(Duration::from_millis(80));
-        let steps = 60;
+        // Long enough that the drag itself covers several one-second windows:
+        // a three-sample median says nothing about frame consistency.
+        let steps = 400;
+        // The held pointer travels by its delta. Re-aiming it with `goto` would
+        // park it in the top-left corner between steps, which is a real pointer
+        // position: the window would be dragged into the corner and back on
+        // every step, sweeping the whole screen and raising the maximise
+        // preview. That is not a drag, and it made the frame cost a measurement
+        // of the corner trip rather than of dragging.
+        let mut at = from;
         for i in 1..=steps {
             let t = i as f64 / steps as f64;
             let across = (t * 2.0 * span_x as f64) as i32;
             let across = if across > span_x { 2 * span_x - across } else { across };
             let bob = ((t * 2.0 * std::f64::consts::PI).sin() * 40.0) as i32;
-            d.goto((x0 + across, y0 + 60 + bob))?;
+            let target = (x0 + across, y0 + 60 + bob);
+            d.drag_to(at, target)?;
+            at = target;
             std::thread::sleep(Duration::from_millis(16));
         }
         d.qmp.mouse_button("left", false)?;
@@ -288,6 +299,53 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
         let light = staged(", light");
         let occlusion = staged(", occlusion ");
         let extra = staged(", extra ");
+        // Which overlay the old "extra" term is: a dock-bound window, the
+        // picture of a closing window, or the snap preview.
+        let (dock_us, ghost_us, snap_us) = (staged(" dock "), staged(" ghosts "), staged(" snap "));
+        // And what the window loop itself costs, versus the setup inside a
+        // window's own paint: between them they account for every microsecond
+        // of the `windows` total that the four stages do not.
+        let (scan_us, setup_us, rects) = (staged(", scan "), staged(", setup "), staged(", rects "));
+        lines.push(format!(
+            "window drag, overlay split per frame (us): dock {:.0}, ghosts {:.0}, snap {:.0}",
+            mean_of(&dock_us),
+            mean_of(&ghost_us),
+            mean_of(&snap_us)
+        ));
+        lines.push(format!(
+            "window drag, window loop per frame (us): scan {:.0}, setup {:.0}, paint calls per frame {:.1}",
+            mean_of(&scan_us),
+            mean_of(&setup_us),
+            mean_of(&rects)
+        ));
+        let (damage_rects, damage_px, damage_bound) = (staged(", damage "), staged(" rect(s) "), staged(" px in "));
+        lines.push(format!(
+            "window drag, damage per frame: {:.1} rect(s), {:.0} px, bounding box {:.0} px",
+            mean_of(&damage_rects),
+            mean_of(&damage_px),
+            mean_of(&damage_bound)
+        ));
+        let input_series = |key: &str| -> Vec<f64> {
+            phase
+                .lines()
+                .filter(|l| l.contains("desktop: input:"))
+                .filter_map(|l| l.split(key).nth(1)?.split_whitespace().next()?.parse().ok())
+                .collect()
+        };
+        // Each guest line reports one second's percentiles; the mean of those
+        // is quoted, so the number is not a single second's luck.
+        let hop = |label: &str, keys: [&str; 3]| -> String {
+            let (median, p95, worst) = (mean_of(&input_series(keys[0])), mean_of(&input_series(keys[1])), mean_of(&input_series(keys[2])));
+            format!("{label}: p50 {median:.0}, p95 {p95:.0}, max {worst:.0}")
+        };
+        lines.push(format!(
+            "window drag, pointer arrival to window moving (us): {}",
+            hop("arrival->geometry", ["pointer->geometry p50 ", "pointer->geometry p95 ", "pointer->geometry max "])
+        ));
+        lines.push(format!(
+            "window drag, window moving to pixels on screen (us): {}",
+            hop("geometry->present", ["geometry->present p50 ", "geometry->present p95 ", "geometry->present max "])
+        ));
         lines.push(format!("window drag, paint max per 2 s window (us): {}", paint_means.summary()));
         lines.push(format!("window drag, damaged pixels per painted frame (px): {}", pixels.summary()));
         lines.push(format!(

@@ -182,6 +182,17 @@ impl Driver<'_> {
         }
     }
 
+    /// Moves a held pointer from `from` to `to` as one relative step.
+    ///
+    /// [`goto`](Self::goto) pins a relative pointer in the top-left corner and
+    /// travels from there, which is fine for aiming at something but wrong in
+    /// the middle of a drag: the corner is a pointer position like any other,
+    /// so parking there drags the window into the corner and back on every step.
+    /// A held pointer therefore moves by its delta, the way a mouse does.
+    pub(crate) fn drag_to(&mut self, from: (i32, i32), to: (i32, i32)) -> Result<()> {
+        self.move_by(from, (to.0 - from.0, to.1 - from.1))
+    }
+
     pub(crate) fn click_at(&mut self, p: (i32, i32)) -> Result<()> {
         self.goto(p)?;
         self.qmp.click("left")
