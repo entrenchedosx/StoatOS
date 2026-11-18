@@ -332,6 +332,22 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                     split[1].1,
                     split[2].1
                 );
+                let (panel_us, dock_shadow, dock_glass, dock_items, dock_light) = (
+                    latency::paint_share(latency::PAINT_CHROME_PANEL),
+                    latency::paint_share(latency::PAINT_CHROME_DOCK_SHADOW),
+                    latency::paint_share(latency::PAINT_CHROME_DOCK_GLASS),
+                    latency::paint_share(latency::PAINT_CHROME_DOCK_ITEMS),
+                    latency::paint_share(latency::PAINT_CHROME_DOCK_LIGHT),
+                );
+                let (overlays_us, drag_us, cursor_us) = (
+                    latency::paint_share(latency::PAINT_CHROME_OVERLAYS),
+                    latency::paint_share(latency::PAINT_CHROME_DRAG),
+                    latency::paint_share(latency::PAINT_CHROME_CURSOR),
+                );
+                log::info!(
+                    "desktop",
+                    "chrome: panel {panel_us} us, dock {dock_shadow}+{dock_glass}+{dock_items}+{dock_light} us (shadow/glass/items/light), overlays {overlays_us} us, drag {drag_us} us, cursor {cursor_us} us per frame"
+                );
                 let drag = latency::drag_latency();
                 if drag.pointer_events != 0 || drag.moves != 0 {
                     log::info!(
