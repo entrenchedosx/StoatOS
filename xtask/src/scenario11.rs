@@ -223,10 +223,10 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
 
     // ---- where that frame time goes, from the desktop's own stage counters ----
     for (label, needle) in [("paint stages", "desktop: paint:"), ("glass stages", "desktop: liquid:")] {
-        if let Some(line) = log.lines().filter(|l| l.contains(needle)).last()
+        if let Some(line) = log.lines().rfind(|l| l.contains(needle))
             && let Some(at) = line.find(needle)
         {
-            lines.push(format!("{label} (guest, cumulative per painted frame or per surface): {}", &line[at + needle.len()..].trim()));
+            lines.push(format!("{label} (guest, cumulative per painted frame or per surface): {}", line[at + needle.len()..].trim()));
         }
     }
     lines.push(
