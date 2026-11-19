@@ -1652,3 +1652,128 @@ success path.
 **Not changed.** The scheduler still pins ordinary applications to CPU 0 and TIG-SEC-002 remains
 open: cross-CPU COW revocation, file-backed mapping revocation and concurrent teardown were not
 independently verified in this phase. No claim of general SMP safety is made.
+
+## Phase 27 — sandbox namespace boundaries and child-exit ordering (19 November 2026)
+
+Phase 27 started from TIG-SEC-041: the Phase 26 escape was not one bad branch but an instance of a
+class, so every syscall in `process::syscall` was compared with the restricted-process policy. The
+audit looked for names, paths or identifiers that cross the boundary without the policy being
+consulted, and for exit paths that decide a child's fate after waking someone. Two namespace
+bypasses and one ordering defect were reproduced and fixed; one further write-path check is
+recorded as defense-in-depth with no reproduced bypass.
+
+**TIG-SEC-042 — a restricted process could open and unlink any named shared-memory object (HIGH, FIXED).**
+`SHM_OPEN`/`SHM_UNLINK` looked a name up in one global table; `Object` had no notion of who created
+it and neither call consulted the caller's sandbox. A confined content process that guessed (or
+observed) a broker's name could map the object, read or overwrite another principal's data, and
+unlink the name, which is a denial of service against the broker. Fails-first evidence, with only
+the new ownership comparisons disabled and the tree otherwise identical: the confined probe printed
+`child FAIL shm-open-outside result=6 errno=0 wanted=13` (a descriptor), `child FAIL shm-open-outside
+read the broker's data`, `child FAIL shm-unlink-outside result=0 errno=0 wanted=13`, and the
+supervisor's post-probe check printed `FAIL broker shm name survived the probe (errno=2)` because
+the name was gone.
+The fix gives each named object an owner: `create_owned` stores the creating leader's sandbox root
+(`None` for a trusted creator); `open_checked` and `unlink_checked` compare the requester's root and
+return `EACCES` on any other owner. A trusted process still sees every name, and a descriptor passed
+over `SCM_RIGHTS` remains the supported cross-boundary path. Ownership is by root, so processes
+confined to the same tree can still share names by design. Regression: `ff-sandbox`
+`shm-open-outside`, `shm-unlink-outside` (both `EACCES`) and `shm-own-object` (create, map,
+roundtrip and unlink inside the root); the supervisor re-opens and reads the broker object after
+the probe. Variants: `SHM_OPEN` with and without `O_CREAT`, the `O_CREAT`-on-existing fallback,
+`SHM_UNLINK`, and `MAP_SHARED` mapping all pass through the same check; `SHM_TRUNCATE` takes a
+descriptor and is reachable only after the ownership check; anonymous objects have no name.
+
+**TIG-SEC-043 — AF_UNIX `BIND`/`CONNECT` ignored the sandbox path policy (HIGH, FIXED).**
+The socket calls read a `sun_path` and handed the exact string to the local socket table. File
+paths had been held to `permits_read`/`permits_write` since the sandbox was introduced, but the
+socket namespace was not: a confined process could connect to a broker endpoint outside its root
+and read or inject trusted traffic, and it could bind a name a trusted client would connect to,
+impersonating a service. Fails-first evidence from the same run: `child FAIL unix-connect-outside
+result=0 errno=0 wanted=13` and `child FAIL unix-bind-outside result=0 errno=0 wanted=13`.
+The fix adds `sandbox_socket_path`: for a restricted caller it normalises the name against the
+caller's working directory and applies `permits_write` for `BIND` or `permits_read` for `CONNECT`,
+returning `EACCES`; a trusted caller keeps the historical exact-string address. Normalisation also
+closes `..` and duplicate-slash spellings of an outside name. Regression: `unix-connect-outside`,
+`unix-bind-outside`, and the positive `unix-inside-ipc` (bind, connect and a byte transfer inside
+the root); variants: `SOCKETPAIR` has no name, abstract-namespace addresses are not implemented,
+and `send`/`recv` operate on a descriptor that was already authorised.
+
+**TIG-SEC-044 — a write-open now checks the write policy explicitly (INFO, defense-in-depth, no bypass reproduced).**
+`open()` held write-opens to `user_may_modify` (`/home`, `/tmp`) while the read policy had already
+been applied by `user_path`. With today's policy a read grant is `root` plus a read-only `/sys`
+allowlist, and `user_may_modify` refuses `/sys`, so the combination already refused every
+write-open outside the root; no bypass was found or claimed. The explicit `permits_write` check
+keeps the invariant true if a read-only grant is ever added, because a read grant must not become
+writable through an open flag. `ff-sandbox` already probes `outside-write`; it passes with and
+without the new check today and is therefore a guard, not a discriminating reproduction.
+
+**TIG-LOGIC-005 — `SIGCHLD = SIG_IGN` auto-reaped a child its parent was blocked waiting for (MEDIUM, FIXED).**
+`end_group_with` woke waiters first and only then decided whether the parent ignores `SIGCHLD`.
+Waking sets the parent `Runnable`, so the old test (`ignores && !matches!(state, Waiting(_))`) saw
+an ignoring parent as uninterested even when it was blocked in `WAIT4` for that very child, marked
+the child collected, and the parent re-executed into `ECHILD` with the exit status discarded. The
+pre-fix boot printed `procphase: FAIL sigchld-unrelated-autoreap: slow=264/-1/0 quick=265/-1/-1
+errno=10` after pid 264 exited with status 5, i.e. the blocking wait returned `-1` and the child's
+status buffer was untouched. The fix computes the parent and `autoreap` before either wake loop,
+and treats a wait as aimed at this child only for `pid`, `ANY_CHILD` or `WAIT4_EVENT_BASE + pid`,
+so a parent blocked on a sibling still auto-reaps the unrelated child. Regression: `blocking-wait`,
+`sigchld-unrelated-autoreap`, `double-wait-echild`, and `concurrent-wait` (two threads race for one
+child: exactly one winner with the POSIX status, one `ECHILD`, and the loser's buffer untouched).
+Variant search: `SIG_DFL` still leaves a collectable zombie; `SA_NOCLDWAIT` is not implemented and
+is not claimed. The first `concurrent-wait` failure (`first=230/0/10752 second=-1/10/-1`) was a
+test-side comparison against the raw status; 10752 is `42 << 8`, and the check now uses
+`WIFEXITED`/`WEXITSTATUS`. It is recorded as a test correction, not a kernel defect. `wait4`
+atomicity itself needs no new lock: the scheduler lock already covers the scan, the status write
+and the `waited` mark; the new tests verify the property rather than a new protocol.
+
+**Hardening (no finding).** `FsOutcome::SandboxSpawn` now kills the freshly created child with
+`end_group(-12)` if `apply_sandbox` fails. Both calls run under the scheduler lock and the failure
+is unreachable today, but leaving an unrestricted child alive on an error path is exactly the
+shape that produced TIG-SEC-041, so the path now fails closed. No guest test can inject the
+failure without a new kernel fault hook; this is inspection-verified only.
+
+### Verified, no defect found
+
+* `AUDIO_CONTROL` remains reachable by a restricted process. The audio device is a world resource
+  and the mixer's own bounds checks are unchanged; this is a policy difference, not a namespace
+  bypass.
+* `fork` inherits the sandbox policy, including its frame quota. A tree of N children can commit
+  N times the per-process limit before the global frame reserve stops it. Changing that would
+  break the documented `fork-inherits-policy` behaviour required by `ff-sandbox`, so it is
+  recorded as a remaining limitation bounded by `MAX_PROCESSES` and the 512-frame user reserve,
+  not as a fixed vulnerability.
+* Shared-memory ownership is matched by sandbox root string. Two different restricted processes
+  confined to the same root are the same principal for this purpose, which is the intended
+  broker model.
+* The `wait4` scan, status copy-out and collected mark already run under the global scheduler lock.
+  The Phase 27 tests exercise the resulting atomicity; no new lock protocol was introduced.
+
+### Phase 27 verification
+
+`cargo check -p tiger-kernel --target x86_64-unknown-none`, `cargo fmt --all -- --check`, the host
+workspace tests and `cargo xtask lint` pass. Guest gates on the final tree:
+
+| Gate | Result |
+| --- | --- |
+| `ctest --tcg --mem 1024` | 67/67 |
+| `firefox-foundation --tcg --mem 1024` | 24/24 checks; `ff-sandbox` 26 probes |
+| `firefox-runtime --tcg --mem 1024` | 144/144 |
+| `smoke02 --tcg --mem 1024` | 150/150 |
+| `apps --tcg --mem 1024` | 53/53 |
+| `interactions --tcg --mem 1024` | 114/114 |
+| `ux --tcg --mem 1024` | 135/135 |
+| `gui-fault --tcg --mem 1024` | 47/47 |
+| `hardware --tcg --mem 1024` | 14/14 variants |
+| `smp --tcg --mem 1024` | 6/6 variants |
+| `bootlimit` | 7/7 |
+
+Two foundation runs before the final one failed only `ff-jit`'s `MADV_DONTNEED` free-frame check
+(`after >= before + 56`, with the global counter falling by 2 while the process still held the 64
+pages). The same check failed in retained 12-13 November runs, long before this phase, and the
+code it exercises was not modified; a rerun on the same tree passes (`247133 -> 247197`). It is a
+pre-existing timing/accounting flake in a single-CPU guest with other boot work allocating, and it
+is reported rather than hidden. `ff-sandbox` passed 26/26 in every one of those runs.
+
+TIG-SEC-002 remains open; cross-CPU COW revocation, file-backed mapping revocation and concurrent
+teardown are still not independently verified, and no general SMP or physical-hardware claim is
+made. The CPU-0 containment, filesystem durability and Liquid Glass desktop are unchanged.

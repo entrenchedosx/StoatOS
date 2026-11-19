@@ -381,3 +381,38 @@ Gates not rerun in this phase (touched code does not reach them): `audiotest`, `
 `dnstest`, `interactions`, `ux`, `gui-fault`, `hardware`, `smp`, `disk-fault`; their Phase 25
 results stand but are not presented as Phase 26 evidence. TIG-SEC-002 remains open and the CPU-0
 containment is unchanged: no general SMP or physical-hardware claim is made.
+
+## Phase 27 sandbox-namespace audit (19 November 2026)
+
+Phase 27 audited every syscall in the dispatch table against the restricted-process policy, then
+fixed the two places where a global name namespace bypassed it. Named shared memory and AF_UNIX
+pathnames now record or resolve an owner, and child-exit auto-reaping is decided before a parent
+waiter is woken. Full root causes, pre-fix observations and variant searches are in
+[SECURITY_AUDIT.md](SECURITY_AUDIT.md).
+
+| Finding | Status | Evidence |
+| --- | --- | --- |
+| TIG-SEC-042: a restricted process could open, read and unlink any named shared-memory object | FIXED, GUEST-VERIFIED | `ff-sandbox` pre-fix (owner checks disabled): `child FAIL shm-open-outside result=6`, `child FAIL shm-open-outside read the broker's data`, `child FAIL shm-unlink-outside result=0`, and the supervisor's name check failed with `errno=2`; now all four are `EACCES` and the broker's name and data survive |
+| TIG-SEC-043: AF_UNIX `BIND`/`CONNECT` ignored the sandbox path policy | FIXED, GUEST-VERIFIED | Pre-fix: `child FAIL unix-connect-outside result=0` and `child FAIL unix-bind-outside result=0`; now both are `EACCES`, while `unix-inside-ipc` still binds, connects and transfers data inside the root |
+| TIG-SEC-044: a write-open relied on the read policy plus `/home`//`tmp` mutability | HARDENED, NO BYPASS REPRODUCED | The explicit `permits_write` check makes the invariant true if read-only grants are added later; today read and write grants coincide, so `outside-write` is a guard, not a reproduction |
+| TIG-LOGIC-005: `SIGCHLD = SIG_IGN` auto-reaped a child a parent was blocked waiting for | FIXED, GUEST-VERIFIED | Pre-fix `procphase: FAIL sigchld-unrelated-autoreap: slow=264/-1/0 quick=265/-1/-1 errno=10` after pid 264 exited 5; now the blocking wait returns the child and its status, and the unrelated child is still auto-reaped |
+
+The first `concurrent-wait` failure (`first=230/0/10752`) was a test-side expectation: 10752 is
+the correct POSIX encoding of exit 42, and the check now uses `WIFEXITED`/`WEXITSTATUS`. The
+kernel's ownership of `wait4` was not changed; the two-thread test verifies exactly one winner,
+one `ECHILD` and an untouched loser buffer under the existing scheduler lock.
+
+`ff-sandbox` gained six probes (26 total): `unix-connect-outside`, `unix-bind-outside`,
+`unix-inside-ipc`, `shm-open-outside`, `shm-unlink-outside` and `shm-own-object`; the supervisor
+also verifies that the broker's object name and data survive the probe. `procphase` gained
+`blocking-wait`, `double-wait-echild`, `concurrent-wait` and `sigchld-unrelated-autoreap`.
+
+Final-tree gates: `cargo xtask lint` clean; host workspace tests pass; `ctest --tcg --mem 1024`
+**67/67**; `firefox-foundation --tcg --mem 1024` **24/24** (guest `ff-sandbox` 26 probes);
+`firefox-runtime` **144/144**; `smoke02` **150/150**; `apps` **53/53**; `interactions` **114/114**;
+`ux` **135/135**; `gui-fault` **47/47**; `hardware` **14/14 variants**; `smp` **6/6 variants**;
+`bootlimit` **7/7**. Two earlier foundation runs failed only `ff-jit`'s pre-existing
+`MADV_DONTNEED` free-frame check (the same check failed in retained 12-13 November logs before this
+phase; a rerun passes), so it is reported as an environment/timing flake, not hidden as a pass.
+TIG-SEC-002 remains open and CPU-0 containment is unchanged; no general SMP or physical-hardware
+claim is made.
