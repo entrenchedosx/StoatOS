@@ -1678,6 +1678,19 @@ impl Scheduler {
         }
         let parent = self.tasks[leader].parent;
         if parent != 0 {
+            // POSIX: a child whose parent has SIGCHLD set to SIG_IGN is reaped
+            // automatically. Without this every such child stayed a zombie
+            // holding a task-table entry for the parent's whole lifetime, so a
+            // long-running launcher that ignores SIGCHLD could fill the table
+            // and then could not start anything. A parent already blocked in a
+            // wait keeps the normal path, so no waiter loses its child.
+            if let Some(parent_index) = self.tasks.iter().position(|t| t.leader && t.pid == parent && t.space.is_some()) {
+                let ignores = self.tasks[parent_index].signals.actions[signal::SIGCHLD as usize].handler == signal::SIG_IGN;
+                let waiting = matches!(self.tasks[parent_index].state, State::Waiting(_));
+                if ignores && !waiting {
+                    self.tasks[leader].waited = true;
+                }
+            }
             signal::queue_child_exit(self, parent);
         }
     }
@@ -2899,6 +2912,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 s.defer_fs(i, Box::new(move || FsOutcome::Done(crate::fs::remove(&path).map(|()| 0).map_err(fs_error))))
             }
             9 => {
+                // A restricted content process may not create an unrestricted
+                // peer. The legacy call resolves and starts any executable it
+                // can name, so it refuses a sandboxed caller before parsing the
+                // path just as SPAWNV, EXECVE and SANDBOX_SPAWN do.
+                if s.tasks[leader].sandbox.is_some() {
+                    return Err(-1); // EPERM
+                }
                 let path = user_path(&s, a, b)?;
                 s.defer_fs(
                     i,
@@ -2907,6 +2927,10 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                             name: path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string(),
                             image: program.image,
                             interp: program.interp,
+                            // A shebang script's interpreter needs its own
+                            // `[interp, script, ...]` argv; the legacy call
+                            // used to drop it and start `tsh` with no script.
+                            argv: program.argv,
                         },
                         Err(code) => FsOutcome::Done(Err(code)),
                     }),
@@ -3542,10 +3566,10 @@ fn wait4_call(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4], flow: &mu
     let matches = |task: &Task| task.leader && task.parent == parent && (pid <= 0 || task.pid == pid as u64);
     // A child that was already collected is not a child any more: `waited`
     // keeps its terminated slot only so no later process can reuse its PID.
-    // Without this test a second `waitpid(pid)` would block forever instead of
-    // reporting ECHILD (the slot still exists), which is exactly the
-    // double-reap case POSIX callers rely on.
-    if pid > 0 && !s.tasks.iter().any(|t| t.leader && t.parent == parent && t.pid == pid as u64 && !t.waited) {
+    // This also covers the no-children case for `pid <= 0`, which POSIX makes
+    // an immediate ECHILD (both blocking and WNOHANG); without it `wait(-1)`
+    // with no children slept on an event nothing could ever raise.
+    if !s.tasks.iter().any(|t| matches(t) && !t.waited) {
         return Err(errno::ECHILD);
     }
     let found = s.tasks.iter().position(|t| matches(t) && matches!(t.state, State::Terminated(_)) && !t.waited);
@@ -3555,9 +3579,12 @@ fn wait4_call(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4], flow: &mu
             _ => unreachable!(),
         };
         let wait_signal = s.tasks[index].wait_signal;
-        s.tasks[index].waited = true;
         let child = s.tasks[index].pid;
+        // The status must reach user memory before the child is marked
+        // collected: a failed copy would otherwise lose the only copy of the
+        // status and make every retry report ECHILD.
         write_wait_status(s, leader, a[1], encode_wait_status(status, wait_signal))?;
+        s.tasks[index].waited = true;
         return Ok(child as i64);
     }
     if options & abi::WNOHANG != 0 {
