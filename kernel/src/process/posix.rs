@@ -30,7 +30,6 @@ use tiger_vfs::{NodeKind, Vfs, VfsError};
 /// slow serial port cannot hold interrupts off for the length of a big write.
 pub(super) const INLINE_CONSOLE_BYTES: usize = 192;
 /// Executables larger than this are refused before they are read into memory.
-const MAX_EXECUTABLE_BYTES: u64 = 24 * 1024 * 1024;
 const DIR_RECORD: usize = 272;
 
 #[derive(Default)]
@@ -135,21 +134,16 @@ fn execve(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
     let SpawnRequest { path, name, argv, env, cwd, .. } = request;
     s.defer_fs(
         i,
-        Box::new(move || {
-            let image = crate::fs::with(|vfs| {
-                let meta = vfs.metadata(&path).map_err(fs_error)?;
-                if meta.kind != NodeKind::File {
-                    return Err(EISDIR);
-                }
-                if meta.size > MAX_EXECUTABLE_BYTES {
-                    return Err(-8);
-                }
-                vfs.read_file(&path).map_err(fs_error)
-            });
-            match image {
-                Ok(image) => FsOutcome::Exec { name, image, argv, env, cwd: Some(cwd) },
-                Err(code) => FsOutcome::Done(Err(code)),
-            }
+        Box::new(move || match super::resolve_program(&path, &argv) {
+            Ok(program) => FsOutcome::Exec {
+                name,
+                image: program.image,
+                interp: program.interp,
+                argv: program.argv.unwrap_or(argv),
+                env,
+                cwd: Some(cwd),
+            },
+            Err(code) => FsOutcome::Done(Err(code)),
         }),
     )
 }
@@ -763,27 +757,27 @@ fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
     // acceptance process. A user process cannot acquire it by choosing a path
     // whose basename resembles a test binary.
     let unpinned = s.tasks[leader].pinned_cpu.is_none();
-    let options = SpawnOptions { argv, env, cwd: cwd.clone(), fds, console_defaults: false, unpinned };
+    let mut options = SpawnOptions { argv, env, cwd: cwd.clone(), interp: None, fds, console_defaults: false, unpinned };
     s.defer_fs(
         i,
         Box::new(move || {
-            let image = crate::fs::with(|vfs| {
-                match vfs.metadata(&cwd) {
-                    Ok(meta) if meta.kind == NodeKind::Directory => {}
-                    Ok(_) => return Err(ENOTDIR),
-                    Err(error) => return Err(fs_error(error)),
-                }
-                let meta = vfs.metadata(&path).map_err(fs_error)?;
-                if meta.kind != NodeKind::File {
-                    return Err(EISDIR);
-                }
-                if meta.size > MAX_EXECUTABLE_BYTES {
-                    return Err(-8);
-                }
-                vfs.read_file(&path).map_err(fs_error)
+            let directory = crate::fs::with(|vfs| match vfs.metadata(&cwd) {
+                Ok(meta) if meta.kind == NodeKind::Directory => Ok(()),
+                Ok(_) => Err(ENOTDIR),
+                Err(error) => Err(fs_error(error)),
             });
-            match image {
-                Ok(image) => FsOutcome::SpawnV { name, image, options },
+            if let Err(code) = directory {
+                return FsOutcome::Done(Err(code));
+            }
+            match super::resolve_program(&path, &options.argv) {
+                Ok(program) => {
+                    if let Some(argv) = program.argv {
+                        options.argv = argv;
+                    }
+                    options.interp = program.interp;
+                    let interp = options.interp.clone();
+                    FsOutcome::SpawnV { name, image: program.image, interp, options }
+                }
                 Err(code) => FsOutcome::Done(Err(code)),
             }
         }),
@@ -815,27 +809,27 @@ pub(super) fn sandbox_spawn(s: &mut Scheduler, i: usize, leader: usize, a: [u64;
     let SpawnRequest { path, name, argv, env, fds, .. } = request;
     let frame_limit = super::sandbox::default_frame_limit(crate::memory::frames::stats().total_frames);
     let policy = super::sandbox::Policy::restricted(&root, frame_limit);
-    let options = SpawnOptions { argv, env, cwd: root.clone(), fds, console_defaults: false, unpinned: false };
+    let mut options = SpawnOptions { argv, env, cwd: root.clone(), interp: None, fds, console_defaults: false, unpinned: false };
     s.defer_fs(
         i,
         Box::new(move || {
-            let image = crate::fs::with(|vfs| {
-                match vfs.metadata(&root) {
-                    Ok(meta) if meta.kind == NodeKind::Directory => {}
-                    Ok(_) => return Err(ENOTDIR),
-                    Err(error) => return Err(fs_error(error)),
-                }
-                let meta = vfs.metadata(&path).map_err(fs_error)?;
-                if meta.kind != NodeKind::File {
-                    return Err(EISDIR);
-                }
-                if meta.size > MAX_EXECUTABLE_BYTES {
-                    return Err(-8);
-                }
-                vfs.read_file(&path).map_err(fs_error)
+            let directory = crate::fs::with(|vfs| match vfs.metadata(&root) {
+                Ok(meta) if meta.kind == NodeKind::Directory => Ok(()),
+                Ok(_) => Err(ENOTDIR),
+                Err(error) => Err(fs_error(error)),
             });
-            match image {
-                Ok(image) => FsOutcome::SandboxSpawn { name, image, options, policy },
+            if let Err(code) = directory {
+                return FsOutcome::Done(Err(code));
+            }
+            match super::resolve_program(&path, &options.argv) {
+                Ok(program) => {
+                    if let Some(argv) = program.argv {
+                        options.argv = argv;
+                    }
+                    options.interp = program.interp;
+                    let interp = options.interp.clone();
+                    FsOutcome::SandboxSpawn { name, image: program.image, interp, options, policy }
+                }
                 Err(code) => FsOutcome::Done(Err(code)),
             }
         }),

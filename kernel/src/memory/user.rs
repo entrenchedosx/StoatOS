@@ -1570,21 +1570,27 @@ impl AddressSpace {
         Ok(())
     }
 
-    pub fn load_segment(&self, addr: u64, data: &[u8]) {
-        assert!(self.validate(addr, data.len(), false), "loader segment is not mapped");
-        // The loader fills read-only text before the process runs, so it writes
-        // through the page tables without the VMA's write permission. Every
-        // page was materialized by the eager `map` that created the segment.
+    /// Loader-only write into mapped image pages, ignoring the VMA's final
+    /// write permission. The pages were materialized eagerly by `map` and no
+    /// user code has run in this space yet. Returns false when the range is not
+    /// backed by present image pages; the caller turns that into `ENOEXEC`
+    /// rather than a kernel panic.
+    pub fn patch_image(&self, addr: u64, data: &[u8]) -> bool {
+        if !self.validate(addr, data.len(), false) {
+            return false;
+        }
         let mut address = addr;
         let mut rest = data;
         while !rest.is_empty() {
             let page = address & !(PAGE - 1);
             let offset = address - page;
-            let entry = Self::existing_leaf(self.root, page).expect("loader page was mapped eagerly");
+            let Some(entry) = Self::existing_leaf(self.root, page) else { return false };
             // SAFETY: the entry belongs to this space and is present; the loader
             // owns the segment until the process starts.
             let value = unsafe { entry.read() };
-            assert!(value & PRESENT != 0, "loader page was mapped eagerly");
+            if value & PRESENT == 0 || value & USER == 0 {
+                return false;
+            }
             let take = rest.len().min((PAGE - offset) as usize);
             // SAFETY: the frame is owned by this space; the loader is the only writer.
             unsafe {
@@ -1597,6 +1603,11 @@ impl AddressSpace {
             address += take as u64;
             rest = &rest[take..];
         }
+        true
+    }
+
+    pub fn load_segment(&self, addr: u64, data: &[u8]) {
+        assert!(self.patch_image(addr, data), "loader segment is not mapped");
     }
 
     /// Maps all of `run` at `start` (page aligned, inside the user range) as

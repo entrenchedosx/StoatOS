@@ -76,6 +76,12 @@ enum {
     R_NONE = 0, R_64 = 1, R_COPY = 5, R_GLOB_DAT = 6, R_JUMP_SLOT = 7, R_RELATIVE = 8, R_DTPMOD64 = 16, R_DTPOFF64 = 17,
     R_TPOFF64 = 18, R_IRELATIVE = 37
 };
+
+/* Auxiliary vector tags this loader reads. */
+enum {
+    AT_NULL_TAG = 0, AT_PHDR_TAG = 3, AT_PHENT_TAG = 4, AT_PHNUM_TAG = 5, AT_BASE_TAG = 7, AT_ENTRY_TAG = 9,
+    AT_TIGER_PRELINKED_TAG = 0x7ff00001UL, AT_TIGER_LINKER_TAG = 0x7ff00002UL
+};
 enum { STT_OBJECT = 1, STT_FUNC = 2, STT_TLS = 6, STT_GNU_IFUNC = 10 };
 
 #define PAGE 4096UL
@@ -85,7 +91,6 @@ enum { STT_OBJECT = 1, STT_FUNC = 2, STT_TLS = 6, STT_GNU_IFUNC = 10 };
 #define MAX_OBJECTS 48
 #define MAX_PHDRS 24
 #define MAX_TLS_MODULES 32
-#define MAIN_LOAD_BASE 0x400000UL
 #define MAX_DEPTH 8
 
 struct segment {
@@ -133,6 +138,17 @@ static struct dso *dso_head = &main_dso;
 static struct dso *dso_tail = &main_dso;
 static int dso_count = 1;
 static int main_ready;
+static int prelinked;
+static int running_as_interpreter;
+/// Load bias of the executable (0 for an ET_EXEC linked at its absolute
+/// addresses) and its program headers, both taken from the auxiliary vector.
+static uintptr_t main_bias;
+static const Phdr *main_ph;
+static size_t main_phnum;
+/// The interpreter's finalization routine, published in `AT_TIGER_LINKER` by
+/// the interpreter itself. The executable calls it from `exit()` so library
+/// destructors run even though the libraries were loaded by another image.
+static void (*linker_fini)(void);
 static int next_tls_module = 1;
 static unsigned mark_counter;
 static struct dso *tls_owner[MAX_TLS_MODULES + 1];
@@ -843,6 +859,14 @@ static struct dso *load_object(const char *request, int depth)
     fd = -1;
 
     const Phdr *tls = find_phdr(ph, eh.phnum, PT_TLS);
+    if (tls && running_as_interpreter) {
+        /* A PT_INTERP process has one static TLS block, set up by the kernel
+         * from the executable's PT_TLS. Modules loaded by the interpreter have
+         * no place in it, and sharing the executable's C library TLS tables
+         * across images would be wrong; refuse instead of guessing. */
+        fail("%s: thread-local storage in a shared object is only supported by the in-process loader", path);
+        goto bad;
+    }
     if (tls) {
         if (tls->memsz > (1u << 20) || tls->filesz > tls->memsz || tls->vaddr > d->size || tls->filesz > d->size - tls->vaddr ||
             (tls->align & (tls->align - 1)) != 0 || tls->align > PAGE) {
@@ -928,26 +952,64 @@ bad:
 
 /* ---- the executable ------------------------------------------------------ */
 
-void __tiger_dl_init_main(void)
+/* Records the executable's program headers and load bias from the auxiliary
+ * vector. The kernel passes `AT_PHDR`/`AT_PHNUM` for every image, so a PIE at
+ * any bias and an ET_EXEC at its link address are read the same way. */
+static void note_main(const unsigned long *auxv)
+{
+    unsigned long phdr = 0, phnum = 0, phent = 0;
+    for (const unsigned long *entry = auxv; entry && entry[0] != AT_NULL_TAG; entry += 2) {
+        switch (entry[0]) {
+        case AT_PHDR_TAG: phdr = entry[1]; break;
+        case AT_PHNUM_TAG: phnum = entry[1]; break;
+        case AT_PHENT_TAG: phent = entry[1]; break;
+        case AT_TIGER_PRELINKED_TAG: prelinked = entry[1] != 0; break;
+        case AT_TIGER_LINKER_TAG: linker_fini = (void (*)(void))entry[1]; break;
+        default: break;
+        }
+    }
+    if (!phdr || phnum == 0 || phnum > MAX_PHDRS || (phent && phent != sizeof(Phdr))) {
+        return;
+    }
+    main_ph = (const Phdr *)phdr;
+    main_phnum = (size_t)phnum;
+    uintptr_t bias = 0;
+    const Phdr *pt_phdr = find_phdr(main_ph, main_phnum, PT_PHDR);
+    if (pt_phdr) {
+        bias = (uintptr_t)phdr - (uintptr_t)pt_phdr->vaddr;
+    } else {
+        /* Without PT_PHDR, derive the bias from the first LOAD: the header
+         * table is at file offset sizeof(Ehdr), which that segment maps at
+         * `vaddr - offset + sizeof(Ehdr)`. */
+        for (size_t i = 0; i < main_phnum; i++) {
+            if (main_ph[i].type == PT_LOAD && main_ph[i].memsz) {
+                bias = (uintptr_t)phdr - (uintptr_t)(main_ph[i].vaddr + sizeof(Ehdr) - main_ph[i].offset);
+                break;
+            }
+        }
+    }
+    main_bias = bias;
+    main_dso.base = (char *)bias;
+    memcpy(main_dso.phdrs, main_ph, main_phnum * sizeof(Phdr));
+    main_dso.nphdr = (int)main_phnum;
+}
+
+void __tiger_dl_init_main(const unsigned long *auxv)
 {
     if (main_ready) {
         return;
     }
     main_ready = 1;
+    note_main(auxv);
     struct dso *m = &main_dso;
-    /* The kernel loads ET_EXEC images at 0x400000 with the ELF header in the
-     * first read-only LOAD page, so the executable's own program headers are
-     * reachable without a file lookup. */
-    const Ehdr *self = (const Ehdr *)MAIN_LOAD_BASE;
-    if (memcmp(self->ident, "\x7f" "ELF\x02\x01\x01", 7) == 0 && self->phnum <= MAX_PHDRS &&
-        self->phentsize == sizeof(Phdr)) {
-        const Phdr *ph = (const Phdr *)(MAIN_LOAD_BASE + self->phoff);
-        memcpy(m->phdrs, ph, (size_t)self->phnum * sizeof(Phdr));
-        m->nphdr = (int)self->phnum;
-    }
     /* A static executable has no PT_DYNAMIC, but its program headers are
      * still the only way an unwinder can find its PT_GNU_EH_FRAME. */
     if (!_DYNAMIC) {
+        return;
+    }
+    /* A PT_INTERP process was fully linked by its interpreter before this
+     * image ran; loading DT_NEEDED again would map a second copy. */
+    if (prelinked) {
         return;
     }
     size_t count = 0;
@@ -987,8 +1049,10 @@ fatal:
     _exit(127);
 }
 
-/* Destructors of loaded libraries, after the executable's own (start.c). */
-void __tiger_dl_fini(void)
+/* Runs the destructors of every loaded shared object, newest first. Called by
+ * an executable's `exit()` (through `__tiger_dl_fini`) and by the interpreter
+ * when its PT_INTERP process exits. */
+void __tiger_dl_run_fini(void)
 {
     __rlock(&dl_lock);
     for (struct dso *d = dso_tail; d && d != &main_dso;) {
@@ -1009,6 +1073,76 @@ void __tiger_dl_fini(void)
     __runlock(&dl_lock);
 }
 
+/* Destructors of loaded libraries, after the executable's own (start.c). In a
+ * PT_INTERP process the libraries live in the interpreter's registry, so the
+ * interpreter's finalization routine is called instead. */
+void __tiger_dl_fini(void)
+{
+    if (prelinked) {
+        if (linker_fini) {
+            linker_fini();
+        }
+        return;
+    }
+    __tiger_dl_run_fini();
+}
+
+/* ---- the interpreter side ------------------------------------------------ */
+
+/* Called by `ld-tigeros.so` before it transfers control to the executable.
+ * Loads the executable's DT_NEEDED libraries, relocates both the executable
+ * and the libraries against the executable's exported dynamic symbols, runs
+ * library constructors dependencies-first, and leaves the process ready for
+ * the executable's own entry point. */
+int __tiger_dl_link_main(const unsigned long *auxv)
+{
+    running_as_interpreter = 1;
+    note_main(auxv);
+    if (!main_ph) {
+        return fail("the kernel did not pass a program header table");
+    }
+    struct dso *m = &main_dso;
+    const Phdr *dynamic = find_phdr(main_ph, main_phnum, PT_DYNAMIC);
+    if (!dynamic || dynamic->memsz < sizeof(Dyn) || dynamic->memsz > 4096) {
+        return fail("the executable has no usable PT_DYNAMIC");
+    }
+    size_t count = (size_t)(dynamic->memsz / sizeof(Dyn));
+    const Dyn *table = (const Dyn *)(m->base + dynamic->vaddr);
+    const char *needed[MAX_DEPS];
+    size_t needed_n = 0;
+    if (parse_dynamic(m, table, count, 0, needed, &needed_n) != 0) {
+        return -1;
+    }
+    __rlock(&dl_lock);
+    for (size_t i = 0; i < needed_n; i++) {
+        if (is_builtin(needed[i])) {
+            continue;
+        }
+        struct dso *dep = load_object(needed[i], 1);
+        if (!dep) {
+            __runlock(&dl_lock);
+            return -1;
+        }
+        dep->refs++; /* pinned for the life of the process */
+        m->deps[m->ndeps++] = dep;
+    }
+    if (relocate(m) != 0) {
+        __runlock(&dl_lock);
+        return -1;
+    }
+    for (int i = 0; i < m->ndeps; i++) {
+        run_init(m->deps[i]);
+    }
+    __runlock(&dl_lock);
+    return 0;
+}
+
+/* The loader's diagnostic text, for the interpreter's fatal-exit message. */
+const char *__tiger_dl_last_error(void)
+{
+    return last_error;
+}
+
 /* ---- the public API --------------------------------------------------------- */
 
 static int valid_handle(const struct dso *h)
@@ -1026,6 +1160,10 @@ void *dlopen(const char *file, int mode)
     (void)mode; /* binding is always immediate; RTLD_LOCAL/GLOBAL both join the global scope */
     if (!file) {
         return &main_dso;
+    }
+    if (prelinked) {
+        fail("dlopen is not available in a PT_INTERP process; link the library with DT_NEEDED");
+        return NULL;
     }
     if (!_DYNAMIC) {
         fail("this executable was not linked for dynamic loading (use a dynamic link: cargo xtask cbuild --dynamic)");
@@ -1098,22 +1236,14 @@ int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *), void
     if (!callback) {
         return 0;
     }
-    /* The unwinder may run before (or without) the start-up hook that loads
-     * DT_NEEDED objects. The executable's own headers are needed either way. */
-    if (main_dso.nphdr == 0) {
-        const Ehdr *self = (const Ehdr *)MAIN_LOAD_BASE;
-        if (memcmp(self->ident, "\x7f" "ELF\x02\x01\x01", 7) == 0 && self->phnum <= MAX_PHDRS &&
-            self->phentsize == sizeof(Phdr)) {
-            memcpy(main_dso.phdrs, (const void *)(MAIN_LOAD_BASE + self->phoff), (size_t)self->phnum * sizeof(Phdr));
-            main_dso.nphdr = (int)self->phnum;
-        }
-    }
+    /* The start-up hook records the executable's headers from the auxiliary
+     * vector before any constructor or `main` runs. */
     __rlock(&dl_lock);
     int result = 0;
     for (struct dso *d = dso_head; d; d = d->next) {
         struct dl_phdr_info info;
         memset(&info, 0, sizeof info);
-        info.dlpi_addr = d->is_main ? 0 : (Elf64_Addr)d->base;
+        info.dlpi_addr = d->is_main ? (Elf64_Addr)main_bias : (Elf64_Addr)d->base;
         info.dlpi_name = d->is_main ? "" : d->path;
         info.dlpi_phdr = (const Elf64_Phdr *)d->phdrs;
         info.dlpi_phnum = (Elf64_Half)d->nphdr;
@@ -1141,7 +1271,7 @@ int dladdr(const void *address, Dl_info *info)
         if (!d->symtab || !d->strtab) {
             continue;
         }
-        uintptr_t base = d->is_main ? 0 : (uintptr_t)d->base;
+        uintptr_t base = d->is_main ? main_bias : (uintptr_t)d->base;
         const Sym *best = NULL;
         for (size_t i = 1; i < d->nsym; i++) {
             const Sym *s = &d->symtab[i];

@@ -94,4 +94,16 @@ typedef struct {
 #define PF_W 2
 #define PF_R 4
 
+/* Auxiliary vector tags (System V gABI plus the TigerOS handoff entries). */
+#define AT_NULL 0
+#define AT_PHDR 3
+#define AT_PHENT 4
+#define AT_PHNUM 5
+#define AT_PAGESZ 6
+#define AT_BASE 7
+#define AT_ENTRY 9
+#define AT_EXECFN 31
+#define AT_TIGER_PRELINKED 0x7ff00001UL
+#define AT_TIGER_LINKER 0x7ff00002UL
+
 #endif

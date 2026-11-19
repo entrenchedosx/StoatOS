@@ -16,8 +16,10 @@ extern void (*__init_array_end[])(void);
 extern void (*__fini_array_start[])(void);
 extern void (*__fini_array_end[])(void);
 
-/* Present only in programs that link the dynamic loader (dlfcn.c). */
-extern void __tiger_dl_init_main(void) __attribute__((weak));
+/* Present only in programs that link the dynamic loader (dlfcn.c). The
+ * auxiliary vector is the only description of the executable's own load bias:
+ * a PIE is not linked at a fixed address, so the loader cannot assume one. */
+extern void __tiger_dl_init_main(const unsigned long *auxv) __attribute__((weak));
 extern void __tiger_dl_fini(void) __attribute__((weak));
 
 static void run_init_array(void)
@@ -44,8 +46,16 @@ _Noreturn void __tiger_start(long *sp)
     int argc = (int)sp[0];
     char **argv = (char **)(sp + 1);
     environ = argv + argc + 1;
+    char **envp = environ;
+    while (*envp) {
+        envp++;
+    }
+    unsigned long *auxv = (unsigned long *)(envp + 1);
     if (__tiger_dl_init_main) {
-        __tiger_dl_init_main(); /* load and bind DT_NEEDED libraries before any constructor */
+        /* Load and bind DT_NEEDED libraries before any constructor. In a
+         * PT_INTERP process the interpreter has already done it and the hook
+         * only records the program headers for the unwinder. */
+        __tiger_dl_init_main(auxv);
     }
     run_init_array();
     exit(main(argc, argv, environ));
@@ -114,18 +124,3 @@ _Noreturn void exit(int status)
     __tiger_exit(status);
 }
 
-_Noreturn void abort(void)
-{
-    static const char message[] = "abort() called\n";
-    tiger_syscall(TIGER_SYS_WRITE, 2, (long)message, sizeof message - 1, 0);
-    /* A handler may run; if it returns, abort still terminates. */
-    raise(SIGABRT);
-    __tiger_exit(134);
-}
-
-_Noreturn void __assert_fail(const char *expression, const char *file, int line, const char *function)
-{
-    extern int dprintf(int, const char *, ...);
-    dprintf(2, "%s:%d: %s: Assertion `%s' failed.\n", file, line, function, expression);
-    abort();
-}
