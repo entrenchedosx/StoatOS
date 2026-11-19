@@ -550,6 +550,12 @@ characters plus a leading slash. Frames are allocated lazily and owned by the
 object; descriptor and mapping references keep it alive, `SHM_UNLINK` removes
 the name immediately, and the storage is freed when the last descriptor and
 mapping are gone. A shrink while a mapping exists is refused with `EBUSY`.
+A named object also records the creating process's sandbox root, if it has one.
+A restricted process may open or unlink only objects created under its own
+root; any other name is `EACCES`, including names whose object it can guess.
+Objects created by a trusted process stay reachable by trusted processes as
+before, and a descriptor received over `SCM_RIGHTS` remains the supported way
+to share an object across the boundary.
 `MAP_SHARED | MAP_ANONYMOUS` creates the same kind of object without a name; a
 private mapping of a shared object is refused with `EINVAL`, and a writable
 mapping requires a writable descriptor. Guest check: `shmtest` (two processes,
@@ -650,7 +656,12 @@ returns `0` and writes the connected pair, or a negative error. The existing
 socket calls (73-80) also accept `AF_UNIX` for `SOCKET`, `BIND`, `CONNECT`,
 `LISTEN`, `ACCEPT`, `SEND`, `RECV`, `POLL` and `SHUTDOWN` where those calls apply.
 
-Local stream sockets use pathname addresses of at most 107 bytes. A listener has
+Local stream sockets use pathname addresses of at most 107 bytes. For a
+restricted process the name is resolved against its working directory and held
+to the sandbox path policy: `BIND` needs write permission on the resolved path
+and `CONNECT` read permission, so a confined process can neither impersonate a
+service name nor reach one outside its root. A trusted process keeps the
+historical exact-string address. A listener has
 a bounded accept queue; `accept` returns a connected endpoint. `send` copies into
 the peer's bounded 64 KiB receive buffer; `recv` drains it. Closing or `shutdown`
 is visible as EOF to the peer, a listener close releases pending endpoints, and
@@ -1068,6 +1079,12 @@ also verifies `/sys/random` reports a strength, and `randtest` covers `GETRANDOM
 only `WNOHANG` (1); anything else is `EINVAL`. When nothing has finished and `WNOHANG` is set it returns 0; with no
 such child it returns `ECHILD`; otherwise it returns the child's PID and writes a 32-bit POSIX wait status at
 `status_ptr` (which may be NULL).
+
+A child whose parent has `SIGCHLD` set to `SIG_IGN` is reaped automatically.
+That decision is made from the parent's state *before* a blocked waiter is
+woken, and a parent blocked in `WAIT4` for that specific child keeps it
+collectable: waking the parent and then treating it as uninterested would
+return `ECHILD` for a status the call was waiting for.
 
 The status is `exit_code << 8` for a normal exit, and the signal number (with the core bit clear) when a signal
 ended the process, so `WIFSIGNALED`/`WTERMSIG` work. A CPU exception without a handler is reported as the signal it
