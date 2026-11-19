@@ -1581,3 +1581,74 @@ headers, its `PT_INTERP` string, and a script's `#!` line. The controls below ar
 - **Not covered.** A concurrent filesystem change between `resolve_program`'s read and
   `load_image` is not locked against (the bytes are the ones read); `PT_TLS` libraries and
   IFUNC are refused, not supported; no general SMP or physical-hardware run was performed.
+
+### Phase 26: execution and child-lifecycle audit (TIG-SEC-041, TIG-LOGIC-001..004)
+
+The Phase 25 execution path was audited end to end: `fork` → `execve`/`SPAWNV`/legacy `SPAWN` →
+interpreter/loader → exit → `wait4`/legacy `WAIT` → slot reuse. The new regressions live in
+`userland/programs/procphase.c` (gate `proc-lifecycle` in `cargo xtask ctest`) and in the
+`ff-sandbox` restricted-process probe (`cargo xtask firefox-foundation`).
+
+**TIG-SEC-041 — a restricted content process could create an unrestricted peer (HIGH, FIXED).**
+`EXECVE`, `SPAWNV` and `SANDBOX_SPAWN` each refuse a caller whose task carries a sandbox policy,
+but the legacy `SPAWN` call (9) never checked it. The call resolves and starts any executable the
+caller can *name*; the policy allows naming files inside the content root, so a content process
+could name an application the broker had installed there (or a script plus its interpreter) and
+receive a child with no policy at all: the child could read outside the root, signal the
+supervisor, and spawn further unrestricted processes. The fix refuses case 9 with `EPERM` before
+the path is parsed, matching the other three creation paths. The regression seeds a copy of the
+probe binary in the root and requires the raw trap to return `-1`.
+Fails-first: with the guard removed, the pre-fix run reports
+`ff-sandbox: child FAIL legacy-spawn result=23` (a PID), and the created copy runs as an
+unrestricted supervisor that spawns further copies (23 → 79 → 81 → 83 → 85).
+Variant search: all four creation paths (`SPAWN`, `SPAWNV`, `EXECVE`, `SANDBOX_SPAWN`) now refuse;
+`fork` inherits the policy by design (`spawn` copies the parent's sandbox when it creates the
+child), so it is not an escape; no other syscall creates a process.
+
+**TIG-LOGIC-001 — `wait(-1)` with no children returned 0 or slept forever (MEDIUM, FIXED).**
+`wait4_call` rejected only a *specific* PID with no matching child. For `pid <= 0` it treated an
+empty child set as "nothing finished yet", so `WNOHANG` returned 0 instead of `-1/ECHILD`, and a
+blocking call slept on `ANY_CHILD`, an event nothing could raise after the last child was reaped.
+POSIX requires `ECHILD` in both forms. The fix is a single predicate: if no child of the caller
+exists that has not been collected, the call fails with `ECHILD` before the scan.
+Fails-first (`procphase`, pre-fix): `FAIL no-child-echild: waitpid=0 errno=0`, and the same after
+a reap (`echild-after-reap`). Variants: a specific reaped PID and a never-existing PID were
+already `ECHILD`; the blocking form now fails immediately instead of hanging; `wait4` restart after
+a signal re-enters the same check.
+
+**TIG-LOGIC-002 — SIGCHLD ignored left every child a zombie (MEDIUM, FIXED).**
+`queue_child_exit` returns early when the parent's `SIGCHLD` disposition is `SIG_IGN`, and nothing
+marked the dying child collected. A terminated slot with a live parent is reusable only when
+`waited`, so each ignored-SIGCHLD child held a task entry until the parent exited; a long-running
+launcher that ignores SIGCHLD could exhaust the 512-entry task table even though POSIX promises
+automatic reaping. The fix marks the child `waited` in `end_group_with` when the parent ignores
+SIGCHLD *and* is not blocked in a wait (a blocked waiter keeps the normal wake-and-collect path,
+so no status can be lost).
+Regression: `procphase` forks 32 children with `sa_handler = SIG_IGN`, lets them exit, then requires
+`waitpid(child, WNOHANG) == -1/ECHILD` for each and `waitpid(-1, WNOHANG) == -1/ECHILD`.
+Fails-first observed indirectly in the same boot: an earlier 140-child probe left the zombies and
+the following `process-memory`/`many-processes` checks could no longer spawn (`plain=-1`,
+`refused=0`); the fixed image passes all three. Variants: `SIG_DFL` must still leave a collectable
+zombie (covered by every other wait test), `SA_NOCLDWAIT` is not implemented and is not claimed.
+
+**TIG-LOGIC-003 — legacy `SPAWN` dropped a shebang interpreter's argv (LOW, FIXED).**
+`resolve_program` returned `program.argv = [interp, script, ...]` for a script, but
+`FsOutcome::Spawn` carried only the image and interpreter; the worker then used
+`SpawnOptions::plain(name)`. A script launched with syscall 9 therefore started `tsh` with
+`argc == 1` and no script. `FsOutcome::Spawn` now carries the argv and the worker applies it.
+Fails-first: `procphase` reports `FAIL legacy-spawn-shebang: pid=229 observed=2` (tsh: "no script
+given") and now observes exit 3. Variants: `SPAWNV`, `EXECVE` and `SANDBOX_SPAWN` already applied
+`program.argv`; a plain ELF through syscall 9 keeps `argv[0] = path` as documented.
+
+**TIG-LOGIC-004 — `wait4` consumed the child before writing the status (LOW, FIXED, not reproduced).**
+The success path set `tasks[index].waited = true` before `write_wait_status`; if `copy_out` failed
+(a concurrent `munmap`/`mprotect` of the status page after the up-front `validate`), the call
+returned `EFAULT` but the status was gone and every retry reported `ECHILD`. The write now happens
+first and the child is marked collected only after it succeeds. No deterministic in-guest trigger
+exists on the single-CPU configuration (a second thread cannot run inside the syscall), so this is
+reported as inspection-verified, not reproduced; the existing wait tests cover the unchanged
+success path.
+
+**Not changed.** The scheduler still pins ordinary applications to CPU 0 and TIG-SEC-002 remains
+open: cross-CPU COW revocation, file-backed mapping revocation and concurrent teardown were not
+independently verified in this phase. No claim of general SMP safety is made.

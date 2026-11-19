@@ -356,3 +356,28 @@ with a SIGABRT death). Evidence and the full failure list are in `docs/VALIDATIO
 **Not done in phase 1:** SMP, IOAPIC/LAPIC timer routing, preemptible syscalls outside the filesystem worker,
 a syscall allowlist or handle-rights broker for a real Fission sandbox, `mremap`, and full Gecko integration.
 The compiler, runtime and standalone SpiderMonkey milestones of phase 2 are now in place; Firefox is not ported and does not run.
+
+## Phase 26 execution-lifecycle audit (19 November 2026)
+
+Phase 25's `fork`/`execve`/loader/reaping code was audited for actual behaviour, not re-described.
+Five defects were reproduced from the pre-fix source, fixed, and given guest regressions; the
+per-finding root causes and pre-fix observations are in [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
+
+| Finding | Status | Evidence |
+| --- | --- | --- |
+| TIG-SEC-041: restricted content process could create an unrestricted peer through legacy `SPAWN` (9) | FIXED, GUEST-VERIFIED | `ff-sandbox` `legacy-spawn`: pre-fix the confined probe received a PID for a copy of itself seeded in its root (`FAIL legacy-spawn result=23`; the copies then spawned 79/81/83/85) and ran without a policy; now the raw trap returns -1 |
+| TIG-LOGIC-001: `wait(-1)` with no children returned 0 or slept forever | FIXED, GUEST-VERIFIED | `proc-lifecycle` `no-child-echild`/`echild-after-reap`: pre-fix `waitpid=0 errno=0`; now `-1/ECHILD`, and the blocking form fails immediately instead of waiting on an event nothing raises |
+| TIG-LOGIC-002: `SIGCHLD = SIG_IGN` retained every child as a zombie | FIXED, GUEST-VERIFIED | `proc-lifecycle` `sigchld-ignored-autoreap`: 32 children, every `waitpid(child, WNOHANG)` and `waitpid(-1, WNOHANG)` is `-1/ECHILD`; the pre-fix boot's 140-child probe filled the table and broke the following `process-memory` (`plain=-1`) and `many-processes` checks |
+| TIG-LOGIC-003: legacy `SPAWN` dropped a shebang interpreter's argv | FIXED, GUEST-VERIFIED | `proc-lifecycle` `legacy-spawn-shebang`: pre-fix exit 2 ("tsh: no script given"), now exit 3 |
+| TIG-LOGIC-004: `wait4` marked the child collected before the status reached user memory | FIXED, INSPECTION ONLY | status write now precedes `waited = true`; no deterministic single-CPU trigger exists, so no guest test claims a reproduction |
+
+`c-procphase` is a new program; `proc-lifecycle` is a new `ctest` gate. `ff-sandbox` gained the
+`legacy-spawn` denial, and `cargo xtask firefox-foundation` keeps its 24 checks. On the final tree:
+`cargo xtask lint` PASS, host workspace tests PASS (26 test binaries), `ctest --tcg --mem 1024`
+**67/67**, `firefox-foundation --tcg --mem 1024` **24/24**, `firefox-runtime --tcg --mem 1024`
+**144/144**, `smoke02 --tcg --mem 1024` **150/150**, `apps --tcg --mem 1024` **53/53**, and
+`bootlimit` **7/7** (the 128 MiB product boot still fits).
+Gates not rerun in this phase (touched code does not reach them): `audiotest`, `nettest`,
+`dnstest`, `interactions`, `ux`, `gui-fault`, `hardware`, `smp`, `disk-fault`; their Phase 25
+results stand but are not presented as Phase 26 evidence. TIG-SEC-002 remains open and the CPU-0
+containment is unchanged: no general SMP or physical-hardware claim is made.
