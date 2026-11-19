@@ -871,6 +871,23 @@ static void test_minigzip_streams(void)
            hash == original, packed_size);
 }
 
+/* Phase 25: PIE loading, PT_INTERP dynamic execution, shebang scripts and
+ * child-lifecycle collection, all exercised by c-dlphase through fork+execve. */
+static void test_dynamic_elf(void)
+{
+    Capture c;
+    int ran = run("dlphase", NULL, NULL, NULL, -1, &c) == 0;
+    char why[300];
+    explain(&c, why, sizeof why);
+    int ok = ran && c.status == 0 && contains(&c, "dlphase: PASS") && contains(&c, "dlphase: ok pt-interp-execution") &&
+             contains(&c, "dlphase: ok shebang-execution") && contains(&c, "dlphase: ok child-crash-reaped");
+    report("dynamic-elf", ok, "%s", why);
+    printf("ctest: dynamic-elf: %s", c.text);
+    if (c.text[0] && c.text[strlen(c.text) - 1] != '\n') {
+        printf("\n");
+    }
+}
+
 static void test_nspr(void)
 {
     Capture c;
@@ -1042,6 +1059,7 @@ int main(void)
         test_orphan_exec();
         test_exec_threads();
         test_exec_ipc();
+        test_dynamic_elf();
         test_program("fdpass", "fdpass: PASS");
         test_program("iowait", "iowait: PASS");
         test_program("randtest", "randtest PASS");

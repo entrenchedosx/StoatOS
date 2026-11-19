@@ -152,28 +152,58 @@ pub struct Compile<'a> {
     pub strict: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flavor {
+    /// Absolute code at a fixed address (ordinary executables and the
+    /// interpreter).
+    Static,
+    /// Position-independent code for a shared object: general-dynamic TLS
+    /// (resolved by `__tls_get_addr` in the dynamic linker) and PIC.
+    Shared,
+    /// Position-independent code for a PIE executable: PIC, but local-exec TLS,
+    /// because the kernel still owns the process's one static TLS block.
+    Pie,
+}
+
 pub fn compile(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
-    compile_with(toolchain, job, false)
+    compile_with(toolchain, job, Flavor::Static)
 }
 
-/// Compiles position-independent code for a shared object: general-dynamic TLS
-/// (resolved by `__tls_get_addr` in the in-process dynamic linker) and PIC.
+/// Compiles position-independent code for a shared object.
 pub fn compile_shared(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
-    compile_with(toolchain, job, true)
+    compile_with(toolchain, job, Flavor::Shared)
 }
 
-fn compile_with(toolchain: &Toolchain, job: &Compile<'_>, pic: bool) -> Result<()> {
+/// Compiles position-independent code for a PIE executable.
+pub fn compile_pie(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
+    compile_with(toolchain, job, Flavor::Pie)
+}
+
+fn compile_with(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor) -> Result<()> {
     if let Some(parent) = job.object.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut cmd = Command::new(&toolchain.clang);
-    if pic {
-        cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie" | "-ftls-model=local-exec")));
-        cmd.args(["-fPIC", "-ftls-model=global-dynamic", "-fvisibility=default"]);
-    } else {
-        cmd.args(COMMON_FLAGS);
+    match flavor {
+        Flavor::Shared => {
+            cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie" | "-ftls-model=local-exec")));
+            cmd.args(["-fPIC", "-ftls-model=global-dynamic", "-fvisibility=default"]);
+        }
+        Flavor::Pie => {
+            cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie")));
+            cmd.arg("-fPIE");
+        }
+        Flavor::Static => {
+            cmd.args(COMMON_FLAGS);
+        }
     }
     let extension = job.source.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if job.defines.iter().any(|define| define == "__thread=") {
+        // Shadowing the storage-class keyword is deliberate for the interpreter,
+        // whose C library must not compete with the executable's static TLS
+        // block for %fs. Clang's pedantic keyword-macro warning is expected.
+        cmd.args(["-Wno-keyword-macro"]);
+    }
     let cxx = extension == "cpp";
     if cxx {
         // The real libc++ headers, configured for TigerOS by `write_cxx_site`.
@@ -738,7 +768,7 @@ pub fn link(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>) -> Result<P
 /// Checks an ELF against the kernel loader's contract (docs/ABI.md) so a bad
 /// link fails here with a reason instead of at boot with "invalid ELF64".
 pub fn verify_executable(path: &Path) -> Result<()> {
-    verify_image(path, false)
+    verify_image(path, false, false)
 }
 
 /// Directory of the shared objects built for the guest's `/lib`.
@@ -787,7 +817,7 @@ pub fn link_shared(toolchain: &Toolchain, name: &str, objects: &[PathBuf], needs
         .args(objects)
         .args(needs);
     util::run(&mut cmd)?;
-    verify_image(&output, true)?;
+    verify_image(&output, true, false)?;
     Ok(output)
 }
 
@@ -817,11 +847,302 @@ pub fn link_dynamic(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>, lib
     }
     cmd.arg("--whole-archive").arg(&libc.archive).arg("--no-whole-archive");
     util::run(&mut cmd)?;
-    verify_image(&output, true)?;
+    verify_image(&output, true, false)?;
     Ok(output)
 }
 
-fn verify_image(path: &Path, dynamic: bool) -> Result<()> {
+/// A second C library compiled with `-fPIE`: PIE executables and PT_INTERP
+/// dynamic executables cannot use the absolute-code library.
+pub struct PieLibc {
+    pub crt0: PathBuf,
+    pub archive: PathBuf,
+}
+
+pub fn build_pie_libc(toolchain: &Toolchain) -> Result<PieLibc> {
+    let out = output_dir();
+    let objects = out.join("pie-obj");
+    std::fs::create_dir_all(&objects)?;
+    let archive = out.join("libc-pie.a");
+    let crt0 = out.join("crt0-pie.o");
+    let mut sources = files_with_extension(&libc_dir().join("src"), &["c", "S"])?;
+    sources.extend(files_with_extension(&libm_dir(), &["c"])?);
+    let newest = newest_input(&[])?;
+    let stale = |path: &Path| modified(path) < newest;
+    let mut pending: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+    let mut object_paths = Vec::new();
+    for source in &sources {
+        let mut stem = source.file_name().and_then(|n| n.to_str()).ok_or("non-UTF-8 source name")?.to_string();
+        let from_libm = source.starts_with(libm_dir());
+        if from_libm {
+            stem = format!("libm-{stem}");
+        }
+        if stem == "crt0.S" {
+            if stale(&crt0) {
+                pending.push((source.clone(), crt0.clone(), false));
+            }
+            continue;
+        }
+        let object = objects.join(format!("{stem}.o"));
+        if stale(&object) || !archive.is_file() {
+            pending.push((source.clone(), object.clone(), from_libm));
+        }
+        object_paths.push(object);
+    }
+    let libm_include = [libm_dir().join("compat"), libm_dir()];
+    let libm_defines = vec!["hidden=__attribute__((__visibility__(\"hidden\")))".to_string()];
+    let include_dirs = [libc_dir().join("src")];
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = pending
+            .iter()
+            .map(|(source, object, from_libm)| {
+                let (include_dirs, libm_include, libm_defines) = (&include_dirs, &libm_include, &libm_defines);
+                scope.spawn(move || {
+                    let job = if *from_libm {
+                        Compile { source, object, include_dirs: libm_include, defines: libm_defines, strict: false }
+                    } else {
+                        Compile { source, object, include_dirs, defines: &[], strict: true }
+                    };
+                    compile_pie(toolchain, &job).map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|handle| handle.join().expect("compile thread").err()).collect()
+    });
+    if !failures.is_empty() {
+        return err(failures.join("\n"));
+    }
+    if !pending.is_empty() || !archive.is_file() {
+        let _ = std::fs::remove_file(&archive);
+        let mut cmd = Command::new(&toolchain.ar);
+        cmd.arg("rcs").arg(&archive).args(&object_paths);
+        util::run(&mut cmd)?;
+        println!("libc-pie: rebuilt {} object(s) into {}", pending.len(), archive.display());
+    }
+    Ok(PieLibc { crt0, archive })
+}
+
+/// Links a static PIE executable: ET_DYN, no interpreter, and only
+/// `R_X86_64_RELATIVE` dynamic relocations (the kernel applies them).
+pub fn link_pie(toolchain: &Toolchain, pie: &PieLibc, spec: &LinkSpec<'_>) -> Result<PathBuf> {
+    let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
+    std::fs::create_dir_all(output.parent().expect("output directory"))?;
+    let mut cmd = Command::new(&toolchain.lld);
+    cmd.args(["-pie", "-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
+        .args(["--no-dynamic-linker", "--build-id=none", "--hash-style=sysv", "-e", "_start", "-s", "--eh-frame-hdr"])
+        .args(["--gc-sections", "-u", "__tiger_dl_init_main"])
+        .arg("-z")
+        .arg(format!("stack-size={}", spec.stack_kib * 1024))
+        .arg("-o")
+        .arg(&output)
+        .arg(&pie.crt0)
+        .args(spec.objects)
+        .arg("--whole-archive")
+        .arg(&pie.archive)
+        .arg("--no-whole-archive");
+    util::run(&mut cmd)?;
+    verify_image(&output, true, false)?;
+    Ok(output)
+}
+
+/// Links an executable that the system interpreter starts: ET_DYN with
+/// `PT_INTERP=/lib/ld-tigeros.so`, real `DT_NEEDED` libraries, and the whole C
+/// library exported so those libraries resolve their libc references against
+/// the executable.
+pub fn link_interp_dynamic(toolchain: &Toolchain, pie: &PieLibc, spec: &LinkSpec<'_>, libs: &[PathBuf]) -> Result<PathBuf> {
+    let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
+    std::fs::create_dir_all(output.parent().expect("output directory"))?;
+    let mut cmd = Command::new(&toolchain.lld);
+    cmd.args(["-pie", "--dynamic-linker=/lib/ld-tigeros.so", "-z", "max-page-size=4096"])
+        .args(["-z", "separate-code", "-z", "norelro", "--build-id=none", "--export-dynamic", "--hash-style=sysv"])
+        .args(["-e", "_start", "-s", "--eh-frame-hdr", "--allow-shlib-undefined", "--gc-sections"])
+        .args(["-u", "__tiger_dl_init_main"])
+        .arg("-z")
+        .arg(format!("stack-size={}", spec.stack_kib * 1024))
+        .arg("-o")
+        .arg(&output)
+        .arg(&pie.crt0)
+        .args(spec.objects)
+        .args(libs)
+        .arg("--whole-archive")
+        .arg(&pie.archive)
+        .arg("--no-whole-archive");
+    util::run(&mut cmd)?;
+    verify_image(&output, true, true)?;
+    Ok(output)
+}
+
+/// Builds `/lib/ld-tigeros.so`, the PT_INTERP interpreter.
+///
+/// It is a static ET_EXEC at 0x40000000 whose C library is compiled with
+/// `-D__thread=`: the process has exactly one static TLS block (the kernel's,
+/// from the executable's PT_TLS), and the interpreter must not compete for %fs.
+/// It keeps the whole loader engine and is linked with `--gc-sections` so only
+/// the parts it uses are in the image.
+pub fn build_interpreter(toolchain: &Toolchain) -> Result<PathBuf> {
+    let root = util::repo_root();
+    let out = output_dir();
+    let objects = out.join("interp-obj");
+    std::fs::create_dir_all(&objects)?;
+    let output = out.join("bin").join("ld-tigeros.so.elf");
+    let mut sources = files_with_extension(&libc_dir().join("src"), &["c", "S"])?;
+    sources.retain(|path| path.file_name().and_then(|name| name.to_str()) != Some("crt0.S"));
+    sources.push(root.join("userland/interp/interp.c"));
+    sources.push(root.join("userland/interp/ldstart.S"));
+    let newest = sources.iter().fold(modified(&root.join("xtask/src/cbuild.rs")), |newest, path| newest.max(modified(path)));
+    let mut pending = Vec::new();
+    let mut object_paths = Vec::new();
+    for source in &sources {
+        let stem = source.file_stem().and_then(|name| name.to_str()).ok_or("non-UTF-8 interpreter source")?;
+        let object = objects.join(format!("{stem}.o"));
+        if modified(&object) < newest || !output.is_file() {
+            pending.push((source.clone(), object.clone()));
+        }
+        object_paths.push(object);
+    }
+    let defines = ["__thread=".to_string()];
+    let include_dirs = [libc_dir().join("src")];
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = pending
+            .iter()
+            .map(|(source, object)| {
+                let (include_dirs, defines) = (&include_dirs, &defines);
+                scope.spawn(move || {
+                    compile(toolchain, &Compile { source, object, include_dirs, defines, strict: true }).map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|handle| handle.join().expect("compile thread").err()).collect()
+    });
+    if !failures.is_empty() {
+        return err(failures.join("\n"));
+    }
+    if !pending.is_empty() || !output.is_file() {
+        let mut cmd = Command::new(&toolchain.lld);
+        cmd.args(["--image-base=0x40000000", "-e", "_start", "-z", "max-page-size=4096"])
+            .args(["-z", "separate-code", "-z", "norelro", "-z", "stack-size=131072", "--no-dynamic-linker"])
+            .args(["--build-id=none", "-s", "--eh-frame-hdr", "--gc-sections"])
+            .arg("-o")
+            .arg(&output)
+            .args(&object_paths);
+        util::run(&mut cmd)?;
+    }
+    verify_interpreter(&output)?;
+    Ok(output)
+}
+
+fn verify_interpreter(path: &Path) -> Result<()> {
+    let data = std::fs::read(path)?;
+    let word = |at: usize, len: usize| -> Result<u64> {
+        let bytes = data.get(at..at + len).ok_or_else(|| format!("{}: truncated ELF", path.display()))?;
+        Ok(bytes.iter().rev().fold(0u64, |acc, b| (acc << 8) | u64::from(*b)))
+    };
+    if data.get(..7) != Some(b"\x7fELF\x02\x01\x01") {
+        return err(format!("{}: not a little-endian ELF64", path.display()));
+    }
+    if word(16, 2)? != 2 || word(18, 2)? != 62 {
+        return err(format!("{}: the interpreter must be an x86-64 ET_EXEC image", path.display()));
+    }
+    let (table, count) = (word(32, 8)? as usize, word(56, 2)? as usize);
+    if count == 0 || count > 32 {
+        return err(format!("{}: {count} program headers", path.display()));
+    }
+    let mut loads = 0;
+    for index in 0..count {
+        let header = table + index * 56;
+        let (kind, flags) = (word(header, 4)?, word(header + 4, 4)?);
+        let (offset, vaddr, memsz) = (word(header + 8, 8)?, word(header + 16, 8)?, word(header + 40, 8)?);
+        match kind {
+            3 => return err(format!("{}: the interpreter may not request another interpreter", path.display())),
+            1 => {
+                loads += 1;
+                if vaddr % 4096 != 0 || offset % 4096 != 0 || vaddr % 4096 != offset % 4096 {
+                    return err(format!("{}: LOAD segment {index} is not page aligned", path.display()));
+                }
+                if flags & 3 == 3 {
+                    return err(format!("{}: LOAD segment {index} is writable and executable", path.display()));
+                }
+                if vaddr < 0x4000_0000 || vaddr.saturating_add(memsz) > 0x4800_0000 {
+                    return err(format!("{}: LOAD segment {index} lies outside 0x40000000..0x48000000", path.display()));
+                }
+            }
+            _ => {}
+        }
+    }
+    if loads == 0 {
+        return err(format!("{}: no LOAD segments", path.display()));
+    }
+    Ok(())
+}
+
+/// The interpreter, its libraries and the Phase 25 test scripts, as image
+/// resources. Only the libraries a test needs are installed: `libmissing.so` is
+/// deliberately absent so its absence is testable.
+pub fn phase25_resources(build: &InterpBuild) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut resources = vec![("/lib/ld-tigeros.so".to_string(), std::fs::read(&build.interpreter)?)];
+    let native = build.libs.iter().find(|(name, _)| name == "libnative.so").ok_or("libnative.so was not built")?;
+    resources.push(("/lib/libnative.so".to_string(), std::fs::read(&native.1)?));
+    for (path, contents) in PHASE25_SCRIPTS {
+        resources.push(((*path).to_string(), contents.to_vec()));
+    }
+    Ok(resources)
+}
+
+/// Script fixtures for shebang execution. They are ordinary files: the kernel
+/// decides what they are from their first two bytes, exactly as it does for a
+/// real script.
+pub const PHASE25_SCRIPTS: &[(&str, &[u8])] = &[
+    (
+        "/home/tiger/phase25/hello.tsh",
+        b"#!/bin/c-tsh.elf\n# a real script, interpreted by the native tsh\necho hello from script\nexit 3\n",
+    ),
+    ("/home/tiger/phase25/trace.tsh", b"#!/bin/c-tsh.elf -x\necho traced\nexit 5\n"),
+    ("/home/tiger/phase25/loop.tsh", b"#!/home/tiger/phase25/loop.tsh\nexit 0\n"),
+    ("/home/tiger/phase25/missing.tsh", b"#!/bin/c-no-such-interpreter.elf\nexit 0\n"),
+    ("/home/tiger/phase25/bad.tsh", b"#!\nexit 0\n"),
+    ("/home/tiger/phase25/plain.txt", b"this file is not an executable image\n"),
+];
+
+/// Programs that need the interpreter, a PIE demo and a second C library: they
+/// are built only for images that also install `ld-tigeros.so`.
+pub struct InterpBuild {
+    pub libs: Vec<(String, PathBuf)>,
+    pub programs: Vec<(String, PathBuf)>,
+    pub interpreter: PathBuf,
+}
+
+pub fn build_interp(toolchain: &Toolchain, libc: &Libc) -> Result<InterpBuild> {
+    let root = util::repo_root();
+    let dynamic = build_dynamic(toolchain, libc)?;
+    let pie = build_pie_libc(toolchain)?;
+    let interpreter = build_interpreter(toolchain)?;
+    let mut programs = Vec::new();
+    let source = root.join("userland/pie/piehello.c");
+    let object = output_dir().join("pie-obj").join("piehello.o");
+    compile_pie(toolchain, &Compile { source: &source, object: &object, include_dirs: &[], defines: &[], strict: true })?;
+    programs.push((image_name("piehello"), link_pie(toolchain, &pie, &LinkSpec { name: "piehello", objects: &[object], stack_kib: 64 })?));
+    for source in files_with_extension(&root.join("userland/interpprograms"), &["c"])? {
+        let name = source.file_stem().and_then(|s| s.to_str()).ok_or("non-UTF-8 program name")?.to_string();
+        let wanted = annotation(&std::fs::read_to_string(&source)?, "// tiger-link:");
+        let mut lib_paths = Vec::new();
+        for lib in &wanted {
+            lib_paths.push(
+                dynamic
+                    .libs
+                    .iter()
+                    .find(|(n, _)| n == lib)
+                    .map(|(_, p)| p.clone())
+                    .ok_or_else(|| format!("{name}: unknown library {lib}"))?,
+            );
+        }
+        let object = output_dir().join("interp-prog-obj").join(format!("{name}.o"));
+        compile_pie(toolchain, &Compile { source: &source, object: &object, include_dirs: &[], defines: &[], strict: true })?;
+        let elf = link_interp_dynamic(toolchain, &pie, &LinkSpec { name: &name, objects: &[object], stack_kib: 128 }, &lib_paths)?;
+        programs.push((image_name(&name), elf));
+    }
+    Ok(InterpBuild { libs: dynamic.libs, programs, interpreter })
+}
+
+fn verify_image(path: &Path, dynamic: bool, allow_interp: bool) -> Result<()> {
     let data = std::fs::read(path)?;
     let word = |at: usize, len: usize| -> Result<u64> {
         let bytes = data.get(at..at + len).ok_or_else(|| format!("{}: truncated ELF", path.display()))?;
@@ -844,7 +1165,8 @@ fn verify_image(path: &Path, dynamic: bool) -> Result<()> {
         let (kind, flags) = (word(header, 4)?, word(header + 4, 4)?);
         let (offset, vaddr, memsz) = (word(header + 8, 8)?, word(header + 16, 8)?, word(header + 40, 8)?);
         match kind {
-            3 => return err(format!("{}: PT_INTERP is not supported (the dynamic linker is in the C library)", path.display())),
+            3 if !allow_interp => return err(format!("{}: PT_INTERP is not allowed for this image", path.display())),
+            3 => {}
             2 if !dynamic => return err(format!("{}: PT_DYNAMIC in a static link", path.display())),
             1 if shared => {
                 loads += 1;

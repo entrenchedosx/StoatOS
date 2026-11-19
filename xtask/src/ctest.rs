@@ -39,6 +39,7 @@ const FIRST_BOOT: &[&str] = &[
     "cachetest",
     "forktest",
     "execve",
+    "dynamic-elf",
     "fdpass",
     "iowait",
     "randtest",
@@ -179,7 +180,21 @@ pub fn run(opts: &Options) -> Result<()> {
     // NSPR test executable, and the host reads the guest's summary line.
     let (_nspr_archive, nspr_test) = crate::nspr::build(&toolchain, &libc)?;
     extra.push(("c-nsprtest".to_string(), nspr_test));
-    let image = crate::build_image_with_apps(opts.release, &[], None, &extra, &["c-runner".to_string()], Some("tigeros-ctest.img"))?;
+    // Phase 25: the interpreter, the PIE demo and the dynamically linked
+    // acceptance programs; the interpreter's C library and test scripts are
+    // image resources, not part of the product image.
+    let interp = cbuild::build_interp(&toolchain, &libc)?;
+    extra.extend(interp.programs.iter().cloned());
+    let resources = cbuild::phase25_resources(&interp)?;
+    let image = crate::build_image_with_resources(
+        opts.release,
+        &[],
+        None,
+        &extra,
+        &["c-runner".to_string()],
+        Some("tigeros-ctest.img"),
+        &resources,
+    )?;
 
     let evidence = evidence_dir();
     std::fs::create_dir_all(&evidence)?;
