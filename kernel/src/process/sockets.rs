@@ -242,6 +242,10 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             let (id, _) = socket_id(s, leader, a[0])?;
             if local::is_local(id) {
                 let path = read_unix_address(s, a[1], a[2])?;
+                // A restricted process may claim a service name only inside its
+                // own tree; binding elsewhere would let it impersonate a broker
+                // endpoint for a trusted client.
+                let path = super::sandbox_socket_path(s, leader, &path, true)?;
                 local::bind(id, path)?;
                 return Ok(0);
             }
@@ -253,6 +257,9 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             let (id, flags) = socket_id(s, leader, a[0])?;
             if local::is_local(id) {
                 let path = read_unix_address(s, a[1], a[2])?;
+                // Reaching a service by name is subject to the same policy as
+                // reading it: an authorised handle is the way across.
+                let path = super::sandbox_socket_path(s, leader, &path, false)?;
                 local::connect(id, path)?;
                 s.wake_socket_waiters();
                 return finish(s, i, Ok(0));
