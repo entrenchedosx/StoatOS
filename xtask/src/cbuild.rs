@@ -204,7 +204,9 @@ fn compile_with(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor) -> Res
         // block for %fs. Clang's pedantic keyword-macro warning is expected.
         cmd.args(["-Wno-keyword-macro"]);
     }
-    let cxx = extension == "cpp";
+    // HarfBuzz and other third-party sources use the conventional `.cc`
+    // extension; the repository's own C++ files use `.cpp`.
+    let cxx = extension == "cpp" || extension == "cc";
     if cxx {
         // The real libc++ headers, configured for TigerOS by `write_cxx_site`.
         // Exceptions and RTTI are part of the C++ ABI Firefox's own C++ code
@@ -1276,7 +1278,9 @@ fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str
     let mut built = Vec::new();
     // The ports that need third-party headers are compiled by their own port
     // build (SQLite's amalgamation, libpng's Firefox tree), never here.
-    for program in programs()?.into_iter().filter(|p| wanted(&p.name) && p.name != "rt-sqlite" && p.name != "rt-png") {
+    for program in
+        programs()?.into_iter().filter(|p| wanted(&p.name) && p.name != "rt-sqlite" && p.name != "rt-png" && p.name != "fontdemo")
+    {
         let object = obj_dir.join(format!("{}.o", program.name));
         let include_dirs = [util::repo_root().join("userland/programs"), util::repo_root().join("userland/rt")];
         if modified(&object) < newest_input(std::slice::from_ref(&program.source))? {

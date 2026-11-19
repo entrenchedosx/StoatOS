@@ -7,7 +7,7 @@
 //! the upstream sources are not made in place: they would be listed in the
 //! port's `README.md` under `userland/ports/<name>/`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::cbuild::{self, Compile, Libc, LinkSpec, Toolchain};
@@ -58,8 +58,11 @@ fn fetch(release: &Release) -> Result<PathBuf> {
     let _ = std::fs::remove_dir_all(&tree);
     std::fs::create_dir_all(&tree)?;
     // Extraction is a plain tar call with the archive and destination passed as
-    // arguments; nothing inside the archive is executed.
-    util::run(Command::new("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&tree))?;
+    // arguments; nothing inside the archive is executed. GNU tar on Windows
+    // treats a backslash path as an escape sequence, so the two paths handed to
+    // it use forward slashes.
+    let slashed = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    util::run(Command::new("tar").arg("--force-local").arg("-xzf").arg(slashed(&tarball)).arg("-C").arg(slashed(&tree)))?;
     if !marker.is_dir() {
         return err(format!("{} did not unpack to {}", tarball.display(), marker.display()));
     }
@@ -139,6 +142,258 @@ fn build_zlib(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf
         programs.push((cbuild::image_name(program), elf));
     }
     Ok(programs)
+}
+
+/// FreeType 2.7.1 as vendored by the Firefox 52.9esr tree. The library is
+/// built from its single-object sources. FreeType's configuration headers are
+/// generated into the build directory, so no upstream file is modified: the
+/// generated `ftmodule.h` registers only the modules compiled here, and the
+/// generated `ftoption.h` disables the optional zlib stream wrapper (WOFF and
+/// gzip-compressed fonts are therefore not claimed).
+const FREETYPE_TREE: &str = "build/ext/firefox-52.9.0esr/modules/freetype2";
+
+const FREETYPE_SOURCES: &[&str] = &[
+    "src/base/ftbase.c",
+    "src/base/ftbitmap.c",
+    "src/base/ftinit.c",
+    "src/base/ftsystem.c",
+    "src/base/ftdebug.c",
+    "src/truetype/truetype.c",
+    "src/sfnt/sfnt.c",
+    "src/cff/cff.c",
+    "src/psaux/psaux.c",
+    "src/psnames/psnames.c",
+    "src/pshinter/pshinter.c",
+    "src/autofit/autofit.c",
+    "src/smooth/smooth.c",
+    "src/raster/raster.c",
+];
+
+/// Only the modules whose sources are in [`FREETYPE_SOURCES`]. The default
+/// list also names BDF, PCF, Type 1, CID, Type 42, PFR and Windows FNT, which
+/// this port does not build.
+const FREETYPE_MODULES: &str = "\
+FT_USE_MODULE( FT_Driver_ClassRec, tt_driver_class )\n\
+FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )\n\
+FT_USE_MODULE( FT_Module_Class, psaux_module_class )\n\
+FT_USE_MODULE( FT_Module_Class, psnames_module_class )\n\
+FT_USE_MODULE( FT_Module_Class, pshinter_module_class )\n\
+FT_USE_MODULE( FT_Module_Class, sfnt_module_class )\n\
+FT_USE_MODULE( FT_Module_Class, autofit_module_class )\n\
+FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )\n\
+FT_USE_MODULE( FT_Renderer_Class, ft_raster1_renderer_class )\n";
+
+/// Writes the two configuration headers FreeType expects into the build tree
+/// and returns the directory that must come first on the include path.
+fn freetype_config(source: &Path) -> Result<PathBuf> {
+    let config = out_dir("freetype").join("config");
+    let header = config.join("freetype/config");
+    std::fs::create_dir_all(&header)?;
+    std::fs::write(header.join("ftmodule.h"), FREETYPE_MODULES)?;
+    let option = std::fs::read_to_string(source.join("include/freetype/config/ftoption.h"))?;
+    // Disable FreeType's own gzip stream: it is only needed for WOFF and
+    // compressed PCF, and this port deliberately has no zlib dependency.
+    let option = option.replacen("#define FT_CONFIG_OPTION_USE_ZLIB", "/* #define FT_CONFIG_OPTION_USE_ZLIB */", 1);
+    std::fs::write(header.join("ftoption.h"), option)?;
+    Ok(config)
+}
+
+/// Builds FreeType from the Firefox tree into `libfreetype.a` and returns its
+/// source directory and archive.
+pub fn build_freetype_archive(toolchain: &Toolchain) -> Result<(PathBuf, PathBuf)> {
+    let source = util::repo_root().join(FREETYPE_TREE);
+    if !source.join("src/base/ftbase.c").is_file() {
+        return err(format!(
+            "FreeType sources missing at {}; the Firefox source tree is required (build/ext/firefox-52.9.0esr)",
+            source.display()
+        ));
+    }
+    let config = freetype_config(&source)?;
+    let out = out_dir("freetype");
+    let objects = out.join("obj");
+    std::fs::create_dir_all(&objects)?;
+    let include_dirs = [config, source.join("include")];
+    let defines = ["FT2_BUILD_LIBRARY".to_string()];
+
+    let mut archive_members = Vec::new();
+    for name in FREETYPE_SOURCES {
+        let source = source.join(name);
+        let object = objects.join(format!("{}.o", name.replace('/', "-")));
+        cbuild::compile(
+            toolchain,
+            &Compile { source: &source, object: &object, include_dirs: &include_dirs, defines: &defines, strict: false },
+        )?;
+        archive_members.push(object);
+    }
+    let archive = out.join("libfreetype.a");
+    let _ = std::fs::remove_file(&archive);
+    let mut cmd = Command::new(toolchain.ar());
+    cmd.arg("rcs").arg(&archive).args(&archive_members);
+    util::run(&mut cmd)?;
+    println!("FreeType 2.7.1: {} ({} objects)", archive.display(), archive_members.len());
+    Ok((source.join("include"), archive))
+}
+
+/// `cargo xtask freetype`: builds the port without booting.
+pub fn run_freetype() -> Result<()> {
+    let toolchain = Toolchain::find()?;
+    let (_, archive) = build_freetype_archive(&toolchain)?;
+    println!("libfreetype.a: {} bytes", std::fs::metadata(&archive)?.len());
+    Ok(())
+}
+
+/// HarfBuzz 1.4.1 as vendored by the Firefox 52.9esr tree. The tree carries
+/// HarfBuzz's sources but not the UCDN Unicode-data companion, so the four
+/// files of `src/hb-ucdn` at the 1.4.1 tag are fetched individually and each
+/// verified against the SHA-256 of the official 1.4.1 release tarball. They are
+/// downloaded rather than extracted because Windows' bsdtar cannot create one
+/// symbolic link present elsewhere in that archive.
+const HARFBUZZ_UCDN: &[(&str, &str)] = &[
+    ("ucdn.c", "505673b04f34ab2858d87537658340ef89325d37a57e8bed472d1981ac3a6c83"),
+    ("ucdn.h", "97bad2118e37707ba098892778a6cd0ba844a642649da2f8ad08c5cc8424833c"),
+    ("unicodedata_db.h", "443c72bdb7cd1887a257bbbaf2e004d641da139f9b30c202de386424232d9da5"),
+    ("COPYING", "ec20cbe051200fc846caf4dc253cf660e874a2d9e4f3a682e08354b567fae409"),
+];
+
+fn fetch_ucdn() -> Result<PathBuf> {
+    let dir = ext_dir().join("harfbuzz-1.4.1-ucdn");
+    std::fs::create_dir_all(&dir)?;
+    for (name, sha256) in HARFBUZZ_UCDN {
+        let file = dir.join(name);
+        if file.is_file() && util::sha256_hex(&std::fs::read(&file)?) == *sha256 {
+            continue;
+        }
+        let url = format!("https://raw.githubusercontent.com/harfbuzz/harfbuzz/1.4.1/src/hb-ucdn/{name}");
+        println!("downloading {url}");
+        let partial = dir.join(format!("{name}.partial"));
+        util::run(Command::new("curl").args(["-fsSL", "--retry", "3", "-o"]).arg(&partial).arg(&url))?;
+        let digest = util::sha256_hex(&std::fs::read(&partial)?);
+        if digest != *sha256 {
+            let _ = std::fs::remove_file(&partial);
+            return err(format!("{url}: SHA-256 is {digest}, expected {sha256} (the download was removed)"));
+        }
+        std::fs::rename(&partial, &file)?;
+    }
+    Ok(dir)
+}
+
+const HARFBUZZ_TREE: &str = "build/ext/firefox-52.9.0esr/gfx/harfbuzz";
+
+/// Platform back ends for Windows, macOS, GLib, ICU and Graphite2 are not part
+/// of this port; neither are the upstream test programs.
+const HARFBUZZ_SKIP: &[&str] = &[
+    "hb-coretext.cc",
+    "hb-directwrite.cc",
+    "hb-glib.cc",
+    "hb-gobject-structs.cc",
+    "hb-graphite2.cc",
+    "hb-icu.cc",
+    "hb-uniscribe.cc",
+    "main.cc",
+    "test.cc",
+    "test-buffer-serialize.cc",
+    "test-size-params.cc",
+    "test-would-substitute.cc",
+];
+
+/// Builds HarfBuzz and its FreeType bridge into `libharfbuzz.a`. UCDN supplies
+/// Unicode general categories, combining classes and scripts; `HB_NO_MT`
+/// selects the single-threaded mutex/atomic implementation because a shaping
+/// buffer is owned by one caller at a time.
+pub fn build_harfbuzz_archive(toolchain: &Toolchain) -> Result<(PathBuf, PathBuf)> {
+    let (freetype_include, _) = build_freetype_archive(toolchain)?;
+    let source = util::repo_root().join(HARFBUZZ_TREE);
+    if !source.join("src/hb-shape.cc").is_file() {
+        return err(format!(
+            "HarfBuzz sources missing at {}; the Firefox source tree is required (build/ext/firefox-52.9.0esr)",
+            source.display()
+        ));
+    }
+    let ucdn = fetch_ucdn()?;
+    let src = source.join("src");
+    let out = out_dir("harfbuzz");
+    let objects = out.join("obj");
+    std::fs::create_dir_all(&objects)?;
+    let include_dirs = [src.clone(), freetype_include, ucdn.clone()];
+    let defines = [
+        "HAVE_UCDN=1".to_string(),
+        "HAVE_FREETYPE=1".to_string(),
+        // `HAVE_OT` selects HarfBuzz's main OpenType shaper (and the shaping
+        // data member it uses); `HAVE_FALLBACK` keeps the last-resort shaper.
+        "HAVE_OT=1".to_string(),
+        "HAVE_FALLBACK=1".to_string(),
+        "HB_NO_MT=1".to_string(),
+    ];
+
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&src)?
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "cc"))
+        .filter(|path| {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            !HARFBUZZ_SKIP.contains(&name)
+        })
+        .collect();
+    files.sort();
+    let mut archive_members = Vec::new();
+    // UCDN is a C library used by HarfBuzz's Unicode callbacks.
+    let ucdn_object = objects.join("ucdn.o");
+    cbuild::compile(
+        toolchain,
+        &Compile { source: &ucdn.join("ucdn.c"), object: &ucdn_object, include_dirs: &include_dirs, defines: &defines, strict: false },
+    )?;
+    archive_members.push(ucdn_object);
+    for source in &files {
+        let object = objects.join(format!("{}.o", source.file_stem().and_then(|stem| stem.to_str()).unwrap_or("harfbuzz")));
+        cbuild::compile(toolchain, &Compile { source, object: &object, include_dirs: &include_dirs, defines: &defines, strict: false })?;
+        archive_members.push(object);
+    }
+    let archive = out.join("libharfbuzz.a");
+    let _ = std::fs::remove_file(&archive);
+    let mut cmd = Command::new(toolchain.ar());
+    cmd.arg("rcs").arg(&archive).args(&archive_members);
+    util::run(&mut cmd)?;
+    println!("HarfBuzz 1.4.1: {} ({} objects, UCDN bundled)", archive.display(), archive_members.len());
+    Ok((src, archive))
+}
+
+/// `cargo xtask harfbuzz`: builds both text libraries without booting.
+pub fn run_harfbuzz() -> Result<()> {
+    let toolchain = Toolchain::find()?;
+    let (_, archive) = build_harfbuzz_archive(&toolchain)?;
+    println!("libharfbuzz.a: {} bytes", std::fs::metadata(&archive)?.len());
+    Ok(())
+}
+
+/// Builds the native FreeType + HarfBuzz demonstration against both real
+/// static libraries. The demo is a normal TigerOS C program: the C library
+/// supplies file and memory services, and the kernel's GUI syscalls supply the
+/// window and its pixels.
+pub fn build_fontdemo(toolchain: &Toolchain, libc: &Libc) -> Result<(String, PathBuf)> {
+    let (freetype_include, freetype) = build_freetype_archive(toolchain)?;
+    let (harfbuzz_include, harfbuzz) = build_harfbuzz_archive(toolchain)?;
+    let source = util::repo_root().join("userland/programs/fontdemo.c");
+    let object = out_dir("fontdemo").join("fontdemo.o");
+    let include_dirs = [util::repo_root().join("userland/programs"), freetype_include, harfbuzz_include];
+    cbuild::compile(toolchain, &Compile { source: &source, object: &object, include_dirs: &include_dirs, defines: &[], strict: false })?;
+    let elf = cbuild::link(
+        toolchain,
+        libc,
+        // The loader caps a user stack at 512 KiB (tiger-elf::MAX_STACK_BYTES).
+        // The shaper and rasterizer use heap buffers, so this is ample.
+        &LinkSpec { name: "fontdemo", objects: &[object, harfbuzz, freetype], stack_kib: 512 },
+    )?;
+    Ok(("fontdemo".to_string(), elf))
+}
+
+/// `cargo xtask fontdemo`: builds the demo and reports its size.
+pub fn run_fontdemo() -> Result<()> {
+    let toolchain = Toolchain::find()?;
+    let libc = cbuild::build_libc(&toolchain)?;
+    let (name, elf) = build_fontdemo(&toolchain, &libc)?;
+    println!("{name}: {} ({} bytes)", elf.display(), std::fs::metadata(&elf)?.len());
+    Ok(())
 }
 
 /// libpng as vendored by the Firefox source tree (`media/libpng`, upstream

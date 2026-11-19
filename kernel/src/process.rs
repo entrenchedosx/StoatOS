@@ -1961,7 +1961,7 @@ pub fn init() {
         let list = core::str::from_utf8(&bytes).expect("startup-apps is not UTF-8");
         for name in list.lines().map(str::trim).filter(|name| !name.is_empty()) {
             assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "invalid startup app name");
-            spawn_path(&format!("/bin/{name}.elf")).unwrap_or_else(|_| panic!("loading startup app {name}"));
+            spawn_path(&format!("/bin/{name}.elf")).unwrap_or_else(|error| panic!("loading startup app {name}: {error}"));
         }
     }
     ENABLED.store(true, Ordering::Release);
@@ -1977,7 +1977,7 @@ pub fn init() {
 
 pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
     let mut options = SpawnOptions::plain(path);
-    let program = resolve_program(path, &options.argv).map_err(|_| "executable not found")?;
+    let program = resolve_program(path, &options.argv).map_err(loader_text)?;
     if let Some(argv) = program.argv {
         options.argv = argv;
     }
@@ -2001,7 +2001,7 @@ pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
 pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) -> Result<u64, &'static str> {
     let mut options =
         SpawnOptions { argv, env, cwd: cwd.to_string(), interp: None, fds: Vec::new(), console_defaults: true, unpinned: false };
-    let program = resolve_program(path, &options.argv).map_err(|_| "executable not found")?;
+    let program = resolve_program(path, &options.argv).map_err(loader_text)?;
     if let Some(argv) = program.argv {
         options.argv = argv;
     }

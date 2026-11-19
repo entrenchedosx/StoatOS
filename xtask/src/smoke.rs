@@ -143,12 +143,21 @@ impl Screenshot {
 
     /// Whether any pixel in the rectangle is close to `target`.
     pub(crate) fn contains_color(&self, x0: usize, y0: usize, x1: usize, y1: usize, target: [u8; 3], tol: u8) -> bool {
-        (y0..y1.min(self.height)).any(|y| {
-            (x0..x1.min(self.width)).any(|x| {
-                let p = self.pixel(x, y);
-                (0..3).all(|c| p[c].abs_diff(target[c]) <= tol)
+        self.count_color(x0, y0, x1, y1, target, tol) > 0
+    }
+
+    /// Number of pixels in the rectangle close to `target`.
+    pub(crate) fn count_color(&self, x0: usize, y0: usize, x1: usize, y1: usize, target: [u8; 3], tol: u8) -> usize {
+        (y0..y1.min(self.height))
+            .map(|y| {
+                (x0..x1.min(self.width))
+                    .filter(|&x| {
+                        let p = self.pixel(x, y);
+                        (0..3).all(|c| p[c].abs_diff(target[c]) <= tol)
+                    })
+                    .count()
             })
-        })
+            .sum()
     }
 
     /// Count of pixels that differ noticeably between two screenshots.

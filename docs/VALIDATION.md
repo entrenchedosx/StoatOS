@@ -1846,3 +1846,64 @@ The apps image is 3295 KiB and is a documented large validation fixture, not the
 product image. Its run used the temporary `LARGE_PAYLOAD_OK` override that prior
 phases used, and the override was reverted before commit. The product budget was
 not changed.
+
+## Phase 28 native typography (19 November 2026)
+
+Real FreeType 2.7.1 and HarfBuzz 1.4.1 (with UCDN) now shape and rasterize text
+in a native Ring 3 TigerGlass window. The evidence is the **Tiger Type** C app,
+not a host rendering or a bitmap-font mock. Details and limits are in
+[TYPOGRAPHY.md](TYPOGRAPHY.md); the Firefox matrix row is updated in
+[FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| `typography --tcg --mem 1024` | **PASS, 26/26** | 18 guest checks + 8 harness checks (5 framebuffer, 3 log/summary); `build/typography/` |
+| `ctest --tcg --mem 1024` | **PASS, 67/67** | two boots; `build/ctest/` |
+| `firefox-foundation --tcg --mem 1024` | **PASS, 24/24** | `build/firefox-foundation/` |
+| `firefox-runtime --tcg --mem 1024` | **PASS, 144/144** | `build/firefox-runtime/` |
+| `smoke02 --tcg --mem 1024` | **PASS, 150/150** | two boots and persistence |
+| `apps --tcg --mem 1024` | **PASS, 53/53** | SDK install/launch/update/reboot |
+| `ux --tcg --mem 1024` | **PASS, 135/135** | desktop/terminal/notes/window input |
+| `interactions --tcg --mem 1024` | **PASS, 114/114** | menus, selection, drag/drop, window controls |
+| `gui-fault --tcg --mem 1024` | **PASS, 47/47** | attach-failure cleanup |
+| `bootlimit` | **PASS, 7/7** | 128 MiB product boot, 2799 KiB budget, damaged member |
+| `cargo xtask lint` | **PASS** | formatting, host crates, kernel, legacy desktop, userspace |
+| `cargo xtask test` | **PASS, 607 tests / 24 result groups** | host workspace |
+
+### First failures and fixes
+
+* The first boot panicked in `spawn_path` with `invalid ELF64 executable`:
+  `fontdemo` asked for a 1024 KiB stack and `tiger-elf` caps user stacks at
+  512 KiB. The demo now uses the maximum supported 512 KiB, and `elf-inspect`
+  reports out-of-range GNU_STACK requests instead of calling them loadable.
+* The first successful boot showed an empty client surface: the startup app's
+  present ran at 1.433 s while the desktop attached the window at 1.475 s. The
+  demo now repaints after attachment. The 660 px client was also clamped to the
+  work area and resized to 645 px, so the post-attach present returned `EINVAL`;
+  the demo now uses a 960×600 client that fits.
+* The gate parsed the kernel logger's `fontdemo:` prefix as the program's own
+  line, so every guest PASS looked like a FAIL. It now uses the last occurrence.
+  Its text checks also required near-white pixels anywhere on the desktop and
+  passed on chrome; they now count light and accent pixels inside the client
+  rectangle (7,293 and 2,596 pixels on the final run).
+* Four shaping assertions were test-expectation errors, confirmed with a current
+  HarfBuzz host build and the font tables: Noto Naskh's lam-alef `rlig` is a
+  two-glyph contextual pair (checked against `-rlig`), Inter composes `e+acute`
+  via `ccmp`, `q+acute` is the mark-positioning case, and `dlig` maps `!?` to
+  U+203D, not `!` alone.
+* The generic C-program builder tried to compile `fontdemo.c` without the port
+  include paths, breaking `ctest`; `fontdemo` is now excluded there and built
+  only by `cports::build_fontdemo`.
+
+### Not verified in this phase
+
+* Bidi paragraph reordering, line breaking, grapheme clusters, justification,
+  per-cluster fallback, fontconfig matching, variable/color fonts and WOFF.
+* ICU, Gecko/Firefox execution, platform font enumeration or a Gecko graphics
+  adapter.
+* Integration into the Rust Tiger Notes app; it still uses the `fontdue` bitmap
+  path. A shared C ABI/text service is the next safe step.
+* Host-side sanitizer fuzzing of FreeType/HarfBuzz; the guest mutations are
+  deterministic negative tests, not coverage-guided fuzzing.
+* Physical hardware, general SMP and the remaining TIG-SEC-002 cases. CPU-0
+  containment is unchanged.

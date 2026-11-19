@@ -85,7 +85,15 @@ pub fn run(path: &Path) -> Result<()> {
             2 => dynamic = Some((off as usize, filesz as usize, vaddr)),
             3 => interp = Some((off as usize, filesz as usize)),
             7 => tls = Some((vaddr, filesz, memsz)),
-            0x6474_e551 if flags & 1 != 0 => problems.push("executable stack requested".into()),
+            0x6474_e551 => {
+                if flags & 1 != 0 {
+                    problems.push("executable stack requested".into());
+                }
+                // Mirror tiger_elf's bounds: a zero size means "no preference".
+                if memsz != 0 && !(16 * 1024..=512 * 1024).contains(&memsz) {
+                    problems.push(format!("stack request of {memsz} bytes is outside 16 KiB..512 KiB"));
+                }
+            }
             _ => {}
         }
     }
