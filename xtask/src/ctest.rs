@@ -40,6 +40,7 @@ const FIRST_BOOT: &[&str] = &[
     "forktest",
     "execve",
     "dynamic-elf",
+    "proc-lifecycle",
     "fdpass",
     "iowait",
     "randtest",

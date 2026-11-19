@@ -189,6 +189,19 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     expect_failure("spawn-peer", tiger_spawnv("/bin/c-hello.elf", spawn_argv, env, NULL, NULL, 0), EPERM);
     errno = 0;
     expect_failure("sandbox-peer", tiger_spawn_sandbox("/bin/c-hello.elf", spawn_argv, env, NULL, NULL, 0, ROOT), EPERM);
+    /* The legacy SPAWN call resolves a program without a restricted policy.
+     * Being able to name a file inside the root is not authority to create an
+     * unrestricted child from it. */
+    errno = 0;
+    long legacy = tiger_syscall(9, (long)(ROOT "/copy.elf"), (long)strlen(ROOT "/copy.elf"), 0, 0);
+    /* The raw trap returns -errno without setting errno, so the invariant is
+     * that no child was created at all. */
+    expect_failure("legacy-spawn", legacy, 0);
+    if (legacy > 0) {
+        kill((pid_t)legacy, SIGKILL);
+        int legacy_status = 0;
+        waitpid((pid_t)legacy, &legacy_status, 0);
+    }
 
     /* Authorised handles work even across the root boundary: this is the
      * broker model a content process uses, not a hole in the path policy. */
@@ -367,6 +380,29 @@ int main(int argc, char **argv)
     require(secret >= 0, "create supervisor secret");
     require(write(secret, "secret-data", 11) == 11, "seed secret");
     close(secret);
+
+    /* A program installed inside the restricted tree, as the broker would put
+     * an application there. The content process may read it; starting it must
+     * not lift the content process's restrictions. */
+    int copy_src = open(CHILD, O_RDONLY);
+    int copy_dst = open(ROOT "/copy.elf", O_WRONLY | O_CREAT | O_TRUNC);
+    require(copy_src >= 0 && copy_dst >= 0, "seed copied program");
+    if (copy_src >= 0 && copy_dst >= 0) {
+        char chunk[4096];
+        ssize_t n;
+        while ((n = read(copy_src, chunk, sizeof chunk)) > 0) {
+            if (write(copy_dst, chunk, (size_t)n) != n) {
+                break;
+            }
+        }
+        require(n == 0, "copy program completely");
+    }
+    if (copy_src >= 0) {
+        close(copy_src);
+    }
+    if (copy_dst >= 0) {
+        close(copy_dst);
+    }
 
     int sv[2];
     require(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");

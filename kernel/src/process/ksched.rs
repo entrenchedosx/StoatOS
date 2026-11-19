@@ -46,7 +46,7 @@ pub(super) enum FsOutcome {
     /// Copy `bytes` to user address `addr`, then return `value`.
     Output { addr: u64, bytes: Vec<u8>, value: i64 },
     /// Start a process from `image`; return its PID.
-    Spawn { name: String, image: Vec<u8>, interp: Option<Vec<u8>> },
+    Spawn { name: String, image: Vec<u8>, interp: Option<Vec<u8>>, argv: Option<Vec<Vec<u8>>> },
     /// Start a process with arguments, environment, working directory and
     /// descriptors (SPAWNV); return its PID.
     SpawnV { name: String, image: Vec<u8>, interp: Option<Vec<u8>>, options: SpawnOptions },
@@ -470,8 +470,12 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
             Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok() => value,
             _ => -14,
         },
-        FsOutcome::Spawn { name, image, interp } => {
-            match s.spawn(&name, &image, interp.as_deref(), pid, None, SpawnOptions::plain(&name)) {
+        FsOutcome::Spawn { name, image, interp, argv } => {
+            let mut options = SpawnOptions::plain(&name);
+            if let Some(argv) = argv {
+                options.argv = argv;
+            }
+            match s.spawn(&name, &image, interp.as_deref(), pid, None, options) {
                 Ok(child) => child as i64,
                 Err(error) => {
                     crate::log::warn!("process", "cannot start {name}: {error}");

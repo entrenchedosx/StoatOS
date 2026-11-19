@@ -888,6 +888,23 @@ static void test_dynamic_elf(void)
     }
 }
 
+/* Phase 26 child-lifecycle regressions: ECHILD with no children, the legacy
+ * SPAWN shebang argv, and automatic reaping when SIGCHLD is ignored. */
+static void test_proc_lifecycle(void)
+{
+    Capture c;
+    int ran = run("procphase", NULL, NULL, NULL, -1, &c) == 0;
+    char why[300];
+    explain(&c, why, sizeof why);
+    int ok = ran && c.status == 0 && contains(&c, "procphase: PASS") && contains(&c, "procphase: ok legacy-spawn-shebang") &&
+             contains(&c, "procphase: ok sigchld-ignored-autoreap");
+    report("proc-lifecycle", ok, "%s", why);
+    printf("ctest: proc-lifecycle: %s", c.text);
+    if (c.text[0] && c.text[strlen(c.text) - 1] != '\n') {
+        printf("\n");
+    }
+}
+
 static void test_nspr(void)
 {
     Capture c;
@@ -1060,6 +1077,7 @@ int main(void)
         test_exec_threads();
         test_exec_ipc();
         test_dynamic_elf();
+        test_proc_lifecycle();
         test_program("fdpass", "fdpass: PASS");
         test_program("iowait", "iowait: PASS");
         test_program("randtest", "randtest PASS");
