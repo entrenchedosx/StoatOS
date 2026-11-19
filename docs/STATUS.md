@@ -22,6 +22,28 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Panel output indicator and click-to-step volume | WORKING (visual, only where a codec exists) | `TaskbarHit::Volume`; not drawn at all on images without audio, so every other panel is unchanged |
 | Native players and further formats | NOT IMPLEMENTED | one Ring 3 player (`tone`); no WAV/MP3/Ogg decoding, no capture, no HDA/USB/virtio-snd, no resampling |
 
+## Phase 28 native typography (19 November 2026)
+
+| Capability | Status | Evidence / limits |
+| --- | --- | --- |
+| Real FreeType 2.7.1 | WORKING, GUEST-VERIFIED | Built from the Firefox 52.9esr tree (TrueType, CFF/OpenType, SFNT, autofit, smooth/raster1; no Type 1, BDF, PCF or WOFF/gzip). `fontdemo` loads Inter and Noto Naskh faces, maps code points, rasterizes 13–72 px grayscale glyphs and reads unscaled/hinted metrics. 14 archive objects |
+| Real HarfBuzz 1.4.1 | WORKING, GUEST-VERIFIED | Built with `HAVE_OT`, `HAVE_FALLBACK`, `HAVE_UCDN`, `HAVE_FREETYPE`; UCDN files SHA-256 verified; `HB_NO_MT`. `hb_ft` bridge plus `hb_ot_font_set_funcs`. 35 archive objects incl. UCDN |
+| Native Unicode text in a TigerGlass window | WORKING, GUEST-VERIFIED | **Tiger Type** C app presents a 960×600 ARGB client surface through GUI syscall 18; QEMU framebuffer inspected. Latin, connected Arabic, harakat, right-aligned run and a 72 px lam-alef `rlig` pair are visible |
+| Complex-script shaping | WORKING, GUEST-VERIFIED | Noto Naskh `init`/`medi`/`fina`; `لا` produces two `.rlig` glyphs (checked against `-rlig`); `مُ` has a zero-advance damma with a non-zero GPOS offset; Inter `AV` kerns; `q` + U+0301 positions a mark; `!?` + `dlig` becomes U+203D |
+| Glyph cache | WORKING, GUEST-VERIFIED | 512-entry / 2 MiB LRU; final run 892 hits, 259 misses, 0 evictions, 36,162 bytes. Allocation failure is a miss; bitmaps are freed before faces |
+| Font discovery | PARTIAL | Scans `/usr/share/fonts/tiger` (8 faces, 16 MiB each), filename family/style, per-line coverage selection and a missing-glyph check. No fontconfig, aliases, weight matching or per-cluster fallback |
+| Malformed-font handling | WORKING, GUEST-VERIFIED | Truncated/64-byte faces fail; 48 deterministic table/outline mutations load/rasterize/free without a crash. Userspace only; kernel font attack surface unchanged |
+| Full text layout | NOT IMPLEMENTED | No bidi paragraph reordering, line breaking, grapheme clusters, justification or mixed-direction runs. HarfBuzz shapes an RTL run; it is not a bidi engine |
+| Integration into Tiger Notes / other Rust apps | NOT STARTED | The C demo is a normal external-style app, but the Rust apps still use the build-time `fontdue` bitmap path. A C ABI in `tiger-gfx` or a userspace text service is the next step |
+
+The graphical gate `cargo xtask typography --tcg --mem 1024` passes **26/26** checks
+(18 guest invariants plus eight harness checks: five framebuffer/composition and three log/summary) and writes
+`build/typography/fontdemo.png`, `serial.log` and `verdict.txt`. The typography
+image is a separate 1024 MiB fixture; the 128 MiB product image and its font
+bitmap tables are unchanged. ICU, full bidi/layout and Gecko's graphics/font
+adapters remain missing, so no Firefox/Gecko execution is claimed. Details and
+limitations are in [TYPOGRAPHY.md](TYPOGRAPHY.md).
+
 ## Phase 2 native runtime (13 November 2026)
 
 See [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md): dynamic linking (in-process loader), libm (musl), advisory file locks (ABI 1.14), `mkstemp`/`pread` and friends, C++ exceptions/RTTI/unwinding, localized libc++ streams and Rust `std` are **WORKING** and guest-verified by `cargo xtask firefox-runtime` (144 checks after Phase 23, including the libpng port). The genuine Mozilla SpiderMonkey shell is linked and **GUEST-VERIFIED** by `cargo xtask js` (26/26 checks, real WebAssembly execution/memory/trap, two launches with Baseline/Ion enabled). Firefox/Gecko is not ported.

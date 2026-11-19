@@ -1777,3 +1777,19 @@ is reported rather than hidden. `ff-sandbox` passed 26/26 in every one of those 
 TIG-SEC-002 remains open; cross-CPU COW revocation, file-backed mapping revocation and concurrent
 teardown are still not independently verified, and no general SMP or physical-hardware claim is
 made. The CPU-0 containment, filesystem durability and Liquid Glass desktop are unchanged.
+
+### Phase 28 font-input boundary
+
+Fonts are now parsed in a normal Ring 3 process, not in the kernel. `fontdemo` bounds each font
+file to 16 MiB, caps the face list at eight, decodes UTF-8 into a fixed codepoint array, checks
+FreeType/HarfBuzz return codes, and frees every buffer, cache bitmap, HarfBuzz font and face. The
+glyph cache is capped at 512 entries and 2 MiB and rejects a single bitmap larger than the budget.
+`FT_New_Memory_Face` rejects a 100-byte truncation, a 64-byte prefix and all 48 deterministic
+table/outline mutations; every attempted load returns and frees its face. The kernel's GUI present
+path remains a bounds-checked `copy_in` of already-validated geometry; no font bytes reach it.
+
+This is deterministic negative coverage, not a coverage-guided fuzzer. A sanitizer host fuzz run
+of FreeType/HarfBuzz is still recommended before exposing arbitrary downloaded fonts. The only
+kernel text changes in this phase are diagnostic: `spawn_path` now reports the loader's real error
+instead of `executable not found`, and the startup-app panic includes that error. No syscall, policy
+or memory-management change was made, and TIG-SEC-002 remains open.

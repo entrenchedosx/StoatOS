@@ -43,6 +43,7 @@ mod sdk;
 mod smoke;
 mod stress;
 mod toolchain_build;
+mod typography;
 mod util;
 
 use std::path::PathBuf;
@@ -105,6 +106,7 @@ COMMANDS:
     visual      Capture real Files/Terminal composition at the requested resolution
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
     interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
+    typography  Boot the desktop, shape Unicode with real FreeType/HarfBuzz and capture it (--tcg, --mem, default 1024)
     shots       Boot, open every application and capture screenshots (no assertions)
     liquid      Liquid-glass evidence tour: real input, animation bursts, reduced transparency
     browser     Drive Tiger Browser from its desktop icon against local HTTP fixtures
@@ -232,6 +234,15 @@ fn real_main() -> Result<()> {
         "fetch-libcxx" => cbuild::fetch_libcxx(),
         "cports" => cports::run(),
         "libpng" => cports::run_libpng(),
+        "freetype" => cports::run_freetype(),
+        "harfbuzz" => cports::run_harfbuzz(),
+        "fontdemo" => cports::run_fontdemo(),
+        "typography" => typography::run(&typography::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(1024),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
         "nettest" => nettest::run(&nettest::Options {
             release: opts.release,
             tcg: opts.tcg,
