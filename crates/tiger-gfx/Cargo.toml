@@ -7,6 +7,11 @@ license.workspace = true
 publish.workspace = true
 build = "build.rs"
 
+[features]
+# Expose the canvas buffer to a trusted native rasteriser (the FreeType bridge
+# used by the shaped-notes userland build). Never enabled by the kernel.
+shaped-text = []
+
 [build-dependencies]
 fontdue = "0.9.5"
 

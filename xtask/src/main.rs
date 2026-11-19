@@ -42,6 +42,7 @@ mod scenario16;
 mod sdk;
 mod smoke;
 mod stress;
+mod textnotes;
 mod toolchain_build;
 mod typography;
 mod util;
@@ -107,6 +108,7 @@ COMMANDS:
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
     interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
     typography  Boot the desktop, shape Unicode with real FreeType/HarfBuzz and capture it (--tcg, --mem, default 1024)
+    notes-text  Draw Tiger Notes through FreeType/HarfBuzz and capture the real editor (--tcg, --mem, default 1024)
     shots       Boot, open every application and capture screenshots (no assertions)
     liquid      Liquid-glass evidence tour: real input, animation bursts, reduced transparency
     browser     Drive Tiger Browser from its desktop icon against local HTTP fixtures
@@ -237,6 +239,13 @@ fn real_main() -> Result<()> {
         "freetype" => cports::run_freetype(),
         "harfbuzz" => cports::run_harfbuzz(),
         "fontdemo" => cports::run_fontdemo(),
+        "tiger-text" => cports::run_tiger_text(),
+        "notes-text" => textnotes::run(&textnotes::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(1024),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
         "typography" => typography::run(&typography::Options {
             release: opts.release,
             tcg: opts.tcg,
@@ -729,51 +738,54 @@ fn check_boot_modules(initramfs: &[u8], kernel_bytes: usize, apps: &[(String, Ve
     Ok(())
 }
 
+/// Flags every userspace Rust binary is built with.
+///
+/// The cryptography crates behind the browser's TLS pick SIMD backends by CPU
+/// feature at run time. The freestanding target has no SSE and compiling those
+/// backends crashes rustc, so every one is forced to portable code. getrandom
+/// 0.4 has no built-in backend for a freestanding target; the browser crate
+/// provides `__getrandom_v03_custom`.
+fn userspace_flags() -> String {
+    [
+        "-C",
+        "force-frame-pointers=yes",
+        "-C",
+        "relocation-model=static",
+        "-C",
+        "code-model=small",
+        // RustCrypto 0.10-era spellings.
+        "--cfg",
+        "aes_force_soft",
+        "--cfg",
+        "polyval_force_soft",
+        "--cfg",
+        "poly1305_force_soft",
+        "--cfg",
+        "chacha20_force_soft",
+        // RustCrypto 0.11-era spellings, used by the current TLS stack.
+        "--cfg",
+        "aes_backend=\"soft\"",
+        "--cfg",
+        "polyval_backend=\"soft\"",
+        "--cfg",
+        "poly1305_backend=\"soft\"",
+        "--cfg",
+        "chacha20_backend=\"soft\"",
+        "--cfg",
+        "curve25519_dalek_backend=\"serial\"",
+        "--cfg",
+        "getrandom_backend=\"custom\"",
+    ]
+    .join("\x1f")
+}
+
 pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     let root = util::repo_root();
     let target = root.join("target").join("userspace");
     let mut cmd = Command::new(util::cargo());
     cmd.current_dir(&root)
         .env("CARGO_TARGET_DIR", &target)
-        // The cryptography crates behind the browser's TLS pick SIMD backends by CPU
-        // feature at run time. The freestanding target has no SSE and compiling
-        // those backends crashes rustc, so every one is forced to portable code.
-        .env(
-            "CARGO_ENCODED_RUSTFLAGS",
-            [
-                "-C",
-                "force-frame-pointers=yes",
-                "-C",
-                "relocation-model=static",
-                "-C",
-                "code-model=small",
-                // RustCrypto 0.10-era spellings.
-                "--cfg",
-                "aes_force_soft",
-                "--cfg",
-                "polyval_force_soft",
-                "--cfg",
-                "poly1305_force_soft",
-                "--cfg",
-                "chacha20_force_soft",
-                // RustCrypto 0.11-era spellings, used by the current TLS stack.
-                "--cfg",
-                "aes_backend=\"soft\"",
-                "--cfg",
-                "polyval_backend=\"soft\"",
-                "--cfg",
-                "poly1305_backend=\"soft\"",
-                "--cfg",
-                "chacha20_backend=\"soft\"",
-                "--cfg",
-                "curve25519_dalek_backend=\"serial\"",
-                // getrandom 0.4 has no built-in backend for a freestanding target;
-                // the browser crate provides `__getrandom_v03_custom`.
-                "--cfg",
-                "getrandom_backend=\"custom\"",
-            ]
-            .join("\x1f"),
-        )
+        .env("CARGO_ENCODED_RUSTFLAGS", userspace_flags())
         // The distributed target's core bitcode uses the kernel code model.
         // Keep native object linking for low-address userspace: LLVM fat LTO
         // rejects merging core's kernel model with the application's small one.
@@ -850,6 +862,54 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     }
     check_app_isolation(&apps, release)?;
     Ok(apps)
+}
+
+/// Builds `tiger-notes-text`: the same Notes application with the native
+/// FreeType/HarfBuzz path enabled, in its own target directory so the product
+/// `tiger-notes` ELF and its size/limit checks are untouched.
+///
+/// The native archives add more than the 128 MiB product boot module budget
+/// allows, so this binary belongs only to the larger typography fixture. Its
+/// absence from the product image is deliberate and documented.
+pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
+    let root = util::repo_root();
+    let toolchain = cbuild::Toolchain::find()?;
+    let native = cports::build_tiger_text(&toolchain)?;
+    let target = root.join("target").join("notes-text");
+    let mut cmd = Command::new(util::cargo());
+    cmd.current_dir(&root)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_ENCODED_RUSTFLAGS", userspace_flags())
+        .env("TIGEROS_TEXT_NATIVE_DIR", &native)
+        // Keep native object linking: the static C archives are native objects
+        // and LLVM fat LTO cannot merge them into the Rust bitcode.
+        .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        .env("CARGO_PROFILE_RELEASE_DEBUG", "false")
+        .env("CARGO_PROFILE_DEV_DEBUG", "false")
+        .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+        .env("CARGO_PROFILE_DEV_STRIP", "symbols")
+        .args([
+            "build",
+            "--package",
+            "tiger-userspace",
+            "--target",
+            KERNEL_TARGET,
+            "--bin",
+            "tiger-notes-text",
+            "--features",
+            "shaped-notes",
+        ]);
+    if release {
+        cmd.arg("--release");
+    }
+    util::run(&mut cmd)?;
+    let profile = if release { "release" } else { "debug" };
+    let path = target.join(KERNEL_TARGET).join(profile).join("tiger-notes-text");
+    if !path.is_file() {
+        return err(format!("shaped Notes ELF missing: {}", path.display()));
+    }
+    println!("tiger-notes-text: {} ({} bytes)", path.display(), std::fs::metadata(&path)?.len());
+    Ok(path)
 }
 
 /// Each desktop application must link only its own code. When every executable

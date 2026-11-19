@@ -240,6 +240,13 @@ pub struct Notes {
     match_case: bool,
     /// Last Find outcome shown in the bar, e.g. "3 of 12".
     find_note: String,
+    /// Native FreeType/HarfBuzz engine for the editor text. Present only in the
+    /// shaped-notes userspace build and only when the mono face loaded.
+    #[cfg(feature = "shaped-notes")]
+    text: Option<tiger_text::Engine>,
+    /// The first shaped row's glyph/cache report has been logged.
+    #[cfg(feature = "shaped-notes")]
+    text_reported: bool,
 }
 
 impl Notes {
@@ -280,7 +287,13 @@ impl Notes {
             goto: Field::new(),
             match_case: false,
             find_note: String::new(),
+            #[cfg(feature = "shaped-notes")]
+            text: None,
+            #[cfg(feature = "shaped-notes")]
+            text_reported: false,
         };
+        #[cfg(feature = "shaped-notes")]
+        notes.init_text_engine();
         if let Some(arg) = arg {
             notes.path_text = String::from(arg);
             notes.path_caret = arg.chars().count();
@@ -296,6 +309,44 @@ impl Notes {
         // automated desktop tests read them back from the serial console.
         if tone == Tone::Error {
             crate::log::info!("notes", "error shown: {}", self.status);
+        }
+    }
+
+    /// Loads the native text engine in the shaped-notes build. A missing or
+    /// malformed font is not fatal: the editor keeps the bitmap path.
+    #[cfg(feature = "shaped-notes")]
+    fn init_text_engine(&mut self) {
+        const FONT: &str = "/usr/share/fonts/tiger/JetBrainsMono-Regular.ttf";
+        /// The same bound the typography fixture and fontdemo use.
+        const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
+        let bytes = crate::fs::with(|vfs| {
+            let meta = vfs.metadata(FONT)?;
+            if meta.kind != tiger_vfs::NodeKind::File || meta.size as usize > MAX_FONT_BYTES {
+                return Err(tiger_vfs::VfsError::NoSpace);
+            }
+            vfs.read_file(FONT)
+        });
+        match bytes {
+            Ok(bytes) => match tiger_text::Engine::new(bytes, Fonts::MONO.px) {
+                Ok(engine) => {
+                    let (major, minor, patch) = engine.ft_version();
+                    crate::log::info!(
+                        "notes",
+                        "shaped text engine: FreeType {}.{}.{} HarfBuzz {} px={} cell={}",
+                        major,
+                        minor,
+                        patch,
+                        engine.hb_version(),
+                        Fonts::MONO.px,
+                        engine.cell_width()
+                    );
+                    self.text = Some(engine);
+                }
+                Err(error) => {
+                    crate::log::info!("notes", "shaped text unavailable: FreeType rejected {FONT} (error {error}); using bitmap glyphs")
+                }
+            },
+            Err(error) => crate::log::info!("notes", "shaped text unavailable: cannot read {FONT}: {error}; using bitmap glyphs"),
         }
     }
 
@@ -1725,6 +1776,26 @@ impl Notes {
             let take = if self.wrap { draw.end - draw.start } else { cols + 1 };
             let visible: String = chars.iter().skip(draw.start).take(take).collect();
             let mut text_view = view.clipped(Rect::new(gutter + 1, editor.y, editor.w - gutter - 1, editor.h));
+            #[cfg(feature = "shaped-notes")]
+            if let Some(engine) = self.text.as_mut() {
+                let glyphs = engine.draw_grid(&mut text_view, &visible, text_x, cell, baseline, palette::TEXT);
+                if !self.text_reported {
+                    let stats = engine.cache_stats();
+                    crate::log::info!(
+                        "notes",
+                        "shaped-text first row: glyphs={} chars={} cache_hits={} misses={} bytes={}",
+                        glyphs,
+                        visible.chars().count(),
+                        stats.hits,
+                        stats.misses,
+                        stats.bytes
+                    );
+                    self.text_reported = true;
+                }
+            } else {
+                text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
+            }
+            #[cfg(not(feature = "shaped-notes"))]
             text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
 
             if line == cursor.line && caret.is_none() {

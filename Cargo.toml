@@ -15,6 +15,7 @@ members = [
     "crates/tiger-ui",
     "crates/tiger-game",
     "crates/tiger-client-apps",
+    "crates/tiger-text",
     "userspace",
 ]
 # Everything that builds for the host. The kernel is a freestanding binary for

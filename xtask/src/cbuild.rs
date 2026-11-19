@@ -1277,9 +1277,11 @@ fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str
     let obj_dir = output_dir().join("obj");
     let mut built = Vec::new();
     // The ports that need third-party headers are compiled by their own port
-    // build (SQLite's amalgamation, libpng's Firefox tree), never here.
-    for program in
-        programs()?.into_iter().filter(|p| wanted(&p.name) && p.name != "rt-sqlite" && p.name != "rt-png" && p.name != "fontdemo")
+    // build (SQLite's amalgamation, libpng's Firefox tree, FreeType/HarfBuzz),
+    // never here.
+    for program in programs()?
+        .into_iter()
+        .filter(|p| wanted(&p.name) && !matches!(p.name.as_str(), "rt-sqlite" | "rt-png" | "fontdemo" | "tiger_text"))
     {
         let object = obj_dir.join(format!("{}.o", program.name));
         let include_dirs = [util::repo_root().join("userland/programs"), util::repo_root().join("userland/rt")];
