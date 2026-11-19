@@ -376,8 +376,10 @@ caller; no other descriptor is. The child starts with no capabilities, whatever 
 
 Failures: `-2` no such file, `-21` a directory, `-8` not a loadable executable, `-7` arguments too long,
 `-9` a mapping that names a closed descriptor, `-22` a malformed request or a repeated child number, `-12`
-out of memory or no free process slot. `WAIT` (13) collects the status as before. The old `SPAWN` (9) is
-unchanged: the child gets `argv[0] = path`, an empty environment and fresh console descriptors. ABI 1.8
+out of memory or no free process slot. `WAIT` (13) collects the status as before. The old `SPAWN` (9)
+still gives the child an empty environment and fresh console descriptors; a plain executable gets
+`argv[0] = path`, while a `#!` script starts its interpreter with the script's own
+`[interp, script, ...]` vector, exactly as `EXECVE` does. ABI 1.8
 adds `fork`. `execve` arrived in ABI 1.10 and `WAIT4` with any-child support (`waitpid(-1)`, `WNOHANG`) in ABI 1.13.
 
 ### Initial stack
