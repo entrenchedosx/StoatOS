@@ -46,14 +46,14 @@ pub(super) enum FsOutcome {
     /// Copy `bytes` to user address `addr`, then return `value`.
     Output { addr: u64, bytes: Vec<u8>, value: i64 },
     /// Start a process from `image`; return its PID.
-    Spawn { name: String, image: Vec<u8> },
+    Spawn { name: String, image: Vec<u8>, interp: Option<Vec<u8>> },
     /// Start a process with arguments, environment, working directory and
     /// descriptors (SPAWNV); return its PID.
-    SpawnV { name: String, image: Vec<u8>, options: SpawnOptions },
+    SpawnV { name: String, image: Vec<u8>, interp: Option<Vec<u8>>, options: SpawnOptions },
     /// Start a restricted child (SANDBOX_SPAWN); return its PID.
-    SandboxSpawn { name: String, image: Vec<u8>, options: SpawnOptions, policy: super::sandbox::Policy },
+    SandboxSpawn { name: String, image: Vec<u8>, interp: Option<Vec<u8>>, options: SpawnOptions, policy: super::sandbox::Policy },
     /// Replace the waiting process's image (EXECVE); returns 0.
-    Exec { name: String, image: Vec<u8>, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: Option<String> },
+    Exec { name: String, image: Vec<u8>, interp: Option<Vec<u8>>, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: Option<String> },
     /// Bind a freshly opened object to the lowest free descriptor (OPEN).
     Open { object: tiger_fd::Object, flags: u32, cloexec: bool },
     /// A transfer on an open description finished. The description stops being
@@ -470,35 +470,39 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
             Some(space) if space.validate(addr, bytes.len(), true) && space.copy_out(addr, &bytes).is_ok() => value,
             _ => -14,
         },
-        FsOutcome::Spawn { name, image } => match s.spawn(&name, &image, pid, None, SpawnOptions::plain(&name)) {
-            Ok(child) => child as i64,
-            Err(error) => {
-                crate::log::warn!("process", "cannot start {name}: {error}");
-                -12
-            }
-        },
-        FsOutcome::SpawnV { name, image, options } => match s.spawn(&name, &image, pid, None, options) {
-            Ok(child) => child as i64,
-            Err(error) => {
-                crate::log::warn!("process", "cannot start {name}: {error}");
-                super::posix::spawn_error_code(error)
-            }
-        },
-        FsOutcome::SandboxSpawn { name, image, options, policy } => match s.spawn(&name, &image, pid, None, options) {
-            Ok(child) => match s.apply_sandbox(child, policy) {
-                Ok(()) => child as i64,
+        FsOutcome::Spawn { name, image, interp } => {
+            match s.spawn(&name, &image, interp.as_deref(), pid, None, SpawnOptions::plain(&name)) {
+                Ok(child) => child as i64,
                 Err(error) => {
-                    crate::log::error!("sandbox", "child {child} cannot be confined: {error}");
+                    crate::log::warn!("process", "cannot start {name}: {error}");
                     -12
                 }
-            },
+            }
+        }
+        FsOutcome::SpawnV { name, image, interp, options } => match s.spawn(&name, &image, interp.as_deref(), pid, None, options) {
+            Ok(child) => child as i64,
             Err(error) => {
-                crate::log::warn!("process", "cannot start restricted {name}: {error}");
+                crate::log::warn!("process", "cannot start {name}: {error}");
                 super::posix::spawn_error_code(error)
             }
         },
-        FsOutcome::Exec { name, image, argv, env, cwd } => {
-            let result = s.exec_process(i, &name, &image, argv, env, cwd);
+        FsOutcome::SandboxSpawn { name, image, interp, options, policy } => {
+            match s.spawn(&name, &image, interp.as_deref(), pid, None, options) {
+                Ok(child) => match s.apply_sandbox(child, policy) {
+                    Ok(()) => child as i64,
+                    Err(error) => {
+                        crate::log::error!("sandbox", "child {child} cannot be confined: {error}");
+                        -12
+                    }
+                },
+                Err(error) => {
+                    crate::log::warn!("process", "cannot start restricted {name}: {error}");
+                    super::posix::spawn_error_code(error)
+                }
+            }
+        }
+        FsOutcome::Exec { name, image, interp, argv, env, cwd } => {
+            let result = s.exec_process(i, &name, (&image, interp.as_deref()), argv, env, cwd);
             match result {
                 Ok(value) => value,
                 Err(code) => {

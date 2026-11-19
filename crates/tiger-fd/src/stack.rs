@@ -10,8 +10,22 @@ use alloc::vec::Vec;
 use tiger_protocol::abi::errno::E2BIG;
 
 pub const AT_NULL: u64 = 0;
+pub const AT_PHDR: u64 = 3;
+pub const AT_PHENT: u64 = 4;
+pub const AT_PHNUM: u64 = 5;
 pub const AT_PAGESZ: u64 = 6;
-const AUXV_BYTES: usize = 2 * 16;
+pub const AT_BASE: u64 = 7;
+pub const AT_ENTRY: u64 = 9;
+pub const AT_EXECFN: u64 = 31;
+/// TigerOS-private auxiliary vector entries (above the platform-reserved
+/// range). They describe the interpreter handoff to the C library.
+pub const AT_TIGER_PRELINKED: u64 = 0x7ff0_0001;
+pub const AT_TIGER_LINKER: u64 = 0x7ff0_0002;
+/// A value for [`AT_EXECFN`] meaning "the first argument string". The address
+/// of `argv[0]` is not known until the vector is laid out, so the caller marks
+/// the entry and [`build_with_auxv`] fills it in.
+pub const EXECFN_AUTO: u64 = u64::MAX;
+const PAGE_SIZE: u64 = 4096;
 
 /// The bytes to place at `rsp..top`.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,11 +37,21 @@ pub struct InitialStack {
 /// Lays out the stack that ends at `top` (the first address above it).
 /// Fails with `E2BIG` if the arguments need more than `limit` bytes.
 pub fn build(top: u64, argv: &[&[u8]], envp: &[&[u8]], limit: usize) -> Result<InitialStack, i64> {
+    build_with_auxv(top, argv, envp, limit, &[])
+}
+
+/// [`build`] with extra auxiliary-vector entries between `AT_PAGESZ` and
+/// `AT_NULL`. Duplicate tags are rejected by the caller, not here; an
+/// [`AT_EXECFN`] entry whose value is [`EXECFN_AUTO`] receives the address of
+/// `argv[0]`.
+pub fn build_with_auxv(top: u64, argv: &[&[u8]], envp: &[&[u8]], limit: usize, auxv: &[(u64, u64)]) -> Result<InitialStack, i64> {
     let mut strings = 0usize;
     for item in argv.iter().chain(envp) {
         strings = strings.checked_add(item.len() + 1).ok_or(E2BIG)?;
     }
-    let vectors = 8 + (argv.len() + 1) * 8 + (envp.len() + 1) * 8 + AUXV_BYTES;
+    // `AT_PAGESZ`, the caller's entries, and the terminating `AT_NULL` pair.
+    let auxv_bytes = (2 + auxv.len()) * 16;
+    let vectors = 8 + (argv.len() + 1) * 8 + (envp.len() + 1) * 8 + auxv_bytes;
     let total_estimate = strings.checked_add(vectors).and_then(|n| n.checked_add(32)).ok_or(E2BIG)?;
     if total_estimate > limit || total_estimate as u64 >= top {
         return Err(E2BIG);
@@ -66,9 +90,16 @@ pub fn build(top: u64, argv: &[&[u8]], envp: &[&[u8]], limit: usize) -> Result<I
     }
     slot += 8; // envp terminator
     put_u64(&mut bytes, slot, AT_PAGESZ);
-    put_u64(&mut bytes, slot + 8, 4096);
+    put_u64(&mut bytes, slot + 8, PAGE_SIZE);
+    slot += 16;
+    let argv0 = if argv.is_empty() { 0 } else { strings_start };
+    for &(tag, value) in auxv {
+        put_u64(&mut bytes, slot, tag);
+        put_u64(&mut bytes, slot + 8, if tag == AT_EXECFN && value == EXECFN_AUTO { argv0 } else { value });
+        slot += 16;
+    }
     // The final AT_NULL pair is the zero fill that is already in place.
-    debug_assert!(slot + AUXV_BYTES as u64 <= strings_start & !15, "vectors must end below the strings");
+    debug_assert!(slot + 16 <= strings_start & !15, "vectors must end below the strings");
     Ok(InitialStack { rsp, bytes })
 }
 
@@ -144,6 +175,32 @@ mod tests {
         assert_eq!(build(100, &[&big], &[], usize::MAX), Err(E2BIG), "larger than the stack itself");
         let many: Vec<&[u8]> = (0..1000).map(|_| &b"a"[..]).collect();
         assert_eq!(build(TOP, &many, &many, 4096), Err(E2BIG));
+    }
+
+    #[test]
+    fn auxv_entries_precede_at_null_and_execfn_auto_points_at_argv0() {
+        let stack = build_with_auxv(
+            TOP,
+            &[b"/bin/prog", b"a"],
+            &[b"E=1"],
+            4096,
+            &[(AT_PHDR, 0x1234), (AT_PHNUM, 7), (AT_EXECFN, EXECFN_AUTO), (AT_TIGER_PRELINKED, 1)],
+        )
+        .unwrap();
+        assert_eq!(stack.rsp % 16, 0);
+        let argv = stack.rsp + 8;
+        let envp = argv + 3 * 8;
+        assert_eq!(word(&stack, envp + 8), 0, "envp is null terminated");
+        let auxv = envp + 16;
+        let entries: Vec<(u64, u64)> = (0..5).map(|i| (word(&stack, auxv + i * 16), word(&stack, auxv + i * 16 + 8))).collect();
+        assert_eq!(entries[0], (AT_PAGESZ, 4096));
+        assert_eq!(entries[1], (AT_PHDR, 0x1234));
+        assert_eq!(entries[2], (AT_PHNUM, 7));
+        assert_eq!(entries[3].0, AT_EXECFN);
+        assert_eq!(entries[3].1, word(&stack, argv), "AT_EXECFN is argv[0]");
+        assert_eq!(entries[4], (AT_TIGER_PRELINKED, 1));
+        assert_eq!((word(&stack, auxv + 5 * 16), word(&stack, auxv + 5 * 16 + 8)), (AT_NULL, 0));
+        let _ = (PAGE_SIZE, AT_BASE, AT_ENTRY, AT_PHENT, AT_TIGER_LINKER);
     }
 
     #[test]

@@ -350,6 +350,8 @@ pub(crate) struct SpawnOptions {
     pub argv: Vec<Vec<u8>>,
     pub env: Vec<Vec<u8>>,
     pub cwd: String,
+    /// Interpreter image loaded on behalf of a `PT_INTERP` executable.
+    pub interp: Option<Vec<u8>>,
     /// `(child descriptor, description)`; `None` leaves that descriptor closed.
     pub fds: Vec<(usize, Option<tiger_fd::DescId>)>,
     /// Give descriptors 0-2 that `fds` does not mention their own console files.
@@ -370,6 +372,7 @@ impl SpawnOptions {
             argv: vec![program.as_bytes().to_vec()],
             env: Vec::new(),
             cwd: DEFAULT_CWD.to_string(),
+            interp: None,
             fds: Vec::new(),
             console_defaults: true,
             unpinned: false,
@@ -492,16 +495,207 @@ fn loader_text(code: i64) -> &'static str {
     }
 }
 
+/// Range in which a PIE image's load bias is chosen: below the interpreter
+/// window and far above the lowest address the image may use. The bias is
+/// 2 MiB aligned, which keeps the 2 MiB pages an eventual large-page mapping
+/// would need aligned as well.
+const PIE_BIAS_MIN: u64 = 0x0100_0000;
+const PIE_BIAS_MAX: u64 = 0x3000_0000;
+const PIE_BIAS_ALIGN: u64 = 0x0020_0000;
+
+/// Fallback sequence when the entropy source is not ready. It still gives each
+/// load a different bias, but it is predictable; [`crate::random`] is the
+/// preferred source.
+static PIE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Chooses a load bias for a PIE image of `image_end` bytes. The bias is
+/// validated against the image window; arithmetic is checked so a malformed
+/// image size cannot wrap the placement.
+fn choose_pie_bias(image_end: u64) -> u64 {
+    let end = image_end.clamp(1, tiger_elf::USER_IMAGE_END - tiger_elf::USER_IMAGE_START);
+    let highest = PIE_BIAS_MAX.saturating_sub(end).max(PIE_BIAS_MIN);
+    let slots = ((highest - PIE_BIAS_MIN) / PIE_BIAS_ALIGN).max(1);
+    let mut raw = [0u8; 8];
+    let value = if crate::random::fill(&mut raw).is_ok() {
+        u64::from_le_bytes(raw)
+    } else {
+        PIE_SEQUENCE.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ time::tsc_now()
+    };
+    PIE_BIAS_MIN + value % slots * PIE_BIAS_ALIGN
+}
+
+/// The relocation addend stored in the image itself. Reading it from the file
+/// segments rather than from mapped memory makes the result independent of the
+/// order relocations are applied in.
+fn image_word(elf: &tiger_elf::Executable<'_>, offset: u64) -> u64 {
+    for segment in &elf.segments {
+        let end = segment.vaddr.saturating_add(segment.memory_size);
+        if offset >= segment.vaddr && offset.saturating_add(8) <= end {
+            let at = (offset - segment.vaddr) as usize;
+            return segment.data.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
+        }
+    }
+    0
+}
+
+/// A program read by the filesystem worker: the executable bytes, the
+/// interpreter image when the executable names one, and the argument vector
+/// after a shebang substitution.
+pub(super) struct Program {
+    pub image: Vec<u8>,
+    pub interp: Option<Vec<u8>>,
+    /// `Some` only when a script was executed: the new `argv[0..]` prefix; the
+    /// caller appends its own `argv[1..]`.
+    pub argv: Option<Vec<Vec<u8>>>,
+}
+
+/// Deepest chain of scripts the kernel will follow (`#!/a` where `/a` is also
+/// a script). POSIX leaves the limit implementation-defined; four is enough
+/// for a script whose interpreter is itself a script, without allowing an
+/// unbounded recursion through the filesystem.
+const MAX_SCRIPT_DEPTH: usize = 4;
+const ELOOP: i64 = -40;
+
+fn read_program_file(path: &str) -> Result<Vec<u8>, i64> {
+    crate::fs::with(|vfs| {
+        let meta = vfs.metadata(path).map_err(fs_error)?;
+        if meta.kind != tiger_vfs::NodeKind::File {
+            return Err(-21); // EISDIR
+        }
+        if meta.size > 24 * 1024 * 1024 {
+            return Err(-8); // ENOEXEC: no runnable image is this large
+        }
+        vfs.read_file(path).map_err(fs_error)
+    })
+}
+
+/// Parses `#!interpreter [argument]` from the first line of `image`. The path
+/// is bounded and must be absolute with plain components; the rest of the line
+/// is at most one argument, as the shebang convention has no quoting.
+fn parse_shebang(image: &[u8]) -> Result<(String, Option<String>), i64> {
+    if !image.starts_with(b"#!") {
+        return Err(-8);
+    }
+    let end = image.iter().take(256).position(|&b| b == b'\n').ok_or(-8i64)?;
+    let line = &image[2..end];
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.len() > 200 {
+        return Err(-8);
+    }
+    let mut at = 0;
+    while at < line.len() && (line[at] == b' ' || line[at] == b'\t') {
+        at += 1;
+    }
+    let start = at;
+    while at < line.len() && line[at] != b' ' && line[at] != b'\t' {
+        at += 1;
+    }
+    let path = &line[start..at];
+    if !tiger_elf::interp_path_is_safe(path) {
+        return Err(-8);
+    }
+    let mut rest = &line[at..];
+    while rest.first() == Some(&b' ') || rest.first() == Some(&b'\t') {
+        rest = &rest[1..];
+    }
+    while rest.last() == Some(&b' ') || rest.last() == Some(&b'\t') {
+        rest = &rest[..rest.len() - 1];
+    }
+    if rest.len() > 128 || rest.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        return Err(-8);
+    }
+    let path = core::str::from_utf8(path).map_err(|_| -8i64)?.to_string();
+    let argument = if rest.is_empty() { None } else { Some(core::str::from_utf8(rest).map_err(|_| -8i64)?.to_string()) };
+    Ok((path, argument))
+}
+
+/// Reads `path` and resolves it into a runnable program.
+///
+/// * A file starting with `#!` is a script: its interpreter is read in turn,
+///   and the argument vector becomes `[interp, argument?, script, argv[1..]]`.
+/// * An ELF with `PT_INTERP` has the system interpreter image read for it. The
+///   path in the ELF was already validated against `SYSTEM_INTERP` by the ELF
+///   parser, so an executable can never name an interpreter in a writable
+///   directory.
+/// * Anything else is `ENOEXEC`.
+///
+/// Runs in the filesystem worker (or the kernel's own loader, which already
+/// reads through the VFS) and never trusts a path or length from userspace.
+pub(super) fn resolve_program(path: &str, argv: &[Vec<u8>]) -> Result<Program, i64> {
+    let mut prefix: Vec<Vec<u8>> = Vec::new();
+    let mut current = path.to_string();
+    let mut seen: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    loop {
+        let image = read_program_file(&current)?;
+        if image.starts_with(b"#!") {
+            if depth >= MAX_SCRIPT_DEPTH || seen.iter().any(|previous| previous == &current) {
+                return Err(ELOOP);
+            }
+            seen.push(current.clone());
+            let (interpreter, argument) = parse_shebang(&image)?;
+            // `prefix` already starts with `current` (it is this script's own
+            // argv[0]); the interpreter replaces that slot and the script
+            // becomes its first argument. Keeping `prefix[1..]` is what makes a
+            // two-level chain `#!B` where `#!I` produce `[I, B, A, args]`
+            // rather than repeating B.
+            let mut next = Vec::with_capacity(prefix.len() + 2);
+            next.push(interpreter.clone().into_bytes());
+            if let Some(argument) = argument {
+                next.push(argument.into_bytes());
+            }
+            next.push(current.clone().into_bytes());
+            next.extend(prefix.iter().skip(1).cloned());
+            prefix = next;
+            current = interpreter;
+            depth += 1;
+            continue;
+        }
+        let elf = tiger_elf::parse(&image).map_err(|_| -8i64)?;
+        let interp = match elf.interp {
+            Some(_) => Some(read_program_file("/lib/ld-tigeros.so")?),
+            None => None,
+        };
+        let argv = if prefix.is_empty() {
+            None
+        } else {
+            let mut merged = prefix;
+            merged.extend(argv.iter().skip(1).cloned());
+            Some(merged)
+        };
+        return Ok(Program { image, interp, argv });
+    }
+}
+
 impl Scheduler {
     /// Loads `image` into a fresh address space with the System V initial
     /// stack. Shared by process creation and `EXECVE`; nothing is recorded in
     /// the task table, so a failure leaves the caller unchanged.
-    fn load_image(&self, image: &[u8], argv: &[Vec<u8>], env: &[Vec<u8>]) -> Result<LoadedImage, i64> {
+    ///
+    /// `interp` is the already-read interpreter image when the ELF requests
+    /// one; the kernel maps both images, applies a static PIE's relative
+    /// relocations, and hands the interpreter control through the initial
+    /// stack. An interpreter is never read here: the caller resolves the path
+    /// policy in the filesystem worker.
+    fn load_image(&self, image: &[u8], interp: Option<&[u8]>, argv: &[Vec<u8>], env: &[Vec<u8>]) -> Result<LoadedImage, i64> {
         const ENOEXEC: i64 = -8;
         const E2BIG: i64 = -7;
         const ENOMEM: i64 = -12;
         let started = time::tsc_now();
         let elf = tiger_elf::parse(image).map_err(|_| ENOEXEC)?;
+        if elf.interp.is_some() != interp.is_some() {
+            return Err(ENOEXEC);
+        }
+        let bias = match elf.kind {
+            tiger_elf::Kind::Executable => 0,
+            tiger_elf::Kind::Pie => choose_pie_bias(elf.image_end),
+        };
+        // The interpreter is a program in its own right: static, at a fixed
+        // address, with no interpreter of its own.
+        let interpreter = match interp {
+            Some(bytes) => Some(tiger_elf::parse_interpreter(bytes).map_err(|_| ENOEXEC)?),
+            None => None,
+        };
         let parsed = time::tsc_now();
         let mut space = AddressSpace::new(self.kernel_root).map_err(|_| ENOMEM)?;
         let space_at = time::tsc_now();
@@ -510,21 +704,39 @@ impl Scheduler {
         // first is page-table and frame work, the second is memory bandwidth.
         let (mut map_cycles, mut copy_cycles) = (0u64, 0u64);
         for seg in &elf.segments {
-            let start = seg.vaddr & !4095;
+            let start = bias.checked_add(seg.vaddr).ok_or(ENOEXEC)? & !4095;
             // The validator bounds this already; keep the loader free of
             // arithmetic that a malformed image could turn into a panic.
             let segment_end = seg.vaddr.checked_add(seg.memory_size).ok_or(ENOEXEC)?;
             let rounded_end = segment_end.checked_add(4095).ok_or(ENOEXEC)?;
-            let pages = (rounded_end - start) / 4096;
+            let pages = (rounded_end - (seg.vaddr & !4095)) / 4096;
             let mapped = time::tsc_now();
             if pages != 0 {
                 space.map(start, pages, seg.writable(), seg.executable()).map_err(|_| ENOMEM)?;
             }
             let copied = time::tsc_now();
-            space.load_segment(seg.vaddr, seg.data);
+            space.load_segment(bias.checked_add(seg.vaddr).ok_or(ENOEXEC)?, seg.data);
             map_cycles = map_cycles.saturating_add(mapped.saturating_sub(cursor));
             copy_cycles = copy_cycles.saturating_add(copied.saturating_sub(mapped));
             cursor = copied;
+        }
+        for seg in interpreter.iter().flat_map(|interpreter| interpreter.segments.iter()) {
+            let start = seg.vaddr & !4095;
+            let pages = (seg.vaddr + seg.memory_size).div_ceil(4096) - start / 4096;
+            space.map(start, pages, seg.writable(), seg.executable()).map_err(|_| ENOMEM)?;
+            space.load_segment(seg.vaddr, seg.data);
+        }
+        // A static PIE is relocated by the kernel: every entry is
+        // `R_X86_64_RELATIVE`, validated by `tiger_elf::parse`. A dynamic
+        // executable's relocations are the interpreter's job.
+        if interpreter.is_none() {
+            for &offset in &elf.relative {
+                let at = bias.checked_add(offset).ok_or(ENOEXEC)?;
+                let value = bias.wrapping_add(image_word(&elf, offset));
+                if !space.patch_image(at, &value.to_le_bytes()) {
+                    return Err(ENOEXEC);
+                }
+            }
         }
         // The main stack (64 KiB unless the image asks for another size with
         // PT_GNU_STACK) has unmapped pages above and below it. The arguments
@@ -533,7 +745,31 @@ impl Scheduler {
         space.map(STACK_TOP - stack_bytes, stack_bytes / 4096, true, false).map_err(|_| ENOMEM)?;
         let arguments: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
         let environment: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();
-        let initial = tiger_fd::stack::build(STACK_TOP, &arguments, &environment, (stack_bytes / 2) as usize).map_err(|_| E2BIG)?;
+        // AT_PHDR is omitted when no LOAD segment maps the header table (see
+        // the ELF parser): an address userspace cannot read is worse than none.
+        let mut auxv = Vec::with_capacity(8);
+        if elf.phdr != 0 {
+            auxv.push((tiger_fd::stack::AT_PHDR, bias.checked_add(elf.phdr).ok_or(ENOEXEC)?));
+            auxv.push((tiger_fd::stack::AT_PHENT, 56));
+            auxv.push((tiger_fd::stack::AT_PHNUM, u64::from(elf.phnum)));
+        }
+        // AT_BASE is the interpreter's load bias; the shipped interpreter is
+        // linked at its absolute address, so its bias is zero.
+        auxv.extend([
+            (tiger_fd::stack::AT_BASE, 0),
+            (tiger_fd::stack::AT_ENTRY, bias.checked_add(elf.entry).ok_or(ENOEXEC)?),
+            (tiger_fd::stack::AT_EXECFN, tiger_fd::stack::EXECFN_AUTO),
+        ]);
+        if interpreter.is_some() {
+            // The executable's own start-up must not load the shared objects a
+            // second time: the interpreter already did. `AT_TIGER_LINKER` is a
+            // slot the interpreter fills with its finalization routine so the
+            // executable can run library destructors at exit.
+            auxv.push((tiger_fd::stack::AT_TIGER_PRELINKED, 1));
+            auxv.push((tiger_fd::stack::AT_TIGER_LINKER, 0));
+        }
+        let initial =
+            tiger_fd::stack::build_with_auxv(STACK_TOP, &arguments, &environment, (stack_bytes / 2) as usize, &auxv).map_err(|_| E2BIG)?;
         space.copy_out(initial.rsp, &initial.bytes).map_err(|_| -14i64)?;
         let stacked = time::tsc_now();
         let tls_template = elf.tls.map(|tls| TlsTemplate { data: tls.data.to_vec(), memory_size: tls.memory_size, align: tls.align });
@@ -555,7 +791,11 @@ impl Scheduler {
             max_tls: us(stacked, finished),
             max_frames: space.frame_count() as u64,
         });
-        Ok(LoadedImage { space, entry: elf.entry, rsp: initial.rsp, tls, fs_base, tls_template })
+        let entry = match &interpreter {
+            Some(interpreter) => interpreter.entry,
+            None => bias.checked_add(elf.entry).ok_or(ENOEXEC)?,
+        };
+        Ok(LoadedImage { space, entry, rsp: initial.rsp, tls, fs_base, tls_template })
     }
 
     /// `EXECVE`: replaces the process image in place, keeping its PID, parent,
@@ -566,11 +806,12 @@ impl Scheduler {
         &mut self,
         task: usize,
         name: &str,
-        image: &[u8],
+        image: (&[u8], Option<&[u8]>),
         argv: Vec<Vec<u8>>,
         env: Vec<Vec<u8>>,
         cwd: Option<String>,
     ) -> Result<i64, i64> {
+        let (image, interp) = image;
         const EAGAIN: i64 = -11;
         const ENOMEM: i64 = -12;
         const EBADF: i64 = -9;
@@ -578,7 +819,7 @@ impl Scheduler {
         if !self.tasks[leader].leader || self.tasks[leader].live_threads != 1 {
             return Err(EAGAIN);
         }
-        let loaded = self.load_image(image, &argv, &env)?;
+        let loaded = self.load_image(image, interp, &argv, &env)?;
         let old = self.tasks[leader].space.as_ref().ok_or(ENOMEM)?.root();
         // The space the CPU is running in cannot be freed here; hand it to the
         // desktop's housekeeping pass instead.
@@ -812,6 +1053,7 @@ impl Scheduler {
         &mut self,
         name: &str,
         bytes: &[u8],
+        interp: Option<&[u8]>,
         parent: u64,
         identity: Option<(u32, u32)>,
         options: SpawnOptions,
@@ -831,7 +1073,7 @@ impl Scheduler {
         if slot.is_none() && (active >= MAX_PROCESSES || self.tasks.len() >= MAX_TASKS) {
             return Err("process table full");
         }
-        let image = self.load_image(bytes, &options.argv, &options.env).map_err(loader_text)?;
+        let image = self.load_image(bytes, interp, &options.argv, &options.env).map_err(loader_text)?;
         let space = image.space;
         let (entry, initial_rsp) = (image.entry, image.rsp);
         let (tls, fs_base) = (image.tls, image.fs_base);
@@ -1707,14 +1949,20 @@ pub fn init() {
 }
 
 pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
-    let bytes = crate::fs::with(|vfs| vfs.read_file(path)).map_err(|_| "executable not found")?;
     let mut options = SpawnOptions::plain(path);
+    let program = resolve_program(path, &options.argv).map_err(|_| "executable not found")?;
+    if let Some(argv) = program.argv {
+        options.argv = argv;
+    }
+    let (image, interp) = (program.image, program.interp);
+    options.interp = interp.clone();
     // Only exact trusted initramfs paths may start unpinned. `spawn_path` is
     // used by the kernel's startup list, not by a user-controlled filename.
     options.unpinned = matches!(path, "/bin/smp-test.elf" | "/bin/smp-mem-test.elf" | "/bin/smp-exit-test.elf");
     let mut s = SCHEDULER.expect("scheduler").lock();
     let parent = s.tasks[s.current()].pid;
-    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, options)
+    let name = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf").to_string();
+    s.spawn(&name, &image, interp.as_deref(), parent, None, options)
 }
 
 /// Starts `path` as a child of the calling kernel task with an explicit
@@ -1724,11 +1972,17 @@ pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
 /// never changes the CPU placement: the child is pinned to CPU 0 like every
 /// other ordinary process.
 pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) -> Result<u64, &'static str> {
-    let bytes = crate::fs::with(|vfs| vfs.read_file(path)).map_err(|_| "executable not found")?;
-    let options = SpawnOptions { argv, env, cwd: cwd.to_string(), fds: Vec::new(), console_defaults: true, unpinned: false };
+    let mut options =
+        SpawnOptions { argv, env, cwd: cwd.to_string(), interp: None, fds: Vec::new(), console_defaults: true, unpinned: false };
+    let program = resolve_program(path, &options.argv).map_err(|_| "executable not found")?;
+    if let Some(argv) = program.argv {
+        options.argv = argv;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf").to_string();
+    let (image, interp) = (program.image, program.interp);
     let mut s = SCHEDULER.expect("scheduler").lock();
     let parent = s.tasks[s.current()].pid;
-    s.spawn(path.rsplit('/').next().unwrap_or(path).trim_end_matches(".elf"), &bytes, parent, None, options)
+    s.spawn(&name, &image, interp.as_deref(), parent, None, options)
 }
 
 /// Starts an installed third-party application by id. The executable is read
@@ -1742,25 +1996,32 @@ pub fn spawn_installed(id: &str) -> Result<u64, String> {
     if meta.size > tiger_pkg::MAX_FILE_BYTES as u64 {
         return Err(String::from("the executable is larger than this system runs"));
     }
-    let bytes = crate::fs::with(|vfs| vfs.read_file(&path)).map_err(|error| format!("cannot read the executable: {error}"))?;
+    let mut options = SpawnOptions::plain(&path);
+    let program = resolve_program(&path, &options.argv).map_err(|error| format!("cannot read the executable: {error}"))?;
+    if let Some(argv) = program.argv {
+        options.argv = argv;
+    }
+    options.interp = program.interp;
+    let interp = options.interp.clone();
     let mut s = SCHEDULER.expect("scheduler").lock();
-    let pid = s.spawn(&app.manifest.id, &bytes, 0, None, SpawnOptions::plain(&path)).map_err(String::from)?;
+    let pid = s.spawn(&app.manifest.id, &program.image, interp.as_deref(), 0, None, options).map_err(String::from)?;
     crate::log::info!("process", "launched installed app {} {} pid={pid}", app.manifest.id, app.manifest.version);
     Ok(pid)
 }
 
 pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &'static str> {
     let name = kind.executable();
-    let bytes = crate::fs::with(|vfs| vfs.read_file(&format!("/bin/{name}.elf"))).map_err(|_| "application executable missing")?;
+    let path = format!("/bin/{name}.elf");
+    let mut options = SpawnOptions::plain(&path);
+    let program = resolve_program(&path, &options.argv).map_err(|_| "application executable missing")?;
+    if let Some(argv) = program.argv {
+        options.argv = argv;
+    }
+    options.interp = program.interp;
+    let interp = options.interp.clone();
     let mut s = SCHEDULER.expect("scheduler").lock();
     let kind_id = kind as u32;
-    let pid = s.spawn(
-        name,
-        &bytes,
-        0,
-        Some((kind_id, tiger_protocol::caps::for_app(kind_id))),
-        SpawnOptions::plain(&format!("/bin/{name}.elf")),
-    )?;
+    let pid = s.spawn(name, &program.image, interp.as_deref(), 0, Some((kind_id, tiger_protocol::caps::for_app(kind_id))), options)?;
     let task = s.tasks.iter_mut().find(|t| t.leader && t.pid == pid).unwrap();
     task.launch_arg = arg.unwrap_or("").to_string();
     crate::log::info!("gui", "launched {name} as isolated pid={pid} arg={}", task.launch_arg);
@@ -2641,11 +2902,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 let path = user_path(&s, a, b)?;
                 s.defer_fs(
                     i,
-                    Box::new(move || match crate::fs::with(|vfs| vfs.read_file(&path)) {
-                        Ok(image) => {
-                            FsOutcome::Spawn { name: path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string(), image }
-                        }
-                        Err(_) => FsOutcome::Done(Err(-2)),
+                    Box::new(move || match resolve_program(&path, &[path.as_bytes().to_vec()]) {
+                        Ok(program) => FsOutcome::Spawn {
+                            name: path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".elf").to_string(),
+                            image: program.image,
+                            interp: program.interp,
+                        },
+                        Err(code) => FsOutcome::Done(Err(code)),
                     }),
                 )
             }
@@ -3277,7 +3540,12 @@ fn wait4_call(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4], flow: &mu
     }
     let parent = s.tasks[leader].pid;
     let matches = |task: &Task| task.leader && task.parent == parent && (pid <= 0 || task.pid == pid as u64);
-    if pid > 0 && !s.tasks.iter().any(|t| t.leader && t.parent == parent && t.pid == pid as u64) {
+    // A child that was already collected is not a child any more: `waited`
+    // keeps its terminated slot only so no later process can reuse its PID.
+    // Without this test a second `waitpid(pid)` would block forever instead of
+    // reporting ECHILD (the slot still exists), which is exactly the
+    // double-reap case POSIX callers rely on.
+    if pid > 0 && !s.tasks.iter().any(|t| t.leader && t.parent == parent && t.pid == pid as u64 && !t.waited) {
         return Err(errno::ECHILD);
     }
     let found = s.tasks.iter().position(|t| matches(t) && matches!(t.state, State::Terminated(_)) && !t.waited);
