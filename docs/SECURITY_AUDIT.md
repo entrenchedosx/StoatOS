@@ -1543,3 +1543,41 @@ load. **TIG-SEC-002 is not closed.**
 Still unattributed. No new scheduler or lifetime injector was written; the
 TIG-SEC-039 fix removes a user-reachable route to the APs but does not explain
 the preserved fault. Repeated batches are not evidence of a root cause.
+
+### Phase 25: dynamic ELF exec attack surface (TIG-SEC-040)
+
+Dynamic execution adds three user-controlled decode paths: an executable's `ET_DYN` program
+headers, its `PT_INTERP` string, and a script's `#!` line. The controls below are enforced in
+`crates/tiger-elf` and `resolve_program`; the guest evidence is the `dynamic-elf` gate
+(`c-dlphase`) plus the Phase 24 `malformed-images` test, which was extended by the same parser.
+
+- **Interpreter trust.** `PT_INTERP` is accepted only when the string is exactly
+  `/lib/ld-tigeros.so`. The kernel never follows an executable-supplied path: it reads that
+  fixed path from the read-only system tree. Relative paths, `/tmp`, `/home`, `..`/empty
+  components, control characters, backslashes and paths over 200 bytes are `ENOEXEC`. `/lib` is
+  not writable by user processes, so a user cannot replace the interpreter.
+- **No unrelocated `ET_DYN`.** An `ET_DYN` file without `PT_DYNAMIC` is refused. The Phase 24
+  malformed-image suite flips only `e_type` to `ET_DYN`; before this check that image was
+  accepted at a random bias and executed at absolute addresses. It now reports `ENOEXEC` and
+  the 12/12 rejection count holds.
+- **Relocation validation.** Static PIE `RELATIVE` entries must be 8-byte aligned, inside a
+  writable LOAD and symbol-index zero; `DT_REL`, `DT_RELR`, text relocations, `JMPREL` and
+  non-24-byte `RELAENT` are refused. The interpreter applies the same rules to libraries and
+  rejects unsupported types by name rather than guessing an address.
+- **Mapping rules unchanged.** No W+X segment, page-congruent offsets, non-overlapping page
+  ranges, kernel-space addresses refused, image size and program-header counts bounded,
+  overflow-checked `vaddr + memsz`; an interpreter must be an `ET_EXEC` inside
+  `0x40000000..0x48000000`, page aligned, with no interpreter of its own.
+- **Shebang limits.** 256-byte header window, 200-byte path, one 128-byte argument with no
+  control bytes, depth 4, per-path loop detection (`ELOOP`). The interpreter is resolved
+  through the same policy as any executable, so a script cannot name a privileged path.
+- **Transactional failure.** Both the executable and the interpreter are parsed and mapped in a
+  fresh address space before the commit point; a failed `execve` leaves argv, TLS/`%fs`,
+  descriptors and memory untouched. `dlphase` asserts this after an `ENOEXEC` failure and
+  re-reads an open descriptor.
+- **Process lifetime.** `wait4` now treats a `waited` terminated slot as not-a-child, so a
+  second `waitpid` returns `ECHILD` instead of blocking forever (found by `dlphase`'s
+  `wnohang-before-exit`/`double-reap-refused` checks). No PID is reused while its slot exists.
+- **Not covered.** A concurrent filesystem change between `resolve_program`'s read and
+  `load_image` is not locked against (the bytes are the ones read); `PT_TLS` libraries and
+  IFUNC are refused, not supported; no general SMP or physical-hardware run was performed.

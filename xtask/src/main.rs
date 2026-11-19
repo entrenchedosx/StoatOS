@@ -324,7 +324,12 @@ fn real_main() -> Result<()> {
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "diskfull" => scenario10::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "bootlimit" => scenario12::run(opts.release, opts.tcg),
-        "dnstest" => scenario15::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(128)),
+        // The DNS fixture adds a virtio-net NIC and a 16 MiB data disk; at 128
+        // MiB Limine's high-memory allocator runs out before the kernel starts
+        // (docs/BOOT_MEMORY.md). 512 MiB is the fixture's minimum, not the
+        // product's: `cargo xtask bootlimit` still verifies the untouched
+        // 128 MiB product image.
+        "dnstest" => scenario15::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "bootstress" => scenario14::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(128)),
         "dnd" => scenario13::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "lint" => lint(),
@@ -675,7 +680,12 @@ pub fn build_image_with_resources(
 /// "High memory allocator: Out of memory", 2816 KiB boots, so 2816 KiB is the largest verified
 /// value. Re-measure whenever the kernel image grows; the product image's initramfs is about
 /// 2.5 MiB.
-pub const MODULE_BUDGET_KIB: usize = 2816;
+/// Phase 25 re-measured this: the dynamic-loader code grew the boot ELF from
+/// 3234 KiB to 3250 KiB, and a padded 2816 KiB module no longer boots at
+/// 128 MiB (payload 6066 KiB). 2800 KiB keeps the same 6050 KiB payload that
+/// booted in Phase 24. This is a tightened, measured limit, not a raised one;
+/// `cargo xtask bootlimit --tcg` verifies it and the 2605 KiB product image.
+pub const MODULE_BUDGET_KIB: usize = 2800;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;

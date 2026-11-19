@@ -62,6 +62,24 @@ not a product regression. The 2816/9216 KiB budgets do not model the NIC/disk
 hole; recovering about 25 KiB of payload or measuring a network-aware budget is
 the follow-up.
 
+## Phase 25 measurement (19 November 2026)
+
+The dynamic-loader code grew the kernel boot ELF from 3234 KiB to **3250 KiB** (kernel
+11762 KiB). The product initramfs is **2605 KiB** (boot payload 5855 KiB) and still boots at
+128 MiB. A padded **2816 KiB** module no longer does: its 6066 KiB payload panics in Limine,
+16 KiB past what Phase 24 booted. `MODULE_BUDGET_KIB` was therefore re-measured **down** to
+2800 KiB (payload 6050 KiB, the same total that booted before) — a tightened limit, not a
+raised one. `cargo xtask bootlimit --tcg` passes 7/7: a 7599 KiB image fails at 128 MiB with
+Limine's own allocator panic, the same image boots at 512 MiB, 2800 KiB boots at 128 MiB, and
+the damaged-compressed-member image still reaches the desktop.
+
+Large fixtures are unchanged in policy: the C-test image is **3717 KiB** and the apps image
+**3300 KiB**; both declare themselves large fixtures and run at 1024/512 MiB. The
+`dnstest` NIC/disk fixture now has an explicit minimum: `cargo xtask dnstest` defaults to
+512 MiB and refuses `--mem` below 512 with the reason, instead of letting Limine panic and
+look like a DNS failure. The 128 MiB product constraint is verified by `bootlimit`, not by
+the network fixture.
+
 ## Fix
 
 Programs in the initramfs are stored **zlib-compressed** (`/bin/x.elf.z`, any `.elf` of 8 KiB or more). The kernel

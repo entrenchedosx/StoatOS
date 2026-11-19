@@ -828,13 +828,29 @@ timeout that really expires, and a wait woken by another process).
 
 ## Executable and memory contract
 
-The loader accepts little-endian x86-64 ELF64 version 1, System V ABI,
-`ET_EXEC`, with at most 32 program headers. Dynamic loaders, runtime relocations,
-`PT_INTERP`, `PT_DYNAMIC`, and executable stacks are unsupported. A single
-`PT_TLS` initial-exec template is supported as described above. Each loadable
-segment starts on a 4096-byte boundary with congruent file offset, is readable,
-and cannot be writable and executable simultaneously. Segment page ranges may
-not overlap. The entry address must be inside an executable LOAD segment.
+The loader accepts little-endian x86-64 ELF64 version 1, System V ABI, with at
+most 32 program headers. Three executable forms are supported:
+
+* `ET_EXEC` at its link address (the original form);
+* static PIE: `ET_DYN` with `PT_DYNAMIC` and no `PT_INTERP`. The kernel chooses a
+  2 MiB-aligned bias in `0x01000000..0x30000000` from the random source, maps
+  segments at `bias + p_vaddr` and applies the validated `R_X86_64_RELATIVE`
+  entries itself. Only image-base randomization, not full ASLR;
+* dynamic PIE: `ET_DYN` (or `ET_EXEC`) whose `PT_INTERP` is exactly
+  `/lib/ld-tigeros.so`. The kernel loads that fixed, read-only system image as
+  well, passes `AT_BASE = 0` and a private prelinked tag, and transfers control
+  to the interpreter. The interpreter resolves `DT_NEEDED`, relocates both
+  images and enters `AT_ENTRY`; see
+  [DYNAMIC_LINKING.md](DYNAMIC_LINKING.md). Any other interpreter path, and an
+  `ET_DYN` file without `PT_DYNAMIC`, is `ENOEXEC`.
+
+A single `PT_TLS` initial-exec template is supported as described above. Each
+loadable segment starts on a 4096-byte boundary with congruent file offset, is
+readable, and cannot be writable and executable simultaneously. Segment page
+ranges may not overlap. The entry address must be inside an executable LOAD
+segment. Executable stacks, overlapping segments, kernel-space addresses and
+relocation arithmetic that would overflow are refused without touching the
+calling process.
 
 Executable segments occupy `0x00400000..0x40000000`; their total rounded memory
 size is limited to 16 MiB. Per-thread TLS occupies four pages per slot in
@@ -1095,8 +1111,9 @@ release on close and on process exit, blocking `F_SETLKW`, `flock` description o
 
 ### Dynamically linked executables (no new call)
 
-The kernel's ELF loader now accepts a `PT_DYNAMIC` program header in an ET_EXEC image (it is data inside a writable LOAD
-segment). `PT_INTERP` is still refused. The dynamic linker runs in the process (docs/DYNAMIC_LINKING.md).
+The kernel's ELF loader accepts a `PT_DYNAMIC` program header in an ET_EXEC image (it is data inside a writable LOAD
+segment). Phase 25 added executable `ET_DYN` and the real `PT_INTERP` path through `/lib/ld-tigeros.so`; the in-process
+dynamic linker remains for `dlopen` (docs/DYNAMIC_LINKING.md).
 
 ### `SIGALTSTACK` (117)
 
