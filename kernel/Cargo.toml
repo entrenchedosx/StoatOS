@@ -45,6 +45,10 @@ nvme-test = []
 # Test-only: skip PS/2 initialization so QMP host input can only reach the
 # guest through the real xHCI/USB HID path (`cargo xtask hardware`, q35-usb-hid).
 usb-input-test = []
+# The userspace Notes editor can draw through the native FreeType/HarfBuzz
+# bridge. The kernel build never enables it (font parsing stays in Ring 3); the
+# feature exists here so shared application sources can spell one cfg.
+shaped-notes = []
 
 [dependencies]
 tiger-protocol = { path = "../crates/tiger-protocol" }

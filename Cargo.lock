@@ -1170,6 +1170,7 @@ dependencies = [
  "tiger-pkg",
  "tiger-protocol",
  "tiger-rt",
+ "tiger-text",
  "tiger-ui",
  "tiger-util",
  "tiger-vfs",
@@ -1248,6 +1249,13 @@ version = "0.4.0"
 dependencies = [
  "linked_list_allocator",
  "tiger-protocol",
+]
+
+[[package]]
+name = "tiger-text"
+version = "0.4.0"
+dependencies = [
+ "tiger-gfx",
 ]
 
 [[package]]

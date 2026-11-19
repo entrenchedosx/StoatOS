@@ -1788,8 +1788,15 @@ glyph cache is capped at 512 entries and 2 MiB and rejects a single bitmap large
 table/outline mutations; every attempted load returns and frees its face. The kernel's GUI present
 path remains a bounds-checked `copy_in` of already-validated geometry; no font bytes reach it.
 
+The feature-gated `tiger-notes-text` integration uses the same Ring 3 boundary: the C bridge owns
+FreeType/HarfBuzz objects, reads font bytes through the VFS, caps its glyph cache at 512 entries and
+2 MiB, and allocates backing pages through normal syscalls. The kernel's Notes code receives only a
+finished ARGB canvas through the existing GUI surface path. No font bytes are parsed in Ring 0.
+
 This is deterministic negative coverage, not a coverage-guided fuzzer. A sanitizer host fuzz run
 of FreeType/HarfBuzz is still recommended before exposing arbitrary downloaded fonts. The only
 kernel text changes in this phase are diagnostic: `spawn_path` now reports the loader's real error
-instead of `executable not found`, and the startup-app panic includes that error. No syscall, policy
+instead of `executable not found`, the startup-app panic includes that error, and a parse failure
+logs the image length, magic and parser error. The userspace linker now page-aligns the writable
+LOAD segment; that is an ELF-layout fix, not a relaxation of the loader's checks. No syscall, policy
 or memory-management change was made, and TIG-SEC-002 remains open.

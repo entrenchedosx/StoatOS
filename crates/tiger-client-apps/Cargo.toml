@@ -6,8 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Draw Tiger Notes' editor text with the native FreeType/HarfBuzz bridge.
+# Off for the product build (which keeps the compact bitmap path); enabled by
+# `cargo xtask notes-text` for the larger typography fixture.
+shaped-notes = ["dep:tiger-text", "tiger-gfx/shaped-text"]
+
 [dependencies]
 tiger-rt = { path = "../tiger-rt" }
+tiger-text = { path = "../tiger-text", optional = true }
 tiger-ui = { path = "../tiger-ui" }
 tiger-gfx = { path = "../tiger-gfx" }
 tiger-input = { path = "../tiger-input" }

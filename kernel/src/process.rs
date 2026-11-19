@@ -651,7 +651,11 @@ pub(super) fn resolve_program(path: &str, argv: &[Vec<u8>]) -> Result<Program, i
             depth += 1;
             continue;
         }
-        let elf = tiger_elf::parse(&image).map_err(|_| -8i64)?;
+        let elf = tiger_elf::parse(&image).map_err(|error| {
+            let magic = image.get(..4).unwrap_or(&image);
+            crate::log::info!("loader", "cannot parse {current}: {} bytes, magic {:02x?}, parser error {:?}", image.len(), magic, error);
+            -8i64
+        })?;
         let interp = match elf.interp {
             Some(_) => Some(read_program_file("/lib/ld-tigeros.so")?),
             None => None,

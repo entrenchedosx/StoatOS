@@ -34,15 +34,18 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Font discovery | PARTIAL | Scans `/usr/share/fonts/tiger` (8 faces, 16 MiB each), filename family/style, per-line coverage selection and a missing-glyph check. No fontconfig, aliases, weight matching or per-cluster fallback |
 | Malformed-font handling | WORKING, GUEST-VERIFIED | Truncated/64-byte faces fail; 48 deterministic table/outline mutations load/rasterize/free without a crash. Userspace only; kernel font attack surface unchanged |
 | Full text layout | NOT IMPLEMENTED | No bidi paragraph reordering, line breaking, grapheme clusters, justification or mixed-direction runs. HarfBuzz shapes an RTL run; it is not a bidi engine |
-| Integration into Tiger Notes / other Rust apps | NOT STARTED | The C demo is a normal external-style app, but the Rust apps still use the build-time `fontdue` bitmap path. A C ABI in `tiger-gfx` or a userspace text service is the next step |
+| Integration into Tiger Notes / other Rust apps | WORKING, GUEST-VERIFIED (feature-gated) | `tiger-notes-text` is the same Notes app with `shaped-notes`: `crates/tiger-text` wraps a C FreeType/HarfBuzz bridge, loads JetBrains Mono through the VFS, shapes each row at 13 px and composites into the Notes canvas. `cargo xtask notes-text --tcg --mem 1024` passes **11/11** (67 shaped glyphs, 27 rasterised, ink on 51 rows, Notes raised above the Terminal before capture). The 1,351,640-byte binary is a separate 1024 MiB fixture, not the product image; other Rust apps and product Notes still use the `fontdue` bitmap path |
 
-The graphical gate `cargo xtask typography --tcg --mem 1024` passes **26/26** checks
-(18 guest invariants plus eight harness checks: five framebuffer/composition and three log/summary) and writes
-`build/typography/fontdemo.png`, `serial.log` and `verdict.txt`. The typography
-image is a separate 1024 MiB fixture; the 128 MiB product image and its font
-bitmap tables are unchanged. ICU, full bidi/layout and Gecko's graphics/font
-adapters remain missing, so no Firefox/Gecko execution is claimed. Details and
-limitations are in [TYPOGRAPHY.md](TYPOGRAPHY.md).
+The graphical gates are `cargo xtask typography --tcg --mem 1024` (**26/26**: 18
+guest invariants plus eight harness checks) and `cargo xtask notes-text --tcg --mem
+1024` (**11/11**: engine, VFS document, shaped/rasterised glyphs, Notes raised
+above the Terminal, client-area text and 51 text rows). Evidence is written to
+`build/typography/` and `build/notes-text/`. Both are separate 1024 MiB fixtures;
+the 128 MiB product image, its 2,800 KiB module budget and its font bitmap tables
+are unchanged, and product Notes remains bitmap-only. ICU, full bidi/layout,
+per-cluster fallback and Gecko's graphics/font adapters remain missing, so no
+Firefox/Gecko execution is claimed. Details and limitations are in
+[TYPOGRAPHY.md](TYPOGRAPHY.md).
 
 ## Phase 2 native runtime (13 November 2026)
 

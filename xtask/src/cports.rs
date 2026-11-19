@@ -396,6 +396,48 @@ pub fn run_fontdemo() -> Result<()> {
     Ok(())
 }
 
+/// Builds the C bridge Tiger Notes uses and stages it with both archives in
+/// one directory. `crates/tiger-text/build.rs` receives that directory as
+/// `TIGEROS_TEXT_NATIVE_DIR` and passes the three inputs to the Rust link.
+///
+/// The bridge is compiled like every other C program in the repository: the
+/// same freestanding target, code model and warning policy as fontdemo. No
+/// font parser is added to the kernel and no source file is modified.
+pub fn build_tiger_text(toolchain: &Toolchain) -> Result<PathBuf> {
+    let (freetype_include, freetype) = build_freetype_archive(toolchain)?;
+    let (harfbuzz_include, harfbuzz) = build_harfbuzz_archive(toolchain)?;
+    // FreeType's stream object references the C library's stdio and setjmp
+    // entry points even when every face is opened from memory. The project's
+    // libc supplies them; its malloc is pre-empted by the bridge's allocator.
+    let libc = cbuild::build_libc(toolchain)?;
+    let cxx = libc
+        .cxx
+        .as_ref()
+        .ok_or("the shaped Notes build needs the C++ runtime (libcxx.a); fetch the pinned LLVM sources with `cargo xtask fetch-libcxx`")?;
+    let out = out_dir("tiger-text");
+    std::fs::create_dir_all(&out)?;
+    let source = util::repo_root().join("userland/programs/tiger_text.c");
+    let object = out.join("tiger_text.o");
+    let include_dirs = [util::repo_root().join("userland/programs"), freetype_include, harfbuzz_include];
+    cbuild::compile(toolchain, &Compile { source: &source, object: &object, include_dirs: &include_dirs, defines: &[], strict: false })?;
+    // Stage copies so the directory is a self-contained link input set and a
+    // later archive rebuild cannot leave the Rust build with a stale mix.
+    std::fs::copy(&harfbuzz, out.join("libharfbuzz.a"))?;
+    std::fs::copy(&freetype, out.join("libfreetype.a"))?;
+    std::fs::copy(cxx, out.join("libcxx.a"))?;
+    std::fs::copy(&libc.archive, out.join("libc.a"))?;
+    println!("Tiger Type bridge: {} ({} bytes, C++ runtime {})", object.display(), std::fs::metadata(&object)?.len(), cxx.display());
+    Ok(out)
+}
+
+/// `cargo xtask tiger-text`: builds the bridge without booting.
+pub fn run_tiger_text() -> Result<()> {
+    let toolchain = Toolchain::find()?;
+    let out = build_tiger_text(&toolchain)?;
+    println!("native text inputs: {}", out.display());
+    Ok(())
+}
+
 /// libpng as vendored by the Firefox source tree (`media/libpng`, upstream
 /// libpng 1.6.26 with Mozilla's APNG patch). The files are compiled exactly as
 /// they are: no source patch is applied for TigerOS.

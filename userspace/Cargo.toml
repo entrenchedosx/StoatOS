@@ -7,6 +7,13 @@ license.workspace = true
 publish.workspace = true
 build = "build.rs"
 
+[features]
+# Build `tiger-notes-text`: the same Tiger Notes application drawing through
+# real FreeType/HarfBuzz. Kept out of the product image because the native
+# libraries exceed its boot-module budget; `cargo xtask notes-text` uses it in
+# the 1024 MiB typography fixture.
+shaped-notes = ["tiger-client-apps/shaped-notes", "tiger-gfx/shaped-text"]
+
 [dependencies]
 tiger-rt = { path = "../crates/tiger-rt" }
 tiger-client-apps = { path = "../crates/tiger-client-apps" }
@@ -28,6 +35,12 @@ name = "tiger-notes"
 path = "src/tiger_notes.rs"
 test = false
 bench = false
+[[bin]]
+name = "tiger-notes-text"
+path = "src/tiger_notes_text.rs"
+test = false
+bench = false
+required-features = ["shaped-notes"]
 [[bin]]
 name = "tiger-browser"
 path = "src/tiger_browser.rs"

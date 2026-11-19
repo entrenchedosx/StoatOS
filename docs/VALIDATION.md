@@ -1858,6 +1858,7 @@ not a host rendering or a bitmap-font mock. Details and limits are in
 | Gate | Result | Evidence |
 | --- | --- | --- |
 | `typography --tcg --mem 1024` | **PASS, 26/26** | 18 guest checks + 8 harness checks (5 framebuffer, 3 log/summary); `build/typography/` |
+| `notes-text --tcg --mem 1024` | **PASS, 11/11** | 1024 MiB shaped Notes fixture; engine/version, VFS font+document, 67 shaped glyphs, 27 FreeType misses, Notes raised above Terminal, 51 text rows; `build/notes-text/` |
 | `ctest --tcg --mem 1024` | **PASS, 67/67** | two boots; `build/ctest/` |
 | `firefox-foundation --tcg --mem 1024` | **PASS, 24/24** | `build/firefox-foundation/` |
 | `firefox-runtime --tcg --mem 1024` | **PASS, 144/144** | `build/firefox-runtime/` |
@@ -1891,9 +1892,25 @@ not a host rendering or a bitmap-font mock. Details and limits are in
   two-glyph contextual pair (checked against `-rlig`), Inter composes `e+acute`
   via `ccmp`, `q+acute` is the mark-positioning case, and `dlig` maps `!?` to
   U+203D, not `!` alone.
-* The generic C-program builder tried to compile `fontdemo.c` without the port
-  include paths, breaking `ctest`; `fontdemo` is now excluded there and built
-  only by `cports::build_fontdemo`.
+* The first shaped Notes boot panicked with `invalid ELF64 executable`. The
+  packaged bytes matched the built ELF exactly, but the guest parser rejected
+  the writable LOAD segment: orphan `.gcc_except_table.*` sections from the C++
+  archives landed after `.rodata`, so `.tdata` began at `0x548c00`, only
+  64-byte aligned. `userspace/linker.ld` now page-aligns `.tdata` and discards
+  the LSDA tables with `.eh_frame*` (already discarded). `elf-inspect` called
+  the image loadable because it reports the raw segment table; the kernel's
+  stricter page-alignment rule is the contract. Both the shaped fixture and
+  the 26/26 typography gate pass after the fix.
+* The Notes capture originally showed the desktop Terminal on top and the pixel
+  checks counted Terminal text. The gate now raises Notes with an absolute
+  title-bar click and asserts it was the last focused window before capturing.
+  The light-pixel threshold was also lowered to 60 core pixels for 13 px
+  anti-aliased glyphs; the independent 51-row ink check prevents a single
+  bright artifact from passing.
+* The generic C-program builder tried to compile `fontdemo.c` and later
+  `tiger_text.c` without the FreeType/HarfBuzz include paths, breaking `ctest`.
+  Both are now excluded there and built only by their port functions in
+  `cports`; `ctest` passes 67/67.
 
 ### Not verified in this phase
 
@@ -1901,8 +1918,13 @@ not a host rendering or a bitmap-font mock. Details and limits are in
   per-cluster fallback, fontconfig matching, variable/color fonts and WOFF.
 * ICU, Gecko/Firefox execution, platform font enumeration or a Gecko graphics
   adapter.
-* Integration into the Rust Tiger Notes app; it still uses the `fontdue` bitmap
-  path. A shared C ABI/text service is the next safe step.
+* Shipping the shaped path in the product image or the release product gate.
+  Product Notes still uses the `fontdue` bitmap path; `tiger-notes-text` is a
+  feature-gated 1024 MiB fixture. The release product rebuild is also blocked by
+  a pre-existing `tiger-terminal` size check (385 KiB against 380 KiB), which is
+  unrelated to the shaped feature and was not raised.
+* Per-cluster font fallback, bidi reordering and a shared text service for other
+  Rust apps.
 * Host-side sanitizer fuzzing of FreeType/HarfBuzz; the guest mutations are
   deterministic negative tests, not coverage-guided fuzzing.
 * Physical hardware, general SMP and the remaining TIG-SEC-002 cases. CPU-0

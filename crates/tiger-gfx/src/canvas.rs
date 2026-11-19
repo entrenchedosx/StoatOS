@@ -209,6 +209,26 @@ impl<'a> Canvas<'a> {
         &mut *self.pixels
     }
 
+    /// Raw buffer geometry and pixels for a trusted native rasteriser.
+    ///
+    /// This is the only public way to write canvas pixels without using the
+    /// draw methods. The caller is responsible for honouring `clip` and
+    /// `origin` exactly as the drawing methods do; the shaped-text build uses
+    /// it to let the FreeType bridge composite glyph coverage in place. It is
+    /// feature-gated so the kernel never exposes its framebuffer this way.
+    #[cfg(feature = "shaped-text")]
+    pub fn raw_canvas(&mut self) -> RawCanvas<'_> {
+        RawCanvas {
+            pixels: &mut *self.pixels,
+            stride: self.stride,
+            width: self.buf_w,
+            height: self.buf_h,
+            origin_x: self.origin.x,
+            origin_y: self.origin.y,
+            clip: self.clip,
+        }
+    }
+
     /// Converts a local rectangle to buffer coordinates, intersected with the clip.
     #[inline]
     pub(crate) fn visible(&self, local: Rect) -> Rect {
@@ -495,6 +515,24 @@ impl<'a> Canvas<'a> {
             }
         }
     }
+}
+
+/// A raw, feature-gated view of a canvas buffer.
+///
+/// Coordinates accepted by a native rasteriser are canvas-local; buffer
+/// coordinates are `local + origin`, and only pixels inside `clip` may be
+/// written. `stride` and `height` describe the whole buffer, not the view.
+#[cfg(feature = "shaped-text")]
+#[derive(Debug)]
+pub struct RawCanvas<'a> {
+    pub pixels: &'a mut [u32],
+    pub stride: usize,
+    pub width: i32,
+    pub height: i32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    /// Visible area in buffer coordinates.
+    pub clip: Rect,
 }
 
 #[cfg(test)]

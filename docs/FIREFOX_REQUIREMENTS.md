@@ -6,10 +6,12 @@ development sessions must update the affected rows, with evidence, rather than
 starting a new checklist.
 
 Last updated: 19 November 2026 (Phase 28 — genuine FreeType 2.7.1 and HarfBuzz
-1.4.1 shape and rasterize Unicode text in a native TigerGlass window; Arabic
+1.4.1 shape and rasterize Unicode text in a native TigerGlass window, and the
+real Tiger Notes app is integrated behind the `shaped-notes` feature; Arabic
 contextual forms, `rlig`, GPOS marks, kerning and a discretionary OpenType
-feature are GUEST-VERIFIED. No Gecko build or runtime is claimed. See
-`docs/TYPOGRAPHY.md` and `docs/VALIDATION.md` Phase 28).
+feature are GUEST-VERIFIED. The product Notes binary remains bitmap-only. No
+Gecko build or runtime is claimed. See `docs/TYPOGRAPHY.md` and
+`docs/VALIDATION.md` Phase 28).
 
 ## How to read this
 
@@ -142,7 +144,7 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | GRF-001 | Framebuffer, compositor, windows | `display.rs`, `wm/`, `gui.rs` | Software compositor, shared-memory surfaces, damage tracking, tigerGlass effects | No GPU, no scaled/HiDPI, one 32-bpp format seen in a device | `wm/` | GUEST-VERIFIED | `smoke`, `smoke02`, screenshots | Firefox needs a widget backend on top of this, not X11/Wayland | 4, 6 |
 | GRF-002 | 2D acceleration | — | CPU raster only | GPU or blitter | — | MISSING | — | Optional but needed for usable video/scrolling | 7 |
 | GRF-003 | Input: keyboard, pointer, focus | `drivers/ps2.rs`, `input.rs`, `wm/` | PS/2 and vmmouse, keymap, pointer events, focus, drag/drop | USB HID, touch, IME, dead keys, non-US layouts, pointer lock | `input.rs` | PARTIAL | `smoke`, `ux`, `interactions` | Real hardware and IME | 4 |
-| GRF-004 | Fonts and text shaping | `userland/programs/fontdemo.c`, `xtask/src/cports.rs` | Real FreeType 2.7.1 (TrueType/CFF/SFNT, smooth grayscale, autofit) and HarfBuzz 1.4.1 with UCDN in a native Ring 3 app; UTF-8, Arabic contextual joining, `rlig`, GPOS marks, kerning, `dlig`, bounded glyph cache; fonts loaded from `/usr/share/fonts/tiger` | Full bidi paragraph layout, line breaking, grapheme clusters, per-cluster fallback, fontconfig-style matching/cache, variable/color fonts, Rust app integration | `fontdemo.c`, `cports.rs`, `docs/TYPOGRAPHY.md` | PARTIAL | `typography --tcg --mem 1024`: 18/18 guest checks, 26/26 harness checks, captured QEMU framebuffer | ICU/bidi/layout and Gecko font enumeration; bitmap `tiger-gfx` path remains the app fallback | 4, 5 |
+| GRF-004 | Fonts and text shaping | `userland/programs/fontdemo.c`, `xtask/src/cports.rs` | Real FreeType 2.7.1 (TrueType/CFF/SFNT, smooth grayscale, autofit) and HarfBuzz 1.4.1 with UCDN in a native Ring 3 app; UTF-8, Arabic contextual joining, `rlig`, GPOS marks, kerning, `dlig`, bounded glyph cache; fonts loaded from `/usr/share/fonts/tiger`; the real Notes app integrates the stack behind `shaped-notes` (`tiger-notes-text`) | Full bidi paragraph layout, line breaking, grapheme clusters, per-cluster fallback, fontconfig-style matching/cache, variable/color fonts, shipping the shaped path in the product Notes binary | `fontdemo.c`, `tiger_text.c`, `crates/tiger-text`, `kernel/src/apps/notes.rs`, `docs/TYPOGRAPHY.md` | PARTIAL | `typography --tcg --mem 1024`: 26/26; `notes-text --tcg --mem 1024`: 11/11, captured Notes window | ICU/bidi/layout and Gecko font enumeration; product `tiger-notes` and other Rust apps remain bitmap; shaped Notes is a 1024 MiB fixture | 4, 5 |
 | GRF-005 | Image decoding | Tiger Browser's own decoders | PNG/JPEG in TigerWeb (separate) | libjpeg-turbo/libpng/libwebp integration in the OS ABI | — | MISSING | — | Firefox bundles its own decoders but needs SIMD/thread support and memory | 4, 5 |
 | MED-001 | Audio output | — | — | Device driver, mixer, cubeb backend | — | MISSING | — | HTML audio/video | 4, 7 |
 | MED-002 | Video decode | — | — | Codec libraries, hardware or optimised software decode, YUV surfaces | — | MISSING | — | Modern web video | 7 |
@@ -354,7 +356,7 @@ trees compile or run.
 | NSS/freebl and certificate trust | MISSING | Build NSS for TigerOS, provide a trusted certificate store, PKCS#11 and entropy suitable for TLS |
 | Necko and IPv6/HTTP2 | MISSING; TigerOS has IPv4 TCP/UDP/DNS only | Bring up Necko after NSS; local `file:`/`data:` first-page tests do not require it |
 | Widget/compositor | TigerGlass is a TigerOS compositor, not an `nsIWidget` backend | Start with Mozilla's headless widget/offscreen surface; then implement a TigerGlass `nsIWidget`, shared surfaces, input, focus and clipboard |
-| Fonts/ICU | PARTIAL: real FreeType 2.7.1 + HarfBuzz 1.4.1 in a native demo; bitmap `tiger-gfx` remains the desktop fallback; ICU still MISSING | Add bidi/line layout and ICU data, then one real text page; a first page can still use a CSS rectangle with no text to isolate layout/paint |
+| Fonts/ICU | PARTIAL: real FreeType 2.7.1 + HarfBuzz 1.4.1 in a native demo and a feature-gated real Notes build; the product Notes and other Rust apps keep the bitmap `tiger-gfx` fallback; ICU still MISSING | Add bidi/line layout and ICU data, ship a text service for product apps, then one real text page; a first page can still use a CSS rectangle with no text to isolate layout/paint |
 | IPC/sandbox | PARTIAL: process classes, quotas, handle passing; no syscall filter or broker | Add Gecko's broker/child protocols and Fission policy after a single-process render works |
 | Profiles/SQLite | PARTIAL: SQLite runtime guest-tested; path-keyed VFS, no inode identity | Add stable identity, `mremap`, richer POSIX limits/locking and profile locking |
 

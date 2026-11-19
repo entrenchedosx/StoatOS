@@ -9,8 +9,12 @@ in new names, and it is not a host-rendered screenshot.
 The first consumer is `fontdemo` (window title **Tiger Type**), a normal C
 program at Ring 3. It opens its own GUI window through the existing graphical
 syscalls, loads fonts from `/usr/share/fonts/tiger`, and links the two static
-libraries. The kernel does not parse fonts and no privileged font parser was
-added.
+libraries. The second is the real **Tiger Notes** application, built as
+`tiger-notes-text` with the `shaped-notes` feature: it loads JetBrains Mono
+through the VFS, shapes each editor row, and composites the glyphs into its own
+client surface. The product `tiger-notes` binary keeps the compact bitmap path
+because the native archives do not fit the 128 MiB product boot budget. The
+kernel does not parse fonts and no privileged font parser was added.
 
 ## Status
 
@@ -29,7 +33,8 @@ added.
 | Bidirectional paragraph layout | MISSING | HarfBuzz shapes an RTL run but does not reorder a mixed-direction paragraph |
 | Line breaking / grapheme segmentation | MISSING | The demo uses explicit lines and ASCII/UTF-8 runs |
 | Fontconfig-style discovery | PARTIAL | Fixed system directory and filename-derived family/style; no cache or aliases |
-| Integration into a Rust desktop app | NOT STARTED | The C demo is the native integration; see "Application integration" |
+| Integration into a Rust desktop app | WORKING, GUEST-VERIFIED (feature-gated) | `tiger-notes-text` is the real Notes app with `shaped-notes`; `notes-text`: 11/11 checks, 67 shaped glyphs, 27 FreeType misses and 51 text rows in a captured editor |
+| Product Rust desktop app | NOT SHIPPED | The native archives exceed the 128 MiB product boot budget; product `tiger-notes` remains bitmap |
 
 This advances Firefox requirement **GRF-004** from *bitmap text only* to
 *partial real text stack*. It does **not** make Firefox or Gecko runnable; ICU,
@@ -44,7 +49,8 @@ Both libraries are built by `xtask` from the repository's Firefox tree:
 cargo xtask freetype     # libfreetype.a, 14 objects
 cargo xtask harfbuzz     # libharfbuzz.a, 35 objects including UCDN
 cargo xtask fontdemo     # builds the demo, reports its size
-cargo xtask typography   # 1024 MiB QEMU fixture + screenshot gate
+cargo xtask typography   # 1024 MiB QEMU fixture + 26-check screenshot gate
+cargo xtask notes-text   # 1024 MiB shaped Notes fixture + 11-check gate
 ```
 
 `libfreetype.a` is built with `FT2_BUILD_LIBRARY` and generated
@@ -62,8 +68,10 @@ Windows, macOS, GLib, ICU, Graphite2 and Uniscribe back ends and upstream test
 programs are excluded. `HB_NO_MT` is intentional: a shaping buffer belongs to
 one caller, and the demo is a single-threaded application.
 
-The binary is linked statically; no dynamic loader or new kernel ABI is
+The binaries are linked statically; no dynamic loader or new kernel ABI is
 involved. `fontdemo` runs with a 512 KiB stack, the loader's maximum.
+`tiger-notes-text` uses the same userspace linker script and a syscall-backed
+page allocator in the C bridge for FreeType/HarfBuzz heap requests.
 
 ## Font discovery
 
@@ -208,23 +216,55 @@ The captured window shows the Latin heading and body, kerning, the composed
 lam-alef `rlig` pair at 72 px. The window title is chrome; the text is the
 guest's own ARGB surface copied by the compositor, not a host rendering.
 
+The Notes integration has its own gate, `cargo xtask notes-text --tcg --mem
+1024`. It boots a 1024 MiB fixture with the JetBrains Mono face, a five-line
+UTF-8 typography document and `tiger-notes-text` as the startup app. The
+desktop also opens its Terminal, so the gate raises Notes by clicking its title
+bar and asserts that Notes is the last focused window before the capture, then
+counts light pixels only inside the Notes client rectangle. Evidence is in
+`build/notes-text/notes-text.png` / `.ppm`, `serial.log` and the 11-check
+verdict. The final debug run shaped 67 glyphs in the first row, rasterised 27
+of them through FreeType and found ink on 51 editor rows; the fixture initramfs
+is 3,480 KiB and the program is 1,351,640 bytes. Neither is part of the product
+image.
+
 ## Application integration
 
-The demo is a real native application using the same GUI ABI as other apps, but
-it is not yet wired into the Rust **Tiger Notes** application. Tiger Notes
-currently uses the build-time `fontdue` bitmap faces in `tiger-gfx`; replacing
-that text path would require either a Rust FFI/build integration for these C
-libraries or a userspace text service. That is a larger change than this phase
-could make without risking the existing desktop, so the bitmap path remains the
-fallback and this integration is recorded as **NOT STARTED** rather than
-claimed. The C demo is the end-to-end proof that the stack works in a native
-window.
+`tiger-notes-text` is the same `tiger-client-apps` Notes code, compiled with
+the `shaped-notes` feature. `userland/programs/tiger_text.c` is a small C ABI
+over FreeType/HarfBuzz (engine create, version and metrics, row shaping,
+compositing, cache statistics, destroy); `crates/tiger-text` is the safe Rust
+wrapper; `Canvas::raw_canvas()` exposes the Notes ARGB surface only when
+`tiger-gfx/shaped-text` is enabled. The kernel-side Notes code loads
+`/usr/share/fonts/tiger/JetBrainsMono-Regular.ttf` through the VFS, shapes a
+row at 13 px, and composites each glyph. A one-shot log line records the engine
+versions and glyph/miss counts; if the engine or font cannot be loaded, Notes
+falls back to its existing bitmap path and logs `shaped text unavailable`.
 
-The next safe integration is a small C ABI in `tiger-gfx` (face load, shape,
-measure, rasterize, free) consumed by one Notes text view, with a feature flag
-and framebuffer comparison against the existing bitmap rendering. A shared
-userspace font service would also let a future Gecko use the same face cache
-without putting font parsing in the kernel.
+The editor keeps its exact monospace grid: HarfBuzz shapes the row, but each
+glyph is placed in the cell belonging to its cluster. Caret placement, hit
+testing and selection are unchanged because they still operate on the same
+8 px character cells. Arabic joining, `rlig`, kerning and GPOS marks are shaped
+by the engine, but a mixed Arabic/Latin row is not bidi-reordered.
+
+The feature is deliberately not in the product image. The shaped debug ELF is
+1,351,640 bytes and its fixture initramfs is 3,480 KiB; the 128 MiB product
+boot has a 2,800 KiB module budget and keeps `tiger-notes` bitmap-only. Other
+Rust apps also remain on the `fontdue` path. A shared userspace text service
+would let multiple apps and a future Gecko reuse one face/glyph cache without
+putting font parsing in the kernel.
+
+### Loader page alignment
+
+The first shaped boot failed in `spawn_path` with `invalid ELF64 executable`.
+The guest parser rejected the writable LOAD segment because it began at
+`0x548c00`, not on a page: the C++ archives contributed orphan
+`.gcc_except_table.*` sections after `.rodata`, and `.tdata` then started only
+64-byte aligned. `userspace/linker.ld` now starts `.tdata` on a 4096-byte
+boundary and discards `.gcc_except_table*` together with the already-discarded
+`.eh_frame*` (TigerOS userspace does not unwind through these frames). Normal
+Rust binaries boot unchanged; the shaped fixture and the typography gate were
+re-run after the fix.
 
 ## Gecko implications
 
@@ -252,7 +292,11 @@ records the exact matrix status.
 * No variable-font axes, color fonts, bitmap strikes or WOFF/gzip PCF.
 * No per-cluster fallback or font matching by weight/style; the demo picks a
   face for a run by coverage.
-* No Rust application integration yet; Tiger Notes keeps its bitmap path.
+* The Notes integration is feature-gated and absent from the product image;
+  product Notes keeps its bitmap path. One font face and one cell width are
+  used, with no per-cluster fallback or bidi reordering.
+* The shaped Notes fixture includes the font and native archives in a separate
+  1024 MiB image; neither is part of the 128 MiB product initramfs.
 * The demo uses a fixed 960x600 client area so the desktop work area cannot
   clamp and resize it after the first present. A general app must handle resize
   events and present with the actual client size.
@@ -271,4 +315,13 @@ Expected final lines:
 fontdemo: SUMMARY checks=18 fail=0
 TigerOS typography suite: PASS
 checks=26 failures=0
+```
+
+And for the Notes integration:
+
+```text
+cargo xtask notes-text --tcg --mem 1024
+...
+TigerOS shaped Notes suite: PASS
+checks=11 failures=0
 ```
