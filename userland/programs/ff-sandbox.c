@@ -25,6 +25,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <tiger/syscall.h>
@@ -36,6 +37,10 @@
 #define INSIDE ROOT "/inside.txt"
 #define OUTSIDE "/tmp/ff-outside.txt"
 #define SECRET "/home/tiger/ff-secret.txt"
+#define OUTSIDE_SOCK "/tmp/ff-outside.sock"
+#define CLAIMED_SOCK "/tmp/ff-child-claimed.sock"
+#define BROKER_SHM "/ff-broker-shm"
+#define CHILD_SHM "/ff-child-shm"
 
 static int failures;
 static int checks;
@@ -201,6 +206,103 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         kill((pid_t)legacy, SIGKILL);
         int legacy_status = 0;
         waitpid((pid_t)legacy, &legacy_status, 0);
+    }
+
+    /* AF_UNIX names are another flat namespace. A content process may name
+     * endpoints inside its own tree, but it may not reach a broker service
+     * outside it or claim a name a trusted client would connect to. */
+    struct sockaddr_un outside_address = {.sun_family = AF_UNIX};
+    strcpy(outside_address.sun_path, OUTSIDE_SOCK);
+    int client = socket(AF_UNIX, SOCK_STREAM, 0);
+    errno = 0;
+    expect_failure("unix-connect-outside", connect(client, (struct sockaddr *)&outside_address, sizeof outside_address), EACCES);
+    if (client >= 0) {
+        close(client);
+    }
+    struct sockaddr_un claimed = {.sun_family = AF_UNIX};
+    strcpy(claimed.sun_path, CLAIMED_SOCK);
+    int squatter = socket(AF_UNIX, SOCK_STREAM, 0);
+    errno = 0;
+    expect_failure("unix-bind-outside", bind(squatter, (struct sockaddr *)&claimed, sizeof claimed), EACCES);
+    if (squatter >= 0) {
+        close(squatter);
+    }
+
+    /* The same operations inside the root are legitimate IPC and must work. */
+    struct sockaddr_un inside_address = {.sun_family = AF_UNIX};
+    snprintf(inside_address.sun_path, sizeof inside_address.sun_path, "%s/ipc.sock", ROOT);
+    int inside_listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (inside_listener < 0 || bind(inside_listener, (struct sockaddr *)&inside_address, sizeof inside_address) != 0
+        || listen(inside_listener, 4) != 0) {
+        printf("FAIL unix-inside-ipc bind errno=%d\n", errno);
+        failures++;
+    } else {
+        int peer = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (peer < 0 || connect(peer, (struct sockaddr *)&inside_address, sizeof inside_address) != 0) {
+            printf("FAIL unix-inside-ipc connect errno=%d\n", errno);
+            failures++;
+        } else {
+            int server = accept(inside_listener, NULL, NULL);
+            char greeting[4] = {0};
+            if (server < 0 || send(peer, "ipc", 3, 0) != 3 || recv(server, greeting, 3, 0) != 3) {
+                printf("FAIL unix-inside-ipc transfer errno=%d\n", errno);
+                failures++;
+            } else {
+                ok("unix-inside-ipc");
+            }
+            if (server >= 0) {
+                close(server);
+            }
+            close(peer);
+        }
+        close(inside_listener);
+    }
+
+    /* Named shared memory is the other flat namespace. The content process may
+     * create and use its own objects, but the broker's object is reachable only
+     * through the descriptor it passed, never by name. */
+    errno = 0;
+    int broker_object = shm_open(BROKER_SHM, O_RDWR, 0);
+    expect_failure("shm-open-outside", broker_object, EACCES);
+    if (broker_object >= 0) {
+        void *stolen = mmap(NULL, 4096, PROT_READ, MAP_SHARED, broker_object, 0);
+        if (stolen != MAP_FAILED) {
+            if (memcmp(stolen, "broker-secret", 13) == 0) {
+                printf("FAIL shm-open-outside read the broker's data\n");
+                failures++;
+            }
+            munmap(stolen, 4096);
+        }
+        close(broker_object);
+    }
+    errno = 0;
+    expect_failure("shm-unlink-outside", shm_unlink(BROKER_SHM), EACCES);
+
+    int own_object = shm_open(CHILD_SHM, O_CREAT | O_RDWR, 0600);
+    if (own_object < 0 || ftruncate(own_object, 4096) != 0) {
+        printf("FAIL shm-own-object create errno=%d\n", errno);
+        failures++;
+    } else {
+        char *own = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, own_object, 0);
+        if (own == MAP_FAILED) {
+            printf("FAIL shm-own-object map errno=%d\n", errno);
+            failures++;
+        } else {
+            memcpy(own, "child-owned", 11);
+            munmap(own, 4096);
+            own = mmap(NULL, 4096, PROT_READ, MAP_SHARED, own_object, 0);
+            if (own == MAP_FAILED || memcmp(own, "child-owned", 11) != 0) {
+                printf("FAIL shm-own-object roundtrip errno=%d\n", errno);
+                failures++;
+            } else {
+                ok("shm-own-object");
+            }
+            if (own != MAP_FAILED) {
+                munmap(own, 4096);
+            }
+        }
+        close(own_object);
+        shm_unlink(CHILD_SHM);
     }
 
     /* Authorised handles work even across the root boundary: this is the
@@ -404,6 +506,27 @@ int main(int argc, char **argv)
         close(copy_dst);
     }
 
+    /* A broker-owned shared object and a service name outside every child's
+     * root. The probe must neither read nor remove the object, nor reach or
+     * claim the service name. */
+    int broker_shm = shm_open(BROKER_SHM, O_CREAT | O_RDWR, 0600);
+    require(broker_shm >= 0, "broker shm created");
+    if (broker_shm >= 0) {
+        require(ftruncate(broker_shm, 4096) == 0, "broker shm sized");
+        void *broker_map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, broker_shm, 0);
+        require(broker_map != MAP_FAILED, "broker shm mapped");
+        if (broker_map != MAP_FAILED) {
+            memcpy(broker_map, "broker-secret", 13);
+            munmap(broker_map, 4096);
+        }
+    }
+    struct sockaddr_un service_address = {.sun_family = AF_UNIX};
+    strcpy(service_address.sun_path, OUTSIDE_SOCK);
+    int service = socket(AF_UNIX, SOCK_STREAM, 0);
+    require(service >= 0, "broker service socket");
+    require(service >= 0 && bind(service, (struct sockaddr *)&service_address, sizeof service_address) == 0, "broker service bound");
+    require(service >= 0 && listen(service, 4) == 0, "broker service listening");
+
     int sv[2];
     require(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
 
@@ -482,10 +605,23 @@ int main(int argc, char **argv)
     int probe_status = 0;
     require(waitpid(probe, &probe_status, 0) == probe, "probe reaped");
     require(WIFEXITED(probe_status) && WEXITSTATUS(probe_status) == 0, "probe exited 0");
-    require(probe_failures == 0 && probe_checks >= 18, "every escape attempt was denied");
+    require(probe_failures == 0 && probe_checks >= 24, "every escape attempt was denied");
     close(sv[0]);
     close(brokered_inside);
     close(brokered_outside);
+
+    /* The probe's refused unlink must not have removed the broker's name, and
+     * its refused open must not have exposed the contents. */
+    int broker_after = shm_open(BROKER_SHM, O_RDWR, 0);
+    require(broker_after >= 0, "broker shm name survived the probe");
+    if (broker_after >= 0) {
+        void *broker_map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, broker_after, 0);
+        require(broker_map != MAP_FAILED && memcmp(broker_map, "broker-secret", 13) == 0, "broker shm data intact");
+        if (broker_map != MAP_FAILED) {
+            munmap(broker_map, 4096);
+        }
+        close(broker_after);
+    }
     printf("ff-sandbox: probe checks=%d denials=all\n", probe_checks);
 
     /* Memory quota: the child takes memory until the kernel ends it, and only
@@ -519,6 +655,14 @@ int main(int argc, char **argv)
         }
     }
     require(!listed, "/sys/sandbox empty after children exit");
+    if (broker_shm >= 0) {
+        close(broker_shm);
+    }
+    shm_unlink(BROKER_SHM);
+    shm_unlink(CHILD_SHM);
+    if (service >= 0) {
+        close(service);
+    }
     require(failed_checks == 0, "supervisor checks");
     if (failed_checks != 0) {
         return 1;

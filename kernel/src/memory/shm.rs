@@ -60,6 +60,10 @@ impl ShmId {
 
 struct Object {
     name: String,
+    /// Sandbox root of the creating process; `None` for a trusted creator.
+    /// The global name space is not a way around the sandbox path policy: a
+    /// restricted process may only reach names created under its own root.
+    owner: Option<String>,
     /// One entry per page of `size`; `None` until the page is first touched.
     pages: Vec<Option<PhysFrame<Size4KiB>>>,
     size: u64,
@@ -121,8 +125,9 @@ fn free_frames(object: &mut Object) {
     LIVE_BYTES.fetch_sub(object.size, Ordering::Relaxed);
 }
 
-/// Creates a named object and returns it with one reference for the caller.
-pub fn create(name: &str, size: u64) -> Result<ShmId, i64> {
+/// Creates a named object owned by `owner`, the sandbox root of the creating
+/// process (`None` for a trusted creator), with one reference for the caller.
+pub fn create_owned(name: &str, size: u64, owner: Option<&str>) -> Result<ShmId, i64> {
     // Size zero is valid: `shm_open` creates an empty object and `ftruncate`
     // gives it its size, as POSIX programs expect.
     if !valid_name(name) || size > MAX_BYTES {
@@ -145,7 +150,16 @@ pub fn create(name: &str, size: u64) -> Result<ShmId, i64> {
         Some(old) => old.generation.wrapping_add(1).max(1),
         None => 1,
     };
-    let object = Object { name: name.to_string(), pages, size, refs: 1, mappings: 0, unlinked: false, generation };
+    let object = Object {
+        name: name.to_string(),
+        owner: owner.map(ToString::to_string),
+        pages,
+        size,
+        refs: 1,
+        mappings: 0,
+        unlinked: false,
+        generation,
+    };
     if slot == table.len() {
         table.push(object);
     } else {
@@ -179,7 +193,7 @@ pub fn create_anonymous(size: u64) -> Result<ShmId, i64> {
         Some(old) => old.generation.wrapping_add(1).max(1),
         None => 1,
     };
-    let object = Object { name: String::new(), pages, size, refs: 1, mappings: 0, unlinked: true, generation };
+    let object = Object { name: String::new(), owner: None, pages, size, refs: 1, mappings: 0, unlinked: true, generation };
     if slot == table.len() {
         table.push(object);
     } else {
@@ -192,25 +206,40 @@ pub fn create_anonymous(size: u64) -> Result<ShmId, i64> {
     Ok(ShmId { slot: slot as u16, generation })
 }
 
-/// Opens an existing named object, taking one reference for the caller.
-pub fn open(name: &str) -> Result<ShmId, i64> {
+/// Opens a named object on behalf of a caller. A restricted caller (`requester`
+/// is its sandbox root) may only reach objects created under the same root; a
+/// trusted caller sees every name. A descriptor the broker passes explicitly is
+/// still the supported way to share an object across the boundary.
+pub fn open_checked(name: &str, requester: Option<&str>) -> Result<ShmId, i64> {
     if !valid_name(name) {
         return Err(-22);
     }
     let mut table = TABLE.lock();
     let index = find(&table, name).ok_or(-2i64)?; // ENOENT
+    if let Some(root) = requester
+        && table[index].owner.as_deref() != Some(root)
+    {
+        return Err(-13); // EACCES: another principal's object
+    }
     let object = &mut table[index];
     object.refs = object.refs.checked_add(1).ok_or(-12i64)?;
     Ok(ShmId { slot: index as u16, generation: object.generation })
 }
 
-/// Removes a name. The object survives while any descriptor or mapping holds it.
-pub fn unlink(name: &str) -> Result<(), i64> {
+/// Removes a name on behalf of a caller with the same ownership rule as
+/// [`open_checked`]: a restricted process cannot unlink another principal's
+/// object, which would otherwise be a denial of service across the boundary.
+pub fn unlink_checked(name: &str, requester: Option<&str>) -> Result<(), i64> {
     if !valid_name(name) {
         return Err(-22);
     }
     let mut table = TABLE.lock();
     let index = find(&table, name).ok_or(-2i64)?;
+    if let Some(root) = requester
+        && table[index].owner.as_deref() != Some(root)
+    {
+        return Err(-13); // EACCES: another principal's object
+    }
     table[index].unlinked = true;
     if table[index].refs == 0 {
         free_frames(&mut table[index]);

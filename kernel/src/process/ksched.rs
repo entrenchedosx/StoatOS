@@ -495,7 +495,14 @@ fn complete_fs_job(pid: u64, id: u64, desc: Option<tiger_fd::DescId>, outcome: F
                 Ok(child) => match s.apply_sandbox(child, policy) {
                     Ok(()) => child as i64,
                     Err(error) => {
+                        // Never leave a child that failed confinement running
+                        // with the caller's authority. Both calls hold the
+                        // scheduler lock, so this is unreachable today; fail
+                        // closed rather than leave an unrestricted peer.
                         crate::log::error!("sandbox", "child {child} cannot be confined: {error}");
+                        if let Some(index) = s.tasks.iter().position(|t| t.leader && t.pid == child) {
+                            s.end_group(index, -12);
+                        }
                         -12
                     }
                 },

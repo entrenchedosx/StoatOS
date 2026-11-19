@@ -1636,6 +1636,25 @@ impl Scheduler {
                 self.waiters.cancel(i as u64);
             }
         }
+        // Decide automatic reaping before waking anyone. A wake makes the
+        // parent Runnable, so inspecting its state afterwards would make a
+        // parent that was blocked in WAIT4 look uninterested and mark the child
+        // it was waiting for as already collected: the parent would then
+        // re-execute and report ECHILD for a child whose status was discarded.
+        // Only a wait aimed at this child keeps it collectable; a parent
+        // blocked on a sibling is still reaped automatically.
+        let parent = self.tasks[leader].parent;
+        let mut autoreap = false;
+        if parent != 0
+            && let Some(parent_index) = self.tasks.iter().position(|t| t.leader && t.pid == parent && t.space.is_some())
+        {
+            let ignores = self.tasks[parent_index].signals.actions[signal::SIGCHLD as usize].handler == signal::SIG_IGN;
+            let waiting = match self.tasks[parent_index].state {
+                State::Waiting(event) => event == pid || event == ANY_CHILD || event == WAIT4_EVENT_BASE + pid,
+                _ => false,
+            };
+            autoreap = ignores && !waiting;
+        }
         // A parent blocked in WAIT is the task that has to run next: it is what
         // the exiting child was making progress towards. Without this hint the
         // parent waits for its round-robin turn, which costs several ticks per
@@ -1676,21 +1695,16 @@ impl Scheduler {
                 child.parent = 0;
             }
         }
-        let parent = self.tasks[leader].parent;
-        if parent != 0 {
+        if autoreap {
             // POSIX: a child whose parent has SIGCHLD set to SIG_IGN is reaped
             // automatically. Without this every such child stayed a zombie
             // holding a task-table entry for the parent's whole lifetime, so a
             // long-running launcher that ignores SIGCHLD could fill the table
-            // and then could not start anything. A parent already blocked in a
-            // wait keeps the normal path, so no waiter loses its child.
-            if let Some(parent_index) = self.tasks.iter().position(|t| t.leader && t.pid == parent && t.space.is_some()) {
-                let ignores = self.tasks[parent_index].signals.actions[signal::SIGCHLD as usize].handler == signal::SIG_IGN;
-                let waiting = matches!(self.tasks[parent_index].state, State::Waiting(_));
-                if ignores && !waiting {
-                    self.tasks[leader].waited = true;
-                }
-            }
+            // and then could not start anything. A child a blocked wait is
+            // aimed at keeps the normal path, so no waiter loses its status.
+            self.tasks[leader].waited = true;
+        }
+        if parent != 0 {
             signal::queue_child_exit(self, parent);
         }
     }
@@ -2359,6 +2373,23 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     }
 }
 
+/// Applies the sandbox path policy to an AF_UNIX name. A restricted process may
+/// bind or connect only inside its own tree; the global socket-name namespace is
+/// otherwise a way to reach, or impersonate, a service outside the policy.
+/// Trusted processes keep the historical exact-string semantics.
+fn sandbox_socket_path(s: &Scheduler, leader: usize, path: &str, write: bool) -> Result<String, i64> {
+    let Some(policy) = s.tasks[leader].sandbox.as_ref() else { return Ok(path.into()) };
+    if path.is_empty() {
+        return Err(-22);
+    }
+    let normalized = tiger_vfs::path::normalize(&s.tasks[leader].cwd, path).map_err(|_| -22i64)?;
+    let allowed = if write { policy.permits_write(&normalized) } else { policy.permits_read(&normalized) };
+    if !allowed {
+        return Err(-13);
+    }
+    Ok(normalized)
+}
+
 /// The sandbox policy of the running process, if it is restricted.
 fn current_sandbox(s: &Scheduler) -> Option<&sandbox::Policy> {
     let leader = s.leader_index(s.current())?;
@@ -2596,19 +2627,24 @@ fn shm_name(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
 /// size, and `O_EXCL` makes creation of an existing name fail with `EEXIST`.
 fn shm_open_call(s: &mut Scheduler, leader: usize, name_ptr: u64, name_len: u64, flags: u64, size: u64) -> Result<i64, i64> {
     use tiger_protocol::abi::open::{O_CREAT, O_EXCL, O_RDONLY, O_RDWR, O_WRONLY};
+    // Named shared memory is a second directory-like namespace. A restricted
+    // process may only reach names created under its own sandbox root: the
+    // broker hands over an object with SCM_RIGHTS, it never relies on a name a
+    // content process could guess.
     let flags = u32::try_from(flags).map_err(|_| -22i64)?;
     if flags & !(O_CREAT | O_EXCL | 3) != 0 {
         return Err(-22);
     }
     let name = shm_name(s, name_ptr, name_len)?;
+    let owner = s.tasks[leader].sandbox.as_ref().map(|policy| policy.root.clone());
     let id = if flags & O_CREAT != 0 {
-        match crate::memory::shm::create(&name, size) {
+        match crate::memory::shm::create_owned(&name, size, owner.as_deref()) {
             Ok(id) => id,
-            Err(-17) if flags & O_EXCL == 0 => crate::memory::shm::open(&name)?,
+            Err(-17) if flags & O_EXCL == 0 => crate::memory::shm::open_checked(&name, owner.as_deref())?,
             Err(error) => return Err(error),
         }
     } else {
-        crate::memory::shm::open(&name)?
+        crate::memory::shm::open_checked(&name, owner.as_deref())?
     };
     let mode = match flags & 3 {
         O_RDONLY => O_RDONLY,
@@ -2632,7 +2668,8 @@ fn shm_open_call(s: &mut Scheduler, leader: usize, name_ptr: u64, name_len: u64,
 /// `SHM_UNLINK(name, len)`.
 fn shm_unlink_call(s: &Scheduler, name_ptr: u64, name_len: u64) -> Result<i64, i64> {
     let name = shm_name(s, name_ptr, name_len)?;
-    crate::memory::shm::unlink(&name).map(|()| 0)
+    let owner = s.leader_index(s.current()).and_then(|leader| s.tasks[leader].sandbox.as_ref()).map(|policy| policy.root.clone());
+    crate::memory::shm::unlink_checked(&name, owner.as_deref()).map(|()| 0)
 }
 
 /// `SHM_TRUNCATE(fd, size)`, the kernel side of `ftruncate` for shm objects.

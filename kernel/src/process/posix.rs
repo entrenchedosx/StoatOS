@@ -287,8 +287,19 @@ fn open(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, 
     }
     // Anything that could change a file is held to the write policy at open
     // time: afterwards the descriptor's access mode is the only check needed.
-    if (flags & O_ACCMODE != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0) && !tiger_vfs::path::user_may_modify(&path) {
-        return Err(EACCES);
+    // `user_path` applied the read policy; a write also needs the (narrower)
+    // write policy, so a read-only allowlist entry cannot become writable
+    // through an open flag.
+    let wants_write = flags & O_ACCMODE != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0;
+    if wants_write {
+        if let Some(policy) = super::current_sandbox(s)
+            && !policy.permits_write(&path)
+        {
+            return Err(EACCES);
+        }
+        if !tiger_vfs::path::user_may_modify(&path) {
+            return Err(EACCES);
+        }
     }
     if s.tasks[leader].fds.as_deref().ok_or(EBADF)?.lowest_free(0).is_none() {
         return Err(EMFILE);
