@@ -184,6 +184,18 @@ fn parse_guest(log: &str, name: &str, nth: usize) -> Option<Guest> {
 }
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
+    // This fixture is larger than the product image on purpose: a virtio-net
+    // NIC, the DNS program and a 16 MiB data disk. Below 512 MiB Limine's
+    // high-memory allocator runs out before the kernel starts, which would look
+    // like a DNS failure. The product's own 128 MiB boot is verified separately
+    // by `cargo xtask bootlimit`; this guard must not be read as raising that
+    // budget.
+    if memory_mib < 512 {
+        return err(format!(
+            "dnstest needs at least 512 MiB (got {memory_mib}): its NIC and disk payload does not fit a 128 MiB \
+             guest's bootloader allocation. Product 128 MiB boot: `cargo xtask bootlimit --tcg`"
+        ));
+    }
     let _lock = util::ValidationLock::acquire()?;
     let toolchain = crate::cbuild::Toolchain::find()?;
     let libc = crate::cbuild::build_libc(&toolchain)?;

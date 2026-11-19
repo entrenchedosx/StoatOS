@@ -121,6 +121,10 @@ fn launch_from_search(d: &mut Driver<'_>, query: &str, matches: usize) -> Result
 }
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
+    // A validation fixture at 512 MiB, not a product image: it carries the SDK
+    // packages and their installed copies, so it exceeds the 128 MiB module
+    // budget on purpose. `cargo xtask bootlimit` checks the product image.
+    crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let _lock = util::ValidationLock::acquire()?;
     let fixtures = prepare(release)?;
     let evidence = util::build_dir().join("validation").join("apps");
@@ -329,6 +333,7 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
 
 /// `cargo xtask app-run`: install and launch one package.
 pub fn run_single(package: PathBuf, id: &str, name: &str, tcg: bool, memory_mib: u32, data_mib: u32, release: bool) -> Result<()> {
+    crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let _lock = util::ValidationLock::acquire()?;
     let file = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
     let resources = vec![(format!("{PACKAGES}/{file}"), std::fs::read(&package)?)];
