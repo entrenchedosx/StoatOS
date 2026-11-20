@@ -18,6 +18,7 @@ mod limine;
 mod mozilla_native;
 mod native;
 mod nettest;
+mod notespackage;
 mod nspr;
 mod prune;
 mod qemu;
@@ -111,6 +112,7 @@ COMMANDS:
     typography  Boot the desktop, shape Unicode with real FreeType/HarfBuzz and capture it (--tcg, --mem, default 1024)
     notes-text  Draw Tiger Notes through FreeType/HarfBuzz and capture the real editor (--tcg, --mem, default 1024)
     text-package  Build the installable .tapp of the shaped Notes with its fonts
+    notes-package Install the shaped-Notes .tapp in a guest, launch, edit, restart and uninstall (--tcg, --mem, default 1024)
     app-sizes   Build the userspace executables and print their sizes (measure, do not enforce)
     text-suite  Run the shared text library's native bidi/fallback/cluster tests (--tcg, --mem, default 512)
     shots       Boot, open every application and capture screenshots (no assertions)
@@ -245,6 +247,7 @@ fn real_main() -> Result<()> {
         "fontdemo" => cports::run_fontdemo(),
         "tiger-text" => cports::run_tiger_text(),
         "text-package" => textnotes::build_package(opts.release).map(|_| ()),
+        "notes-package" => notespackage::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "app-sizes" => app_sizes(opts.release),
         "text-suite" => textsuite::run(&textsuite::Options {
             release: opts.release,
