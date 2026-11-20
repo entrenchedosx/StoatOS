@@ -363,8 +363,10 @@ const SOURCES: &[&str] = &[
 
 const DEFINES: &[&str] = &["XP_UNIX", "TIGER", "_PR_PTHREADS", "_NSPR_BUILD_", "_PR_POLL_AVAILABLE", "_PR_USE_POLL", "HAVE_SOCKLEN_T"];
 
-/// Compiles NSPR into `build/c/ports/nspr/libnspr4.a` and links the guest test.
-pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
+/// Compiles NSPR into `build/c/ports/nspr/libnspr4.a` and returns the archive
+/// with its staged include tree. Other Mozilla components (NSS) link this same
+/// archive instead of rebuilding or imitating NSPR.
+pub fn library(toolchain: &Toolchain) -> Result<(PathBuf, PathBuf)> {
     let pristine = fetch()?;
     let source = stage(&pristine)?;
     let out = cbuild::output_dir().join("ports/nspr");
@@ -393,6 +395,12 @@ pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
     command.arg("rcs").arg(&archive).args(&members);
     util::run(&mut command)?;
     println!("NSPR {VERSION}: {} objects -> {} ({} KiB)", members.len(), archive.display(), std::fs::metadata(&archive)?.len() / 1024);
+    Ok((archive, source))
+}
+
+/// Compiles NSPR and links the two guest programs against it.
+pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
+    let (archive, source) = library(toolchain)?;
     let test = build_program(toolchain, libc, &source, &archive, "nsprtest")?;
     let app = build_program(toolchain, libc, &source, &archive, "nsprmoz")?;
     Ok(Build { test, app })

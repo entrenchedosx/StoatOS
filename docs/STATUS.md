@@ -13,6 +13,16 @@ accelerator run falls back to TCG because WHPX access is denied (0x80070005) in 
 session; current changes are **not verified on WHPX or physical hardware**.
 [VALIDATION.md](VALIDATION.md) records the exact configurations and evidence.
 
+## Phase 31 Mozilla NSS cryptography (20 November 2026)
+
+| Capability | Status | Evidence / limits |
+| --- | --- | --- |
+| TCP listener readiness and accept queue | WORKING, GUEST-VERIFIED | An idle listener no longer reports `POLLIN`; a listener owns four sockets on its port and queues four completed connections. `cargo xtask listentest --tcg --mem 512` (14/14) drives real host-to-guest connections through QEMU's forwarded port: idle poll 0, nonblocking `EAGAIN`, blocking accept, four pending, the fifth dropped on overflow, and a further accept after overflow |
+| Authentic Mozilla NSS freebl | WORKING, GUEST-VERIFIED | NSS 3.28.6 from the SHA-256-pinned Firefox 52.9.0esr source: 21 freebl + 3 nssutil objects, 380/127 KiB, linked with NSPR 4.35. `cargo xtask nss --tcg --mem 512`: 33 checks, `fail=0` (SHA-256/384/512 FIPS vectors, HMAC RFC 4231, AES SP 800-38A, RSA PKCS#1 verify plus tampered/wrong-digest/truncated rejection, DRBG output) |
+| Platform RNG and wall clock | WORKING, GUEST-VERIFIED | NSS's `RNG_SystemRNG` reads the kernel CSPRNG via `getrandom`; `RANDOM_INFO` reports **weak, 256 bits, no RDRAND** on QEMU's default CPU and **strong, 4352 bits, 64 RDRAND words** with `TIGEROS_QEMU_CPU=max`. RTC wall clock is plausible (2026-11-20 UTC). TLS must not be enabled on a weak boot without an explicit policy |
+| NSS certificate validation, TLS and HTTPS | NOT IMPLEMENTED | Needs softoken/PKCS#11, a certificate database, `pk11wrap`, `certdb`, `certhigh`, `cryptohi`, `pkix` and `libssl`. `cryptohi` verifies through `PK11_Verify`, so freebl cannot validate a chain. `pkcs11.c` compiles but is neither linked nor run. No trust store exists |
+| Product image | UNCHANGED | 128 MiB bootlimit 7/7; product initramfs 2 605 KiB, payload 5 867 KiB. NSS is a separate validation image and is not in the product boot |
+
 ## Audio (3.x)
 
 | Feature | Status | Evidence / limits |

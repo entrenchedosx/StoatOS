@@ -128,6 +128,27 @@ pub fn command_with_storage(
     xhci: bool,
     usb_full_speed: bool,
 ) -> Result<Command> {
+    command_full(config, machine, smp, ExtraDevices { sata_image, nvme_image, xhci, usb_full_speed, host_forward: None })
+}
+
+/// A normal command with QEMU user networking forwarding one host loopback TCP
+/// port to the same guest port, so a host client can reach a guest listener.
+pub fn command_with_forward(config: &Config, port: u16) -> Result<Command> {
+    command_full(config, None, None, ExtraDevices { host_forward: Some(port), ..ExtraDevices::default() })
+}
+
+/// Optional fixtures beyond the standard boot devices.
+#[derive(Default)]
+struct ExtraDevices<'a> {
+    sata_image: Option<&'a Path>,
+    nvme_image: Option<&'a Path>,
+    xhci: bool,
+    usb_full_speed: bool,
+    /// Host loopback TCP port forwarded to the same guest port.
+    host_forward: Option<u16>,
+}
+
+fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra: ExtraDevices<'_>) -> Result<Command> {
     let qemu = find_qemu()?;
     let fw = find_firmware(&qemu)?;
     let build = util::build_dir();
@@ -157,6 +178,14 @@ pub fn command_with_storage(
         .or_else(|| std::env::var("TIGEROS_QEMU_SMP").ok().filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| "1".into());
     cmd.args(["-name", "TigerOS", "-machine", &machine, "-smp", &smp]);
+    // A few validation runs need a CPU model with RDRAND so the kernel's
+    // entropy report can be checked as strong instead of jitter-only. The
+    // default model is left untouched for every other scenario.
+    if let Ok(cpu) = std::env::var("TIGEROS_QEMU_CPU")
+        && !cpu.trim().is_empty()
+    {
+        cmd.args(["-cpu", &cpu]);
+    }
     cmd.arg("-m").arg(format!("{}M", config.memory_mib));
     // The audio test attaches an emulated AC'97 codec whose output is recorded
     // to a WAV file, which is how real samples are proven to leave the guest.
@@ -193,30 +222,36 @@ pub fn command_with_storage(
     crate::image::ensure_data_image(&config.data_image)?;
     cmd.arg("-drive").arg(format!("if=none,id=data,format=raw,cache=writeback,file={}", config.data_image.display()));
     cmd.args(["-device", "virtio-blk-pci,drive=data,disable-modern=on,serial=TIGERDATA"]);
-    if let Some(path) = sata_image {
+    if let Some(path) = extra.sata_image {
         // q35 exposes the ICH9 AHCI controller; ide-hd is the SATA disk model
         // on that controller. This is a disposable raw fixture for the guest's
         // read-only AHCI driver, never a host block device.
         cmd.arg("-drive").arg(format!("if=none,id=sata0,format=raw,file={}", path.display()));
         cmd.args(["-device", "ide-hd,drive=sata0,bus=ide.0"]);
     }
-    if let Some(path) = nvme_image {
+    if let Some(path) = extra.nvme_image {
         cmd.arg("-drive").arg(format!("if=none,id=nvme0,format=raw,file={}", path.display()));
         cmd.args(["-device", "nvme,drive=nvme0,serial=TIGERNVME"]);
     }
-    if xhci {
+    if extra.xhci {
         // A modern xHCI controller with one USB keyboard and one USB mouse.
         // Bind the keyboard to QEMU's VGA console so `input-send-event` with
         // `device=video0` reaches the USB device instead of the legacy PS/2
         // keyboard handler. This is test-harness input routing only; the guest
         // still receives ordinary USB HID reports.
         cmd.args(["-device", "qemu-xhci,id=xhci"]);
-        let version = if usb_full_speed { ",usb_version=1" } else { "" };
+        let version = if extra.usb_full_speed { ",usb_version=1" } else { "" };
         cmd.args(["-device", &format!("usb-kbd,bus=xhci.0,id=usbkbd,display=video0{version}")]);
         cmd.args(["-device", &format!("usb-mouse,bus=xhci.0,id=usbmouse{version}")]);
     }
     if config.network {
-        cmd.args(["-netdev", "user,id=net0"]);
+        // Inbound fixtures need a host-to-guest TCP route. QEMU user networking
+        // forwards one host loopback port to the same guest port; the value is
+        // explicit so no other scenario's network topology changes.
+        match extra.host_forward {
+            Some(port) => cmd.args(["-netdev", &format!("user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:{port}")]),
+            None => cmd.args(["-netdev", "user,id=net0"]),
+        };
         // The kernel drives the legacy virtio 1.0 transport; QEMU's modern-only
         // device uses a different register layout and is rejected at probe.
         cmd.args(["-device", "virtio-net-pci,netdev=net0,disable-modern=on"]);

@@ -2069,3 +2069,30 @@ The `ctest` rerun followed the `tiger_text_test.c` build fix, and the second
 rerun followed the C runner's ABI and NSPR-summary expectations. Earlier failing
 logs are retained under `build/ctest-failed-*/`. `interactions`, `ux`,
 `audiotest`, `hardware`, `smp` and `disk-fault` were not rerun.
+
+## Phase 31 Mozilla NSS and TCP listener (20 November 2026)
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask lint` | clean | `build/phase31/lint.log` |
+| `cargo test --workspace --exclude tiger-kernel` | 609 passed, 0 failed | `build/phase31/host-tests.log` |
+| `cargo xtask ctest --tcg --mem 1024` | 67/67, two boots | `build/phase31/ctest.log` |
+| `cargo xtask nspr --tcg --mem 512` | `pass=64 fail=0` + `pass=18 fail=0`, 3 host requests | `build/phase31/nspr.log` |
+| `cargo xtask nettest --tcg --mem 512` | 8/8 | `build/phase31/nettest.log` |
+| `cargo xtask dnstest --tcg --mem 512` | 29/29 | `build/phase31/dnstest.log` |
+| `cargo xtask listentest --tcg --mem 512` | 14/14: idle listener not readable, `EAGAIN`, blocking accept of a host connection, four pending, fifth dropped on overflow, later accept still works | `build/phase31/listentest.log`, `build/listentest/` |
+| `cargo xtask nss --tcg --mem 512` | 33 checks, `SUMMARY fail=0` | `build/nss/serial.log`, `build/nss/result.txt` |
+| `TIGEROS_QEMU_CPU=max cargo xtask nss --tcg --mem 512` | 33 checks, `fail=0`; entropy report `strong`, 4352 bits, 64 RDRAND words | `build/nss/` (rerun overwrites the default-CPU log) |
+| `cargo xtask firefox-foundation --tcg --mem 1024` | 24/24 | `build/phase31/ff-foundation.log` |
+| `cargo xtask firefox-runtime --tcg --mem 1024` | 144/144 | `build/phase31/ff-runtime.log` |
+| `cargo xtask smoke02 --tcg --mem 1024` | 150/150 | `build/phase31/smoke02.log` |
+| `cargo xtask bootlimit --tcg` | 7/7; product initramfs 2 605 KiB, payload 5 867 KiB, 128 MiB boot | `build/phase31/bootlimit.log` |
+
+The listener change is confined to TCP readiness and the accept queue; the
+NSS work is a separate static validation image. `apps`, `typography`,
+`notes-text`, `notes-package`, `gui-fault`, `interactions`, `ux`, `audiotest`,
+`hardware`, `smp` and `disk-fault` were not rerun: the changed paths are the
+socket layer and the Mozilla port, which `nettest`, `dnstest`, `listentest`,
+`nspr` and `smoke02` exercise, and no interrupt, scheduler or packaging path
+was modified. The committed kernel change was also compiled on its own (without
+the pre-existing uncommitted socket-allocation hunks) before commit.

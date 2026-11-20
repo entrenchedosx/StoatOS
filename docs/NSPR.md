@@ -187,7 +187,7 @@ error; `UNVERIFIED` means the code is built but no test covers it.
 | Filesystem metadata | `PR_GetFileInfo`, `PR_Delete` | GUEST-VERIFIED | `_PR_STAT_HAS_ST_ATIM` |
 | Directories | `PR_OpenDir`/`PR_ReadDir`/`PR_CloseDir` | UNVERIFIED | built, not exercised |
 | TCP client | `PR_Connect`/`PR_Send`/`PR_Recv` | GUEST-VERIFIED | through the kernel's virtio-net + TCP stack |
-| TCP server | `PR_Bind`/`PR_Listen`/`PR_GetSockName`/`PR_Accept` | PARTIAL | bind/listen/sockname verified; an empty backlog reports `PR_WOULD_BLOCK_ERROR`. No inbound host path exists in this fixture (`-netdev user` without `hostfwd`), so no connection has been accepted. The kernel's `poll` also reports a listener readable with an empty backlog, so a *blocking* accept would spin; see §5.2 |
+| TCP server | `PR_Bind`/`PR_Listen`/`PR_GetSockName`/`PR_Accept` | PARTIAL | bind/listen/sockname verified; an empty backlog reports `PR_WOULD_BLOCK_ERROR`. The listener-readiness defect is fixed and real host-to-guest accepts are verified by `cargo xtask listentest` (14/14), but NSPR's own fixture still has no inbound host path, so blocking `PR_Accept` is not exercised here; see §5.2 |
 | Nonblocking connect | `PR_SockOpt_Nonblocking`, `PR_Poll`, `PR_ConnectContinue` | GUEST-VERIFIED | |
 | UDP | `PR_NewUDPSocket`/`PR_SendTo`/`PR_RecvFrom` | GUEST-VERIFIED | round trip through a host echo server |
 | DNS | `PR_GetHostByName`/`PR_EnumerateHostEnt` | GUEST-VERIFIED | IPv4 A records only |
@@ -234,17 +234,17 @@ NSPR quirks. Both are now implemented and guest-verified.
    `PR_NOT_CONNECTED_ERROR`. `net::udp_send` now binds the smoltcp socket
    implicitly, which is what the API always promised.
 
-Two remaining platform limits are recorded rather than worked around:
+One remaining platform limit is recorded rather than worked around:
 
-* **Listener readiness.** `net::ready` sets `POLLIN` for a TCP listener
-  unconditionally, so `poll()` reports an idle listener readable. NSPR's
-  blocking accept therefore cannot be tested honestly and a blocking accept
-  loop would spin. The exact missing primitive is a pending-connection
-  readiness flag from the TCP stack; the port uses the nonblocking accept the
-  API supports.
 * **`PR_SYNC` / `O_SYNC`.** TigerOS's `open` refuses `O_SYNC` (durability is
   `fsync`/`msync`), so NSPR's `PR_SYNC` flag fails as documented. NSPR's other
   open flags map directly.
+
+Phase 31 fixed the listener-readiness defect this section used to record:
+`net::ready` no longer reports an idle listener readable, a listener queues up
+to four completed connections, and `cargo xtask listentest` drives real inbound
+connections through QEMU's forwarded port. NSPR's blocking `PR_Accept` uses that
+same path but its own suite still does not establish an inbound connection.
 
 ## 6. Failure paths and safety
 

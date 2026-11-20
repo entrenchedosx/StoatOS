@@ -143,8 +143,11 @@ replies of flows the guest opened, so the fixture cannot inject one); that check
 - HTTP only. TLS/HTTPS, certificate validation and a Wi-Fi manager are not
   implemented; the network indicator never claims Wi-Fi.
 - `poll` covers sockets; it does not wait on pipes or console descriptors.
-- `listen` accepts a backlog argument but uses the fixed socket table as the
-  bound; there is no separate accept queue beyond smoltcp's listener.
+- A listener owns four sockets on its local port and an accept queue of four
+  completed connections. A socket is readable only when that queue is
+  non-empty; an idle listener no longer reports `POLLIN`. The backlog argument
+  to `listen` is accepted but not used to size the queue, and a connection that
+  completes when the queue is full is dropped.
 - Networking is verified on one virtual CPU with TCG. SMP and bare-metal
   networking are not claimed.
 - No persistent network configuration is written by the OS; a reboot obtains a

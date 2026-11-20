@@ -32,6 +32,13 @@ use tiger_protocol::abi::errno::*;
 
 const MAX_SOCKETS: usize = 32;
 const TCP_BUFFER: usize = 8 * 1024;
+/// Listening sockets owned by one listener, and therefore the number of
+/// connections that can finish their handshake before the application calls
+/// `accept`. smoltcp completes one handshake per listening socket, so the
+/// depth comes from owning several sockets on the same local port (which
+/// smoltcp explicitly supports for acceptor loops) rather than from a private
+/// imitation of its state machine.
+const TCP_BACKLOG: usize = 4;
 const UDP_METADATA: usize = 8;
 const UDP_PAYLOAD: usize = 8 * 1536;
 const ICMP_METADATA: usize = 8;
@@ -174,6 +181,14 @@ enum SocketState {
     Closed,
 }
 
+/// A connection the stack finished accepting but the application has not
+/// taken with `accept` yet.
+#[derive(Clone, Copy)]
+struct PendingAccept {
+    handle: SocketHandle,
+    peer: IpEndpoint,
+}
+
 struct SocketEntry {
     kind: SocketKind,
     handle: SocketHandle,
@@ -185,6 +200,32 @@ struct SocketEntry {
     rx_timeout_ms: u64,
     tx_timeout_ms: u64,
     error: i64,
+    /// Additional sockets listening on `local_port`. `handle` is the first of
+    /// `TCP_BACKLOG` listeners; the rest are here. They only exist for a
+    /// listening TCP entry.
+    spares: [Option<SocketHandle>; TCP_BACKLOG - 1],
+    /// Completed connections waiting for `accept`, oldest first. A listener is
+    /// readable exactly when this queue is non-empty; LISTEN alone is not
+    /// readiness.
+    pending: [Option<PendingAccept>; TCP_BACKLOG],
+}
+
+/// A fresh socket listening on `port`, used for the primary listener, its
+/// spares, and the replacement that takes over a slot whose handshake
+/// completed.
+fn listen_socket(port: u16) -> Result<tcp::Socket<'static>, i64> {
+    // Allocated here rather than through the shared socket constructor so the
+    // listener path depends only on its own buffers, never on the placeholder
+    // socket an entry is created with.
+    let mut receive = Vec::new();
+    receive.try_reserve_exact(TCP_BUFFER).map_err(|_| ENOMEM)?;
+    receive.resize(TCP_BUFFER, 0);
+    let mut transmit = Vec::new();
+    transmit.try_reserve_exact(TCP_BUFFER).map_err(|_| ENOMEM)?;
+    transmit.resize(TCP_BUFFER, 0);
+    let mut socket = tcp::Socket::new(tcp::SocketBuffer::new(receive), tcp::SocketBuffer::new(transmit));
+    socket.listen(port).map_err(|_| EADDRINUSE)?;
+    Ok(socket)
 }
 
 struct ConfigState {
@@ -455,14 +496,90 @@ impl Network {
         self.link_up = self.device.link_up();
         self.dhcp_tick();
         let dns = self.dns_tick();
-        self.refresh_states();
+        let accepted = self.refresh_states();
         let after = virtio_net::stats();
-        result == PollResult::SocketStateChanged || dns || before.rx_frames != after.rx_frames || before.tx_frames != after.tx_frames
+        result == PollResult::SocketStateChanged
+            || dns
+            || accepted
+            || before.rx_frames != after.rx_frames
+            || before.tx_frames != after.tx_frames
     }
 
-    fn refresh_states(&mut self) {
+    /// Reconciles kernel entries with smoltcp's states. Returns true when a
+    /// listening entry gained a connection the application can accept, which
+    /// is what wakes a task blocked in `accept`.
+    fn refresh_states(&mut self) -> bool {
+        let mut accept_ready = false;
         for entry in self.entries.iter_mut().flatten() {
             if entry.kind != SocketKind::Tcp {
+                continue;
+            }
+            if entry.state == SocketState::Listening {
+                let mut completed = false;
+                // Every listening socket on this port may complete one
+                // handshake. Move completed ones onto the accept queue and
+                // put a fresh listener in their place, so the port keeps
+                // accepting while the application drains the queue.
+                for slot in 0..TCP_BACKLOG {
+                    let handle = if slot == 0 {
+                        entry.handle
+                    } else {
+                        match entry.spares[slot - 1] {
+                            Some(handle) => handle,
+                            None => continue,
+                        }
+                    };
+                    let state = self.sockets.get_mut::<tcp::Socket>(handle).state();
+                    if state == tcp::State::Closed {
+                        let _ = self.sockets.remove(handle);
+                        if slot == 0 {
+                            entry.state = SocketState::Closed;
+                            break;
+                        }
+                        entry.spares[slot - 1] = match listen_socket(entry.local_port) {
+                            Ok(replacement) => Some(self.sockets.add(replacement)),
+                            Err(_) => None,
+                        };
+                        completed = true;
+                        continue;
+                    }
+                    if state != tcp::State::Established {
+                        continue;
+                    }
+                    let peer = self.sockets.get_mut::<tcp::Socket>(handle).remote_endpoint();
+                    let Some(peer) = peer else { continue };
+                    let queued = if let Some(free) = entry.pending.iter_mut().find(|slot| slot.is_none()) {
+                        *free = Some(PendingAccept { handle, peer });
+                        true
+                    } else {
+                        // The backlog is full: the handshake completed but the
+                        // application has not drained the queue. Drop this
+                        // connection exactly as an overflowing listen queue
+                        // does, and keep the listener available.
+                        let _ = self.sockets.remove(handle);
+                        false
+                    };
+                    let replacement = match listen_socket(entry.local_port) {
+                        Ok(replacement) => self.sockets.add(replacement),
+                        Err(_) => {
+                            if slot == 0 {
+                                entry.state = SocketState::Closed;
+                                break;
+                            }
+                            entry.spares[slot - 1] = None;
+                            continue;
+                        }
+                    };
+                    if slot == 0 {
+                        entry.handle = replacement;
+                    } else {
+                        entry.spares[slot - 1] = Some(replacement);
+                    }
+                    completed |= queued;
+                }
+                // Do not return here: other listeners in the same tick may
+                // also have connections waiting to be queued.
+                accept_ready |= completed;
                 continue;
             }
             let state = {
@@ -485,12 +602,10 @@ impl Network {
                         entry.error = ECONNRESET;
                     }
                 }
-                (SocketState::Listening, tcp::State::Established | tcp::State::SynReceived) => {}
-                (SocketState::Listening, tcp::State::Listen) => {}
-                (SocketState::Listening, tcp::State::Closed) => entry.state = SocketState::Closed,
                 _ => {}
             }
         }
+        accept_ready
     }
 
     /// Reports and clears the socket's pending error, the value `SO_ERROR`
@@ -540,6 +655,8 @@ impl Network {
             rx_timeout_ms: 0,
             tx_timeout_ms: 0,
             error: 0,
+            spares: [None; TCP_BACKLOG - 1],
+            pending: [None; TCP_BACKLOG],
         });
         Ok((self.generations[index] << 8) | index as u32)
     }
@@ -549,6 +666,12 @@ impl Network {
             && let Some(entry) = self.entries[index].take()
         {
             let _ = self.sockets.remove(entry.handle);
+            for handle in entry.spares.into_iter().flatten() {
+                let _ = self.sockets.remove(handle);
+            }
+            for connection in entry.pending.into_iter().flatten() {
+                let _ = self.sockets.remove(connection.handle);
+            }
         }
     }
 
@@ -679,20 +802,35 @@ impl Network {
             return Err(EINVAL);
         }
         let port = if port == 0 { self.ephemeral_port() } else { port };
-        {
-            let socket = self.sockets.get_mut::<tcp::Socket>(handle);
-            socket.listen(port).map_err(|_| EADDRINUSE)?;
+        // Prepare every listener before touching the entry so a partial
+        // failure (ENOMEM, port already taken) leaves the old socket in place.
+        let mut prepared = Vec::new();
+        prepared.try_reserve_exact(TCP_BACKLOG).map_err(|_| ENOMEM)?;
+        for _ in 0..TCP_BACKLOG {
+            prepared.push(listen_socket(port)?);
         }
+        let mut prepared = prepared.into_iter();
+        let primary = self.sockets.add(prepared.next().ok_or(ENOMEM)?);
+        let mut spares = [None; TCP_BACKLOG - 1];
+        for slot in spares.iter_mut() {
+            *slot = Some(self.sockets.add(prepared.next().ok_or(ENOMEM)?));
+        }
+        // The entry's original socket was only a placeholder; it never bound
+        // or listened, so it is released here instead of leaking in the set.
+        let _ = self.sockets.remove(handle);
         let entry = self.entry(id)?;
+        entry.handle = primary;
+        entry.spares = spares;
+        entry.pending = [None; TCP_BACKLOG];
         entry.local_port = port;
         entry.state = SocketState::Listening;
         Ok(())
     }
 
     fn accept(&mut self, id: u32) -> Result<Option<u32>, i64> {
-        let (kind, listener_handle, local_port, state) = {
+        let (kind, local_port, state) = {
             let entry = self.entry(id)?;
-            (entry.kind, entry.handle, entry.local_port, entry.state)
+            (entry.kind, entry.local_port, entry.state)
         };
         if kind != SocketKind::Tcp {
             return Err(EOPNOTSUPP);
@@ -700,32 +838,37 @@ impl Network {
         if state != SocketState::Listening {
             return Err(EINVAL);
         }
-        let accepted = {
-            let socket = self.sockets.get_mut::<tcp::Socket>(listener_handle);
-            if socket.state() == tcp::State::Established { socket.remote_endpoint() } else { None }
-        };
-        let Some(remote) = accepted else { return Ok(None) };
+        // Refuse before removing a queued connection, so a full descriptor
+        // table cannot silently discard an established connection.
         let Some(index) = self.entries.iter().position(Option::is_none) else { return Err(EMFILE) };
-        // A fresh listening socket takes over the listener entry; the old
-        // socket, now Established, is handed to the new connection entry. This
-        // avoids moving sockets in and out of the SocketSet.
-        let mut listener = tcp::Socket::new(tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]));
-        listener.listen(local_port).map_err(|_| EADDRINUSE)?;
-        let new_listener = self.sockets.add(listener);
+        let connection = {
+            let entry = self.entry(id)?;
+            let mut taken = None;
+            for slot in entry.pending.iter_mut() {
+                if slot.is_some() {
+                    taken = slot.take();
+                    break;
+                }
+            }
+            taken
+        };
+        let Some(connection) = connection else { return Ok(None) };
         self.generations[index] = tiger_protocol::abi::net::next_socket_generation(self.generations[index]);
         let new_id = (self.generations[index] << 8) | index as u32;
         self.entries[index] = Some(SocketEntry {
             kind: SocketKind::Tcp,
-            handle: listener_handle,
+            handle: connection.handle,
             state: SocketState::Connected,
             local_port,
-            peer: Some(remote),
-            connected_peer: Some(remote),
+            peer: Some(connection.peer),
+            connected_peer: Some(connection.peer),
             rx_timeout_ms: 0,
             tx_timeout_ms: 0,
             error: 0,
+            spares: [None; TCP_BACKLOG - 1],
+            pending: [None; TCP_BACKLOG],
         });
-        self.entry(id)?.handle = new_listener;
+        // One queue slot just freed: poll so the listener can take another.
         let _ = self.tick();
         Ok(Some(new_id))
     }
@@ -961,22 +1104,32 @@ impl Network {
     }
 
     fn ready(&mut self, id: u32, events: i16) -> Result<i16, i64> {
-        let (kind, handle) = {
+        let (kind, handle, state, has_pending) = {
             let entry = self.entry(id)?;
-            (entry.kind, entry.handle)
+            (entry.kind, entry.handle, entry.state, entry.pending.iter().any(Option::is_some))
         };
         let mut revents = 0i16;
         match kind {
             SocketKind::Tcp => {
-                let socket = self.sockets.get_mut::<tcp::Socket>(handle);
-                if socket.recv_queue() > 0 || !socket.may_recv() {
-                    revents |= 1; // POLLIN
-                }
-                if socket.may_send() {
-                    revents |= 4; // POLLOUT
-                }
-                if matches!(socket.state(), tcp::State::Closed) {
-                    revents |= 16; // POLLHUP
+                if state == SocketState::Listening {
+                    // A listener becomes readable when a connection is waiting
+                    // to be accepted. Reporting POLLIN merely because the
+                    // socket is in LISTEN made an idle listener look readable
+                    // and sent accept() down the wrong branch.
+                    if has_pending {
+                        revents |= 1; // POLLIN
+                    }
+                } else {
+                    let socket = self.sockets.get_mut::<tcp::Socket>(handle);
+                    if socket.recv_queue() > 0 || !socket.may_recv() {
+                        revents |= 1; // POLLIN
+                    }
+                    if socket.may_send() {
+                        revents |= 4; // POLLOUT
+                    }
+                    if matches!(socket.state(), tcp::State::Closed) {
+                        revents |= 16; // POLLHUP
+                    }
                 }
             }
             SocketKind::Udp => {
