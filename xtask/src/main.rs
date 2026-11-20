@@ -22,6 +22,7 @@ mod nettest;
 mod notespackage;
 mod nspr;
 mod nss;
+mod nssstack;
 mod prune;
 mod qemu;
 mod rtsuite;
@@ -88,6 +89,7 @@ COMMANDS:
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nss         Build Mozilla NSS 3.28.6 freebl/util and run guest KATs (--build-only)
+    pkcs11      Build authentic NSS softoken and run a guest PKCS#11 session (--build-only)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
     listentest  Boot with a forwarded port and drive real inbound guest accepts
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
@@ -287,6 +289,7 @@ fn real_main() -> Result<()> {
         }
         "nspr" => nspr::run(&nspr::Options { tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) }),
         "nss" => nss::run(&nss::Options { tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512), build_only: opts.nss_build_only }),
+        "pkcs11" => nssstack::run(&nssstack::Options { tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512), build_only: opts.nss_build_only }),
         "ctest" => ctest::run(&ctest::Options {
             release: opts.release,
             tcg: opts.tcg,
