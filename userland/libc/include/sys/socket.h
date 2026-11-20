@@ -127,8 +127,9 @@ int shutdown(int fd, int how);
 int getsockname(int fd, struct sockaddr *address, socklen_t *length);
 int getpeername(int fd, struct sockaddr *address, socklen_t *length);
 int setsockopt(int fd, int level, int option, const void *value, socklen_t length);
-/* The kernel does not expose getsockopt. Calling it reports ENOPROTOOPT; it
- * never invents SO_ERROR success for a connection that may have failed. */
+/* ABI 1.19: `SO_ERROR` reports and clears the socket's pending error, the
+ * report a portable runtime reads to complete a nonblocking connect. Other
+ * options report EOPNOTSUPP rather than an invented value. */
 int getsockopt(int fd, int level, int option, void *value, socklen_t *length);
 
 

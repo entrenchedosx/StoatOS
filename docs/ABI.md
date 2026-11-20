@@ -1,7 +1,9 @@
-# TigerOS userspace ABI 1.18
+# TigerOS userspace ABI 1.19
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 19** adds call 127, `GETSOCKOPT`, with feature bit 28
+(`SOCKET_OPTIONS`); see [ABI 1.19](#abi-119-getsockopt) below.
 **Minor version 18** adds calls 124-126, `TIMERFD_CREATE`, `TIMERFD_SETTIME` and
 `TIMERFD_GETTIME`, with feature bit 27 (`TIMERS`); see
 [ABI 1.18](#abi-118-timer-descriptors) below.
@@ -1217,6 +1219,31 @@ placement is possible; the libc `mremap()` returns `MAP_FAILED` for either.
 The guest test `mremaptest` checks in-place growth, shrink, a move that keeps
 contents, `MREMAP_FIXED`, refusal without `MAYMOVE`, refusal of a shared
 mapping, and that a failed call leaves the original mapping intact.
+
+## ABI 1.19: getsockopt
+
+ABI minor version 19 adds call 127, `GETSOCKOPT`. It exists because a portable
+runtime cannot finish a nonblocking connect without `SO_ERROR`: after `poll`
+reports a connecting socket writable, the runtime asks the socket whether the
+connect succeeded or failed. Before this call the libc reported `ENOPROTOOPT`,
+so genuine Mozilla NSPR treated every completed connect as a failure.
+
+| Call | Number | Arguments | Result |
+| --- | ---: | --- | --- |
+| `GETSOCKOPT` | 127 | `fd`, `level`, `option`, `value*` | 0, writing a 4-byte `int`; `EOPNOTSUPP` for any option except `SO_ERROR` |
+
+The fourth argument is the value buffer. The libc wrapper checks the caller's
+`socklen_t` capacity (at least 4 bytes), passes the pointer, and updates the
+length to 4. `level` must be `SOL_SOCKET` and `option` must be `SO_ERROR`
+(0x1007); anything else reports `EOPNOTSUPP` rather than an invented value.
+`SO_ERROR` returns the socket's pending error — a refused or reset connect, or
+zero — and clears it, so a second call reports zero. A connecting socket has no
+error until it fails. `SETSOCKOPT` with `SO_ERROR` remains `EINVAL`: POSIX does
+not define setting the error.
+
+The guest test `c-nsprtest` checks the blocking connect, the nonblocking
+`PR_Connect` → `PR_Poll` → `PR_ConnectContinue` sequence and a refused
+connection, all through NSPR's own use of this call.
 
 ## ABI 1.18: timer descriptors
 

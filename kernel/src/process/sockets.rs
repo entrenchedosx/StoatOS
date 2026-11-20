@@ -448,6 +448,25 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
                 _ => Err(EOPNOTSUPP),
             }
         }
+        sys::GETSOCKOPT => {
+            let (id, _) = socket_id(s, leader, a[0])?;
+            let (level, option) = (a[1], a[2]);
+            if level != SOL_SOCKET {
+                return Err(EOPNOTSUPP);
+            }
+            match option {
+                // POSIX: report and clear the socket's pending error. NSPR (and
+                // every other portable runtime) reads this to finish a
+                // nonblocking connect; without it a successful connect looks
+                // like a failure.
+                SO_ERROR => {
+                    let error = crate::net::take_error(id)?;
+                    user_output(s, a[3], 4, &(error as i32).to_le_bytes())?;
+                    Ok(0)
+                }
+                _ => Err(EOPNOTSUPP),
+            }
+        }
         sys::POLL => poll(s, i, leader, flow, a),
         sys::SENDMSG => sendmsg(s, i, leader, flow, a),
         sys::RECVMSG => recvmsg(s, i, leader, flow, a),

@@ -48,6 +48,14 @@ Numbers 73–88 are documented in `crates/tiger-protocol/src/abi.rs` and
 | `poll` | 86 | up to 32 socket descriptors |
 | `resolve` | 87 | A-record lookup, four-byte result |
 | `net_info` | 88 | human-readable interface and counter report |
+| `getsockopt` | 127 | ABI 1.19: `SO_ERROR` reports and clears the pending socket error |
+
+`GETSOCKOPT` (127, ABI 1.19) exists because a portable runtime cannot finish a
+nonblocking connect without `SO_ERROR`: Mozilla NSPR polls a connecting socket,
+then asks `getsockopt(SO_ERROR)` whether the connect succeeded. Only
+`SOL_SOCKET`/`SO_ERROR` is implemented; every other option reports
+`EOPNOTSUPP` instead of a fabricated value. `SETSOCKOPT` with `SO_ERROR` stays
+`EINVAL`, as POSIX defines no such set. See `docs/ABI.md`.
 
 The trap carries four arguments, so the kernel form of `sendto` and `recvfrom`
 is `(fd, buffer, length, sockaddr_in*)`; the libc wrapper rejects unsupported
@@ -67,6 +75,7 @@ continuation. Nonblocking descriptors return `EAGAIN`/`EINPROGRESS`.
   the body to stdout or a VFS file and prints status, length and FNV-1a hash.
 - `nettest` — automated guest-side ICMP, DNS and HTTP checks used by
   `cargo xtask nettest`.
+- Mozilla NSPR's own TCP/UDP/DNS code runs over this stack; see `docs/NSPR.md`.
 
 The C library adds `<sys/socket.h>`, `<netinet/in.h>`, `<arpa/inet.h>`,
 `<netdb.h>` and `<poll.h>`. `gethostbyname` is the intentionally limited,

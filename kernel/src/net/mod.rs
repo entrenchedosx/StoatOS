@@ -493,6 +493,16 @@ impl Network {
         }
     }
 
+    /// Reports and clears the socket's pending error, the value `SO_ERROR`
+    /// returns. A connecting socket has no error until it fails; an established
+    /// one has none until its peer resets it.
+    fn take_error(&mut self, id: u32) -> Result<i64, i64> {
+        let entry = self.entry(id)?;
+        let error = entry.error;
+        entry.error = 0;
+        Ok(error)
+    }
+
     fn slot_of(&self, id: u32) -> Option<usize> {
         let index = (id & 0xff) as usize;
         let generation = id >> 8;
@@ -818,8 +828,12 @@ impl Network {
         let port = if local_port == 0 { self.ephemeral_port() } else { local_port };
         let (result, must_poll) = {
             let socket = self.sockets.get_mut::<udp::Socket>(handle);
-            if !socket.is_open() {
-                (Err(ENOTCONN), false)
+            // POSIX: `sendto` on an unbound datagram socket assigns an
+            // ephemeral local port first. smoltcp's `is_open()` is false until
+            // `bind`, so an unbound socket used to report ENOTCONN for every
+            // datagram — which a portable runtime reads as "not connected".
+            if !socket.is_open() && socket.bind(IpListenEndpoint { addr: None, port }).is_err() {
+                (Err(EADDRINUSE), false)
             } else {
                 match socket.send_slice(data, target) {
                     Ok(()) => (Ok(data.len()), true),
@@ -1380,6 +1394,11 @@ pub fn timeout(id: u32) -> Result<(u64, u64), i64> {
 
 pub fn ready(id: u32, events: i16) -> Result<i16, i64> {
     with(|network| network.ready(id, events)).ok_or_else(no_interface)?
+}
+
+/// `SO_ERROR`: the socket's pending error, cleared by the read.
+pub fn take_error(id: u32) -> Result<i64, i64> {
+    with(|network| network.take_error(id)).ok_or_else(no_interface)?
 }
 
 pub fn resolve(name: &str) -> Result<[u8; 4], i64> {

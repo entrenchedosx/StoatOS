@@ -139,6 +139,7 @@ struct tiger_recvfrom2 {
 #define TIGER_SYS_TIMERFD_CREATE 124
 #define TIGER_SYS_TIMERFD_SETTIME 125
 #define TIGER_SYS_TIMERFD_GETTIME 126
+#define TIGER_SYS_GETSOCKOPT 127
 
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */
