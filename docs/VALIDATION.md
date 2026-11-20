@@ -1951,3 +1951,95 @@ not a host rendering or a bitmap-font mock. Details and limits are in
   deterministic negative tests, not coverage-guided fuzzing.
 * Physical hardware, general SMP and the remaining TIG-SEC-002 cases. CPU-0
   containment is unchanged.
+
+## Phase 30 Mozilla NSPR execution and packaged Notes (20 November 2026)
+
+Phase 30's acceptance is Mozilla's own code running in the guest, not a host
+build. The port is documented in [NSPR.md](NSPR.md); this section records how it
+was proved.
+
+### NSPR 4.35 guest execution
+
+`cargo xtask nspr --tcg --mem 512` builds the 71-object `libnspr4.a` from the
+SHA-256-verified upstream tarball, boots a 512 MiB validation image with two
+NSPR programs and two host fixtures, and requires both guest summaries to be
+`fail=0`.
+
+| Result | Evidence |
+| --- | --- |
+| `nspr: SUMMARY pass=64 fail=0` | `build/nspr/serial.log`, `build/nspr/result.txt` |
+| `nsprmoz: SUMMARY pass=18 fail=0` | same, from the integrated application started by `fork`/`execve`/`waitpid` |
+| 3 host HTTP requests served | fixture counter recorded in `result.txt` |
+| kernel log `process: exit pid=16 c-nsprmoz status=0` | serial log |
+
+The unit test covers runtime init and version, system name and architecture,
+page size and processor count, monotonic time, `PR_Sleep`, `PR_Poll` timeouts,
+alarms (create, arm, fire, cancel, destroy), locks, four concurrent and forty
+reused threads, thread-private storage, condvars with signal and with timeout,
+file open/write/seek/read/close/stat/delete, pipes and poll readability, error
+mapping, `PR_Malloc` round trips, TCP connect/send/receive/close, nonblocking
+connect with `PR_Poll` and `PR_ConnectContinue`, a refused connection, listener
+bind/listen/sockname and a nonblocking accept on an empty backlog, UDP echo with
+peer verification, DNS resolution and enumeration, descriptor exhaustion and
+recovery, and thread exhaustion, shutdown and recovery.
+
+The integrated program (`userland/ports/nspr/nsprmoz.c`) reads
+`/usr/share/tiger/nspr-mozilla.conf`, starts a worker that writes its own file,
+waits on a condvar with a timeout, connects to the host, exchanges an HTTP
+request and response, joins the worker, writes a report file, seeks and reads it
+back, and exits with `PR_ProcessExit`.
+
+### Shaped Notes package acceptance
+
+`cargo xtask notes-package --tcg --mem 1024` installs the real 1 941 KiB
+`tiger.notes.text-1.0.0.tapp` with the package manager, launches it by name,
+opens the package's own `share/typography.txt`, lays it out with ICU bidi and
+the package's font faces, edits with undo and redo, saves 413 bytes into the
+package directory, closes, restarts, reopens the saved document byte-for-byte,
+and uninstalls. **29 checks, 0 failed.** The check that the window was really
+drawn compares framebuffer pixels (139 231 changed) and the harness writes four
+screenshots to `build/notes-package/screenshots/`.
+
+### First failures and fixes
+
+1. **`PR_Connect` failed with `PR_INVALID_ARGUMENT_ERROR` (-5987).** NSPR's
+   `_MD_unix_get_nonblocking_connect_error` reads `getsockopt(SO_ERROR)` after a
+   connect completes. TigerOS had no `GETSOCKOPT`, and the libc returned
+   `ENOPROTOOPT`, which NSPR translated into an invalid argument. ABI 1.19 adds
+   call 127 with `SO_ERROR` (report and clear) and feature bit 28.
+2. **The new call still failed with `PR_NOT_IMPLEMENTED_ERROR` (-5992).** The
+   ABI crate and libc had it, but `process.rs` did not route 127 to the socket
+   dispatcher, so the kernel returned the unknown-call error. Routing it fixed
+   the blocking connect and `PR_ConnectContinue` together.
+3. **`PR_SendTo` failed with `PR_NOT_CONNECTED_ERROR` (-5978).** POSIX assigns an
+   ephemeral port to the first datagram from an unbound UDP socket; the kernel
+   required an explicit `bind` and returned `ENOTCONN`. `net::udp_send` now
+   binds the smoltcp socket implicitly.
+4. **`tcp-nonblocking-exchange` failed with `sent=74 got=-1` while the fixture
+   had served three requests.** NSPR reports `PR_WOULD_BLOCK_ERROR` immediately
+   on a nonblocking descriptor instead of waiting out the timeout, so the check
+   now polls for readability first — the real API contract, not a relaxed test.
+5. **`ctest` failed to compile `userland/programs/tiger_text_test.c`**
+   (`tiger_text.h` not found). It is the typography gate's program and needs the
+   text port's include path; the generic C builder now excludes it, exactly as
+   it already excluded `fontdemo` and `tiger_text`.
+
+### New native interfaces
+
+| Interface | Change | Verified by |
+| --- | --- | --- |
+| `GETSOCKOPT` (ABI 1.19, call 127) | `SO_ERROR` reports and clears the pending socket error; any other option is `EOPNOTSUPP` | NSPR blocking connect, nonblocking connect, refused connect |
+| UDP implicit bind | `sendto` on an unbound datagram socket assigns an ephemeral port | NSPR UDP echo round trip |
+
+### Not verified in this phase
+
+* No accepted TCP connection: the fixture has no inbound host path, so
+  `PR_Accept` is verified only for the empty-backlog case. A blocking accept is
+  not claimed because `poll` reports an idle listener readable.
+* NSS, XPCOM, Gecko and Firefox execution. NSPR is their prerequisite, not their
+  equivalent, and no stub was added to suggest otherwise.
+* `PR_Shm*`, `PR_LoadLibrary`, IPv6, layered I/O, thread pools and
+  `PR_CreateProcess` are built but unexercised or unsupported as listed in
+  `docs/NSPR.md`.
+* Physical hardware, general SMP and TIG-SEC-002; CPU-0 containment is
+  unchanged, and NSPR runs unprivileged with no new capability.
