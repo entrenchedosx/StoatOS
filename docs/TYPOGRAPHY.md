@@ -6,15 +6,18 @@ The implementation uses the genuine FreeType 2.7.1 and HarfBuzz 1.4.1 sources
 already present in the Firefox 52.9esr tree. It is not a bitmap font API wrapped
 in new names, and it is not a host-rendered screenshot.
 
-The first consumer is `fontdemo` (window title **Tiger Type**), a normal C
-program at Ring 3. It opens its own GUI window through the existing graphical
-syscalls, loads fonts from `/usr/share/fonts/tiger`, and links the two static
-libraries. The second is the real **Tiger Notes** application, built as
-`tiger-notes-text` with the `shaped-notes` feature: it loads JetBrains Mono
-through the VFS, shapes each editor row, and composites the glyphs into its own
-client surface. The product `tiger-notes` binary keeps the compact bitmap path
-because the native archives do not fit the 128 MiB product boot budget. The
-kernel does not parse fonts and no privileged font parser was added.
+Phase 29 turns that prototype into a reusable userspace engine. `fontdemo`
+(window title **Tiger Type**) remains the direct C consumer. It and the real
+**Tiger Notes** application (`tiger-notes-text`) now share `libtigertext.a`:
+face loading, script and direction runs, ICU bidi reordering, per-cluster font
+fallback, HarfBuzz shaping, FreeType rasterization, the glyph cache and editor
+layout all live in one archive. `crates/tiger-text` is the safe Rust wrapper.
+Notes loads JetBrains Mono and Noto Naskh through the VFS, shapes and
+bidi-orders each row, and composites the glyphs into its own client surface.
+The product `tiger-notes` binary keeps the compact bitmap path because the
+native archives do not fit the 128 MiB product boot budget; the shaped app is
+installable from a `.tapp` package instead. The kernel does not parse fonts and
+no privileged font parser was added.
 
 ## Status
 
@@ -29,12 +32,16 @@ kernel does not parse fonts and no privileged font parser was added.
 | Kerning and discretionary OpenType features | GUEST-VERIFIED | `kerning` (AV narrower than A+V); `dlig` turns `!?` into U+203D |
 | Bounded glyph cache | GUEST-VERIFIED | `glyph-cache`; 512 entries / 2 MiB, LRU eviction |
 | Malformed/truncated fonts fail safely | GUEST-VERIFIED | `malformed-font`: truncation, 64-byte prefix and 48 deterministic mutations |
-| Font fallback | PARTIAL | Per-line face selection by first code point and missing-glyph test; no per-cluster fallback chain |
-| Bidirectional paragraph layout | MISSING | HarfBuzz shapes an RTL run but does not reorder a mixed-direction paragraph |
-| Line breaking / grapheme segmentation | MISSING | The demo uses explicit lines and ASCII/UTF-8 runs |
+| Font fallback | WORKING, GUEST-VERIFIED | Multi-face chain selects a covering face per cluster; `text-suite`: `fallback-arabic`, `fallback-mixed-script`, `font-absence`; Notes loads two faces and reports `missing=0` |
+| Bidirectional paragraph layout | WORKING, GUEST-VERIFIED | ICU 58.2 `ubidi` computes UAX #9 levels and L2 visual order; `bidi-mixed` has 4 runs, levels 0–2; `bidi-rtl-visual`, `bidi-digits`, `bidi-ltr-visual-tail`; Notes logs `base=1 max_level=2 runs=5` |
+| Caret, hit-testing and selection over shaped clusters | WORKING, GUEST-VERIFIED | `caret-roundtrip` returns every cluster start; `caret-ends`, `visual-map`, `grapheme-cluster`, `ligature-cluster`; Notes maps each glyph to its visual cluster cell |
+| Line breaking / grapheme segmentation | MISSING | The engine lays out explicit lines; caret stops use cluster boundaries, but there is no UAX #14 line breaker |
 | Fontconfig-style discovery | PARTIAL | Fixed system directory and filename-derived family/style; no cache or aliases |
-| Integration into a Rust desktop app | WORKING, GUEST-VERIFIED (feature-gated) | `tiger-notes-text` is the real Notes app with `shaped-notes`; `notes-text`: 11/11 checks, 67 shaped glyphs, 27 FreeType misses and 51 text rows in a captured editor |
+| Integration into a Rust desktop app | WORKING, GUEST-VERIFIED (feature-gated) | `tiger-notes-text` is the real Notes app with `shaped-notes`; `notes-text`: 14/14 checks, 67 glyphs in the first row, a bidi row with 59 glyphs/5 runs, and 75 rows with text ink in the capture |
 | Product Rust desktop app | NOT SHIPPED | The native archives exceed the 128 MiB product boot budget; product `tiger-notes` remains bitmap |
+| Reusable shared text library | WORKING, GUEST-VERIFIED | `libtigertext.a` (286 KiB, 11 objects) behind `userland/text/tiger_text.h`; used by the native suite, the shaped fixture and the packaged app; no IPC service and no kernel font parser |
+| Installable shaped Notes package | BUILT AND VALIDATED, NOT GUEST-INSTALLED | `cargo xtask text-package`: `tiger.notes.text-1.0.0.tapp`, 1,941 KiB, 4 files (ELF + fonts under `share/`), executable 1,466,328 bytes |
+| Release size guard | PASS, MEASURED | `app-sizes --release` (fat LTO, stripped): `tiger-terminal` 385 KiB, next largest app 289 KiB; the Terminal ceiling now records that measurement so the guard still catches whole-desktop links |
 
 This advances Firefox requirement **GRF-004** from *bitmap text only* to
 *partial real text stack*. It does **not** make Firefox or Gecko runnable; ICU,
@@ -50,7 +57,10 @@ cargo xtask freetype     # libfreetype.a, 14 objects
 cargo xtask harfbuzz     # libharfbuzz.a, 35 objects including UCDN
 cargo xtask fontdemo     # builds the demo, reports its size
 cargo xtask typography   # 1024 MiB QEMU fixture + 26-check screenshot gate
-cargo xtask notes-text   # 1024 MiB shaped Notes fixture + 11-check gate
+cargo xtask notes-text   # 1024 MiB shaped Notes fixture + 14-check gate
+cargo xtask text-suite   # native 512 MiB fixture, 25 engine checks
+cargo xtask text-package # build/validate the installable .tapp
+cargo xtask app-sizes --release  # measure every executable against the guard
 ```
 
 `libfreetype.a` is built with `FT2_BUILD_LIBRARY` and generated
@@ -85,10 +95,10 @@ file). The current system resources are:
 The face's family/style is derived from the filename (`Inter-Regular` etc.).
 A face is preferred for a run when it contains the run's first Unicode code
 point, and a missing-glyph test covers a code point that is absent from the
-Latin face. This is deliberately smaller than a Fontconfig replacement: there
-is no font cache, alias table, style matcher or application-level font service
-yet. A future browser integration needs a real enumeration API and per-cluster
-fallback.
+Latin face. This is deliberately smaller than a Fontconfig replacement: there is no font cache, alias table, style matcher or application-level font
+service yet. The shared engine now falls back per cluster across the loaded
+faces; a browser integration still needs a real enumeration and style-matching
+API.
 
 Fonts stay on disk in the image; the product initramfs does not bundle the
 test faces. The typography gate builds a separate 1024 MiB fixture and adds the
@@ -217,16 +227,17 @@ lam-alef `rlig` pair at 72 px. The window title is chrome; the text is the
 guest's own ARGB surface copied by the compositor, not a host rendering.
 
 The Notes integration has its own gate, `cargo xtask notes-text --tcg --mem
-1024`. It boots a 1024 MiB fixture with the JetBrains Mono face, a five-line
-UTF-8 typography document and `tiger-notes-text` as the startup app. The
+1024`. It boots a 1024 MiB fixture with both faces, a UTF-8 typography document
+(including an Arabic paragraph) and `tiger-notes-text` as the startup app. The
 desktop also opens its Terminal, so the gate raises Notes by clicking its title
-bar and asserts that Notes is the last focused window before the capture, then
-counts light pixels only inside the Notes client rectangle. Evidence is in
-`build/notes-text/notes-text.png` / `.ppm`, `serial.log` and the 11-check
-verdict. The final debug run shaped 67 glyphs in the first row, rasterised 27
-of them through FreeType and found ink on 51 editor rows; the fixture initramfs
-is 3,480 KiB and the program is 1,351,640 bytes. Neither is part of the product
-image.
+bar — retrying if the startup Terminal attaches late — and asserts that Notes
+is the last focused window before the capture, then counts light pixels only
+inside the Notes client rectangle. Evidence is in
+`build/notes-text/notes-text.png` / `.ppm`, `serial.log` and the 14-check
+verdict. The final debug run shaped 67 glyphs in the first row, resolved the
+Arabic paragraph to `base=1 max_level=2 runs=5 glyphs=59 clusters=57 missing=0`,
+and found ink on 75 editor rows; the fixture initramfs is 3,757 KiB and the
+program is 1,466,328 bytes. Neither is part of the product image.
 
 ## Application integration
 
@@ -241,18 +252,23 @@ row at 13 px, and composites each glyph. A one-shot log line records the engine
 versions and glyph/miss counts; if the engine or font cannot be loaded, Notes
 falls back to its existing bitmap path and logs `shaped text unavailable`.
 
-The editor keeps its exact monospace grid: HarfBuzz shapes the row, but each
-glyph is placed in the cell belonging to its cluster. Caret placement, hit
-testing and selection are unchanged because they still operate on the same
-8 px character cells. Arabic joining, `rlig`, kerning and GPOS marks are shaped
-by the engine, but a mixed Arabic/Latin row is not bidi-reordered.
+The editor keeps its exact monospace grid, but each cluster's glyphs are
+placed in the cluster's **visual** cell. ICU levels and L2 order decide that
+cell; the paragraph base direction comes from the first strong character. Caret
+positions, hit testing and selection map through the shape data instead of
+assuming visual order equals logical order: `Layout` exposes `caret_x`,
+`index_at_x`, `visual_to_logical`, `logical_to_visual` and `cluster_end`, and
+the C engine backs them with the same runs that produced the glyphs. Arabic
+joining, `rlig`, kerning and GPOS marks are shaped by HarfBuzz; fallback picks
+Noto Naskh for Arabic clusters and JetBrains Mono for Latin ones.
 
 The feature is deliberately not in the product image. The shaped debug ELF is
-1,351,640 bytes and its fixture initramfs is 3,480 KiB; the 128 MiB product
-boot has a 2,800 KiB module budget and keeps `tiger-notes` bitmap-only. Other
-Rust apps also remain on the `fontdue` path. A shared userspace text service
-would let multiple apps and a future Gecko reuse one face/glyph cache without
-putting font parsing in the kernel.
+1,466,328 bytes and its fixture initramfs is 3,757 KiB; the 128 MiB product
+boot has a 2,800 KiB module budget and keeps `tiger-notes` bitmap-only. The
+installable route is the validated `.tapp`, which carries the executable and
+fonts under `share/` and was not yet installed in a guest. Other Rust apps
+remain on the `fontdue` path; the shared archive is the reuse point for a
+future app or Gecko, without putting font parsing in the kernel.
 
 ### Loader page alignment
 
@@ -261,18 +277,26 @@ The guest parser rejected the writable LOAD segment because it began at
 `0x548c00`, not on a page: the C++ archives contributed orphan
 `.gcc_except_table.*` sections after `.rodata`, and `.tdata` then started only
 64-byte aligned. `userspace/linker.ld` now starts `.tdata` on a 4096-byte
-boundary and discards `.gcc_except_table*` together with the already-discarded
-`.eh_frame*` (TigerOS userspace does not unwind through these frames). Normal
-Rust binaries boot unchanged; the shaped fixture and the typography gate were
-re-run after the fix.
+boundary and keeps `.gcc_except_table*` inside `.rodata` (they are read-only
+LSDA data). Discarding `.eh_frame*` is scoped to the Rust image; native C/C++
+links through `userland/linker.ld` keep both `.eh_frame` and LSDA, so exception
+unwinding is unchanged.
+
+The same audit found that `-z stack-size=524288` had never reached the loader:
+`userspace/linker.ld` emitted no `PT_GNU_STACK`, so the loader used its 64 KiB
+default. The shaped Notes crash (`status=142`, stack near `0x7ffffffc03c0`, at
+the `memset` in `tt_engine_shape`) was stack exhaustion, not a font bug. The
+script now declares `PT_GNU_STACK FLAGS(6)`, so the existing 512 KiB maximum
+takes effect, and the engine's ~500 KiB shaping scratch lives in a per-engine
+heap buffer rather than on the stack.
 
 ## Gecko implications
 
 This closes the "no scalable font library" half of GRF-004 and provides a real
 shaping path. It does not close the browser text gap:
 
-* Gecko needs ICU for Unicode properties, collation and locale data; ICU is
-  still missing.
+* Gecko needs the wider ICU API for Unicode properties, collation and locale
+  data; only ICU 58's bidi subset is compiled, from the Firefox tree.
 * Gecko needs full bidi (ICU or FriBidi), line breaking, grapheme clusters,
   font fallback across scripts and platform font enumeration.
 * Gecko needs a graphics surface/layer adapter, not just a tiled ARGB present.
@@ -287,16 +311,20 @@ records the exact matrix status.
 
 ## Known limitations
 
-* No bidi paragraph reordering; RTL runs are shaped individually.
-* No automatic line breaking, justification or grapheme segmentation.
+* No automatic line breaking or justification (UAX #14); lines are explicit.
+* Bidi covers levels and L2 reordering, not bracket-pair resolution beyond what
+  ICU 58's `ubidi` provides, and no full ICU collation/locale data is present.
 * No variable-font axes, color fonts, bitmap strikes or WOFF/gzip PCF.
-* No per-cluster fallback or font matching by weight/style; the demo picks a
-  face for a run by coverage.
+* Fallback follows face order and coverage; there is no fontconfig alias table,
+  weight matching or style cache.
 * The Notes integration is feature-gated and absent from the product image;
-  product Notes keeps its bitmap path. One font face and one cell width are
-  used, with no per-cluster fallback or bidi reordering.
-* The shaped Notes fixture includes the font and native archives in a separate
-  1024 MiB image; neither is part of the 128 MiB product initramfs.
+  product Notes keeps its bitmap path. Fonts are still system resources rather
+  than a per-user font service.
+* The shaped Notes fixture includes the fonts and native archives in a separate
+  1024 MiB image; neither is part of the 128 MiB product initramfs. The `.tapp`
+  package was built and validated but not installed and launched in a guest.
+* Two applications use the shared archive (the C demo and shaped Notes); the
+  second desktop-app integration was not implemented.
 * The demo uses a fixed 960x600 client area so the desktop work area cannot
   clamp and resize it after the first present. A general app must handle resize
   events and present with the actual client size.
@@ -317,11 +345,17 @@ TigerOS typography suite: PASS
 checks=26 failures=0
 ```
 
-And for the Notes integration:
+And for the Notes integration, engine suite and package:
 
 ```text
 cargo xtask notes-text --tcg --mem 1024
 ...
 TigerOS shaped Notes suite: PASS
-checks=11 failures=0
+checks=14 failures=0
+
+cargo xtask text-suite --tcg --mem 512
+tt: SUMMARY checks=25 fail=0
+
+cargo xtask text-package
+packaged Tiger Notes (Text) 1.0.0: 1941 KiB, 4 files
 ```

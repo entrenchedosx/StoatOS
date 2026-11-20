@@ -734,6 +734,33 @@ fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<O
     Ok(Some(archive))
 }
 
+/// Compiles a C++ source that uses no C++ runtime at all (ICU's trie reader is
+/// such a file: C-style code in a .cpp). Linking libc++ and the unwinder into a
+/// text library for one trie accessor would add hundreds of kilobytes, so this
+/// flavor keeps exceptions and RTTI off and does not put libc++ on the include
+/// path.
+pub fn compile_bare_cxx(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
+    if let Some(parent) = job.object.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut cmd = Command::new(&toolchain.clang);
+    cmd.args(COMMON_FLAGS);
+    cmd.args(["-std=gnu++14", "-fno-exceptions", "-fno-rtti"]);
+    cmd.arg("-isystem").arg(libc_dir().join("include"));
+    for dir in job.include_dirs {
+        cmd.arg("-I").arg(dir);
+    }
+    for define in job.defines {
+        cmd.arg(format!("-D{define}"));
+    }
+    cmd.arg("-c").arg(job.source).arg("-o").arg(job.object);
+    let output = cmd.output().map_err(|e| format!("cannot start {}: {e}", toolchain.clang.display()))?;
+    if !output.status.success() {
+        return err(format!("{} failed:\n{}", job.source.display(), String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(())
+}
+
 pub struct LinkSpec<'a> {
     pub name: &'a str,
     pub objects: &'a [PathBuf],

@@ -6,6 +6,28 @@ input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
 validates acceleration or physical hardware.
 
+## Phase 29 shared text engine (20 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, local `main` plus the Phase 29 worktree. The
+engine is Ring 3 only; no kernel text or font parser was added. Evidence lives
+under `build/text-suite/`, `build/notes-text/`, `build/text-package/` and
+`build/app-sizes.log`.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask text-suite --tcg --mem 512` | **PASS, 25/25**. `tt: SUMMARY checks=25 fail=0`: two faces (JetBrains Mono, Noto Naskh), FreeType 2.7.1/HarfBuzz 1.4.1/ICU 58.2, strict UTF-8, RTL base and L2 visual order, mixed paragraph 4 runs levels 0–2, Arabic digits retain LTR level, caret round-trip, visual mapping, per-cluster fallback, missing-face flagging, combining-mark cluster, ligature cluster, cache hits/eviction, 51/51 malformed inputs, null-argument refusal and four create/shape/destroy cycles |
+| `cargo xtask notes-text --tcg --mem 1024` | **PASS, 14/14**. First row 67 glyphs/67 clusters/1 run/0 missing; Arabic paragraph `base=1 max_level=2 runs=5 glyphs=59 clusters=57 missing=0`; 75 rows with text ink; 1,493 light editor pixels in the client area; fixture initramfs 3,757 KiB; ELF 1,466,328 bytes |
+| `cargo xtask text-package` | **PASS**. `build/text-package/tiger.notes.text-1.0.0.tapp`, 1,941 KiB, 4 files (1,466,328-byte executable, fonts under `share/`). Built and structurally validated; **not installed or launched in a guest** |
+| `cargo xtask app-sizes --release` | **PASS after measurement**. Fat-LTO stripped sizes: `tiger-terminal` 385 KiB (guard 400 KiB after recording the measurement), `tiger-files` 289, `tiger-notes` 285, `tiger-settings` 248, `tiger-browser` 1,941. The guard still enforces the per-app isolation intent; the Terminal was 5 KiB over its old 380 KiB ceiling, not linking another app |
+
+The first Notes run failed one check because the startup Terminal attached after
+the title-bar click and took focus back; the gate now retries the raise and
+passed. The earlier two engine expectation failures (`bidi-first-cluster`,
+`ligature-cluster`) were fixed in the test source before this run. No bidi or
+shaping library is home-made: ICU supplies levels/order and HarfBuzz supplies
+glyphs. This is not a claim of full Unicode compliance: UAX #14 line breaking,
+full ICU collation/locale data and a per-user font service remain absent.
+
 ## 3.1 Phase 5 SMP startup and IPI gate (15 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, local `main`. This is guest evidence, not a

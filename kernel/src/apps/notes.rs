@@ -33,6 +33,18 @@ const DOUBLE_CLICK_MS: u64 = 450;
 /// Typing pauses longer than this start a new undo step.
 const UNDO_PAUSE_MS: u64 = 1200;
 
+/// Byte offset of character column `col` (or the end of the string).
+#[cfg(feature = "shaped-notes")]
+fn byte_at_char(text: &str, col: usize) -> usize {
+    text.char_indices().nth(col).map_or(text.len(), |(index, _)| index)
+}
+
+/// Character column containing byte offset `byte`.
+#[cfg(feature = "shaped-notes")]
+fn char_at_byte(text: &str, byte: usize) -> usize {
+    text.char_indices().take_while(|(index, _)| *index < byte).count()
+}
+
 /// The file system as the shared picker sees it.
 struct NotesFs;
 
@@ -243,10 +255,13 @@ pub struct Notes {
     /// Native FreeType/HarfBuzz engine for the editor text. Present only in the
     /// shaped-notes userspace build and only when the mono face loaded.
     #[cfg(feature = "shaped-notes")]
-    text: Option<tiger_text::Engine>,
+    text: Option<tiger_text::FontSet>,
     /// The first shaped row's glyph/cache report has been logged.
     #[cfg(feature = "shaped-notes")]
     text_reported: bool,
+    /// A right-to-left row has reported its bidi resolution.
+    #[cfg(feature = "shaped-notes")]
+    bidi_reported: bool,
 }
 
 impl Notes {
@@ -291,6 +306,8 @@ impl Notes {
             text: None,
             #[cfg(feature = "shaped-notes")]
             text_reported: false,
+            #[cfg(feature = "shaped-notes")]
+            bidi_reported: false,
         };
         #[cfg(feature = "shaped-notes")]
         notes.init_text_engine();
@@ -316,38 +333,57 @@ impl Notes {
     /// malformed font is not fatal: the editor keeps the bitmap path.
     #[cfg(feature = "shaped-notes")]
     fn init_text_engine(&mut self) {
-        const FONT: &str = "/usr/share/fonts/tiger/JetBrainsMono-Regular.ttf";
+        const MONO: &str = "/usr/share/fonts/tiger/JetBrainsMono-Regular.ttf";
+        /// An installed Arabic face for fallback; absent on a system without it,
+        /// in which case Arabic text reports missing glyphs rather than vanishing.
+        const ARABIC: &str = "/usr/share/fonts/tiger/NotoNaskhArabic-Regular.ttf";
+        /// The packaged build carries its faces in the application's own
+        /// `share/` directory, so an installed copy works on a system whose
+        /// read-only font directory has no scalable faces at all.
+        const PACKAGED: &str = "/home/tiger/Applications/tiger.notes.text/share";
         /// The same bound the typography fixture and fontdemo use.
         const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
-        let bytes = crate::fs::with(|vfs| {
-            let meta = vfs.metadata(FONT)?;
-            if meta.kind != tiger_vfs::NodeKind::File || meta.size as usize > MAX_FONT_BYTES {
-                return Err(tiger_vfs::VfsError::NoSpace);
-            }
-            vfs.read_file(FONT)
-        });
-        match bytes {
-            Ok(bytes) => match tiger_text::Engine::new(bytes, Fonts::MONO.px) {
-                Ok(engine) => {
-                    let (major, minor, patch) = engine.ft_version();
-                    crate::log::info!(
-                        "notes",
-                        "shaped text engine: FreeType {}.{}.{} HarfBuzz {} px={} cell={}",
-                        major,
-                        minor,
-                        patch,
-                        engine.hb_version(),
-                        Fonts::MONO.px,
-                        engine.cell_width()
-                    );
-                    self.text = Some(engine);
+        let read = |path: &str| -> Option<alloc::vec::Vec<u8>> {
+            crate::fs::with(|vfs| {
+                let meta = vfs.metadata(path).ok()?;
+                if meta.kind != tiger_vfs::NodeKind::File || meta.size as usize > MAX_FONT_BYTES {
+                    return None;
                 }
-                Err(error) => {
-                    crate::log::info!("notes", "shaped text unavailable: FreeType rejected {FONT} (error {error}); using bitmap glyphs")
-                }
-            },
-            Err(error) => crate::log::info!("notes", "shaped text unavailable: cannot read {FONT}: {error}; using bitmap glyphs"),
+                vfs.read_file(path).ok()
+            })
+        };
+        let mono = read(MONO).or_else(|| read(&format!("{PACKAGED}/JetBrainsMono-Regular.ttf")));
+        let Some(mono) = mono else {
+            return crate::log::info!("notes", "shaped text unavailable: cannot read {MONO}; using bitmap glyphs");
+        };
+        let mut engine = match tiger_text::FontSet::new(Fonts::MONO.px) {
+            Ok(engine) => engine,
+            Err(error) => return crate::log::info!("notes", "shaped text unavailable: engine error {error}; using bitmap glyphs"),
+        };
+        if let Err(error) = engine.add_face(mono) {
+            return crate::log::info!("notes", "shaped text unavailable: FreeType rejected {MONO} (error {error}); using bitmap glyphs");
         }
+        let mut fallback = 0;
+        if let Some(arabic) = read(ARABIC).or_else(|| read(&format!("{PACKAGED}/NotoNaskhArabic-Regular.ttf")))
+            && engine.add_face(arabic).is_ok()
+        {
+            fallback = 1;
+        }
+        let (major, minor, patch) = engine.ft_version();
+        crate::log::info!(
+            "notes",
+            "shaped text engine: FreeType {}.{}.{} HarfBuzz {} ICU {} px={} cell={} faces={} fallback={}",
+            major,
+            minor,
+            patch,
+            engine.hb_version(),
+            engine.icu_version(),
+            Fonts::MONO.px,
+            engine.cell_width(),
+            engine.face_count(),
+            fallback
+        );
+        self.text = Some(engine);
     }
 
     fn resolved_path(&self) -> Result<String, ()> {
@@ -667,16 +703,33 @@ impl Notes {
         self.blink = true;
     }
 
-    fn pos_at(&self, p: Point) -> Pos {
+    fn pos_at(&mut self, p: Point) -> Pos {
         let layout = self.layout();
         let (cell, line_h, gutter) = self.metrics();
         let row = ((p.y - layout.editor.y - 4).max(0) / line_h) as usize;
-        let list = self.visible_row_list(row + 1, self.visible_cols());
+        let cols = self.visible_cols();
+        let list = self.visible_row_list(row + 1, cols);
         let Some(shown) = list.get(row).or(list.last()).copied() else { return Pos::new(0, 0) };
         let col = ((p.x - gutter - 10 + cell / 2).max(0) / cell) as usize;
         let len = self.buffer.line(shown.line).len();
         // A caret at the end of a wrapped row would belong to the next row.
         let end = if self.wrap && !shown.last { shown.end.saturating_sub(1).max(shown.start) } else { len };
+        // Shaped rows are in visual order: map the clicked character cell back
+        // to the logical column of the cluster drawn there, so a click on an
+        // Arabic run puts the caret at the document position it displays.
+        #[cfg(feature = "shaped-notes")]
+        {
+            let take = if self.wrap { shown.end.saturating_sub(shown.start) } else { cols + 1 };
+            let visible: String = self.buffer.line(shown.line).iter().skip(shown.start).take(take).collect();
+            if let Some(engine) = self.text.as_mut()
+                && let Ok(layout) = engine.shape(&visible, -1)
+            {
+                let visual = col.min(layout.cluster_count());
+                let byte = layout.byte_of_visual(visual);
+                let chars = char_at_byte(&visible, byte);
+                return Pos::new(shown.line, (shown.start + chars).min(end).min(len));
+            }
+        }
         Pos::new(shown.line, (shown.start + col).min(end).min(len))
     }
 
@@ -1736,6 +1789,20 @@ impl Notes {
             let len = self.buffer.line(line).len();
             sub_of_line = if draw.first { 0 } else { sub_of_line + 1 };
             let x_of = |col: usize| text_x + (col as i32 - draw.start as i32) * cell;
+            let take = if self.wrap { draw.end - draw.start } else { cols + 1 };
+            let visible: String = self.buffer.line(line).iter().skip(draw.start).take(take).collect();
+            #[cfg(feature = "shaped-notes")]
+            let shaped = match self.text.as_mut().map(|engine| engine.shape(&visible, -1)) {
+                Some(Ok(layout)) => Some(layout),
+                Some(Err(error)) => {
+                    if !self.text_reported {
+                        crate::log::info!("notes", "shaped row failed: {error}; using bitmap glyphs for this row");
+                        self.text_reported = true;
+                    }
+                    None
+                }
+                None => None,
+            };
 
             if line == cursor.line && selection.is_none() && (!self.wrap || sub_of_line == cursor_sub) {
                 view.fill_rect(Rect::new(gutter + 1, y, editor.w - gutter - 1, line_h), Color::WHITE.with_alpha(9));
@@ -1760,8 +1827,24 @@ impl Notes {
                 let row_end = if draw.last { draw.end.max(len + 1) } else { draw.end };
                 let (from, to) = (from.max(draw.start), to.min(row_end));
                 if from < to {
-                    let rect = Rect::from_ltrb(x_of(from).max(gutter + 1), y, x_of(to).max(gutter + 1), y + line_h);
-                    view.fill_rect(rect, theme.accent.with_alpha(78));
+                    // A selection is a logical range but is painted in visual
+                    // order: a right-to-left run occupies the cells to the left
+                    // of its logical start. `visual_range` returns the span.
+                    #[cfg(feature = "shaped-notes")]
+                    let (v0, v1) = match &shaped {
+                        Some(layout) => {
+                            let rel_from = byte_at_char(&visible, from.saturating_sub(draw.start));
+                            let rel_to = byte_at_char(&visible, to.saturating_sub(draw.start));
+                            layout.visual_range(rel_from, rel_to)
+                        }
+                        None => (from - draw.start, to - draw.start),
+                    };
+                    #[cfg(not(feature = "shaped-notes"))]
+                    let (v0, v1) = (from - draw.start, to - draw.start);
+                    if v0 < v1 {
+                        let rect = Rect::from_ltrb(text_x + v0 as i32 * cell, y, text_x + v1 as i32 * cell, y + line_h);
+                        view.fill_rect(rect, theme.accent.with_alpha(78));
+                    }
                 }
             }
             // Line number, once per line.
@@ -1772,28 +1855,48 @@ impl Notes {
                 view.draw_text_grid(face, nx, baseline, &number, num_color);
             }
             // Text, clipped to the editor so long lines do not spill into the gutter.
-            let chars = self.buffer.line(line);
-            let take = if self.wrap { draw.end - draw.start } else { cols + 1 };
-            let visible: String = chars.iter().skip(draw.start).take(take).collect();
             let mut text_view = view.clipped(Rect::new(gutter + 1, editor.y, editor.w - gutter - 1, editor.h));
             #[cfg(feature = "shaped-notes")]
-            if let Some(engine) = self.text.as_mut() {
-                let glyphs = engine.draw_grid(&mut text_view, &visible, text_x, cell, baseline, palette::TEXT);
-                if !self.text_reported {
+            {
+                let mut drawn = false;
+                if let Some(layout) = &shaped
+                    && let Some(engine) = self.text.as_mut()
+                {
+                    engine.draw(&mut text_view, layout, text_x, baseline, cell, palette::TEXT);
                     let stats = engine.cache_stats();
-                    crate::log::info!(
-                        "notes",
-                        "shaped-text first row: glyphs={} chars={} cache_hits={} misses={} bytes={}",
-                        glyphs,
-                        visible.chars().count(),
-                        stats.hits,
-                        stats.misses,
-                        stats.bytes
-                    );
-                    self.text_reported = true;
+                    drawn = true;
+                    if !self.text_reported {
+                        crate::log::info!(
+                            "notes",
+                            "shaped-text first row: glyphs={} clusters={} runs={} missing={} base={} chars={} cache_hits={} misses={} bytes={}",
+                            layout.glyph_count(),
+                            layout.cluster_count(),
+                            layout.info.runs,
+                            layout.info.missing,
+                            layout.info.base_level,
+                            visible.chars().count(),
+                            stats.hits,
+                            stats.misses,
+                            stats.bytes
+                        );
+                        self.text_reported = true;
+                    }
+                    if layout.info.base_level == 1 && !self.bidi_reported {
+                        crate::log::info!(
+                            "notes",
+                            "bidi row: base=1 max_level={} runs={} glyphs={} clusters={} missing={}",
+                            layout.info.max_level,
+                            layout.info.runs,
+                            layout.glyph_count(),
+                            layout.cluster_count(),
+                            layout.info.missing
+                        );
+                        self.bidi_reported = true;
+                    }
                 }
-            } else {
-                text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
+                if !drawn {
+                    text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
+                }
             }
             #[cfg(not(feature = "shaped-notes"))]
             text_view.draw_text_grid(face, text_x, baseline, &visible, palette::TEXT);
@@ -1801,7 +1904,18 @@ impl Notes {
             if line == cursor.line && caret.is_none() {
                 let in_row = if self.wrap { sub_of_line == cursor_sub } else { cursor.col >= draw.start && cursor.col <= draw.end };
                 if in_row {
-                    caret = Some((x_of(cursor.col), y));
+                    // The caret follows the cluster's visual cell, so it sits on
+                    // the glyph the document position actually displays.
+                    #[cfg(feature = "shaped-notes")]
+                    let shaped_x = shaped.as_ref().map(|layout| {
+                        let rel = byte_at_char(&visible, cursor.col.saturating_sub(draw.start));
+                        text_x + layout.visual_of_byte(rel) as i32 * cell
+                    });
+                    #[cfg(feature = "shaped-notes")]
+                    let x = shaped_x.unwrap_or_else(|| x_of(cursor.col));
+                    #[cfg(not(feature = "shaped-notes"))]
+                    let x = x_of(cursor.col);
+                    caret = Some((x, y));
                 }
             }
         }

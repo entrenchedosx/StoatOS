@@ -1800,3 +1800,29 @@ instead of `executable not found`, the startup-app panic includes that error, an
 logs the image length, magic and parser error. The userspace linker now page-aligns the writable
 LOAD segment; that is an ELF-layout fix, not a relaxation of the loader's checks. No syscall, policy
 or memory-management change was made, and TIG-SEC-002 remains open.
+
+### Phase 29 shared engine boundary
+
+Phase 29 moves the text stack into one native userspace archive (`libtigertext.a`)
+linked only into Ring 3 programs. ICU 58's bidi subset (`ubidi`, `ubidiln`,
+`ubidi_props`, `ubidiwrt`, `uchar`, `utf_impl`, `cmemory`, `utrie2`) is compiled
+from the Firefox 52.9esr tree; no network, file-system or privileged service is
+added. Font bytes still travel only through the consumer's VFS reads, and the
+kernel receives a finished ARGB canvas through the existing GUI surface copy.
+
+The native suite (`cargo xtask text-suite`) re-asserts the font-input boundary:
+strict UTF-8 with U+FFFD substitution, a 51/51 malformed-input corpus
+(truncations, 64-byte prefixes and deterministic table/outline mutations) that
+must return without crashing, null font/text arguments refused, bounded face
+and cache state, and four full create/shape/destroy cycles. The shaped Notes
+gate adds two hostile-adjacent checks: an Arabic paragraph that must not leave
+missing glyphs, and a document read through the VFS. The installable package
+was built and structurally validated but not installed, so package extraction
+is not covered by a guest test.
+
+The linker audit also fixed a latent loader-contract defect: `userspace/linker.ld`
+emitted no `PT_GNU_STACK`, so the requested 512 KiB stack was silently the
+loader's 64 KiB default and a 500 KiB shaping scratch buffer overflowed it. The
+script now declares the segment and the scratch buffer moved to the heap. This
+is a reliability fix, not a privilege change; the loader still enforces its
+W^X and page-alignment checks, and TIG-SEC-002 remains open.

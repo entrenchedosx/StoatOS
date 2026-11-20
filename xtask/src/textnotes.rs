@@ -30,6 +30,63 @@ fn evidence_dir() -> PathBuf {
     util::build_dir().join("notes-text")
 }
 
+/// The document both the fixture and the installable package carry. Arabic and
+/// mixed lines make bidi and fallback visible, not just Latin shaping.
+pub const TYPOGRAPHY_DOCUMENT: &str = "\
+Tiger Notes draws this document through real FreeType and HarfBuzz.
+AVATAR office waffle fi fl ffi — kerning and ligatures are shaped.
+naïve café — Ünïcödé — 0123456789
+مرحبا بالعالم — Arabic joins and falls back to Noto Naskh
+English 123 then العربية 456 back again.
+The quick brown fox jumps over the lazy dog.
+Every editor row is shaped, rasterised and cached in Ring 3.
+";
+
+/// Builds the installable package for the shaped Notes build.
+///
+/// The executable and its two font faces travel together as package assets, so
+/// installing it onto the persistent volume does not enlarge the boot modules
+/// and does not require system-wide fonts. `tiger_pkg::build` produces the
+/// format the guest installer already verifies; the same bytes are parsed back
+/// here so a package that would be refused never ships.
+pub fn build_package(release: bool) -> Result<PathBuf> {
+    let root = util::repo_root();
+    let elf = crate::build_shaped_notes(release)?;
+    let version = tiger_pkg::Version::parse("1.0.0").ok_or("invalid package version")?;
+    let manifest = tiger_pkg::Manifest {
+        id: "tiger.notes.text".to_string(),
+        name: "Tiger Notes (Text)".to_string(),
+        version,
+        description: "Tiger Notes with FreeType/HarfBuzz shaping, Unicode bidi and font fallback".to_string(),
+        publisher: "TigerOS".to_string(),
+        exec: "tiger-notes-text".to_string(),
+        min_abi: (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR),
+        capabilities: Vec::new(),
+    };
+    let mut files = vec![("tiger-notes-text".to_string(), std::fs::read(&elf)?)];
+    for font in ["JetBrainsMono-Regular.ttf", "NotoNaskhArabic-Regular.ttf"] {
+        files.push((format!("share/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
+    }
+    files.push(("share/typography.txt".to_string(), TYPOGRAPHY_DOCUMENT.as_bytes().to_vec()));
+    let bytes = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
+    let abi = (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR);
+    let parsed = tiger_pkg::parse(&bytes, abi).map_err(|e| format!("the package fails validation: {e}"))?;
+    let out = util::build_dir().join("text-package");
+    std::fs::create_dir_all(&out)?;
+    let path = out.join(format!("{}-{}.tapp", manifest.id, manifest.version));
+    std::fs::write(&path, &bytes)?;
+    println!(
+        "packaged {} {}: {} KiB, {} files (exec {} bytes, fonts in share/)",
+        manifest.name,
+        manifest.version,
+        bytes.len() / 1024,
+        parsed.files.len(),
+        std::fs::metadata(&elf)?.len()
+    );
+    println!("package: {}", path.display());
+    Ok(path)
+}
+
 fn read_log(serial: &Path) -> String {
     std::fs::read(serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
 }
@@ -93,16 +150,13 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let root = util::repo_root();
     let mut resources = Vec::new();
-    let font = "JetBrainsMono-Regular.ttf";
-    resources.push((format!("/usr/share/fonts/tiger/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
-    let document = "\
-Tiger Notes draws this document through real FreeType and HarfBuzz.
-AVATAR office waffle fi fl ffi — kerning and ligatures are shaped.
-naïve café — Ünïcödé — 0123456789
-The quick brown fox jumps over the lazy dog.
-Every editor row is shaped, rasterised and cached in Ring 3.
-";
-    resources.push(("/home/tiger/typography.txt".to_string(), document.as_bytes().to_vec()));
+    for font in ["JetBrainsMono-Regular.ttf", "NotoNaskhArabic-Regular.ttf"] {
+        resources.push((format!("/usr/share/fonts/tiger/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
+    }
+    // A read-only system path, not /home: the persistent data disk keeps a
+    // /home/tiger/typography.txt from earlier runs and would shadow the fresh
+    // document, hiding fixture changes behind a stale file.
+    resources.push(("/usr/share/tiger/typography.txt".to_string(), TYPOGRAPHY_DOCUMENT.as_bytes().to_vec()));
 
     let programs = vec![("tiger-notes-text".to_string(), elf)];
     let startup = vec!["tiger-notes-text".to_string()];
@@ -151,16 +205,23 @@ Every editor row is shaped, rasterised and cached in Ring 3.
     {
         // Notes usually opens last and is already on top. If the desktop's
         // Terminal won that race, the title-bar click raises Notes instead.
-        if last_focused(&read_log(&serial)) != Some(id)
-            && qmp.mouse_abs((x + w / 2, y + 14), (1280, 800)).and_then(|()| qmp.click("left")).is_ok()
-        {
-            let deadline = Instant::now() + Duration::from_secs(3);
+        // The startup Terminal can attach a moment later and steal focus again,
+        // so a click that did not take is retried rather than asserted once.
+        for _ in 0..3 {
+            if last_focused(&read_log(&serial)) == Some(id) {
+                break;
+            }
+            if qmp.mouse_abs((x + w / 2, y + 14), (1280, 800)).and_then(|()| qmp.click("left")).is_err() {
+                break;
+            }
+            let deadline = Instant::now() + Duration::from_secs(2);
             while Instant::now() < deadline {
                 if last_focused(&read_log(&serial)) == Some(id) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            std::thread::sleep(Duration::from_millis(200));
         }
         focused = last_focused(&read_log(&serial)) == Some(id);
     }
@@ -205,13 +266,29 @@ Every editor row is shaped, rasterised and cached in Ring 3.
         frame.map(|(_, x, y, w, h)| format!("frame {x},{y} {w}x{h}")).unwrap_or_default(),
     );
     report.check(
-        "the native engine reports FreeType 2.7.1 and HarfBuzz 1.4.1",
-        log.contains("notes: shaped text engine: FreeType 2.7.1 HarfBuzz 1.4.1"),
+        "the native engine reports FreeType 2.7.1, HarfBuzz 1.4.1 and ICU bidi",
+        log.contains("notes: shaped text engine: FreeType 2.7.1 HarfBuzz 1.4.1 ICU 58.2"),
         log.lines().find(|line| line.contains("notes: shaped text engine:")).unwrap_or("").to_string(),
     );
     report.check(
+        "the Arabic face was installed as a fallback",
+        log.contains("faces=2 fallback=1"),
+        log.lines().find(|line| line.contains("notes: shaped text engine:")).unwrap_or("").to_string(),
+    );
+    report.check(
+        "an Arabic paragraph resolved right-to-left with several runs",
+        guest_value(&log, "notes: bidi row:", "base=") == Some(1)
+            && guest_value(&log, "notes: bidi row:", "runs=").is_some_and(|runs| runs >= 1),
+        log.lines().find(|line| line.contains("notes: bidi row:")).unwrap_or("").to_string(),
+    );
+    report.check(
+        "fallback covered every Arabic character (no missing glyphs)",
+        guest_value(&log, "notes: bidi row:", "missing=").is_some_and(|missing| missing == 0),
+        log.lines().find(|line| line.contains("notes: bidi row:")).unwrap_or("").to_string(),
+    );
+    report.check(
         "Notes opened the typography document through the VFS",
-        log.contains("notes: opened /home/tiger/typography.txt"),
+        log.contains("notes: opened /usr/share/tiger/typography.txt"),
         log.lines().find(|line| line.contains("notes: opened ")).unwrap_or("").to_string(),
     );
     report.check(

@@ -403,6 +403,23 @@ pub fn run_fontdemo() -> Result<()> {
 /// The bridge is compiled like every other C program in the repository: the
 /// same freestanding target, code model and warning policy as fontdemo. No
 /// font parser is added to the kernel and no source file is modified.
+/// ICU 58's bidi engine, as vendored by the Firefox 52.9esr tree. Only the
+/// files UAX #9 needs are built: `ubidi.c` and its line/paragraph helpers, the
+/// bidi property trie (with the pregenerated `ubidi_props_data.h`), general
+/// categories from `uchar.c`, its trie reader, the UTF-8 safe-body helpers and
+/// ICU's allocator wrappers. `ustring.cpp` (the whole UnicodeString class) is
+/// replaced by the two length helpers in `tt_shim.c`.
+const ICU_COMMON: &str = "build/ext/firefox-52.9.0esr/intl/icu/source/common";
+const ICU_BIDI_C: &[&str] = &["ubidi", "ubidiln", "ubidi_props", "ubidiwrt", "uchar", "utf_impl", "cmemory"];
+const ICU_BIDI_CXX: &[&str] = &["utrie2"];
+
+/// Builds the shared Tiger Type library (`libtigertext.a`): the public C ABI,
+/// ICU's bidi engine and the native text bridge, plus staged copies of the
+/// FreeType/HarfBuzz/C++/libc archives that the Rust link rule names.
+///
+/// The library is the same one every application uses; only its glyph cache and
+/// face list are per process. `cargo xtask notes-text` links this archive, and
+/// so does the text test suite.
 pub fn build_tiger_text(toolchain: &Toolchain) -> Result<PathBuf> {
     let (freetype_include, freetype) = build_freetype_archive(toolchain)?;
     let (harfbuzz_include, harfbuzz) = build_harfbuzz_archive(toolchain)?;
@@ -414,20 +431,79 @@ pub fn build_tiger_text(toolchain: &Toolchain) -> Result<PathBuf> {
         .cxx
         .as_ref()
         .ok_or("the shaped Notes build needs the C++ runtime (libcxx.a); fetch the pinned LLVM sources with `cargo xtask fetch-libcxx`")?;
+    let root = util::repo_root();
+    let icu = root.join(ICU_COMMON);
+    if !icu.join("ubidi.c").is_file() {
+        return err(format!("ICU bidi sources missing at {}; the Firefox source tree is required", icu.display()));
+    }
     let out = out_dir("tiger-text");
-    std::fs::create_dir_all(&out)?;
-    let source = util::repo_root().join("userland/programs/tiger_text.c");
-    let object = out.join("tiger_text.o");
-    let include_dirs = [util::repo_root().join("userland/programs"), freetype_include, harfbuzz_include];
-    cbuild::compile(toolchain, &Compile { source: &source, object: &object, include_dirs: &include_dirs, defines: &[], strict: false })?;
+    let objects = out.join("obj");
+    std::fs::create_dir_all(&objects)?;
+    let include_dirs = [root.join("userland/text"), freetype_include, harfbuzz_include, icu.clone()];
+    let mut members = Vec::new();
+    for name in ["tiger_text", "tt_bidi", "tt_shim"] {
+        let object = objects.join(format!("{name}.o"));
+        let source = root.join(format!("userland/text/{name}.c"));
+        cbuild::compile(
+            toolchain,
+            &Compile { source: &source, object: &object, include_dirs: &include_dirs, defines: &[], strict: false },
+        )?;
+        members.push(object);
+    }
+    for name in ICU_BIDI_C {
+        let object = objects.join(format!("icu-{name}.o"));
+        cbuild::compile(
+            toolchain,
+            &Compile {
+                source: &icu.join(format!("{name}.c")),
+                object: &object,
+                include_dirs: std::slice::from_ref(&icu),
+                defines: &[],
+                strict: false,
+            },
+        )?;
+        members.push(object);
+    }
+    for name in ICU_BIDI_CXX {
+        let object = objects.join(format!("icu-{name}.o"));
+        cbuild::compile_bare_cxx(
+            toolchain,
+            &Compile {
+                source: &icu.join(format!("{name}.cpp")),
+                object: &object,
+                include_dirs: std::slice::from_ref(&icu),
+                defines: &[],
+                strict: false,
+            },
+        )?;
+        members.push(object);
+    }
+    let archive = out.join("libtigertext.a");
+    let _ = std::fs::remove_file(&archive);
+    let mut cmd = Command::new(toolchain.ar());
+    cmd.arg("rcs").arg(&archive).args(&members);
+    util::run(&mut cmd)?;
     // Stage copies so the directory is a self-contained link input set and a
     // later archive rebuild cannot leave the Rust build with a stale mix.
     std::fs::copy(&harfbuzz, out.join("libharfbuzz.a"))?;
     std::fs::copy(&freetype, out.join("libfreetype.a"))?;
     std::fs::copy(cxx, out.join("libcxx.a"))?;
     std::fs::copy(&libc.archive, out.join("libc.a"))?;
-    println!("Tiger Type bridge: {} ({} bytes, C++ runtime {})", object.display(), std::fs::metadata(&object)?.len(), cxx.display());
+    println!(
+        "Tiger Type library: {} ({} KiB, {} objects, ICU bidi 58)",
+        archive.display(),
+        std::fs::metadata(&archive)?.len() / 1024,
+        members.len()
+    );
     Ok(out)
+}
+
+/// Everything a C program needs to link against the shared text library.
+/// Returned as individual link inputs in dependency order.
+pub fn tiger_text_link_inputs(toolchain: &Toolchain) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let out = build_tiger_text(toolchain)?;
+    let inputs = ["libtigertext.a", "libharfbuzz.a", "libfreetype.a", "libcxx.a", "libc.a"].iter().map(|name| out.join(name)).collect();
+    Ok((util::repo_root().join("userland/text"), inputs))
 }
 
 /// `cargo xtask tiger-text`: builds the bridge without booting.
