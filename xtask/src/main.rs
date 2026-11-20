@@ -15,11 +15,13 @@ mod hardware;
 mod image;
 mod jsshell;
 mod limine;
+mod listentest;
 mod mozilla_native;
 mod native;
 mod nettest;
 mod notespackage;
 mod nspr;
+mod nss;
 mod prune;
 mod qemu;
 mod rtsuite;
@@ -85,7 +87,9 @@ COMMANDS:
     security    Host tests, C pointer/signal/containment tests and the SMP matrix in one gate (--tcg, --mem)
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
+    nss         Build Mozilla NSS 3.28.6 freebl/util and run guest KATs (--build-only)
     nettest     Boot with virtio-net and verify guest ICMP, DNS, TCP and HTTP
+    listentest  Boot with a forwarded port and drive real inbound guest accepts
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
     lint        Format check plus Clippy on the supported targets (host crates, kernel, userspace)
@@ -178,6 +182,7 @@ struct Options {
     native_template: Option<String>,
     native_assets: Option<PathBuf>,
     native_run: bool,
+    nss_build_only: bool,
     prune_apply: bool,
     prune_build_caches: bool,
 }
@@ -205,6 +210,7 @@ fn real_main() -> Result<()> {
             "--rel-pointer" => opts.rel_pointer = true,
             "--abs-pointer" => opts.abs_pointer = true,
             "--run" => opts.native_run = true,
+            "--build-only" => opts.nss_build_only = true,
             "--apply" => opts.prune_apply = true,
             "--build-caches" => opts.prune_build_caches = true,
             "--path" => opts.native_path = Some(args.next().ok_or("--path needs a directory")?.into()),
@@ -273,10 +279,14 @@ fn real_main() -> Result<()> {
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
         }),
+        "listentest" => {
+            listentest::run(&listentest::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) })
+        }
         "audiotest" => {
             audiotest::run(&audiotest::Options { release: opts.release, tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) })
         }
         "nspr" => nspr::run(&nspr::Options { tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512) }),
+        "nss" => nss::run(&nss::Options { tcg: opts.tcg, memory_mib: opts.memory_mib.unwrap_or(512), build_only: opts.nss_build_only }),
         "ctest" => ctest::run(&ctest::Options {
             release: opts.release,
             tcg: opts.tcg,
