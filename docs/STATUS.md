@@ -495,3 +495,14 @@ claimed and a blocking accept loop would spin; the harness verifies a nonblockin
 and the missing primitive is a pending-connection readiness flag. `O_SYNC` is refused by `open`,
 so NSPR's `PR_SYNC` fails as documented. `PR_Shm*`, `PR_LoadLibrary`, IPv6 and a shared-library
 build remain unsupported. NSPR running is **not** NSS, XPCOM, Gecko or Firefox compatibility.
+
+Final-tree gates: `cargo xtask lint` clean; host tests **609**; `ctest --tcg --mem 1024` **67/67**
+(two boots); `firefox-foundation` **24/24**; `firefox-runtime` **144/144**; `typography` **26/26**;
+`notes-text` **14/14**; `text-package` **1 941 KiB, 4 files**; `bootlimit` **7/7** (product initramfs
+2 605 KiB, payload 5 863 KiB, 128 MiB boot intact); `smoke02` **150/150**; `apps` **53/53**;
+`gui-fault` **47/47**; `nettest` 8/8 with the host request received; `dnstest` **29/29**;
+`nspr` **64/64** plus `nsprmoz` **18/18**; `notes-package` **29/29**. Two first failures are real
+defects and were fixed rather than skipped: `ctest` could not compile the text gate's program
+(`tiger_text_test.c` needs the port include path), and the C runner still asserted ABI 1.18 and a
+28-check NSPR summary. `interactions`, `ux`, `audiotest`, `hardware`, `smp` and `disk-fault` were
+not rerun: this phase changes sockets and a packaged application, which those suites do not cover.
