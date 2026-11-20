@@ -2043,3 +2043,29 @@ screenshots to `build/notes-package/screenshots/`.
   `docs/NSPR.md`.
 * Physical hardware, general SMP and TIG-SEC-002; CPU-0 containment is
   unchanged, and NSPR runs unprivileged with no new capability.
+
+### Final-tree gates
+
+| Gate | Result |
+| --- | --- |
+| `cargo xtask lint` | clean |
+| `cargo test --workspace --exclude tiger-kernel` | 609 passed |
+| `cargo xtask ctest --tcg --mem 1024` | 67/67, two boots |
+| `cargo xtask firefox-foundation --tcg --mem 1024` | 24/24 |
+| `cargo xtask firefox-runtime --tcg --mem 1024` | 144/144 |
+| `cargo xtask typography --tcg --mem 1024` | 26/26 |
+| `cargo xtask notes-text --tcg --mem 1024` | 14/14 |
+| `cargo xtask text-package` | 1 941 KiB, 4 files |
+| `cargo xtask bootlimit --tcg` | 7/7; product initramfs 2 605 KiB, payload 5 863 KiB, 128 MiB boot |
+| `cargo xtask smoke02 --tcg --mem 1024` | 150/150 |
+| `cargo xtask apps --tcg --mem 1024` | 53/53 |
+| `cargo xtask gui-fault --tcg --mem 1024` | 47/47 |
+| `cargo xtask nettest --tcg --mem 1024` | 8/8, host request received |
+| `cargo xtask dnstest --tcg --mem 1024` | 29/29 |
+| `cargo xtask nspr --tcg --mem 512` | 64/64 + 18/18 |
+| `cargo xtask notes-package --tcg --mem 1024` | 29/29 |
+
+The `ctest` rerun followed the `tiger_text_test.c` build fix, and the second
+rerun followed the C runner's ABI and NSPR-summary expectations. Earlier failing
+logs are retained under `build/ctest-failed-*/`. `interactions`, `ux`,
+`audiotest`, `hardware`, `smp` and `disk-fault` were not rerun.
