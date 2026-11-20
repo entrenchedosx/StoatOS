@@ -161,15 +161,24 @@ int setsockopt(int fd, int level, int option, const void *value, socklen_t lengt
 
 int getsockopt(int fd, int level, int option, void *value, socklen_t *length)
 {
-    (void)fd;
-    (void)level;
-    (void)option;
-    (void)value;
-    (void)length;
-    /* ABI 1.2 has no GETSOCKOPT call. SO_ERROR in particular must not return a
-     * fabricated 0: a nonblocking connect could have failed. */
-    errno = ENOPROTOOPT;
-    return -1;
+    if (!value || !length) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (*length < sizeof(int)) {
+        errno = EINVAL;
+        return -1;
+    }
+    /* ABI 1.19: the kernel reports SO_ERROR (and nothing else yet), so a
+     * portable runtime can finish a nonblocking connect without inventing a
+     * result. The trampoline carries four arguments; the caller's capacity is
+     * checked and updated here. */
+    long result = __tiger_result(SYS(TIGER_SYS_GETSOCKOPT, fd, level, option, value));
+    if (result < 0) {
+        return (int)result;
+    }
+    *length = sizeof(int);
+    return (int)result;
 }
 
 int poll(struct pollfd *fds, nfds_t count, int timeout_ms)

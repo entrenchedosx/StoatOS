@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 18;
+pub const ABI_MINOR: u32 = 19;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -136,9 +136,13 @@ pub mod syscall {
     pub const TIMERFD_CREATE: u64 = 124;
     pub const TIMERFD_SETTIME: u64 = 125;
     pub const TIMERFD_GETTIME: u64 = 126;
+    /// `GETSOCKOPT` reports a socket option. `SO_ERROR` returns and clears the
+    /// pending socket error, the call portable runtimes use to complete a
+    /// nonblocking connect (ABI 1.19).
+    pub const GETSOCKOPT: u64 = 127;
 
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 70] = [
+    pub const ALL: [(&str, u64); 71] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -209,6 +213,7 @@ pub mod syscall {
         ("TIMERFD_CREATE", TIMERFD_CREATE),
         ("TIMERFD_SETTIME", TIMERFD_SETTIME),
         ("TIMERFD_GETTIME", TIMERFD_GETTIME),
+        ("GETSOCKOPT", GETSOCKOPT),
     ];
 }
 
@@ -531,6 +536,9 @@ pub mod feature {
     /// `TIMERFD_CREATE`, `TIMERFD_SETTIME` and `TIMERFD_GETTIME`, and timer
     /// descriptors that report readable through `poll`/`epoll` (ABI 1.18).
     pub const TIMERS: u64 = 1 << 27;
+    /// `GETSOCKOPT` with `SO_ERROR`, the socket-error report a portable runtime
+    /// reads to finish a connect (ABI 1.19).
+    pub const SOCKET_OPTIONS: u64 = 1 << 28;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -558,7 +566,8 @@ pub mod feature {
         | ENTROPY_REPORT
         | WAIT_STATUS
         | MEMORY_REMAP
-        | TIMERS;
+        | TIMERS
+        | SOCKET_OPTIONS;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -868,7 +877,7 @@ mod tests {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
         assert_eq!((info.major, info.minor), (u64::from(ABI_MAJOR), u64::from(ABI_MINOR)));
-        assert_eq!(info.features.count_ones(), 28);
+        assert_eq!(info.features.count_ones(), 29);
     }
 
     #[test]

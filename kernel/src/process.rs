@@ -2826,7 +2826,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             99 => posix::msync_call(&mut s, i, leader, [a, b, c, d]),
             100 => posix::fsync_call(&mut s, i, leader, [a, b, c, d]),
             101 => s.fork_process(leader, frame).map(|pid| pid as i64),
-            102 | 104 | 105 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
+            102 | 104 | 105 | 127 => sockets::call(&mut s, i, leader, frame.rax, [a, b, c, d], &mut flow),
             110 => random_call(&mut s, a, b, c),
             111 => madvise_call(&mut s, leader, a, b, c),
             112 => posix::sandbox_spawn(&mut s, i, leader, [a, b, c, d]),

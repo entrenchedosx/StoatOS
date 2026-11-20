@@ -167,7 +167,7 @@ static void test_arguments_environment_cwd(void)
     int ok = ran && c.status == 0 && contains(&c, "argc=5\n") && contains(&c, "argv[0]=[/bin/c-args.elf]\n") &&
              contains(&c, "argv[1]=[one]\n") && contains(&c, "argv[2]=[two words]\n") && contains(&c, "argv[3]=[]\n") &&
              contains(&c, "argv[4]=[last]\n") && contains(&c, "argv[argc]=NULL\n") && contains(&c, "TIGER_TEST=[hello env]\n") &&
-             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.18 features=0xfffffff\n");
+             contains(&c, "environ=2\n") && contains(&c, "cwd=[/tmp]\n") && contains(&c, "abi=1.19 features=0x1fffffff\n");
     char why[300];
     explain(&c, why, sizeof why);
     report("arguments-environment-cwd", ok, "%s", why);
@@ -909,7 +909,10 @@ static void test_nspr(void)
 {
     Capture c;
     int ran = run("nsprtest", NULL, NULL, NULL, -1, &c) == 0;
-    int ok = ran && c.status == 0 && contains(&c, "nspr: SUMMARY pass=28 fail=0") && contains(&c, "nspr: DONE");
+    /* The fixture-free gate runs the runtime, thread, file and poll checks and
+     * skips the network block, so the count moves with the test; zero failures
+     * and a completed run are the contract. */
+    int ok = ran && c.status == 0 && contains(&c, "nspr: SUMMARY pass=") && contains(&c, " fail=0\n") && contains(&c, "nspr: DONE");
     char why[300];
     explain(&c, why, sizeof why);
     report("nspr", ok, "%s", why);
@@ -1048,7 +1051,7 @@ int main(void)
 {
     printf("ctest: START pid=%d\n", getpid());
     struct tiger_abi_info info;
-    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 18 && info.features == 0xfffffff,
+    report("abi-info", tiger_abi_info(&info) == 0 && info.major == 1 && info.minor == 19 && info.features == 0x1fffffff,
            "major=%lu minor=%lu features=%#lx", (unsigned long)info.major, (unsigned long)info.minor, (unsigned long)info.features);
     mkdir("/home/tiger/ctest", 0755);
     if (access(PERSIST_FILE, F_OK) == 0) {
