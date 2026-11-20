@@ -22,7 +22,7 @@ fn main() {
             let native = PathBuf::from(
                 env::var("TIGEROS_TEXT_NATIVE_DIR").expect("TIGEROS_TEXT_NATIVE_DIR must name the native text build directory"),
             );
-            for name in ["tiger_text.o", "libharfbuzz.a", "libfreetype.a", "libcxx.a", "libc.a"] {
+            for name in ["libtigertext.a", "libharfbuzz.a", "libfreetype.a", "libcxx.a", "libc.a"] {
                 let path = native.join(name);
                 assert!(path.is_file(), "native text input missing: {}", path.display());
                 println!("cargo:rustc-link-arg-bin=tiger-notes-text={}", path.display());

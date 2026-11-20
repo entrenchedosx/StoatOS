@@ -10,6 +10,6 @@ tiger_rt::entry!(main);
 
 extern "C" fn main() -> ! {
     tiger_client_apps::runner::run_app(tiger_client_apps::apps::AppKind::Notes, |_| {
-        tiger_client_apps::apps::notes::Notes::new(Some("/home/tiger/typography.txt"))
+        tiger_client_apps::apps::notes::Notes::new(Some("/usr/share/tiger/typography.txt"))
     })
 }

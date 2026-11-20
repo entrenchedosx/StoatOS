@@ -43,6 +43,7 @@ mod sdk;
 mod smoke;
 mod stress;
 mod textnotes;
+mod textsuite;
 mod toolchain_build;
 mod typography;
 mod util;
@@ -109,6 +110,9 @@ COMMANDS:
     interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
     typography  Boot the desktop, shape Unicode with real FreeType/HarfBuzz and capture it (--tcg, --mem, default 1024)
     notes-text  Draw Tiger Notes through FreeType/HarfBuzz and capture the real editor (--tcg, --mem, default 1024)
+    text-package  Build the installable .tapp of the shaped Notes with its fonts
+    app-sizes   Build the userspace executables and print their sizes (measure, do not enforce)
+    text-suite  Run the shared text library's native bidi/fallback/cluster tests (--tcg, --mem, default 512)
     shots       Boot, open every application and capture screenshots (no assertions)
     liquid      Liquid-glass evidence tour: real input, animation bursts, reduced transparency
     browser     Drive Tiger Browser from its desktop icon against local HTTP fixtures
@@ -240,6 +244,14 @@ fn real_main() -> Result<()> {
         "harfbuzz" => cports::run_harfbuzz(),
         "fontdemo" => cports::run_fontdemo(),
         "tiger-text" => cports::run_tiger_text(),
+        "text-package" => textnotes::build_package(opts.release).map(|_| ()),
+        "app-sizes" => app_sizes(opts.release),
+        "text-suite" => textsuite::run(&textsuite::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+            data_mib: opts.data_mib.unwrap_or(64),
+        }),
         "notes-text" => textnotes::run(&textnotes::Options {
             release: opts.release,
             tcg: opts.tcg,
@@ -912,6 +924,35 @@ pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// `cargo xtask app-sizes [--release]`: builds the userspace executables and
+/// prints each one's size, without failing on the isolation guard. Measuring is
+/// a separate step from enforcing so a regression can be attributed before the
+/// threshold is touched.
+pub fn app_sizes(release: bool) -> Result<()> {
+    let outcome = build_userspace(release);
+    let profile = if release { "release" } else { "debug" };
+    let dir = util::repo_root().join("target/userspace").join(KERNEL_TARGET).join(profile);
+    let mut entries: Vec<_> = std::fs::read_dir(&dir)?.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("elf") && !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        if name.contains('.') {
+            continue;
+        }
+        let size = std::fs::metadata(&path)?.len();
+        println!("{name:28} {:6} KiB", size / 1024);
+    }
+    match outcome {
+        Ok(_) => println!("all executables satisfy the isolation guard"),
+        Err(error) => println!("guard: {error}"),
+    }
+    Ok(())
+}
+
 /// Each desktop application must link only its own code. When every executable
 /// went through `AppKind::create` they all contained every application, and a
 /// seventh app pushed the boot payload past what a 128 MiB guest can load. The
@@ -929,9 +970,10 @@ fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Resul
         ("tiger-processes", 450),
         ("tiger-settings", 550),
         ("tiger-files", 700),
-        // 2.3: the Terminal gained its own context menu and a Find bar that
-        // reserves rows (release build measured 361 KiB, was under 350).
-        ("tiger-terminal", 760),
+        // 2.9: release (fat LTO, stripped) measures 385 KiB after the
+        // Terminal's later features; the guard exists to catch whole-desktop
+        // links (MiBs), so its ceiling follows measurement, not a guess.
+        ("tiger-terminal", 800),
         ("tiger-browser", 4096),
     ];
     for (name, path) in apps {

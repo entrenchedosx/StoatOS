@@ -22,6 +22,21 @@ session; current changes are **not verified on WHPX or physical hardware**.
 | Panel output indicator and click-to-step volume | WORKING (visual, only where a codec exists) | `TaskbarHit::Volume`; not drawn at all on images without audio, so every other panel is unchanged |
 | Native players and further formats | NOT IMPLEMENTED | one Ring 3 player (`tone`); no WAV/MP3/Ogg decoding, no capture, no HDA/USB/virtio-snd, no resampling |
 
+## Phase 29 system-wide text engine (20 November 2026)
+
+| Capability | Status | Evidence / limits |
+| --- | --- | --- |
+| Shared userspace text library | WORKING, GUEST-VERIFIED | `libtigertext.a` (286 KiB, 11 objects) behind `userland/text/tiger_text.h`: engines, multi-face fallback, shaping, drawing, caret/hit/visual mapping and a bounded cache. `crates/tiger-text` is the safe Rust wrapper. No IPC service, no kernel font parser |
+| Unicode bidi (UAX #9) | WORKING, GUEST-VERIFIED | ICU 58.2 `ubidi`/`ubidiln` + `ubidiwrt` compiled from the Firefox 52.9esr tree; `text-suite`: RTL base, L2 visual order, mixed paragraph (4 runs, levels 0–2), digits, LTR tail |
+| Per-cluster font fallback | WORKING, GUEST-VERIFIED | Two faces; `fallback-arabic`, `fallback-mixed-script`, `font-absence`; shaped Notes reports `faces=2 fallback=1 missing=0` |
+| Layout correctness | WORKING, GUEST-VERIFIED | `caret-roundtrip`, `caret-ends`, `visual-map`, `grapheme-cluster`, `ligature-cluster` over shaped clusters; Notes places glyphs in visual cells |
+| Native engine suite | PASS | `cargo xtask text-suite --tcg --mem 512`: **25/25**, including 51/51 malformed font inputs and null-argument/lifecycle checks |
+| Shaped Notes | PASS | `cargo xtask notes-text --tcg --mem 1024`: **14/14**; 67 glyphs in the first row, bidi row `base=1 max_level=2 runs=5 glyphs=59 clusters=57 missing=0`, ink on 75 rows; initramfs 3,757 KiB, ELF 1,466,328 bytes |
+| Installable package | VALIDATED, NOT GUEST-INSTALLED | `cargo xtask text-package`: `tiger.notes.text-1.0.0.tapp`, 1,941 KiB, 4 files (ELF + fonts under `share/`) |
+| Release size guard | PASS, MEASURED | `app-sizes --release`: `tiger-terminal` 385 KiB (release guard now 400 KiB); next largest app 289 KiB. The measurement is recorded, not hidden by a blanket increase |
+| Second desktop-app integration | NOT IMPLEMENTED | Only the C demo and shaped Notes use the archive; Tiger Help and the product apps remain on their existing bitmap paths |
+| Product image | NOT SHIPPED | The 128 MiB boot and 2,800 KiB module budget are unchanged; shaped Notes remains a separate fixture/package |
+
 ## Phase 28 native typography (19 November 2026)
 
 | Capability | Status | Evidence / limits |

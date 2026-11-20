@@ -5,13 +5,12 @@ port.** It covers all seven phases, not only the phase that produced it. Later
 development sessions must update the affected rows, with evidence, rather than
 starting a new checklist.
 
-Last updated: 19 November 2026 (Phase 28 — genuine FreeType 2.7.1 and HarfBuzz
-1.4.1 shape and rasterize Unicode text in a native TigerGlass window, and the
-real Tiger Notes app is integrated behind the `shaped-notes` feature; Arabic
-contextual forms, `rlig`, GPOS marks, kerning and a discretionary OpenType
-feature are GUEST-VERIFIED. The product Notes binary remains bitmap-only. No
-Gecko build or runtime is claimed. See `docs/TYPOGRAPHY.md` and
-`docs/VALIDATION.md` Phase 28).
+Last updated: 20 November 2026 (Phase 29 — the text stack is a shared userspace archive,
+`libtigertext.a`, with ICU 58 bidi levels and L2 order, per-cluster fallback, and caret/
+hit-testing over shaped clusters; the shaped Notes integration passes 14/14 and the native
+engine suite 25/25. Phase 28 added genuine FreeType 2.7.1 and HarfBuzz 1.4.1 shaping in a
+native TigerGlass window. The product Notes binary remains bitmap-only and no Gecko build
+or runtime is claimed. See `docs/TYPOGRAPHY.md` and `docs/VALIDATION.md` Phase 29).
 
 ## How to read this
 
@@ -144,7 +143,7 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | GRF-001 | Framebuffer, compositor, windows | `display.rs`, `wm/`, `gui.rs` | Software compositor, shared-memory surfaces, damage tracking, tigerGlass effects | No GPU, no scaled/HiDPI, one 32-bpp format seen in a device | `wm/` | GUEST-VERIFIED | `smoke`, `smoke02`, screenshots | Firefox needs a widget backend on top of this, not X11/Wayland | 4, 6 |
 | GRF-002 | 2D acceleration | — | CPU raster only | GPU or blitter | — | MISSING | — | Optional but needed for usable video/scrolling | 7 |
 | GRF-003 | Input: keyboard, pointer, focus | `drivers/ps2.rs`, `input.rs`, `wm/` | PS/2 and vmmouse, keymap, pointer events, focus, drag/drop | USB HID, touch, IME, dead keys, non-US layouts, pointer lock | `input.rs` | PARTIAL | `smoke`, `ux`, `interactions` | Real hardware and IME | 4 |
-| GRF-004 | Fonts and text shaping | `userland/programs/fontdemo.c`, `xtask/src/cports.rs` | Real FreeType 2.7.1 (TrueType/CFF/SFNT, smooth grayscale, autofit) and HarfBuzz 1.4.1 with UCDN in a native Ring 3 app; UTF-8, Arabic contextual joining, `rlig`, GPOS marks, kerning, `dlig`, bounded glyph cache; fonts loaded from `/usr/share/fonts/tiger`; the real Notes app integrates the stack behind `shaped-notes` (`tiger-notes-text`) | Full bidi paragraph layout, line breaking, grapheme clusters, per-cluster fallback, fontconfig-style matching/cache, variable/color fonts, shipping the shaped path in the product Notes binary | `fontdemo.c`, `tiger_text.c`, `crates/tiger-text`, `kernel/src/apps/notes.rs`, `docs/TYPOGRAPHY.md` | PARTIAL | `typography --tcg --mem 1024`: 26/26; `notes-text --tcg --mem 1024`: 11/11, captured Notes window | ICU/bidi/layout and Gecko font enumeration; product `tiger-notes` and other Rust apps remain bitmap; shaped Notes is a 1024 MiB fixture | 4, 5 |
+| GRF-004 | Fonts and text shaping | `userland/programs/fontdemo.c`, `xtask/src/cports.rs` | Real FreeType 2.7.1 and HarfBuzz 1.4.1 behind the shared Ring 3 archive `libtigertext.a`; ICU 58.2 bidi levels/L2 order, multi-face per-cluster fallback, UTF-8, Arabic joining, `rlig`, GPOS marks, kerning, `dlig`, bounded cache, shaped caret/hit/visual mapping; fonts loaded from `/usr/share/fonts/tiger`; shaped Notes (`tiger-notes-text`) is the Rust integration and `tiger.notes.text` is the installable package | UAX #14 line breaking, the wider ICU (collation/locale data), fontconfig-style matching/cache, variable/color fonts, shipping the shaped path in the product Notes binary, a second desktop-app integration, guest installation of the package | `fontdemo.c`, `tiger_text.c`, `crates/tiger-text`, `kernel/src/apps/notes.rs`, `docs/TYPOGRAPHY.md` | PARTIAL | `typography --tcg --mem 1024`: 26/26; `notes-text`: 14/14 with a bidi row (5 runs); `text-suite`: 25/25; package built/validated | Full ICU/layout and Gecko font enumeration; product `tiger-notes` and other Rust apps remain bitmap; shaped Notes is a 1024 MiB fixture and an uninstalled package | 4, 5 |
 | GRF-005 | Image decoding | Tiger Browser's own decoders | PNG/JPEG in TigerWeb (separate) | libjpeg-turbo/libpng/libwebp integration in the OS ABI | — | MISSING | — | Firefox bundles its own decoders but needs SIMD/thread support and memory | 4, 5 |
 | MED-001 | Audio output | — | — | Device driver, mixer, cubeb backend | — | MISSING | — | HTML audio/video | 4, 7 |
 | MED-002 | Video decode | — | — | Codec libraries, hardware or optimised software decode, YUV surfaces | — | MISSING | — | Modern web video | 7 |
