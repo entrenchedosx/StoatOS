@@ -456,3 +456,42 @@ Final-tree gates: `cargo xtask lint` clean; host workspace tests pass; `ctest --
 phase; a rerun passes), so it is reported as an environment/timing flake, not hidden as a pass.
 TIG-SEC-002 remains open and CPU-0 containment is unchanged; no general SMP or physical-hardware
 claim is made.
+
+## Phase 30 Mozilla NSPR and packaged Notes (20 November 2026)
+
+Phase 30 moved the Mozilla prerequisite from "compiles" to "executes": authentic NSPR 4.35 now
+runs as an unprivileged TigerOS program, and the Phase 29 shaped-Notes `.tapp` was installed,
+launched and exercised through the real package manager.
+
+| Milestone | Status | Evidence |
+| --- | --- | --- |
+| NSPR 4.35 unit test in the guest | GUEST-VERIFIED | `cargo xtask nspr --tcg --mem 512`: `nspr: SUMMARY pass=64 fail=0` — threads (4 concurrent, 40 reused), TLS, locks, condvars with signal and timeout, monotonic time, alarms, files, pipes, poll, TCP client and nonblocking connect, refused connect, listener, UDP round trip, DNS, fd and thread exhaustion |
+| Integrated NSPR application | GUEST-VERIFIED | `nsprmoz: SUMMARY pass=18 fail=0`, exit status 0, started by the unit test through `fork` + `execve` + `waitpid`; host HTTP fixture served 3 requests |
+| Shaped Notes package installed and launched | GUEST-VERIFIED | `cargo xtask notes-package --tcg --mem 1024`: 29 checks, 0 failures; install, launch by name, package font faces, bidi layout, 139 231 changed framebuffer pixels, edit/undo/redo, save 413 bytes into the package, restart, byte-identical reopen, uninstall; four screenshots |
+| ABI 1.19 `GETSOCKOPT` with `SO_ERROR` | IMPLEMENTED, GUEST-VERIFIED | needed by NSPR's nonblocking connect; `kernel/src/process/sockets.rs`, `kernel/src/net/mod.rs`, `userland/libc/src/socket.c`; `cargo test -p tiger-protocol` 18/18 |
+| UDP `sendto` on an unbound socket | FIXED, GUEST-VERIFIED | `net::udp_send` assigns the ephemeral port implicitly; `udp-sendto`/`udp-recvfrom`/`udp-peer` pass |
+| NSS or XPCOM execution | MISSING | sources present, no TigerOS build; dependency report in `docs/NSPR.md` §7 and MOZ-002/MOZ-004 |
+
+**First failures and fixes.** Every failure below was a real defect, not a test adjustment:
+
+1. `tcp-connect` failed with `PR_INVALID_ARGUMENT_ERROR` (-5987). NSPR completes a blocking
+   connect by polling and then reading `getsockopt(SO_ERROR)`; TigerOS had no `GETSOCKOPT`, the
+   libc returned `ENOPROTOOPT`, and NSPR reported an invalid argument. ABI 1.19 adds call 127
+   with `SO_ERROR` (report and clear) and feature bit 28.
+2. After that call existed, NSPR still failed with `PR_NOT_IMPLEMENTED_ERROR` (-5992): the kernel
+   dispatch table sent 127 to the unknown-call arm. Routing it to `sockets::call` fixed both the
+   blocking connect and `PR_ConnectContinue`.
+3. `PR_SendTo` failed with `PR_NOT_CONNECTED_ERROR` (-5978). POSIX assigns an ephemeral port on
+   the first datagram from an unbound UDP socket; the kernel required an explicit `bind`. It now
+   binds implicitly, as the API always promised.
+4. `tcp-nonblocking-exchange` failed with `sent=74 got=-1` while the host fixture reported three
+   requests: NSPR returns `PR_WOULD_BLOCK_ERROR` immediately on a nonblocking descriptor rather
+   than waiting out the timeout. The check now polls for readability first, which is what a real
+   NSPR application does.
+
+**Remaining gaps, recorded not papered over.** `poll` reports a TCP listener readable even with an
+empty backlog (`net::ready` sets `POLLIN` for listeners unconditionally), so no blocking accept is
+claimed and a blocking accept loop would spin; the harness verifies a nonblocking accept instead
+and the missing primitive is a pending-connection readiness flag. `O_SYNC` is refused by `open`,
+so NSPR's `PR_SYNC` fails as documented. `PR_Shm*`, `PR_LoadLibrary`, IPv6 and a shared-library
+build remain unsupported. NSPR running is **not** NSS, XPCOM, Gecko or Firefox compatibility.
