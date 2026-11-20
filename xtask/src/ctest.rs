@@ -179,8 +179,10 @@ pub fn run(opts: &Options) -> Result<()> {
     extra.extend(crate::cports::build_all(&toolchain, &libc)?);
     // Genuine Mozilla NSPR is part of the normal C gate: the guest runs its own
     // NSPR test executable, and the host reads the guest's summary line.
-    let (_nspr_archive, nspr_test) = crate::nspr::build(&toolchain, &libc)?;
-    extra.push(("c-nsprtest".to_string(), nspr_test));
+    // The fixture-dependent network and integration checks need the host
+    // servers that `cargo xtask nspr` starts; this gate runs the rest.
+    let nspr = crate::nspr::build(&toolchain, &libc)?;
+    extra.push(("c-nsprtest".to_string(), nspr.test));
     // Phase 25: the interpreter, the PIE demo and the dynamically linked
     // acceptance programs; the interpreter's C library and test scripts are
     // image resources, not part of the product image.

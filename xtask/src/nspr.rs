@@ -11,8 +11,12 @@
 //! decision about whether it passed is made from the guest's own output in the
 //! serial log, not on the host.
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::cbuild::{self, Compile, Libc, LinkSpec, Toolchain};
@@ -360,7 +364,7 @@ const SOURCES: &[&str] = &[
 const DEFINES: &[&str] = &["XP_UNIX", "TIGER", "_PR_PTHREADS", "_NSPR_BUILD_", "_PR_POLL_AVAILABLE", "_PR_USE_POLL", "HAVE_SOCKLEN_T"];
 
 /// Compiles NSPR into `build/c/ports/nspr/libnspr4.a` and links the guest test.
-pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<(PathBuf, PathBuf)> {
+pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
     let pristine = fetch()?;
     let source = stage(&pristine)?;
     let out = cbuild::output_dir().join("ports/nspr");
@@ -389,21 +393,36 @@ pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<(PathBuf, PathBuf)> {
     command.arg("rcs").arg(&archive).args(&members);
     util::run(&mut command)?;
     println!("NSPR {VERSION}: {} objects -> {} ({} KiB)", members.len(), archive.display(), std::fs::metadata(&archive)?.len() / 1024);
-
-    let test = build_test(toolchain, libc, &source, &archive)?;
-    Ok((archive, test))
+    let test = build_program(toolchain, libc, &source, &archive, "nsprtest")?;
+    let app = build_program(toolchain, libc, &source, &archive, "nsprmoz")?;
+    Ok(Build { test, app })
 }
 
-fn build_test(toolchain: &Toolchain, libc: &Libc, source: &Path, archive: &Path) -> Result<PathBuf> {
+pub struct Build {
+    pub test: PathBuf,
+    pub app: PathBuf,
+}
+
+/// Compiles one guest program in `userland/ports/nspr` and links it against the
+/// NSPR archive. The stack bound matches the `// tiger-stack:` comment in the
+/// sources; NSPR's poll and thread start-up paths are deeper than a plain C
+/// program's.
+fn build_program(toolchain: &Toolchain, libc: &Libc, source: &Path, archive: &Path, name: &str) -> Result<PathBuf> {
     let out = cbuild::output_dir().join("ports/nspr");
-    let object = out.join("nsprtest.o");
+    let object = out.join(format!("{name}.o"));
     let include_dirs = [source.join("pr/include")];
     let defines: Vec<String> = vec!["XP_UNIX".to_string(), "TIGER".to_string()];
     cbuild::compile(
         toolchain,
-        &Compile { source: &port_dir().join("nsprtest.c"), object: &object, include_dirs: &include_dirs, defines: &defines, strict: false },
+        &Compile {
+            source: &port_dir().join(format!("{name}.c")),
+            object: &object,
+            include_dirs: &include_dirs,
+            defines: &defines,
+            strict: false,
+        },
     )?;
-    cbuild::link(toolchain, libc, &LinkSpec { name: "nsprtest", objects: &[object, archive.to_path_buf()], stack_kib: 256 })
+    cbuild::link(toolchain, libc, &LinkSpec { name, objects: &[object, archive.to_path_buf()], stack_kib: 384 })
 }
 
 pub struct Options {
@@ -415,33 +434,106 @@ fn read_log(path: &Path) -> String {
     std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
 }
 
-fn wait_for(child: &mut std::process::Child, serial: &Path, needle: &str, timeout: Duration) -> Result<()> {
+/// Waits until every needle is in the serial log. The guest runs the NSPR unit
+/// test first and the integrated application as its child, so both summaries
+/// are required before the run is judged.
+fn wait_for_all(child: &mut std::process::Child, serial: &Path, needles: &[&str], timeout: Duration) -> Result<()> {
     let started = Instant::now();
     loop {
         let log = read_log(serial);
-        if log.contains(needle) {
+        if needles.iter().all(|needle| log.contains(needle)) {
             return Ok(());
         }
         if log.contains("KERNEL EXCEPTION") || log.contains("KERNEL PANIC") {
-            return err("the kernel failed while the NSPR test was running");
+            return err("the kernel failed while the NSPR programs were running");
         }
         if let Some(status) = child.try_wait()? {
-            return err(format!("QEMU exited ({status}) before {needle:?} appeared"));
+            return err(format!("QEMU exited ({status}) before {needles:?} appeared"));
         }
         if started.elapsed() > timeout {
-            return err(format!("timed out waiting for {needle:?} after {:.0} s", started.elapsed().as_secs_f64()));
+            return err(format!("timed out waiting for {needles:?} after {:.0} s", started.elapsed().as_secs_f64()));
         }
         std::thread::sleep(Duration::from_millis(150));
     }
+}
+
+/// Serves the document both NSPR programs fetch. The body names the runtime so
+/// a response produced by any other server cannot satisfy the check.
+fn serve_http(stop: Arc<AtomicBool>, hits: Arc<AtomicUsize>) -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:8080").map_err(|e| format!("cannot bind the host HTTP server on 127.0.0.1:8080: {e}"))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    hits.fetch_add(1, Ordering::Relaxed);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut request = [0u8; 2048];
+                    let _ = stream.read(&mut request);
+                    let body = b"Mozilla NSPR on TigerOS\n";
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(port)
+}
+
+/// Echoes UDP datagrams back to their sender. QEMU's user network maps the
+/// guest's 10.0.2.2 to the host loopback, so this is a real round trip through
+/// the guest's own UDP stack.
+fn serve_udp_echo(stop: Arc<AtomicBool>) -> Result<std::net::UdpSocket> {
+    let socket =
+        std::net::UdpSocket::bind("127.0.0.1:8091").map_err(|e| format!("cannot bind the host UDP echo server on 127.0.0.1:8091: {e}"))?;
+    socket.set_nonblocking(true)?;
+    let echo = socket.try_clone()?;
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 2048];
+        while !stop.load(Ordering::Relaxed) {
+            match echo.recv_from(&mut buffer) {
+                Ok((length, peer)) => {
+                    let _ = echo.send_to(&buffer[..length], peer);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(socket)
 }
 
 pub fn run(opts: &Options) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
     let toolchain = Toolchain::find()?;
     let libc = cbuild::build_libc(&toolchain)?;
-    let (_archive, elf) = build(&toolchain, &libc)?;
-    let name = "c-nsprtest".to_string();
-    let image = crate::build_image_with_apps(false, &[], None, &[(name.clone(), elf)], &[name], Some("tigeros-nspr.img"))?;
+    let build = build(&toolchain, &libc)?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let http_port = serve_http(stop.clone(), hits.clone())?;
+    if http_port != 8080 {
+        return err(format!("the host HTTP server bound port {http_port}, but the guest expects 8080"));
+    }
+    let udp = serve_udp_echo(stop.clone())?;
+    let udp_port = udp.local_addr()?.port();
+    println!("host fixtures: HTTP 127.0.0.1:8080, UDP echo 127.0.0.1:{udp_port} (guest sees both as 10.0.2.2)");
+
+    // The integration program reads this file through NSPR's own file API, so
+    // the fixture values travel through the guest's filesystem, not argv.
+    let config = format!("host=10.0.2.2\nport=8080\nudp_port={udp_port}\nname=example.com\n");
+    let resources = vec![("/usr/share/tiger/nspr-mozilla.conf".to_string(), config.into_bytes())];
+    let programs = vec![("c-nsprtest".to_string(), build.test.clone()), ("c-nsprmoz".to_string(), build.app.clone())];
+    let startup = vec!["c-nsprtest".to_string()];
+    let image = crate::build_image_with_resources(false, &[], None, &programs, &startup, Some("tigeros-nspr.img"), &resources)?;
 
     let evidence = util::build_dir().join("nspr");
     std::fs::create_dir_all(&evidence)?;
@@ -450,8 +542,8 @@ pub fn run(opts: &Options) -> Result<()> {
     crate::image::ensure_data_image_mib(&data, 128)?;
     let serial = evidence.join("serial.log");
     let _ = std::fs::remove_file(&serial);
-    let config = qemu::Config {
-        network: false,
+    let qemu_config = qemu::Config {
+        network: true,
         image,
         data_image: data,
         memory_mib: opts.memory_mib,
@@ -461,32 +553,54 @@ pub fn run(opts: &Options) -> Result<()> {
         qmp_stdio: true,
         absolute_pointer: true,
     };
-    println!("booting TigerOS with the NSPR guest test ({} MiB)...", opts.memory_mib);
-    let mut child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
+    println!("booting TigerOS with NSPR {VERSION} and the integration program ({} MiB)...", opts.memory_mib);
+    let mut child = qemu::command(&qemu_config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
-    let outcome = wait_for(&mut child, &serial, "nspr: DONE", Duration::from_secs(600));
+    let outcome = wait_for_all(&mut child, &serial, &["nspr: DONE", "nsprmoz: DONE"], Duration::from_secs(900));
     std::thread::sleep(Duration::from_millis(250));
     let log = read_log(&serial);
     qmp.quit();
     let _ = child.wait();
+    stop.store(true, Ordering::Relaxed);
 
-    for line in log.lines().filter(|line| line.contains("nspr: ")) {
-        if let Some(at) = line.find("nspr: ") {
-            println!("  {}", &line[at..]);
+    let mut report = String::new();
+    for line in log.lines().filter(|line| line.contains("nspr: ") || line.contains("nsprmoz: ") || line.contains("c-nsprmoz status=")) {
+        if let Some(at) = line.find("nspr") {
+            let text = &line[at..];
+            println!("  {text}");
+            report.push_str(text);
+            report.push('\n');
         }
     }
-    let summary = log.lines().find(|line| line.contains("nspr: SUMMARY")).map(|line| line.to_string());
-    let passed = summary.as_deref().is_some_and(|line| line.ends_with("fail=0"));
+    let nspr_summary = log.lines().find(|line| line.contains("nspr: SUMMARY")).map(str::to_string);
+    let app_summary = log.lines().find(|line| line.contains("nsprmoz: SUMMARY")).map(str::to_string);
+    let passed = |summary: &Option<String>| summary.as_deref().is_some_and(|line| line.ends_with("fail=0"));
+    let host_hits = hits.load(Ordering::Relaxed);
+    report.push_str(&format!("host_http_hits={host_hits}\n"));
+    let _ = std::fs::write(evidence.join("result.txt"), &report);
+
     if let Err(error) = outcome {
         return err(format!("{error}; serial log: {}", serial.display()));
     }
-    if !passed {
+    if !passed(&nspr_summary) {
         return err(format!(
             "the guest NSPR test reported failures ({}); serial log: {}",
-            summary.unwrap_or_else(|| "no summary line".into()),
+            nspr_summary.unwrap_or_else(|| "no summary line".into()),
             serial.display()
         ));
     }
-    println!("NSPR guest test: {}. serial log: {}", summary.unwrap(), serial.display());
+    if !passed(&app_summary) {
+        return err(format!(
+            "the NSPR integration program reported failures ({}); serial log: {}",
+            app_summary.unwrap_or_else(|| "no summary line".into()),
+            serial.display()
+        ));
+    }
+    if host_hits == 0 {
+        return err("the guest NSPR programs never reached the host HTTP server");
+    }
+    println!("NSPR guest test: {}", nspr_summary.unwrap());
+    println!("NSPR integration program: {}", app_summary.unwrap());
+    println!("host server served {host_hits} request(s); evidence: {}", evidence.display());
     Ok(())
 }
