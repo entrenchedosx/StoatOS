@@ -265,8 +265,17 @@ Noto Naskh for Arabic clusters and JetBrains Mono for Latin ones.
 The feature is deliberately not in the product image. The shaped debug ELF is
 1,466,328 bytes and its fixture initramfs is 3,757 KiB; the 128 MiB product
 boot has a 2,800 KiB module budget and keeps `tiger-notes` bitmap-only. The
-installable route is the validated `.tapp`, which carries the executable and
-fonts under `share/` and was not yet installed in a guest. Other Rust apps
+installable route is the `.tapp`, which carries the executable and fonts under
+`share/`, and it is now **GUEST-VERIFIED** as an installed application:
+`cargo xtask notes-package --tcg --mem 1024` installs the real package through
+the package manager, launches it by name, opens the package's own
+`share/typography.txt` (145 bytes, 7 rows) with the shaped engine, edits, saves
+413 bytes back into the package directory, closes, restarts, reopens the saved
+document byte-for-byte, and uninstalls — 29 checks, 0 failures, with four
+framebuffer screenshots under `build/notes-package/screenshots/`. The packaged
+document path is a fallback in `tiger_notes_text.rs`: when
+`/usr/share/tiger/typography.txt` is absent, the application reads
+`PACKAGE/share/typography.txt` from its own install directory. Other Rust apps
 remain on the `fontdue` path; the shared archive is the reuse point for a
 future app or Gecko, without putting font parsing in the kernel.
 
