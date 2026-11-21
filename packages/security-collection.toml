@@ -10,9 +10,10 @@
 # version does not match its entry, so the collection cannot drift from what is
 # actually built.
 #
-# `preinstalled = true` would mean a Security image installs the package during
-# provisioning. Nothing is preinstalled today: that provisioning mechanism does
-# not exist yet, and marking an entry true would be a claim, not a feature.
+# `preinstalled = true` means the Security edition installs the package during
+# its first boot, from signed packages carried by the installed image, through
+# TigerPKG. `cargo xtask security-edition` proves both entries really appear and
+# run after installation; a Desktop installation has neither.
 
 collection = 1
 
@@ -20,9 +21,25 @@ collection = 1
 id = "org.tigeros.ent"
 version = "1.0.0"
 name = "ENT"
-category = "malware-analysis"
+category = "entropy-analysis"
 upstream = "https://www.fourmilab.ch/random/"
 licence = "public-domain"
 build = "cargo xtask ent"
 status = "working"
-preinstalled = false
+preinstalled = true
+provisioned-in = ["security"]
+
+[[package]]
+id = "org.tigeros.yara"
+version = "4.5.4"
+name = "YARA"
+category = "malware-analysis"
+upstream = "https://github.com/VirusTotal/yara"
+licence = "BSD-3-Clause"
+build = "cargo xtask yara"
+status = "working"
+preinstalled = true
+provisioned-in = ["security"]
+# Compiled without optional modules (pe, elf, hash, math, cuckoo, magic, ...)
+# and without process-memory scanning; see docs/SECURITY_PHASE36.md.
+modules = "none"

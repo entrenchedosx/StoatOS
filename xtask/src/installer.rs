@@ -198,6 +198,13 @@ fn run_live(
         qmp.send_key(&["ret"], 30)?;
         guest.wait_after(mark, "installer: page hardware", Duration::from_secs(10))?;
         qmp.send_key(&["ret"], 30)?;
+        guest.wait_after(mark, "installer: page edition", Duration::from_secs(10))?;
+        report.check(
+            "the installer offers the Desktop and Security editions",
+            guest.log().contains("security_source_bytes=") && !guest.log().contains("security_source_bytes=0"),
+            "",
+        );
+        qmp.send_key(&["ret"], 30)?;
         guest.wait_after(mark, "installer: page target", Duration::from_secs(20))?;
         let target_log = guest.log();
         let target_line = target_log.lines().rev().find(|line| line.contains("installer: target sectors=")).unwrap_or("").to_string();
@@ -271,6 +278,8 @@ fn run_refusal(case: RefusalCase<'_>, memory_mib: u32, tcg: bool, report: &mut R
         guest.wait_after(mark, "installer: page locale", Duration::from_secs(10))?;
         qmp.send_key(&["ret"], 30)?;
         guest.wait_after(mark, "installer: page hardware", Duration::from_secs(10))?;
+        qmp.send_key(&["ret"], 30)?;
+        guest.wait_after(mark, "installer: page edition", Duration::from_secs(10))?;
         qmp.send_key(&["ret"], 30)?;
         guest.wait_after(mark, "installer: page target", Duration::from_secs(20))?;
         let log = guest.log();

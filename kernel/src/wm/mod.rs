@@ -361,6 +361,14 @@ impl WindowManager {
         if kind == AppKind::OsInstaller {
             return self.open_instance(kind, Box::new(crate::apps::os_installer::OsInstaller::new()), kind.default_size(), env);
         }
+        // Reading the installed-package registry and starting a registered
+        // executable are trusted desktop actions, so this window is hosted by
+        // the kernel rather than by a Ring 3 process. The tools it launches are
+        // ordinary unprivileged Ring 3 programs.
+        #[cfg(feature = "security-edition")]
+        if kind == AppKind::SecurityTools {
+            return self.open_instance(kind, Box::new(crate::apps::security_tools::SecurityTools::new()), kind.default_size(), env);
+        }
         if !cfg!(feature = "legacy-desktop") {
             match crate::process::spawn_app(kind, arg) {
                 Ok(pid) => crate::log::info!("gui", "launch {} pid={pid}; waiting for user window", kind.name()),

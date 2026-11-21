@@ -229,6 +229,11 @@ pub struct BootInfo {
     /// the installer app that consumes it.
     #[allow(dead_code)]
     pub install_image: Option<&'static [u8]>,
+    /// The Security edition of the installable image, carried by the same live
+    /// medium. The installer writes this one when the user selects the Security
+    /// edition; it is absent on media built without it.
+    #[allow(dead_code)]
+    pub install_security_image: Option<&'static [u8]>,
     /// Copied out of the bootloader's response so that memory can be reclaimed.
     bootloader_name: FixedString<32>,
     bootloader_version: FixedString<32>,
@@ -292,8 +297,13 @@ pub fn init() -> &'static BootInfo {
     let initramfs = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("initramfs.tar")).map(|m| m.data()));
     #[cfg(feature = "installer-target")]
     let install_image = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("install.img")).map(|m| m.data()));
+    #[cfg(feature = "installer-target")]
+    let install_security_image =
+        MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("install-security.img")).map(|m| m.data()));
     #[cfg(not(feature = "installer-target"))]
     let install_image = None;
+    #[cfg(not(feature = "installer-target"))]
+    let install_security_image = None;
 
     let firmware = match FIRMWARE_TYPE.response().map(|r| r.firmware_type) {
         Some(0) => FirmwareType::X86Bios,
@@ -310,6 +320,10 @@ pub fn init() -> &'static BootInfo {
     if let Some(image) = install_image {
         crate::log::info!("boot", "installation image module present ({} bytes)", image.len());
     }
+    #[cfg(feature = "installer-target")]
+    if let Some(image) = install_security_image {
+        crate::log::info!("boot", "Security edition image module present ({} bytes)", image.len());
+    }
 
     let info = BootInfo {
         hhdm_offset: hhdm.offset,
@@ -320,6 +334,7 @@ pub fn init() -> &'static BootInfo {
         rsdp: RSDP.response().map(|r| r.address as u64).filter(|&a| a != 0),
         initramfs,
         install_image,
+        install_security_image,
         bootloader_name: fixed(BOOTLOADER_INFO.response().map_or("unknown", |r| r.name())),
         bootloader_version: fixed(BOOTLOADER_INFO.response().map_or("", |r| r.version())),
         firmware,

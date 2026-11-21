@@ -7,6 +7,7 @@ mod audiotest;
 mod cbuild;
 mod cports;
 mod ctest;
+mod edition;
 mod elfinspect;
 mod ffoundation;
 mod firefox_target;
@@ -56,8 +57,9 @@ mod toolchain_build;
 mod trust;
 mod typography;
 mod util;
+mod yara;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use util::{Result, err};
@@ -120,6 +122,8 @@ COMMANDS:
     app-validate Check a .tapp package without installing it (--path file.tapp [--trust file])
     app-trust   Write the trusted-publisher list image builds install (--key key [--path out])
     ent         Build, sign, install and run the ENT security tool (--tcg [--mem 512] [--key key])
+    yara        Build, sign, install and run upstream YARA 4.5.4 (--tcg [--mem 512] [--key key])
+    security-edition  Install TigerOS Security with the graphical installer, reboot it and verify its tools
     app-run     Package an app, boot TigerOS, install and launch it (--path dir --tcg)
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
@@ -448,6 +452,8 @@ fn real_main() -> Result<()> {
         "app-validate" => sdk::app_validate(&opts),
         "app-trust" => trust::app_trust(&opts),
         "ent" => security::command(&opts),
+        "yara" => yara::command(&opts),
+        "security-edition" => edition::command(&opts),
         "app-run" => sdk::app_run(&opts),
         "tigermc" => native::tigermc(&opts),
         "data-image" => {
@@ -810,6 +816,48 @@ pub fn default_trust_resource() -> Result<Option<(String, Vec<u8>)>> {
 }
 
 pub fn build_installer_images(release: bool, features: &[&str], resolution: Option<(u32, u32)>) -> Result<(PathBuf, PathBuf)> {
+    // The medium carries both editions, so every installer test exercises the
+    // same two-image medium users get. The tools are signed by the validation
+    // test publisher; production media pass an explicit key.
+    let (installer, install, _) = build_installer_images_full(release, features, resolution, true, None)?;
+    Ok((installer, install))
+}
+
+/// The signed tools a Security installation carries. They are built with the
+/// publisher key given here or, for validation media, the published test
+/// publisher; the image's trust file is derived from the same key, so the tools
+/// must pass real signature verification during first boot.
+fn security_edition_files(key: Option<&Path>) -> Result<Vec<(String, Vec<u8>)>> {
+    let ent = crate::security::package(key)?;
+    let yara = crate::yara::package(key)?;
+    let mut files = vec![(String::from("/etc/edition"), b"security\n".to_vec())];
+    let trust = match key {
+        Some(path) => {
+            let publisher = crate::trust::load_key(path)?;
+            let public = publisher.public_key();
+            let name = String::from("TigerOS Security publisher");
+            (tiger_pkg::TRUST_FILE.to_string(), crate::trust::trust_file_text(&[(name, public)]).into_bytes())
+        }
+        None => crate::trust::resource(),
+    };
+    files.push(trust);
+    for package in [ent, yara] {
+        let name = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
+        files.push((format!("/usr/share/packages/{name}"), std::fs::read(&package)?));
+    }
+    Ok(files)
+}
+
+/// Builds the installer medium and one or two installed-system images. With
+/// `security`, the medium also carries the Security edition and the tools it
+/// provisions on first boot.
+pub fn build_installer_images_full(
+    release: bool,
+    features: &[&str],
+    resolution: Option<(u32, u32)>,
+    security: bool,
+    key: Option<&Path>,
+) -> Result<(PathBuf, PathBuf, Option<PathBuf>)> {
     let apps = build_userspace(release)?;
     let install_kernel = std::fs::read(build_kernel(release, features)?)?;
     let mut installer_features: Vec<&str> = features.to_vec();
@@ -817,6 +865,18 @@ pub fn build_installer_images(release: bool, features: &[&str], resolution: Opti
         installer_features.push("installer-target");
     }
     let installer_kernel = std::fs::read(build_kernel(release, &installer_features)?)?;
+    // The Security edition is the same kernel source with the security-edition
+    // feature: first-boot provisioning and the Security Tools window. Keeping
+    // them out of the Desktop product preserves its 128 MiB boot budget.
+    let security_kernel = if security {
+        let mut security_features = features.to_vec();
+        if !security_features.contains(&"security-edition") {
+            security_features.push("security-edition");
+        }
+        Some(std::fs::read(build_kernel(release, &security_features)?)?)
+    } else {
+        None
+    };
     let efi = limine::bootx64_efi()?;
     let efi_bytes = std::fs::read(&efi)?;
     let root = util::repo_root();
@@ -844,42 +904,80 @@ pub fn build_installer_images(release: bool, features: &[&str], resolution: Opti
     )?;
     let install_disk = image::wrap_gpt(&install_esp)?;
 
-    // The live medium gets the module but the installed system does not. This
+    // The Security edition is the same kernel and desktop with a different
+    // provisioned package set and `/etc/edition`, not a second operating system.
+    let security_disk = if security {
+        // The Security image carries the trust file its packages were signed
+        // with; a production trust file from the build directory is replaced.
+        let mut files: Vec<_> = install_files.iter().filter(|(path, _)| path != tiger_pkg::TRUST_FILE).cloned().collect();
+        files.extend(security_edition_files(key)?);
+        let security_initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &files)?;
+        let security_kernel = security_kernel.as_ref().ok_or("the Security kernel was not built")?;
+        let security_boot_kernel = image::boot_elf(security_kernel)?;
+        println!("security kernel: boot ELF {} KiB", security_boot_kernel.len() / 1024);
+        let security_esp_size =
+            ESP_SIZE_MIB.max((security_boot_kernel.len() + security_initramfs.len() + efi_bytes.len()).div_ceil(1024 * 1024) + 16);
+        let security_esp = image::build_esp(
+            &[
+                image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
+                image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
+                image::EspFile { path: "/boot/tigeros.elf", data: &security_boot_kernel },
+                image::EspFile { path: "/boot/initramfs.tar", data: &security_initramfs },
+            ],
+            security_esp_size,
+        )?;
+        println!("security image: initramfs {} KiB", security_initramfs.len() / 1024);
+        Some(image::wrap_gpt(&security_esp)?)
+    } else {
+        None
+    };
+
+    // The live medium gets the modules but the installed system does not. This
     // is what keeps the installed kernel's SATA path read-only.
-    let module_line = "    module_path: boot():/boot/install.img\n    module_string: install-image\n";
-    let installer_conf = conf.replacen("    module_string: initramfs\n", &format!("    module_string: initramfs\n{module_line}"), 1);
+    let mut module_lines = String::from("    module_path: boot():/boot/install.img\n    module_string: install-image\n");
+    if security_disk.is_some() {
+        module_lines.push_str("    module_path: boot():/boot/install-security.img\n    module_string: install-security-image\n");
+    }
+    let installer_conf = conf.replacen("    module_string: initramfs\n", &format!("    module_string: initramfs\n{module_lines}"), 1);
     if !installer_conf.contains("install.img") {
         return err("could not add the installation module to limine.conf");
     }
-    let installer_esp_size =
-        ESP_SIZE_MIB.max((installer_boot_kernel.len() + initramfs.len() + efi_bytes.len() + install_disk.len()).div_ceil(1024 * 1024) + 16);
-    let installer_esp = image::build_esp(
-        &[
-            image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
-            image::EspFile { path: "/EFI/BOOT/limine.conf", data: installer_conf.as_bytes() },
-            image::EspFile { path: "/boot/tigeros.elf", data: &installer_boot_kernel },
-            image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
-            image::EspFile { path: "/boot/install.img", data: &install_disk },
-        ],
-        installer_esp_size,
-    )?;
+    let extra = security_disk.as_ref().map_or(0, |disk| disk.len());
+    let installer_esp_size = ESP_SIZE_MIB
+        .max((installer_boot_kernel.len() + initramfs.len() + efi_bytes.len() + install_disk.len() + extra).div_ceil(1024 * 1024) + 16);
+    let mut installer_files = vec![
+        image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
+        image::EspFile { path: "/EFI/BOOT/limine.conf", data: installer_conf.as_bytes() },
+        image::EspFile { path: "/boot/tigeros.elf", data: &installer_boot_kernel },
+        image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
+        image::EspFile { path: "/boot/install.img", data: &install_disk },
+    ];
+    if let Some(disk) = &security_disk {
+        installer_files.push(image::EspFile { path: "/boot/install-security.img", data: disk });
+    }
+    let installer_esp = image::build_esp(&installer_files, installer_esp_size)?;
     let installer_disk = image::wrap_gpt(&installer_esp)?;
 
     let out = util::build_dir();
     std::fs::create_dir_all(&out)?;
     let install_path = out.join("tigeros-install.img");
     let installer_path = out.join("tigeros-installer.img");
+    let security_path = out.join("tigeros-install-security.img");
     std::fs::write(&install_path, &install_disk)?;
     std::fs::write(&installer_path, &installer_disk)?;
+    if let Some(disk) = &security_disk {
+        std::fs::write(&security_path, disk)?;
+    }
     println!(
-        "installer images: installed {} MiB (kernel {} KiB, initramfs {} KiB), live {} MiB (module {} MiB)",
+        "installer images: installed {} MiB (kernel {} KiB, initramfs {} KiB), live {} MiB (module {} MiB{})",
         install_disk.len() / (1024 * 1024),
         install_boot_kernel.len() / 1024,
         initramfs.len() / 1024,
         installer_disk.len() / (1024 * 1024),
-        install_disk.len() / (1024 * 1024)
+        install_disk.len() / (1024 * 1024),
+        security_disk.as_ref().map_or(String::new(), |disk| format!(", security module {} MiB", disk.len() / (1024 * 1024)))
     );
-    Ok((installer_path, install_path))
+    Ok((installer_path, install_path, security_disk.map(|_| security_path)))
 }
 
 /// Userspace uses the same freestanding core but a low-address ELF linker script.
