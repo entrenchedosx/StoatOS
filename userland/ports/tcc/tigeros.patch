@@ -1,0 +1,146 @@
+--- a/x86_64-link.c
++++ b/x86_64-link.c
+@@ -13,7 +13,7 @@
+ #define R_NUM       R_X86_64_NUM
+ 
+ #define ELF_START_ADDR 0x400000
+-#define ELF_PAGE_SIZE  0x200000
++#define ELF_PAGE_SIZE 0x1000
+ 
+ #define PCRELATIVE_DLLPLT 1
+ #define RELOCATE_DLLPLT 1
+--- a/libtcc.c
++++ b/libtcc.c
+@@ -40,7 +40,11 @@
+ #include "tccpp.c"
+ #include "tccgen.c"
+ #include "tccelf.c"
++#ifndef TCC_TARGET_TIGEROS
+ #include "tccrun.c"
++#else
++#include "tcc_tigeros.c"
++#endif
+ #ifdef TCC_TARGET_I386
+ #include "i386-gen.c"
+ #include "i386-link.c"
+--- a/tcc.h
++++ b/tcc.h
+@@ -162,7 +162,7 @@
+ # endif
+ #endif
+ 
+-#if defined TCC_IS_NATIVE && !defined CONFIG_TCCBOOT
++#if defined TCC_IS_NATIVE && !defined CONFIG_TCCBOOT && !defined TCC_TARGET_TIGEROS
+ # define CONFIG_TCC_BACKTRACE
+ # if (defined TCC_TARGET_I386 || defined TCC_TARGET_X86_64) \
+   && !defined TCC_UCLIBC && !defined TCC_MUSL
+--- a/tcc.c
++++ b/tcc.c
+@@ -162,6 +162,8 @@
+         " Darwin"
+ #elif defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
+         " FreeBSD"
++#elif defined(TCC_TARGET_TIGEROS)
++        " TigerOS"
+ #else
+         " Linux"
+ #endif
+@@ -309,6 +311,10 @@
+     set_environment(s);
+     if (s->output_type == 0)
+         s->output_type = TCC_OUTPUT_EXE;
++    /* TigerOS: executable images are static; there is no dynamic loader for
++       compiler output. A -shared request keeps its own output type. */
++    if (s->output_type == TCC_OUTPUT_EXE)
++        s->static_link = 1;
+     tcc_set_output_type(s, s->output_type);
+     s->ppfp = ppfp;
+ 
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -997,6 +997,10 @@
+         }
+ 
+         attr->plt_offset = create_plt_entry(s1, got_offset, attr);
++        /* TigerOS: remember the GOT slot too. fill_got() needs it to put the
++           resolved address there for a static executable; upstream only uses
++           the slot from the dynamic loader's JMP_SLOT relocation. */
++        attr->got_offset = got_offset;
+ 
+         /* create a symbol 'sym@plt' for the PLT jump vector */
+         len = strlen(name);
+@@ -1316,7 +1320,10 @@
+     struct sym_attr *attr = get_sym_attr(s1, sym_index, 0);
+     unsigned offset = attr->got_offset;
+ 
+-    if (0 == offset)
++    /* TigerOS: offset 0 is a valid slot (the first .got word) and is also the
++       sentinel for "no entry". A PLT symbol always has a PLT offset, so use
++       that to distinguish the two cases. */
++    if (0 == offset && 0 == attr->plt_offset)
+         return;
+     section_reserve(s1->got, offset + PTR_SIZE);
+ #ifdef TCC_TARGET_X86_64
+@@ -1349,6 +1356,25 @@
+                 case R_X86_64_PLT32:
+                     fill_got_entry(s1, rel);
+                     break;
++            }
++        }
++    }
++
++    /* TigerOS: a static executable gets PLT stubs whose GOT slot may be the
++       first word of .got (offset 0), which the relocation loop above cannot
++       distinguish from "no entry". Fill every PLT slot from the symbol table
++       instead; by now relocate_syms() has given each symbol its final value. */
++    if (s1->plt && s1->got) {
++        int count = symtab_section->data_offset / sizeof(ElfW(Sym));
++        for (i = 1; i < count; i++) {
++            ElfW(Sym) *sym = (ElfW(Sym) *)symtab_section->data + i;
++            struct sym_attr *attr = get_sym_attr(s1, i, 0);
++            /* PLT stubs and data references (GOTPCREL) both need their slot
++               filled. got_offset 0 is the first GOT word, so only a symbol
++               with neither a PLT nor a GOT offset is skipped. */
++            if (attr && (attr->plt_offset || attr->got_offset)) {
++                section_reserve(s1->got, attr->got_offset + PTR_SIZE);
++                write64le(s1->got->data + attr->got_offset, sym->st_value);
+             }
+         }
+     }
+@@ -1709,10 +1735,13 @@
+             ph++;
+             if (j == 0) {
+                 if (s1->output_format == TCC_OUTPUT_FORMAT_ELF) {
+-                    /* if in the middle of a page, we duplicate the page in
+-                       memory so that one copy is RX and the other is RW */
+-                    if ((addr & (s_align - 1)) != 0)
+-                        addr += s_align;
++                    /* TigerOS: every PT_LOAD must be page-aligned in both its
++                       file offset and its virtual address, and the two must be
++                       congruent modulo the page size. Round both up together;
++                       the skipped bytes become a hole between the RX and RW
++                       segments. */
++                    addr = (addr + s_align - 1) & ~(s_align - 1);
++                    file_offset = (file_offset + s_align - 1) & ~(s_align - 1);
+                 } else {
+                     addr = (addr + s_align - 1) & ~(s_align - 1);
+                     file_offset = (file_offset + s_align - 1) & ~(s_align - 1);
+@@ -2215,9 +2244,16 @@
+ 	tidy_section_headers(s1, sec_order);
+ 
+         /* Perform relocation to GOT or PLT entries */
+-        if (file_type == TCC_OUTPUT_EXE && s1->static_link)
++        if (file_type == TCC_OUTPUT_EXE && s1->static_link) {
++            /* TigerOS: a static executable still gets PLT stubs for calls
++               whose target was undefined when the object was loaded (crt1.o
++               precedes libc). Their displacement is section-relative until
++               this point; without this the first call jumps into the next
++               stub. Upstream only relocates the PLT for dynamic output. */
++            if (s1->plt && s1->got)
++                relocate_plt(s1);
+             fill_got(s1);
+-        else if (s1->got)
++        } else if (s1->got)
+             fill_local_got_entries(s1);
+     }
+ 

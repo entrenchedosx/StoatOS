@@ -60,6 +60,21 @@ typedef double double_t;
 #define islessgreater(x, y) __builtin_islessgreater(x, y)
 #define isunordered(x, y) __builtin_isunordered(x, y)
 
+#if defined(__TINYC__)
+/* TinyCC has no __builtin_fabs/__builtin_sqrt/__builtin_copysign. These are
+ * real functions in the TigerOS C library (userland/libm), so a declaration is
+ * the correct interface for this compiler; the Clang/GCC inline wrappers below
+ * exist only to constant-fold and avoid a call. */
+double fabs(double);
+float fabsf(float);
+long double fabsl(long double);
+double sqrt(double);
+float sqrtf(float);
+long double sqrtl(long double);
+double copysign(double, double);
+float copysignf(float, float);
+long double copysignl(long double, long double);
+#else
 static inline double fabs(double x) { return __builtin_fabs(x); }
 static inline float fabsf(float x) { return __builtin_fabsf(x); }
 static inline long double fabsl(long double x) { return __builtin_fabsl(x); }
@@ -69,6 +84,7 @@ static inline long double sqrtl(long double x) { return __builtin_sqrtl(x); }
 static inline double copysign(double x, double y) { return __builtin_copysign(x, y); }
 static inline float copysignf(float x, float y) { return __builtin_copysignf(x, y); }
 static inline long double copysignl(long double x, long double y) { return __builtin_copysignl(x, y); }
+#endif
 
 #define __TIGER_MATH1(name) double name(double); float name##f(float); long double name##l(long double);
 #define __TIGER_MATH2(name) double name(double, double); float name##f(float, float); long double name##l(long double, long double);
