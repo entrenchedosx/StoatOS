@@ -40,6 +40,8 @@ mod drivers;
 mod fatal;
 mod faults;
 mod fs;
+#[cfg(feature = "glass-cache-check")]
+mod glass_check;
 mod gui;
 mod input;
 mod installer;
@@ -235,6 +237,22 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
     let mut first_frame = true;
     // Composition cost since the last report: frames, microseconds, pixels.
     let (mut stat_frames, mut stat_us, mut stat_max_us, mut stat_px, mut stat_since) = (0u64, 0u64, 0u64, 0u64, time::uptime_ms());
+    // The cache-check image keeps one full-screen reference surface. It is
+    // allocated once and reused; a production build does not contain this path.
+    #[cfg(feature = "glass-cache-check")]
+    let mut glass_reference = {
+        let size = display.size();
+        match tiger_gfx::canvas::Surface::try_new(size.w, size.h) {
+            Ok(surface) => {
+                log::info!("glass-check", "same-frame reference enabled: {}x{}", size.w, size.h);
+                Some(surface)
+            }
+            Err(_) => {
+                log::error!("glass-check", "cannot allocate the {}x{} reference surface; cache check disabled", size.w, size.h);
+                None
+            }
+        }
+    };
     // The frame split, at its worst in the same window: a slow frame that is
     // all paint and a slow frame that is all copy need different fixes.
     let (mut stat_paint_max_us, mut stat_present_max_us) = (0u64, 0u64);
@@ -279,9 +297,22 @@ fn run_desktop(display: &mut Display, desktop: &mut desktop::Desktop) -> ! {
                 damage.iter().fold(Rect::default(), |acc, r| acc.union(r)).area() as u64,
             );
             {
+                let regions = desktop.paint_regions(&damage);
                 let mut canvas = display.canvas();
-                for &rect in &damage {
-                    desktop.paint(&mut canvas, rect);
+                for region in regions {
+                    desktop.paint_region(&mut canvas, region);
+                }
+            }
+            #[cfg(feature = "glass-cache-check")]
+            if let Some(reference) = glass_reference.as_mut() {
+                let size = display.size();
+                let screen = Rect::new(0, 0, size.w, size.h);
+                let mut source = display.canvas();
+                let copied = source.copy_out_rect(screen, reference, tiger_gfx::geom::Point::new(0, 0));
+                drop(source);
+                if copied && !desktop.is_animating() {
+                    desktop.paint_reference(&mut reference.canvas(), screen);
+                    glass_check::compare(display.pixels(), reference.pixels(), size.w, size.h, &damage);
                 }
             }
             let painted = time::tsc_now();

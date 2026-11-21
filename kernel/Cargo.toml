@@ -45,6 +45,18 @@ nvme-test = []
 # Test-only: skip PS/2 initialization so QMP host input can only reach the
 # guest through the real xHCI/USB HID path (`cargo xtask hardware`, q35-usb-hid).
 usb-input-test = []
+# Test-only: after every composed frame, paint the same desktop state into a
+# separate surface with all retained glass bodies bypassed and compare the two
+# complete framebuffers. Not part of a product image; `cargo xtask glasscheck`.
+glass-cache-check = []
+# Test-only companion to `glass-cache-check`: deliberately skips desktop-icon
+# invalidation so the same-frame comparator must report a stale pixel. Used to
+# prove the regression test can fail; never enabled in a product image.
+glass-cache-check-fault = []
+# Test-only diagnostic companion: disable retained glass bodies while keeping
+# the same-frame reference comparator, to separate a body defect from a
+# damage-path defect. Never enabled in a product image.
+glass-cache-check-off = []
 # The userspace Notes editor can draw through the native FreeType/HarfBuzz
 # bridge. The kernel build never enables it (font parsing stays in Ring 3); the
 # feature exists here so shared application sources can spell one cfg.

@@ -582,12 +582,14 @@ impl Taskbar {
 
     fn paint_panel(&self, canvas: &mut Canvas, clip: Rect, state: &TaskbarState, theme: &Theme) {
         let panel = self.panel();
-        let area = clip.intersection(&panel);
-        if area.is_empty() {
+        if !clip.intersects(&panel) {
             return;
         }
-        // Top panel is independently clipped so normal window damage cannot erase it.
-        let mut c = canvas.clipped(area);
+        // Repaint the whole panel, not only the damaged intersection: its glass
+        // grid and the text over it must be recomputed from one readable
+        // region, or a repaint of the focused-application label leaves a seam
+        // beside the glyphs. Presentation is still limited to the damage.
+        let mut c = canvas.clipped(panel);
         // The glass extends past the screen on three sides, so only its lower
         // edge has a lens and catches light.
         let glass_rect = Rect::new(-24, -24, self.bar.w + 48, PANEL_HEIGHT + 24);

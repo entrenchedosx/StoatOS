@@ -303,8 +303,13 @@ impl Region {
                 let union = existing.union(&incoming);
                 // Exact area covered by the two rectangles together.
                 let exact = existing.area() + incoming.area() - overlap.area();
-                // Merge when the bounding union wastes at most 25% over that.
-                if union.area() * 4 <= exact * 5 {
+                // Overlap must always be merged, however wasteful the bounding
+                // union is: painting the same pixel twice is not the same as
+                // painting it once for translucent glass, title-bar sheen and
+                // shadows. The 25% allowance is only for merely adjacent
+                // rectangles, where overdraw costs time but cannot change a
+                // pixel.
+                if !overlap.is_empty() || union.area() * 4 <= exact * 5 {
                     incoming = union;
                     self.rects.swap_remove(i);
                     merged_any = true;
@@ -391,11 +396,13 @@ mod tests {
     }
 
     #[test]
-    fn region_keeps_diagonal_overlaps_separate_when_merging_would_waste_area() {
+    fn region_merges_diagonal_overlaps_even_when_the_bounding_box_wastes_area() {
         let mut r = Region::new();
         r.add(Rect::new(0, 0, 10, 10));
         r.add(Rect::new(8, 8, 10, 10)); // union 18x18 = 324 vs exact 198
-        assert_eq!(r.rects().len(), 2);
+        // Overdraw is cheaper than painting a translucent pixel twice: the four
+        // pixels in the 2x2 overlap would be composited twice and change colour.
+        assert_eq!(r.rects(), &[Rect::new(0, 0, 18, 18)]);
     }
 
     #[test]
