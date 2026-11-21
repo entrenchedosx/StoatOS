@@ -38,6 +38,7 @@ enum Page {
     Welcome,
     Locale,
     Hardware,
+    Edition,
     Target,
     Confirm,
     Installing,
@@ -59,11 +60,31 @@ struct Job {
     buffer: Vec<u8>,
 }
 
+/// Which installed configuration to write. Both are the same kernel and
+/// desktop; the Security edition carries `/etc/edition` and a signed package
+/// set that its first boot installs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edition {
+    Desktop,
+    Security,
+}
+
+impl Edition {
+    fn name(self) -> &'static str {
+        match self {
+            Edition::Desktop => "TigerOS Desktop",
+            Edition::Security => "TigerOS Security",
+        }
+    }
+}
+
 pub struct OsInstaller {
     page: Page,
     target: Option<TargetInfo>,
     target_error: Option<String>,
     source: Option<&'static [u8]>,
+    security_source: Option<&'static [u8]>,
+    edition: Edition,
     armed: bool,
     job: Option<Job>,
     error: String,
@@ -81,12 +102,20 @@ impl Default for OsInstaller {
 impl OsInstaller {
     pub fn new() -> Self {
         let source = crate::boot::info().install_image;
-        crate::log::info!("installer", "os installer opened source_bytes={}", source.map_or(0, |bytes| bytes.len()));
+        let security_source = crate::boot::info().install_security_image;
+        crate::log::info!(
+            "installer",
+            "os installer opened source_bytes={} security_source_bytes={}",
+            source.map_or(0, |bytes| bytes.len()),
+            security_source.map_or(0, |bytes| bytes.len())
+        );
         let mut app = OsInstaller {
             page: Page::Welcome,
             target: None,
             target_error: None,
             source,
+            security_source,
+            edition: Edition::Desktop,
             armed: false,
             job: None,
             error: String::new(),
@@ -121,8 +150,30 @@ impl OsInstaller {
         }
     }
 
+    /// The image the selected edition writes. Both are complete installed
+    /// systems; only the provisioned package set and `/etc/edition` differ.
+    fn active_source(&self) -> Option<&'static [u8]> {
+        match self.edition {
+            Edition::Desktop => self.source,
+            Edition::Security => self.security_source,
+        }
+    }
+
+    fn edition_rect(&self, index: usize, size: Size) -> Rect {
+        Rect::new(24, 132 + index as i32 * 64, size.w - 48, 52)
+    }
+
+    fn select_edition(&mut self, edition: Edition, ctx: &mut AppCtx) {
+        if self.edition != edition {
+            self.edition = edition;
+            crate::log::info!("installer", "edition selected {}", edition.name());
+            self.refresh_target();
+            ctx.invalidate();
+        }
+    }
+
     fn target_valid(&self) -> bool {
-        let (Some(target), Some(source)) = (&self.target, self.source) else { return false };
+        let (Some(target), Some(source)) = (&self.target, self.active_source()) else { return false };
         target.writable && target.blank && target.sectors.saturating_mul(512) >= source.len() as u64
     }
 
@@ -131,6 +182,7 @@ impl OsInstaller {
             Page::Welcome => "welcome",
             Page::Locale => "locale",
             Page::Hardware => "hardware",
+            Page::Edition => "edition",
             Page::Target => "target",
             Page::Confirm => "confirm",
             Page::Installing => "installing",
@@ -152,6 +204,11 @@ impl OsInstaller {
                 self.log_page();
             }
             Page::Hardware => {
+                self.page = Page::Edition;
+                self.refresh_target();
+                self.log_page();
+            }
+            Page::Edition => {
                 self.page = Page::Target;
                 self.log_page();
             }
@@ -192,7 +249,7 @@ impl OsInstaller {
     }
 
     fn start(&mut self, _ctx: &mut AppCtx) {
-        let Some(source) = self.source else {
+        let Some(source) = self.active_source() else {
             self.fail(String::from("this boot medium does not contain an installable system image"));
             return;
         };
@@ -329,6 +386,7 @@ impl OsInstaller {
     fn can_advance(&self) -> bool {
         match self.page {
             Page::Welcome | Page::Locale | Page::Hardware => true,
+            Page::Edition => self.active_source().is_some(),
             Page::Target => self.target_valid(),
             Page::Confirm => self.armed,
             Page::Done | Page::Failed => true,
@@ -338,7 +396,7 @@ impl OsInstaller {
 
     fn primary_label(&self) -> &'static str {
         match self.page {
-            Page::Welcome | Page::Locale | Page::Hardware | Page::Target => "Continue",
+            Page::Welcome | Page::Locale | Page::Hardware | Page::Edition | Page::Target => "Continue",
             Page::Confirm => "Erase and install",
             Page::Done => "Restart",
             Page::Failed => "Back",
@@ -347,6 +405,16 @@ impl OsInstaller {
     }
 
     fn click(&mut self, p: Point, size: Size, ctx: &mut AppCtx) {
+        if self.page == Page::Edition {
+            if self.edition_rect(0, size).contains(p) {
+                self.select_edition(Edition::Desktop, ctx);
+                return;
+            }
+            if self.edition_rect(1, size).contains(p) {
+                self.select_edition(Edition::Security, ctx);
+                return;
+            }
+        }
         if self.page == Page::Confirm && self.confirm_rect(size).outset(6).contains(p) {
             self.armed = !self.armed;
             crate::log::info!("installer", "confirmation armed={}", self.armed);
@@ -410,6 +478,16 @@ impl App for OsInstaller {
                     self.armed = !self.armed;
                     crate::log::info!("installer", "confirmation armed={}", self.armed);
                     ctx.invalidate();
+                }
+                Key::Left | Key::Up if self.page == Page::Edition => {
+                    self.select_edition(Edition::Desktop, ctx);
+                }
+                Key::Right | Key::Down if self.page == Page::Edition => {
+                    self.select_edition(Edition::Security, ctx);
+                }
+                Key::Tab if self.page == Page::Edition => {
+                    let next = if self.edition == Edition::Desktop { Edition::Security } else { Edition::Desktop };
+                    self.select_edition(next, ctx);
                 }
                 Key::Escape => match self.page {
                     Page::Confirm => {
@@ -520,6 +598,37 @@ impl App for OsInstaller {
                     palette::TEXT_FAINT,
                 );
             }
+            Page::Edition => {
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose the installed configuration", palette::TEXT);
+                y += 32;
+                let options = [
+                    (Edition::Desktop, "The standard TigerOS desktop and its applications."),
+                    (Edition::Security, "The same system, with signed security tools (ENT, YARA) installed on first boot."),
+                ];
+                for (index, (edition, description)) in options.iter().enumerate() {
+                    let rect = self.edition_rect(index, size);
+                    let selected = self.edition == *edition;
+                    canvas.fill_rounded_rect(rect, 10, if selected { ctx.theme.accent_lo } else { palette::SURFACE_RAISED });
+                    canvas.stroke_rounded_rect(
+                        rect,
+                        10,
+                        if selected { 2 } else { 1 },
+                        if selected { ctx.theme.accent } else { palette::BORDER },
+                    );
+                    canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(rect.x + 16, rect.y + 8), edition.name(), palette::TEXT);
+                    canvas.draw_text(Fonts::SMALL, Point::new(rect.x + 16, rect.y + 28), description, palette::TEXT_DIM);
+                    if selected {
+                        canvas.draw_text(Fonts::SMALL, Point::new(rect.right() - 54, rect.y + 18), "selected", ctx.theme.accent);
+                    }
+                }
+                y = self.edition_rect(1, size).bottom() + 22;
+                canvas.draw_text(
+                    Fonts::SMALL,
+                    Point::new(24, y),
+                    "Both editions share one kernel, desktop and package format; only the provisioned set differs.",
+                    palette::TEXT_FAINT,
+                );
+            }
             Page::Target => {
                 canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Select the installation target", palette::TEXT);
                 y += 36;
@@ -539,7 +648,10 @@ impl App for OsInstaller {
                     palette::TEXT_FAINT,
                 );
                 y += 124;
-                match self.source {
+                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Edition", palette::TEXT_DIM);
+                canvas.draw_text(Fonts::BODY, Point::new(210, y - 3), self.edition.name(), palette::TEXT);
+                y += 30;
+                match self.active_source() {
                     Some(source) => {
                         canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Installable system image", palette::TEXT_DIM);
                         canvas.draw_text(
@@ -564,8 +676,14 @@ impl App for OsInstaller {
                 y += 38;
                 canvas.draw_text(Fonts::BODY, Point::new(24, y), "The installer will write to:", palette::TEXT_DIM);
                 y += 28;
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(40, y), &self.target_line(), palette::TEXT);
-                y += 34;
+                canvas.draw_text(
+                    Fonts::BODY,
+                    Point::new(24, y),
+                    &format!("{} - {}", self.edition.name(), self.target_line()),
+                    palette::TEXT,
+                );
+                y += 30;
+                y += 6;
                 for text in [
                     "This replaces the selected disk's partition table and EFI system",
                     "partition with the installable TigerOS image. All data on the target",

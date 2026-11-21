@@ -39,6 +39,11 @@ ioapic-intx-test = []
 # Installer live medium only: allow guarded AHCI writes for the trusted
 # graphical OS installer. The installed and product kernels do not enable it.
 installer-target = []
+# Security edition only: first-boot signed-package provisioning and the Tiger
+# Security Tools window. The Desktop product does not compile them, which keeps
+# the normal image inside the verified 128 MiB boot budget; the Security install
+# image is built from this same kernel source with the feature enabled.
+security-edition = []
 # Test-only: after AHCI IDENTIFY, read fixed magic sectors from the disposable
 # QEMU SATA fixture and verify bytes, repeats, invalid LBAs and unaligned reads.
 ahci-test = []

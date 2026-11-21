@@ -16,6 +16,8 @@ pub mod notes;
 #[path = "os_installer_live.rs"]
 pub mod os_installer;
 pub mod remote;
+#[cfg(feature = "security-edition")]
+pub mod security_tools;
 pub mod settings;
 pub mod status;
 pub mod terminal;
@@ -46,6 +48,12 @@ pub enum AppKind {
     Installer,
     Calculator,
     Help,
+    /// The installed security collection. Kernel-hosted like the OS installer
+    /// because it reads the application registry and starts registered
+    /// executables; it grants no privilege and the tools run in Ring 3. Only the
+    /// Security edition kernel compiles it.
+    #[cfg(feature = "security-edition")]
+    SecurityTools,
     /// Trusted kernel-hosted OS installer. It is deliberately not a Ring 3
     /// client: block writes are never exposed as a general userspace capability.
     /// It exists only in the installer live medium; product and installed
@@ -69,7 +77,21 @@ impl AppKind {
         AppKind::Help,
         AppKind::OsInstaller,
     ];
-    #[cfg(not(feature = "installer-target"))]
+    #[cfg(all(feature = "security-edition", not(feature = "installer-target")))]
+    pub const ALL: [AppKind; 11] = [
+        AppKind::Terminal,
+        AppKind::Files,
+        AppKind::Notes,
+        AppKind::Settings,
+        AppKind::About,
+        AppKind::Status,
+        AppKind::Browser,
+        AppKind::Installer,
+        AppKind::Calculator,
+        AppKind::Help,
+        AppKind::SecurityTools,
+    ];
+    #[cfg(not(any(feature = "installer-target", feature = "security-edition")))]
     pub const ALL: [AppKind; 10] = [
         AppKind::Terminal,
         AppKind::Files,
@@ -100,6 +122,8 @@ impl AppKind {
             Self::Installer => "Tiger Apps",
             Self::Calculator => "Tiger Calculator",
             Self::Help => "Tiger Help",
+            #[cfg(feature = "security-edition")]
+            Self::SecurityTools => "Tiger Security Tools",
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => "Tiger Installer",
         }
@@ -118,6 +142,9 @@ impl AppKind {
             Self::Installer => "tiger-installer",
             Self::Calculator => "tiger-calculator",
             Self::Help => "tiger-help",
+            // Never spawned: the window is hosted by the kernel.
+            #[cfg(feature = "security-edition")]
+            Self::SecurityTools => "tiger-security-tools",
             // Never spawned: `wm::open` keeps the OS installer in the kernel.
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => "tiger-os-installer",
@@ -137,6 +164,8 @@ impl AppKind {
             Self::Installer => "Install and remove applications",
             Self::Calculator => "Arithmetic with parentheses",
             Self::Help => "Shortcuts, guides and troubleshooting",
+            #[cfg(feature = "security-edition")]
+            Self::SecurityTools => "Installed security utilities",
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => "Install TigerOS on a disk",
         }
@@ -154,6 +183,8 @@ impl AppKind {
             Self::Installer => AppIcon::Package,
             Self::Calculator => AppIcon::Calculator,
             Self::Help => AppIcon::Help,
+            #[cfg(feature = "security-edition")]
+            Self::SecurityTools => AppIcon::Package,
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => AppIcon::Package,
         }
@@ -172,6 +203,8 @@ impl AppKind {
             Self::Installer => Size::new(640, 460),
             Self::Calculator => Size::new(330, 470),
             Self::Help => Size::new(860, 520),
+            #[cfg(feature = "security-edition")]
+            Self::SecurityTools => Size::new(760, 480),
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => Size::new(760, 560),
         }
@@ -190,6 +223,8 @@ impl AppKind {
             Self::Installer => Size::new(520, 380),
             Self::Calculator => Size::new(280, 380),
             Self::Help => Size::new(560, 320),
+            #[cfg(feature = "security-edition")]
+            Self::SecurityTools => Size::new(560, 360),
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => Size::new(620, 480),
         }
@@ -208,6 +243,8 @@ impl AppKind {
             Self::Installer => Box::new(installer::Installer::new(arg)),
             Self::Calculator => Box::new(calculator::Calculator::new(arg)),
             Self::Help => Box::new(help::Help::new(arg)),
+            #[cfg(feature = "security-edition")]
+            Self::SecurityTools => Box::new(security_tools::SecurityTools::new()),
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => Box::new(os_installer::OsInstaller::new()),
         }

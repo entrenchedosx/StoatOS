@@ -4,6 +4,9 @@
 preceded it, and what the TigerOS Security collection is (and is not) today.
 **Assumes:** [PACKAGE_TRUST.md](PACKAGE_TRUST.md) for how packages are signed and
 [APPS.md](APPS.md) for the installed-application lifecycle.
+**Superseded in part by Phase 36:** the YARA audit below was implemented as a real
+upstream port and the Security collection became an installable edition; see
+[SECURITY_PHASE36.md](SECURITY_PHASE36.md).
 
 ## 1. YARA audit (the requested first choice)
 

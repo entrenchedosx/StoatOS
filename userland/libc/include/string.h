@@ -13,6 +13,7 @@ void *memset(void *destination, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 void *memchr(const void *block, int value, size_t count);
 void *memrchr(const void *block, int value, size_t count);
+void *memmem(const void *haystack, size_t haystack_len, const void *needle, size_t needle_len);
 
 size_t strlen(const char *text);
 size_t strnlen(const char *text, size_t limit);

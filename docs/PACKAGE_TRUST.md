@@ -81,6 +81,16 @@ Refused before anything is written:
 Uninstalling an application that another installed application depends on is refused
 (`RequiredBy`) until the dependent is removed.
 
+## The Security edition's first-boot provisioning
+
+A TigerOS Security installation carries signed packages in `/usr/share/packages` and
+installs them on its first boot through the same `tiger_pkg::install` path, with the same
+trust file and the same refusals. `kernel/src/provision.rs` runs before the desktop,
+requires `/etc/edition` to say `security`, and writes `/home/tiger/.security-provisioned`
+on the data disk so a later boot never reinstalls a tool the user removed. It has no
+network path and accepts nothing from the host. See
+[SECURITY_PHASE36.md](SECURITY_PHASE36.md).
+
 ## Limits — do not overstate this
 
 * **Not a verified boot chain.** The kernel and initramfs are trusted as delivered. A

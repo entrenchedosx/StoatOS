@@ -68,6 +68,27 @@ void *memrchr(const void *block, int value, size_t count)
     return NULL;
 }
 
+// The GNU extension third-party ports expect: the first occurrence of an
+// arbitrary byte sequence (not just a NUL-terminated string) inside a buffer.
+// An empty needle matches at the start of the haystack, as glibc and musl do.
+void *memmem(const void *haystack, size_t haystack_len, const void *needle, size_t needle_len)
+{
+    const unsigned char *h = haystack;
+    const unsigned char *n = needle;
+    if (needle_len == 0) {
+        return (void *)h;
+    }
+    if (haystack_len < needle_len) {
+        return NULL;
+    }
+    for (size_t i = 0; i <= haystack_len - needle_len; i++) {
+        if (h[i] == n[0] && memcmp(h + i, n, needle_len) == 0) {
+            return (void *)(h + i);
+        }
+    }
+    return NULL;
+}
+
 size_t strlen(const char *text)
 {
     const char *p = text;

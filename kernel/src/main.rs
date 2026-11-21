@@ -57,6 +57,8 @@ mod pci;
 mod picker;
 mod power;
 mod process;
+#[cfg(feature = "security-edition")]
+mod provision;
 mod random;
 mod sync;
 mod sysinfo;
@@ -221,6 +223,10 @@ pub extern "C" fn kernel_main() -> ! {
     if recovered != 0 {
         log::info!("installer", "cleaned up {recovered} interrupted installation file set(s)");
     }
+    // A Security installation installs its signed tools here, through the same
+    // authenticated TigerPKG path `install` uses, before any user program runs.
+    #[cfg(feature = "security-edition")]
+    provision::first_boot();
     desktop.open_app(apps::AppKind::Terminal, None, time::uptime_ms());
 
     log::info!("kernel", "boot complete");
