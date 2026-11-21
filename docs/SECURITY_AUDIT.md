@@ -67,6 +67,9 @@ actually reproduced against the defective code.
 | TIG-SEC-049 | HIGH | Restricted-process raw network sockets | CONFIRMED AMBIENT-AUTHORITY DEFECT, FIXED; fails-first guest regression, broker descriptors retained |
 | TIG-SEC-050 | HIGH | Restricted-process system clipboard | CONFIRMED CROSS-APPLICATION DATA-ACCESS DEFECT, FIXED; fails-first clipboard probe, trusted apps unchanged |
 
+TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
+they are not duplicated in this index.
+
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
 **Evidence and root cause.** Two independent source defects allowed
@@ -1830,55 +1833,36 @@ loader's 64 KiB default and a 500 KiB shaping scratch buffer overflowed it. The
 script now declares the segment and the scratch buffer moved to the heap. This is a reliability fix, not a privilege change; the loader still enforces its
 W^X and page-alignment checks, and TIG-SEC-002 remains open.
 
-### Phase 33 Project Fortress I — SMEP/SMAP and sandbox tree containment
+### Phase 33 — Project Fortress I (21 November 2026)
 
-Phase 33 starts at `3e1bae3` with the unfinished Phase 32 NSS work left in the
-tree. The full threat model, attack-surface matrix, limitations and command
-record are in [SECURITY_PHASE33.md](SECURITY_PHASE33.md).
+Phase 33 started at `3e1bae3` with the unfinished Phase 32 NSS work preserved.
+The authoritative threat model, attack-surface matrix, evidence table and
+limitations are in [SECURITY_PHASE33.md](SECURITY_PHASE33.md).
 
-**TIG-SEC-047 (HIGH, fixed).** The BSP and AP CR4 setup never enabled SMEP or
-SMAP, and CPUID leaf 7 was not read. `arch::cpu` now detects both features and
-sets CR4 bits 20/21 only when supported; every AP applies the same bits before
-accepting user tasks. The boot self-test asserts the live CR4 value, `/sys/cpuinfo`
-reports the actual protections, and `firefox-foundation` 25/25 passes on
-`TIGEROS_QEMU_CPU=max` with `SMEP=on SMAP=on` and `CR4=0x300020`. All 67 C tests
-pass on both the default and SMEP/SMAP-capable CPU models. The project has not
-yet added a deliberate Ring 0 user-page fault-injection test, so the fault
-behaviour is architectural evidence rather than a reproduced negative control.
+Four findings were fixed and regression-tested:
 
-**TIG-SEC-048 (MEDIUM, fixed).** A restricted process could fork and give every
-child a fresh per-process frame quota. Each policy now owns a shared four-process
-`TreeBudget`; `fork` reserves before copying the address space, a drop guard
-refunds every failure path, and the leader's slot is released once when the group
-ends. `ff-sandbox` creates three live children and requires the fourth fork to
-fail with `EAGAIN` (28 probe checks after the Phase 33 network denial, all denials intact). This is a **process
-count** budget, not a shared byte quota: four descendants can each still spend
-their own frame allowance.
+- **TIG-SEC-047 (HIGH):** SMEP and SMAP were absent from the BSP and AP CR4
+  setup. CPUID leaf 7 now gates CR4 bits 20/21, every AP applies them, and the
+  live value is asserted (`SMEP=on SMAP=on CR4=0x300020`). No deliberate #PF
+  fault-injection negative control exists.
+- **TIG-SEC-048 (MEDIUM):** a restricted process could multiply its frame quota
+  by forking. A shared four-process `TreeBudget` now bounds the tree; the fourth
+  fork returns `EAGAIN`. This is a process-count limit, not a byte quota.
+- **TIG-SEC-049 (HIGH):** non-`AF_UNIX` socket creation was unprivileged.
+  Restricted processes now receive `EACCES`; `AF_UNIX` IPC and explicitly
+  passed broker descriptors remain usable. Inherited sockets retain the
+  authority their sender granted.
+- **TIG-SEC-050 (HIGH):** the global clipboard was readable and writable by
+  restricted content processes. `CLIP_SET`/`CLIP_GET` now return `EACCES` for
+  those processes; trusted applications are unchanged and no broker clipboard
+  path exists yet.
 
-**TIG-SEC-049 (HIGH, fixed).** The `SOCKET` syscall dispatched every
-non-`AF_UNIX` domain to the network stack without consulting the sandbox
-policy. Every restricted content process therefore had ambient authority to
-create raw IPv4 sockets, bind/listen, connect and exfiltrate or scan the
-network. `Policy` now carries a default-false `may_use_network` right; `SOCKET`
-returns `EACCES` for non-`AF_UNIX` families before allocating kernel socket
-state. `AF_UNIX` IPC remains available, and an explicitly passed `SCM_RIGHTS`
-socket descriptor still works as broker authority. The hostile test fails on
-the pre-fix kernel (`inet-socket result=6 errno=0`, descriptor was created) and
-passes after the fix with 30 probe checks. Inherited socket descriptors and
-per-address rights remain outside the guarantee.
+The earlier sandbox escape regressions for `SPAWN`, shared-memory names and
+AF_UNIX names remain green. The combined hostile sandbox probe reports **30
+checks, denials=all**. Final focused gates are `lint`, host tests, `ctest`
+67/67 on the maximum-CPU model, and `firefox-foundation` 25/25.
 
-**TIG-SEC-050 (HIGH, fixed).** GUI calls 21 (`CLIP_SET`) and 22 (`CLIP_GET`)
-were unprivileged for every process, including a restricted content process.
-A compromised renderer could read another application's copied passwords or
-private text and overwrite the user's clipboard. `Policy` now has a
-default-false `may_use_clipboard` right; the GUI dispatch rejects both calls
-with `EACCES` before entering the server. Trusted applications are unchanged,
-and a future broker must provide any deliberate user-authorized copy/paste.
-The pre-fix probe returned `clipboard-set result=0` and `clipboard-get
-result=12`; after the fix the 30-check sandbox probe passes. No broker
-clipboard path exists yet.
-
-**Still missing:** ASLR/KASLR, compiler stack canaries and RELRO, package
-signatures, Secure Boot/measured boot, a syscall allowlist, a shared tree byte
-budget, and a complete TIG-SEC-002 cross-CPU revocation proof. The unfinished
-NSS certificate database/TLS work is not claimed as a Phase 33 security result.
+Remaining high-priority gaps are ASLR/KASLR, compiler stack canaries and RELRO,
+package signatures, Secure Boot/measured boot, a syscall allowlist, a shared
+tree byte quota, and complete TIG-SEC-002 cross-CPU revocation coverage. The
+unfinished NSS certificate/TLS work is **not** claimed as a Phase 33 result.
