@@ -26,6 +26,12 @@ pub struct Features {
     pub huge_pages_1g: bool,
     pub rdrand: bool,
     pub hypervisor: bool,
+    /// Supervisor Mode Execution Prevention: Ring 0 cannot execute a page
+    /// whose leaf entry is user-accessible.
+    pub smep: bool,
+    /// Supervisor Mode Access Prevention: Ring 0 access to a user-accessible
+    /// page faults unless the kernel brackets the access with STAC/CLAC.
+    pub smap: bool,
 }
 
 /// Identification data gathered once at boot.
@@ -87,6 +93,7 @@ fn detect() -> CpuInfo {
     }
 
     let leaf1 = if leaf0.eax >= 1 { cpuid(1) } else { core::arch::x86_64::CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 } };
+    let leaf7 = if leaf0.eax >= 7 { cpuid(7) } else { core::arch::x86_64::CpuidResult { eax: 0, ebx: 0, ecx: 0, edx: 0 } };
     let base_family = (leaf1.eax >> 8) & 0xF;
     let base_model = (leaf1.eax >> 4) & 0xF;
     let family = if base_family == 0xF { base_family + ((leaf1.eax >> 20) & 0xFF) } else { base_family };
@@ -120,6 +127,8 @@ fn detect() -> CpuInfo {
             nx: bit(ext1.edx, 20),
             huge_pages_1g: bit(ext1.edx, 26),
             invariant_tsc: bit(ext7.edx, 8),
+            smep: bit(leaf7.ebx, 7),
+            smap: bit(leaf7.ebx, 20),
         },
     }
 }
@@ -127,6 +136,7 @@ fn detect() -> CpuInfo {
 /// Detects the CPU and programs the page attribute table. Call once, early.
 pub fn init() -> &'static CpuInfo {
     let info = INFO.call_once(detect);
+    enable_supervisor_protections(info);
     if info.features.pat {
         let mut pat = Msr::new(MSR_PAT);
         // SAFETY: IA32_PAT exists on every CPU that reports PAT support. We
@@ -141,10 +151,49 @@ pub fn init() -> &'static CpuInfo {
     info
 }
 
+/// CR4 bits for the supervisor page protections. They are architectural
+/// features, but must only be set after CPUID reports support: writing an
+/// unsupported bit is a #GP, not a harmless no-op.
+const CR4_SMEP: u64 = 1 << 20;
+const CR4_SMAP: u64 = 1 << 21;
+
+/// Reads CR4 on the current processor.
+pub fn cr4() -> u64 {
+    let value: u64;
+    // SAFETY: CR4 is a readable control register on every x86-64 CPU.
+    unsafe { core::arch::asm!("mov {}, cr4", out(reg) value, options(nostack, nomem)) };
+    value
+}
+
+fn enable_supervisor_protections(info: &CpuInfo) {
+    let mut bits = 0u64;
+    if info.features.smep {
+        bits |= CR4_SMEP;
+    }
+    if info.features.smap {
+        bits |= CR4_SMAP;
+    }
+    if bits == 0 {
+        return;
+    }
+    // SAFETY: the bits were reported by CPUID leaf 7. They take effect for
+    // supervisor accesses only; user mode never reads or writes CR4. All
+    // kernel copies of user data use HHDM aliases, so no user virtual address
+    // is dereferenced by the kernel without the usual page-table checks.
+    unsafe {
+        let mut cr4: u64;
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nostack));
+        cr4 |= bits;
+        core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack));
+    }
+}
+
 /// Enables the x87/SSE state the scheduler saves with FXSAVE on a secondary
 /// processor. CR0 and CR4 are per-CPU: the BSP's configuration in
 /// `process::init` does not reach an AP, and an SSE instruction executed with
-/// OSFXSR clear raises #UD.
+/// OSFXSR clear raises #UD. The same call applies SMEP/SMAP, because an AP
+/// starts with the firmware's CR4 and must not run user tasks with weaker
+/// supervisor protections than the BSP.
 pub fn init_ap_fpu() {
     // SAFETY: these control-register bits are architectural on every x86-64
     // CPU with SSE2 (required by the target). The writes mirror the BSP setup:
@@ -157,6 +206,13 @@ pub fn init_ap_fpu() {
         core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nostack));
         cr0 = (cr0 & !((1 << 2) | (1 << 3))) | (1 << 1) | (1 << 16);
         cr4 = (cr4 | (1 << 9) | (1 << 10)) & !((1 << 18) | (1 << 16));
+        let info = INFO.expect("CPU info before AP FPU setup");
+        if info.features.smep {
+            cr4 |= CR4_SMEP;
+        }
+        if info.features.smap {
+            cr4 |= CR4_SMAP;
+        }
         core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nostack));
         core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack));
     }

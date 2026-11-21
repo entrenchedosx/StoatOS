@@ -175,7 +175,7 @@ pub fn cpuinfo_text() -> String {
     let online = crate::arch::smp::online_count();
     let flag = |on: bool, name: &str| if on { format!("{name} ") } else { String::new() };
     format!(
-        "Vendor:       {}\nModel name:   {}\nFamily:       {}\nModel:        {}\nStepping:     {}\nAddress bits: {} physical, {} virtual\nProcessors detected: {detected}\nProcessors online:   {online}{}\nFeatures:     {}{}{}{}{}{}{}{}{}\nHypervisor:   {}\n",
+        "Vendor:       {}\nModel name:   {}\nFamily:       {}\nModel:        {}\nStepping:     {}\nAddress bits: {} physical, {} virtual\nProcessors detected: {detected}\nProcessors online:   {online}{}\nFeatures:     {}{}{}{}{}{}{}{}{}{}{}\nProtections:  W^X NX stack-guards SMEP={} SMAP={} (CR4={:#x})\nHypervisor:   {}\n",
         c.vendor(),
         c.brand(),
         c.family,
@@ -193,6 +193,23 @@ pub fn cpuinfo_text() -> String {
         flag(f.sse2, "sse2"),
         flag(f.huge_pages_1g, "pdpe1gb"),
         flag(f.rdrand, "rdrand"),
+        flag(f.smep, "smep"),
+        flag(f.smap, "smap"),
+        if f.smep && arch::cpu::cr4() & (1 << 20) != 0 {
+            "on"
+        } else if f.smep {
+            "detected-but-off"
+        } else {
+            "unsupported"
+        },
+        if f.smap && arch::cpu::cr4() & (1 << 21) != 0 {
+            "on"
+        } else if f.smap {
+            "detected-but-off"
+        } else {
+            "unsupported"
+        },
+        arch::cpu::cr4(),
         if f.hypervisor { "yes" } else { "no" },
     )
 }
