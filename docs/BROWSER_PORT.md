@@ -64,6 +64,10 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 
 ## 3. Compatibility matrix (verified from the repository, 2026-11-09)
 
+**Snapshot note:** this table is the 0.9/1.1 checkpoint record. Later ABI work is
+listed in the updates above and in [STATUS.md](STATUS.md); do not read a row here
+as a claim about the current tree without checking those updates.
+
 "Verified" means I read the code or ran a guest test; "No" means only the symbol or an assumption exists.
 
 | Subsystem | What Chromium needs | TigerOS today | Missing work | Verified |
@@ -79,7 +83,7 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
 | C/C++ runtime | libc++/libc++abi, libunwind (or no exceptions), `<atomic>`, TLS | libc++ subset **works** (section 2); no exceptions, no RTTI, no locales, no iostream | decide Chromium's needs against the build it ships (it is built without exceptions and RTTI, with its own libc++ checkout) | Yes (guest test) |
 | libm / wide characters / locale | ICU, `sin`/`cos`/`pow`/`exp`, wide strings | none (4 functions in `libm`) | a real libm, `wchar` functions | Yes |
 | Networking | TCP, UDP, DNS, non-blocking sockets, `poll` | TCP/UDP/ICMP, DHCP, DNS, BSD sockets, `poll` (ABI 1.2) | verified only with plain HTTP to QEMU's user network | Yes |
-| **TLS and certificates** | BoringSSL (shipped in the tree), a root-store, trusted time, secure randomness | **none**: no TLS library, no certificate store; the CPU's `RDRAND` bit is detected but no randomness call exists; wall time is the RTC | an entropy source and syscall, a CA bundle, certificate validation, trusted time (NTP or documented RTC trust) | Yes |
+| **TLS and certificates** | BoringSSL (shipped in the tree), a root-store, trusted time, secure randomness | **no Chromium-compatible TLS integration**: BoringSSL is not linked and no Chromium root store exists. `GETRANDOM` (ABI 1.12) and RTC time now exist, and Tiger Browser has separate rustls HTTPS, but neither supplies Chromium's certificate/TLS stack | integrate BoringSSL, a CA bundle and certificate validation; define trusted time (NTP or documented RTC trust) | Yes (for the separate Tiger Browser stack, not Chromium) |
 | Graphics | a native Ozone/Views platform, shared-memory surfaces | window surfaces up to 1920x1080 with shared back/front buffers, damage, focus, input events, clipboard | an Ozone platform implementation, resize, IME-less text input, cursors, popups | Yes |
 | Input | key events, text input, mouse, wheel, cursors | PS/2 keyboard and mouse (absolute pointer under QEMU), delivered as events | text composition; touch is out of scope | Yes |
 | Filesystem | profile, cache, `fsync`, `rename`, large files, `/proc` and `/dev/shm` probes | persistent COW home (`/home`), 128 MiB test disk, 64 MiB coherent shared file cache, `fsync` per regular file; no `/proc`, `/dev` or `/dev/shm` path | inode identity across rename/unlink, larger volumes, crash consistency | Yes |
