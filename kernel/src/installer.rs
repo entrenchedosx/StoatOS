@@ -1,10 +1,10 @@
-//! Read-only installation-target discovery and planning.
+//! Installation-target discovery and the installer's gated write path.
 //!
-//! The installer deliberately cannot partition, format, mount or write. It
-//! reads the target's MBR/GPT, reports what it found, and generates a plan for
-//! an operator to inspect. Any future destructive phase would require an
-//! explicit confirmation and a separate, tested write path; nothing here can
-//! initiate one.
+//! Inspection is always read-only: it reads the target's MBR/GPT and reports
+//! what it found. The `installer-target` build, used only by the live medium,
+//! adds exact-sector write/read-back helpers for the trusted kernel-hosted
+//! installer. No Ring 3 program receives this capability, and product and
+//! installed kernels compile the write helpers out entirely.
 
 use alloc::format;
 use alloc::string::String;
