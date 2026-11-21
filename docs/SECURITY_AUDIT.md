@@ -65,6 +65,7 @@ actually reproduced against the defective code.
 | TIG-SEC-047 | HIGH | Kernel SMEP/SMAP configuration | FIXED; CPUID-gated CR4 bits, boot assertion, maximum-CPU guest suite; no deliberate #PF negative control |
 | TIG-SEC-048 | MEDIUM | Sandbox frame-quota fork amplification | FIXED; shared four-process tree budget and hostile fourth-fork regression |
 | TIG-SEC-049 | HIGH | Restricted-process raw network sockets | CONFIRMED AMBIENT-AUTHORITY DEFECT, FIXED; fails-first guest regression, broker descriptors retained |
+| TIG-SEC-050 | HIGH | Restricted-process system clipboard | CONFIRMED CROSS-APPLICATION DATA-ACCESS DEFECT, FIXED; fails-first clipboard probe, trusted apps unchanged |
 
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
@@ -1863,8 +1864,19 @@ returns `EACCES` for non-`AF_UNIX` families before allocating kernel socket
 state. `AF_UNIX` IPC remains available, and an explicitly passed `SCM_RIGHTS`
 socket descriptor still works as broker authority. The hostile test fails on
 the pre-fix kernel (`inet-socket result=6 errno=0`, descriptor was created) and
-passes after the fix with 28 probe checks. Inherited socket descriptors and
+passes after the fix with 30 probe checks. Inherited socket descriptors and
 per-address rights remain outside the guarantee.
+
+**TIG-SEC-050 (HIGH, fixed).** GUI calls 21 (`CLIP_SET`) and 22 (`CLIP_GET`)
+were unprivileged for every process, including a restricted content process.
+A compromised renderer could read another application's copied passwords or
+private text and overwrite the user's clipboard. `Policy` now has a
+default-false `may_use_clipboard` right; the GUI dispatch rejects both calls
+with `EACCES` before entering the server. Trusted applications are unchanged,
+and a future broker must provide any deliberate user-authorized copy/paste.
+The pre-fix probe returned `clipboard-set result=0` and `clipboard-get
+result=12`; after the fix the 30-check sandbox probe passes. No broker
+clipboard path exists yet.
 
 **Still missing:** ASLR/KASLR, compiler stack canaries and RELRO, package
 signatures, Secure Boot/measured boot, a syscall allowlist, a shared tree byte

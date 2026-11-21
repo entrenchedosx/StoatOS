@@ -22,9 +22,10 @@ preserves the unfinished Phase 32 NSS work; it does not claim TLS/HTTPS.
 | Capability | Status | Evidence / limits |
 | --- | --- | --- |
 | SMEP and SMAP | ENFORCED AND GUEST-TESTED (configuration) | CPUID leaf 7 gates CR4 bits 20/21 on the BSP and every AP; `protections: ok (... SMEP=on SMAP=on CR4=0x300020)`; `kernel-supervisor-protections` in `firefox-foundation` 25/25 on `TIGEROS_QEMU_CPU=max`; no deliberate fault-injection negative control |
-| Sandbox process-tree budget | ENFORCED AND GUEST-TESTED | A shared four-process `TreeBudget`; restricted children inherit it across `fork`; `ff-sandbox` creates three live children and requires the fourth fork to fail `EAGAIN`; 28 hostile probes pass (including the AF_INET denial); `/sys/sandbox` exposes live/limit |
+| Sandbox process-tree budget | ENFORCED AND GUEST-TESTED | A shared four-process `TreeBudget`; restricted children inherit it across `fork`; `ff-sandbox` creates three live children and requires the fourth fork to fail `EAGAIN`; 30 hostile probes pass (including AF_INET and clipboard denials); `/sys/sandbox` exposes live/limit |
 | Kernel memory isolation | ENFORCED AND GUEST-TESTED | Existing NX/W^X/CR0.WP, kernel section permissions, unmapped stack guards and HHDM-only user copies; user/null/NX/write/guard faults remain contained |
 | Restricted sandbox network sockets | ENFORCED AND GUEST-TESTED | A restricted process cannot create an AF_INET socket (`EACCES`); explicit broker-passed descriptors still work; AF_UNIX IPC remains available |
+| Restricted sandbox clipboard | ENFORCED AND GUEST-TESTED | `CLIP_SET` and `CLIP_GET` return `EACCES`; trusted apps unchanged; no broker clipboard grant yet |
 | ASLR / KASLR | MISSING | PIE image-base bias only; fixed stack, heap, mmap, TLS and kernel layout |
 | Stack canaries / RELRO | MISSING | C builds still use `-fno-stack-protector` and `-z norelro`; no `__stack_chk_guard`/`__stack_chk_fail` |
 | Tree-wide byte quota | MISSING | Four-process cap bounds fan-out, but each process still has its own frame allowance |

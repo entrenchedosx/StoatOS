@@ -3072,6 +3072,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 space.unmap(a, b).map(|()| 0).map_err(|_| -22i64)
             }
             16..=22 | 39 | 43..=45 | 54..=56 => {
+                // The clipboard is process-external user data. A restricted
+                // content process may not sample or replace it merely because
+                // it can create a window; a broker must expose any deliberate
+                // user-authorized copy or paste through an explicit grant.
+                if matches!(frame.rax, 21 | 22) && s.tasks[leader].sandbox.as_ref().is_some_and(|policy| !policy.may_use_clipboard) {
+                    return Err(-13); // EACCES
+                }
                 let pid = s.tasks[leader].pid;
                 let mut new_identity = None;
                 if frame.rax == 16 {
