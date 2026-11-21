@@ -208,6 +208,17 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         waitpid((pid_t)legacy, &legacy_status, 0);
     }
 
+    /* Network sockets are broker authority, not an ambient right. A content
+     * process may use AF_UNIX for local IPC and descriptors explicitly handed
+     * to it, but it must not create a raw IPv4 socket and open its own C2 or
+     * exfiltration channel. */
+    errno = 0;
+    int network = socket(AF_INET, SOCK_STREAM, 0);
+    expect_failure("inet-socket", network, EACCES);
+    if (network >= 0) {
+        close(network);
+    }
+
     /* AF_UNIX names are another flat namespace. A content process may name
      * endpoints inside its own tree, but it may not reach a broker service
      * outside it or claim a name a trusted client would connect to. */

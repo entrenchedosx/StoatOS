@@ -133,6 +133,10 @@ pub struct Policy {
     pub may_read_system_info: bool,
     /// Whether the process may create and attach a graphical window.
     pub may_use_window: bool,
+    /// Whether the process may create raw network sockets. Content processes
+    /// default to false: a broker hands over an authorised socket descriptor
+    /// instead, so a compromised renderer has no ambient network authority.
+    pub may_use_network: bool,
     /// Live-process budget shared by every process in this tree.
     pub tree: Arc<TreeBudget>,
 }
@@ -146,6 +150,7 @@ impl Policy {
             may_spawn: false,
             may_read_system_info: true,
             may_use_window: true,
+            may_use_network: false,
             tree: Arc::new(TreeBudget::new(DEFAULT_TREE_PROCESS_LIMIT)),
         }
     }
@@ -259,6 +264,7 @@ mod tests {
         assert!(!policy.permits_write("/sys/meminfo"));
         assert!(!policy.permits_write("/tmp/x"));
         assert!(!policy.may_spawn);
+        assert!(!policy.may_use_network);
     }
 
     #[test]

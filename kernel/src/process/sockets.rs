@@ -202,6 +202,13 @@ fn io_timeouts(id: u32) -> (u64, u64) {
 pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [u64; 4], flow: &mut Flow) -> Result<i64, i64> {
     match number {
         sys::SOCKET => {
+            // A restricted content process has no ambient network authority.
+            // AF_UNIX remains available for local IPC and for descriptors a
+            // broker explicitly passes with SCM_RIGHTS; raw AF_INET sockets
+            // must be granted as a descriptor, not created by the renderer.
+            if a[0] != u64::from(AF_UNIX) && s.tasks[leader].sandbox.as_ref().is_some_and(|policy| !policy.may_use_network) {
+                return Err(EACCES);
+            }
             let id = if a[0] == u64::from(AF_UNIX) { local::socket(a[0], a[1], a[2])? } else { crate::net::socket(a[0], a[1], a[2])? };
             open_socket(s, leader, id)
         }
