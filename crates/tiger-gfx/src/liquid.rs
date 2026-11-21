@@ -322,6 +322,41 @@ fn sample(pixels: &[u32], stride: usize, readable: Rect, x16: i32, y16: i32) -> 
     lerp_packed(top, bottom, wy)
 }
 
+/// Bilinear sample along one backdrop row (`y` is an integer pixel row), used
+/// where the lens normal is horizontal: the sample's vertical coordinate is a
+/// pixel centre, so only two taps and one interpolation are needed.
+#[inline]
+fn sample_horizontal(pixels: &[u32], stride: usize, readable: Rect, x16: i32, y: i32) -> u32 {
+    let fx = x16 - 8;
+    let ix = fx >> 4;
+    let wx = ((fx & 15) * 16) as u32;
+    if ix >= readable.x && ix + 1 < readable.right() && y >= readable.y && y < readable.bottom() {
+        let row = y as usize * stride + ix as usize;
+        return lerp_packed(pixels[row], pixels[row + 1], wx);
+    }
+    let x0 = ix.clamp(readable.x, readable.right() - 1) as usize;
+    let x1 = (ix + 1).clamp(readable.x, readable.right() - 1) as usize;
+    let row = y.clamp(readable.y, readable.bottom() - 1) as usize * stride;
+    lerp_packed(pixels[row + x0], pixels[row + x1], wx)
+}
+
+/// The same for a vertical edge: the sampled column is fixed and the two
+/// remaining taps are interpolated vertically.
+#[inline]
+fn sample_vertical(pixels: &[u32], stride: usize, readable: Rect, x: i32, y16: i32) -> u32 {
+    let fy = y16 - 8;
+    let iy = fy >> 4;
+    let wy = ((fy & 15) * 16) as u32;
+    if x >= readable.x && x < readable.right() && iy >= readable.y && iy + 1 < readable.bottom() {
+        let at = iy as usize * stride + x as usize;
+        return lerp_packed(pixels[at], pixels[at + stride], wy);
+    }
+    let y0 = iy.clamp(readable.y, readable.bottom() - 1) as usize;
+    let y1 = (iy + 1).clamp(readable.y, readable.bottom() - 1) as usize;
+    let x = x.clamp(readable.x, readable.right() - 1) as usize;
+    lerp_packed(pixels[y0 * stride + x], pixels[y1 * stride + x], wy)
+}
+
 /// Fills `row` with the blurred backdrop grid blended vertically for row `y`,
 /// plus the surface's own top-to-bottom lift.
 fn fill_row(grid: &[u32], info: &Grid, row: &mut [u32], y: i32, lift: i32) {
@@ -500,17 +535,51 @@ impl Canvas<'_> {
                         let f = ((256 - t) * (256 - t)) >> 8; // 256 at the edge, 0 at the inner end
                         let shift = (depth16 * f as i32) >> 8; // 1/16 px inward
                         let (px, py) = (x * 16 + 8, y * 16 + 8);
-                        let at = |scale: i32| {
-                            let s = (shift * scale) >> 8;
-                            sample(pixels, stride, readable, px + nx * s / 256, py + ny * s / 256)
-                        };
-                        let raw = if lens.dispersion == 0 {
-                            at(256)
+                        // Along a straight edge the normal has one axis, so the
+                        // sample stays on a pixel-centre row or column. The
+                        // general bilinear sampler would then compute the same
+                        // result from two of its four taps, with the other
+                        // two multiplied by a zero weight. Most bezel pixels
+                        // are on straight edges; those now do one lerp.
+                        let raw = if ny == 0 {
+                            let at = |scale: i32| {
+                                let s = (shift * scale) >> 8;
+                                sample_horizontal(pixels, stride, readable, px + nx * s / 256, py >> 4)
+                            };
+                            if lens.dispersion == 0 {
+                                at(256)
+                            } else {
+                                let red = at(256 - lens.dispersion);
+                                let green = at(256);
+                                let blue = at(256 + lens.dispersion);
+                                (red & 0x00FF_0000) | (green & 0x0000_FF00) | (blue & 0x0000_00FF)
+                            }
+                        } else if nx == 0 {
+                            let at = |scale: i32| {
+                                let s = (shift * scale) >> 8;
+                                sample_vertical(pixels, stride, readable, px >> 4, py + ny * s / 256)
+                            };
+                            if lens.dispersion == 0 {
+                                at(256)
+                            } else {
+                                let red = at(256 - lens.dispersion);
+                                let green = at(256);
+                                let blue = at(256 + lens.dispersion);
+                                (red & 0x00FF_0000) | (green & 0x0000_FF00) | (blue & 0x0000_00FF)
+                            }
                         } else {
-                            let red = at(256 - lens.dispersion);
-                            let green = at(256);
-                            let blue = at(256 + lens.dispersion);
-                            (red & 0x00FF_0000) | (green & 0x0000_FF00) | (blue & 0x0000_00FF)
+                            let at = |scale: i32| {
+                                let s = (shift * scale) >> 8;
+                                sample(pixels, stride, readable, px + nx * s / 256, py + ny * s / 256)
+                            };
+                            if lens.dispersion == 0 {
+                                at(256)
+                            } else {
+                                let red = at(256 - lens.dispersion);
+                                let green = at(256);
+                                let blue = at(256 + lens.dispersion);
+                                (red & 0x00FF_0000) | (green & 0x0000_FF00) | (blue & 0x0000_00FF)
+                            }
                         };
                         let (rr, rg, rb) = channels(raw);
                         let (tr, tg, tb) = treat(rr, rg, rb, &params.glass, lens.clarity as u32);
@@ -985,6 +1054,34 @@ mod tests {
         }
         assert!(hi - lo >= 40, "the rim keeps sharp detail (the body is flat to within 8), range {lo}..{hi}");
         assert!(changed >= 3, "the rim is displaced, {changed} pixels differ from the backdrop");
+    }
+
+    #[test]
+    fn axis_samples_are_the_general_sampler_at_pixel_centres() {
+        let mut s = Surface::new(47, 33);
+        for (i, px) in s.pixels_mut().iter_mut().enumerate() {
+            *px = 0xFF00_0000 | (i as u32).wrapping_mul(747_796_405) & 0x00FF_FFFF;
+        }
+        let (pixels, stride) = (s.pixels(), s.width() as usize);
+        let readable = Rect::new(3, 2, 39, 27);
+        for y in -2..35 {
+            for x16 in (-4..200).step_by(5) {
+                assert_eq!(
+                    sample_horizontal(pixels, stride, readable, x16, y),
+                    sample(pixels, stride, readable, x16, y * 16 + 8),
+                    "horizontal ({x16},{y})"
+                );
+            }
+        }
+        for x in -2..49 {
+            for y16 in (-4..160).step_by(5) {
+                assert_eq!(
+                    sample_vertical(pixels, stride, readable, x, y16),
+                    sample(pixels, stride, readable, x * 16 + 8, y16),
+                    "vertical ({x},{y16})"
+                );
+            }
+        }
     }
 
     #[test]
