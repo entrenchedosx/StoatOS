@@ -68,6 +68,12 @@ impl Display {
         self.back.canvas()
     }
 
+    /// Pixels of the back buffer, for the test-only same-frame comparator.
+    #[cfg(feature = "glass-cache-check")]
+    pub fn pixels(&self) -> &[u32] {
+        self.back.pixels()
+    }
+
     /// Copies damaged rectangles of the back buffer to the screen.
     pub fn present(&mut self, rects: &[Rect]) {
         let stride = self.back.width() as usize;

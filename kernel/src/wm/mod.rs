@@ -196,6 +196,16 @@ impl WindowManager {
         self.focus
     }
 
+    /// True while any window or closing ghost is still moving. The same-frame
+    /// cache check only compares settled frames: the animated path scales and
+    /// clips a whole surface, which is not the retained-body path this test
+    /// exists to prove, and comparing it would conflate two different
+    /// rasterisers.
+    #[cfg(feature = "glass-cache-check")]
+    pub fn is_animating(&self) -> bool {
+        self.grab.is_some() || self.windows.iter().any(Window::is_settling) || !self.ghosts.is_empty()
+    }
+
     pub fn cursor(&self) -> CursorKind {
         self.cursor
     }
@@ -265,10 +275,25 @@ impl WindowManager {
         if changed.is_empty() {
             return;
         }
+        // A bumped body is only rebuilt when its window is painted. The pixels
+        // whose backdrop changed must therefore be damaged as well, or the
+        // presentation buffer keeps the old blurred composition even though
+        // the cache has been marked stale. The reach includes the lens margin
+        // around the changed rectangle; outside it the window cannot sample
+        // any of the new pixels.
+        let reach = changed.outset(crate::ui::glass::MARGIN);
+        let mut damaged = Vec::new();
         for above in &mut self.windows[index + 1..] {
             if glass_depends_on(above.frame, changed) {
                 above.bump_backdrop();
+                let visible = above.frame.intersection(&reach);
+                if !visible.is_empty() {
+                    damaged.push(visible);
+                }
             }
+        }
+        for rect in damaged {
+            self.damage(rect);
         }
     }
 
@@ -276,12 +301,41 @@ impl WindowManager {
     /// windows whose glass can sample the rectangle are stale; the rest keep
     /// their bodies.
     pub fn invalidate_glass_at(&mut self, changed: Rect) {
-        if changed.is_empty() {
-            return;
+        #[cfg(feature = "glass-cache-check-fault")]
+        {
+            // Deliberate test-only defect: the same-frame comparator must catch
+            // the stale body left after a desktop icon moves under glass.
+            let _ = (self, changed);
         }
-        for window in &mut self.windows {
-            if glass_depends_on(window.frame, changed) {
-                window.bump_backdrop();
+        #[cfg(not(feature = "glass-cache-check-fault"))]
+        {
+            if changed.is_empty() {
+                return;
+            }
+            let mut damaged = Vec::new();
+            for window in &mut self.windows {
+                if glass_depends_on(window.frame, changed) {
+                    window.bump_backdrop();
+                    // Invalidating the body is not enough: the presentation
+                    // buffer still contains the old blurred backdrop. Repaint
+                    // the affected window so the visible pixels are rebuilt
+                    // too. Only windows whose glass can see the change are
+                    // touched.
+                    damaged.push(window.paint_extent());
+                    #[cfg(feature = "glass-cache-check")]
+                    crate::log::info!(
+                        "glass-body",
+                        "backdrop changed for window {} at {},{} {}x{}",
+                        window.id,
+                        changed.x,
+                        changed.y,
+                        changed.w,
+                        changed.h
+                    );
+                }
+            }
+            for rect in damaged {
+                self.damage(rect);
             }
         }
     }
@@ -727,6 +781,10 @@ impl WindowManager {
                 self.windows[i].focused = false;
                 self.windows[i].anim.set_focused(false, self.reduce_motion);
                 self.windows[i].invalidate_frame();
+                // The title sheen and glass focus blend are visible pixels, not
+                // just surface bits: without damage the old focus value stays on
+                // screen until some later input happens to repaint the frame.
+                self.damage(self.windows[i].paint_extent());
             }
             self.deliver_to(old, &AppEvent::FocusChanged(false), env, &mut Vec::new());
         }
@@ -735,6 +793,7 @@ impl WindowManager {
                 self.windows[i].focused = true;
                 self.windows[i].anim.set_focused(true, self.reduce_motion);
                 self.windows[i].invalidate_all();
+                self.damage(self.windows[i].paint_extent());
             }
             crate::log::info!("wm", "focus window {new}");
             self.deliver_to(new, &AppEvent::FocusChanged(true), env, &mut Vec::new());
@@ -1330,6 +1389,14 @@ impl WindowManager {
                     self.grab = None;
                     if let Some(i) = self.index_of(window) {
                         let f = self.windows[i].frame;
+                        // The last movement can allocate a fresh backing
+                        // surface whose interior has never been presented. The
+                        // final edge-only damage from the last pointer move is
+                        // not enough: repaint the whole old and new frames, or
+                        // the window keeps the previous surface until some
+                        // unrelated input happens to touch it.
+                        let current = self.windows[i].paint_extent();
+                        self.damage(start_frame.outset(64).union(&current));
                         crate::log::info!("wm", "resized window {window} to {}x{}", f.w, f.h);
                         crate::log::info!("wm", "window {window} now at ({}, {}) {}x{}", f.x, f.y, f.w, f.h);
                     }
@@ -1543,6 +1610,15 @@ impl WindowManager {
                 // invalidation here: a lift changes light and shadow only, and
                 // a focus change fails the body key on its own.
                 let extent = self.windows[index].paint_extent();
+                // The focus and lift springs change the title sheen, glass
+                // blend and light, but `render` only marks the surface dirty
+                // when the client or chrome bitmap changed. Without presenting
+                // the window again, the visible pixels keep whatever focus
+                // value was current on the last frame that happened to be
+                // damaged; a settled window then differs from a clean repaint
+                // until some unrelated input touches it. Repaint its extent
+                // until every spring is at rest.
+                self.damage(extent);
                 self.invalidate_glass_above(index, extent);
             }
         }
@@ -1565,6 +1641,18 @@ impl WindowManager {
 
     /// Composites all windows into `canvas`, limited to `clip`.
     pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
+        self.paint_with(canvas, clip, theme, false);
+    }
+
+    /// Composites the same scene without retained glass bodies. This is the
+    /// reference half of the same-frame cache check: it does not allocate,
+    /// reuse or mutate any body, and every window renders its material
+    /// directly over the supplied canvas.
+    pub fn paint_reference(&mut self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
+        self.paint_with(canvas, clip, theme, true);
+    }
+
+    fn paint_with(&mut self, canvas: &mut Canvas, clip: Rect, theme: &Theme, reference: bool) {
         let per_us = crate::time::tsc_per_us().max(1);
         // A live move or resize only invalidates the grabbed window's body on
         // its next move. Other windows keep their retained bodies; a lower
@@ -1577,7 +1665,7 @@ impl WindowManager {
         let stages_before = crate::latency::window_stage_us();
         let mut occlusion_us = 0u64;
         let mut painted_us = 0u64;
-        let mut glass_cache_used: usize = self.windows.iter().map(Window::glass_cache_bytes).sum();
+        let mut glass_cache_used: usize = if reference { 0 } else { self.windows.iter().map(Window::glass_cache_bytes).sum() };
         let loop_started = crate::time::tsc_now();
         for index in 0..self.windows.len() {
             if self.windows[index].is_minimized() {
@@ -1602,10 +1690,14 @@ impl WindowManager {
             let live = live_window == Some(self.windows[index].id);
             let w = &mut self.windows[index];
             let call_started = crate::time::tsc_now();
-            let cache_before = w.glass_cache_bytes();
-            w.ensure_glass_cache(MAX_TOTAL_GLASS_CACHE_BYTES.saturating_sub(glass_cache_used));
-            glass_cache_used += w.glass_cache_bytes().saturating_sub(cache_before);
-            w.paint(canvas, clip, theme, clock, &occlusion, live);
+            if reference {
+                w.paint_reference(canvas, clip, theme, clock, &occlusion);
+            } else {
+                let cache_before = w.glass_cache_bytes();
+                w.ensure_glass_cache(MAX_TOTAL_GLASS_CACHE_BYTES.saturating_sub(glass_cache_used));
+                glass_cache_used += w.glass_cache_bytes().saturating_sub(cache_before);
+                w.paint(canvas, clip, theme, clock, &occlusion, live);
+            }
             painted_us += crate::time::tsc_now().saturating_sub(call_started) / per_us;
         }
         let loop_us = crate::time::tsc_now().saturating_sub(loop_started) / per_us;
@@ -1623,7 +1715,11 @@ impl WindowManager {
             if w.is_minimized() && w.is_drawn() {
                 let call_started = crate::time::tsc_now();
                 let extent = w.paint_extent();
-                w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE, false);
+                if reference {
+                    w.paint_reference(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE);
+                } else {
+                    w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE, false);
+                }
                 crate::latency::note_paint(crate::latency::PAINT_WM_DOCK, crate::time::tsc_now().saturating_sub(call_started) / per_us);
                 crate::latency::note_wm_extra(crate::latency::WM_EXTRA_DOCK, extent.intersection(&clip).area() as u64);
             }

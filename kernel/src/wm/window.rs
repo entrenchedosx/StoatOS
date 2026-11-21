@@ -37,7 +37,7 @@ pub const MAX_TOTAL_GLASS_CACHE_BYTES: usize = 32 * 1024 * 1024;
 /// glass body, so the compositor renders every surface as it did before the
 /// cache existed. Only a measurement aid — both settings must agree pixel for
 /// pixel, and `liquid::tests::offscreen_body_is_pixel_identical` proves it.
-const GLASS_BODY_CACHE: bool = true;
+const GLASS_BODY_CACHE: bool = !cfg!(feature = "glass-cache-check-off");
 
 /// The screen rectangle a body for `frame` covers: the frame plus the margin
 /// the lens samples. Exactly the rectangle the desktop already repaints around
@@ -78,6 +78,8 @@ struct GlassCache {
     frame: Rect,
     /// Focus blend (0 = inactive) the material was built with.
     focus: u8,
+    /// Elevation whose shadow is baked into the backdrop copy.
+    elevation: u32,
     /// The backdrop epoch the body was built against.
     epoch: u64,
     ready: bool,
@@ -101,15 +103,15 @@ impl GlassCache {
         let region = glass_region(frame);
         let surface = Surface::try_new(region.w, region.h).ok()?;
         debug_assert_eq!(surface.pixels().len() * 4, bytes);
-        Some(Self { surface, region, frame, focus: 0, epoch: u64::MAX, ready: false })
+        Some(Self { surface, region, frame, focus: 0, elevation: 0, epoch: u64::MAX, ready: false })
     }
 
     fn bytes(&self) -> usize {
         self.surface.pixels().len() * 4
     }
 
-    fn matches(&self, frame: Rect, focus: u8, epoch: u64) -> bool {
-        self.ready && self.frame == frame && self.focus == focus && self.epoch == epoch
+    fn matches(&self, frame: Rect, focus: u8, elevation: u32, epoch: u64) -> bool {
+        self.ready && self.frame == frame && self.focus == focus && self.elevation == elevation && self.epoch == epoch
     }
 
     /// Copies the backdrop under `frame` out of `canvas` and renders the body
@@ -134,8 +136,9 @@ impl GlassCache {
         true
     }
 
-    fn rebuild(&mut self, canvas: &mut Canvas<'_>, clip: Rect, frame: Rect, look: (i32, Blend, u8), epoch: u64) -> bool {
+    fn rebuild(&mut self, canvas: &mut Canvas<'_>, clip: Rect, frame: Rect, look: (i32, Blend, u8), elevation: u32, epoch: u64) -> bool {
         let (radius, blend, focus) = look;
+        let was_ready = self.ready;
         self.ready = false;
         let backdrop = self.region;
         if backdrop != glass_region(frame) {
@@ -162,16 +165,39 @@ impl GlassCache {
             return false;
         }
         let shape = Rect::new(frame.x - backdrop.x, frame.y - backdrop.y, frame.w, frame.h);
-        let mut body = self.surface.canvas();
         let read = on_screen.translate(-backdrop.x, -backdrop.y);
-        if !glass::render_body(&mut body, shape, radius, blend, read, (backdrop.x, backdrop.y)) {
+        let mut body = self.surface.canvas();
+        if !glass::render_body(&mut body, shape, radius, blend, read, (-backdrop.x, -backdrop.y)) {
             return false;
         }
         self.frame = frame;
         self.focus = focus;
+        self.elevation = elevation;
         self.epoch = epoch;
         self.ready = true;
         crate::latency::note_glass_rebuild();
+        if !was_ready {
+            crate::log::info!(
+                "glass-body",
+                "built frame={},{},{},{} backdrop={},{},{},{} read={},{},{},{} clip={},{},{},{}",
+                frame.x,
+                frame.y,
+                frame.w,
+                frame.h,
+                backdrop.x,
+                backdrop.y,
+                backdrop.w,
+                backdrop.h,
+                read.x,
+                read.y,
+                read.w,
+                read.h,
+                clip.x,
+                clip.y,
+                clip.w,
+                clip.h
+            );
+        }
         true
     }
 }
@@ -448,8 +474,18 @@ impl Window {
             self.surface = surface;
             self.shadow = shadow;
             self.contact = contact;
-            // A body built for the old size refracts the wrong backdrop.
-            self.invalidate_glass();
+            // A body built for the old size refracts the wrong backdrop. The new
+            // frame has to be visible to `stale_for` here: it compares the body's
+            // region with the window's, and with the old frame a same-position
+            // resize would wrongly look like a reusable move, leaving the body
+            // stale and unavailable until some later geometry change freed it.
+            self.frame = frame;
+            // A resize allocates a new backing surface; no retained body can be
+            // reused across that allocation, even when its margin happens to fit
+            // the new frame. Drop it outright and let the next frame allocate a
+            // body for the new geometry and backdrop.
+            self.glass_cache = None;
+            self.glass_disabled = false;
             self.dirty_client = true;
             self.full_client = true;
             self.dirty_frame = true;
@@ -540,6 +576,26 @@ impl Window {
         self.full_client = false;
         self.dirty_frame = false;
         (client_rect, frame_rect)
+    }
+
+    /// Composites this window exactly like [`paint`](Self::paint), but never
+    /// reads or writes a retained glass body. Used by the same-frame cache
+    /// check and by any caller that needs the uncached reference image.
+    pub fn paint_reference(&self, canvas: &mut Canvas, clip: Rect, _theme: &Theme, _now_ms: u64, occlusion: &Occlusion) {
+        let subject = Subject {
+            surface: &self.surface,
+            frame: self.frame,
+            kind: self.kind,
+            maximized: self.is_maximized(),
+            anim: &self.anim,
+            grab: self.grab_local,
+            extent: self.paint_extent(),
+            shadows: Some((&self.shadow, &self.contact)),
+            occlusion,
+        };
+        // A missing cache is the reference path: the glass material renders
+        // directly over the same canvas and samples the whole readable area.
+        paint_surface(canvas, clip, &subject, None, self.backdrop_epoch, false);
     }
 
     /// Composites this window (shadow, glass, surface, light) into `canvas`,
@@ -742,20 +798,11 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
     // view borrows the canvas, because rebuilding copies the backdrop out of
     // it; rebuilt only when this repaint covered the whole body.
     let focus_key = focus as u8;
+    let elevation = ELEVATION_INACTIVE + ((ELEVATION_FOCUSED * focus) >> 8) + ((ELEVATION_CARRIED * lift) >> 16);
     let mut reuse = false;
     if at_rest && let Some(slot) = cache.as_mut() {
-        // While a pointer grab is live, every move invalidates glass and the
-        // damage of a drag covers the window, so a rebuild would succeed and
-        // then be thrown away by the next move: a full material pass per frame
-        // for nothing. The direct path it falls back to is bit-identical.
-        let rebuild = !(live && SKIP_REBUILD_WHILE_GRABBED);
-        reuse =
-            slot.matches(w.frame, focus_key, epoch) || (rebuild && slot.rebuild(canvas, clip, w.frame, (RADIUS, blend, focus_key), epoch));
+        reuse = slot.matches(w.frame, focus_key, elevation, epoch);
     }
-    let cached_body: Option<(&Surface, Rect)> = if reuse { cache.as_deref().map(|c| (&c.surface, c.region)) } else { None };
-    let mut view = canvas.clipped(clip);
-
-    let elevation = ELEVATION_INACTIVE + ((ELEVATION_FOCUSED * focus) >> 8) + ((ELEVATION_CARRIED * lift) >> 16);
     let (velocity_x, velocity_y) = anim.velocity;
     let hot = w.grab.filter(|_| lift > ONE as u32 / 8).map(|g| Hotspot {
         x: w.frame.x + g.x,
@@ -777,31 +824,55 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
         let (holes, hole_count) = w.occlusion.glass_holes();
         let mut glass_pieces = [Rect::new(0, 0, 0, 0); MAX_PIECES];
         let glass_len = subtract_all(clip, &holes[..hole_count], &mut glass_pieces);
+        // A body copies the backdrop after the shadow that belongs to its
+        // piece. With several pieces, a body built for the first would miss
+        // the shadows of the rest, so those windows draw directly. The common
+        // unoccluded window has one piece and keeps the retained body.
+        // Rebuilding needs the whole body and one piece because the copied
+        // backdrop must contain every shadow of the window. Reusing an existing
+        // body has no such restriction: the body is complete and valid for this
+        // epoch, and it can be copied into however many visible pieces the
+        // current expanded recomposition region has.
+        let cacheable = glass_len == 1;
         let per_us = crate::time::tsc_per_us().max(1);
         let (mut shadow_us, mut glass_us) = (0u64, 0u64);
-        for piece in &glass_pieces[..glass_len] {
-            let mut part_view = view.clipped(*piece);
-            let stage_started = crate::time::tsc_now();
-            match w.shadows {
-                Some((ambient, contact)) => {
-                    let (a, c, drop) = glass::shadow_levels(blend, elevation);
-                    let exclude = frame.inset(RADIUS);
-                    let (ambient_at, contact_at) =
-                        (Point::new(frame.x, frame.y + drop.min(SHADOW_DROP_MAX)), Point::new(frame.x, frame.y + 1 + drop / 4));
-                    part_view.draw_shadow(ambient, ambient_at, Color::BLACK.with_alpha(a), exclude);
-                    part_view.draw_shadow(contact, contact_at, Color::BLACK.with_alpha(c), exclude);
+        for (piece_index, piece) in glass_pieces[..glass_len].iter().enumerate() {
+            {
+                let mut part_view = canvas.clipped(*piece);
+                let stage_started = crate::time::tsc_now();
+                match w.shadows {
+                    Some((ambient, contact)) => {
+                        let (a, c, drop) = glass::shadow_levels(blend, elevation);
+                        let exclude = frame.inset(RADIUS);
+                        let (ambient_at, contact_at) =
+                            (Point::new(frame.x, frame.y + drop.min(SHADOW_DROP_MAX)), Point::new(frame.x, frame.y + 1 + drop / 4));
+                        part_view.draw_shadow(ambient, ambient_at, Color::BLACK.with_alpha(a), exclude);
+                        part_view.draw_shadow(contact, contact_at, Color::BLACK.with_alpha(c), exclude);
+                    }
+                    None => glass::shadow(&mut part_view, frame, RADIUS, blend, elevation),
                 }
-                None => glass::shadow(&mut part_view, frame, RADIUS, blend, elevation),
+                shadow_us += crate::time::tsc_now().saturating_sub(stage_started) / per_us;
+            }
+            // The body must include this frame's shadow: rebuild after drawing
+            // it, never before. While a pointer grab is live the next move will
+            // invalidate it again, so the direct path is cheaper and identical.
+            if piece_index == 0
+                && cacheable
+                && !reuse
+                && !(live && SKIP_REBUILD_WHILE_GRABBED)
+                && let Some(slot) = cache.as_mut()
+            {
+                reuse = slot.rebuild(canvas, clip, frame, (RADIUS, blend, focus_key), elevation, epoch);
             }
             let glass_started = crate::time::tsc_now();
-            shadow_us += glass_started.saturating_sub(stage_started) / per_us;
-            match cached_body {
-                Some((body, region)) => {
+            let mut part_view = canvas.clipped(*piece);
+            match cache.as_deref().filter(|_| reuse) {
+                Some(slot) => {
                     // Same pixels the material would paint: copied out of the
                     // body rendered over this very backdrop.
                     let part = frame.intersection(piece);
                     if !part.is_empty() {
-                        part_view.blit_opaque(body, part.translate(-region.x, -region.y), part.origin());
+                        part_view.blit_opaque(&slot.surface, part.translate(-slot.region.x, -slot.region.y), part.origin());
                         crate::latency::note_glass_reuse(part.area() as u64);
                     }
                 }
@@ -811,7 +882,7 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
         }
         let (mut content_us, mut light_us) = (0u64, 0u64);
         for piece in &content[..content_len] {
-            let mut part_view = view.clipped(*piece);
+            let mut part_view = canvas.clipped(*piece);
             let part = frame.intersection(piece);
             let content_started = crate::time::tsc_now();
             if !part.is_empty() {
@@ -841,6 +912,7 @@ fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Op
     // Animated: the window is drawn scaled into its current rectangle, and
     // everything about it (shadow, glass, light) follows that rectangle.
     crate::latency::note_window_animated();
+    let mut view = canvas.clipped(clip);
     let rect = anim.visual(w.frame);
     let radius = if w.maximized { 0 } else { (RADIUS * rect.w / w.frame.w.max(1)).clamp(2, RADIUS + 2) };
     glass::shadow(&mut view, rect, radius, blend, elevation * opacity / 255);

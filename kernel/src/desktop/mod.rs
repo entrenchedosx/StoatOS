@@ -132,6 +132,17 @@ macro_rules! env {
 
 impl Desktop {
     pub fn new(screen: Size, settings: Settings) -> Self {
+        // The same-frame cache check is a deterministic fixture: springs that
+        // depend on wall-clock time would make the reference and the presented
+        // frame compare different points of an animation. Reduced motion also
+        // exercises the settled geometry states this test is about; the animated
+        // rasteriser is outside the retained-body path.
+        #[cfg(feature = "glass-cache-check")]
+        let mut settings = settings;
+        #[cfg(feature = "glass-cache-check")]
+        {
+            settings.reduce_motion = true;
+        }
         let theme = settings.theme();
         glass::set_tier(settings.glass.tier(crate::memory::stats().usable_bytes));
         crate::log::info!("desktop", "glass quality {} -> {}", settings.glass.name(), glass::tier().name());
@@ -1386,6 +1397,14 @@ impl Desktop {
         }
     }
 
+    /// True while a window, closing ghost or focus spring is still settling.
+    /// The same-frame cache check compares only settled frames, where the
+    /// retained-body path and the direct reference paint the same rasteriser.
+    #[cfg(feature = "glass-cache-check")]
+    pub fn is_animating(&self) -> bool {
+        self.wm.is_animating()
+    }
+
     pub fn take_damage(&mut self) -> Vec<Rect> {
         self.damage.take()
     }
@@ -1396,17 +1415,78 @@ impl Desktop {
 
     /* ---------------------------------------------------------------- paint */
 
-    /// Repaints `rect` of the screen into `canvas`.
-    pub fn paint(&mut self, canvas: &mut Canvas, damaged: Rect) {
+    /// Paints the same desktop without retained glass bodies. The caller uses
+    /// this for the same-frame cache check; it never allocates or mutates a
+    /// retained body.
+    #[cfg(feature = "glass-cache-check")]
+    pub fn paint_reference(&mut self, canvas: &mut Canvas, damaged: Rect) {
+        self.paint_inner(canvas, damaged, true);
+    }
+
+    /// Turns raw damage into whole, non-overlapping recomposition regions.
+    ///
+    /// Glass samples the scene behind it, so painting only the damaged pixels
+    /// is not enough: the pixels in the margin must be rebuilt from the
+    /// wallpaper and the lower windows before this frame's window is drawn.
+    /// Otherwise the margin still holds this window's *previous* composition
+    /// and a direct glass draw blurs the window into itself. Each region is
+    /// therefore grown by the glass reach and overlapping regions are merged;
+    /// the caller paints every region in full and presents only the raw damage.
+    pub fn paint_regions(&self, damage: &[Rect]) -> Vec<Rect> {
+        // The nominal reach is enough for a point sample, but a bilinear read
+        // at the last reachable pixel also needs its neighbouring texel. A
+        // region that ends exactly at `MARGIN` makes that neighbour unavailable
+        // and the edge is clamped, which changes the blur/grid result by one
+        // least-significant bit. The small guard band keeps every pixel that
+        // will be presented at least one texel away from the region boundary.
+        // Window shadows reach 18 px of blur plus up to 20 px of drop beyond
+        // the frame, and a desktop-icon shadow is wider still. The guard is
+        // therefore twice the glass margin, so every presented pixel has its
+        // full blur, lens and shadow support inside the region.
+        const GUARD: i32 = 32;
+        let mut regions = Region::new();
+        let panel = self.taskbar.panel();
+        for damaged in damage {
+            let mut rect = damaged.outset(glass::MARGIN + GUARD).intersection(&self.screen);
+            // The taskbar paints its glass panel as one piece regardless of
+            // the damaged intersection, so its whole readable backdrop is part
+            // of the reconstruction.
+            if rect.intersects(&panel) {
+                rect = rect.union(&panel.outset(glass::MARGIN + GUARD)).intersection(&self.screen);
+            }
+            regions.add(rect);
+        }
+        regions.rects().to_vec()
+    }
+
+    /// Paints one whole region returned by [`paint_regions`]. The region was
+    /// already expanded to a glass-safe boundary and merged so regions never
+    /// overlap; this is a complete scene reconstruction inside it.
+    pub fn paint_region(&mut self, canvas: &mut Canvas, region: Rect) {
+        self.paint_recomposed(canvas, region, false);
+    }
+
+    #[cfg(feature = "glass-cache-check")]
+    fn paint_inner(&mut self, canvas: &mut Canvas, damaged: Rect, reference: bool) {
         let damaged = damaged.intersection(&self.screen);
         if damaged.is_empty() {
             return;
         }
-        // Glass samples the scene behind it, so the whole scene around the
-        // damaged rectangle is repainted too (only `damaged` is presented).
-        // Without this a frosted surface at the edge of a repaint would blur
-        // in pixels from an older frame.
-        let rect = damaged.outset(glass::MARGIN).intersection(&self.screen);
+        let mut rect = damaged.outset(glass::MARGIN).intersection(&self.screen);
+        if rect.intersects(&self.taskbar.panel()) {
+            rect = rect.union(&self.taskbar.panel().outset(glass::MARGIN)).intersection(&self.screen);
+        }
+        self.paint_recomposed(canvas, rect, reference);
+    }
+
+    fn paint_recomposed(&mut self, canvas: &mut Canvas, rect: Rect, reference: bool) {
+        let rect = rect.intersection(&self.screen);
+        if rect.is_empty() {
+            return;
+        }
+        // Nothing outside this region is sampled. Its margin has just been
+        // rebuilt from the wallpaper, shortcuts and every window in z-order,
+        // so this window cannot be used as its own backdrop.
         glass::begin(rect);
         let mut c = canvas.clipped(rect);
         // Paint is 98% of a frame under emulation, so the three groups a
@@ -1420,7 +1500,11 @@ impl Desktop {
         }
         let windows_started = crate::time::tsc_now();
         crate::latency::note_paint(crate::latency::PAINT_BACKDROP, windows_started.saturating_sub(backdrop_started) / per_us);
-        self.wm.paint(&mut c, rect, &self.theme);
+        if reference {
+            self.wm.paint_reference(&mut c, rect, &self.theme);
+        } else {
+            self.wm.paint(&mut c, rect, &self.theme);
+        }
         let windows_ended = crate::time::tsc_now();
         crate::latency::note_paint(crate::latency::PAINT_WINDOWS, windows_ended.saturating_sub(windows_started) / per_us);
         let chrome_started = windows_ended;
@@ -1471,10 +1555,15 @@ impl Desktop {
         let cursor_started = crate::time::tsc_now();
         crate::latency::note_paint(crate::latency::PAINT_CHROME_DRAG, cursor_started.saturating_sub(drag_started) / per_us);
         glass::end();
-        let cursor = self.cursor_rect();
-        if cursor.intersects(&damaged) {
-            let sprite = self.cursors.sprite(self.cursor_kind);
-            c.blit(&sprite.image, cursor.origin());
+        // The cache-check fixture freezes the scene rather than racing a
+        // pointer move between its production and reference paints. The
+        // cursor is not part of the glass body and is excluded in that build.
+        if !cfg!(feature = "glass-cache-check") {
+            let cursor = self.cursor_rect();
+            if cursor.intersects(&rect) {
+                let sprite = self.cursors.sprite(self.cursor_kind);
+                c.blit(&sprite.image, cursor.origin());
+            }
         }
         let chrome_ended = crate::time::tsc_now();
         crate::latency::note_paint(crate::latency::PAINT_CHROME_CURSOR, chrome_ended.saturating_sub(cursor_started) / per_us);

@@ -10,6 +10,7 @@ mod ctest;
 mod elfinspect;
 mod ffoundation;
 mod firefox_target;
+mod glasscheck;
 mod glassmulti;
 mod gui_fault;
 mod hardware;
@@ -100,6 +101,8 @@ COMMANDS:
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
     glassmulti  Measure one, two, four and eight overlapping glass windows in the real desktop
+    glasscheck  Compare cached and uncached complete frames after real glass invalidation
+                (--fault glass-cache deliberately skips icon invalidation to prove detection)
     lint        Format check plus Clippy on the supported targets (host crates, kernel, userspace)
     dnstest     Deterministic local DNS fixture: answers, NXDOMAIN, delays, drops, retries, malformed replies
     bootstress  Repeated cold boots (TIGEROS_BOOTS, default 10) with the self-test outcome classified
@@ -406,6 +409,15 @@ fn real_main() -> Result<()> {
         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "glassmulti" => glassmulti::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
+        "glasscheck" => {
+            let (fault, direct) = match opts.fault.as_deref() {
+                None => (false, false),
+                Some("glass-cache") => (true, false),
+                Some("glass-cache-off") => (false, true),
+                Some(other) => return err(format!("glasscheck does not support --fault {other:?}; use glass-cache or glass-cache-off")),
+            };
+            glasscheck::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024), fault, direct)
+        }
         "diskfull" => scenario10::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "bootlimit" => scenario12::run(opts.release, opts.tcg),
         // The DNS fixture adds a virtio-net NIC and a 16 MiB data disk; at 128

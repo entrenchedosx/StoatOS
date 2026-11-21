@@ -475,7 +475,9 @@ pub fn render_body(canvas: &mut Canvas, rect: Rect, radius: i32, material: impl 
     let scratch = unsafe { &mut *SCRATCH.0.get() };
     let mut p = params(blend, tier, rect.area());
     p.fade = 255;
-    // The cells must land where the screen's own grid puts them.
+    // The cells must land where the screen's own grid puts them. `phase` is
+    // the offset subtracted from buffer coordinates to reach screen space,
+    // so an offscreen body passes the negation of its screen origin.
     p.phase = phase;
     canvas.liquid(rect, radius, &p, scratch, read);
     BUSY.store(false, Ordering::Release);

@@ -73,10 +73,11 @@ pub struct LiquidParams {
     /// 255 draws the surface fully; less blends it into the backdrop, which is
     /// how a surface fades in without a flash.
     pub fade: u8,
-    /// Offset from buffer space to screen space, which is what the blur grid is
-    /// phased on. Zero when drawing straight to the screen; an offscreen glass
-    /// body passes the screen origin of that surface, so its cells line up with
-    /// the ones the screen would have used and its pixels are identical.
+    /// Offset subtracted from buffer coordinates to reach screen space, which
+    /// is what the blur grid is phased on. Zero when drawing straight to the
+    /// screen; an offscreen glass body passes the negation of its screen origin,
+    /// so its cells line up with the ones the screen would have used and its
+    /// pixels are identical.
     pub phase: (i32, i32),
 }
 
@@ -487,7 +488,13 @@ impl Canvas<'_> {
         let sdf = Sdf::new(shape, r);
         let pixels = self.raw_pixels();
         let grid_start = stage_stamp();
-        let Some(info) = build_grid(pixels, stride, dest, readable, &params.glass, scratch, params.phase) else {
+        // Build the grid over the whole surface, not just the part being
+        // written. A grid clipped to `dest` clamps its edge cells there, so a
+        // partial repaint produced slightly different blur than a full one;
+        // translucent chrome then differed by a least-significant bit per
+        // channel depending only on the damage rectangle. The extra cells are
+        // bounded by the surface, not the screen.
+        let Some(info) = build_grid(pixels, stride, shape, readable, &params.glass, scratch, params.phase) else {
             self.fallback_fill(rect, r, params);
             return;
         };
@@ -918,12 +925,12 @@ mod tests {
             fade: 255,
             phase: (0, 0),
         };
-        for (fx, fy) in [(30, 20), (0, 0), (40, 0), (0, 30)] {
-            let mut scene = Surface::new(120, 90);
+        for (fx, fy) in [(30, 20), (0, 0), (40, 0), (0, 30), (150, 70)] {
+            let mut scene = Surface::new(300, 200);
             for (index, px) in scene.pixels_mut().iter_mut().enumerate() {
                 *px = 0xFF00_0000 | (index as u32).wrapping_mul(2_654_435_761) & 0x00FF_FFFF;
             }
-            let shape = Rect::new(fx, fy, 80 - fx / 2, 60 - fy / 2);
+            let shape = Rect::new(fx, fy, 80, 60);
             let bounds = scene.bounds();
 
             let mut direct = scene.clone();
@@ -946,7 +953,7 @@ mod tests {
             let (got, want) = (want, scene.pixels()[source as usize]);
             assert_eq!(got, want, "copy at place {place:?} of region {region:?}");
             let read = on_screen.translate(-region.x, -region.y);
-            let body_params = LiquidParams { phase: (region.x, region.y), ..params };
+            let body_params = LiquidParams { phase: (-region.x, -region.y), ..params };
             let mut body_canvas = body.canvas();
             let mut body_scratch = GlassScratch::new();
             body_canvas.liquid(local, 10, &body_params, &mut body_scratch, read);
@@ -965,6 +972,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The compositor switches to the coarse grid for a typical window, so
+    /// prove the offscreen identity with that grid too, at an offset large
+    /// enough that the body's screen origin is positive.
+    #[test]
+    fn large_offscreen_body_is_pixel_identical() {
+        use crate::canvas::Surface;
+        use crate::color::Color;
+        use crate::geom::Point;
+        const MARGIN: i32 = 32;
+        let params = LiquidParams {
+            glass: GlassParams {
+                shift: 3,
+                radius: 1,
+                passes: 2,
+                tint: Color::rgba(20, 26, 40, 200),
+                adapt: 72,
+                max_tint: 218,
+                saturation: 310,
+            },
+            lens: Lens { bezel: 14, depth: 7, dispersion: 28, clarity: 140 },
+            lift_top: 10,
+            lift_bottom: -4,
+            fade: 255,
+            phase: (0, 0),
+        };
+        let mut scene = Surface::new(1280, 800);
+        for (index, px) in scene.pixels_mut().iter_mut().enumerate() {
+            *px = 0xFF00_0000 | (index as u32).wrapping_mul(2_654_435_761) & 0x00FF_FFFF;
+        }
+        let shape = Rect::new(150, 70, 762, 477);
+        let bounds = scene.bounds();
+        let mut scratch = GlassScratch::new();
+        let mut direct = scene.clone();
+        direct.canvas().liquid(shape, 12, &params, &mut scratch, bounds);
+
+        let region = shape.outset(MARGIN);
+        let on_screen = region.intersection(&bounds);
+        let mut body = Surface::new(region.w, region.h);
+        let place = Point::new(on_screen.x - region.x, on_screen.y - region.y);
+        assert!(scene.canvas().copy_out_rect(on_screen, &mut body, place));
+        let local = Rect::new(shape.x - region.x, shape.y - region.y, shape.w, shape.h);
+        let read = on_screen.translate(-region.x, -region.y);
+        let body_params = LiquidParams { phase: (-region.x, -region.y), ..params };
+        let mut body_canvas = body.canvas();
+        let mut body_scratch = GlassScratch::new();
+        body_canvas.liquid(local, 12, &body_params, &mut body_scratch, read);
+
+        let mut cached = scene.clone();
+        cached.canvas().blit_opaque(&body, local, shape.origin());
+        let (a, b) = (direct.pixels(), cached.pixels());
+        let diff = (0..a.len()).filter(|&i| a[i] != b[i]).count();
+        assert_eq!(diff, 0, "large body differs at {diff} pixel(s)");
     }
 
     use super::*;
