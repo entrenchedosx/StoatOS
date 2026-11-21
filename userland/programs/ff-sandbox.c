@@ -208,6 +208,27 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         waitpid((pid_t)legacy, &legacy_status, 0);
     }
 
+    /* The system clipboard is process-external user data. A content process
+     * must not read what another application copied, nor overwrite it, without
+     * an explicit broker-mediated grant. */
+    checks++;
+    long clip_set = tiger_syscall(21, (long)"sandbox-clip", 12, 0, 0);
+    if (clip_set == -13) {
+        ok("clipboard-set-denied");
+    } else {
+        printf("FAIL clipboard-set result=%ld\n", clip_set);
+        failures++;
+    }
+    checks++;
+    char clip[64] = {0};
+    long clip_get = tiger_syscall(22, (long)clip, sizeof clip - 1, 0, 0);
+    if (clip_get == -13) {
+        ok("clipboard-get-denied");
+    } else {
+        printf("FAIL clipboard-get result=%ld\n", clip_get);
+        failures++;
+    }
+
     /* Network sockets are broker authority, not an ambient right. A content
      * process may use AF_UNIX for local IPC and descriptors explicitly handed
      * to it, but it must not create a raw IPv4 socket and open its own C2 or

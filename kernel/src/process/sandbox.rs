@@ -137,6 +137,10 @@ pub struct Policy {
     /// default to false: a broker hands over an authorised socket descriptor
     /// instead, so a compromised renderer has no ambient network authority.
     pub may_use_network: bool,
+    /// Whether the process may read or replace the system clipboard. This is
+    /// process-external user data; a content process starts without it and a
+    /// broker must mediate any deliberate user-authorized copy or paste.
+    pub may_use_clipboard: bool,
     /// Live-process budget shared by every process in this tree.
     pub tree: Arc<TreeBudget>,
 }
@@ -151,6 +155,7 @@ impl Policy {
             may_read_system_info: true,
             may_use_window: true,
             may_use_network: false,
+            may_use_clipboard: false,
             tree: Arc::new(TreeBudget::new(DEFAULT_TREE_PROCESS_LIMIT)),
         }
     }
@@ -265,6 +270,7 @@ mod tests {
         assert!(!policy.permits_write("/tmp/x"));
         assert!(!policy.may_spawn);
         assert!(!policy.may_use_network);
+        assert!(!policy.may_use_clipboard);
     }
 
     #[test]
