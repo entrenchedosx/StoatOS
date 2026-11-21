@@ -320,6 +320,11 @@ pub struct Window {
     pub(super) next_tick_ms: Option<u64>,
     /// Set when the title changed; the manager clears it and refreshes the taskbar.
     pub(super) title_changed: bool,
+    /// Whether the previous update still had a focus or lift spring running.
+    /// The first frame at rest must present again too: the spring's last snap
+    /// changes this window's glass, and windows above sampled the frame before
+    /// it.
+    pub(super) settling_last: bool,
 }
 
 impl Window {
@@ -356,6 +361,7 @@ impl Window {
             dirty_frame: true,
             next_tick_ms: None,
             title_changed: false,
+            settling_last: false,
             anim: WindowAnim::at_rest(frame),
             grab_local: None,
             anim_frames: 0,
