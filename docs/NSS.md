@@ -4,6 +4,14 @@ Phase 31 ports authentic Mozilla Network Security Services cryptography into
 TigerOS userspace. It does **not** port NSS's TLS stack, certificate database or
 PKCS#11 module; this document states exactly what runs and what does not.
 
+> **Related claims — keep these separate.** This page owns NSS. NSPR is
+> [NSPR.md](NSPR.md); the Mozilla implementation record and requirement matrix
+> are [FIREFOX_PORT.md](FIREFOX_PORT.md) and
+> [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md). HTTPS in the independent
+> Tiger Browser is its own rustls stack, not NSS TLS; see [BROWSER.md](BROWSER.md).
+> The canonical claim index is
+> [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
+
 ## Source and provenance
 
 | Item | Value |

@@ -1,5 +1,11 @@
 # TigerMC source and native compatibility audit
 
+> **Where each question is answered.** This page owns compatibility and the
+> status matrix. Source preservation and portability: [TIGERMC_SOURCE.md](TIGERMC_SOURCE.md).
+> Measured renderer timing: [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md). Build
+> and launch: [NATIVE_APPS.md](NATIVE_APPS.md). Current product status:
+> [STATUS.md](STATUS.md). A compatibility result is not evidence of a playable client.
+
 Audit date: 2026-11-07. Starting TigerOS commit: `f54bfdd`.
 Statuses describe evidence, not intended functionality. `WORKING` means a named
 check executed successfully; `PARTIAL` means a defined subset; `UNTESTED` means

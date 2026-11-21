@@ -1,5 +1,10 @@
 # Roadmap
 
+**Purpose:** the canonical list of future work and milestone sequencing.
+**Assumes:** current capabilities are defined by [STATUS.md](STATUS.md), not by
+the “Done” notes here. A feature document should link here rather than maintain
+a second roadmap.
+
 Implemented and tested in 0.4: isolated Ring 3 processes with native threads and
 static TLS, futex-backed synchronization, an external Cargo app build/deploy
 workflow, a bounded window protocol, six Ring 3 desktop applications, process
@@ -35,7 +40,7 @@ future work and must not be presented as existing capabilities.
 
 ## Graphics
 
-* **Done:** TigerGlass frosted-glass compositing on the CPU ([TIGERGLASS.md](TIGERGLASS.md)). Next: a persistent blur
+* **Done:** TigerGlass frosted-glass compositing on the CPU, now extended by the Liquid Glass material and motion system ([LIQUID_GLASS.md](LIQUID_GLASS.md)). The old [TIGERGLASS.md](TIGERGLASS.md) record is archived history. Next: a persistent blur
   cache that survives unrelated damage, glass for application-drawn surfaces (sidebars, which need a per-region material
   request in the window protocol), a light theme (the palettes are constants today), more animation (close, menus,
   launcher, notifications) once frame times allow, and drag and resize measurements on hardware.

@@ -5,6 +5,14 @@ port.** It covers all seven phases, not only the phase that produced it. Later
 development sessions must update the affected rows, with evidence, rather than
 starting a new checklist.
 
+> **Related claims — keep these separate.** This matrix owns Mozilla component
+> requirements and status. [FIREFOX_PORT.md](FIREFOX_PORT.md) is the narrative
+> implementation record; [NSPR.md](NSPR.md) and [NSS.md](NSS.md) own those
+> component ports. The independent Tiger Browser is [BROWSER.md](BROWSER.md);
+> the Chromium port is [BROWSER_PORT.md](BROWSER_PORT.md) and is **BLOCKED**.
+> The canonical claim index is
+> [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
+
 Last updated: 20 November 2026 (Phase 29 — the text stack is a shared userspace archive,
 `libtigertext.a`, with ICU 58 bidi levels and L2 order, per-cluster fallback, and caret/
 hit-testing over shaped clusters; the shaped Notes integration passes 14/14 and the native

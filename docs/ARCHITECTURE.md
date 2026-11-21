@@ -1,8 +1,11 @@
 # TigerOS architecture
 
-TigerOS is a single-CPU x86-64 monolithic Rust kernel. The original graphical
-desktop runs as a preemptible kernel task alongside standalone Ring 3 ELF64
-processes. A dedicated virtio-blk disk backs persistent /home. See
+**Purpose:** explain how the kernel, processes, memory, storage, graphics and tooling fit together.
+**Assumes:** basic x86-64 and Rust familiarity plus the README quick start; capability status is owned by
+[STATUS.md](STATUS.md), not this design document.
+
+TigerOS is an x86-64 monolithic Rust kernel. The original graphical desktop runs
+as a preemptible kernel task alongside standalone Ring 3 ELF64 processes. A dedicated virtio-blk disk backs persistent /home. See
 [STATUS.md](STATUS.md) and [VALIDATION.md](VALIDATION.md) for evidence and limits.
 
 ## Boot and CPU entry
@@ -36,8 +39,8 @@ the local APIC is the destination, and release masks the GSI and clears the
 handler. Dispatch is bounded and unhandled vectors are counted rather than
 dispatched. A genuine virtio-blk legacy INTx completion has been verified on
 q35 through GSI 23/vector `0x60`; the pc fallback restores PIRQ routing and
-uses the legacy PIC when IOAPIC delivery cannot be verified. SMP, the LAPIC
-timer, generic MSI and USB remain unimplemented.
+uses the legacy PIC when IOAPIC delivery cannot be verified. SMP startup and targeted IPIs exist for the named acceptance workloads; general
+multicore scheduling, the LAPIC timer, generic MSI and USB remain unimplemented.
 
 ## Firmware and PCI discovery (3.1)
 

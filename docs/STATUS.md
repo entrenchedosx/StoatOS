@@ -1,16 +1,29 @@
 # TigerOS status
 
-Statuses: **WORKING** (implemented and verified as described), **PARTIAL** (works within stated
-limits), **UNTESTED** (implemented but not exercised), **NOT IMPLEMENTED**.
+**Purpose:** the canonical capability and verification matrix. **Assumes:** the
+README quick start and the vocabulary in the
+[documentation map](README.md#status-vocabulary); this page owns status claims,
+while implementation details stay in the linked feature documents.
 
-"Verified" below means one of: a host unit test, a boot-time self-test, or the automated
-QEMU smoke test (`cargo xtask smoke`), which drives the *emulated* PS/2 hardware and inspects
-the serial log and screenshots. Current userspace/persistence tests run on QEMU 11.1
-with OVMF on Windows using TCG. The 0.4 thread/TLS/native runs are debug builds at
-128 and 512 MiB, with the native game extension at 1024 MiB; release numbers
-elsewhere are historical 0.3 evidence. The automatic
-accelerator run falls back to TCG because WHPX access is denied (0x80070005) in this
-session; current changes are **not verified on WHPX or physical hardware**.
+Current ABI and feature bits: [ABI.md](ABI.md) (ABI 1.19). Do not infer the
+current ABI from historical prose in this page or the README.
+
+Statuses: **WORKING**, **PARTIAL**, **UNTESTED**, **NOT IMPLEMENTED**; **MISSING**
+and **BLOCKED** carry their documented meanings in the map. The Phase 33
+security table's **ENFORCED**, **PARTIALLY ENFORCED**, **NOT SHIPPED** and
+**VALIDATED, NOT GUEST-INSTALLED** labels are defined there too. Evidence qualifiers
+(**HOST-VERIFIED**, **BOOT-VERIFIED**, **GUEST-VERIFIED**, **VISUALLY VERIFIED**,
+**TCG-ONLY**, **HARDWARE UNVERIFIED**) are defined there and are not separate
+feature statuses.
+
+"Verified" below means a host unit test, a boot-time self-test, or the automated
+QEMU smoke test (`cargo xtask smoke`), which drives the *emulated* PS/2 hardware
+and inspects the serial log and screenshots. Current userspace/persistence tests
+run on QEMU 11.1 with OVMF on Windows using TCG. The 0.4 thread/TLS/native runs
+are debug builds at 128 and 512 MiB, with the native game extension at 1024 MiB;
+release numbers elsewhere are historical 0.3 evidence. The automatic accelerator
+run falls back to TCG because WHPX access is denied (0x80070005) in this session;
+current changes are **not verified on WHPX or physical hardware**.
 [VALIDATION.md](VALIDATION.md) records the exact configurations and evidence.
 
 ## Phase 33 Project Fortress I (21 November 2026)
@@ -308,7 +321,7 @@ checked in the guest by `cargo xtask ctest`. The capability matrix, blockers and
 | Cursor shapes | PARTIAL | Arrow, Hand, IBeam, H/V/diagonal resize, Move, Drag, Copy, No and Busy sprites and hit-test routing; no QEMU assertion of the rendered cursor image |
 | Window clipping / repainting correctness | WORKING | damage tracking property-tested; overlapping windows verified visually |
 | Multiple monitors, HiDPI scaling, GPU acceleration | NOT IMPLEMENTED | |
-| Frosted glass (blurred, tinted copy of the scene behind windows, dock, panel, launcher, menus, tooltips, notifications) | WORKING | CPU rendering with a 4 or 8 px grid blur; host-tested for seams and bounds; real screenshots at 512 and 128 MiB in [TIGERGLASS.md](TIGERGLASS.md). Quality tiers Full/Balanced/Lite chosen from RAM or in Settings. No GPU. A drag frame takes about 70-120 ms under TCG; hardware speed is unmeasured |
+| Frosted glass (blurred, tinted copy of the scene behind windows, dock, panel, launcher, menus, tooltips, notifications) | WORKING | CPU rendering with a 4 or 8 px grid blur; host-tested for seams and bounds; real screenshots at 512 and 128 MiB in [LIQUID_GLASS.md](LIQUID_GLASS.md). Quality tiers Full/Balanced/Lite chosen from RAM or in Settings. No GPU. A drag frame takes about 70-120 ms under TCG; hardware speed is unmeasured |
 | Window open fade, Reduce motion setting | PARTIAL | time-based 160 ms fade; under TCG it paints 2-4 frames and finishes in 160-340 ms (not smooth in emulation); no other animations |
 | Light theme | NOT IMPLEMENTED | dark palette only |
 
@@ -395,15 +408,30 @@ ABI 1.11 features are WORKING with eleven defects repaired after audit (see
 has a documented limitation and exec clears pending signals.
 
 
-## Firefox port (2.0)
-No browser exists; Gecko/XPCOM, Necko and NSS are still absent. The **genuine modern SpiderMonkey shell now links and executes JavaScript in TigerOS** (26/26 guest checks, including WebAssembly memory and traps; see the Phase 2F evidence in FIREFOX_REQUIREMENTS.md). See FIREFOX_PORT.md.
+## Firefox and Mozilla port (2.0)
 
+No Firefox/Gecko browser exists. NSPR 4.35 is guest-verified; the modern
+SpiderMonkey shell links and executes JavaScript under its recorded test
+configuration (26/26 guest checks, including WebAssembly memory and traps); NSS
+freebl cryptography runs, but the NSS certificate database, PKCS#11 integration
+and NSS TLS are **not implemented**. Gecko/XPCOM and Necko remain absent. The
+separate Tiger Browser is not Firefox. See [FIREFOX_PORT.md](FIREFOX_PORT.md),
+[NSS.md](NSS.md) and [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
 
-## Tiger Browser (own engine, HTTP only)
-WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid, tables, media queries), forms, cookies, tabs, bookmarks and profile persistence across reboot (cargo xtask browser, 46 checks). NOT IMPLEMENTED: JavaScript, images. See BROWSER.md. This is not Firefox.
+## Tiger Browser (own engine, no JavaScript)
 
+WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
+tables, media queries), forms, cookies, tabs, bookmarks and profile persistence
+across reboot (`cargo xtask browser`, 46 checks). **NOT IMPLEMENTED:** JavaScript
+and image decoding. See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium,
+Gecko or WebKit.
 
-HTTPS: Tiger Browser now loads https:// pages with certificate verification (WORKING AND GUEST-VERIFIED, `cargo xtask browser`, 59 checks including a real internet site and refusal of three bad certificates). `GETRANDOM` (ABI 1.12) is WORKING AND GUEST-VERIFIED; on QEMU default CPUs it is timing-jitter seeded. Firefox/Gecko is still NOT IMPLEMENTED (blocked, see FIREFOX_PORT.md).
+HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
+WORKING AND GUEST-VERIFIED (`cargo xtask browser`, 59 checks including a real
+internet site and refusal of three bad certificates). `GETRANDOM` (ABI 1.12) is
+WORKING AND GUEST-VERIFIED; on QEMU default CPUs it is timing-jitter seeded.
+Firefox/Gecko remains NOT IMPLEMENTED and the Chromium port is BLOCKED; see
+[BROWSER_PORT.md](BROWSER_PORT.md).
 
 
 ## Application platform (2.1)

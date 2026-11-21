@@ -1,5 +1,12 @@
 # Mozilla NSPR on TigerOS
 
+> **Related claims — keep these separate.** This page owns NSPR 4.35. NSS is
+> [NSS.md](NSS.md); the broader Mozilla record and matrix are
+> [FIREFOX_PORT.md](FIREFOX_PORT.md) and [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
+> NSPR running is not a browser; the Tiger Browser is [BROWSER.md](BROWSER.md), and
+> the Chromium port is [BROWSER_PORT.md](BROWSER_PORT.md). The canonical claim
+> index is [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
+
 This document covers **NSPR (Netscape Portable Runtime) 4.35** as a TigerOS
 userspace port: where the source comes from, exactly what was changed to make it
 build for this platform, which of its APIs have been exercised by a program

@@ -10,10 +10,9 @@ workspace, packaged into an image and launched as native apps. A native game
 foundation adds shared-buffer frames, fixed-step timing, bounded assets/saves and
 a partial Horizon/TigerMC component.
 
-The 0.6 visual redesign is in progress: [implementation, limits and validation](docs/DESIGN_0.6.md).
-It adds the native coastline desktop, top panel, floating dock and translucent
-windows while preserving the existing isolated applications. This is a partial
-release implementation; see the record for unfinished requirements.
+The 0.6 visual redesign implementation record is
+[DESIGN_0.6.md](docs/DESIGN_0.6.md); current desktop behaviour and limits are in
+[STATUS.md](docs/STATUS.md).
 
 ![Tiger Desktop visual redesign running in QEMU](docs/images/premium-desktop-06.png)
 
@@ -33,31 +32,22 @@ release implementation; see the record for unfinished requirements.
 *A real TigerMC scene from the 0.4 game extension, captured from QEMU after
 emulated keyboard input: [TigerMC native scene](docs/images/tigermc-native.png).*
 
-> **Current scope.** All six desktop applications run as separate Ring 3 ELF
-> processes with their own address spaces, talking to a kernel compositor through
-> a bounded, ownership-checked window protocol (shared, kernel-protected pixel
-> buffers with a copying fallback). The compositor, window manager, VFS and drivers are still kernel code,
-> so this is a monolithic kernel with isolated applications, not a microkernel.
-> `/home` persists on a separate virtio disk (Tiger COW FS v2). Native user
-> threads, static initial-exec TLS and futex-backed Mutex/Condvar are implemented;
-> Rust `std`, dynamic linking and networking are not; the concrete std-port
-> prerequisites are in [TIGERMC_COMPATIBILITY.md](docs/TIGERMC_COMPATIBILITY.md#rust-standard-library-route).
-> Statically linked **C programs** run natively (a small C library over POSIX-style descriptors, pipes and
-> spawn; zlib 1.4 and its own test programs run unmodified; POSIX threads, semaphores and a thread-safe `malloc`
-> and stdio on one CPU): see [C_PROGRAMS.md](docs/C_PROGRAMS.md) and the
-> honest limits in [POSIX_COMPATIBILITY.md](docs/POSIX_COMPATIBILITY.md). Linux binaries do not run.
-> C++20 programs with the upstream LLVM libc++ (no exceptions or RTTI) and anonymous `mmap`/`mprotect`/`munmap`
-> run too. **There is no web browser**: a native Chromium port is blocked, and
-> [BROWSER_PORT.md](docs/BROWSER_PORT.md) lists exactly what stands in the way.
-> A partial TigerMC component executes real Horizon terrain code and exported world data in a Ring 3
-> process; the complete gameplay client still does not run. Multicore Ring 3
-> scheduling is guest-verified on QEMU with 2 and 4 vCPUs for the `smp-test`,
-> page-allocation and process-teardown acceptance workloads. Those exact
-> trusted initramfs images are the only unpinned workloads; ordinary command-line
-> and window-owning applications, their forks and kernel workers remain pinned
-> to CPU 0 while the SMP corruption investigation is open. Tested only
-> under QEMU TCG: no physical-hardware, acceleration or crash-consistency claim.
-> See [status](docs/STATUS.md) and [validation](docs/VALIDATION.md).
+> **Current state (summary only).** Six desktop applications run as isolated
+> Ring 3 ELF processes over a bounded window protocol; the compositor, VFS and
+> drivers remain kernel code, so this is a monolithic kernel with isolated
+> applications, not a microkernel. Native threads, static TLS and C programs
+> work within their documented limits; Rust `std`, dynamic linking and Linux
+> binaries do not. Tiger Browser is the project's own small HTML/CSS engine;
+> Firefox/Chromium-class ports are blocked. Multicore Ring 3 scheduling is
+> guest-verified only for the named `smp-test`, page-allocation and teardown
+> workloads; ordinary applications remain pinned to CPU 0 while the SMP
+> corruption investigation is open. Current functional validation is QEMU TCG
+> only; performance documents state their own configuration qualifiers. No
+> physical-hardware, acceleration or crash-consistency claim is made.
+>
+> **For the authoritative capability matrix, evidence qualifiers and known
+> failures, use [STATUS.md](docs/STATUS.md) and [VALIDATION.md](docs/VALIDATION.md),
+> not this summary.**
 
 ## What is in the box
 
@@ -71,7 +61,7 @@ emulated keyboard input: [TigerMC native scene](docs/images/tigermc-native.png).
 | Graphics | integer-only 2-D renderer: back buffer, damage tracking, anti-aliased shapes, shadows, alpha, bitmap fonts |
 | Desktop | wallpaper, taskbar with labelled uptime/UTC clock, launcher, shortcuts, cursor, window manager |
 | Apps | Tiger Terminal, Files, Notes, Settings, About, Processes, each a Ring 3 ELF built on the shared TigerUI toolkit; kernel-hosted compatibility build behind `--legacy`; independently compiled `native-gallery` demo through `cargo xtask native`; optional launcher-driven TigerMC component |
-| Processes | Ring 3, private page tables, ELF64 loader with PT_TLS, int80 ABI v1 (54 calls), up to 16 threads per process and 160 tasks, futexes, per-process capabilities, `/home`+`/tmp`-only write policy, 4-tick preemption, sleep/wait, fault containment, x87/XMM context, monotonic-microsecond/memory diagnostics and the `tiger-game` window/input/timing layer |
+| Processes | Ring 3, private page tables, ELF64 loader with PT_TLS, int80 ABI v1 (current minor 19; see [ABI.md](docs/ABI.md)), up to 16 threads per process and 160 tasks, futexes, per-process capabilities, `/home`+`/tmp`-only write policy, 4-tick preemption, sleep/wait, fault containment, x87/XMM context, monotonic-microsecond/memory diagnostics and the `tiger-game` window/input/timing layer |
 | Storage | persistent `/home` (copy-on-write v2, up to 1 GiB, ranged I/O, rename, truncate, sync) on a separate virtio-blk disk; RAM initramfs root and `/tmp`, generated read-only `/sys` |
 | Power | ACPI S5 shutdown, 8042/triple-fault reboot |
 | Tooling | `cargo xtask` builds the image, runs QEMU, runs automated end-to-end tests, and packages external apps/assets (including the optional TigerMC component) |
@@ -117,7 +107,7 @@ listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
 | `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
 | `cargo xtask smoke [--release] [--tcg] [--mem MiB] [--reboot] [--fault pagefault\|stack-overflow\|oom]` | automated end-to-end test (below) |
 | `cargo xtask interactions [--tcg]` | cross-window drag/drop, clipboard, tooltip and sorting interaction suite (two boots) |
-| `cargo xtask shots [--tcg] [--mem N]` | boots, opens every application, launcher, menu, tooltip and a notification, and saves screenshots (no assertions; see [TigerGlass](docs/TIGERGLASS.md)) |
+| `cargo xtask shots [--tcg] [--mem N]` | boots, opens every application, launcher, menu, tooltip and a notification, and saves screenshots (no assertions; see [Liquid Glass](docs/LIQUID_GLASS.md)) |
 | `cargo xtask ux [--tcg] [--mem N]` | desktop usability acceptance: Terminal programs and interactive input, Notes editing and data safety, Files operations, window snapping/Alt+Tab/Super shortcuts, failure feedback, input stress, persistence across a power cycle (two boots); also records launch and frame timings |
 | `cargo xtask gui-fault [--tcg]` | GUI attach-failure, handle-destroy and window-stress suite on a fault-injection kernel |
 | `cargo xtask test` | host-side unit tests of all portable crates and the tooling |
@@ -250,14 +240,24 @@ tests/             how the test layers fit together
 
 ## Documentation
 
-* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the system is built
-* [docs/STATUS.md](docs/STATUS.md) — what works, what is partial, what is not implemented
-* [docs/ROADMAP.md](docs/ROADMAP.md) — the path to user space and a fuller desktop
-* [docs/ABI.md](docs/ABI.md), [storage](docs/STORAGE.md), [desktop](docs/DESKTOP.md)
-* [docs/NATIVE_APPS.md](docs/NATIVE_APPS.md) — external build and deployment workflow
-* [docs/TIGERMC_SOURCE.md](docs/TIGERMC_SOURCE.md) — preserved source, port and evidence
-* [docs/TIGERMC_COMPATIBILITY.md](docs/TIGERMC_COMPATIBILITY.md) — Horizon dependency/compatibility audit
-* [docs/VALIDATION.md](docs/VALIDATION.md) - actual integration evidence and limits
+**Start with the [TigerOS documentation map](docs/README.md).** It has reader
+paths by audience, a task-to-document index, the canonical status vocabulary,
+safe-clean guidance, and browser/Mozilla and TigerMC claim ownership.
+
+Current status is [STATUS.md](docs/STATUS.md); executed evidence is
+[VALIDATION.md](docs/VALIDATION.md). The current ABI version and feature bits
+are defined in [ABI.md](docs/ABI.md) (ABI 1.19), not inferred from prose.
+
+| Audience | Start here |
+| --- | --- |
+| New contributor | [Quick start](#quick-start) → [ARCHITECTURE.md](docs/ARCHITECTURE.md) → [STATUS.md](docs/STATUS.md) → [VALIDATION.md](docs/VALIDATION.md) |
+| Kernel and security | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md), [SECURITY_PHASE33.md](docs/SECURITY_PHASE33.md) |
+| Native apps and SDK | [SDK.md](docs/SDK.md), [ABI.md](docs/ABI.md), [APPS.md](docs/APPS.md), [NATIVE_APPS.md](docs/NATIVE_APPS.md) |
+| Desktop | [DESKTOP.md](docs/DESKTOP.md), [GUI.md](docs/GUI.md), [LIQUID_GLASS.md](docs/LIQUID_GLASS.md) |
+| Storage and boot | [STORAGE.md](docs/STORAGE.md), [BOOT_MEMORY.md](docs/BOOT_MEMORY.md) |
+| Browser and Mozilla | [BROWSER.md](docs/BROWSER.md), [BROWSER_PORT.md](docs/BROWSER_PORT.md), [FIREFOX_PORT.md](docs/FIREFOX_PORT.md) |
+| TigerMC | [TIGERMC_SOURCE.md](docs/TIGERMC_SOURCE.md), [TIGERMC_COMPATIBILITY.md](docs/TIGERMC_COMPATIBILITY.md), [TIGERMC_PERFORMANCE.md](docs/TIGERMC_PERFORMANCE.md) |
+| Future work | [ROADMAP.md](docs/ROADMAP.md) |
 
 ## License
 

@@ -140,8 +140,12 @@ replies of flows the guest opened, so the fixture cannot inject one); that check
 ## Limits (explicit)
 
 - IPv4 only. IPv6 is not implemented.
-- HTTP only. TLS/HTTPS, certificate validation and a Wi-Fi manager are not
-  implemented; the network indicator never claims Wi-Fi.
+- The kernel socket API provides no TLS. Tiger Browser implements HTTPS with
+  certificate validation in its own userspace rustls process
+  ([BROWSER.md](BROWSER.md)); that is not a general TLS API and is not Mozilla NSS
+  TLS. A generic TLS service, a certificate trust store for arbitrary
+  applications and a Wi-Fi manager are not implemented; the network indicator
+  never claims Wi-Fi.
 - `poll` covers sockets; it does not wait on pipes or console descriptors.
 - A listener owns four sockets on its local port and an accept queue of four
   completed connections. A socket is readable only when that queue is
