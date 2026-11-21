@@ -6,6 +6,12 @@
 extracted, but no SpiderMonkey configure, compile, link or guest execution has happened. Gecko and the Firefox
 frontend are NOT STARTED. The custom Tiger Browser is not Firefox.**
 
+> **Related claims — keep these separate.** This page owns the Mozilla/Firefox implementation record.
+> [BROWSER.md](BROWSER.md) is the independent Tiger Browser engine; [BROWSER_PORT.md](BROWSER_PORT.md) is the
+> **BLOCKED** Chromium port. NSPR details: [NSPR.md](NSPR.md). NSS freebl cryptography and the missing NSS TLS:
+> [NSS.md](NSS.md). Native Rust std: [RUST_NATIVE.md](RUST_NATIVE.md). The canonical claim index is
+> [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
+
 Starting commit: `964223d`. Current checkpoint commit: `8b979dc` (NSPR port). The official Firefox source and
 all host build products live under git-ignored `build/ext/`; they are not part of the repository.
 

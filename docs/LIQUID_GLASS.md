@@ -1,5 +1,8 @@
 # Liquid glass (Project Liquid)
 
+> **Current material and motion document.** The earlier frosted-glass implementation record is
+> [TIGERGLASS.md](TIGERGLASS.md); it is archived history and is superseded by this page.
+
 This page describes the desktop's material and motion system: what it does, how it is computed, what it costs
 (measured), and what is **not** done. Status words: **IMPLEMENTED AND VISUALLY VERIFIED** (I looked at real guest
 captures), **IMPLEMENTED, NOT VISUALLY VERIFIED**, **PARTIAL**, **NOT IMPLEMENTED**.

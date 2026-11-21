@@ -3,6 +3,14 @@
 Status: **GUEST-VERIFIED** for the acceptance suite in this document. This is
 not a claim that every Rust or Mozilla crate already works.
 
+> **Related claims — keep these separate.** This page owns the native Rust
+> standard-library port. [NSPR.md](NSPR.md), [NSS.md](NSS.md) and
+> [FIREFOX_PORT.md](FIREFOX_PORT.md) own Mozilla component status;
+> [BROWSER.md](BROWSER.md) owns the Tiger Browser and
+> [BROWSER_PORT.md](BROWSER_PORT.md) owns the blocked Chromium port. The
+> canonical claim index is
+> [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
+
 ## Toolchain and target
 
 - Rust `1.99.1`, commit `58cf8f9c3`.

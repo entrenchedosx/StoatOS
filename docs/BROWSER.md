@@ -9,6 +9,12 @@ It is a real browser for simple, mostly static websites, over HTTP and verified 
 web browser: there is no JavaScript and no image decoding, so most of today's internet will not look right in it. The
 [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
 
+> **Related claims — keep these separate.** This page owns the Tiger Browser (own engine).
+> [BROWSER_PORT.md](BROWSER_PORT.md) owns the **BLOCKED** Chromium port and its runtime prerequisites. Mozilla work is
+> not this browser: [FIREFOX_PORT.md](FIREFOX_PORT.md), [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md),
+> [NSPR.md](NSPR.md), [NSS.md](NSS.md) and [RUST_NATIVE.md](RUST_NATIVE.md). HTTPS here is the browser's own
+> rustls stack, not Mozilla NSS TLS. The canonical claim index is [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
+
 ## What works (guest-verified by `cargo xtask browser`)
 
 | Area | Status |

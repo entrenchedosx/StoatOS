@@ -1,5 +1,22 @@
 # TigerOS application SDK: from an empty folder to an installed app
 
+**Purpose:** the end-to-end tutorial for a native TigerOS application, from `new-app` to a running guest.
+**Assumes:** a TigerOS checkout, Rust with the `x86_64-unknown-none` target, and QEMU only for guest runs;
+[APPS.md](APPS.md) owns packaging/install guarantees and [ABI.md](ABI.md) owns the syscall contract.
+
+## If you are trying to do X, start here
+
+| Goal | Read |
+| --- | --- |
+| Write and run a native TigerOS app | This tutorial; `cargo xtask new-app`, `app-build`, `app-run` |
+| Package or install a `.tapp` | [APPS.md](APPS.md) |
+| Build an external Cargo app outside the workspace | [NATIVE_APPS.md](NATIVE_APPS.md) |
+| Look up a syscall, feature bit or ABI minor version | [ABI.md](ABI.md) |
+| Build windows and controls | [GUI.md](GUI.md); reusable controls below |
+| Write a C program instead | [C_PROGRAMS.md](C_PROGRAMS.md) and [POSIX_COMPATIBILITY.md](POSIX_COMPATIBILITY.md) |
+| Port NSPR, NSS or SpiderMonkey | [NSPR.md](NSPR.md), [NSS.md](NSS.md), [FIREFOX_PORT.md](FIREFOX_PORT.md), [RUST_NATIVE.md](RUST_NATIVE.md) |
+| Debug a failed build or guest run | [Debugging workflow](#debugging-workflow); [VALIDATION.md](VALIDATION.md) for evidence conventions |
+
 This is the developer guide. [APPS.md](APPS.md) describes the package format and what the installer guarantees;
 [ABI.md](ABI.md) lists the system calls. Applications are built **on a development computer** with the Rust toolchain
 and a TigerOS checkout. There is no compiler inside TigerOS: nothing here can be done on the device alone.

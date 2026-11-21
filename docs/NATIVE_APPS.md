@@ -1,4 +1,8 @@
-# Native applications and deployment (TigerOS 0.4 game extension)
+# Native applications and deployment
+
+**Purpose:** document the external Cargo-app path and the deployment boundary for assets and TigerMC.
+**Assumes:** the [SDK tutorial](SDK.md) and [ABI contract](ABI.md); use [APPS.md](APPS.md) for `.tapp` packaging
+and [STATUS.md](STATUS.md) for current capability status.
 
 TigerOS can build and launch a Rust application from a Cargo package that is not
 part of the operating-system workspace. The example

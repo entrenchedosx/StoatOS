@@ -1,10 +1,21 @@
-# Executed validation - 10 November 2026
+# Executed validation
+
+**Purpose:** the chronological evidence record for runs that actually happened,
+with configuration and evidence paths. **What it is not:** a promise that every
+configuration or the current tree was covered. A passing entry proves only the
+named run; [STATUS.md](STATUS.md) owns the resulting capability claim.
 
 These are actual local runs on the committed source, not proposed tests. QEMU
 11.1.0 with OVMF executed the built x86-64 images on Windows 11. Keyboard and mouse
 input entered through emulated PS/2 devices over QMP. **The hardware accelerator
 (WHPX) was not available, so every run is software emulation (TCG)**; nothing here
-validates acceleration or physical hardware.
+validates acceleration or physical hardware. Phase 33's focused hardening gates
+and known failures are recorded in
+[SECURITY_PHASE33.md](SECURITY_PHASE33.md); they are not duplicated here.
+
+Use [docs/README.md](README.md) for the claim-to-document index. When a feature
+document cites “guest-verified”, this file (or the suite named there) is the
+evidence trail.
 
 ## Phase 29 shared text engine (20 November 2026)
 

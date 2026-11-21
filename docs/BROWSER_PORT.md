@@ -6,6 +6,12 @@ the runtime foundations a browser port needs first, each with a guest test, and 
 TigerOS and Chromium. Status words: **WORKING AND GUEST-VERIFIED**, **COMPILES BUT NOT RUNNING**, **PARTIAL**,
 **NOT IMPLEMENTED**, **BLOCKED**.
 
+> **Related claims — keep these separate.** This page owns the Chromium/native port and its blockers.
+> [BROWSER.md](BROWSER.md) owns the separate Tiger Browser (own HTML/CSS engine, no JavaScript).
+> [FIREFOX_PORT.md](FIREFOX_PORT.md) and [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md) own Mozilla NSPR,
+> NSS and SpiderMonkey status; neither is a browser. The canonical claim index is
+> [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
+
 **1.0 update (10 November 2026).** The 0.9 matrix below is kept as the record of what was known then. ABI 1.5 and 1.6
 have since removed the 2 GiB/64 MiB/eager-allocation blocker: the user address space is 128 TiB with a 96 TiB VMA
 arena, anonymous memory is demand-paged, private file snapshots and `MAP_FIXED` work, named shared memory spans
@@ -94,8 +100,10 @@ to link instead of getting a wrong answer); static linking only. libc++ hardenin
    expressed; what remains is process-shared synchronization (mutex/condvar in shared memory).
 5. **Signals, `poll` on every descriptor type, more descriptors and threads.** A verified signal subset now exists, including
    `SIGPIPE`; alternate stacks, signal queues, job-control stop/continue and `EINTR` on every blocking descriptor still need work.
-6. **TLS with certificate validation, secure randomness and trusted time.** Until these exist HTTPS cannot be claimed; the Terminal's
-   `httpget` speaks plain HTTP only.
+6. **TLS with certificate validation, secure randomness and trusted time.** Until
+   these exist for Chromium, its HTTPS cannot be claimed; the Terminal's `httpget`
+   speaks plain HTTP only. Tiger Browser's separate userspace rustls HTTPS is not
+   Chromium's TLS stack and does not satisfy this requirement.
 7. **libm, wide characters and locale support** (Chromium ships ICU, but its builds assume these C library pieces).
 8. **An Ozone platform** that presents into TigerGlass windows.
 

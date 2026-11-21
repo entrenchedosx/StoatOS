@@ -1,5 +1,11 @@
 # TigerMC source preservation and core portability
 
+> **Where each question is answered.** Source preservation and the core port:
+> this page. Compatibility/status matrix: [TIGERMC_COMPATIBILITY.md](TIGERMC_COMPATIBILITY.md).
+> Measured renderer timing: [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md). Build,
+> package and launch: [NATIVE_APPS.md](NATIVE_APPS.md). Current product status:
+> [STATUS.md](STATUS.md). This is a partial scene component, not a playable client.
+
 Starting TigerOS commit: `f54bfdd`. `TigerMC/` was an untracked directory in
 that repository, with no nested Git repository. Its supplied MIT-licensed
 Horizon source targets **Minecraft Java Edition 26.3**, not 1.21.11. The port

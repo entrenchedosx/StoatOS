@@ -4,6 +4,12 @@ This page records measured work on the native TigerMC viewer. It is separate fro
 the port's compatibility claims: the viewer is a partial Horizon-scene inspector,
 not a playable Minecraft client.
 
+> **Where each question is answered.** These numbers cover the partial scene viewer
+> only. Source preservation: [TIGERMC_SOURCE.md](TIGERMC_SOURCE.md). Compatibility:
+> [TIGERMC_COMPATIBILITY.md](TIGERMC_COMPATIBILITY.md). Build and launch:
+> [NATIVE_APPS.md](NATIVE_APPS.md). Product status: [STATUS.md](STATUS.md).
+> Timing is configuration-specific; see the table before quoting a frame rate.
+
 ## Headline
 
 The 1-2 FPS experience was **QEMU TCG software emulation**, not guest code
