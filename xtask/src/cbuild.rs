@@ -169,6 +169,13 @@ pub fn compile(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
     compile_with(toolchain, job, Flavor::Static)
 }
 
+/// Compiles one object for the in-OS SDK: absolute code in the classic section
+/// layout (no `-ffunction-sections`/`-fdata-sections`), because the compiler
+/// that consumes these objects inside TigerOS is not this repository's linker.
+pub fn compile_guest(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
+    compile_flags(toolchain, job, Flavor::Static, false)
+}
+
 /// Compiles position-independent code for a shared object.
 pub fn compile_shared(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
     compile_with(toolchain, job, Flavor::Shared)
@@ -180,21 +187,26 @@ pub fn compile_pie(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
 }
 
 fn compile_with(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor) -> Result<()> {
+    compile_flags(toolchain, job, flavor, true)
+}
+
+fn compile_flags(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor, sections: bool) -> Result<()> {
+    let keep = |flag: &&&str| sections || !matches!(**flag, "-ffunction-sections" | "-fdata-sections");
     if let Some(parent) = job.object.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let mut cmd = Command::new(&toolchain.clang);
     match flavor {
         Flavor::Shared => {
-            cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie" | "-ftls-model=local-exec")));
+            cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie" | "-ftls-model=local-exec")).filter(keep));
             cmd.args(["-fPIC", "-ftls-model=global-dynamic", "-fvisibility=default"]);
         }
         Flavor::Pie => {
-            cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie")));
+            cmd.args(COMMON_FLAGS.iter().filter(|f| !matches!(**f, "-fno-pic" | "-fno-pie")).filter(keep));
             cmd.arg("-fPIE");
         }
         Flavor::Static => {
-            cmd.args(COMMON_FLAGS);
+            cmd.args(COMMON_FLAGS.iter().filter(keep));
         }
     }
     let extension = job.source.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -354,6 +366,69 @@ pub fn build_libc(toolchain: &Toolchain) -> Result<Libc> {
     }
     let cxx = build_cxx_runtime(toolchain, newest)?;
     Ok(Libc { crt0, archive, cxx })
+}
+
+/// The C library archive installed into TigerOS for the in-OS compiler.
+///
+/// It is built from the same sources as `libc.a` (libc plus the vendored musl
+/// math library) but with two SDK-specific choices:
+///
+/// * `__thread` is defined away. TinyCC 0.9.27 has no static-TLS relocation
+///   support, so a thread-local `errno` would make every libc object
+///   unlinkable. Single-threaded programs behave identically; the limitation
+///   (process-global `errno`, no supported pthreads in compiler output) is
+///   documented in `userland/ports/tcc/README.md`.
+/// * objects use whole-file `.text`/`.data` sections, the classic layout a
+///   small compiler and linker expects, instead of `-ffunction-sections`.
+pub fn build_sdk_libc(toolchain: &Toolchain) -> Result<PathBuf> {
+    let out = output_dir().join("sdk");
+    let objects = out.join("libc-obj");
+    std::fs::create_dir_all(&objects)?;
+    let archive = out.join("libc.a");
+    let mut sources = files_with_extension(&libc_dir().join("src"), &["c", "S"])?;
+    sources.retain(|path| path.file_name().and_then(|name| name.to_str()) != Some("crt0.S"));
+    sources.extend(files_with_extension(&libm_dir(), &["c"])?);
+    let defines = vec!["__thread=".to_string()];
+    let include_dirs = [libc_dir().join("src")];
+    let libm_include = [libm_dir().join("compat"), libm_dir()];
+    let libm_defines = vec![defines[0].clone(), "hidden=__attribute__((__visibility__(\"hidden\")))".to_string()];
+    let mut object_paths = Vec::new();
+    let mut jobs = Vec::new();
+    for source in &sources {
+        let mut stem = source.file_name().and_then(|name| name.to_str()).ok_or("non-UTF-8 source name")?.to_string();
+        let from_libm = source.starts_with(libm_dir());
+        if from_libm {
+            stem = format!("libm-{stem}");
+        }
+        let object = objects.join(format!("{stem}.o"));
+        object_paths.push(object.clone());
+        jobs.push((source.clone(), object, from_libm));
+    }
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = jobs
+            .iter()
+            .map(|(source, object, from_libm)| {
+                let (include_dirs, libm_include, libm_defines, defines) = (&include_dirs, &libm_include, &libm_defines, &defines);
+                scope.spawn(move || {
+                    let job = if *from_libm {
+                        Compile { source, object, include_dirs: libm_include, defines: libm_defines, strict: false }
+                    } else {
+                        Compile { source, object, include_dirs, defines, strict: true }
+                    };
+                    compile_guest(toolchain, &job).map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|handle| handle.join().expect("compile thread").err()).collect()
+    });
+    if !failures.is_empty() {
+        return err(failures.join("\n"));
+    }
+    let _ = std::fs::remove_file(&archive);
+    let mut cmd = Command::new(&toolchain.ar);
+    cmd.arg("rcs").arg(&archive).args(&object_paths);
+    util::run(&mut cmd)?;
+    Ok(archive)
 }
 
 /// The LLVM revision whose libc++ sources are used. It is the commit of the clang
@@ -1309,9 +1384,7 @@ fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str
     // the text port's own include path.
     for program in programs()?
         .into_iter()
-        .filter(|p| {
-            wanted(&p.name) && !matches!(p.name.as_str(), "rt-sqlite" | "rt-png" | "fontdemo" | "tiger_text" | "tiger_text_test")
-        })
+        .filter(|p| wanted(&p.name) && !matches!(p.name.as_str(), "rt-sqlite" | "rt-png" | "fontdemo" | "tiger_text" | "tiger_text_test"))
     {
         let object = obj_dir.join(format!("{}.o", program.name));
         let include_dirs = [util::repo_root().join("userland/programs"), util::repo_root().join("userland/rt")];

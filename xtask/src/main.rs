@@ -7,6 +7,7 @@ mod audiotest;
 mod cbuild;
 mod cports;
 mod ctest;
+mod devflow;
 mod edition;
 mod elfinspect;
 mod ffoundation;
@@ -51,6 +52,7 @@ mod sdk;
 mod security;
 mod smoke;
 mod stress;
+mod tcc;
 mod textnotes;
 mod textsuite;
 mod toolchain_build;
@@ -84,6 +86,7 @@ COMMANDS:
     elf-inspect Report how TigerOS would load an ELF (--path file): type, needed libraries, relocations, TLS, refusals
     cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
+    devflow     Boot QEMU twice and compile, link and run C inside TigerOS with the native TinyCC SDK (--mem, default 512)
     firefox-foundation  Boot QEMU and run the kernel/browser-foundation guest suite (--mem, default 1024)
     firefox-runtime  Boot QEMU and run the phase 2 native runtime suite: dynamic linking, libc, libm (--mem, default 1024)
     rust-native Boot the native target_os=tigeros Rust std acceptance program (--mem, default 1024)
@@ -348,6 +351,14 @@ fn real_main() -> Result<()> {
         "ctest" => ctest::run(&ctest::Options {
             release: opts.release,
             tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
+        "devflow" => devflow::run(&devflow::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            // Deliberately larger than the 128 MiB product boot: the image
+            // carries a compiler, SDK archive and headers. The verdict labels it.
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
         }),

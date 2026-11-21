@@ -14,4 +14,10 @@
 #define __END_DECLS
 #endif
 
+/* TinyCC 0.9.27 does not implement the C11 _Noreturn keyword. The declaration
+ * without it is still correct; only the "does not return" diagnostic is lost. */
+#if defined(__TINYC__) && !defined(_Noreturn)
+#define _Noreturn
+#endif
+
 #endif
