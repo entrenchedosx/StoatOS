@@ -64,7 +64,7 @@ is the evidence record, not an implication of broader testing.
 | **Writing a native app** | [SDK.md](SDK.md) → [ABI.md](ABI.md) → [APPS.md](APPS.md) → [NATIVE_APPS.md](NATIVE_APPS.md) → [GUI.md](GUI.md) |
 | **Porting C or C++ code** | [C_PROGRAMS.md](C_PROGRAMS.md) → [POSIX_COMPATIBILITY.md](POSIX_COMPATIBILITY.md) → [LIBM.md](LIBM.md) → [DYNAMIC_LINKING.md](DYNAMIC_LINKING.md) |
 | **Working on the kernel** | [ARCHITECTURE.md](ARCHITECTURE.md) → [SECURITY_AUDIT.md](SECURITY_AUDIT.md) → [SECURITY_PHASE33.md](SECURITY_PHASE33.md) → [STORAGE.md](STORAGE.md) → [NETWORKING.md](NETWORKING.md) |
-| **Working on the desktop** | [DESKTOP.md](DESKTOP.md) → [GUI.md](GUI.md) → [LIQUID_GLASS.md](LIQUID_GLASS.md) → [TIGERRENDER.md](TIGERRENDER.md) → [DND.md](DND.md) → [AUDIO.md](AUDIO.md) |
+| **Working on the desktop** | [DESKTOP.md](DESKTOP.md) → [GUI.md](GUI.md) → [LIQUID_GLASS.md](LIQUID_GLASS.md) → [TIGERRENDER.md](TIGERRENDER.md) → [TIGERRENDER2.md](TIGERRENDER2.md) → [DND.md](DND.md) → [AUDIO.md](AUDIO.md) |
 | **Checking a status claim** | [STATUS.md](STATUS.md) → [VALIDATION.md](VALIDATION.md) → the feature document's own evidence section |
 | **Working on browser/Mozilla work** | [BROWSER.md](BROWSER.md) → [BROWSER_PORT.md](BROWSER_PORT.md) → [FIREFOX_PORT.md](FIREFOX_PORT.md) → [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md) → [NSPR.md](NSPR.md) → [NSS.md](NSS.md) → [RUST_NATIVE.md](RUST_NATIVE.md) |
 | **Working on TigerMC** | [TIGERMC_SOURCE.md](TIGERMC_SOURCE.md) → [TIGERMC_COMPATIBILITY.md](TIGERMC_COMPATIBILITY.md) → [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md) → [NATIVE_APPS.md](NATIVE_APPS.md) |
@@ -104,7 +104,7 @@ is the evidence record, not an implication of broader testing.
 | Understand `/home` and persistence | [STORAGE.md](STORAGE.md); safe-delete notes below |
 | Clean build artifacts | [README validation artifact retention](../README.md#validation-artifact-retention); `cargo xtask prune --apply` |
 | Review security posture | [SECURITY_AUDIT.md](SECURITY_AUDIT.md), [SECURITY_PHASE33.md](SECURITY_PHASE33.md), [STATUS.md](STATUS.md) |
-| Read a performance number | [PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md), [TIGERRENDER.md](TIGERRENDER.md), [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md), [PERFORMANCE_0.7.md](PERFORMANCE_0.7.md), [PERFORMANCE_2_3.md](PERFORMANCE_2_3.md), [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md) |
+| Read a performance number | [PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md), [TIGERRENDER.md](TIGERRENDER.md), [TIGERRENDER2.md](TIGERRENDER2.md), [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md), [PERFORMANCE_0.7.md](PERFORMANCE_0.7.md), [PERFORMANCE_2_3.md](PERFORMANCE_2_3.md), [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md) |
 | Find future work | [ROADMAP.md](ROADMAP.md) only; feature docs should link there rather than keeping their own roadmap |
 
 ## What is safe to remove

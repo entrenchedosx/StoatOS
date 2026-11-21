@@ -28,6 +28,10 @@ const CACHE_MARGIN: i32 = crate::ui::glass::MARGIN;
 /// Ceiling for one cached body. A maximised 1280x800 window needs 4.2 MiB with
 /// the margin; anything larger is rendered directly rather than cached.
 pub const MAX_GLASS_CACHE_BYTES: usize = 6 * 1024 * 1024;
+/// A bound across all windows. The per-window cap alone does not bound a
+/// scene with many windows; this keeps retained bodies from growing without
+/// limit. Windows that do not fit draw directly instead.
+pub const MAX_TOTAL_GLASS_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Compile-time switch for the controlled A/B: with it off no window keeps a
 /// glass body, so the compositor renders every surface as it did before the
@@ -38,8 +42,15 @@ const GLASS_BODY_CACHE: bool = true;
 /// The screen rectangle a body for `frame` covers: the frame plus the margin
 /// the lens samples. Exactly the rectangle the desktop already repaints around
 /// damaged windows, so a body can always be rebuilt from a fresh scene.
-fn glass_region(frame: Rect) -> Rect {
+pub(super) fn glass_region(frame: Rect) -> Rect {
     frame.outset(CACHE_MARGIN)
+}
+
+/// Whether a change to `changed` can be seen by the glass of `frame`. The
+/// window's lens samples [`CACHE_MARGIN`] pixels around its frame, so a change
+/// just outside the frame still invalidates the body.
+pub(super) fn glass_depends_on(frame: Rect, changed: Rect) -> bool {
+    glass_region(frame).intersects(&changed)
 }
 
 /// A window's glass body, kept between frames.
@@ -51,8 +62,11 @@ fn glass_region(frame: Rect) -> Rect {
 /// and the content blended on top. Rendered into a surface the size of the
 /// frame plus [`CACHE_MARGIN`], from a copy of the backdrop taken out of the
 /// canvas, so `liquid` samples exactly the pixels it would sample on screen.
-/// Whether to stop rebuilding glass bodies while a pointer grab is live: the
-/// bodies a drag rebuilds are invalidated by its very next move.
+/// Whether to stop rebuilding the glass body of the window the pointer is
+/// actually moving or resizing. A grabbed body is invalidated by its very next
+/// move, but **other** windows keep valid bodies: a window above another does
+/// not contribute to the lower window's backdrop. Only the grabbed window is
+/// forced onto the direct path.
 const SKIP_REBUILD_WHILE_GRABBED: bool = true;
 
 struct GlassCache {
@@ -70,13 +84,23 @@ struct GlassCache {
 }
 
 impl GlassCache {
-    /// A body surface for `frame`, or `None` when it would be too large.
-    fn new(frame: Rect) -> Option<Self> {
+    /// Bytes a body for `frame` would occupy, or `None` when it is too large.
+    fn bytes_for(frame: Rect) -> Option<usize> {
         let region = glass_region(frame);
-        if region.w <= 0 || region.h <= 0 || (region.w as usize * region.h as usize) * 4 > MAX_GLASS_CACHE_BYTES {
+        if region.w <= 0 || region.h <= 0 {
             return None;
         }
+        let pixels = (region.w as usize).checked_mul(region.h as usize)?;
+        let bytes = pixels.checked_mul(4)?;
+        (bytes <= MAX_GLASS_CACHE_BYTES).then_some(bytes)
+    }
+
+    /// A body surface for `frame`, or `None` when it would be too large.
+    fn new(frame: Rect) -> Option<Self> {
+        let bytes = Self::bytes_for(frame)?;
+        let region = glass_region(frame);
         let surface = Surface::try_new(region.w, region.h).ok()?;
+        debug_assert_eq!(surface.pixels().len() * 4, bytes);
         Some(Self { surface, region, frame, focus: 0, epoch: u64::MAX, ready: false })
     }
 
@@ -535,15 +559,27 @@ impl Window {
     }
 
     /// Allocates the glass-body surface for the current frame if it is worth
-    /// keeping. Called by the window manager before compositing.
-    pub fn ensure_glass_cache(&mut self) {
+    /// keeping and fits in the manager's remaining shared budget. Called by
+    /// the window manager before compositing.
+    pub fn ensure_glass_cache(&mut self, available: usize) {
         if !GLASS_BODY_CACHE || self.glass_cache.is_some() || self.glass_disabled || !self.anim.is_identity() {
+            return;
+        }
+        let Some(bytes) = GlassCache::bytes_for(self.frame) else {
+            // Too large to keep: draw directly and do not retry every frame.
+            self.glass_disabled = true;
+            return;
+        };
+        if bytes > available {
+            // The shared budget is full. This is not a failed allocation and
+            // the window may fit later, so leave `glass_disabled` alone and
+            // try again after a window with a body closes.
             return;
         }
         match GlassCache::new(self.frame) {
             Some(cache) => self.glass_cache = Some(cache),
-            // Too large to keep, or the allocation was refused: draw directly
-            // and do not try again every frame.
+            // The allocation itself was refused: draw directly rather than
+            // retrying an allocation that is unlikely to succeed next frame.
             None => self.glass_disabled = true,
         }
     }

@@ -783,6 +783,8 @@ impl Desktop {
             if self.shortcuts.pointer(ev, &mut |rect| dirty.push(rect)) {
                 for rect in dirty {
                     self.damage(rect);
+                    // The icon layer is part of every window's backdrop.
+                    self.wm.invalidate_glass_at(rect);
                 }
                 return self.sync_cursor(false);
             }
@@ -1275,6 +1277,7 @@ impl Desktop {
             self.dismiss_menu();
         }
         crate::accounting::WM_BACKING_BYTES.store(self.wm.backing_bytes(), core::sync::atomic::Ordering::Relaxed);
+        crate::accounting::WM_GLASS_CACHE_BYTES.store(self.wm.glass_cache_bytes(), core::sync::atomic::Ordering::Relaxed);
         if let Some((requested, generation)) = settings_channel::take_pending() {
             self.settings = requested;
             self.submission = Some(generation);

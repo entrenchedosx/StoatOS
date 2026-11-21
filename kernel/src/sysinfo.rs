@@ -123,6 +123,7 @@ pub fn memory_report_text() -> String {
     let (gui_bytes, gui_windows) = crate::gui::surface_totals();
     let gui_kib = gui_bytes as u64 / KIB;
     let wm_kib = acct::get(&acct::WM_BACKING_BYTES) / KIB;
+    let glass_cache_kib = acct::get(&acct::WM_GLASS_CACHE_BYTES) / KIB;
     let fixed_kib = acct::get(&acct::DESKTOP_FIXED_BYTES) / KIB;
     let heap_kib = heap.size / KIB;
     let mut text = format!(
@@ -143,8 +144,9 @@ pub fn memory_report_text() -> String {
     for (pid, name, count) in &tasks {
         text += &format!("process pid={pid} name={name} frames={count} kib={}\n", *count as u64 * page / KIB);
     }
-    text +=
-        &format!("gui_server_surface_kib={gui_kib}\ngui_windows={gui_windows}\nwm_backing_kib={wm_kib}\ndesktop_fixed_kib={fixed_kib}\n");
+    text += &format!(
+        "gui_server_surface_kib={gui_kib}\ngui_windows={gui_windows}\nwm_backing_kib={wm_kib}\nwm_glass_cache_kib={glass_cache_kib}\ndesktop_fixed_kib={fixed_kib}\n"
+    );
     text += &format!(
         "initramfs_module_kib={}\ninitramfs_reclaimed_kib={}\n",
         acct::get(&acct::INITRAMFS_BYTES) / KIB,
