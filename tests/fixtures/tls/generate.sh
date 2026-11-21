@@ -20,11 +20,14 @@ leaf() { # name ca subjectAltName [extra openssl x509 args]
   openssl pkcs8 -topk8 -nocrypt -in "$name.key" -out "$name.key.p8" && mv "$name.key.p8" "$name.key"
 }
 mkca ca
+mkca futureca
 mkca rogue
 leaf good ca "DNS:tiger.test,IP:10.0.2.2,IP:127.0.0.1" -days 36500
 leaf wrongname ca "DNS:other.test" -days 36500
 leaf expired ca "IP:10.0.2.2,IP:127.0.0.1" -not_before 20190101000000Z -not_after 20200101000000Z
+leaf future futureca "DNS:tiger.test,IP:10.0.2.2,IP:127.0.0.1" -not_before 20300101000000Z -not_after 20310101000000Z
 leaf untrusted rogue "IP:10.0.2.2,IP:127.0.0.1" -days 36500
 openssl x509 -in ca.pem -outform der -out ca.der
-rm -f *.cakey *.srl *.csr *.cnf rogue.pem
+openssl x509 -in futureca.pem -outform der -out futureca.der
+rm -f *.cakey *.srl *.csr *.cnf rogue.pem futureca.pem
 ls

@@ -30,8 +30,9 @@ current changes are **not verified on WHPX or physical hardware**.
 
 The authoritative threat model, attack-surface matrix, findings and test
 limitations are in [SECURITY_PHASE33.md](SECURITY_PHASE33.md). Phase 33 starts
-at `3e1bae3`, preserves the unfinished Phase 32 NSS work, and does not claim
-TLS/HTTPS.
+at `3e1bae3`, preserves the Phase 32 NSS work: softoken/PKCS#11, the SQLite
+certificate database, X.509 verification and a controlled NSS TLS/HTTPS
+fixture. It does not claim production TLS, a public trust store or Gecko.
 
 | Control | Status | Result / qualification |
 | --- | --- | --- |
@@ -45,7 +46,7 @@ TLS/HTTPS.
 | Tree-wide byte quota | MISSING | The four-process cap bounds fan-out, but each process keeps its own frame allowance |
 | Package signatures / Secure Boot | MISSING | Transactional install only; no publisher keys, signed kernel/initramfs or measured boot |
 | TIG-SEC-002 | PARTIALLY ENFORCED | Existing barriers remain; COW/file-backed/concurrent-exit revocation is not fully covered |
-| Verified TLS/HTTPS | BLOCKED | Phase 32 certificate database/TLS work is incomplete |
+| Verified TLS/HTTPS | PARTIAL, GUEST-VERIFIED (controlled fixture) | NSS 3.28.6 softoken + SQLite cert DB + libssl handshake with a local test CA; TLS 1.2 only, strong-entropy boot required. No public trust store, TLS 1.3 or Gecko |
 
 Final hardening gates: `cargo xtask lint` and `cargo xtask test` pass;
 `ctest --tcg --mem 1024` is **67/67** with `TIGEROS_QEMU_CPU=max`;
@@ -55,10 +56,11 @@ checks, denials=all**. The broader matrix (`security` 6/6 variants, `smoke02`
 `bootlimit` 7/7) was run earlier in the phase, before the final sandbox-only
 network and clipboard fixes.
 
-Known failures are recorded, not hidden: `firefox-runtime` is **137/144** in
-the pre-existing dirty libc inode path (`fstat` loses the path, so `st_ino` is
-zero), and `smoke` reports **71 checks, 1 failed** because its PID parser expects
-a colon after `started PID <n>`. Neither is a Phase 33 security regression.
+Known failures are recorded, not hidden: `firefox-runtime` is **144/144**
+after the Phase 32 path-derived inode fix (`fstat` now agrees with `stat`), and
+`smoke` reports **71 checks, 1 failed** because its PID parser expects a colon
+after `started PID <n>`. The remaining smoke failure is not a Phase 33 security
+regression.
 
 ## Phase 31 Mozilla NSS cryptography (20 November 2026)
 
@@ -67,7 +69,8 @@ a colon after `started PID <n>`. Neither is a Phase 33 security regression.
 | TCP listener readiness and accept queue | WORKING, GUEST-VERIFIED | An idle listener no longer reports `POLLIN`; a listener owns four sockets on its port and queues four completed connections. `cargo xtask listentest --tcg --mem 512` (14/14) drives real host-to-guest connections through QEMU's forwarded port: idle poll 0, nonblocking `EAGAIN`, blocking accept, four pending, the fifth dropped on overflow, and a further accept after overflow |
 | Authentic Mozilla NSS freebl | WORKING, GUEST-VERIFIED | NSS 3.28.6 from the SHA-256-pinned Firefox 52.9.0esr source: 21 freebl + 3 nssutil objects, 380/127 KiB, linked with NSPR 4.35. `cargo xtask nss --tcg --mem 512`: 33 checks, `fail=0` (SHA-256/384/512 FIPS vectors, HMAC RFC 4231, AES SP 800-38A, RSA PKCS#1 verify plus tampered/wrong-digest/truncated rejection, DRBG output) |
 | Platform RNG and wall clock | WORKING, GUEST-VERIFIED | NSS's `RNG_SystemRNG` reads the kernel CSPRNG via `getrandom`; `RANDOM_INFO` reports **weak, 256 bits, no RDRAND** on QEMU's default CPU and **strong, 4352 bits, 64 RDRAND words** with `TIGEROS_QEMU_CPU=max`. RTC wall clock is plausible (2026-11-20 UTC). TLS must not be enabled on a weak boot without an explicit policy |
-| NSS certificate validation, TLS and HTTPS | NOT IMPLEMENTED | Needs softoken/PKCS#11, a certificate database, `pk11wrap`, `certdb`, `certhigh`, `cryptohi`, `pkix` and `libssl`. `cryptohi` verifies through `PK11_Verify`, so freebl cannot validate a chain. `pkcs11.c` compiles but is neither linked nor run. No trust store exists |
+| NSS softoken, certificate DB and X.509 (Phase 32) | WORKING, GUEST-VERIFIED | `pkcs11` 24/24, `nssinit` 11/11, `nssdb` 9/9 and `certverify` 34/34. Mozilla softoken/PKCS#11, SQLite `cert9.db`/`key4.db`, trust flags, CA→intermediate→leaf validation, SAN hostname, expired/not-yet-valid/untrusted/tampered/missing-chain rejection and persisted-DB reopen |
+| NSS TLS and HTTPS (Phase 32) | PARTIAL, GUEST-VERIFIED (controlled fixture) | `TIGEROS_QEMU_CPU=max cargo xtask nsstls --tcg --mem 1024` passes 34 checks: verified TLS 1.2 (`TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`), real HTTP/1.1 GET and Content-Length-framed response, repeated rejection of expired/not-yet-valid/wrong-name/untrusted/interrupted handshakes, rejection of an abrupt post-handshake truncation, clean shutdown. RFC/Gecko/public-web claims remain out of scope |
 | Product image | UNCHANGED | 128 MiB bootlimit 7/7; product initramfs 2 605 KiB, payload 5 867 KiB. NSS is a separate validation image and is not in the product boot |
 
 ## Audio (3.x)
@@ -159,7 +162,7 @@ full matrix and [VALIDATION.md](VALIDATION.md) for the evidence.
 
 ## Phase 2F stabilization (14 November 2026)
 
-The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run cannot silently boot a kernel from an older build; the previously reported Terminal trailing-space failure was caused by that stale image and the unweakened assertion passes on corrected release 128/512 MiB and debug 256/512 MiB images. The full supported regression matrix is green except the debug `legacy-desktop` image at 128 MiB, which does not reach the kernel; release 128 and debug C tests at 128 pass. Removing runtime-only C++/SQLite/dynamic test binaries from the C-gate image raises its debug initramfs margin from 6 KiB to 81 KiB (3247/3328), and nettest now boots a 2513 KiB image instead of failing the budget. SpiderMonkey remains **GUEST-VERIFIED** at 26/26; Gecko, NSS, Necko and Firefox remain **NOT IMPLEMENTED**.
+The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run cannot silently boot a kernel from an older build; the previously reported Terminal trailing-space failure was caused by that stale image and the unweakened assertion passes on corrected release 128/512 MiB and debug 256/512 MiB images. The full supported regression matrix is green except the debug `legacy-desktop` image at 128 MiB, which does not reach the kernel; release 128 and debug C tests at 128 pass. Removing runtime-only C++/SQLite/dynamic test binaries from the C-gate image raises its debug initramfs margin from 6 KiB to 81 KiB (3247/3328), and nettest now boots a 2513 KiB image instead of failing the budget. SpiderMonkey remains **GUEST-VERIFIED** at 26/26; NSS now has guest-verified PKCS#11, certificate validation and a controlled TLS 1.2 fixture, while Gecko, Necko and Firefox remain **NOT IMPLEMENTED**.
 
 ## Boot and kernel
 
@@ -274,7 +277,7 @@ checked in the guest by `cargo xtask ctest`. The capability matrix, blockers and
 | `mmap`/`munmap`/`mprotect`/`msync`, lazy reservations, file mappings and `MAP_FIXED` | WORKING | ABI 1.5/1.7; 128 TiB layout, demand paging, W^X, partial unmap, VMA split/merge, coherent shared writable file mappings with writeback; `vmtest`, `mmaptest`, `cachetest`, crash modes `guard`, `readonly`, `nx`, `unmapped` (contained page faults, status 142) |
 | POSIX signals and names shared memory | WORKING (subset) | ABI 1.6; `sigtest`, `sigtest-unhandled`, `shmtest`; `SA_SIGINFO`/`ucontext_t` with the real CR2 fault address, and validated `sigaltstack`/`SA_ONSTACK` with nested restoration; no queued signals or process-shared synchronization |
 | `madvise`, `mremap`, mapping more than 64 MiB from one file call, inode-stable mapping after rename/unlink | NOT IMPLEMENTED | shared regular-file mappings now work (ABI 1.7); the cache and a single mapping are capped at 64 MiB, and mapped paths return `EBUSY` for truncate/rename/unlink |
-| TLS/HTTPS, certificate store, secure randomness | NOT IMPLEMENTED | no entropy call exists; `httpget` is plain HTTP |
+| TLS/HTTPS, certificate store, secure randomness | PARTIAL (NSS validation fixture; not a product browser) | NSS 3.28.6 softoken, SQLite trust DB and libssl run in Ring 3; `nsstls` completes a verified TLS 1.2 exchange in a 1024 MiB fixture and rejects expired, not-yet-valid, wrong-name, untrusted and interrupted handshakes plus abrupt post-handshake truncation. `httpget` remains plain HTTP; the product browser uses its own rustls stack |
 | Chromium, Firefox or any browser engine; installation under `/apps/chromium/` | BLOCKED | see BROWSER_PORT.md |
 
 ## Native platform (0.4, including the game extension)
@@ -413,10 +416,12 @@ has a documented limitation and exec clears pending signals.
 No Firefox/Gecko browser exists. NSPR 4.35 is guest-verified; the modern
 SpiderMonkey shell links and executes JavaScript under its recorded test
 configuration (26/26 guest checks, including WebAssembly memory and traps); NSS
-freebl cryptography runs, but the NSS certificate database, PKCS#11 integration
-and NSS TLS are **not implemented**. Gecko/XPCOM and Necko remain absent. The
-separate Tiger Browser is not Firefox. See [FIREFOX_PORT.md](FIREFOX_PORT.md),
-[NSS.md](NSS.md) and [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
+freebl cryptography, softoken/PKCS#11, the SQLite certificate database, X.509
+validation and a controlled NSS TLS 1.2 handshake run in the guest. Gecko/XPCOM
+and Necko remain absent, and the NSS release is a legacy compatibility target,
+not a production security claim. The separate Tiger Browser is not Firefox. See
+[FIREFOX_PORT.md](FIREFOX_PORT.md), [NSS.md](NSS.md) and
+[FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
 
 ## Tiger Browser (own engine, no JavaScript)
 
@@ -542,7 +547,7 @@ launched and exercised through the real package manager.
 | Shaped Notes package installed and launched | GUEST-VERIFIED | `cargo xtask notes-package --tcg --mem 1024`: 29 checks, 0 failures; install, launch by name, package font faces, bidi layout, 139 231 changed framebuffer pixels, edit/undo/redo, save 413 bytes into the package, restart, byte-identical reopen, uninstall; four screenshots |
 | ABI 1.19 `GETSOCKOPT` with `SO_ERROR` | IMPLEMENTED, GUEST-VERIFIED | needed by NSPR's nonblocking connect; `kernel/src/process/sockets.rs`, `kernel/src/net/mod.rs`, `userland/libc/src/socket.c`; `cargo test -p tiger-protocol` 18/18 |
 | UDP `sendto` on an unbound socket | FIXED, GUEST-VERIFIED | `net::udp_send` assigns the ephemeral port implicitly; `udp-sendto`/`udp-recvfrom`/`udp-peer` pass |
-| NSS or XPCOM execution | MISSING | sources present, no TigerOS build; dependency report in `docs/NSPR.md` §7 and MOZ-002/MOZ-004 |
+| NSS / XPCOM execution | NSS GUEST-VERIFIED; XPCOM MISSING | NSS 3.28.6 softoken, SQLite certificate DB, X.509 validation and a controlled TLS 1.2 handshake run in Ring 3 (`pkcs11`, `nssinit`, `nssdb`, `certverify`, `nsstls`). XPCOM has no TigerOS build; dependency report in `docs/NSPR.md` §7 and MOZ-002/MOZ-004 |
 
 **First failures and fixes.** Every failure below was a real defect, not a test adjustment:
 

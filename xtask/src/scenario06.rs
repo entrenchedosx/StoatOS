@@ -127,8 +127,13 @@ fn serve(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
 
 /// TLS fixtures: (port, certificate chain, key). `good` is signed by the test CA
 /// the image trusts; the others are each wrong in exactly one way.
-const TLS_PORTS: [(u16, &str, &str); 4] =
-    [(8443, "good", "good"), (8444, "expired", "expired"), (8445, "wrongname", "wrongname"), (8446, "untrusted", "untrusted")];
+const TLS_PORTS: [(u16, &str, &str); 5] = [
+    (8443, "good", "good"),
+    (8444, "expired", "expired"),
+    (8445, "wrongname", "wrongname"),
+    (8446, "untrusted", "untrusted"),
+    (8448, "future", "future"),
+];
 
 fn fixtures() -> std::path::PathBuf {
     crate::util::repo_root().join("tests").join("fixtures").join("tls")
@@ -139,10 +144,10 @@ pub fn test_ca_der() -> Result<Vec<u8>> {
     Ok(std::fs::read(fixtures().join("ca.der"))?)
 }
 
-/// Serves the fixtures over TLS on four ports. A request that reaches the
+/// Serves the fixtures over TLS on five ports. A request that reaches the
 /// application layer is logged as `TLS<port> METHOD path`; a connection the
 /// client abandons during the handshake is logged as `TLS<port> handshake refused`.
-fn serve_tls(stop: &Arc<AtomicBool>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
+pub fn serve_tls(stop: &Arc<AtomicBool>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     for (port, chain, key) in TLS_PORTS {
