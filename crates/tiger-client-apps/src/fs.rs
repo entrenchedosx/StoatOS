@@ -15,6 +15,24 @@ pub struct UserFs;
 pub fn with<R>(f: impl FnOnce(&mut UserFs) -> R) -> R {
     f(&mut UserFs)
 }
+
+/// The publishers whose signatures the package installer accepts, read from the
+/// read-only trust file. An absent, unreadable or malformed file trusts nobody,
+/// so installation is refused rather than silently unverified. The kernel has
+/// the same function over its own VFS.
+pub fn trusted_publishers() -> tiger_pkg::TrustedPublishers {
+    let parsed = with(|fs| fs.read_file(tiger_pkg::TRUST_FILE))
+        .map_err(|error| format!("{error}"))
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|_| String::from("not UTF-8")))
+        .and_then(|text| tiger_pkg::TrustedPublishers::parse(&text));
+    match parsed {
+        Ok(trust) => trust,
+        Err(error) => {
+            crate::log::info!("pkg", "no trusted publishers ({}: {error}); package installation is disabled", tiger_pkg::TRUST_FILE);
+            tiger_pkg::TrustedPublishers::new()
+        }
+    }
+}
 fn error(error: tiger_rt::Error) -> VfsError {
     match error.0 {
         -2 => VfsError::NotFound,

@@ -736,12 +736,30 @@ fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
         }
     };
     let m = &package.manifest;
-    out.line(format!("{} {} ({}) - unsigned package, publisher not verified", m.name, m.version, m.id));
+    let trust = crate::fs::trusted_publishers();
+    let publisher = match package.publisher(&trust) {
+        Ok(publisher) => publisher.name.clone(),
+        Err(error) => {
+            out.error(format!("install: {error}"));
+            return Flow::Continue;
+        }
+    };
+    out.line(format!("{} {} ({}) - signed by {publisher}", m.name, m.version, m.id));
+    if !m.depends.is_empty() {
+        out.line(format!("needs: {}", m.depends.join(", ")));
+    }
     let replace = if flags.contains(&"update") { tiger_pkg::Replace::Always } else { tiger_pkg::Replace::Newer };
     let nonce = time::uptime_ms();
-    match fs::with(|v| tiger_pkg::install(v, &package, replace, nonce)) {
+    match fs::with(|v| tiger_pkg::install(v, &package, replace, nonce, &trust)) {
         Ok(report) => {
-            crate::log::info!("installer", "installed {} {} ({} bytes)", report.id, report.version, report.bytes);
+            crate::log::info!(
+                "installer",
+                "installed {} {} ({} bytes) signed by {}",
+                report.id,
+                report.version,
+                report.bytes,
+                report.publisher
+            );
             match report.replaced {
                 Some(old) => out.ok(format!("updated {} from {old} to {}", report.id, report.version)),
                 None => out.ok(format!("installed {} {}; start it with: launch {}", report.id, report.version, report.id)),

@@ -1,0 +1,28 @@
+# TigerOS Security collection (version 1).
+#
+# This is a package profile, not a second operating system. The same TigerOS
+# kernel and core image serve the Desktop and Security editions; an edition is
+# the set of packages installed on top of that core. Package signing decides
+# which publishers may supply them.
+#
+# Only tools that really build from source and run in a guest belong here.
+# `cargo xtask ent` reads this file and refuses to package a tool whose id or
+# version does not match its entry, so the collection cannot drift from what is
+# actually built.
+#
+# `preinstalled = true` would mean a Security image installs the package during
+# provisioning. Nothing is preinstalled today: that provisioning mechanism does
+# not exist yet, and marking an entry true would be a claim, not a feature.
+
+collection = 1
+
+[[package]]
+id = "org.tigeros.ent"
+version = "1.0.0"
+name = "ENT"
+category = "malware-analysis"
+upstream = "https://www.fourmilab.ch/random/"
+licence = "public-domain"
+build = "cargo xtask ent"
+status = "working"
+preinstalled = false

@@ -47,11 +47,13 @@ mod scenario14;
 mod scenario15;
 mod scenario16;
 mod sdk;
+mod security;
 mod smoke;
 mod stress;
 mod textnotes;
 mod textsuite;
 mod toolchain_build;
+mod trust;
 mod typography;
 mod util;
 
@@ -114,8 +116,10 @@ COMMANDS:
     sdk         External SDK apps scenario: file viewer (picker), multi-window, persistent prefs, reboot
     new-app     Generate a standalone app project (--name hello-tiger [--path dir] [--template counter|viewer|multiwindow|prefs])
     app-build   Compile an app project for TigerOS (--path dir)
-    app-package Build an app project and write its .tapp package (--path dir)
-    app-validate Check a .tapp package without installing it (--path file.tapp)
+    app-package Build an app project, sign and write its .tapp (--path dir --key key)
+    app-validate Check a .tapp package without installing it (--path file.tapp [--trust file])
+    app-trust   Write the trusted-publisher list image builds install (--key key [--path out])
+    ent         Build, sign, install and run the ENT security tool (--tcg [--mem 512] [--key key])
     app-run     Package an app, boot TigerOS, install and launch it (--path dir --tcg)
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
@@ -191,6 +195,10 @@ struct Options {
     rel_pointer: bool,
     abs_pointer: bool,
     native_path: Option<PathBuf>,
+    /// Publisher key for `app-package`; the private key stays on the host.
+    package_key: Option<PathBuf>,
+    /// Trusted-publisher list for `app-validate`.
+    trust_file: Option<PathBuf>,
     native_name: Option<String>,
     native_template: Option<String>,
     native_assets: Option<PathBuf>,
@@ -227,6 +235,8 @@ fn real_main() -> Result<()> {
             "--apply" => opts.prune_apply = true,
             "--build-caches" => opts.prune_build_caches = true,
             "--path" => opts.native_path = Some(args.next().ok_or("--path needs a directory")?.into()),
+            "--key" => opts.package_key = Some(args.next().ok_or("--key needs a key file")?.into()),
+            "--trust" => opts.trust_file = Some(args.next().ok_or("--trust needs a trusted-publishers file")?.into()),
             "--name" => opts.native_name = Some(args.next().ok_or("--name needs a value")?),
             "--template" => opts.native_template = Some(args.next().ok_or("--template needs counter, viewer, multiwindow or prefs")?),
             "--assets" => opts.native_assets = Some(args.next().ok_or("--assets needs a directory")?.into()),
@@ -436,6 +446,8 @@ fn real_main() -> Result<()> {
         "app-build" => sdk::app_build(&opts),
         "app-package" => sdk::app_package(&opts),
         "app-validate" => sdk::app_validate(&opts),
+        "app-trust" => trust::app_trust(&opts),
+        "ent" => security::command(&opts),
         "app-run" => sdk::app_run(&opts),
         "tigermc" => native::tigermc(&opts),
         "data-image" => {
@@ -714,6 +726,13 @@ pub fn build_image_with_resources(
         app_bytes.push((format!("/bin/{name}.elf"), std::fs::read(path)?));
     }
     let mut extra_files = resources.to_vec();
+    // A publisher trust list made by `cargo xtask app-trust` goes into every
+    // image built here, so an installed system can verify signed packages.
+    if !extra_files.iter().any(|(path, _)| path == tiger_pkg::TRUST_FILE)
+        && let Some(resource) = default_trust_resource()?
+    {
+        extra_files.push(resource);
+    }
     if !startup.is_empty() {
         let mut list = Vec::new();
         for name in startup {
@@ -779,6 +798,17 @@ pub fn build_image_with_resources(
 /// The installed image deliberately does **not** contain the installation
 /// payload or enable `installer-target`, so the resulting system has the normal
 /// read-only SATA behaviour.
+/// The trusted-publisher list written by `cargo xtask app-trust`, if one exists.
+/// `build_image_with_resources` and the installer images install it as
+/// `/etc/trusted-publishers`; without it the resulting system trusts nobody.
+pub fn default_trust_resource() -> Result<Option<(String, Vec<u8>)>> {
+    let path = util::build_dir().join("trusted-publishers");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some((tiger_pkg::TRUST_FILE.to_string(), std::fs::read(&path)?)))
+}
+
 pub fn build_installer_images(release: bool, features: &[&str], resolution: Option<(u32, u32)>) -> Result<(PathBuf, PathBuf)> {
     let apps = build_userspace(release)?;
     let install_kernel = std::fs::read(build_kernel(release, features)?)?;
@@ -796,7 +826,8 @@ pub fn build_installer_images(release: bool, features: &[&str], resolution: Opti
     for (name, path) in cbuild::demo_programs()? {
         app_bytes.push((format!("/bin/{name}.elf"), std::fs::read(path)?));
     }
-    let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &[])?;
+    let install_files: Vec<(String, Vec<u8>)> = default_trust_resource()?.into_iter().collect();
+    let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &install_files)?;
     let conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
     let install_boot_kernel = image::boot_elf(&install_kernel)?;
     let installer_boot_kernel = image::boot_elf(&installer_kernel)?;

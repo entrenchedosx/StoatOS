@@ -7,6 +7,7 @@
 //! button each. All the work is done by `tiger_pkg`, the same code the Terminal
 //! commands use; this file is only the interface.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -37,14 +38,21 @@ enum Review {
         size: u64,
         digest: String,
         installed: Option<String>,
+        /// The trusted publisher whose signature verified the package.
+        signed_by: String,
     },
     Invalid(String),
 }
 
 enum Screen {
     Manage,
-    Review(String, Review),
-    Done { ok: bool, text: String },
+    /// Boxed: a review holds the package bytes (up to 24 MiB), and the enum is
+    /// otherwise as large as that buffer for every screen.
+    Review(String, Box<Review>),
+    Done {
+        ok: bool,
+        text: String,
+    },
 }
 
 pub struct Installer {
@@ -86,7 +94,7 @@ impl Installer {
         };
         installer.refresh();
         if let Some(path) = path.filter(|p| !p.is_empty()) {
-            installer.screen = Screen::Review(path.to_string(), Self::review(path));
+            installer.screen = Screen::Review(path.to_string(), Box::new(Self::review(path)));
         }
         installer
     }
@@ -112,6 +120,13 @@ impl Installer {
         };
         match tiger_pkg::parse(&bytes, abi()) {
             Ok(package) => {
+                // A package nobody trusted signed is refused here, before the
+                // Install button exists: the review never offers what install refuses.
+                let trust = crate::fs::trusted_publishers();
+                let signed_by = match package.publisher(&trust) {
+                    Ok(publisher) => publisher.name.clone(),
+                    Err(error) => return Review::Invalid(error.to_string()),
+                };
                 let manifest = package.manifest.clone();
                 let installed = crate::fs::with(|fs| tiger_pkg::load(fs, &manifest.id)).map(|app| app.manifest.version.to_string());
                 let size = package.total_bytes();
@@ -127,6 +142,7 @@ impl Installer {
                     size,
                     digest,
                     installed,
+                    signed_by,
                 }
             }
             Err(error) => Review::Invalid(error.to_string()),
@@ -134,20 +150,30 @@ impl Installer {
     }
 
     fn install(&mut self) {
-        let Screen::Review(_, Review::Ready { bytes, name, .. }) = &self.screen else { return };
+        let Screen::Review(_, review) = &self.screen else { return };
+        let Review::Ready { bytes, name, .. } = &**review else { return };
         let name = name.clone();
+        let trust = crate::fs::trusted_publishers();
         let outcome = match tiger_pkg::parse(bytes, abi()) {
-            // Parsed again here: what is installed is what was just validated.
+            // Parsed and verified again here: what is installed is what was just
+            // validated, against the trust list read at the moment of install.
             Ok(package) => {
                 let nonce = self.nonce;
-                crate::fs::with(|fs| tiger_pkg::install(fs, &package, Replace::Newer, nonce))
+                crate::fs::with(|fs| tiger_pkg::install(fs, &package, Replace::Newer, nonce, &trust))
             }
             Err(error) => Err(InstallError::Package(error)),
         };
         self.nonce += 1;
         self.screen = match outcome {
             Ok(report) => {
-                crate::log::info!("installer", "installed {} {} ({} bytes)", report.id, report.version, report.bytes);
+                crate::log::info!(
+                    "installer",
+                    "installed {} {} ({} bytes) signed by {}",
+                    report.id,
+                    report.version,
+                    report.bytes,
+                    report.publisher
+                );
                 self.notice = Some((String::from("Application installed"), format!("{name} {}", report.version)));
                 let text = match report.replaced {
                     Some(old) => format!("{name} was updated from {old} to {}. Find it in the launcher.", report.version),
@@ -228,7 +254,7 @@ impl Installer {
                     self.screen = Screen::Manage;
                     return true;
                 }
-                if primary.contains(p) && matches!(review, Review::Ready { .. }) {
+                if primary.contains(p) && matches!(review.as_ref(), Review::Ready { .. }) {
                     self.install();
                     return true;
                 }
@@ -300,7 +326,7 @@ impl App for Installer {
                 }
             }
             AppEvent::Key(key) if key.pressed => match (&self.screen, key.key) {
-                (Screen::Review(_, Review::Ready { .. }), Key::Enter) => {
+                (Screen::Review(_, review), Key::Enter) if matches!(review.as_ref(), Review::Ready { .. }) => {
                     self.install();
                     ctx.invalidate();
                 }
@@ -402,8 +428,8 @@ impl App for Installer {
                     palette::TEXT_DIM,
                 );
             }
-            Screen::Review(path, review) => match review {
-                Review::Ready { name, id, version, publisher, description, size: bytes, digest, installed, .. } => {
+            Screen::Review(path, review) => match review.as_ref() {
+                Review::Ready { name, id, version, publisher, description, size: bytes, digest, installed, signed_by, .. } => {
                     canvas.draw_text(Fonts::HEADING, Point::new(24, HEADER_H + 18), &format!("{name} {version}"), palette::TEXT);
                     let mut y = HEADER_H + 56;
                     let mut line = |label: &str, value: &str, color| {
@@ -412,15 +438,11 @@ impl App for Installer {
                         y += 26;
                     };
                     line("Identifier", id, palette::TEXT);
-                    line(
-                        "Publisher",
-                        &if publisher.is_empty() { String::from("(none given)") } else { format!("{publisher} - not verified") },
-                        palette::TEXT,
-                    );
+                    line("Publisher", &if publisher.is_empty() { String::from("(none given)") } else { publisher.clone() }, palette::TEXT);
+                    line("Signed by", &format!("{signed_by} (trusted key)"), palette::SUCCESS);
                     line("Size", &format!("{} KiB", bytes.div_ceil(1024)), palette::TEXT);
                     line("Checksum", &digest[..32.min(digest.len())], palette::TEXT_DIM);
                     line("Permissions", "None. Installed apps run with no special privileges.", palette::TEXT);
-                    line("Trust", "Unsigned package: its origin cannot be verified.", palette::DANGER);
                     if let Some(old) = installed {
                         line("Installed", &format!("version {old} will be replaced"), palette::TEXT);
                     }

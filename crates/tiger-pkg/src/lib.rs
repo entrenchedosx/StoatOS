@@ -6,9 +6,20 @@
 //! before it. [`parse`] checks all of that (and that the executable is a
 //! static x86-64 ELF the loader accepts) before anything touches a disk.
 //!
-//! **A digest is integrity, not trust.** It detects corruption and truncation;
-//! it says nothing about who made the package. Packages are unsigned and the
-//! publisher string is a claim, not a verified identity, and the UI says so.
+//! **A digest is integrity, not trust; the signature is what carries trust.**
+//! Format 2 packages carry an ECDSA P-256 signature (SHA-256, deterministic
+//! per RFC 6979) over a domain-separated digest of the package body (header,
+//! manifest, file table and every file's bytes), so the signature covers the
+//! identifier, version, executable, declared permissions, dependency list, paths
+//! and contents. The system installs a
+//! package only when a public key in `/etc/trusted-publishers` verifies it; the
+//! private key never exists in the guest. Unsigned packages are refused for
+//! installation (they can still be inspected). The `publisher` string is a
+//! claim that only the signature makes meaningful.
+//!
+//! This is package authentication, not a verified boot chain: the kernel and
+//! initramfs are trusted as delivered, there is no revocation or rollback
+//! protection, and a trusted publisher can sign anything it likes.
 //! Installed applications run with no special privileges, so a package
 //! cannot request any: a manifest that lists a capability is refused.
 //!
@@ -43,13 +54,28 @@ pub const STAGING: &str = "/home/tiger/Applications/.staging";
 pub const MANIFEST_FILE: &str = "manifest";
 
 pub const MAGIC: &[u8; 8] = b"TIGERAPP";
-pub const FORMAT_VERSION: u16 = 1;
+/// Current format: format 1 plus the signature block and `depends`.
+pub const FORMAT_VERSION: u16 = 2;
+/// The unsigned format written before Phase 35. It still parses (for
+/// inspection and for refusing it with an accurate reason) but never installs.
+pub const LEGACY_FORMAT_VERSION: u16 = 1;
 pub const MAX_PACKAGE_BYTES: usize = 24 * 1024 * 1024;
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_FILES: usize = 128;
 pub const MAX_MANIFEST_BYTES: usize = 4096;
+pub const SIGNATURE_BYTES: usize = 64;
+/// A SEC1 P-256 public key is 33 (compressed) or 65 (uncompressed) bytes; the
+/// trust file accepts either encoding and `from_sec1_bytes` is the judge.
+pub const PUBLISHER_KEY_MAX_BYTES: usize = 65;
+pub const MAX_DEPENDENCIES: usize = 8;
+/// The trusted-publisher list the kernel reads. An initramfs file, so only the
+/// image builder can change it; Ring 3 cannot write it.
+pub const TRUST_FILE: &str = "/etc/trusted-publishers";
 const MAX_PATH_BYTES: usize = 200;
 const MAX_DEPTH: usize = 8;
+/// Domain separation: a signature over these bytes cannot be replayed as a
+/// signature over any other TigerOS structure.
+const SIGNING_DOMAIN: &[u8] = b"TIGEROS-TAPP-SIGNATURE-V2\0";
 
 /// The capabilities an installed application can hold. There are none.
 pub const GRANTABLE_CAPABILITIES: &[&str] = &[];
@@ -109,6 +135,11 @@ pub enum PkgError {
     /// The optional `icon.tico` is not a valid icon. The package is refused so
     /// a damaged image can never reach the launcher.
     BadIcon(String),
+    /// The package carries no publisher signature, so it cannot be installed.
+    Unsigned,
+    /// A signature is present but no trusted publisher key verifies it: either
+    /// the key is not trusted or the package was altered after signing.
+    Untrusted,
 }
 
 impl fmt::Display for PkgError {
@@ -129,6 +160,12 @@ impl fmt::Display for PkgError {
             Self::Capability(name) => {
                 write!(f, "the application asks for the {name:?} privilege; installed applications cannot be granted any")
             }
+            Self::Unsigned => f.write_str(
+                "the package is not signed by any trusted publisher; TigerOS installs only signed packages",
+            ),
+            Self::Untrusted => f.write_str(
+                "no trusted publisher signed this package (the signature is not from a trusted key, or the package was altered after it was signed)",
+            ),
         }
     }
 }
@@ -149,6 +186,11 @@ pub enum InstallError {
     Storage(VfsError),
     NotInstalled,
     BadId,
+    /// The package needs another application that is not installed.
+    MissingDependency(String),
+    /// Another installed application depends on this one, so removing it would
+    /// break that application.
+    RequiredBy(String),
 }
 
 impl fmt::Display for InstallError {
@@ -165,6 +207,12 @@ impl fmt::Display for InstallError {
             Self::Storage(error) => write!(f, "storage error: {error}"),
             Self::NotInstalled => f.write_str("that application is not installed"),
             Self::BadId => f.write_str("invalid application id"),
+            Self::MissingDependency(id) => {
+                write!(f, "this application needs {id}, which is not installed; install {id} first")
+            }
+            Self::RequiredBy(id) => {
+                write!(f, "{id} is installed and depends on this application; remove {id} first")
+            }
         }
     }
 }
@@ -202,6 +250,9 @@ pub struct Manifest {
     /// The oldest system interface (major, minor) the application can run on.
     pub min_abi: (u32, u32),
     pub capabilities: Vec<String>,
+    /// Other application ids that must be installed first. Signed with the rest
+    /// of the manifest; resolved against the installed registry.
+    pub depends: Vec<String>,
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -245,6 +296,7 @@ impl Manifest {
         let (mut id, mut name, mut version, mut description, mut publisher, mut exec, mut abi) =
             (None, None, None, String::new(), String::new(), None, None);
         let mut capabilities = Vec::new();
+        let mut depends = Vec::new();
         let mut format_seen = false;
         for line in text.lines() {
             let line = line.trim();
@@ -274,6 +326,7 @@ impl Manifest {
                     abi = Some((major.parse().map_err(|_| bad("abi major"))?, minor.parse().map_err(|_| bad("abi minor"))?));
                 }
                 "capabilities" => capabilities = value.split(',').map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect(),
+                "depends" => depends = value.split(',').map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect(),
                 _ => return Err(PkgError::Manifest(format!("unknown key {key:?}"))),
             }
         }
@@ -300,6 +353,20 @@ impl Manifest {
                 return Err(PkgError::Capability(capability.clone()));
             }
         }
+        if depends.len() > MAX_DEPENDENCIES {
+            return Err(bad("too many dependencies"));
+        }
+        for dependency in &depends {
+            if !valid_id(dependency) {
+                return Err(bad("each dependency must be an application id"));
+            }
+            if *dependency == id {
+                return Err(bad("an application cannot depend on itself"));
+            }
+            if depends.iter().filter(|other| *other == dependency).count() > 1 {
+                return Err(bad("the same dependency is listed twice"));
+            }
+        }
         Ok(Manifest {
             id,
             name,
@@ -309,6 +376,7 @@ impl Manifest {
             exec,
             min_abi: abi.ok_or_else(|| bad("abi is missing"))?,
             capabilities,
+            depends,
         })
     }
 
@@ -326,6 +394,9 @@ impl Manifest {
         }
         if !self.capabilities.is_empty() {
             text.push_str(&format!("capabilities = {}\n", self.capabilities.join(", ")));
+        }
+        if !self.depends.is_empty() {
+            text.push_str(&format!("depends = {}\n", self.depends.join(", ")));
         }
         text
     }
@@ -346,12 +417,46 @@ pub struct Package<'a> {
     pub files: Vec<FileEntry<'a>>,
     /// The package's own digest (SHA-256 of everything before it), for display.
     pub digest: [u8; 32],
+    /// SHA-256 over the package body: header, manifest, file table and every
+    /// file's bytes. This is exactly what a publisher signature covers.
+    pub body_digest: [u8; 32],
+    /// ECDSA P-256 signature by a publisher, if the package carries one.
+    pub signature: Option<[u8; SIGNATURE_BYTES]>,
 }
 
 impl Package<'_> {
     pub fn total_bytes(&self) -> u64 {
         self.files.iter().map(|f| f.data.len() as u64).sum()
     }
+
+    pub fn is_signed(&self) -> bool {
+        self.signature.is_some()
+    }
+
+    /// The trusted publisher whose key validates this package, or why it cannot
+    /// be installed: missing signature, or a signature no trusted key verifies.
+    /// Verification of the trust list happens here, before any write.
+    pub fn publisher<'a>(&self, trust: &'a TrustedPublishers) -> Result<&'a Publisher, PkgError> {
+        use p256::ecdsa::signature::Verifier;
+        let signature_bytes = self.signature.ok_or(PkgError::Unsigned)?;
+        let Ok(signature) = p256::ecdsa::Signature::from_slice(&signature_bytes) else { return Err(PkgError::Untrusted) };
+        let message = signing_message(&self.body_digest);
+        for publisher in trust.publishers() {
+            let Ok(key) = p256::ecdsa::VerifyingKey::from_sec1_bytes(&publisher.key) else { continue };
+            if key.verify(&message, &signature).is_ok() {
+                return Ok(publisher);
+            }
+        }
+        Err(PkgError::Untrusted)
+    }
+}
+
+/// The bytes a publisher signs: a domain tag and the package body digest.
+fn signing_message(body_digest: &[u8; 32]) -> Vec<u8> {
+    let mut message = Vec::with_capacity(SIGNING_DOMAIN.len() + 32);
+    message.extend_from_slice(SIGNING_DOMAIN);
+    message.extend_from_slice(body_digest);
+    message
 }
 
 fn sha256(data: &[u8]) -> [u8; 32] {
@@ -360,6 +465,194 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 
 pub fn hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes an even-length hexadecimal string into bytes.
+fn unhex_vec(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if text.is_empty() || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    for index in (0..text.len()).step_by(2) {
+        out.push((hex_value(text.as_bytes()[index])? << 4) | hex_value(text.as_bytes()[index + 1])?);
+    }
+    Some(out)
+}
+
+/// Decodes exactly `N` bytes written as `2N` hexadecimal characters.
+fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let text = text.trim();
+    if text.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (index, slot) in out.iter_mut().enumerate() {
+        let high = hex_value(text.as_bytes()[index * 2])?;
+        let low = hex_value(text.as_bytes()[index * 2 + 1])?;
+        *slot = (high << 4) | low;
+    }
+    Some(out)
+}
+
+// -------------------------------------------------------------------- trust
+
+/// A public key the system accepts packages from, and the name shown for it.
+/// The key is a compressed SEC1 P-256 point (33 bytes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Publisher {
+    pub key: Vec<u8>,
+    pub name: String,
+}
+
+/// The trusted-publisher list (`/etc/trusted-publishers`). An empty list trusts
+/// nobody: with no key installed, every package is refused for installation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrustedPublishers {
+    publishers: Vec<Publisher>,
+}
+
+impl TrustedPublishers {
+    pub fn new() -> TrustedPublishers {
+        TrustedPublishers { publishers: Vec::new() }
+    }
+
+    pub fn add(&mut self, key: Vec<u8>, name: &str) {
+        self.publishers.push(Publisher { key, name: name.to_string() });
+    }
+
+    pub fn publishers(&self) -> &[Publisher] {
+        &self.publishers
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.publishers.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.publishers.len()
+    }
+
+    /// Parses the trust file. One publisher per line:
+    ///
+    /// ```text
+    /// ecdsa-p256 <66 hex characters> <display name>
+    /// ```
+    /// The key is a compressed SEC1 point. `#` starts a comment. A malformed
+    /// line is an error, not skipped: a trust file whose meaning is unclear must
+    /// trust nobody (the caller then installs nothing rather than quietly
+    /// accepting a weaker list).
+    pub fn parse(text: &str) -> Result<TrustedPublishers, String> {
+        let mut trust = TrustedPublishers::new();
+        for (number, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let number = number + 1;
+            let mut words = line.split_whitespace();
+            let algorithm = words.next().unwrap_or_default();
+            if algorithm != "ecdsa-p256" {
+                return Err(format!("line {number}: the only supported algorithm is ecdsa-p256"));
+            }
+            let Some(key) = words.next().and_then(unhex_vec) else {
+                return Err(format!("line {number}: expected a hexadecimal SEC1 P-256 public key"));
+            };
+            if key.len() > PUBLISHER_KEY_MAX_BYTES || p256::ecdsa::VerifyingKey::from_sec1_bytes(&key).is_err() {
+                return Err(format!("line {number}: this is not a valid SEC1 P-256 public key"));
+            }
+            let name = words.collect::<Vec<_>>().join(" ");
+            if name.is_empty() || name.chars().count() > 60 || !printable(&name) {
+                return Err(format!("line {number}: a publisher needs a name of 1-60 printable characters"));
+            }
+            if trust.publishers.iter().any(|publisher| publisher.key == key) {
+                return Err(format!("line {number}: this key is listed twice"));
+            }
+            trust.publishers.push(Publisher { key, name });
+        }
+        Ok(trust)
+    }
+}
+
+// ------------------------------------------------------------------ signing
+
+/// Building signed packages. Called on the host (the private key must never be
+/// inside the guest); the kernel compiles only verification.
+pub mod signing {
+    use super::{FORMAT_VERSION, PkgError, SIGNATURE_BYTES, structure};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    /// A P-256 private key: a 32-byte big-endian scalar below the curve order.
+    pub struct SigningKey {
+        inner: p256::ecdsa::SigningKey,
+    }
+
+    impl SigningKey {
+        pub fn from_seed(seed: &[u8; 32]) -> Result<SigningKey, String> {
+            Ok(SigningKey {
+                inner: p256::ecdsa::SigningKey::from_slice(seed)
+                    .map_err(|_| String::from("this 32-byte value is not a valid P-256 private key"))?,
+            })
+        }
+
+        /// Reads a key from 64 hexadecimal characters (a 32-byte P-256 scalar).
+        pub fn from_hex(text: &str) -> Result<SigningKey, String> {
+            let seed = super::unhex::<32>(text)
+                .ok_or_else(|| String::from("the signing key must be 64 hexadecimal characters (a 32-byte P-256 private key)"))?;
+            SigningKey::from_seed(&seed)
+        }
+
+        /// The SEC1 public key the trust file records.
+        pub fn public_key(&self) -> alloc::vec::Vec<u8> {
+            self.inner.verifying_key().to_sec1_bytes().into_vec()
+        }
+
+        pub fn public_hex(&self) -> String {
+            super::hex(&self.public_key())
+        }
+
+        pub fn sign_message(&self, message: &[u8]) -> [u8; SIGNATURE_BYTES] {
+            use p256::ecdsa::signature::Signer;
+            let signature: p256::ecdsa::Signature = self.inner.sign(message);
+            signature.to_bytes().into()
+        }
+    }
+
+    /// Adds a publisher signature to an unsigned format-2 package and returns
+    /// the signed bytes. Nothing else about the package changes.
+    pub fn sign_package(bytes: &[u8], key: &SigningKey) -> Result<Vec<u8>, PkgError> {
+        let parsed = structure(bytes)?;
+        if parsed.format != FORMAT_VERSION {
+            return Err(PkgError::NotAPackage);
+        }
+        if parsed.signature.is_some() {
+            return Err(PkgError::Corrupt);
+        }
+        // Unsigned format 2 is body, a zero flag byte, then the digest.
+        if bytes.len() < 33 {
+            return Err(PkgError::Truncated);
+        }
+        let body = &bytes[..bytes.len() - 33];
+        let message = super::signing_message(&super::sha256(body));
+        let signature = key.sign_message(&message);
+        let mut out = Vec::with_capacity(bytes.len() + SIGNATURE_BYTES);
+        out.extend_from_slice(body);
+        out.push(1);
+        out.extend_from_slice(&signature);
+        let digest = super::sha256(&out);
+        out.extend_from_slice(&digest);
+        Ok(out)
+    }
 }
 
 struct Reader<'a> {
@@ -382,9 +675,19 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Parses and fully validates a package. `abi` is this system's interface
-/// version. Nothing is written anywhere.
-pub fn parse(bytes: &[u8], abi: (u32, u32)) -> Result<Package<'_>, PkgError> {
+/// The structural part of a package: everything a signature covers, plus the
+/// signature itself. No manifest or executable checks (those need an ABI).
+struct Structure<'a> {
+    manifest_bytes: &'a [u8],
+    files: Vec<FileEntry<'a>>,
+    format: u16,
+    body_digest: [u8; 32],
+    signature: Option<[u8; SIGNATURE_BYTES]>,
+}
+
+/// Walks the package layout and verifies the trailing checksum. Stops before
+/// the format-specific signature block so signing and parsing share one parser.
+fn structure(bytes: &[u8]) -> Result<Structure<'_>, PkgError> {
     if bytes.len() > MAX_PACKAGE_BYTES {
         return Err(PkgError::TooLarge);
     }
@@ -394,9 +697,10 @@ pub fn parse(bytes: &[u8], abi: (u32, u32)) -> Result<Package<'_>, PkgError> {
     if bytes.len() < 20 + 32 {
         return Err(PkgError::Truncated);
     }
-    let (body, tail) = bytes.split_at(bytes.len() - 32);
-    let mut r = Reader { data: body, at: 8 };
-    if r.u16()? != FORMAT_VERSION {
+    let (signed, tail) = bytes.split_at(bytes.len() - 32);
+    let mut r = Reader { data: signed, at: 8 };
+    let format = r.u16()?;
+    if format != FORMAT_VERSION && format != LEGACY_FORMAT_VERSION {
         return Err(PkgError::NotAPackage);
     }
     r.u16()?;
@@ -432,12 +736,35 @@ pub fn parse(bytes: &[u8], abi: (u32, u32)) -> Result<Package<'_>, PkgError> {
         seen.push(lower);
         files.push(FileEntry { path, sha256: digest, data });
     }
-    if r.at != body.len() {
+    let body_end = r.at;
+    let signature = if format == LEGACY_FORMAT_VERSION {
+        if signed.len() != body_end {
+            return Err(PkgError::Corrupt);
+        }
+        None
+    } else {
+        let flag = *signed.get(body_end).ok_or(PkgError::Truncated)?;
+        match (flag, signed.len() - body_end - 1) {
+            (0, 0) => None,
+            (1, SIGNATURE_BYTES) => {
+                let mut signature = [0u8; SIGNATURE_BYTES];
+                signature.copy_from_slice(&signed[body_end + 1..]);
+                Some(signature)
+            }
+            _ => return Err(PkgError::Corrupt),
+        }
+    };
+    if sha256(signed) != tail {
         return Err(PkgError::Corrupt);
     }
-    if sha256(body) != tail {
-        return Err(PkgError::Corrupt);
-    }
+    Ok(Structure { manifest_bytes, files, format, body_digest: sha256(&signed[..body_end]), signature })
+}
+
+/// Parses and fully validates a package. `abi` is this system's interface
+/// version. Nothing is written anywhere, and no trust decision is made here:
+/// see [`Package::publisher`].
+pub fn parse(bytes: &[u8], abi: (u32, u32)) -> Result<Package<'_>, PkgError> {
+    let Structure { manifest_bytes, files, format: _, body_digest, signature } = structure(bytes)?;
     for file in &files {
         if sha256(file.data) != file.sha256 {
             return Err(PkgError::FileCorrupt(file.path.clone()));
@@ -460,8 +787,8 @@ pub fn parse(bytes: &[u8], abi: (u32, u32)) -> Result<Package<'_>, PkgError> {
         icon::Icon::parse(icon.data).map_err(|error| PkgError::BadIcon(icon::describe(&error)))?;
     }
     let mut digest = [0u8; 32];
-    digest.copy_from_slice(tail);
-    Ok(Package { manifest, files, digest })
+    digest.copy_from_slice(&bytes[bytes.len() - 32..]);
+    Ok(Package { manifest, files, digest, body_digest, signature })
 }
 
 /// Builds a package (used by `cargo xtask app-package`). Paths are validated
@@ -478,10 +805,16 @@ pub fn build(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>
     out.extend_from_slice(&(text.len() as u32).to_le_bytes());
     out.extend_from_slice(&(files.len() as u32).to_le_bytes());
     out.extend_from_slice(text.as_bytes());
+    let mut seen: Vec<String> = Vec::new();
     for (path, data) in files {
         if !valid_package_path(path) || path == MANIFEST_FILE || data.len() > MAX_FILE_BYTES {
             return Err(PkgError::BadPath(path.clone()));
         }
+        let lower = path.to_ascii_lowercase();
+        if seen.contains(&lower) {
+            return Err(PkgError::BadPath(path.clone()));
+        }
+        seen.push(lower);
         out.extend_from_slice(&(path.len() as u16).to_le_bytes());
         out.extend_from_slice(path.as_bytes());
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -490,6 +823,8 @@ pub fn build(manifest: &Manifest, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>
     for (_, data) in files {
         out.extend_from_slice(data);
     }
+    // Format 2: no signature yet. `signing::sign_package` fills this in.
+    out.push(0);
     let digest = sha256(&out);
     out.extend_from_slice(&digest);
     if out.len() > MAX_PACKAGE_BYTES {
@@ -681,11 +1016,24 @@ pub struct InstallReport {
     pub version: Version,
     pub replaced: Option<Version>,
     pub bytes: u64,
+    /// The trusted publisher whose signature was verified, by display name.
+    pub publisher: String,
 }
 
 /// Installs `package` as one transaction.
-pub fn install(st: &mut impl Storage, package: &Package<'_>, replace: Replace, nonce: u64) -> Result<InstallReport, InstallError> {
+///
+/// The publisher signature is checked against `trust` before anything else and
+/// dependencies are resolved before any write: an untrusted, unsigned or
+/// dependency-incomplete package changes nothing.
+pub fn install(
+    st: &mut impl Storage,
+    package: &Package<'_>,
+    replace: Replace,
+    nonce: u64,
+    trust: &TrustedPublishers,
+) -> Result<InstallReport, InstallError> {
     let manifest = &package.manifest;
+    let publisher = package.publisher(trust)?.name.clone();
     let existing = load(st, &manifest.id);
     if let Some(installed) = &existing {
         let have = installed.manifest.version;
@@ -695,6 +1043,11 @@ pub fn install(st: &mut impl Storage, package: &Package<'_>, replace: Replace, n
                 return Err(InstallError::NewerInstalled { installed: have, package: manifest.version });
             }
             _ => {}
+        }
+    }
+    for dependency in &manifest.depends {
+        if load(st, dependency).is_none() {
+            return Err(InstallError::MissingDependency(dependency.clone()));
         }
     }
     // Check space up front: a package that cannot fit must not start writing.
@@ -721,6 +1074,7 @@ pub fn install(st: &mut impl Storage, package: &Package<'_>, replace: Replace, n
                 version: manifest.version,
                 replaced: existing.map(|e| e.manifest.version),
                 bytes: package.total_bytes(),
+                publisher,
             })
         }
         Err(error) => Err(match error {
@@ -785,6 +1139,12 @@ pub fn uninstall(st: &mut impl Storage, id: &str, purge: bool, nonce: u64) -> Re
     if !exists(st, &dir) {
         return Err(InstallError::NotInstalled);
     }
+    // Removing a dependency of an installed application would leave that
+    // application unable to start; refuse and name what is in the way.
+    let (apps, _) = list(st);
+    if let Some(dependent) = apps.iter().find(|app| app.manifest.id != id && app.manifest.depends.iter().any(|dep| dep == id)) {
+        return Err(InstallError::RequiredBy(dependent.manifest.id.clone()));
+    }
     st.create_dir_all(STAGING)?;
     // Renaming out of the registry is the instant the application stops being
     // installed; deleting the files afterwards can fail without consequence.
@@ -842,11 +1202,36 @@ mod tests {
             exec: "bin/hello".to_string(),
             min_abi: (1, 12),
             capabilities: Vec::new(),
+            depends: Vec::new(),
         }
     }
 
     fn package_bytes(id: &str, version: &str) -> Vec<u8> {
         build(&manifest(id, version), &[("bin/hello".to_string(), tiny_elf()), ("share/readme.txt".to_string(), b"hi".to_vec())]).unwrap()
+    }
+
+    const TEST_SEED: [u8; 32] = [0x35; 32];
+
+    fn signing_key() -> super::signing::SigningKey {
+        super::signing::SigningKey::from_seed(&TEST_SEED).expect("the test key is a valid P-256 scalar")
+    }
+
+    fn trust() -> TrustedPublishers {
+        let mut trust = TrustedPublishers::new();
+        trust.add(signing_key().public_key(), "TigerOS test publisher");
+        trust
+    }
+
+    /// A package signed by the test publisher: what the installer accepts.
+    fn signed_package(id: &str, version: &str) -> Vec<u8> {
+        super::signing::sign_package(&package_bytes(id, version), &signing_key()).expect("signing")
+    }
+
+    /// Recomputes the trailing checksum after a test alters a package's bytes.
+    fn redigest(bytes: &mut [u8]) {
+        let len = bytes.len();
+        let digest = sha256(&bytes[..len - 32]);
+        bytes[len - 32..].copy_from_slice(&digest);
     }
 
     fn vfs(capacity: usize) -> Vfs {
@@ -915,9 +1300,9 @@ mod tests {
     #[test]
     fn install_list_upgrade_and_uninstall() {
         let mut fs = vfs(1 << 20);
-        let bytes = package_bytes("com.test.hello", "1.0.0");
+        let bytes = signed_package("com.test.hello", "1.0.0");
         let package = parse(&bytes, (1, 12)).unwrap();
-        let report = install(&mut fs, &package, Replace::Newer, 1).unwrap();
+        let report = install(&mut fs, &package, Replace::Newer, 1, &trust()).unwrap();
         assert_eq!((report.version.to_string().as_str(), report.replaced), ("1.0.0", None));
         let (apps, broken) = list(&fs);
         assert_eq!((apps.len(), broken.len()), (1, 0));
@@ -926,13 +1311,16 @@ mod tests {
         assert!(!exists(&fs, STAGING) || fs.read_dir(STAGING).unwrap().is_empty(), "no staging leftovers");
         // The same version again is refused; an older one too; a newer one replaces it.
         assert_eq!(
-            install(&mut fs, &package, Replace::Newer, 2).unwrap_err(),
+            install(&mut fs, &package, Replace::Newer, 2, &trust()).unwrap_err(),
             InstallError::AlreadyInstalled(Version::parse("1.0.0").unwrap())
         );
-        let older = package_bytes("com.test.hello", "0.9.0");
-        assert!(matches!(install(&mut fs, &parse(&older, (1, 12)).unwrap(), Replace::Newer, 3), Err(InstallError::NewerInstalled { .. })));
-        let newer = package_bytes("com.test.hello", "1.1.0");
-        let report = install(&mut fs, &parse(&newer, (1, 12)).unwrap(), Replace::Newer, 4).unwrap();
+        let older = signed_package("com.test.hello", "0.9.0");
+        assert!(matches!(
+            install(&mut fs, &parse(&older, (1, 12)).unwrap(), Replace::Newer, 3, &trust()),
+            Err(InstallError::NewerInstalled { .. })
+        ));
+        let newer = signed_package("com.test.hello", "1.1.0");
+        let report = install(&mut fs, &parse(&newer, (1, 12)).unwrap(), Replace::Newer, 4, &trust()).unwrap();
         assert_eq!(report.replaced, Version::parse("1.0.0"));
         assert_eq!(load(&fs, "com.test.hello").unwrap().manifest.version.to_string(), "1.1.0");
         // Application data survives uninstall unless purged.
@@ -941,7 +1329,7 @@ mod tests {
         assert!(gone.data_kept);
         assert!(load(&fs, "com.test.hello").is_none());
         assert_eq!(fs.read_file(&format!("{APP_DATA}/com.test.hello/save.dat")).unwrap(), b"progress");
-        install(&mut fs, &package, Replace::Newer, 6).unwrap();
+        install(&mut fs, &package, Replace::Newer, 6, &trust()).unwrap();
         assert!(!uninstall(&mut fs, "com.test.hello", true, 7).unwrap().data_kept);
         assert!(!exists(&fs, &format!("{APP_DATA}/com.test.hello")));
         assert_eq!(uninstall(&mut fs, "com.test.hello", false, 8).unwrap_err(), InstallError::NotInstalled);
@@ -1002,12 +1390,12 @@ mod tests {
 
     #[test]
     fn a_full_disk_leaves_no_half_installed_application() {
-        let bytes = package_bytes("com.test.hello", "1.0.0");
+        let bytes = signed_package("com.test.hello", "1.0.0");
         let package = parse(&bytes, (1, 12)).unwrap();
         let mut succeeded = false;
         for capacity in (0..30_000).step_by(211) {
             let mut fs = vfs(capacity);
-            let result = install(&mut fs, &package, Replace::Newer, 1);
+            let result = install(&mut fs, &package, Replace::Newer, 1, &trust());
             let (apps, _) = list(&fs);
             match result {
                 Ok(_) => {
@@ -1027,14 +1415,14 @@ mod tests {
 
     #[test]
     fn a_failure_at_any_step_of_an_install_or_upgrade_is_rolled_back() {
-        let first = package_bytes("com.test.hello", "1.0.0");
-        let second = package_bytes("com.test.hello", "2.0.0");
+        let first = signed_package("com.test.hello", "1.0.0");
+        let second = signed_package("com.test.hello", "2.0.0");
         let (first, second) = (parse(&first, (1, 12)).unwrap(), parse(&second, (1, 12)).unwrap());
         for error in [VfsError::NoSpace, VfsError::Io] {
             // Fresh install, failing at every possible operation.
             for budget in 0..40 {
                 let mut fs = Flaky { inner: vfs(1 << 20), budget, error };
-                let result = install(&mut fs, &first, Replace::Newer, 1);
+                let result = install(&mut fs, &first, Replace::Newer, 1, &trust());
                 let (apps, _) = list(&fs);
                 if result.is_err() {
                     assert!(apps.is_empty(), "budget {budget}: failed install left an app registered");
@@ -1047,9 +1435,9 @@ mod tests {
             let mut survived = 0;
             for budget in 0..40 {
                 let mut inner = vfs(1 << 20);
-                install(&mut inner, &first, Replace::Newer, 1).unwrap();
+                install(&mut inner, &first, Replace::Newer, 1, &trust()).unwrap();
                 let mut fs = Flaky { inner, budget, error };
-                let result = install(&mut fs, &second, Replace::Newer, 2);
+                let result = install(&mut fs, &second, Replace::Newer, 2, &trust());
                 // The next start-up runs recovery, which restores a version set aside by a dead upgrade.
                 recover(&mut fs.inner);
                 let app = load(&fs, "com.test.hello").expect("an application is always installed");
@@ -1075,14 +1463,14 @@ mod tests {
     #[test]
     fn a_package_may_carry_a_valid_icon_and_old_packages_still_install() {
         let good = icon::Icon::gradient(32, [250, 190, 60], [200, 90, 20]).encode().unwrap();
-        let bytes = package_with_icon(good.clone());
+        let bytes = super::signing::sign_package(&package_with_icon(good.clone()), &signing_key()).unwrap();
         let package = parse(&bytes, (1, 12)).expect("an icon is accepted");
         let mut fs = vfs(1 << 20);
-        install(&mut fs, &package, Replace::Newer, 1).unwrap();
+        install(&mut fs, &package, Replace::Newer, 1, &trust()).unwrap();
         assert!(load_icon(&fs, "com.test.iconic").is_some());
         // A package from before icons existed has none and installs unchanged.
-        let old = package_bytes("com.test.plain", "1.0.0");
-        install(&mut fs, &parse(&old, (1, 12)).unwrap(), Replace::Newer, 2).unwrap();
+        let old = signed_package("com.test.plain", "1.0.0");
+        install(&mut fs, &parse(&old, (1, 12)).unwrap(), Replace::Newer, 2, &trust()).unwrap();
         assert!(load_icon(&fs, "com.test.plain").is_none());
     }
 
@@ -1107,8 +1495,9 @@ mod tests {
     #[test]
     fn a_damaged_installed_icon_falls_back_instead_of_failing() {
         let good = icon::Icon::gradient(32, [250, 190, 60], [200, 90, 20]).encode().unwrap();
+        let signed = super::signing::sign_package(&package_with_icon(good.clone()), &signing_key()).unwrap();
         let mut fs = vfs(1 << 20);
-        install(&mut fs, &parse(&package_with_icon(good.clone()), (1, 12)).unwrap(), Replace::Newer, 1).unwrap();
+        install(&mut fs, &parse(&signed, (1, 12)).unwrap(), Replace::Newer, 1, &trust()).unwrap();
         let path = format!("{}/{}", app_dir("com.test.iconic"), icon::ICON_FILE);
         fs.write_file(&path, &good[..20]).unwrap();
         assert!(load_icon(&fs, "com.test.iconic").is_none(), "damaged on disk: generic icon");
@@ -1130,5 +1519,180 @@ mod tests {
         let (apps, broken) = list(&fs);
         assert!(apps.is_empty());
         assert_eq!(broken, ["broken.app"]);
+    }
+
+    #[test]
+    fn mutated_packages_never_panic() {
+        let good = package_bytes("com.test.hello", "1.2.3");
+        let mut state = 0x3141_5926u32;
+        for round in 0..1_500usize {
+            let mut sample = good.clone();
+            for _ in 0..1 + round % 8 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let at = (state as usize) % sample.len();
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                sample[at] = (state >> 24) as u8;
+            }
+            if round % 4 == 0 && !sample.is_empty() {
+                sample.truncate((state as usize) % sample.len());
+            }
+            let _ = parse(&sample, (1, 12));
+        }
+    }
+
+    #[test]
+    fn only_a_trusted_publisher_signature_installs() {
+        let key = signing_key();
+        let trust = trust();
+        let signed = signed_package("com.test.hello", "1.0.0");
+        let package = parse(&signed, (1, 12)).unwrap();
+        assert!(package.is_signed());
+        assert_eq!(package.publisher(&trust).unwrap().name, "TigerOS test publisher");
+        // Another publisher's key does not make it trusted.
+        let other = super::signing::SigningKey::from_seed(&[9u8; 32]).expect("valid scalar");
+        let mut other_trust = TrustedPublishers::new();
+        other_trust.add(other.public_key(), "Someone Else");
+        assert_eq!(package.publisher(&other_trust).unwrap_err(), PkgError::Untrusted);
+        assert_eq!(package.publisher(&TrustedPublishers::new()).unwrap_err(), PkgError::Untrusted);
+        // An unsigned package can be inspected but never installed.
+        let unsigned = package_bytes("com.test.hello", "1.0.0");
+        let package = parse(&unsigned, (1, 12)).unwrap();
+        assert!(!package.is_signed());
+        assert_eq!(package.publisher(&trust).unwrap_err(), PkgError::Unsigned);
+        let mut fs = vfs(1 << 20);
+        assert_eq!(install(&mut fs, &package, Replace::Newer, 1, &trust).unwrap_err(), InstallError::Package(PkgError::Unsigned));
+        assert!(list(&fs).0.is_empty());
+        // A package signed by a key nobody trusts does not install either.
+        let foreign = super::signing::sign_package(&package_bytes("com.test.hello", "1.0.0"), &other).unwrap();
+        let package = parse(&foreign, (1, 12)).unwrap();
+        assert_eq!(install(&mut fs, &package, Replace::Newer, 2, &trust).unwrap_err(), InstallError::Package(PkgError::Untrusted));
+        assert!(list(&fs).0.is_empty());
+        // The genuine signed package installs and reports who signed it.
+        let valid = signed_package("com.test.hello", "1.0.0");
+        let package = parse(&valid, (1, 12)).unwrap();
+        let report = install(&mut fs, &package, Replace::Newer, 3, &trust).unwrap();
+        assert_eq!(report.publisher, "TigerOS test publisher");
+        assert!(matches!(key.public_hex().len(), 66 | 130), "a SEC1 P-256 key is 33 or 65 bytes");
+    }
+
+    #[test]
+    fn a_tampered_signed_package_never_replaces_a_valid_one() {
+        let trust = trust();
+        let mut fs = vfs(1 << 20);
+        let good = signed_package("com.test.hello", "1.0.0");
+        install(&mut fs, &parse(&good, (1, 12)).unwrap(), Replace::Newer, 1, &trust).unwrap();
+        let before = fs.read_file(&format!("{APPLICATIONS}/com.test.hello/bin/hello")).unwrap();
+        // An attacker who rewrites the manifest and recomputes the checksum still
+        // cannot produce a signature: the upgrade is refused, nothing changes.
+        let at = good.windows(7).position(|window| window == b"someone").expect("the publisher claim is in the manifest");
+        let mut forged = good.clone();
+        forged[at..at + 7].copy_from_slice(b"trusted");
+        redigest(&mut forged);
+        let package = parse(&forged, (1, 12)).expect("structurally valid");
+        assert_eq!(package.manifest.publisher, "trusted", "the altered claim is what parse sees");
+        assert_eq!(package.publisher(&trust).unwrap_err(), PkgError::Untrusted);
+        assert_eq!(install(&mut fs, &package, Replace::Always, 2, &trust).unwrap_err(), InstallError::Package(PkgError::Untrusted));
+        // Changing a file's bytes is caught by the per-file digest even after the
+        // package checksum is recomputed.
+        let mut content = good.clone();
+        let data_at = good.len() - 33 - 64 - 2;
+        content[data_at] ^= 1;
+        redigest(&mut content);
+        assert!(matches!(parse(&content, (1, 12)), Err(PkgError::FileCorrupt(_))));
+        let app = load(&fs, "com.test.hello").expect("the valid version survives");
+        assert_eq!(app.manifest.publisher, "someone");
+        assert_eq!(fs.read_file(&app.exec_path()).unwrap(), before);
+    }
+
+    #[test]
+    fn the_trust_file_is_strict() {
+        let key = signing_key().public_hex();
+        let trust = TrustedPublishers::parse(&format!("# publishers\necdsa-p256 {key} TigerOS Test\n")).unwrap();
+        assert_eq!(trust.len(), 1);
+        assert_eq!(trust.publishers()[0].name, "TigerOS Test");
+        assert!(TrustedPublishers::parse("").unwrap().is_empty());
+        let bad = [
+            String::from("ecdsa-p256"),
+            String::from("rsa 0000 name"),
+            String::from("ed25519 0000 name"),
+            String::from("ecdsa-p256 zz name"),
+            format!("ecdsa-p256 {key}"),
+            format!("ecdsa-p256 {key} one\necdsa-p256 {key} two"),
+            format!("ecdsa-p256 {} name", "02".repeat(PUBLISHER_KEY_MAX_BYTES)),
+        ];
+        for text in bad {
+            assert!(TrustedPublishers::parse(&text).is_err(), "{text:?} must not parse");
+        }
+    }
+
+    #[test]
+    fn dependencies_are_resolved_against_the_installed_registry() {
+        let trust = trust();
+        let mut fs = vfs(1 << 16);
+        let base = super::signing::sign_package(
+            &build(&manifest("com.test.base", "1.0.0"), &[("bin/hello".to_string(), tiny_elf())]).unwrap(),
+            &signing_key(),
+        )
+        .unwrap();
+        let mut app_manifest = manifest("com.test.app", "1.0.0");
+        app_manifest.depends = vec!["com.test.base".to_string()];
+        let app =
+            super::signing::sign_package(&build(&app_manifest, &[("bin/hello".to_string(), tiny_elf())]).unwrap(), &signing_key()).unwrap();
+        assert_eq!(
+            install(&mut fs, &parse(&app, (1, 12)).unwrap(), Replace::Newer, 1, &trust).unwrap_err(),
+            InstallError::MissingDependency("com.test.base".to_string())
+        );
+        assert!(list(&fs).0.is_empty());
+        install(&mut fs, &parse(&base, (1, 12)).unwrap(), Replace::Newer, 2, &trust).unwrap();
+        install(&mut fs, &parse(&app, (1, 12)).unwrap(), Replace::Newer, 3, &trust).unwrap();
+        assert_eq!(uninstall(&mut fs, "com.test.base", false, 4).unwrap_err(), InstallError::RequiredBy("com.test.app".to_string()));
+        uninstall(&mut fs, "com.test.app", false, 5).unwrap();
+        uninstall(&mut fs, "com.test.base", false, 6).unwrap();
+        assert!(list(&fs).0.is_empty());
+        let self_dependent =
+            "tapp-version = 1\nid = com.test.app\nname = X\nversion = 1.0.0\nexec = bin/x\nabi = 1.12\ndepends = com.test.app\n";
+        assert!(Manifest::parse(self_dependent).is_err());
+        let too_many = format!(
+            "tapp-version = 1\nid = com.test.app\nname = X\nversion = 1.0.0\nexec = bin/x\nabi = 1.12\ndepends = {}\n",
+            (0..9).map(|i| format!("com.test.d{i}")).collect::<Vec<_>>().join(", ")
+        );
+        assert!(Manifest::parse(&too_many).is_err());
+    }
+
+    #[test]
+    fn an_application_cannot_replace_another_applications_files() {
+        let trust = trust();
+        let mut fs = vfs(1 << 20);
+        install(&mut fs, &parse(&signed_package("com.test.hello", "1.0.0"), (1, 12)).unwrap(), Replace::Newer, 1, &trust).unwrap();
+        let before = fs.read_file(&format!("{APPLICATIONS}/com.test.hello/bin/hello")).unwrap();
+        // A package that names another application's files is refused by path validation.
+        let mut evil = manifest("com.test.evil", "1.0.0");
+        evil.exec = "../com.test.hello/bin/hello".to_string();
+        assert!(build(&evil, &[("../com.test.hello/bin/hello".to_string(), tiny_elf())]).is_err());
+        // Installing a different application does not touch the first one's files.
+        let mut other = manifest("com.test.other", "1.0.0");
+        other.name = "Other".to_string();
+        let bytes =
+            super::signing::sign_package(&build(&other, &[("bin/hello".to_string(), tiny_elf())]).unwrap(), &signing_key()).unwrap();
+        install(&mut fs, &parse(&bytes, (1, 12)).unwrap(), Replace::Newer, 2, &trust).unwrap();
+        assert_eq!(fs.read_file(&format!("{APPLICATIONS}/com.test.hello/bin/hello")).unwrap(), before);
+        assert_eq!(list(&fs).0.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_file_entries_are_refused() {
+        let mut bytes = build(
+            &manifest("com.test.hello", "1.0.0"),
+            &[("bin/hello".to_string(), tiny_elf()), ("bin/world".to_string(), b"hi".to_vec())],
+        )
+        .unwrap();
+        let at = bytes.windows(9).position(|window| window == b"bin/world").expect("the path is in the table");
+        bytes[at..at + 9].copy_from_slice(b"bin/hello");
+        redigest(&mut bytes);
+        assert!(matches!(parse(&bytes, (1, 12)), Err(PkgError::BadPath(_))), "a duplicate entry is refused");
+        // And the builder refuses to create one.
+        let duplicate =
+            build(&manifest("com.test.hello", "1.0.0"), &[("bin/hello".to_string(), tiny_elf()), ("bin/hello".to_string(), tiny_elf())]);
+        assert!(duplicate.is_err());
     }
 }

@@ -44,10 +44,10 @@ fn notes_bytes(log: &str, verb: &str) -> Option<usize> {
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
     let package = crate::textnotes::build_package(release)?;
-    let bytes = std::fs::read(&package)?;
+    let bytes = crate::trust::sign(&std::fs::read(&package)?)?;
     let tapp = format!("{PACKAGES}/{ID}-{VERSION}.tapp");
-    println!("package: {} ({} KiB)", package.display(), bytes.len() / 1024);
-    let resources = vec![(tapp.clone(), bytes)];
+    println!("package: {} ({} KiB, signed)", package.display(), bytes.len() / 1024);
+    let resources = vec![(tapp.clone(), bytes), crate::trust::resource()];
 
     // A validation fixture at 1 GiB, like the typography and Notes fixtures:
     // the shaped libraries are deliberately absent from the 128 MiB product

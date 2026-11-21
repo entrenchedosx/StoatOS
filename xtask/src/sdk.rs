@@ -224,7 +224,10 @@ pub fn build_project(dir: &Path, release: bool) -> Result<PathBuf> {
     let mut cmd = Command::new(util::cargo());
     cmd.current_dir(dir)
         .env("CARGO_TARGET_DIR", &target)
-        .env("CARGO_ENCODED_RUSTFLAGS", "-C\x1fforce-frame-pointers=yes\x1f-C\x1frelocation-model=static\x1f-C\x1fcode-model=small")
+        .env(
+            "CARGO_ENCODED_RUSTFLAGS",
+            "-C\x1fforce-frame-pointers=yes\x1f-C\x1frelocation-model=static\x1f-C\x1fcode-model=small\x1f--cfg\x1fgetrandom_backend=\"custom\"\x1f--cfg\x1faes_backend=\"soft\"\x1f--cfg\x1fpolyval_backend=\"soft\"\x1f--cfg\x1fpoly1305_backend=\"soft\"\x1f--cfg\x1fchacha20_backend=\"soft\"",
+        )
         .env("CARGO_PROFILE_RELEASE_LTO", "false")
         .args(["build", "--target", crate::KERNEL_TARGET, "--bin", &name]);
     if release {
@@ -274,6 +277,7 @@ fn project_manifest(dir: &Path) -> Result<(Manifest, String)> {
             .filter(|c| !c.is_empty())
             .map(String::from)
             .collect(),
+        depends: get(&kv, "depends").unwrap_or("").split(',').map(str::trim).filter(|c| !c.is_empty()).map(String::from).collect(),
     };
     Ok((manifest, name))
 }
@@ -302,6 +306,13 @@ fn collect_assets(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> 
 
 /// Builds the project and writes its package; returns the package path.
 pub fn package_project(dir: &Path, release: bool) -> Result<PathBuf> {
+    package_project_signed(dir, release, None)
+}
+
+/// As [`package_project`], signing with the publisher key in `key` when one is
+/// given. Without a key the package is written unsigned, and a TigerOS system
+/// refuses to install it: only a signature from a trusted publisher installs.
+pub fn package_project_signed(dir: &Path, release: bool, key: Option<&Path>) -> Result<PathBuf> {
     let (manifest, name) = project_manifest(dir)?;
     let elf = build_project(dir, release)?;
     let mut files = vec![(manifest.exec.clone(), std::fs::read(&elf)?)];
@@ -314,7 +325,15 @@ pub fn package_project(dir: &Path, release: bool) -> Result<PathBuf> {
         tiger_pkg::icon::Icon::parse(&icon).map_err(|e| format!("{} is not a valid icon: {e}", icon_path.display()))?;
         files.push((tiger_pkg::icon::ICON_FILE.to_string(), icon));
     }
-    let bytes = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
+    let unsigned = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
+    let bytes = match key {
+        Some(path) => {
+            let publisher = crate::trust::load_key(path)?;
+            println!("publisher key: {} ({}...)", path.display(), &publisher.public_hex()[..16]);
+            crate::trust::sign_with(&unsigned, &publisher)?
+        }
+        None => unsigned,
+    };
     // The same checks the installer runs: a package that this refuses never ships.
     let package = tiger_pkg::parse(&bytes, ABI).map_err(|e| format!("the package fails validation: {e}"))?;
     let out = dir.join("dist");
@@ -331,12 +350,15 @@ pub fn package_project(dir: &Path, release: bool) -> Result<PathBuf> {
         &tiger_pkg::hex(&package.digest)[..16]
     );
     println!("package: {}", path.display());
-    println!("This package is unsigned. TigerOS shows it as such; there is no publisher verification yet.");
+    match key {
+        Some(_) => println!("Signed. A TigerOS system that trusts this publisher can install it."),
+        None => println!("This package is UNSIGNED: TigerOS refuses to install it. Sign it with --key <publisher.key>."),
+    }
     Ok(path)
 }
 
 pub fn app_package(opts: &crate::Options) -> Result<()> {
-    package_project(&project_dir(opts)?, opts.release).map(|_| ())
+    package_project_signed(&project_dir(opts)?, opts.release, opts.package_key.as_deref()).map(|_| ())
 }
 
 // ----------------------------------------------------------- app-validate
@@ -356,6 +378,12 @@ fn package_hint(error: &tiger_pkg::PkgError) -> &'static str {
         AbiTooNew { .. } => "Lower `abi` in tiger-app.toml if you do not use the newer calls, or run a newer TigerOS.",
         Capability(_) => "Installed apps cannot be granted privileges: remove `capabilities` from tapp.manifest.",
         BadIcon(_) => "icon.tico must be 16..64 pixel RGBA in the TigerOS icon format (the generated starter shows how).",
+        Unsigned => {
+            "The package has no publisher signature. Sign it with `cargo xtask app-package --key <publisher.key>`; TigerOS refuses to install unsigned packages."
+        }
+        Untrusted => {
+            "The signature does not verify against a trusted publisher key: the file was altered after signing, or it is signed by another key."
+        }
     }
 }
 
@@ -382,6 +410,11 @@ pub fn app_validate(opts: &crate::Options) -> Result<()> {
     println!("description: {}", m.description);
     println!("needs ABI:   {}.{} (this SDK provides {}.{})", m.min_abi.0, m.min_abi.1, ABI.0, ABI.1);
     println!("capabilities: {}", if m.capabilities.is_empty() { "none".to_string() } else { m.capabilities.join(", ") });
+    println!("depends:     {}", if m.depends.is_empty() { "nothing".to_string() } else { m.depends.join(", ") });
+    match package.signature {
+        Some(_) => println!("signature:   ed25519 over the package body ({})", &tiger_pkg::hex(&package.body_digest)[..16]),
+        None => println!("signature:   none (unsigned)"),
+    }
     println!("files:       {} ({} KiB installed)", package.files.len(), package.total_bytes().div_ceil(1024));
     for file in &package.files {
         println!("  {:<28} {:>8} bytes  sha256 {}", file.path, file.data.len(), &tiger_pkg::hex(&file.sha256)[..12]);
@@ -389,8 +422,22 @@ pub fn app_validate(opts: &crate::Options) -> Result<()> {
     let icon = package.files.iter().find(|f| f.path == tiger_pkg::icon::ICON_FILE);
     println!("icon:        {}", if icon.is_some() { "present and valid" } else { "none (the launcher shows a generic icon)" });
     println!("sha256:      {}", tiger_pkg::hex(&package.digest));
-    println!("VALID: it passes the checks the installer runs (format, checksums, paths, manifest, executable, ABI, privileges, icon).");
-    println!("This package is unsigned. A valid package is intact and well-formed; it does not prove who made it.");
+    if let Some(trust_path) = &opts.trust_file {
+        let text = std::fs::read_to_string(trust_path).map_err(|e| format!("cannot read {}: {e}", trust_path.display()))?;
+        let trust = tiger_pkg::TrustedPublishers::parse(&text).map_err(|e| format!("{}: {e}", trust_path.display()))?;
+        match package.publisher(&trust) {
+            Ok(publisher) => println!("trusted:     yes, signed by {} ({})", publisher.name, &tiger_pkg::hex(&publisher.key)[..16]),
+            Err(error) => {
+                println!("trusted:     NO: {error}");
+                return err("the package is not signed by a trusted publisher");
+            }
+        }
+    } else {
+        println!("trusted:     not checked (pass --trust <trusted-publishers> to verify the signature)");
+    }
+    println!(
+        "VALID: it passes the checks the installer runs (format, checksums, paths, manifest, executable, ABI, privileges, dependencies, icon)."
+    );
     Ok(())
 }
 

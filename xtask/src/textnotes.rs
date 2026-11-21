@@ -62,13 +62,15 @@ pub fn build_package(release: bool) -> Result<PathBuf> {
         exec: "tiger-notes-text".to_string(),
         min_abi: (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR),
         capabilities: Vec::new(),
+        depends: Vec::new(),
     };
     let mut files = vec![("tiger-notes-text".to_string(), std::fs::read(&elf)?)];
     for font in ["JetBrainsMono-Regular.ttf", "NotoNaskhArabic-Regular.ttf"] {
         files.push((format!("share/{font}"), std::fs::read(root.join("assets/fonts").join(font))?));
     }
     files.push(("share/typography.txt".to_string(), TYPOGRAPHY_DOCUMENT.as_bytes().to_vec()));
-    let bytes = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
+    let unsigned = tiger_pkg::build(&manifest, &files).map_err(|e| format!("cannot build the package: {e}"))?;
+    let bytes = crate::trust::sign(&unsigned)?;
     let abi = (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR);
     let parsed = tiger_pkg::parse(&bytes, abi).map_err(|e| format!("the package fails validation: {e}"))?;
     let out = util::build_dir().join("text-package");

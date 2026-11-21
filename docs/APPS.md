@@ -18,10 +18,11 @@ An application arrives as a `.tapp` package.
   **Uninstall**, then **Confirm**. An application's saved data in `/home/tiger/AppData/<id>/` is kept unless you tick
   the box (or use `--purge`).
 
-**Packages are unsigned.** The window says so. A checksum proves a package is intact, not who made it, and the
-publisher name is whatever the author typed. Installed applications run with no special privileges whatever they ask
-for: they cannot launch or kill other programs, change desktop settings or power off the machine. Only install
-packages you trust.
+**Packages are signed, and only trusted publishers install.** The window shows which trusted key signed the
+package. A checksum proves a package is intact; the signature is what identifies the publisher. The trusted keys
+are listed in `/etc/trusted-publishers` in the read-only image, so only the image builder decides who is trusted
+(see [PACKAGE_TRUST.md](PACKAGE_TRUST.md)). Installed applications run with no special privileges whatever they
+ask for: they cannot launch or kill other programs, change desktop settings or power off the machine.
 
 ## How installation works (and what it guarantees)
 
@@ -42,6 +43,9 @@ is an installed application exactly when it contains a valid `manifest`, which t
 
 The guarantees are tested with failure injection (every possible step of an install and an upgrade failing, with the
 old version required to survive) and with real corrupt, truncated, non-ELF and privileged packages in a booted guest.
+Package trust is tested the same way: an unsigned package, one signed by an untrusted key, a correctly signed package
+whose manifest byte was changed after signing, and a package whose dependency is absent are all refused by the running
+system, with the refusal reason shown to the user ([PACKAGE_TRUST.md](PACKAGE_TRUST.md)).
 
 ## For developers
 
@@ -98,7 +102,7 @@ These are capabilities and installed applications cannot be granted any; a manif
 | Install from Tiger Files, Terminal commands, Tiger Apps window | WORKING AND GUEST-VERIFIED |
 | Installed apps in the launcher, launch from persistent storage, survive reboot | WORKING AND GUEST-VERIFIED |
 | `new-app`, `app-build`, `app-package`, `app-run` | WORKING AND GUEST-VERIFIED |
-| Package signatures, publisher verification, dependency resolution | NOT IMPLEMENTED |
+| Package signatures (ECDSA P-256/SHA-256), trusted-publisher list, dependency metadata and resolution | WORKING; host tests include tampering, wrong key, missing signature, duplicate entries and dependency failures; `cargo xtask apps` exercises the refusals in a guest |
 | Per-app capabilities, permission prompts | NOT IMPLEMENTED (installed apps get none) |
 | Dock pins for installed apps (`/home/tiger/.dock-pins`, survive reboot) | WORKING AND GUEST-VERIFIED (`cargo xtask apps`, `productivity`) |
 | Desktop icons for installed apps | NOT IMPLEMENTED (launcher and dock only) |
