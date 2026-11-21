@@ -14,7 +14,78 @@
 #include <tiger/tiger.h>
 #include <unistd.h>
 
+#include "lock.h"
+
 #define SYS(n, a, b, c, d) tiger_syscall((n), (long)(a), (long)(b), (long)(c), (long)(d))
+
+/* TigerOS descriptors do not carry an inode. Keep the pathname that opened
+ * each descriptor so fstat can use the same stable path identity as stat.
+ * This is deliberately bounded to the ABI's descriptor limit and is only a
+ * metadata aid; closing the descriptor releases its copy. */
+#define TRACKED_FDS 128
+static char *fd_paths[TRACKED_FDS];
+static __lock_t fd_paths_lock;
+
+static void remember_fd_path(int fd, const char *path)
+{
+    if (fd < 0 || fd >= TRACKED_FDS || !path) {
+        return;
+    }
+    size_t length = strlen(path) + 1;
+    char *copy = malloc(length);
+    if (!copy) {
+        return;
+    }
+    memcpy(copy, path, length);
+    __lock(&fd_paths_lock);
+    char *old = fd_paths[fd];
+    fd_paths[fd] = copy;
+    __unlock(&fd_paths_lock);
+    free(old);
+}
+
+static void forget_fd_path(int fd)
+{
+    if (fd < 0 || fd >= TRACKED_FDS) {
+        return;
+    }
+    __lock(&fd_paths_lock);
+    char *old = fd_paths[fd];
+    fd_paths[fd] = NULL;
+    __unlock(&fd_paths_lock);
+    free(old);
+}
+
+/* Copies the tracked path without handing the caller a pointer that close()
+ * could free concurrently. Returns 1 when a path was copied. */
+static int copy_fd_path(int fd, char *buffer, size_t capacity)
+{
+    if (fd < 0 || fd >= TRACKED_FDS || !buffer || capacity == 0) {
+        return 0;
+    }
+    __lock(&fd_paths_lock);
+    const char *path = fd_paths[fd];
+    size_t length = path ? strlen(path) + 1 : 0;
+    int copied = path && length <= capacity;
+    if (copied) {
+        memcpy(buffer, path, length);
+    }
+    __unlock(&fd_paths_lock);
+    return copied;
+}
+
+static void duplicate_fd_path(int old, int new)
+{
+    if (old < 0 || old >= TRACKED_FDS || new < 0 || new >= TRACKED_FDS || old == new) {
+        return;
+    }
+    __lock(&fd_paths_lock);
+    char *copy = fd_paths[old] ? strdup(fd_paths[old]) : NULL;
+    char *old_path = fd_paths[new];
+    fd_paths[new] = copy;
+    __unlock(&fd_paths_lock);
+    free(old_path);
+}
 
 ssize_t read(int fd, void *buffer, size_t count)
 {
@@ -28,7 +99,11 @@ ssize_t write(int fd, const void *buffer, size_t count)
 
 int close(int fd)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_CLOSE, fd, 0, 0, 0));
+    int result = (int)__tiger_result(SYS(TIGER_SYS_CLOSE, fd, 0, 0, 0));
+    if (result == 0) {
+        forget_fd_path(fd);
+    }
+    return result;
 }
 
 off_t lseek(int fd, off_t offset, int whence)
@@ -38,12 +113,20 @@ off_t lseek(int fd, off_t offset, int whence)
 
 int dup(int fd)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_DUP, fd, 0, 0, 0));
+    int result = (int)__tiger_result(SYS(TIGER_SYS_DUP, fd, 0, 0, 0));
+    if (result >= 0) {
+        duplicate_fd_path(fd, result);
+    }
+    return result;
 }
 
 int dup2(int old, int new)
 {
-    return (int)__tiger_result(SYS(TIGER_SYS_DUP2, old, new, 0, 0));
+    int result = (int)__tiger_result(SYS(TIGER_SYS_DUP2, old, new, 0, 0));
+    if (result >= 0) {
+        duplicate_fd_path(old, new);
+    }
+    return result;
 }
 
 int pipe(int fds[2])
@@ -59,7 +142,11 @@ int open(const char *path, int flags, ...)
         errno = EOPNOTSUPP;
         return -1;
     }
-    return (int)__tiger_result(SYS(TIGER_SYS_OPEN, path, strlen(path), flags, 0));
+    int result = (int)__tiger_result(SYS(TIGER_SYS_OPEN, path, strlen(path), flags, 0));
+    if (result >= 0) {
+        remember_fd_path(result, path);
+    }
+    return result;
 }
 
 int creat(const char *path, mode_t mode)
@@ -86,7 +173,11 @@ int fcntl(int fd, int command, ...)
         argument = va_arg(arguments, int);
         va_end(arguments);
     }
-    return (int)__tiger_result(SYS(TIGER_SYS_FCNTL, fd, command, argument, 0));
+    int result = (int)__tiger_result(SYS(TIGER_SYS_FCNTL, fd, command, argument, 0));
+    if (command == F_DUPFD && result >= 0) {
+        duplicate_fd_path(fd, result);
+    }
+    return result;
 }
 
 int isatty(int fd)
@@ -102,9 +193,28 @@ int isatty(int fd)
     return 1;
 }
 
-static void fill_stat(struct stat *result, const struct tiger_file_info *info)
+/* The TigerOS VFS has no inode numbers. SQLite keys its in-process lock
+ * table by (st_dev, st_ino), so leaving both zero makes every database file
+ * appear to be the same inode and serializes unrelated databases against each
+ * other. A stable hash of the absolute path gives each path a distinct
+ * identity for the lifetime of the VFS namespace. */
+static ino_t path_inode(const char *path)
+{
+    unsigned long long hash = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        hash ^= *p;
+        hash *= 1099511628211ULL;
+    }
+    return (ino_t)(hash ? hash : 1);
+}
+
+static void fill_stat(struct stat *result, const struct tiger_file_info *info, const char *path)
 {
     memset(result, 0, sizeof *result);
+    if (path) {
+        result->st_dev = 1;
+        result->st_ino = path_inode(path);
+    }
     result->st_size = (off_t)info->size;
     result->st_nlink = 1;
     result->st_blksize = 4096;
@@ -132,7 +242,7 @@ int stat(const char *path, struct stat *result)
     if (__tiger_result(SYS(TIGER_SYS_STAT_25, path, strlen(path), &info, sizeof info)) < 0) {
         return -1;
     }
-    fill_stat(result, &info);
+    fill_stat(result, &info, path);
     return 0;
 }
 
@@ -147,7 +257,8 @@ int fstat(int fd, struct stat *result)
     if (__tiger_result(SYS(TIGER_SYS_FSTAT, fd, &info, sizeof info, 0)) < 0) {
         return -1;
     }
-    fill_stat(result, &info);
+    char path[4096];
+    fill_stat(result, &info, copy_fd_path(fd, path, sizeof path) ? path : NULL);
     return 0;
 }
 
