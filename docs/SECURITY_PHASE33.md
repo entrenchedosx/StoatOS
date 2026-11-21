@@ -17,7 +17,7 @@ the remaining gaps rather than claiming a complete security certification.
 | Attacker | Capability assumed | Security guarantee targeted | Explicitly not guaranteed |
 | --- | --- | --- | --- |
 | **A — malicious user application** | Arbitrary Ring 3 code, all public syscalls, its own memory and descriptors | Cannot read/write kernel mappings, cannot execute NX/user memory from Ring 0, cannot forge a capability, cannot exceed its frame/thread/process budget, faults are contained to its process | Cannot stop a kernel bug that independently corrupts memory; no microarchitectural side-channel isolation |
-| **B — compromised browser content process** | Controls a restricted process, may fork, use brokered descriptors and its own root | Path, spawn/exec, signal, shared-memory-name and AF_UNIX-name confinement; finite frame/thread quota; fork fan-out is bounded by a shared tree budget; no authority is gained by executable name or PID | A kernel sandbox bug, a passed descriptor with broader rights than intended, or a broker that deliberately grants excess authority |
+| **B — compromised browser content process** | Controls a restricted process, may fork, use brokered descriptors and its own root | Path, spawn/exec, signal, shared-memory-name and AF_UNIX-name confinement; finite frame/thread quota; fork fan-out is bounded by a shared tree budget; no ambient AF_INET socket creation, so network access requires an explicitly passed descriptor; no authority is gained by executable name or PID | A kernel sandbox bug, a passed descriptor with broader rights than intended, or a broker that deliberately grants excess authority |
 | **C — malicious file** | A crafted ELF, font, image, package or script given to a legitimate application | ELF loader validation, W^X, font/parser bounds, refusal of malformed images; no unsigned package becomes trusted | Full parser correctness; no package signature verification exists yet |
 | **D — network adversary** | Malformed/forged packets, connection sequences, DNS replies, hostile TLS peers | Bounded parsers, DNS transaction/question matching, listener queues, fault containment; TLS/certificate claims remain blocked by the unfinished NSS/TLS work | No authenticated TLS/HTTPS guarantee from Phase 33; no off-path Internet-scale validation |
 | **E — malicious package** | A crafted `.tapp`/manifest/payload, or an attempt to overwrite trusted files | Transactional install/rollback and the `/home`+`/tmp` write policy; installed apps receive no capabilities | No publisher signatures, trusted update keys, measured boot or rollback protection |
@@ -38,13 +38,13 @@ tree limits are not a substitute for a global scheduler policy.
 | Filesystem | path lookup, open, create, rename, unlink | Normalisation, `/home`+`/tmp` write policy, sandbox root, descriptor passing for brokered access | No per-file users/permissions; no package signature trust |
 | IPC | pipes, AF_UNIX, `SCM_RIGHTS`, shared memory, eventfd/epoll | Descriptor ownership/lifetime, sandbox socket namespace, shared-object namespace | No general handle-rights broker or syscall policy |
 | GUI | window handles, shared surfaces, input | Kernel-owned handles, ownership checks, shared-surface refcount/flip protocol, NX surfaces | Compositor/client SMP validation remains limited; CPU-0 pinning retained |
-| Network | virtio-net, TCP/UDP, DNS, listeners, future TLS | Bounded packet parsing, DNS nonce/question checks, queue limits, fault containment | No verified TLS/HTTPS path; NSS certificate DB/TLS is unfinished |
+| Network | virtio-net, TCP/UDP, DNS, listeners, future TLS | Bounded packet parsing, DNS nonce/question checks, queue limits, fault containment; restricted processes cannot create AF_INET sockets and must use a broker-passed descriptor | No verified TLS/HTTPS path; NSS certificate DB/TLS is unfinished; no per-address broker allowlist |
 | Executables/packages | ELF parser, interpreter, `.tapp` install | Loader validation, W^X, transactional installation | No stack canaries in the C toolchain, no package signatures |
 | Boot | Limine, kernel image, initramfs | Kernel image section permissions, NX/W^X, 128 MiB product boot guard | No Secure Boot, signed kernel/initramfs, measured boot or rollback protection |
 
 ## Findings and changes
 
-### TIG-SEC-044 — SMEP and SMAP were never enabled (HIGH, FIXED)
+### TIG-SEC-047 — SMEP and SMAP were never enabled (HIGH, FIXED)
 
 **Evidence.** Both the BSP setup in `process::init` and the AP setup in
 `arch::cpu::init_ap_fpu` programmed CR4 with only OSFXSR/OSXMMEXCPT (and cleared
@@ -79,7 +79,7 @@ copies.
   behaviour itself is architectural and remains **IMPLEMENTED BUT UNVERIFIED**
   as a negative control.
 
-### TIG-SEC-045 — a restricted process could multiply its frame quota by forking (MEDIUM, FIXED)
+### TIG-SEC-048 — a restricted process could multiply its frame quota by forking (MEDIUM, FIXED)
 
 **Evidence.** The sandbox policy gave every restricted leader a finite
 `frame_limit`, but `fork_copy` copied the quota into each child. A content
@@ -101,13 +101,46 @@ unbounded number of allowances.
 - The hostile `ff-sandbox` suite now creates three live children, attempts a
   fourth fork, and requires `EAGAIN`; it also releases children through pipes
   and reaps them. `TIGEROS_QEMU_CPU=max cargo xtask firefox-foundation --tcg
-  --mem 1024` passes **25/25**, with the probe reporting **27 checks** and all
+  --mem 1024` passes **25/25**, with the probe reporting **28 checks** and all
   denials intact.
 - The existing frame-quota, thread-limit, AF_UNIX namespace, shared-memory
   namespace, `SPAWN`/`SPAWNV` and path-escape probes still pass.
 - **Limitation:** a shared byte budget across the whole tree is not yet
   implemented. A four-process tree can still commit up to four independent
   frame quotas.
+
+### TIG-SEC-049 — restricted processes could create raw network sockets (HIGH, FIXED)
+
+**Evidence.** The `SOCKET` system call (73) dispatched every non-`AF_UNIX`
+domain to `net::socket` without consulting the caller's sandbox policy. A
+restricted content process could therefore call
+`socket(AF_INET, SOCK_STREAM, 0)` and obtain a raw IPv4 endpoint, then bind,
+listen, connect, send and receive without a broker or an inherited descriptor.
+That is an ambient exfiltration, C2 and network-scanning capability for
+compromised web content. The new hostile test failed on the old kernel with
+`inet-socket result=6 errno=0`: descriptor 6 was successfully created, and the
+foundation gate reported three failures.
+
+**Fix.** `Policy` now has an explicit `may_use_network` right, default `false`
+for every restricted process. `SOCKET` checks that right before allocating any
+kernel socket state and rejects non-`AF_UNIX` families with `EACCES`. `AF_UNIX`
+remains available for local IPC. A broker can still hand over a deliberately
+authorised socket with `SCM_RIGHTS`; that descriptor remains an explicit
+capability rather than a name-based ambient grant. Trusted processes are
+unaffected.
+
+**Verification.** The pre-fix failure log is preserved as
+`/tmp/ffoundation-prefix-net.log` (and the failed run's evidence directory).
+After the fix, `TIGEROS_QEMU_CPU=max cargo xtask firefox-foundation --tcg
+--mem 1024` passes **25/25**, and the hostile probe reports
+`ff-sandbox: probe checks=28 denials=all`, including the new `inet-socket` denial. The
+same run still passes `unix-inside-ipc`, the broker-handle checks and the
+four-process fork limit.
+
+**Residual limitation.** An inherited or passed socket descriptor retains the
+network authority its sender granted; the kernel does not yet provide
+per-descriptor address/port rights or a per-sandbox network allowlist. Brokers
+must validate the descriptors they pass.
 
 ## Existing protections confirmed
 
@@ -123,7 +156,8 @@ These predate Phase 33 and were not reimplemented:
   the offending process while the kernel and other processes survive.
 - **Sandbox policy**: private root, read-only `/sys` allowlist, no spawn/exec,
   self-only signals, frame/thread quotas, path normalisation, AF_UNIX and
-  shared-memory namespace checks, and explicit brokered descriptors.
+  shared-memory namespace checks, explicit brokered descriptors, and no
+  ambient AF_INET socket creation.
 - **Capability checks** for kill/power/launch/settings; installed applications
   receive no capabilities.
 - **DNS transaction/question validation**, bounded packet parsing and socket
@@ -138,6 +172,7 @@ These predate Phase 33 and were not reimplemented:
 | SMEP | ENFORCED AND GUEST-TESTED (configuration) | CPUID-gated CR4.20; `protections` self-test and `/sys/cpuinfo`; no deliberate SMEP #PF negative control |
 | SMAP | ENFORCED AND GUEST-TESTED (configuration) | CPUID-gated CR4.21; all 67 C tests and 25 foundation checks pass on `-cpu max`; no STAC/CLAC path yet because copies use HHDM |
 | Process-tree fan-out limit | ENFORCED AND GUEST-TESTED | Four-process `TreeBudget`; `ff-sandbox` `tree-fork-limit` |
+| Restricted-process raw network sockets | ENFORCED AND GUEST-TESTED | AF_INET creation returns `EACCES`; AF_UNIX IPC remains available; inherited broker descriptors retain their explicit authority |
 | Tree-wide byte quota | MISSING | Per-process `frame_limit` only; four descendants can each spend it |
 | ASLR | MISSING | PIE image-base bias only; stack, heap, mmap, TLS and interpreter are fixed (`SEC-002` in the compatibility matrix) |
 | Kernel ASLR | MISSING | Kernel linked and loaded at a fixed virtual base; no secure early randomization |
@@ -159,7 +194,7 @@ serially where QEMU is involved.
 | `cargo xtask test` | PASS: host crate and doc tests |
 | `cargo xtask ctest --tcg --mem 1024` (default CPU) | PASS: 67 checks, 0 failures, two boots |
 | `TIGEROS_QEMU_CPU=max cargo xtask ctest --tcg --mem 1024` | PASS: 67 checks, 0 failures, two boots |
-| `TIGEROS_QEMU_CPU=max cargo xtask firefox-foundation --tcg --mem 1024` | PASS: 25 checks, 0 failures; SMEP/SMAP on; sandbox 27 probes |
+| `TIGEROS_QEMU_CPU=max cargo xtask firefox-foundation --tcg --mem 1024` | PASS: 25 checks, 0 failures; SMEP/SMAP on; sandbox 28 probes |
 | `cargo xtask security --tcg --mem 1024` | PASS: host tests, ctest 67/67, and 6/6 hardware/SMP/IOAPIC variants, including `q35-smp2-user` and `q35-smp4-user`; no kernel fault |
 | `cargo xtask smoke02 --tcg --mem 1024` | PASS: 150/150 |
 | `cargo xtask apps --tcg --mem 512` | PASS: 53/53, including install/reboot persistence |

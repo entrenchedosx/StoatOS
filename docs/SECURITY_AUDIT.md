@@ -62,6 +62,9 @@ actually reproduced against the defective code.
 | TIG-SEC-027 | MEDIUM | GUI surface remap TLB invalidation | CONFIRMED CROSS-CPU DEFECT, FIXED; C suite; no live cross-CPU fixture |
 | TIG-SEC-028 | MEDIUM | Kernel worker stack retirement vs. parked state | CONFIRMED LIFETIME DEFECT, FIXED; boot self-test and C suite |
 | TIG-SEC-029 | HIGH (latent) | Deferred frame release before TLB barrier | CONFIRMED RECLAMATION ORDERING DEFECT, FIXED; C suite and SMP matrix; no deterministic stale-access reproducer |
+| TIG-SEC-047 | HIGH | Kernel SMEP/SMAP configuration | FIXED; CPUID-gated CR4 bits, boot assertion, maximum-CPU guest suite; no deliberate #PF negative control |
+| TIG-SEC-048 | MEDIUM | Sandbox frame-quota fork amplification | FIXED; shared four-process tree budget and hostile fourth-fork regression |
+| TIG-SEC-049 | HIGH | Restricted-process raw network sockets | CONFIRMED AMBIENT-AUTHORITY DEFECT, FIXED; fails-first guest regression, broker descriptors retained |
 
 ### TIG-SEC-001 — address space freed while a CPU may still use it
 
@@ -1832,7 +1835,7 @@ Phase 33 starts at `3e1bae3` with the unfinished Phase 32 NSS work left in the
 tree. The full threat model, attack-surface matrix, limitations and command
 record are in [SECURITY_PHASE33.md](SECURITY_PHASE33.md).
 
-**TIG-SEC-044 (HIGH, fixed).** The BSP and AP CR4 setup never enabled SMEP or
+**TIG-SEC-047 (HIGH, fixed).** The BSP and AP CR4 setup never enabled SMEP or
 SMAP, and CPUID leaf 7 was not read. `arch::cpu` now detects both features and
 sets CR4 bits 20/21 only when supported; every AP applies the same bits before
 accepting user tasks. The boot self-test asserts the live CR4 value, `/sys/cpuinfo`
@@ -1842,14 +1845,26 @@ pass on both the default and SMEP/SMAP-capable CPU models. The project has not
 yet added a deliberate Ring 0 user-page fault-injection test, so the fault
 behaviour is architectural evidence rather than a reproduced negative control.
 
-**TIG-SEC-045 (MEDIUM, fixed).** A restricted process could fork and give every
+**TIG-SEC-048 (MEDIUM, fixed).** A restricted process could fork and give every
 child a fresh per-process frame quota. Each policy now owns a shared four-process
 `TreeBudget`; `fork` reserves before copying the address space, a drop guard
 refunds every failure path, and the leader's slot is released once when the group
 ends. `ff-sandbox` creates three live children and requires the fourth fork to
-fail with `EAGAIN` (27 probe checks, all denials intact). This is a **process
+fail with `EAGAIN` (28 probe checks after the Phase 33 network denial, all denials intact). This is a **process
 count** budget, not a shared byte quota: four descendants can each still spend
 their own frame allowance.
+
+**TIG-SEC-049 (HIGH, fixed).** The `SOCKET` syscall dispatched every
+non-`AF_UNIX` domain to the network stack without consulting the sandbox
+policy. Every restricted content process therefore had ambient authority to
+create raw IPv4 sockets, bind/listen, connect and exfiltrate or scan the
+network. `Policy` now carries a default-false `may_use_network` right; `SOCKET`
+returns `EACCES` for non-`AF_UNIX` families before allocating kernel socket
+state. `AF_UNIX` IPC remains available, and an explicitly passed `SCM_RIGHTS`
+socket descriptor still works as broker authority. The hostile test fails on
+the pre-fix kernel (`inet-socket result=6 errno=0`, descriptor was created) and
+passes after the fix with 28 probe checks. Inherited socket descriptors and
+per-address rights remain outside the guarantee.
 
 **Still missing:** ASLR/KASLR, compiler stack canaries and RELRO, package
 signatures, Secure Boot/measured boot, a syscall allowlist, a shared tree byte
