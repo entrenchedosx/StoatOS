@@ -63,7 +63,8 @@ fn package(dir: &Path, name: &str, id: &str, version: &str, mib: usize, seed: u6
     set_manifest(&project, "version", version)?;
     std::fs::create_dir_all(project.join("assets"))?;
     std::fs::write(project.join("assets/blob.bin"), blob(mib, seed))?;
-    Ok(std::fs::read(crate::sdk::package_project(&project, false)?)?)
+    let bytes = std::fs::read(crate::sdk::package_project(&project, false)?)?;
+    crate::trust::sign(&bytes)
 }
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
@@ -76,6 +77,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
         (format!("{PACKAGES}/huge.tapp"), package(&dir, "app-huge", "org.example.app-huge", "0.1.0", 9, 13)?),
         (format!("{PACKAGES}/b.tapp"), package(&dir, "app-b", "org.example.app-b", "0.1.0", 3, 14)?),
         (format!("{PACKAGES}/c.tapp"), package(&dir, "app-c", "org.example.app-c", "0.1.0", 3, 15)?),
+        crate::trust::resource(),
     ];
     // These fixtures are large on purpose and the guest boots with 512 MiB.
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);

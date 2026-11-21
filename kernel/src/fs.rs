@@ -194,6 +194,31 @@ pub fn with<R>(f: impl FnOnce(&mut Vfs) -> R) -> R {
 /// Reads through the page cache when the file is already cached. A cache miss
 /// goes straight to the filesystem; ordinary reads do not populate the cache,
 /// so executables and one-shot files do not consume cache frames.
+/// The publishers whose signatures the package installer accepts, read from the
+/// initramfs trust file. An absent, unreadable or malformed file trusts nobody:
+/// installation then refuses every package instead of silently weakening the
+/// policy. Computed outside [`with`], so callers must not hold the VFS lock.
+pub fn trusted_publishers() -> tiger_pkg::TrustedPublishers {
+    let bytes = match with(|vfs| vfs.read_file(tiger_pkg::TRUST_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            crate::log::warn!("pkg", "no trusted publishers ({}: {error}); package installation is disabled", tiger_pkg::TRUST_FILE);
+            return tiger_pkg::TrustedPublishers::new();
+        }
+    };
+    let parsed = core::str::from_utf8(&bytes).map_err(|_| String::from("not UTF-8")).and_then(tiger_pkg::TrustedPublishers::parse);
+    match parsed {
+        Ok(trust) => {
+            crate::log::info!("pkg", "trusted publishers: {}", trust.len());
+            trust
+        }
+        Err(error) => {
+            crate::log::error!("pkg", "{} is invalid ({error}); package installation is disabled", tiger_pkg::TRUST_FILE);
+            tiger_pkg::TrustedPublishers::new()
+        }
+    }
+}
+
 pub fn read_at(path: &str, output: &mut [u8], offset: u64) -> tiger_vfs::Result<usize> {
     if let Some(id) = page_cache::id_for_path(path)
         && let Some(count) = page_cache::read(id, output, offset)

@@ -30,6 +30,15 @@ fn tapp_name(version: &str) -> String {
     format!("hello-{version}.tapp")
 }
 
+/// Recomputes a package's trailing checksum after a test alters its bytes, so
+/// the fixture reaches the signature check instead of being refused as damaged.
+fn retrail(bytes: &mut [u8]) {
+    use sha2::{Digest, Sha256};
+    let len = bytes.len();
+    let digest = Sha256::digest(&bytes[..len - 32]);
+    bytes[len - 32..].copy_from_slice(&digest);
+}
+
 fn set_manifest_version(project: &Path, version: &str) -> Result<()> {
     let path = project.join("tapp.manifest");
     let text = std::fs::read_to_string(&path)?;
@@ -48,12 +57,22 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
     let mut resources: Vec<(String, Vec<u8>)> = Vec::new();
     let mut add = |path: String, bytes: Vec<u8>| resources.push((path, bytes));
     let v1 = crate::sdk::package_project(&project, release)?;
-    let v1_bytes = std::fs::read(&v1)?;
+    let unsigned = std::fs::read(&v1)?;
+    let v1_bytes = crate::trust::sign(&unsigned)?;
     add(format!("{PACKAGES}/{}", tapp_name("0.1.0")), v1_bytes.clone());
     add(format!("{GUI_PACKAGES}/hello-gui.tapp"), v1_bytes.clone());
     set_manifest_version(&project, "0.2.0")?;
     let v2 = crate::sdk::package_project(&project, release)?;
-    add(format!("{PACKAGES}/{}", tapp_name("0.2.0")), std::fs::read(&v2)?);
+    add(format!("{PACKAGES}/{}", tapp_name("0.2.0")), crate::trust::sign(&std::fs::read(&v2)?)?);
+    // Trust negative fixtures: nothing signed, signed by a key this image does
+    // not trust, and altered after signing (with the checksum recomputed).
+    add(format!("{PACKAGES}/unsigned.tapp"), unsigned);
+    add(format!("{PACKAGES}/foreign.tapp"), crate::trust::sign_with(&std::fs::read(&v1)?, &crate::trust::foreign_key())?);
+    let mut tampered = v1_bytes.clone();
+    let at = tampered.windows(5).position(|window| window == b"0.1.0").ok_or("the version string is not in the package")?;
+    tampered[at + 4] = b'1';
+    retrail(&mut tampered);
+    add(format!("{PACKAGES}/tampered.tapp"), tampered);
     // Broken packages, each wrong in a different way.
     let mut corrupt = v1_bytes.clone();
     let middle = corrupt.len() / 2;
@@ -79,7 +98,17 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
         exec: "bin/bad".to_string(),
         min_abi: (1, 12),
         capabilities,
+        depends: Vec::new(),
     };
+    let mut dependent_manifest = parsed.manifest.clone();
+    dependent_manifest.id = "org.example.needs-base".to_string();
+    dependent_manifest.name = "Needs Base".to_string();
+    dependent_manifest.depends = vec!["org.example.base".to_string()];
+    let dependent_files: Vec<(String, Vec<u8>)> = parsed.files.iter().map(|file| (file.path.clone(), file.data.to_vec())).collect();
+    add(
+        format!("{PACKAGES}/dependent.tapp"),
+        crate::trust::sign(&tiger_pkg::build(&dependent_manifest, &dependent_files).map_err(|e| e.to_string())?)?,
+    );
     let script = tiger_pkg::build(&manifest(Vec::new()), &[("bin/bad".to_string(), b"#!/bin/sh\necho not an executable\n".to_vec())])?;
     add(format!("{PACKAGES}/notelf.tapp"), script);
     let elf =
@@ -87,6 +116,8 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
     let privileged =
         tiger_pkg::build(&manifest(vec!["settings".to_string()]), &[("bin/bad".to_string(), elf)]).map_err(|e| e.to_string())?;
     add(format!("{PACKAGES}/privileged.tapp"), privileged);
+    // The one publisher this image trusts: the validation key.
+    resources.push(crate::trust::resource());
     let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-apps.img"), &resources)?;
     Ok(Fixtures { image })
 }
@@ -188,6 +219,10 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         ("notelf", "cannot run on TigerOS"),
         ("privileged", "asks for the"),
         ("badicon", "icon is invalid"),
+        ("unsigned", "not signed by any trusted publisher"),
+        ("foreign", "no trusted publisher signed this package"),
+        ("tampered", "no trusted publisher signed this package"),
+        ("dependent", "needs org.example.base"),
     ] {
         type_command(&mut d, terminal, &format!("install {PACKAGES}/{name}.tapp"), &format!("the {name} package is refused: {why}"), why)?;
     }
@@ -286,8 +321,8 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         &mut d,
         terminal,
         &format!("install {PACKAGES}/{}", tapp_name("0.1.0")),
-        "the application can be installed again",
-        &format!("installer: installed {ID} 0.1.0"),
+        "the application can be installed again, and the Terminal names the verified publisher",
+        "signed by TigerOS Test Publisher",
     )?;
     launch_from_search(&mut d, "hello", 1)?;
     let mark = d.mark();
@@ -336,7 +371,7 @@ pub fn run_single(package: PathBuf, id: &str, name: &str, tcg: bool, memory_mib:
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let _lock = util::ValidationLock::acquire()?;
     let file = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
-    let resources = vec![(format!("{PACKAGES}/{file}"), std::fs::read(&package)?)];
+    let resources = vec![(format!("{PACKAGES}/{file}"), crate::trust::sign(&std::fs::read(&package)?)?), crate::trust::resource()];
     let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-app-run.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("app-run");
     let _ = std::fs::remove_dir_all(&evidence);

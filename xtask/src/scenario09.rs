@@ -33,9 +33,10 @@ pub fn prepare(release: bool) -> Result<PathBuf> {
     for (name, template, file) in APPS {
         let project = dir.join(name);
         crate::sdk::generate_with(name, &project, template)?;
-        let package = crate::sdk::package_project(&project, release)?;
-        resources.push((format!("{PACKAGES}/{file}"), std::fs::read(package)?));
+        let package = std::fs::read(crate::sdk::package_project(&project, release)?)?;
+        resources.push((format!("{PACKAGES}/{file}"), crate::trust::sign(&package)?));
     }
+    resources.push(crate::trust::resource());
     resources.push((format!("{PACKAGES}/sample.txt"), sample_text().into_bytes()));
     resources.push((format!("{PACKAGES}/binary.txt"), b"text\0with a NUL byte\n".to_vec()));
     crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-sdk.img"), &resources)
