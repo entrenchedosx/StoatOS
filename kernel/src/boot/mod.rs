@@ -222,6 +222,13 @@ pub struct BootInfo {
     pub rsdp: Option<u64>,
     /// Contents of the `initramfs.tar` boot module, if present.
     pub initramfs: Option<&'static [u8]>,
+    /// A complete installable TigerOS GPT/ESP image carried by the installer
+    /// live medium. Its absence means this boot is not an installation source;
+    /// the installer app reports that instead of inventing a payload. Product
+    /// kernels still receive the field (it is boot metadata) but do not compile
+    /// the installer app that consumes it.
+    #[allow(dead_code)]
+    pub install_image: Option<&'static [u8]>,
     /// Copied out of the bootloader's response so that memory can be reclaimed.
     bootloader_name: FixedString<32>,
     bootloader_version: FixedString<32>,
@@ -283,6 +290,10 @@ pub fn init() -> &'static BootInfo {
     });
 
     let initramfs = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("initramfs.tar")).map(|m| m.data()));
+    #[cfg(feature = "installer-target")]
+    let install_image = MODULES.response().and_then(|resp| resp.modules().find(|m| m.path().ends_with("install.img")).map(|m| m.data()));
+    #[cfg(not(feature = "installer-target"))]
+    let install_image = None;
 
     let firmware = match FIRMWARE_TYPE.response().map(|r| r.firmware_type) {
         Some(0) => FirmwareType::X86Bios,
@@ -295,6 +306,10 @@ pub fn init() -> &'static BootInfo {
     if map.was_truncated() {
         crate::log::warn!("boot", "the memory map has more than {MAX_MEMORY_REGIONS} entries; the excess is ignored");
     }
+    #[cfg(feature = "installer-target")]
+    if let Some(image) = install_image {
+        crate::log::info!("boot", "installation image module present ({} bytes)", image.len());
+    }
 
     let info = BootInfo {
         hhdm_offset: hhdm.offset,
@@ -304,6 +319,7 @@ pub fn init() -> &'static BootInfo {
         kernel_virtual_base: exe.virtual_base,
         rsdp: RSDP.response().map(|r| r.address as u64).filter(|&a| a != 0),
         initramfs,
+        install_image,
         bootloader_name: fixed(BOOTLOADER_INFO.response().map_or("unknown", |r| r.name())),
         bootloader_version: fixed(BOOTLOADER_INFO.response().map_or("", |r| r.version())),
         firmware,

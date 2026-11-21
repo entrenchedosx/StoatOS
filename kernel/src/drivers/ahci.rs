@@ -1,8 +1,10 @@
-//! Bounded read-only AHCI/SATA driver.
+//! Bounded AHCI/SATA driver.
 //!
 //! This is a real command-issuing driver, not a capability probe: it resets the
 //! HBA, starts one implemented SATA port, issues ATA IDENTIFY, builds a command
 //! list/FIS/command table/PRDT in owned DMA memory, and issues READ DMA EXT.
+//! The opt-in `installer-target` build also issues WRITE DMA EXT to a target
+//! that the installer has proved blank; every other build rejects writes.
 //!
 //! The first implementation polls the port's command-issue bit with a bounded
 //! wall-clock deadline. Interrupt delivery is intentionally not claimed: the
@@ -73,6 +75,12 @@ const IS_IFS: u32 = 1 << 27;
 
 const SIG_ATA: u32 = 0x0000_0101;
 
+const ATA_READ_DMA_EXT: u8 = 0x25;
+#[cfg(feature = "installer-target")]
+const ATA_WRITE_DMA_EXT: u8 = 0x35;
+#[cfg(feature = "installer-target")]
+const ATA_FLUSH_CACHE_EXT: u8 = 0xea;
+
 // DMA layout inside one owned 3-page arena.
 const DMA_CMD_LIST: usize = 0x000;
 const DMA_FIS: usize = 0x400;
@@ -90,6 +98,14 @@ static COMMANDS: AtomicU64 = AtomicU64::new(0);
 
 /// Polling-only driver instance kept for diagnostics and future mounting.
 static DRIVE: SpinLock<Option<AhciDisk>> = SpinLock::new("ahci-drive", None);
+
+/// Runs `f` on the probed SATA unit. Only the trusted installer app uses this;
+/// ordinary processes have no block-device capability.
+#[cfg(feature = "installer-target")]
+pub(crate) fn with_drive<R>(f: impl FnOnce(&mut AhciDisk) -> R) -> Option<R> {
+    let mut guard = DRIVE.lock();
+    guard.as_mut().map(f)
+}
 
 fn cfg_read32(bus: u8, slot: u8, function: u8, offset: u8) -> u32 {
     let address = 0x8000_0000 | (u32::from(bus) << 16) | (u32::from(slot) << 11) | (u32::from(function) << 8) | u32::from(offset & !3);
@@ -144,6 +160,10 @@ pub struct AhciDisk {
     logical_sector: u32,
     physical_sector: u32,
     dead: bool,
+    /// Only the installer live image opts in; the installed and product kernels
+    /// keep the SATA path read-only.
+    #[allow(dead_code)]
+    writable: bool,
     _device_claim: PciClaim,
     _bar_claim: PciClaim,
 }
@@ -215,7 +235,7 @@ impl AhciDisk {
         unsafe { core::ptr::write_bytes(self.dma.ptr(0), 0, DMA_PAGES * 4096) }
     }
 
-    fn write_table(&self, command: u8, lba: u64, count: u16, bytes: usize) {
+    fn write_table(&self, command: u8, lba: u64, count: u16, bytes: usize, has_data: bool) {
         let table = self.dma.ptr(DMA_TABLE);
         // SAFETY: the 256-byte command table lies inside the owned arena and
         // is cleared before each command.
@@ -238,15 +258,17 @@ impl AhciDisk {
             write_volatile(table.add(12), count as u8);
             write_volatile(table.add(13), (count >> 8) as u8);
         }
-        let data_address = self.dma.physical().as_u64() + DMA_DATA as u64;
-        let prdt = DMA_TABLE + 0x80;
-        // SAFETY: one PRDT entry is reserved in the 256-byte table; the data
-        // buffer is inside the same owned allocation.
-        unsafe {
-            write_volatile(self.dma.ptr(prdt).cast::<u32>(), data_address as u32);
-            write_volatile(self.dma.ptr(prdt + 4).cast::<u32>(), (data_address >> 32) as u32);
-            write_volatile(self.dma.ptr(prdt + 8).cast::<u32>(), 0);
-            write_volatile(self.dma.ptr(prdt + 12).cast::<u32>(), (bytes.saturating_sub(1) as u32) | (1 << 31));
+        if has_data {
+            let data_address = self.dma.physical().as_u64() + DMA_DATA as u64;
+            let prdt = DMA_TABLE + 0x80;
+            // SAFETY: one PRDT entry is reserved in the 256-byte table; the data
+            // buffer is inside the same owned allocation.
+            unsafe {
+                write_volatile(self.dma.ptr(prdt).cast::<u32>(), data_address as u32);
+                write_volatile(self.dma.ptr(prdt + 4).cast::<u32>(), (data_address >> 32) as u32);
+                write_volatile(self.dma.ptr(prdt + 8).cast::<u32>(), 0);
+                write_volatile(self.dma.ptr(prdt + 12).cast::<u32>(), (bytes.saturating_sub(1) as u32) | (1 << 31));
+            }
         }
         let header = self.dma.ptr(DMA_CMD_LIST);
         // SAFETY: command slot zero is allocated to this synchronous driver and
@@ -298,11 +320,21 @@ impl AhciDisk {
         true
     }
 
-    fn command(&mut self, command: u8, lba: u64, count: u16, bytes: usize) -> Result<()> {
+    fn command(&mut self, command: u8, lba: u64, count: u16, bytes: usize, payload: Option<&[u8]>) -> Result<()> {
         if self.dead {
             return Err(VfsError::Io);
         }
-        if count == 0 || bytes == 0 || bytes > 4096 {
+        let has_data = bytes != 0;
+        if count == 0 && has_data {
+            return Err(VfsError::Io);
+        }
+        if has_data && (bytes > 4096 || payload.is_some_and(|data| data.len() != bytes)) {
+            return Err(VfsError::Io);
+        }
+        if !has_data && payload.is_some() {
+            return Err(VfsError::Io);
+        }
+        if !has_data && count != 0 {
             return Err(VfsError::Io);
         }
         // Do not issue a command while the device is busy or has stale error
@@ -324,7 +356,13 @@ impl AhciDisk {
         self.port.write(PORT_IS, u32::MAX);
         self.port.write(PORT_SERR, u32::MAX);
         self.clear_arena();
-        self.write_table(command, lba, count, bytes);
+        if let Some(data) = payload {
+            // SAFETY: the arena is owned by this driver, no command is in
+            // flight, and the destination is the 4 KiB data window. The
+            // caller's length was checked above.
+            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.dma.ptr(DMA_DATA), data.len()) };
+        }
+        self.write_table(command, lba, count, bytes, has_data);
         self.port.write(PORT_CI, 1);
         COMMANDS.fetch_add(1, Ordering::Relaxed);
 
@@ -334,7 +372,7 @@ impl AhciDisk {
                 break;
             }
             if deadline.expired() {
-                crate::log::error!("ahci", "READ command timed out lba={lba} count={count}; attempting bounded port reset");
+                crate::log::error!("ahci", "command {command:#04x} timed out lba={lba} count={count}; attempting bounded port reset");
                 if !self.recover_port() {
                     return Err(VfsError::Io);
                 }
@@ -354,7 +392,7 @@ impl AhciDisk {
 
     fn identify(&mut self) -> Result<(u64, u32, u32)> {
         let mut sector = [0u8; SECTOR_SIZE];
-        self.command(0xec, 0, 1, SECTOR_SIZE)?;
+        self.command(0xec, 0, 1, SECTOR_SIZE, None)?;
         // SAFETY: the device completed a read into our owned data area.
         unsafe { core::ptr::copy_nonoverlapping(self.dma.ptr(DMA_DATA), sector.as_mut_ptr(), SECTOR_SIZE) };
         let word = |index: usize| u16::from_le_bytes([sector[index * 2], sector[index * 2 + 1]]);
@@ -388,11 +426,23 @@ impl AhciDisk {
         if count == 0 || count > MAX_CHUNK_SECTORS {
             return Err(VfsError::Io);
         }
-        self.command(0x25, sector, count as u16, data.len())?;
+        self.command(ATA_READ_DMA_EXT, sector, count as u16, data.len(), None)?;
         // SAFETY: the command completed without error; the PRDT copied exactly
         // data.len() bytes into the owned data area.
         unsafe { core::ptr::copy_nonoverlapping(self.dma.ptr(DMA_DATA), data.as_mut_ptr(), data.len()) };
         Ok(())
+    }
+
+    #[cfg(feature = "installer-target")]
+    fn write_sector_inner(&mut self, sector: u64, data: &[u8]) -> Result<()> {
+        if !self.writable {
+            return Err(VfsError::Unsupported);
+        }
+        let count = data.len() / SECTOR_SIZE;
+        if count == 0 || count > MAX_CHUNK_SECTORS {
+            return Err(VfsError::Io);
+        }
+        self.command(ATA_WRITE_DMA_EXT, sector, count as u16, data.len(), Some(data))
     }
 }
 
@@ -405,6 +455,12 @@ impl BlockDevice for AhciDisk {
         self.read_sectors(sector, data)
     }
 
+    #[cfg(feature = "installer-target")]
+    fn write_sector(&mut self, sector: u64, data: &[u8; SECTOR_SIZE]) -> Result<()> {
+        self.write_sectors(sector, data)
+    }
+
+    #[cfg(not(feature = "installer-target"))]
     fn write_sector(&mut self, _sector: u64, _data: &[u8; SECTOR_SIZE]) -> Result<()> {
         Err(VfsError::Unsupported)
     }
@@ -417,10 +473,36 @@ impl BlockDevice for AhciDisk {
         Ok(())
     }
 
+    #[cfg(feature = "installer-target")]
+    fn write_sectors(&mut self, sector: u64, data: &[u8]) -> Result<()> {
+        if !self.writable {
+            return Err(VfsError::Unsupported);
+        }
+        if !data.len().is_multiple_of(SECTOR_SIZE)
+            || sector.checked_add((data.len() / SECTOR_SIZE) as u64).is_none_or(|end| end > self.sectors)
+        {
+            return Err(VfsError::Io);
+        }
+        for (index, chunk) in data.chunks(MAX_CHUNK_SECTORS * SECTOR_SIZE).enumerate() {
+            self.write_sector_inner(sector + (index * MAX_CHUNK_SECTORS) as u64, chunk)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "installer-target"))]
     fn write_sectors(&mut self, _sector: u64, _data: &[u8]) -> Result<()> {
         Err(VfsError::Unsupported)
     }
 
+    #[cfg(feature = "installer-target")]
+    fn flush(&mut self) -> Result<()> {
+        if !self.writable {
+            return Err(VfsError::Unsupported);
+        }
+        self.command(ATA_FLUSH_CACHE_EXT, 0, 0, 0, None)
+    }
+
+    #[cfg(not(feature = "installer-target"))]
     fn flush(&mut self) -> Result<()> {
         Err(VfsError::Unsupported)
     }
@@ -490,6 +572,7 @@ fn probe_port(base: u64, index: u8, device_claim: PciClaim, bar_claim: PciClaim)
         logical_sector: 512,
         physical_sector: 512,
         dead: false,
+        writable: cfg!(feature = "installer-target"),
         _device_claim: device_claim,
         _bar_claim: bar_claim,
     };
@@ -515,9 +598,11 @@ fn probe_port(base: u64, index: u8, device_claim: PciClaim, bar_claim: PciClaim)
             disk.sectors = sectors;
             disk.logical_sector = logical;
             disk.physical_sector = physical;
+            let writable = cfg!(feature = "installer-target");
             crate::log::info!(
                 "ahci",
-                "port {index}: SATA disk identified, {sectors} sectors, logical={logical} physical={physical}, read_only=true, completion=polling"
+                "port {index}: SATA disk identified, {sectors} sectors, logical={logical} physical={physical}, read_only={}, writable={writable}, completion=polling",
+                !writable
             );
             crate::installer::inspect_read_only(&mut disk, "sata0");
             Some(disk)
@@ -625,6 +710,7 @@ pub fn init() {
         #[allow(unused_mut)]
         if let Some(mut disk) = probe_controller(device) {
             let address = device.address.location();
+            let writable = cfg!(feature = "installer-target");
             block::register(DeviceInfo {
                 name: String::from("sata0"),
                 controller: String::from("ahci"),
@@ -633,8 +719,8 @@ pub fn init() {
                 sectors: disk.sectors,
                 logical_sector: disk.logical_sector,
                 physical_sector: disk.physical_sector,
-                read_only: true,
-                flushes: false,
+                read_only: !writable,
+                flushes: writable,
                 state: String::from("ready-polling"),
             });
             #[cfg(feature = "ahci-test")]
@@ -642,15 +728,16 @@ pub fn init() {
             crate::sysinfo::record_selftest(
                 "ahci",
                 &format!(
-                    "port={} sectors={} logical={} physical={} read_only=true polling=true",
-                    disk.port.index, disk.sectors, disk.logical_sector, disk.physical_sector
+                    "port={} sectors={} logical={} physical={} read_only={} writable={} polling=true",
+                    disk.port.index, disk.sectors, disk.logical_sector, disk.physical_sector, !writable, writable
                 ),
             );
             crate::log::info!(
                 "ahci",
-                "read-only SATA device ready at {} port {}; commands={} timeouts={} recoveries={}",
+                "SATA device ready at {} port {} writable={}; commands={} timeouts={} recoveries={}",
                 address,
                 disk.port.index,
+                writable,
                 COMMANDS.load(Ordering::Relaxed),
                 TIMEOUTS.load(Ordering::Relaxed),
                 RECOVERIES.load(Ordering::Relaxed)
@@ -689,9 +776,10 @@ fn run_read_test(disk: &mut AhciDisk) {
 /// Diagnostics for `/sys/storage`.
 pub fn stats_text() -> String {
     alloc::format!(
-        "ahci_commands={}\nahci_timeouts={}\nahci_recoveries={}\nahci_completion=polling\nahci_read_only=true\n",
+        "ahci_commands={}\nahci_timeouts={}\nahci_recoveries={}\nahci_completion=polling\nahci_read_only={}\n",
         COMMANDS.load(Ordering::Relaxed),
         TIMEOUTS.load(Ordering::Relaxed),
-        RECOVERIES.load(Ordering::Relaxed)
+        RECOVERIES.load(Ordering::Relaxed),
+        !cfg!(feature = "installer-target")
     )
 }

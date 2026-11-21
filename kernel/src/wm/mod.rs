@@ -352,6 +352,15 @@ impl WindowManager {
 
     /// Creates and focuses a window for `kind`.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>, env: &mut Env) -> WindowId {
+        // The OS installer is a trusted system component: its block-write path
+        // is not a userspace capability and cannot be requested through the GUI
+        // protocol. Open it as a native kernel window regardless of whether the
+        // ordinary applications are running in Ring 3. It exists only in the
+        // installer live medium.
+        #[cfg(feature = "installer-target")]
+        if kind == AppKind::OsInstaller {
+            return self.open_instance(kind, Box::new(crate::apps::os_installer::OsInstaller::new()), kind.default_size(), env);
+        }
         if !cfg!(feature = "legacy-desktop") {
             match crate::process::spawn_app(kind, arg) {
                 Ok(pid) => crate::log::info!("gui", "launch {} pid={pid}; waiting for user window", kind.name()),
