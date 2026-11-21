@@ -36,6 +36,9 @@ fault-test-disk = []
 # hardware gate builds this image for its IOAPIC route variant; production images
 # prefer MSI-X and use INTx only when the device does not offer a usable MSI-X.
 ioapic-intx-test = []
+# Installer live medium only: allow guarded AHCI writes for the trusted
+# graphical OS installer. The installed and product kernels do not enable it.
+installer-target = []
 # Test-only: after AHCI IDENTIFY, read fixed magic sectors from the disposable
 # QEMU SATA fixture and verify bytes, repeats, invalid LBAs and unaligned reads.
 ahci-test = []

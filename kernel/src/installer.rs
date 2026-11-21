@@ -12,6 +12,8 @@ use alloc::vec;
 
 use tiger_util::disk::{parse_gpt_with_sectors, parse_mbr};
 use tiger_vfs::snapshot::BlockDevice;
+#[cfg(feature = "installer-target")]
+use tiger_vfs::{Result, VfsError};
 
 use crate::sync::Once;
 
@@ -101,6 +103,54 @@ fn inspect_device(device: &mut dyn BlockDevice, name: &str) -> (String, String) 
         }
     }
     (plan, summary)
+}
+
+#[cfg(feature = "installer-target")]
+/// The one SATA unit the hardware exposes to the installer. `writable` is a
+/// compile-time property of the boot medium: only the installer live image
+/// enables the AHCI write path. `blank` is measured from the 34-sector primary
+/// and backup GPT windows, so an existing partition table is never overwritten.
+#[cfg(feature = "installer-target")]
+pub struct TargetInfo {
+    pub sectors: u64,
+    pub blank: bool,
+    pub writable: bool,
+}
+
+#[cfg(feature = "installer-target")]
+pub fn target_info() -> Result<TargetInfo> {
+    crate::drivers::ahci::with_drive(|disk| {
+        let sectors = disk.sector_count();
+        let window = 34 * 512;
+        if sectors < 68 {
+            return Err(VfsError::NoSpace);
+        }
+        let mut first = vec![0u8; window];
+        let mut last = vec![0u8; window];
+        disk.read_sectors(0, &mut first)?;
+        disk.read_sectors(sectors - 34, &mut last)?;
+        Ok(TargetInfo {
+            sectors,
+            blank: first.iter().chain(last.iter()).all(|&byte| byte == 0),
+            writable: cfg!(feature = "installer-target"),
+        })
+    })
+    .ok_or(VfsError::Unsupported)?
+}
+
+#[cfg(feature = "installer-target")]
+pub fn read_target(sector: u64, data: &mut [u8]) -> Result<()> {
+    crate::drivers::ahci::with_drive(|disk| disk.read_sectors(sector, data)).ok_or(VfsError::Unsupported)?
+}
+
+#[cfg(feature = "installer-target")]
+pub fn write_target(sector: u64, data: &[u8]) -> Result<()> {
+    crate::drivers::ahci::with_drive(|disk| disk.write_sectors(sector, data)).ok_or(VfsError::Unsupported)?
+}
+
+#[cfg(feature = "installer-target")]
+pub fn flush_target() -> Result<()> {
+    crate::drivers::ahci::with_drive(|disk| disk.flush()).ok_or(VfsError::Unsupported)?
 }
 
 pub fn report_text() -> String {

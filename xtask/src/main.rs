@@ -15,6 +15,7 @@ mod glassmulti;
 mod gui_fault;
 mod hardware;
 mod image;
+mod installer;
 mod jsshell;
 mod limine;
 mod listentest;
@@ -101,6 +102,7 @@ COMMANDS:
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
     glassmulti  Measure one, two, four and eight overlapping glass windows in the real desktop
+    install-test Install TigerOS to a fresh disposable SATA disk, reboot it and verify persistence
     glasscheck  Compare cached and uncached complete frames after real glass invalidation
                 (--fault glass-cache deliberately skips icon invalidation to prove detection)
     lint        Format check plus Clippy on the supported targets (host crates, kernel, userspace)
@@ -278,6 +280,7 @@ fn real_main() -> Result<()> {
             memory_mib: opts.memory_mib.unwrap_or(1024),
             data_mib: opts.data_mib.unwrap_or(128),
         }),
+        "install-test" => installer::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "typography" => typography::run(&typography::Options {
             release: opts.release,
             tcg: opts.tcg,
@@ -763,6 +766,89 @@ pub fn build_image_with_resources(
         disk.len() / (1024 * 1024)
     );
     Ok(path)
+}
+
+/// Builds the two images needed by the graphical installer acceptance gate:
+///
+/// * `build/tigeros-install.img` is the complete installed system (a normal,
+///   non-installer kernel plus the shared initramfs and Limine), and
+/// * `build/tigeros-installer.img` is the live installer medium. Its ESP carries
+///   the installed-system image as a separate Limine module and its kernel is
+///   the only build with the guarded AHCI write path.
+///
+/// The installed image deliberately does **not** contain the installation
+/// payload or enable `installer-target`, so the resulting system has the normal
+/// read-only SATA behaviour.
+pub fn build_installer_images(release: bool, features: &[&str], resolution: Option<(u32, u32)>) -> Result<(PathBuf, PathBuf)> {
+    let apps = build_userspace(release)?;
+    let install_kernel = std::fs::read(build_kernel(release, features)?)?;
+    let mut installer_features: Vec<&str> = features.to_vec();
+    if !installer_features.contains(&"installer-target") {
+        installer_features.push("installer-target");
+    }
+    let installer_kernel = std::fs::read(build_kernel(release, &installer_features)?)?;
+    let efi = limine::bootx64_efi()?;
+    let efi_bytes = std::fs::read(&efi)?;
+    let root = util::repo_root();
+
+    let mut app_bytes: Vec<(String, Vec<u8>)> =
+        apps.iter().map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?))).collect::<Result<_>>()?;
+    for (name, path) in cbuild::demo_programs()? {
+        app_bytes.push((format!("/bin/{name}.elf"), std::fs::read(path)?));
+    }
+    let initramfs = image::build_initramfs(&root.join("assets").join("initramfs"), &app_bytes, &[])?;
+    let conf = framebuffer_config(&std::fs::read_to_string(root.join("boot").join("limine.conf"))?, resolution)?;
+    let install_boot_kernel = image::boot_elf(&install_kernel)?;
+    let installer_boot_kernel = image::boot_elf(&installer_kernel)?;
+
+    let install_esp_size = ESP_SIZE_MIB.max((install_boot_kernel.len() + initramfs.len() + efi_bytes.len()).div_ceil(1024 * 1024) + 16);
+    let install_esp = image::build_esp(
+        &[
+            image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
+            image::EspFile { path: "/EFI/BOOT/limine.conf", data: conf.as_bytes() },
+            image::EspFile { path: "/boot/tigeros.elf", data: &install_boot_kernel },
+            image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
+        ],
+        install_esp_size,
+    )?;
+    let install_disk = image::wrap_gpt(&install_esp)?;
+
+    // The live medium gets the module but the installed system does not. This
+    // is what keeps the installed kernel's SATA path read-only.
+    let module_line = "    module_path: boot():/boot/install.img\n    module_string: install-image\n";
+    let installer_conf = conf.replacen("    module_string: initramfs\n", &format!("    module_string: initramfs\n{module_line}"), 1);
+    if !installer_conf.contains("install.img") {
+        return err("could not add the installation module to limine.conf");
+    }
+    let installer_esp_size =
+        ESP_SIZE_MIB.max((installer_boot_kernel.len() + initramfs.len() + efi_bytes.len() + install_disk.len()).div_ceil(1024 * 1024) + 16);
+    let installer_esp = image::build_esp(
+        &[
+            image::EspFile { path: "/EFI/BOOT/BOOTX64.EFI", data: &efi_bytes },
+            image::EspFile { path: "/EFI/BOOT/limine.conf", data: installer_conf.as_bytes() },
+            image::EspFile { path: "/boot/tigeros.elf", data: &installer_boot_kernel },
+            image::EspFile { path: "/boot/initramfs.tar", data: &initramfs },
+            image::EspFile { path: "/boot/install.img", data: &install_disk },
+        ],
+        installer_esp_size,
+    )?;
+    let installer_disk = image::wrap_gpt(&installer_esp)?;
+
+    let out = util::build_dir();
+    std::fs::create_dir_all(&out)?;
+    let install_path = out.join("tigeros-install.img");
+    let installer_path = out.join("tigeros-installer.img");
+    std::fs::write(&install_path, &install_disk)?;
+    std::fs::write(&installer_path, &installer_disk)?;
+    println!(
+        "installer images: installed {} MiB (kernel {} KiB, initramfs {} KiB), live {} MiB (module {} MiB)",
+        install_disk.len() / (1024 * 1024),
+        install_boot_kernel.len() / 1024,
+        initramfs.len() / 1024,
+        installer_disk.len() / (1024 * 1024),
+        install_disk.len() / (1024 * 1024)
+    );
+    Ok((installer_path, install_path))
 }
 
 /// Userspace uses the same freestanding core but a low-address ELF linker script.

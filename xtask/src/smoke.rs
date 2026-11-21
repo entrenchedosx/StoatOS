@@ -770,6 +770,35 @@ pub fn run_app_package(package: PathBuf, id: &str, name: &str, tcg: bool, memory
     crate::scenario07::run_single(package, id, name, tcg, memory_mib, data_mib, release)
 }
 
+/// Starts a guest with one additional writable SATA image. Used only by the
+/// installer acceptance gate: the image is a freshly-created disposable file,
+/// never a host block device.
+pub(crate) fn boot_guest_with_sata(
+    image: PathBuf,
+    data_image: PathBuf,
+    sata_image: PathBuf,
+    serial: PathBuf,
+    memory_mib: u32,
+    tcg: bool,
+    absolute_pointer: bool,
+) -> Result<Guest> {
+    let _ = std::fs::remove_file(&serial);
+    let config = qemu::Config {
+        network: true,
+        image,
+        data_image,
+        memory_mib,
+        headless: true,
+        accel: if tcg { qemu::Accel::Tcg } else { qemu::Accel::Auto },
+        serial: qemu::Serial::File(serial.clone()),
+        qmp_stdio: true,
+        absolute_pointer,
+    };
+    let mut command = qemu::command_with_storage(&config, None, None, Some(&sata_image), None, false, false)?;
+    let child = command.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
+    Ok(Guest { child, serial, absolute_pointer })
+}
+
 /// Starts a QEMU guest on `image` with `data_image` as its persistent disk,
 /// logging the serial console to `serial`.
 pub(crate) fn boot_guest(
