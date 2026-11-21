@@ -248,6 +248,9 @@ struct Task {
     /// is checked by path lookups, process creation and signalling; there is no
     /// call that removes or widens it.
     sandbox: Option<sandbox::Policy>,
+    /// The process-tree slot held by this leader. It is taken when the group
+    /// ends, so the limit is released once even if exit/signal paths overlap.
+    sandbox_slot: Option<alloc::sync::Arc<sandbox::TreeBudget>>,
     /// The saved trap was rewound to re-execute `int 0x80`; if a signal is
     /// delivered instead, the return path must move past the instruction and
     /// report EINTR.
@@ -312,6 +315,7 @@ impl Task {
             net_deadline: 0,
             signals: signal::SignalState::new(),
             sandbox: None,
+            sandbox_slot: None,
             restart_syscall: false,
         }
     }
@@ -1148,6 +1152,7 @@ impl Scheduler {
             net_deadline: 0,
             signals: signal::SignalState::new(),
             sandbox: None,
+            sandbox_slot: None,
             restart_syscall: false,
         };
         crate::log::info!(
@@ -1172,12 +1177,14 @@ impl Scheduler {
     /// (both run under the scheduler lock).
     fn apply_sandbox(&mut self, pid: u64, policy: sandbox::Policy) -> Result<(), &'static str> {
         let index = self.tasks.iter().position(|t| t.leader && t.pid == pid && t.space.is_some()).ok_or("child disappeared")?;
+        let slot = policy.tree.try_join().ok_or("sandbox process-tree limit")?;
         let limit = policy.frame_limit;
         let root = policy.root.clone();
         if let Some(space) = self.tasks[index].space.as_mut() {
             space.set_frame_quota(limit);
         }
         self.tasks[index].sandbox = Some(policy);
+        self.tasks[index].sandbox_slot = Some(slot.commit());
         self.tasks[index].caps = 0;
         self.tasks[index].app_kind = None;
         self.tasks[index].cwd = root;
@@ -1199,6 +1206,13 @@ impl Scheduler {
         if active >= MAX_PROCESSES {
             return Err(EAGAIN);
         }
+        // Reserve the child's place in its sandbox tree before allocating its
+        // address space or descriptor table. The guard releases the slot on
+        // every later error path; only a successfully inserted task commits it.
+        let tree_slot = match self.tasks[parent].sandbox.as_ref() {
+            Some(policy) => Some(policy.tree.try_join().ok_or(EAGAIN)?),
+            None => None,
+        };
         let slot = self.tasks.iter().position(|t| {
             t.leader
                 && t.pid != 0
@@ -1304,6 +1318,7 @@ impl Scheduler {
             // A forked child of a content process is a content process too:
             // forking must not be an escape from the policy.
             sandbox: self.tasks[parent].sandbox.clone(),
+            sandbox_slot: tree_slot.map(|slot| slot.commit()),
             restart_syscall: false,
         };
         let index = match slot {
@@ -1597,6 +1612,13 @@ impl Scheduler {
         if self.tasks[leader].space.is_none() {
             return;
         }
+        // Release the tree slot exactly once. Doing it here, before the
+        // address space is reaped by housekeeping, prevents a dead child from
+        // consuming its parent's fork budget while its pages are being torn
+        // down. The slot is owned by the leader, not by each thread.
+        if let Some(slot) = self.tasks[leader].sandbox_slot.take() {
+            slot.leave();
+        }
         // Capture the GUI kind before clearing every group task's authority.
         // `owner_exit_with_status` needs it to remove the exited app's window.
         let kind = self.tasks[leader].app_kind.filter(|_| !self.tasks[leader].had_window);
@@ -1888,6 +1910,13 @@ impl Scheduler {
 pub fn init() {
     use x86_64::registers::model_specific::{Efer, EferFlags, Msr};
     assert!(crate::arch::cpu::info().features.nx && Efer::read().contains(EferFlags::NO_EXECUTE_ENABLE), "userspace requires NX/NXE");
+    // SMEP/SMAP are enabled by `arch::cpu::init` when CPUID reports them. Do not
+    // silently continue with a weaker supervisor configuration if a feature
+    // was detected but the control bit did not stick.
+    let cpu = crate::arch::cpu::info();
+    let cr4 = crate::arch::cpu::cr4();
+    assert!(!cpu.features.smep || cr4 & (1 << 20) != 0, "SMEP detected but CR4.SMEP is clear");
+    assert!(!cpu.features.smap || cr4 & (1 << 21) != 0, "SMAP detected but CR4.SMAP is clear");
     // SAFETY: ABI v1 exclusively uses the checked int80/TSS entry. Disable
     // unused fast entry instructions instead of trusting firmware MSR state.
     unsafe {
@@ -3967,22 +3996,24 @@ pub fn sandbox_text() -> String {
     let Some(s) = SCHEDULER.get().and_then(|s| s.try_lock()) else {
         return "unavailable\n".to_string();
     };
-    let mut text = String::from("PID CLASS ROOT FRAMES LIMIT THREADS\n");
+    let mut text = String::from("PID CLASS ROOT FRAMES LIMIT THREADS TREE\n");
     for task in s.tasks.iter().filter(|t| t.leader && t.space.is_some() && !matches!(t.state, State::Terminated(_))) {
         let space = task.space.as_ref().unwrap();
         match &task.sandbox {
             Some(policy) => {
                 text += &format!(
-                    "{} restricted {} {} {} {} {}\n",
+                    "{} restricted {} {} {} {} {} {}/{}\n",
                     task.pid,
                     policy.root,
                     space.committed_frames(),
                     space.frame_quota(),
                     task.live_threads,
-                    policy.thread_limit
+                    policy.thread_limit,
+                    policy.tree.live(),
+                    policy.tree.limit()
                 )
             }
-            None => text += &format!("{} trusted - {} - {} -\n", task.pid, space.committed_frames(), task.live_threads),
+            None => text += &format!("{} trusted - {} - {} - -\n", task.pid, space.committed_frames(), task.live_threads),
         }
     }
     text

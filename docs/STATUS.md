@@ -13,6 +13,35 @@ accelerator run falls back to TCG because WHPX access is denied (0x80070005) in 
 session; current changes are **not verified on WHPX or physical hardware**.
 [VALIDATION.md](VALIDATION.md) records the exact configurations and evidence.
 
+## Phase 33 Project Fortress I (21 November 2026)
+
+Detailed threat model, attack-surface matrix and limitations:
+[SECURITY_PHASE33.md](SECURITY_PHASE33.md). The phase starts at `3e1bae3` and
+preserves the unfinished Phase 32 NSS work; it does not claim TLS/HTTPS.
+
+| Capability | Status | Evidence / limits |
+| --- | --- | --- |
+| SMEP and SMAP | ENFORCED AND GUEST-TESTED (configuration) | CPUID leaf 7 gates CR4 bits 20/21 on the BSP and every AP; `protections: ok (... SMEP=on SMAP=on CR4=0x300020)`; `kernel-supervisor-protections` in `firefox-foundation` 25/25 on `TIGEROS_QEMU_CPU=max`; no deliberate fault-injection negative control |
+| Sandbox process-tree budget | ENFORCED AND GUEST-TESTED | A shared four-process `TreeBudget`; restricted children inherit it across `fork`; `ff-sandbox` creates three live children and requires the fourth fork to fail `EAGAIN`; 27 hostile probes pass; `/sys/sandbox` exposes live/limit |
+| Kernel memory isolation | ENFORCED AND GUEST-TESTED | Existing NX/W^X/CR0.WP, kernel section permissions, unmapped stack guards and HHDM-only user copies; user/null/NX/write/guard faults remain contained |
+| ASLR / KASLR | MISSING | PIE image-base bias only; fixed stack, heap, mmap, TLS and kernel layout |
+| Stack canaries / RELRO | MISSING | C builds still use `-fno-stack-protector` and `-z norelro`; no `__stack_chk_guard`/`__stack_chk_fail` |
+| Tree-wide byte quota | MISSING | Four-process cap bounds fan-out, but each process still has its own frame allowance |
+| Package signing / Secure Boot | MISSING | Transactional install only; no publisher keys, signed kernel/initramfs or measured boot |
+| TIG-SEC-002 | PARTIALLY ENFORCED | Existing barriers and SMP tests remain; COW/file-backed/concurrent-exit revocation is not fully covered |
+
+Final-tree gates for this phase: `cargo xtask test` PASS; `ctest --tcg --mem
+1024` **67/67** on the default CPU and **67/67** with `TIGEROS_QEMU_CPU=max`;
+`firefox-foundation --tcg --mem 1024` **25/25** with SMEP/SMAP on; `security`
+**PASS** (host tests, `ctest` 67/67 and 6/6 hardware/SMP variants); `smoke02
+--tcg --mem 1024` **150/150**; `apps` **53/53**; `interactions` **114/114**;
+`ux` **135/135**; `gui-fault` **47/47**; `bootlimit` **7/7**. The older `smoke
+--tcg --mem 512` first run reported 71 checks with one harness parsing failure
+(`started PID <n> via ...` has no colon), not a kernel fault. `firefox-runtime`
+was **137/144**: five SQLite transaction checks fail in the pre-existing dirty
+libc inode work (`fstat` has no path, so `st_ino` is zero), not in a Phase 33
+file; it is recorded as a failure, not a pass.
+
 ## Phase 31 Mozilla NSS cryptography (20 November 2026)
 
 | Capability | Status | Evidence / limits |

@@ -1823,6 +1823,35 @@ is not covered by a guest test.
 The linker audit also fixed a latent loader-contract defect: `userspace/linker.ld`
 emitted no `PT_GNU_STACK`, so the requested 512 KiB stack was silently the
 loader's 64 KiB default and a 500 KiB shaping scratch buffer overflowed it. The
-script now declares the segment and the scratch buffer moved to the heap. This
-is a reliability fix, not a privilege change; the loader still enforces its
+script now declares the segment and the scratch buffer moved to the heap. This is a reliability fix, not a privilege change; the loader still enforces its
 W^X and page-alignment checks, and TIG-SEC-002 remains open.
+
+### Phase 33 Project Fortress I — SMEP/SMAP and sandbox tree containment
+
+Phase 33 starts at `3e1bae3` with the unfinished Phase 32 NSS work left in the
+tree. The full threat model, attack-surface matrix, limitations and command
+record are in [SECURITY_PHASE33.md](SECURITY_PHASE33.md).
+
+**TIG-SEC-044 (HIGH, fixed).** The BSP and AP CR4 setup never enabled SMEP or
+SMAP, and CPUID leaf 7 was not read. `arch::cpu` now detects both features and
+sets CR4 bits 20/21 only when supported; every AP applies the same bits before
+accepting user tasks. The boot self-test asserts the live CR4 value, `/sys/cpuinfo`
+reports the actual protections, and `firefox-foundation` 25/25 passes on
+`TIGEROS_QEMU_CPU=max` with `SMEP=on SMAP=on` and `CR4=0x300020`. All 67 C tests
+pass on both the default and SMEP/SMAP-capable CPU models. The project has not
+yet added a deliberate Ring 0 user-page fault-injection test, so the fault
+behaviour is architectural evidence rather than a reproduced negative control.
+
+**TIG-SEC-045 (MEDIUM, fixed).** A restricted process could fork and give every
+child a fresh per-process frame quota. Each policy now owns a shared four-process
+`TreeBudget`; `fork` reserves before copying the address space, a drop guard
+refunds every failure path, and the leader's slot is released once when the group
+ends. `ff-sandbox` creates three live children and requires the fourth fork to
+fail with `EAGAIN` (27 probe checks, all denials intact). This is a **process
+count** budget, not a shared byte quota: four descendants can each still spend
+their own frame allowance.
+
+**Still missing:** ASLR/KASLR, compiler stack canaries and RELRO, package
+signatures, Secure Boot/measured boot, a syscall allowlist, a shared tree byte
+budget, and a complete TIG-SEC-002 cross-CPU revocation proof. The unfinished
+NSS certificate database/TLS work is not claimed as a Phase 33 security result.

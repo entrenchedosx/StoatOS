@@ -25,6 +25,7 @@ use crate::util::{self, Result, err};
 const EXPECTED: &[&str] = &[
     "kernel-kernel-threads",
     "kernel-no-fatal",
+    "kernel-supervisor-protections",
     "sys/sandbox",
     "sys/random",
     "sys/meminfo",

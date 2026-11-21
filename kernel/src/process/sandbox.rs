@@ -23,6 +23,8 @@
 //! access to a service, and they do not let it name a path outside its root.
 
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use tiger_protocol::abi;
 
@@ -34,8 +36,89 @@ pub const MAX_ROOT_BYTES: usize = 200;
 /// files describe the machine, not any other process or any user data.
 const SYSTEM_INFO_ALLOWLIST: [&str; 5] = ["/sys/meminfo", "/sys/random", "/sys/version", "/sys/uptime", "/sys/cpuinfo"];
 
+/// Maximum live processes in one restricted process tree. A content process
+/// may fork (and the child inherits the confinement), but a fork storm cannot
+/// turn one small frame quota into an unbounded number of independent quotas.
+/// The process limit is deliberately small: browser renderers need workers, not
+/// an arbitrary process farm.
+pub const DEFAULT_TREE_PROCESS_LIMIT: u32 = 4;
+
+/// A process-tree reservation. The count belongs to the tree, not to a single
+/// address space, so it survives a fork and is released exactly once when the
+/// process that owns the reservation exits.
+#[derive(Debug)]
+pub struct TreeBudget {
+    live: AtomicU32,
+    limit: u32,
+}
+
+impl TreeBudget {
+    pub fn new(limit: u32) -> Self {
+        Self { live: AtomicU32::new(0), limit: limit.max(1) }
+    }
+
+    /// Reserves one live-process slot, or returns `None` when the tree is at
+    /// its limit. The returned guard releases the slot on drop, which makes
+    /// every early fork failure path safe without a second bookkeeping path.
+    pub fn try_join(self: &Arc<Self>) -> Option<TreeSlot> {
+        let mut current = self.live.load(Ordering::Relaxed);
+        loop {
+            if current >= self.limit {
+                return None;
+            }
+            match self.live.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return Some(TreeSlot(Some(self.clone()))),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    pub fn live(&self) -> u32 {
+        self.live.load(Ordering::Relaxed)
+    }
+
+    pub fn limit(&self) -> u32 {
+        self.limit
+    }
+
+    /// Releases a slot owned by a committed task. Kept public so the
+    /// scheduler can release the leader's slot when its group ends.
+    pub fn leave(&self) {
+        let previous = self.live.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0, "sandbox tree process count underflow");
+    }
+
+    fn release(&self) {
+        self.leave();
+    }
+}
+
+/// A held slot in a [`TreeBudget`]. `commit` transfers ownership to the task
+/// record; dropping without commit releases the slot.
+pub struct TreeSlot(Option<Arc<TreeBudget>>);
+
+impl TreeSlot {
+    pub fn commit(mut self) -> Arc<TreeBudget> {
+        self.0.take().expect("tree slot committed twice")
+    }
+}
+
+impl Drop for TreeSlot {
+    fn drop(&mut self) {
+        if let Some(budget) = self.0.take() {
+            budget.release();
+        }
+    }
+}
+
+impl core::fmt::Debug for TreeSlot {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.debug_struct("TreeSlot").field("held", &self.0.is_some()).finish()
+    }
+}
+
 /// The policy attached to a restricted process leader.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Policy {
     /// Absolute, normalised directory this process is confined to.
     pub root: String,
@@ -50,11 +133,21 @@ pub struct Policy {
     pub may_read_system_info: bool,
     /// Whether the process may create and attach a graphical window.
     pub may_use_window: bool,
+    /// Live-process budget shared by every process in this tree.
+    pub tree: Arc<TreeBudget>,
 }
 
 impl Policy {
     pub fn restricted(root: &str, frame_limit: u64) -> Self {
-        Self { root: root.to_string(), frame_limit, thread_limit: 8, may_spawn: false, may_read_system_info: true, may_use_window: true }
+        Self {
+            root: root.to_string(),
+            frame_limit,
+            thread_limit: 8,
+            may_spawn: false,
+            may_read_system_info: true,
+            may_use_window: true,
+            tree: Arc::new(TreeBudget::new(DEFAULT_TREE_PROCESS_LIMIT)),
+        }
     }
 
     /// Bits of `SandboxInfo::flags` this policy grants.
@@ -173,5 +266,22 @@ mod tests {
         assert_eq!(default_frame_limit(0), 1024);
         assert_eq!(default_frame_limit(1_000_000), 16_384);
         assert_eq!(default_frame_limit(32_768), 4_096);
+    }
+
+    #[test]
+    fn tree_budget_caps_live_processes_and_refunds_exited_slots() {
+        let budget = Arc::new(TreeBudget::new(2));
+        let first = budget.try_join().expect("first process");
+        assert_eq!(budget.live(), 1);
+        let second = budget.try_join().expect("second process");
+        assert_eq!(budget.live(), 2);
+        assert!(budget.try_join().is_none(), "a third process escaped the tree budget");
+        drop(first);
+        assert_eq!(budget.live(), 1);
+        let replacement = budget.try_join().expect("a released slot must be reusable");
+        assert_eq!(budget.live(), 2);
+        drop(second);
+        drop(replacement);
+        assert_eq!(budget.live(), 0);
     }
 }

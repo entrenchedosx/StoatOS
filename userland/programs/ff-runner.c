@@ -218,6 +218,31 @@ static void test_kernel_surfaces(void)
     }
     report("kernel-no-fatal", exceptions && n > 0, "fatal line in /sys/kmsg or log unreadable");
 
+    /* The CPU model used for this suite is expected to offer SMEP/SMAP. The
+     * kernel must report them as enabled, not merely list CPUID support: the
+     * live CR4 value is what prevents Ring 0 from touching user pages without
+     * an explicit supervisor-access window. On a CPU without the features the
+     * report must say "unsupported"; silently claiming enforcement would fail
+     * this check. */
+    char cpu[4096];
+    int cpu_fd = open("/sys/cpuinfo", O_RDONLY);
+    ssize_t cpu_n = cpu_fd >= 0 ? read(cpu_fd, cpu, sizeof cpu - 1) : -1;
+    if (cpu_fd >= 0) {
+        close(cpu_fd);
+    }
+    int supervisor = 0;
+    if (cpu_n > 0) {
+        cpu[cpu_n] = 0;
+        int advertises_smep = strstr(cpu, "smep") != NULL;
+        int advertises_smap = strstr(cpu, "smap") != NULL;
+        int enabled_smep = strstr(cpu, "SMEP=on") != NULL;
+        int enabled_smap = strstr(cpu, "SMAP=on") != NULL;
+        supervisor = (!advertises_smep || enabled_smep) && (!advertises_smap || enabled_smap)
+            && (enabled_smep || strstr(cpu, "SMEP=unsupported") != NULL)
+            && (enabled_smap || strstr(cpu, "SMAP=unsupported") != NULL);
+    }
+    report("kernel-supervisor-protections", supervisor, "/sys/cpuinfo does not show SMEP/SMAP enabled consistently (n=%ld)", (long)cpu_n);
+
     const char *files[] = {"/sys/sandbox", "/sys/random", "/sys/meminfo", "/sys/files", "/sys/selftest"};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         int file = open(files[i], O_RDONLY);

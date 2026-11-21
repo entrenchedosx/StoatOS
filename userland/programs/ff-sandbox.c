@@ -340,6 +340,57 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         failures++;
     }
 
+    /* Fork fan-out is itself a resource. Each child inherits the per-process
+     * frame quota, so without a tree limit a content process could multiply
+     * its allowance by forking. Three live children fit beside this leader;
+     * the fourth fork must fail with EAGAIN rather than create another quota. */
+    {
+        int release[3][2];
+        pid_t held[3] = {0, 0, 0};
+        int opened = 0;
+        for (int i = 0; i < 3; i++) {
+            if (pipe(release[i]) != 0) {
+                break;
+            }
+            opened++;
+            pid_t child = fork();
+            if (child == 0) {
+                close(release[i][1]);
+                char token;
+                (void)read(release[i][0], &token, 1);
+                _exit(0);
+            }
+            close(release[i][0]);
+            if (child < 0) {
+                break;
+            }
+            held[i] = child;
+        }
+        errno = 0;
+        pid_t overflow = opened == 3 && held[2] > 0 ? fork() : -1;
+        int limited = overflow == -1 && errno == EAGAIN;
+        if (limited) {
+            ok("tree-fork-limit");
+        } else {
+            printf("FAIL tree-fork-limit result=%d errno=%d opened=%d\n", (int)overflow, errno, opened);
+            failures++;
+        }
+        if (overflow > 0) {
+            /* Defensive cleanup only; a correct kernel never returns a child. */
+            char token = 'x';
+            (void)write(release[0][1], &token, 1);
+        }
+        for (int i = 0; i < opened; i++) {
+            char token = 'x';
+            (void)write(release[i][1], &token, 1);
+            close(release[i][1]);
+            if (held[i] > 0) {
+                int ignored = 0;
+                (void)waitpid(held[i], &ignored, 0);
+            }
+        }
+    }
+
     printf("PROBE failures=%d checks=%d\n", failures, checks);
     (void)fd;
     return failures == 0 ? 0 : 1;

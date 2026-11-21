@@ -169,7 +169,29 @@ fn kernel_protections() {
     assert!(!paging::is_mapped_in_active_space(stack.guard_base()), "boot stack guard page is mapped");
     assert!(paging::is_mapped_in_active_space(stack.top() - 8), "boot stack unmapped");
     assert!(paging::is_mapped_in_active_space(stack.bottom()), "boot stack bottom unmapped");
-    crate::log::info!("selftest", "protections: ok (W^X sections, stack guard pages)");
+    let cr4 = arch::cpu::cr4();
+    let features = arch::cpu::info().features;
+    if features.smep {
+        assert!(cr4 & (1 << 20) != 0, "SMEP is supported but CR4.SMEP is clear");
+    }
+    if features.smap {
+        assert!(cr4 & (1 << 21) != 0, "SMAP is supported but CR4.SMAP is clear");
+    }
+    crate::log::info!(
+        "selftest",
+        "protections: ok (W^X sections, NX, stack guards, SMEP={} SMAP={} CR4={:#x})",
+        if features.smep { "on" } else { "unsupported" },
+        if features.smap { "on" } else { "unsupported" },
+        cr4
+    );
+    crate::sysinfo::record_selftest(
+        "protections",
+        &alloc::format!(
+            "W^X NX stack-guards SMEP={} SMAP={}",
+            if features.smep { "on" } else { "unsupported" },
+            if features.smap { "on" } else { "unsupported" }
+        ),
+    );
 }
 
 fn kernel_heap() {
