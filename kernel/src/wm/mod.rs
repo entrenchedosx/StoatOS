@@ -1603,7 +1603,12 @@ impl WindowManager {
                 // only the windows above that sample the change are stale.
                 self.invalidate_glass_above(index, changed);
             }
-            if self.windows[index].is_settling() {
+            let settling = self.windows[index].is_settling();
+            // The frame a spring reaches rest on is not settling any more, but
+            // its last snap from near-rest to rest still changes this window's
+            // glass by a least-significant bit. Windows above sampled the
+            // near-rest frame, so they must be invalidated on this frame too.
+            if settling || self.windows[index].settling_last {
                 // A moving, scaling, focusing or lifting window changes the
                 // pixels above it while its springs are alive. Its own body is
                 // keyed by frame and focus, so it does not need a blanket
@@ -1621,6 +1626,7 @@ impl WindowManager {
                 self.damage(extent);
                 self.invalidate_glass_above(index, extent);
             }
+            self.windows[index].settling_last = settling;
         }
         for r in rects {
             self.damage(r);
