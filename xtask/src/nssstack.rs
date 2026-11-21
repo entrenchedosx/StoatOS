@@ -1,15 +1,16 @@
-//! Authentic Mozilla NSS softoken/PKCS#11 and, later, certificate/TLS stack.
+//! Authentic Mozilla NSS softoken, initialization and certificate stack.
 //!
-//! This builds the real NSS 3.28.6 translation units from the checksum-pinned
-//! Firefox 52.9.0esr source tree against TigerOS libc, NSPR and the existing
-//! SQLite port. The softoken module is linked into the executable because NSS's
-//! shared-library loader is not used on TigerOS; the NSC_* entry points, PKCS#11
-//! state machine, database format and cryptography remain Mozilla's code.
+//! The source is the checksum-pinned NSS 3.28.6 tree from Firefox 52.9.0esr.
+//! TigerOS links softoken into the executable instead of loading
+//! `libsoftokn3.so`; `userland/ports/nss/pk11load_static.c` is NSS's own
+//! module loader with only that internal-module branch replaced. Everything
+//! else - PKCS#11, softoken, the SQLite certificate database, PKIX-free
+//! certificate chain verification and libssl later - is Mozilla's code.
 //!
-//! No host build substitutes for guest execution: the resulting ELF is booted
-//! under QEMU and its PKCS#11 session runs in Ring 3.
+//! Every result reported by this harness is produced by a Ring 3 guest.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::cbuild::{self, Compile, Libc, LinkSpec, Toolchain};
@@ -49,8 +50,7 @@ fn verify_provenance() -> Result<()> {
     err(format!("{} is missing; NSS provenance cannot be verified", tarball.display()))
 }
 
-/// The complete freebl set needed by softoken and TLS (excluding the FIPS
-/// self-test and dynamic-loader wrappers, which are not part of this build).
+/// The complete freebl set needed by softoken, certificate verification and TLS.
 const FREEBL: &[&str] = &[
     "lib/freebl/freeblver.c",
     "lib/freebl/sha_fast.c",
@@ -158,6 +158,126 @@ const SOFTOKEN: &[&str] = &[
     "lib/softoken/jpakesftk.c",
 ];
 
+const BASE: &[&str] = &[
+    "lib/base/arena.c",
+    "lib/base/error.c",
+    "lib/base/errorval.c",
+    "lib/base/hashops.c",
+    "lib/base/libc.c",
+    "lib/base/tracker.c",
+    "lib/base/item.c",
+    "lib/base/utf8.c",
+    "lib/base/list.c",
+    "lib/base/hash.c",
+];
+
+const DEV: &[&str] = &["lib/dev/devslot.c", "lib/dev/devtoken.c", "lib/dev/devutil.c", "lib/dev/ckhelper.c"];
+
+const PKI: &[&str] = &[
+    "lib/pki/asymmkey.c",
+    "lib/pki/certificate.c",
+    "lib/pki/cryptocontext.c",
+    "lib/pki/symmkey.c",
+    "lib/pki/trustdomain.c",
+    "lib/pki/tdcache.c",
+    "lib/pki/certdecode.c",
+    "lib/pki/pkistore.c",
+    "lib/pki/pkibase.c",
+    "lib/pki/pki3hack.c",
+];
+
+/// `pk11load.c` is replaced by `userland/ports/nss/pk11load_static.c`.
+const PK11WRAP: &[&str] = &[
+    "lib/pk11wrap/dev3hack.c",
+    "lib/pk11wrap/pk11akey.c",
+    "lib/pk11wrap/pk11auth.c",
+    "lib/pk11wrap/pk11cert.c",
+    "lib/pk11wrap/pk11cxt.c",
+    "lib/pk11wrap/pk11err.c",
+    "lib/pk11wrap/pk11kea.c",
+    "lib/pk11wrap/pk11list.c",
+    "lib/pk11wrap/pk11mech.c",
+    "lib/pk11wrap/pk11merge.c",
+    "lib/pk11wrap/pk11nobj.c",
+    "lib/pk11wrap/pk11obj.c",
+    "lib/pk11wrap/pk11pars.c",
+    "lib/pk11wrap/pk11pbe.c",
+    "lib/pk11wrap/pk11pk12.c",
+    "lib/pk11wrap/pk11pqg.c",
+    "lib/pk11wrap/pk11sdr.c",
+    "lib/pk11wrap/pk11skey.c",
+    "lib/pk11wrap/pk11slot.c",
+    "lib/pk11wrap/pk11util.c",
+];
+
+const CERTDB: &[&str] = &[
+    "lib/certdb/alg1485.c",
+    "lib/certdb/certdb.c",
+    "lib/certdb/certv3.c",
+    "lib/certdb/certxutl.c",
+    "lib/certdb/crl.c",
+    "lib/certdb/genname.c",
+    "lib/certdb/stanpcertdb.c",
+    "lib/certdb/polcyxtn.c",
+    "lib/certdb/secname.c",
+    "lib/certdb/xauthkid.c",
+    "lib/certdb/xbsconst.c",
+    "lib/certdb/xconst.c",
+];
+
+const CRYPTOHI: &[&str] =
+    &["lib/cryptohi/sechash.c", "lib/cryptohi/seckey.c", "lib/cryptohi/secsign.c", "lib/cryptohi/secvfy.c", "lib/cryptohi/dsautil.c"];
+
+const CERTHIGH: &[&str] = &[
+    "lib/certhigh/certhtml.c",
+    "lib/certhigh/certreq.c",
+    "lib/certhigh/crlv2.c",
+    "lib/certhigh/ocsp.c",
+    "lib/certhigh/ocspsig.c",
+    "lib/certhigh/certhigh.c",
+    "lib/certhigh/certvfy.c",
+    "lib/certhigh/certvfypkix.c",
+    "lib/certhigh/xcrldist.c",
+];
+
+/// NSS's genuine TLS protocol implementation. It is linked only into the TLS
+/// guest fixture so the certificate-only tests keep their smaller binary.
+const SSL: &[&str] = &[
+    "lib/ssl/dtlscon.c",
+    "lib/ssl/prelib.c",
+    "lib/ssl/ssl3con.c",
+    "lib/ssl/ssl3gthr.c",
+    "lib/ssl/sslauth.c",
+    "lib/ssl/sslcon.c",
+    "lib/ssl/ssldef.c",
+    "lib/ssl/sslenum.c",
+    "lib/ssl/sslerr.c",
+    "lib/ssl/sslerrstrs.c",
+    "lib/ssl/sslinit.c",
+    "lib/ssl/ssl3ext.c",
+    "lib/ssl/ssl3exthandle.c",
+    "lib/ssl/sslmutex.c",
+    "lib/ssl/unix_err.c",
+    "lib/ssl/sslnonce.c",
+    "lib/ssl/sslreveal.c",
+    "lib/ssl/sslsecur.c",
+    "lib/ssl/sslsnce.c",
+    "lib/ssl/sslsock.c",
+    "lib/ssl/ssltrace.c",
+    "lib/ssl/sslver.c",
+    "lib/ssl/authcert.c",
+    "lib/ssl/cmpcert.c",
+    "lib/ssl/sslinfo.c",
+    "lib/ssl/ssl3ecc.c",
+    "lib/ssl/tls13con.c",
+    "lib/ssl/tls13exthandle.c",
+    "lib/ssl/tls13hkdf.c",
+    "lib/ssl/sslcert.c",
+    "lib/ssl/sslgrp.c",
+];
+
+const NSS_INIT: &[&str] = &["lib/nss/nssinit.c", "lib/nss/nssoptions.c", "lib/nss/nssver.c"];
+
 const PLATFORM: &[&str] = &["userland/ports/nss/tiger_rand.c", "userland/ports/nss/tiger_softoken_glue.c"];
 
 const DEFINES: &[&str] = &[
@@ -169,10 +289,14 @@ const DEFINES: &[&str] = &[
     "MP_API_COMPATIBLE",
     "MP_NO_DEV_ASM",
     "RIJNDAEL_INCLUDE_TABLES",
+    // TigerOS uses NSS's classic certificate-chain verifier, not libpkix.
+    "NSS_DISABLE_LIBPKIX",
     "SHLIB_PREFIX=\"\"",
     "SHLIB_SUFFIX=\"so\"",
     "SHLIB_VERSION=\"3\"",
     "SOFTOKEN_LIB_NAME=\"libsoftokn3.so\"",
+    // softoken's sdb.c tightens a new DB to 0600; TigerOS has no mode bits.
+    "chmod=tiger_chmod",
     "SOFTOKEN_SHLIB_VERSION=\"3\"",
 ];
 
@@ -184,37 +308,11 @@ fn sqlite_source() -> Result<PathBuf> {
     Ok(source)
 }
 
-fn build_objects(toolchain: &Toolchain, name: &str, relative: &[&str], root: &Path, includes: &[PathBuf], defines: &[String], out: &Path) -> Result<Vec<PathBuf>> {
-    let mut objects = Vec::new();
-    for (index, source) in relative.iter().enumerate() {
-        let path = root.join(source);
-        if !path.is_file() {
-            return err(format!("NSS source {source} is missing"));
-        }
-        let object = out.join(format!("{name}-{index:03}.o"));
-        cbuild::compile(
-            toolchain,
-            &Compile { source: &path, object: &object, include_dirs: includes, defines, strict: false },
-        )?;
-        objects.push(object);
-    }
-    Ok(objects)
-}
-
-pub struct Build {
-    pub test: PathBuf,
-}
-
-pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
-    verify_provenance()?;
-    let nss = upstream()?;
-    let (nspr_archive, nspr_source) = crate::nspr::library(toolchain)?;
-    let sqlite = sqlite_source()?;
-    let out = cbuild::output_dir().join("ports/nssstack");
-    let objects = out.join("obj");
-    std::fs::create_dir_all(&objects)?;
-
-    let mut includes = vec![
+fn includes(nss: &Path, nspr: &Path, sqlite: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![
+        // The NSS SSL sources include <syslog.h> on Unix; TigerOS has no
+        // syslog service, so the port supplies its declaration-only header.
+        util::repo_root().join("userland/ports/nss/include"),
         nss.join("lib/softoken"),
         nss.join("lib/softoken/legacydb"),
         nss.join("lib/util"),
@@ -226,33 +324,80 @@ pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
         nss.join("lib/cryptohi"),
         nss.join("lib/certhigh"),
         nss.join("lib/nss"),
+        nss.join("lib/pki"),
+        nss.join("lib/base"),
+        nss.join("lib/dev"),
+        nss.join("lib/pkcs7"),
+        nss.join("lib/smime"),
         nss.join("lib/ssl"),
-        nspr_source.join("pr/include"),
-        nspr_source.join("pr/include/private"),
-        nspr_source.join("lib/ds"),
-        nspr_source.join("lib/libc/include"),
-        sqlite.parent().ok_or("SQLite source has no directory")?.to_path_buf(),
+        nspr.join("pr/include"),
+        nspr.join("pr/include/private"),
+        nspr.join("lib/ds"),
+        nspr.join("lib/libc/include"),
+        sqlite.parent().unwrap_or(sqlite).to_path_buf(),
     ];
-    includes.sort();
-    includes.dedup();
-    let defines: Vec<String> = DEFINES.iter().map(|define| (*define).to_string()).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
 
-    let mut freebl = build_objects(toolchain, "freebl", FREEBL, &nss, &includes, &defines, &objects)?;
-    let mut util_objects = build_objects(toolchain, "util", UTIL, &nss, &includes, &defines, &objects)?;
-    let softoken = build_objects(toolchain, "softoken", SOFTOKEN, &nss, &includes, &defines, &objects)?;
+fn build_objects(
+    toolchain: &Toolchain,
+    name: &str,
+    relative: &[&str],
+    root: &Path,
+    includes: &[PathBuf],
+    defines: &[String],
+    out: &Path,
+) -> Result<Vec<PathBuf>> {
+    let mut objects = Vec::new();
+    for (index, source) in relative.iter().enumerate() {
+        let path = root.join(source);
+        if !path.is_file() {
+            return err(format!("NSS source {source} is missing"));
+        }
+        let object = out.join(format!("{name}-{index:03}.o"));
+        cbuild::compile(toolchain, &Compile { source: &path, object: &object, include_dirs: includes, defines, strict: false })?;
+        objects.push(object);
+    }
+    Ok(objects)
+}
+
+pub struct Build {
+    pub test: PathBuf,
+    objects: Vec<PathBuf>,
+    includes: Vec<PathBuf>,
+    defines: Vec<String>,
+    nspr_archive: PathBuf,
+    objects_dir: PathBuf,
+}
+
+pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
+    verify_provenance()?;
+    let nss = upstream()?;
+    let (nspr_archive, nspr_source) = crate::nspr::library(toolchain)?;
+    let sqlite = sqlite_source()?;
+    let includes = includes(&nss, &nspr_source, &sqlite);
+    let defines: Vec<String> = DEFINES.iter().map(|define| (*define).to_string()).collect();
+    let out = cbuild::output_dir().join("ports/nssstack");
+    let objects_dir = out.join("obj");
+    std::fs::create_dir_all(&objects_dir)?;
+
+    let mut objects = build_objects(toolchain, "freebl", FREEBL, &nss, &includes, &defines, &objects_dir)?;
+    objects.extend(build_objects(toolchain, "util", UTIL, &nss, &includes, &defines, &objects_dir)?);
+    objects.extend(build_objects(toolchain, "softoken", SOFTOKEN, &nss, &includes, &defines, &objects_dir)?);
 
     let repo = util::repo_root();
-    let mut platform = Vec::new();
     for (index, relative) in PLATFORM.iter().enumerate() {
-        let object = objects.join(format!("platform-{index:03}.o"));
+        let object = objects_dir.join(format!("platform-{index:03}.o"));
         cbuild::compile(
             toolchain,
             &Compile { source: &repo.join(relative), object: &object, include_dirs: &includes, defines: &defines, strict: false },
         )?;
-        platform.push(object);
+        objects.push(object);
     }
 
-    let sqlite_object = objects.join("sqlite3.o");
+    let sqlite_object = objects_dir.join("sqlite3.o");
     cbuild::compile(
         toolchain,
         &Compile {
@@ -269,8 +414,9 @@ pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
             strict: false,
         },
     )?;
+    objects.push(sqlite_object);
 
-    let test_object = objects.join("pkcs11test.o");
+    let test_object = objects_dir.join("pkcs11test.o");
     cbuild::compile(
         toolchain,
         &Compile {
@@ -281,62 +427,183 @@ pub fn build(toolchain: &Toolchain, libc: &Libc) -> Result<Build> {
             strict: false,
         },
     )?;
+    let mut link_objects = vec![test_object];
+    link_objects.extend(objects.iter().cloned());
+    link_objects.push(nspr_archive.clone());
+    let test = cbuild::link(toolchain, libc, &LinkSpec { name: "pkcs11test", objects: &link_objects, stack_kib: 512 })?;
+    Ok(Build { test, objects, includes, defines, nspr_archive, objects_dir })
+}
 
-    freebl.extend(util_objects.drain(..));
-    freebl.extend(softoken);
-    freebl.extend(platform);
-    freebl.push(sqlite_object);
-    // Freebl/util/softoken call NSPR for locks, threads, files and errors. The
-    // same NSPR 4.35 archive that runs the networking milestone is linked here.
-    freebl.push(nspr_archive);
-    freebl.insert(0, test_object);
+impl Build {
+    /// Link a guest program against the same authentic softoken/freebl/util
+    /// base. `stack` adds NSS initialization, PKCS#11 wrap, certificate DB and
+    /// chain verification; `extra` are additional source files.
+    fn guest(&self, toolchain: &Toolchain, libc: &Libc, source: &Path, name: &str, stack: bool, tls: bool) -> Result<PathBuf> {
+        let nss = upstream()?;
+        let repo = util::repo_root();
+        let mut objects = Vec::new();
+        if stack {
+            let mut sources = Vec::new();
+            sources.extend_from_slice(BASE);
+            sources.extend_from_slice(DEV);
+            sources.extend_from_slice(PKI);
+            sources.extend_from_slice(PK11WRAP);
+            sources.extend_from_slice(CERTDB);
+            sources.extend_from_slice(CRYPTOHI);
+            sources.extend_from_slice(CERTHIGH);
+            sources.extend_from_slice(NSS_INIT);
+            if tls {
+                sources.extend_from_slice(SSL);
+            }
+            objects.extend(build_objects(toolchain, "stack", &sources, &nss, &self.includes, &self.defines, &self.objects_dir)?);
+            let pk11load = self.objects_dir.join("pk11load-static.o");
+            cbuild::compile(
+                toolchain,
+                &Compile {
+                    source: &repo.join("userland/ports/nss/pk11load_static.c"),
+                    object: &pk11load,
+                    include_dirs: &self.includes,
+                    defines: &self.defines,
+                    strict: false,
+                },
+            )?;
+            objects.push(pk11load);
+        }
 
-    let test = cbuild::link(
-        toolchain,
-        libc,
-        &LinkSpec { name: "pkcs11test", objects: &freebl, stack_kib: 512 },
-    )?;
-    Ok(Build { test })
+        let test_object = self.objects_dir.join(format!("{name}.o"));
+        cbuild::compile(
+            toolchain,
+            &Compile { source, object: &test_object, include_dirs: &self.includes, defines: &self.defines, strict: false },
+        )?;
+        let mut link_objects = vec![test_object];
+        link_objects.extend(objects);
+        link_objects.extend(self.objects.iter().cloned());
+        link_objects.push(self.nspr_archive.clone());
+        cbuild::link(toolchain, libc, &LinkSpec { name, objects: &link_objects, stack_kib: 512 })
+    }
+}
+
+pub enum Mode {
+    Pkcs11,
+    Init,
+    Db,
+    Cert,
+    Tls,
+}
+
+impl Mode {
+    fn needs_network(&self) -> bool {
+        matches!(self, Mode::Tls)
+    }
 }
 
 pub struct Options {
+    pub mode: Mode,
     pub tcg: bool,
     pub memory_mib: u32,
     pub build_only: bool,
+}
+
+/// A deliberately broken TLS peer for the negative handshake path: it accepts
+/// a TCP connection and closes it without a ServerHello. The client must fail
+/// the handshake and must not send the HTTP request.
+fn serve_interrupted(stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
+    use std::net::TcpListener;
+    let listener =
+        TcpListener::bind("127.0.0.1:8447").map_err(|e| format!("cannot bind interrupted TLS fixture on 127.0.0.1:8447: {e}"))?;
+    listener.set_nonblocking(true)?;
+    let stop = stop.clone();
+    std::thread::spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((stream, _)) => drop(stream),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(())
+}
+
+/// A TLS peer that completes the handshake with the valid certificate, reads
+/// the request, then drops the connection without any HTTP response. The client
+/// must report truncation rather than a successful empty response.
+fn serve_abrupt(stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    let fixtures = util::repo_root().join("tests/fixtures/tls");
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(fixtures.join("good.pem"))
+        .map_err(|e| format!("good.pem: {e}"))?
+        .collect::<std::result::Result<_, _>>()?;
+    let key = PrivateKeyDer::from_pem_file(fixtures.join("good.key")).map_err(|e| format!("good.key: {e}"))?;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:8449").map_err(|e| format!("cannot bind abrupt TLS fixture on 127.0.0.1:8449: {e}"))?;
+    listener.set_nonblocking(true)?;
+    let stop = stop.clone();
+    std::thread::spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+                    let config = config.clone();
+                    std::thread::spawn(move || {
+                        let Ok(mut connection) = rustls::ServerConnection::new(config) else { return };
+                        let mut request = [0u8; 4096];
+                        let mut tls = rustls::Stream::new(&mut connection, &mut stream);
+                        let _ = tls.read(&mut request);
+                        // Drop without close_notify or an HTTP response.
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(())
 }
 
 fn read_log(path: &Path) -> String {
     std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
 }
 
-pub fn run(opts: &Options) -> Result<()> {
-    let _lock = util::ValidationLock::acquire()?;
-    let toolchain = Toolchain::find()?;
-    let libc = cbuild::build_libc(&toolchain)?;
-    let build = build(&toolchain, &libc)?;
-    println!("pkcs11test: {} ({} KiB)", build.test.display(), std::fs::metadata(&build.test)?.len() / 1024);
-    if opts.build_only {
-        return Ok(());
-    }
-
-    let programs = vec![("c-pkcs11test".to_string(), build.test.clone())];
-    let startup = vec!["c-pkcs11test".to_string()];
-    // This is a 512 MiB validation image, not the 128 MiB product image: the
-    // statically linked NSS stack is deliberately larger than the product
-    // initramfs budget, and the certificate/TLS fixture needs the room.
+fn run_guest(test: &Path, program: &str, prefix: &str, opts: &Options) -> Result<()> {
+    let programs = vec![(program.to_string(), test.to_path_buf())];
+    let startup = vec![program.to_string()];
+    // Validation image (512 MiB): the statically linked Mozilla stack is
+    // deliberately larger than the 128 MiB product initramfs.
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
-    let image = crate::build_image_with_resources(false, &[], None, &programs, &startup, Some("tigeros-pkcs11.img"), &[])?;
+    let mut resources = Vec::new();
+    if opts.mode.needs_network() {
+        // The TLS fixtures' CAs are trusted only by this disposable test image.
+        let fixtures = util::repo_root().join("tests/fixtures/tls");
+        resources.push(("/etc/ssl/certs/tiger-test-ca.der".to_string(), std::fs::read(fixtures.join("ca.der"))?));
+        resources.push(("/etc/ssl/certs/tiger-test-future-ca.der".to_string(), std::fs::read(fixtures.join("futureca.der"))?));
+    }
+    let image =
+        crate::build_image_with_resources(false, &[], None, &programs, &startup, Some(&format!("tigeros-{prefix}.img")), &resources)?;
 
     let evidence = util::build_dir().join("nssstack");
     std::fs::create_dir_all(&evidence)?;
-    let data = evidence.join("data.img");
+    let data = evidence.join(format!("data-{prefix}.img"));
     let _ = std::fs::remove_file(&data);
     crate::image::ensure_data_image_mib(&data, 128)?;
-    let serial = evidence.join("serial.log");
+    let serial = evidence.join(format!("{prefix}-serial.log"));
     let _ = std::fs::remove_file(&serial);
 
     let config = qemu::Config {
-        network: false,
+        network: opts.mode.needs_network(),
         image,
         data_image: data,
         memory_mib: opts.memory_mib,
@@ -346,30 +613,40 @@ pub fn run(opts: &Options) -> Result<()> {
         qmp_stdio: true,
         absolute_pointer: false,
     };
-    println!("booting TigerOS with native PKCS#11 ({} MiB)...", opts.memory_mib);
+    // The TLS fixture is a genuine host-side TLS server. QEMU user networking
+    // exposes the host loopback as 10.0.2.2, so the guest reaches ordinary TCP
+    // and then lets NSS perform the handshake over it.
+    let tls_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tls_seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    if opts.mode.needs_network() {
+        crate::scenario06::serve_tls(&tls_stop, &tls_seen)?;
+        serve_interrupted(&tls_stop)?;
+        serve_abrupt(&tls_stop)?;
+    }
+    println!("booting TigerOS with {prefix} ({} MiB)...", opts.memory_mib);
     let mut child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
     let started = Instant::now();
     let mut failure = None;
     loop {
         let log = read_log(&serial);
-        if log.contains("pkcs11test: DONE") {
+        if log.contains(&format!("{prefix}: DONE")) {
             break;
         }
         if log.contains("KERNEL EXCEPTION") || log.contains("KERNEL PANIC") {
-            failure = Some(String::from("the kernel failed while the PKCS#11 test ran"));
+            failure = Some(String::from("the kernel failed while the NSS test ran"));
             break;
         }
-        if log.contains("c-pkcs11test status=") {
-            failure = Some(String::from("the PKCS#11 test process exited before printing DONE (a contained fault is in the serial log)"));
+        if log.contains(&format!("{program} status=")) || log.contains(&format!("c-{program} status=")) {
+            failure = Some(String::from("the NSS test process exited before printing DONE (a contained fault is in the serial log)"));
             break;
         }
         if let Some(status) = child.try_wait()? {
-            failure = Some(format!("QEMU exited ({status}) before the PKCS#11 test finished"));
+            failure = Some(format!("QEMU exited ({status}) before the NSS test finished"));
             break;
         }
         if started.elapsed() > Duration::from_secs(300) {
-            failure = Some(String::from("timed out waiting for the PKCS#11 test"));
+            failure = Some(String::from("timed out waiting for the NSS test"));
             break;
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -378,59 +655,61 @@ pub fn run(opts: &Options) -> Result<()> {
     let log = read_log(&serial);
     qmp.quit();
     let _ = child.wait();
+    tls_stop.store(true, std::sync::atomic::Ordering::Relaxed);
 
     let mut report = String::new();
-    for line in log.lines().filter(|line| line.contains("pkcs11test: ")) {
-        if let Some(at) = line.find("pkcs11test: ") {
+    for line in log.lines().filter(|line| line.contains(&format!("{prefix}: "))) {
+        if let Some(at) = line.find(&format!("{prefix}: ")) {
             let text = &line[at..];
             println!("  {text}");
             report.push_str(text);
             report.push('\n');
         }
     }
-    std::fs::write(evidence.join("result.txt"), &report)?;
+    std::fs::write(evidence.join(format!("{prefix}-result.txt")), &report)?;
     if let Some(failure) = failure {
         return err(format!("{failure}; serial log: {}", serial.display()));
     }
-    let summary = log.lines().find(|line| line.contains("pkcs11test: SUMMARY")).unwrap_or("no summary line").to_string();
+    let summary = log.lines().find(|line| line.contains(&format!("{prefix}: SUMMARY"))).unwrap_or("no summary line").to_string();
     if !summary.ends_with("fail=0") {
-        return err(format!("the guest PKCS#11 test reported failures ({summary}); serial log: {}", serial.display()));
+        return err(format!("the guest NSS test reported failures ({summary}); serial log: {}", serial.display()));
     }
     println!("{summary}");
     println!("evidence: {}", evidence.display());
     Ok(())
 }
 
-/// Exposed for the future certificate/TLS stages: compile one C file with the
-/// same NSS include set used by the softoken build.
-pub fn compile_guest(toolchain: &Toolchain, libc: &Libc, source: &Path, name: &str, extra: &[PathBuf]) -> Result<PathBuf> {
-    let nss = upstream()?;
-    let (_, nspr_source) = crate::nspr::library(toolchain)?;
-    let sqlite = sqlite_source()?;
-    let out = cbuild::output_dir().join("ports/nssstack");
-    std::fs::create_dir_all(&out)?;
-    let includes = vec![
-        nss.join("lib/softoken"),
-        nss.join("lib/util"),
-        nss.join("lib/freebl"),
-        nss.join("lib/freebl/ecl"),
-        nss.join("lib/freebl/mpi"),
-        nss.join("lib/certdb"),
-        nss.join("lib/pk11wrap"),
-        nss.join("lib/cryptohi"),
-        nss.join("lib/certhigh"),
-        nss.join("lib/nss"),
-        nss.join("lib/ssl"),
-        nspr_source.join("pr/include"),
-        nspr_source.join("pr/include/private"),
-        nspr_source.join("lib/ds"),
-        nspr_source.join("lib/libc/include"),
-        sqlite.parent().ok_or("SQLite source has no directory")?.to_path_buf(),
-    ];
-    let defines: Vec<String> = DEFINES.iter().map(|define| (*define).to_string()).collect();
-    let object = out.join(format!("{name}.o"));
-    cbuild::compile(toolchain, &Compile { source, object: &object, include_dirs: &includes, defines: &defines, strict: false })?;
-    let mut objects = vec![object];
-    objects.extend_from_slice(extra);
-    cbuild::link(toolchain, libc, &LinkSpec { name, objects: &objects, stack_kib: 512 })
+pub fn run(opts: &Options) -> Result<()> {
+    let _lock = util::ValidationLock::acquire()?;
+    let toolchain = Toolchain::find()?;
+    let libc = cbuild::build_libc(&toolchain)?;
+    let build = build(&toolchain, &libc)?;
+    let (test, program, prefix) = match opts.mode {
+        Mode::Pkcs11 => (build.test.clone(), "c-pkcs11test", "pkcs11test"),
+        Mode::Init => {
+            let source = util::repo_root().join("userland/ports/nss/nssinit_test.c");
+            let test = build.guest(&toolchain, &libc, &source, "nssinit-test", true, false)?;
+            (test, "c-nssinit-test", "nssinit")
+        }
+        Mode::Db => {
+            let source = util::repo_root().join("userland/ports/nss/nssdb_test.c");
+            let test = build.guest(&toolchain, &libc, &source, "nssdb-test", true, false)?;
+            (test, "c-nssdb-test", "nssdb")
+        }
+        Mode::Cert => {
+            let source = util::repo_root().join("userland/ports/nss/certverify_test.c");
+            let test = build.guest(&toolchain, &libc, &source, "certverify-test", true, false)?;
+            (test, "c-certverify-test", "certverify")
+        }
+        Mode::Tls => {
+            let source = util::repo_root().join("userland/ports/nss/nsstls_test.c");
+            let test = build.guest(&toolchain, &libc, &source, "nsstls-test", true, true)?;
+            (test, "c-nsstlstest", "nsstls")
+        }
+    };
+    println!("{program}: {} ({} KiB)", test.display(), std::fs::metadata(&test)?.len() / 1024);
+    if opts.build_only {
+        return Ok(());
+    }
+    run_guest(&test, program, prefix, opts)
 }

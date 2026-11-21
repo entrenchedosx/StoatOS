@@ -17,6 +17,29 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## Phase 32 NSS PKCS#11, certificates and controlled TLS (21 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, local `main`. Every result is a Ring 3 guest
+execution of the SHA-256-pinned NSS 3.28.6 Firefox 52.9.0esr tree, not a host
+build. Evidence is under `build/nssstack/`.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask pkcs11 --tcg --mem 512` | **PASS, 24 checks**. Authentic softoken `NSC_*` entry points, slot/token discovery, 161 mechanisms, session, SHA-256, random, RSA public-key verification with tampered/altered rejection, invalid-slot handling and reinitialization |
+| `cargo xtask nssinit --tcg --mem 512` | **PASS, 11 checks**. NSS 3.28.6, internal softoken slot/token, SHA-256/SHA-1 through `PK11_HashBuf` against FIPS vectors, clean shutdown |
+| `cargo xtask nssdb --tcg --mem 512` | **PASS, 9 checks**. SQLite `cert9.db`/`key4.db` creation, default DB and key slot, reopen and shutdown |
+| `cargo xtask certverify --tcg --mem 1024` | **PASS, 34 checks**. Test CA trust, CA→intermediate→leaf, SAN hostname, wrong hostname, expired, not-yet-valid, untrusted CA, tampered signature, missing intermediate, DB reopen. Also proves `fstat`/`dup` path inodes agree with `stat` and that `cert9.db` and `key4.db` differ |
+| `TIGEROS_QEMU_CPU=max cargo xtask nsstls --tcg --mem 1024` | **PASS, 34 checks**. Kernel reports `strong=1 quality_bits=4352 rdrand_words=64`; NSS negotiates TLS 1.2 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`; HTTP/1.1 response has 417 body bytes/500 total; expired (-8181), not-yet-valid (-8181), wrong-hostname (-12276), untrusted (-8179) and interrupted (-5961) handshakes are rejected on two attempts each; an abrupt post-handshake close is rejected as truncation; shutdown succeeds |
+| `cargo xtask nsstls --tcg --mem 1024` (default CPU) | **EXPECTED FAIL-CLOSED, 1 check**. `ready=1 strong=0 quality_bits=256 rdrand_words=0`; no handshake is attempted |
+| `cargo xtask firefox-runtime --tcg --mem 1024` | **PASS, 144/144**. The inode/path fix removes the former seven `fstat` failures |
+| `cargo xtask ctest --tcg --mem 1024` | **PASS, 67/67** over two boots, including `fdtest`, SQLite, persistence and NSPR |
+| `cargo xtask lint` | **PASS**, host/kernel/userspace gates clean |
+
+The NSS TLS test uses the host rustls fixtures in `tests/fixtures/tls`; both
+test CAs are installed only in the disposable validation image. No public HTTPS
+endpoint, production trust store, TLS 1.3, Gecko or Necko claim follows from
+this run.
+
 ## Phase 29 shared text engine (20 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, local `main` plus the Phase 29 worktree. The
