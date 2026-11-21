@@ -22,7 +22,9 @@ use crate::desktop::settings::Settings;
 use crate::ui::cursor::CursorKind;
 use crate::ui::theme::Theme;
 use tiger_gfx::spring::ONE;
-use window::{Edges, Ghost, Hit, SnapSide, TITLE_HEIGHT, TitleButton, Window, WindowId, WindowState};
+use window::{
+    Edges, Ghost, Hit, MAX_TOTAL_GLASS_CACHE_BYTES, SnapSide, TITLE_HEIGHT, TitleButton, Window, WindowId, WindowState, glass_depends_on,
+};
 
 /// Double-click interval for the title bar (maximise toggle).
 const DOUBLE_CLICK_MS: u64 = 450;
@@ -184,6 +186,12 @@ impl WindowManager {
             + self.ghosts.iter().map(|g| g.backing_bytes() as u64).sum::<u64>()
     }
 
+    /// Bytes currently held by all retained window glass bodies. Bounded by
+    /// [`MAX_TOTAL_GLASS_CACHE_BYTES`].
+    pub fn glass_cache_bytes(&self) -> u64 {
+        self.windows.iter().map(|w| w.glass_cache_bytes() as u64).sum::<u64>()
+    }
+
     pub fn focused(&self) -> Option<WindowId> {
         self.focus
     }
@@ -247,12 +255,34 @@ impl WindowManager {
         }
     }
 
-    /// The pixels of the window at `index` changed, so every window above it
-    /// now samples a different backdrop. The window itself is not affected:
-    /// its own content is composited over its glass, not under it.
-    fn note_content_change(&mut self, index: usize) {
+    /// The pixels of the window at `index` changed, so windows above it that
+    /// sample that rectangle now have a different backdrop. The window itself
+    /// is not affected: its own content is composited over its glass, not
+    /// under it. Bumping only overlapping windows is exact: a window outside
+    /// the changed rectangle, including its 32-pixel lens margin, cannot see
+    /// any of those pixels.
+    fn invalidate_glass_above(&mut self, index: usize, changed: Rect) {
+        if changed.is_empty() {
+            return;
+        }
         for above in &mut self.windows[index + 1..] {
-            above.bump_backdrop();
+            if glass_depends_on(above.frame, changed) {
+                above.bump_backdrop();
+            }
+        }
+    }
+
+    /// A layer below every window changed (the desktop icon layer). Only the
+    /// windows whose glass can sample the rectangle are stale; the rest keep
+    /// their bodies.
+    pub fn invalidate_glass_at(&mut self, changed: Rect) {
+        if changed.is_empty() {
+            return;
+        }
+        for window in &mut self.windows {
+            if glass_depends_on(window.frame, changed) {
+                window.bump_backdrop();
+            }
         }
     }
 
@@ -443,6 +473,10 @@ impl WindowManager {
         self.tasks_changed = true;
         crate::log::info!("wm", "minimize window {id}");
         self.damage(extent);
+        // A lower window disappearing changes the backdrop of every visible
+        // window above it. Reduced motion skips the settling updates that
+        // would otherwise catch this, so invalidate here as well.
+        self.invalidate_glass_above(index, extent);
         true
     }
 
@@ -458,8 +492,6 @@ impl WindowManager {
     /// the pointer, which must stay with the pointer).
     fn place_with(&mut self, id: WindowId, frame: Rect, state: WindowState, snap: Option<SnapSide>, animate: bool, env: &mut Env) -> bool {
         let Some(index) = self.index_of(id) else { return false };
-        // Where a window sits decides what it refracts and what it hides.
-        self.invalidate_glass();
         let reduced = self.reduce_motion;
         let window = &mut self.windows[index];
         let old_extent = window.paint_extent();
@@ -476,10 +508,14 @@ impl WindowManager {
         window.state = state;
         window.snap = snap;
         window.invalidate_all();
+        // A same-size move does not pass through `set_frame`'s resize path, so
+        // move the retained body to the new place while keeping its surface.
+        window.invalidate_glass();
         let new_extent = window.paint_extent();
         let client = window.client_rect().size();
         self.damage(old_extent);
         self.damage(new_extent);
+        self.invalidate_glass_above(index, old_extent.union(&new_extent));
         if resized {
             self.deliver_to(id, &AppEvent::Resized(client), env, &mut Vec::new());
         }
@@ -643,6 +679,8 @@ impl WindowManager {
             let extent = w.paint_extent();
             crate::log::info!("wm", "restore window {id}");
             self.damage(extent);
+            // The restored window reappears under any window above it.
+            self.invalidate_glass_above(index, extent);
             restored += 1;
             top = Some(id);
         }
@@ -1370,9 +1408,11 @@ impl WindowManager {
         let new = w.paint_extent();
         self.damage(old);
         self.damage(new);
-        // A dragged window refracts a different part of the scene each frame,
-        // and every window above it sees different pixels.
-        self.invalidate_glass();
+        // The dragged window refracts a different part of the scene each frame.
+        // Windows below it do not sample it, so their bodies stay valid; only
+        // windows above it that overlap the old or new footprint are stale.
+        self.windows[i].invalidate_glass();
+        self.invalidate_glass_above(i, old.union(&new));
     }
 
     fn resize_window(&mut self, id: WindowId, edges: Edges, start_pointer: Point, start: Rect, p: Point, env: &mut Env) {
@@ -1403,11 +1443,15 @@ impl WindowManager {
         }
         let old_extent = self.windows[i].paint_extent();
         let resized = self.windows[i].set_frame(new);
+        // An edge drag can move a frame without changing its size, in which
+        // case `set_frame` did not enter its resize path. Move the retained
+        // body with the frame; do not discard every other window's body.
+        self.windows[i].invalidate_glass();
         let new_extent = self.windows[i].paint_extent();
         let client = self.windows[i].client_rect().size();
         self.damage(old_extent);
         self.damage(new_extent);
-        self.invalidate_glass();
+        self.invalidate_glass_above(i, old_extent.union(&new_extent));
         if resized {
             self.deliver_to(id, &AppEvent::Resized(client), env, &mut Vec::new());
         }
@@ -1479,19 +1523,27 @@ impl WindowManager {
             let (client, frame) = self.windows[index].render(env.theme, env.settings, env.now_ms);
             rects.extend(client);
             rects.extend(frame);
-            if client.is_some() || frame.is_some() {
-                // This window's pixels changed: every window above it now
-                // samples a different backdrop. It keeps its own glass body,
-                // because its own content is composited over that, not under.
-                self.note_content_change(index);
+            let mut changed = Rect::new(0, 0, 0, 0);
+            if let Some(rect) = client {
+                changed = changed.union(&rect);
+            }
+            if let Some(rect) = frame {
+                changed = changed.union(&rect);
+            }
+            if !changed.is_empty() {
+                // This window's pixels changed. It keeps its own glass body
+                // because its content is composited over that, not under it;
+                // only the windows above that sample the change are stale.
+                self.invalidate_glass_above(index, changed);
             }
             if self.windows[index].is_settling() {
-                // A moving or scaling window changes the backdrop it covers and
-                // uncovers, and its own body cannot be reused while it moves.
-                // Its lift and focus springs count: they tilt and light it, so
-                // the pixels under its neighbours keep changing until they
-                // come to rest.
-                self.invalidate_glass();
+                // A moving, scaling, focusing or lifting window changes the
+                // pixels above it while its springs are alive. Its own body is
+                // keyed by frame and focus, so it does not need a blanket
+                // invalidation here: a lift changes light and shadow only, and
+                // a focus change fails the body key on its own.
+                let extent = self.windows[index].paint_extent();
+                self.invalidate_glass_above(index, extent);
             }
         }
         for r in rects {
@@ -1514,13 +1566,18 @@ impl WindowManager {
     /// Composites all windows into `canvas`, limited to `clip`.
     pub fn paint(&mut self, canvas: &mut Canvas, clip: Rect, theme: &Theme) {
         let per_us = crate::time::tsc_per_us().max(1);
-        // A live pointer grab is moving or resizing a window: its moves
-        // invalidate glass every frame, so no body rebuilt now would survive.
-        let live = self.grab.is_some();
+        // A live move or resize only invalidates the grabbed window's body on
+        // its next move. Other windows keep their retained bodies; a lower
+        // window in particular cannot sample a window above it.
+        let live_window = match self.grab {
+            Some(Grab::Move { window, .. }) | Some(Grab::Resize { window, .. }) => Some(window),
+            _ => None,
+        };
         crate::latency::note_paint_rect();
         let stages_before = crate::latency::window_stage_us();
         let mut occlusion_us = 0u64;
         let mut painted_us = 0u64;
+        let mut glass_cache_used: usize = self.windows.iter().map(Window::glass_cache_bytes).sum();
         let loop_started = crate::time::tsc_now();
         for index in 0..self.windows.len() {
             if self.windows[index].is_minimized() {
@@ -1542,9 +1599,12 @@ impl WindowManager {
             let occlusion = occlusion::Occlusion::from_candidates(&above[..n]);
             occlusion_us += crate::time::tsc_now().saturating_sub(building) / per_us;
             let clock = self.clock_ms;
+            let live = live_window == Some(self.windows[index].id);
             let w = &mut self.windows[index];
             let call_started = crate::time::tsc_now();
-            w.ensure_glass_cache();
+            let cache_before = w.glass_cache_bytes();
+            w.ensure_glass_cache(MAX_TOTAL_GLASS_CACHE_BYTES.saturating_sub(glass_cache_used));
+            glass_cache_used += w.glass_cache_bytes().saturating_sub(cache_before);
             w.paint(canvas, clip, theme, clock, &occlusion, live);
             painted_us += crate::time::tsc_now().saturating_sub(call_started) / per_us;
         }
@@ -1563,7 +1623,7 @@ impl WindowManager {
             if w.is_minimized() && w.is_drawn() {
                 let call_started = crate::time::tsc_now();
                 let extent = w.paint_extent();
-                w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE, live);
+                w.paint(canvas, clip, theme, self.clock_ms, &occlusion::Occlusion::NONE, false);
                 crate::latency::note_paint(crate::latency::PAINT_WM_DOCK, crate::time::tsc_now().saturating_sub(call_started) / per_us);
                 crate::latency::note_wm_extra(crate::latency::WM_EXTRA_DOCK, extent.intersection(&clip).area() as u64);
             }

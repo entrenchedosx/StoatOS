@@ -10,6 +10,7 @@ mod ctest;
 mod elfinspect;
 mod ffoundation;
 mod firefox_target;
+mod glassmulti;
 mod gui_fault;
 mod hardware;
 mod image;
@@ -98,6 +99,7 @@ COMMANDS:
     listentest  Boot with a forwarded port and drive real inbound guest accepts
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
+    glassmulti  Measure one, two, four and eight overlapping glass windows in the real desktop
     lint        Format check plus Clippy on the supported targets (host crates, kernel, userspace)
     dnstest     Deterministic local DNS fixture: answers, NXDOMAIN, delays, drops, retries, malformed replies
     bootstress  Repeated cold boots (TIGEROS_BOOTS, default 10) with the self-test outcome classified
@@ -403,6 +405,7 @@ fn real_main() -> Result<()> {
         "apps" => scenario07::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "glassmulti" => glassmulti::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "diskfull" => scenario10::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "bootlimit" => scenario12::run(opts.release, opts.tcg),
         // The DNS fixture adds a virtio-net NIC and a 16 MiB data disk; at 128
@@ -763,10 +766,17 @@ pub fn build_image_with_resources(
 /// 2.5 MiB.
 /// Phase 25 re-measured this: the dynamic-loader code grew the boot ELF from
 /// 3234 KiB to 3250 KiB, and a padded 2816 KiB module no longer boots at
-/// 128 MiB (payload 6066 KiB). 2800 KiB keeps the same 6050 KiB payload that
-/// booted in Phase 24. This is a tightened, measured limit, not a raised one;
-/// `cargo xtask bootlimit --tcg` verifies it and the 2605 KiB product image.
-pub const MODULE_BUDGET_KIB: usize = 2800;
+/// 128 MiB (payload 6066 KiB). 2800 KiB kept the same 6050 KiB payload that
+/// booted in Phase 24.
+///
+/// TigerRender II re-measured it again: at the failure the boot ELF was
+/// 3266 KiB, so the 2800 KiB budget asked Limine to place 6065 KiB, past the
+/// 6050 KiB payload that last booted at 128 MiB. The final boot ELF is
+/// 3270 KiB and the product payload 5879 KiB. The budget is therefore
+/// **lowered** to 2768 KiB (tested 2767 KiB budget payload 6038 KiB), not
+/// raised; `cargo xtask bootlimit --tcg` boot-checks both the budget and the
+/// damaged-member product image at 128 MiB.
+pub const MODULE_BUDGET_KIB: usize = 2768;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;

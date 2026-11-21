@@ -64,6 +64,10 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     crate::sdk::generate_with("perf-app", &project, "prefs")?;
     let package = std::fs::read(crate::sdk::package_project(&project, release)?)?;
     let resources = vec![(format!("{PACKAGES}/perf.tapp"), package.clone())];
+    // This fixture carries the packaged test app and boots at 1024 MiB. It is
+    // not a product image, so it uses the documented large-fixture path rather
+    // than claiming the 128 MiB product module budget fits an extra package.
+    crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-perf.img"), &resources)?;
     let evidence = util::build_dir().join("validation").join("perf");
     let _ = std::fs::remove_dir_all(&evidence);

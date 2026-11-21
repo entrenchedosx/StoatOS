@@ -80,6 +80,23 @@ Large fixtures are unchanged in policy: the C-test image is **3717 KiB** and the
 look like a DNS failure. The 128 MiB product constraint is verified by `bootlimit`, not by
 the network fixture.
 
+## TigerRender II measurement (21 November 2026)
+
+At the failure the debug boot ELF was **3266 KiB**, and the old 2800 KiB module
+budget's padded image placed a **6065 KiB** payload, beyond the 6050 KiB payload
+last verified at 128 MiB. The failure was therefore in the acceptance budget,
+not the product: the damaged-member recovery image still reached the desktop at
+128 MiB.
+
+After the final fixes the boot ELF is **3270 KiB**, the product initramfs
+**2609 KiB** and the payload **5879 KiB**. `MODULE_BUDGET_KIB` was **lowered** to
+**2768 KiB**; the tested 2767 KiB budget image is a **6038 KiB** payload, with
+the product retaining a 154 KiB margin. `cargo xtask bootlimit --tcg` passes
+7/7: 2767 KiB boots at 128 MiB, 7599 KiB fails in Limine and boots at 512 MiB,
+and the damaged-member recovery image boots to the desktop at 128 MiB. The perf
+image adds a packaged test app and boots at 1024 MiB; it uses the documented
+large-fixture path rather than claiming the product module budget fits it.
+
 ## Fix
 
 Programs in the initramfs are stored **zlib-compressed** (`/bin/x.elf.z`, any `.elf` of 8 KiB or more). The kernel
