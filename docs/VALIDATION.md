@@ -1019,7 +1019,7 @@ in the audit. The matrix ran once on the final tree with no failures; the
 
 
 ## 2.0 Firefox port
-No browser tests were run: no browser exists. Only host measurements were taken (see FIREFOX_PORT.md). Kernel and userland are unchanged, so the pass-2 matrix above still describes the tree.
+No Firefox/Gecko browser tests were run: no Firefox port existed at that checkpoint, and the independent Tiger Browser had not yet been added. Only host measurements were taken (see [FIREFOX_PORT.md](FIREFOX_PORT.md)). Kernel and userland are unchanged, so the pass-2 matrix above still describes the tree at that revision.
 
 
 ## Browser and app-isolation pass (tree at the commit that added Tiger Browser)
