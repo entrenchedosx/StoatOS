@@ -13,18 +13,31 @@ guest; no host compiler is invoked.
 
 ## Verified result
 
-`cargo xtask devflow --tcg` builds a dedicated large-payload validation image
-and boots it twice on a persistent 128 MiB data disk at 512 MiB of RAM:
+Phase 38 adds the installed-system acceptance gate:
+
+```
+cargo xtask tigerforge --tcg
+```
+
+It builds one disposable validation image and a persistent 128 MiB data disk,
+boots it twice at 512 MiB of guest RAM, and performs the whole developer loop
+through the guest's own Terminal and windows:
 
 | Boot | Checks | Result |
 | --- | --- | --- |
-| 1 | 25 | compile, link, run, stdout, exit 7, invalid C rejected, multi-file, `-c` + link, libm, heap/file/argv, error path |
-| 2 | 6 | source survived a hard power-off, edit, recompile, new output, exit 3, old binary retained |
-| Host | 8 | no failure lines, no panic, expected evidence |
+| 1 | 20 | signed TigerDev and Tiger Code installs, `cc --version`, Tiger Code as a Ring 3 window, typed C source saved, in-OS build, run exit 7, edit/rebuild exit 3 and new output, two-file project, source-line diagnostics, stale executable refused, C GUI compiled/launched/visible, package update |
+| 2 | 5 | source persisted through a hard power-off, project reopened and rebuilt, uninstall, build reports no compiler, reinstall restores build/run |
+| Host | 3 | no kernel exception/panic on either boot, compiler spawn was Ring 3 |
 
-Total: 39 checks, 0 failures. This is a compiler-workload configuration; the
-128 MiB Desktop boot requirement is unchanged and the compiler has **not** been
-measured there. The compiler and SDK are not part of the product initramfs.
+Total: 28 checks, 0 failures. Evidence is in `build/tigerforge/` (serial logs,
+the persistent disk and before/after C-GUI screenshots). This remains a
+compiler-workload configuration; the 128 MiB Desktop boot requirement is
+unchanged and the compiler has **not** been measured there. The compiler, SDK
+and 289 KiB editor are installed packages, not part of the 128 MiB product
+initramfs; `cargo xtask bootlimit --tcg` verifies that budget independently.
+
+The earlier compiler gate, `cargo xtask devflow --tcg`, remains at 39/39 and the
+C runtime suite at 67/67. Neither uses a host compiler for guest programs.
 
 ## Compiler provenance
 
@@ -34,8 +47,8 @@ measured there. The compiler and SDK are not part of the product initramfs.
 | Source | `https://github.com/TinyCC/tinycc/archive/refs/tags/release_0_9_27.tar.gz` |
 | SHA-256 | `439760025dcb2df0281566bb2b98fead52cb6bafa697f2147d94d2222ef71363` |
 | Licence | LGPL-2.1-or-later |
-| Guest binary | `/usr/bin/cc` and `/usr/bin/tcc`, about 301 KiB, ET_EXEC |
-| Target patches | `userland/ports/tcc/tigeros.patch` (7 changes, all documented in `userland/ports/tcc/README.md`) |
+| Guest binary | `bin/cc` (driver) and `bin/tcc` (compiler) in the installed package, compiler about 301 KiB, ET_EXEC |
+| Target patches | `userland/ports/tcc/tigeros.patch` (8 changes, all documented in `userland/ports/tcc/README.md`) |
 | Added files | `tcc_tigeros.c` (no JIT), `include/stdint.h` |
 
 The port keeps the authentic compiler. It disables only the in-memory JIT and
@@ -46,16 +59,19 @@ it.
 
 ## SDK layout
 
+Paths are relative to the installed package root
+`/home/tiger/Applications/org.tigeros.tigerdev`:
+
 | Path | Contents |
 | --- | --- |
-| `/usr/bin/cc`, `/usr/bin/tcc` | the compiler |
-| `/usr/include` | TigerOS public C headers |
-| `/usr/lib/libc.a` | TigerOS libc + libm for the SDK |
-| `/usr/lib/libtcc1.a` | TinyCC helper routines |
-| `/usr/lib/crt1.o`, `crti.o`, `crtn.o` | startup/finalisation objects |
-| `/usr/lib/libm.a` | empty; libm objects are already in `libc.a` |
-| `/usr/lib/tcc/include` | TinyCC's own headers |
-| `/usr/share/doc/tigeros-sdk/README.md` | SDK notes in the image |
+| `bin/cc`, `bin/tcc` | the compiler and its driver |
+| `include/` | TigerOS public C headers |
+| `lib/libc.a` | TigerOS libc + libm for the SDK |
+| `lib/libtcc1.a` | TinyCC helper routines |
+| `lib/crt1.o`, `crti.o`, `crtn.o` | startup/finalisation objects |
+| `lib/libm.a` | empty; libm objects are already in `libc.a` |
+| `lib/tcc/include` | TinyCC's own headers |
+| `share/doc/` | toolchain, port and acceptance notes |
 
 The SDK libc is built from `userland/libc` with `__thread` compiled out because
 TinyCC 0.9.27 cannot emit `R_X86_64_TPOFF64` static-TLS relocations. This makes
@@ -82,42 +98,81 @@ own TLS support is unchanged.
 
 ## Terminal and shell
 
-Tiger Terminal is the existing kernel-hosted shell; this phase did not replace
-it. It already provides executable launch with arguments, `cd`, `pwd`, `ls`,
+Tiger Terminal is the existing shell; this phase did not replace it. It already
+provides executable launch with arguments, `cd`, `pwd`, `ls`,
 `mkdir`, `cp`, `mv`, `rm`, `cat`, `echo`, `which`, `export`/`env`, `run`,
 `stat`, `head`, `tail`, `wc`, `grep`, `hexdump`, redirection and pipelines, and
 process exit codes. ELF programs are launched as separate Ring 3 processes.
+`open code` starts Tiger Code; `open terminal|files|notes|settings|about|
+processes` remains the app launcher.
 
 ## Graphical editor
 
-Tiger Notes already opens and saves files, has undo/redo, find/replace,
-go-to-line, line numbers and selection/cursor handling, and persists files
-through the VFS. It remains a kernel-hosted application.
+Tiger Code is the native code editor. It is installed as
+`/home/tiger/Applications/org.tigeros.tigercode/bin/tiger-code.elf`, a separate
+Ring 3 process launched by the desktop (`open code` in the Terminal) with no
+extra capabilities. It reuses the existing monospaced text and surface
+infrastructure and owns only its own buffers.
 
-Not delivered in this phase, and not claimed:
+Implemented: create/open/edit/save `.c` and `.h`; line numbers; tabs; C syntax
+colour runs; four-space auto-indent after `{`; undo/redo; find/replace;
+go-to-line; mouse selection and keyboard navigation; dirty indicators; Save As;
+project-directory sidebar; persisted last-project setting; explicit save and
+open errors; build diagnostics and output/exit status. The shortcuts are
+listed in `docs/TIGERDEV.md`.
 
-* a userspace code editor;
-* C syntax highlighting or a code-specific mode;
-* a documented proof that Notes is the recommended `.c`/`.h` workflow.
+The kernel/Desktop compatibility edition has no second editor: its legacy
+`code` host is an honest placeholder that directs the user to the Ring 3 app,
+not a mocked editor.
 
-The terminal can create and edit files with `cat > file`, but that is not a
-substitute for the requested editor. This is the largest remaining gap in the
-developer experience.
+Build compiles every `*.c` in the active document's directory into one ELF
+named after the directory. A failed build is never followed by running a stale
+binary: Run reports `RUN REFUSED stale`. Diagnostics such as
+`main.c:4: error: identifier expected` are shown and clickable.
 
 ## Packaging and persistence
 
-TigerPKG and signed `.tapp` installation already exist (`install`, `uninstall`,
-`launch`). The compiler/SDK payload is installed into a dedicated validation
-image by `xtask`, **not** into the 128 MiB product initramfs, and not yet
-distributed as a TigerDev `.tapp`. Source and binaries under `/home` persist
-across reboot, as boot 2 proves; the SDK itself currently comes from the
-validation image.
+TigerDev is a real signed `.tapp` (`org.tigeros.tigerdev`, 82 files, 1042 KiB)
+built by `cargo xtask tigerdev` and installed through the existing TigerPKG
+validation and transaction path. It installs under
+`/home/tiger/Applications/org.tigeros.tigerdev` with `bin/cc`, `bin/tcc`,
+`lib/libc.a`, `libm.a`, `libtcc1.a`, startup objects, public headers and
+documentation.
+
+Tiger Code is a second signed `.tapp` (`org.tigeros.tigercode`, 2 files) built
+by the same command. It installs the editor under
+`/home/tiger/Applications/org.tigeros.tigercode` and the desktop launches that
+copy. Packaging the editor keeps it out of the constrained product initramfs;
+the acceptance image carries both `.tapp` files under `/usr/share/packages` and
+installs them through the running system.
+
+The acceptance run verifies install, `cc --version`, a signed 1.0.1 update,
+a hard power cut, rebuild without reinstalling, uninstall and reinstall. User
+sources under `/home/tiger/Projects` survive uninstall and the power cut; the
+package manager never deletes them. The validation publisher's seed lives only
+in the test tooling; no private signing key is shipped in the image or package.
+
+The relocated toolchain initially failed to link with
+`tcc: error: file 'crt1.o' not found`: TinyCC searches startup objects only in
+its compile-time `/usr/lib`. The `cc` driver now supplies the package's
+`crt1.o`/`crti.o` and `-lc -ltcc1 crtn.o` for final links (and passes
+compile-only modes through unchanged), which is the conventional compiler-driver
+split. This is covered by the 28-check gate.
 
 ## Native graphical applications
 
-TigerUI and the Rust client-app interface exist, but there is no C binding in
-the SDK. No graphical Hello World was compiled from source inside TigerOS, so
-no graphical-SDK support is claimed.
+The SDK now includes `<tiger/gui.h>` and `libc.a` support for a minimal C GUI
+API: open/close/cancel-close, private ARGB pixels, clear/pixel/rect/frame/line/
+text with a built-in 5x7 face, tiled presents of at most 256 KiB, polling and
+timed waiting for keyboard/mouse/close events, and release on close. It exposes
+only ordinary system calls; no kernel pointer or GUI-internal structure is in
+the interface.
+
+The acceptance run types, compiles and launches a C graphical program inside
+TigerOS. The guest log records the real `wm: open window "Tiger C GUI"`, the
+window remains visible for its two-second event loop, and a screenshot pair
+shows the pixels change while it is open. This is also reusable: the SDK is in
+the same `libc.a` that every installed compiler links.
 
 ## Debugging and build infrastructure
 
@@ -148,32 +203,38 @@ no graphical-SDK support is claimed.
   introduced.
 * Compiler output is a static ET_EXEC checked by the existing loader
   (page-aligned LOADs, executable entry, PT_GNU_STACK, no foreign OSABI).
-* The compiler and SDK live outside the product image; the kernel and Desktop
-  editions are untouched by this payload.
+* The compiler, SDK and Tiger Code live outside the product image; the kernel
+  and Desktop editions are untouched by this payload.
 * TinyCC is LGPL-2.1-or-later; the port and patches are in-tree.
 
 ## Reproduce
 
 ```
+cargo xtask tigerdev               # build the signed TigerDev and Tiger Code packages
 cargo xtask devflow --tcg
+cargo xtask tigerforge --tcg
+cargo xtask ctest --tcg --mem 512
 ```
 
-Evidence is written to `build/devflow/`:
+Evidence is written to `build/devflow/` and `build/tigerforge/`:
 
-* `boot1-serial.log`, `boot2-serial.log` — guest output and kernel process log;
-* the validation image and its persistent `data.img` (test-owned).
+* `serial1.log`, `serial2.log` — guest output and kernel process log;
+* `screenshots/before-c-gui.png`, `c-gui.png` — the C SDK window;
+* the validation image and its persistent `data.img` (test-owned, not a
+  product disk) plus `result.txt`.
 
-The guest test is `userland/programs/devtest.c`; it is started from
-`/etc/startup-apps` only in the validation image.
+The compiler test is `userland/programs/devtest.c`; it is started from
+`/etc/startup-apps` only in the validation image. The TigerForge scenario drives
+QEMU's keyboard and pointer through QMP and reads every assertion from the
+guest's serial log; it does not inject source files into `/home`.
 
 ## Next milestone
 
-1. A userspace code editor (or a userspace Notes) with monospaced C editing,
-   line numbers, tabs, undo/redo, search and basic syntax highlighting.
-2. A signed TigerDev `.tapp` containing compiler, SDK, editor and build tools,
-   installed through TigerPKG and verified after reboot on both editions.
-3. A C binding for TigerUI windows/events, then a graphical Hello World
-   compiled inside TigerOS.
-4. A ptrace-like process-control ABI and a userspace debugger with breakpoints
+1. A ptrace-like process-control ABI and a userspace debugger with breakpoints
    and register inspection, without exposing kernel memory.
-5. C++ and Python bring-up after the C workflow and editor are complete.
+2. Shared-object/dynamic linking or a larger native toolchain after the static
+   C workflow; TLS and pthread support depend on TLS relocations TinyCC 0.9.27
+   does not emit.
+3. C++ and Python bring-up after the C workflow and editor are complete.
+4. Project metadata and per-file build settings once real projects outgrow the
+   "one directory, one executable" model.

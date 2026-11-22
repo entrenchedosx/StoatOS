@@ -60,6 +60,7 @@ pub mod app_kind {
     pub const INSTALLER: u32 = 7;
     pub const CALCULATOR: u32 = 8;
     pub const HELP: u32 = 9;
+    pub const CODE: u32 = 10;
 }
 
 /// Privileges of a process, fixed by the kernel when it is created.
@@ -88,6 +89,9 @@ pub mod caps {
             app_kind::FILES => LAUNCH,
             app_kind::SETTINGS => SETTINGS,
             app_kind::PROCESSES => KILL_ANY,
+            // Tiger Code starts the compiler and the built program with the
+            // ordinary SPAWNV call, which needs no capability.
+            app_kind::CODE => 0,
             _ => 0,
         }
     }

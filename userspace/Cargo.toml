@@ -72,6 +72,11 @@ path = "src/tiger_about.rs"
 test = false
 bench = false
 [[bin]]
+name = "tiger-code"
+path = "src/tiger_code.rs"
+test = false
+bench = false
+[[bin]]
 name = "tiger-processes"
 path = "src/tiger_processes.rs"
 test = false
