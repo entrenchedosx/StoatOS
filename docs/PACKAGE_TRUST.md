@@ -46,7 +46,8 @@ the tree was used instead.
 ecdsa-p256 <66 hex characters> <display name>
 ```
 
-Ring 3 cannot write it; only the image builder installs it. An absent, unreadable or
+Ring 3 cannot write it; only the image builder installs it. Unless the builder supplies its own list (`build/trusted-publishers` from `app-trust`, or the validation harnesses' test publisher), an image gets `assets/trusted-publishers`, which holds the public key of the
+`tiger-packages` repository ([PACKAGES.md](PACKAGES.md)). That key's private half is kept outside both repositories. An absent, unreadable or
 malformed file trusts **nobody** and installation is disabled. The kernel logs
 `trusted publishers: N` at install time, and a malformed file is reported as such.
 

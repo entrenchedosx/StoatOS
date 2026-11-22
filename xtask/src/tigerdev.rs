@@ -60,8 +60,8 @@ fn manifest(version: &str) -> tiger_pkg::Manifest {
         name: String::from(PACKAGE_NAME),
         version: tiger_pkg::Version::parse(version).expect("a valid TigerDev version"),
         description: String::from("C compiler, C library and SDK headers for TigerOS"),
-        // The verified publisher name is taken from the trust file, not this.
-        publisher: String::new(),
+        // The name Apps shows as the publisher; the verified one comes from the trust file.
+        publisher: String::from("TigerOS"),
         exec: String::from(EXECUTABLE),
         // Code and the driver use ordinary file, process and window
         // calls present since ABI 1.4.
@@ -77,8 +77,8 @@ fn code_manifest() -> tiger_pkg::Manifest {
         name: String::from(CODE_PACKAGE_NAME),
         version: tiger_pkg::Version::parse(CODE_PACKAGE_VERSION).expect("a valid Code version"),
         description: String::from("Code editor with in-OS build and run"),
-        // The verified publisher name is taken from the trust file, not this.
-        publisher: String::new(),
+        // The name Apps shows as the publisher; the verified one comes from the trust file.
+        publisher: String::from("TigerOS"),
         exec: String::from(CODE_EXECUTABLE),
         min_abi: (1, 4),
         capabilities: Vec::new(),

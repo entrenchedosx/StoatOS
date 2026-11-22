@@ -168,6 +168,28 @@ fn is_elf(path: &str) -> bool {
     .is_ok_and(|read| read == 4 && magic == *b"\x7fELF")
 }
 
+/// The command-line programs of installed apps: (the name to type, the
+/// executable). An app is reachable by its executable's own name (`cc` for
+/// TigerDev, `ent` for ENT) and by its id when that differs. Desktop apps
+/// (`tiger-*`) are opened from the launcher, not typed.
+fn installed_app_programs() -> Vec<(String, String)> {
+    let (apps, _) = fs::with(|v| tiger_pkg::list(v));
+    let mut programs = Vec::new();
+    for app in apps {
+        let path = app.exec_path();
+        let stem = path.rsplit('/').next().unwrap_or("").trim_end_matches(".elf").to_string();
+        if stem.is_empty() || stem.starts_with("tiger-") {
+            continue;
+        }
+        let id = app.manifest.id.clone();
+        if id != stem {
+            programs.push((id, path.clone()));
+        }
+        programs.push((stem, path));
+    }
+    programs
+}
+
 /// Every path a command name could refer to, most specific first.
 fn program_candidates(cwd: &str, name: &str) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
@@ -181,6 +203,7 @@ fn program_candidates(cwd: &str, name: &str) -> Vec<String> {
             candidates.push(format!("{dir}/{name}"));
             candidates.push(format!("{dir}/c-{name}.elf"));
         }
+        candidates.extend(installed_app_programs().into_iter().filter(|(command, _)| command == name).map(|(_, path)| path));
     }
     candidates
 }
@@ -263,6 +286,11 @@ pub fn installed_programs() -> Vec<String> {
                     }
                 }
             }
+        }
+    }
+    for (command, _) in installed_app_programs() {
+        if !names.contains(&command) {
+            names.push(command);
         }
     }
     names.sort();
@@ -377,7 +405,7 @@ pub fn run(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
         None => {
             match not_a_program(shell.cwd, name) {
                 Some(message) => out.error(message),
-                None => out.error(format!("{name}: command not found. Type 'help' for commands; programs live in /bin (try: ls /bin).")),
+                None => out.error(format!("{name}: command not found. Type help for the commands, or open Apps to install more programs.")),
             }
             Flow::Continue
         }
