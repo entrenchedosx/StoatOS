@@ -58,6 +58,7 @@ mod textnotes;
 mod textsuite;
 mod tigerdev;
 mod tigerforge;
+mod tigerwin;
 mod toolchain_build;
 mod trust;
 mod typography;
@@ -134,6 +135,7 @@ COMMANDS:
     app-run     Package an app, boot TigerOS, install and launch it (--path dir --tcg)
     tigerdev    Build the signed TigerDev C toolchain packages
     tigerforge  In-OS development acceptance: install, edit, build, run, reboot (--tcg)
+    tigerwin    Execute genuine MinGW x64 PE32+ console fixtures through TigerWin (--tcg)
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
     image       Build the bootable disk image (build/tigeros-<profile>.img)
@@ -479,6 +481,11 @@ fn real_main() -> Result<()> {
         "app-run" => sdk::app_run(&opts),
         "tigerdev" => tigerdev::package(opts.release),
         "tigerforge" => tigerforge::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
+        "tigerwin" => tigerwin::run(&tigerwin::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+        }),
         "tigermc" => native::tigermc(&opts),
         "data-image" => {
             let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
