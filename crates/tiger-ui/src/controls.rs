@@ -551,14 +551,14 @@ impl ContextMenu {
         // An application menu lives inside the application's own surface, where
         // there is no backdrop to sample: it is drawn as a dense glass tint with
         // the same shadow, rim and light as the desktop's menus.
-        crate::ui::glass::shadow(canvas, self.rect, 12, crate::ui::glass::Material::Menu, 200);
+        crate::ui::glass::shadow(canvas, self.rect, 12, crate::ui::glass::Material::Smoked, 200);
         canvas.fill_rounded_rect(self.rect, 12, palette::SURFACE_RAISED);
         canvas.fill_rounded_rect(
             self.rect,
             12,
             tiger_gfx::canvas::Paint::Vertical(tiger_gfx::color::Color::WHITE.with_alpha(18), tiger_gfx::color::Color::WHITE.with_alpha(4)),
         );
-        crate::ui::glass::light(canvas, self.rect, 12, crate::ui::glass::Material::Menu, crate::ui::glass::Touch::default());
+        crate::ui::glass::light(canvas, self.rect, 12, crate::ui::glass::Material::Smoked, crate::ui::glass::Touch::default());
         for (index, item) in self.items.iter().enumerate() {
             let rect = self.item_rect(index);
             if item.separator {

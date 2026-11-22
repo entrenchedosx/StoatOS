@@ -47,6 +47,11 @@ pub struct GlassParams {
     pub max_tint: u8,
     /// Colour saturation of the frosted backdrop, 256 = unchanged.
     pub saturation: u16,
+    /// Contrast of the frosted backdrop around mid-grey, 256 = unchanged.
+    /// The effective value also follows the backdrop luminance a little, so a
+    /// dark backdrop keeps its colour without turning muddy and a bright one
+    /// does not wash the tint out.
+    pub contrast: u16,
 }
 
 impl GlassParams {
@@ -221,6 +226,19 @@ pub(crate) fn build_grid(
 #[inline]
 pub(crate) fn treat(mut r: u32, mut g: u32, mut b: u32, params: &GlassParams, clarity: u32) -> (u32, u32, u32) {
     let luma = (r * 77 + g * 150 + b * 29) >> 8;
+    // Contrast is applied around mid-grey before saturation. It is nudged by
+    // the backdrop's distance from mid-grey (the same `adapt` that strengthens
+    // the tint over bright content), so the result is not a fixed opacity or a
+    // fixed curve. The range stays deliberately small: glass must not posterise
+    // the content behind it.
+    let adapt_contrast = ((luma as i32 - 128) * params.adapt as i32) >> 11;
+    let contrast = (params.contrast as i32 + adapt_contrast).clamp(128, 384);
+    if contrast != 256 {
+        let curve = |c: u32| (((c as i32 - 128) * contrast >> 8) + 128).clamp(0, 255) as u32;
+        r = curve(r);
+        g = curve(g);
+        b = curve(b);
+    }
     if params.saturation != 256 {
         let s = params.saturation as i32;
         let boost = |c: u32| (luma as i32 + (((c as i32 - luma as i32) * s) >> 8)).clamp(0, 255) as u32;
@@ -345,7 +363,7 @@ mod tests {
     use crate::canvas::Surface;
 
     const PARAMS: GlassParams =
-        GlassParams { shift: 2, radius: 2, passes: 2, tint: Color::rgba(0, 0, 0, 0), adapt: 0, max_tint: 0, saturation: 256 };
+        GlassParams { shift: 2, radius: 2, passes: 2, tint: Color::rgba(0, 0, 0, 0), adapt: 0, max_tint: 0, saturation: 256, contrast: 256 };
 
     fn checker(w: i32, h: i32) -> Surface {
         let mut s = Surface::new(w, h);
@@ -444,6 +462,17 @@ mod tests {
         assert!(d < 0x20 && d > 0x10, "dark backdrop: {d:#x}");
         // Without adaptation a 0xF0 backdrop under alpha 100 would be about 0x92.
         assert!(b < 0x80, "bright backdrop is tinted harder: {b:#x}");
+    }
+
+    #[test]
+    fn contrast_follows_luminance_and_keeps_the_tint_transparent() {
+        let params = GlassParams { contrast: 320, adapt: 128, ..PARAMS };
+        let dark = treat(70, 70, 70, &params, 255).0;
+        let light = treat(190, 190, 190, &params, 255).0;
+        assert!(dark < 70, "dark content is pushed darker, got {dark}");
+        assert!(light > 190, "bright content is pushed brighter, got {light}");
+        // At the neutral setting the same colours are unchanged.
+        assert_eq!(treat(70, 70, 70, &PARAMS, 255).0, 70);
     }
 
     #[test]

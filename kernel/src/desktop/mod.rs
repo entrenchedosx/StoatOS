@@ -7,6 +7,7 @@
 //! windows, taskbar, launcher, cursor.
 
 pub mod launcher;
+mod glass_lab;
 pub mod settings;
 pub mod settings_channel;
 pub mod shortcuts;
@@ -39,6 +40,7 @@ use crate::wm::window::SnapSide;
 use crate::wm::window::{Hit, TitleButton, WindowId};
 use crate::wm::{Env, SystemAction, WindowManager};
 use launcher::{Launcher, Outcome};
+use glass_lab::GlassLab;
 use settings::Settings;
 use shortcuts::Shortcuts;
 use taskbar::{Taskbar, TaskbarHit, TaskbarState};
@@ -85,6 +87,9 @@ pub struct Desktop {
     taskbar: Taskbar,
     launcher: Launcher,
     shortcuts: Shortcuts,
+    glass_lab: GlassLab,
+    /// Uptime at which the comparison scene may advance its animated tile.
+    lab_due_ms: u64,
     toasts: Toasts,
     menu: ContextMenu,
     menu_owner: Option<MenuOwner>,
@@ -176,6 +181,8 @@ impl Desktop {
             launcher: Launcher::new(taskbar.rect().y, tigermc_installed),
             taskbar,
             shortcuts: Shortcuts::new(work_area),
+            glass_lab: GlassLab::default(),
+            lab_due_ms: 0,
             toasts: Toasts::new(screen.w, anchor_top),
             menu: ContextMenu::default(),
             menu_owner: None,
@@ -417,7 +424,11 @@ impl Desktop {
             let anchor = window.button_rect(button).translate(window.frame.x, window.frame.y);
             return Some((format!("{action} — {}", window.title), anchor));
         }
-        if self.settings.show_desktop_icons { self.shortcuts.tooltip_at(p).map(|(anchor, label)| (label, anchor)) } else { None }
+        if self.settings.show_desktop_icons && !self.glass_lab.is_visible() {
+            self.shortcuts.tooltip_at(p).map(|(anchor, label)| (label, anchor))
+        } else {
+            None
+        }
     }
 
     fn tooltip_card(&self, tooltip: &Tooltip) -> Rect {
@@ -614,6 +625,14 @@ impl Desktop {
                     self.open_app(AppKind::Terminal, None, now_ms);
                     return;
                 }
+                Key::G if m.ctrl() && m.alt() => {
+                    self.toggle_glass_lab();
+                    return;
+                }
+                Key::L if m.ctrl() && m.alt() && self.glass_lab.is_visible() => {
+                    self.toggle_glass_lab_light();
+                    return;
+                }
                 _ => {}
             }
         }
@@ -663,6 +682,32 @@ impl Desktop {
         let button = self.taskbar.launcher_button();
         self.damage(button);
         self.damage(self.taskbar.rect());
+    }
+
+    /// Shows or hides the TigerGlass comparison scene. The scene is painted
+    /// below every window, so retained window bodies have to drop their
+    /// backdrop cache before the next frame.
+    fn toggle_glass_lab(&mut self) {
+        let visible = self.glass_lab.toggle();
+        self.clear_tooltip();
+        self.wm.invalidate_glass();
+        self.damage(self.screen);
+        if visible {
+            crate::log::info!(
+                "desktop",
+                "glass lab visible: {} (one background tile drifting)",
+                if self.glass_lab.is_light() { "light" } else { "dark" }
+            );
+        } else {
+            crate::log::info!("desktop", "glass lab hidden");
+        }
+    }
+
+    fn toggle_glass_lab_light(&mut self) {
+        let light = self.glass_lab.toggle_light();
+        self.wm.invalidate_glass();
+        self.damage(self.screen);
+        crate::log::info!("desktop", "glass lab appearance: {}", if light { "light" } else { "dark" });
     }
 
     fn run_outcome(&mut self, outcome: Outcome, now_ms: u64) {
@@ -789,7 +834,7 @@ impl Desktop {
             self.wm.handle_pointer(ev, &mut env!(self, now_ms), &mut self.actions);
             return self.sync_cursor(false);
         }
-        if self.settings.show_desktop_icons {
+        if self.settings.show_desktop_icons && !self.glass_lab.is_visible() {
             let mut dirty = Vec::new();
             if self.shortcuts.pointer(ev, &mut |rect| dirty.push(rect)) {
                 for rect in dirty {
@@ -860,7 +905,7 @@ impl Desktop {
             let mut dirty = Vec::new();
             if used {
                 self.shortcuts.deselect(&mut |r| dirty.push(r));
-            } else if self.settings.show_desktop_icons {
+            } else if self.settings.show_desktop_icons && !self.glass_lab.is_visible() {
                 let file = self.shortcuts.press_file(p, now_ms, &mut |r| dirty.push(r));
                 if let Some(open) = file {
                     let kind = if open.directory { AppKind::Files } else { AppKind::Notes };
@@ -1236,6 +1281,16 @@ impl Desktop {
         // Opening motion of the overlays, by the real time since the last update.
         let dt = self.anim_ms.map_or(0, |at| now_ms.saturating_sub(at).min(250) as u32);
         self.anim_ms = Some(now_ms);
+        // One background tile drifts under the frosted group. Only its own
+        // union region is repainted, and only window caches that intersect it
+        // are dropped; the rest of the desktop keeps its retained glass.
+        if self.glass_lab.is_visible() && now_ms >= self.lab_due_ms {
+            self.lab_due_ms = now_ms + 80;
+            self.glass_lab.advance();
+            let area = self.glass_lab.motion_extent(self.screen);
+            self.wm.invalidate_glass_at(area);
+            self.damage(area);
+        }
         if self.menu.is_open() && self.menu_anim.step(&OPEN_SPRING, dt) {
             let extent = self.menu_extent();
             self.damage(extent);
@@ -1494,9 +1549,13 @@ impl Desktop {
         // whether the backdrop, the windows or the shell is the cost.
         let per_us = crate::time::tsc_per_us().max(1);
         let backdrop_started = crate::time::tsc_now();
-        c.blit_opaque(&self.wallpaper, rect, rect.origin());
-        if self.settings.show_desktop_icons {
-            self.shortcuts.paint(&mut c, rect, &self.theme);
+        if self.glass_lab.is_visible() {
+            self.glass_lab.paint(&mut c, self.screen, &self.theme);
+        } else {
+            c.blit_opaque(&self.wallpaper, rect, rect.origin());
+            if self.settings.show_desktop_icons {
+                self.shortcuts.paint(&mut c, rect, &self.theme);
+            }
         }
         let windows_started = crate::time::tsc_now();
         crate::latency::note_paint(crate::latency::PAINT_BACKDROP, windows_started.saturating_sub(backdrop_started) / per_us);

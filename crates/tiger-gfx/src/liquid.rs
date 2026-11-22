@@ -70,6 +70,12 @@ pub struct LiquidParams {
     /// lighter where light enters and darker where it leaves.
     pub lift_top: i32,
     pub lift_bottom: i32,
+    /// Strength (0-255) of the dark contour just inside the refracting rim.
+    /// This is the thickness of the glass seen edge-on, not a border stroke:
+    /// it rises just inside the bright rim and fades into the body.
+    pub inner_shade: u8,
+    /// Width of that contour in pixels, measured inward from the outline.
+    pub inner_width: i32,
     /// 255 draws the surface fully; less blends it into the backdrop, which is
     /// how a surface fades in without a flash.
     pub fade: u8,
@@ -87,7 +93,12 @@ impl LiquidParams {
     pub const fn reach(&self) -> i32 {
         let blur = self.glass.reach();
         let lens = self.lens.bezel + self.lens.depth + 2;
-        if blur > lens { blur } else { lens }
+        let inner = self.inner_width + 2;
+        let mut reach = if blur > lens { blur } else { lens };
+        if inner > reach {
+            reach = inner;
+        }
+        reach
     }
 }
 
@@ -112,6 +123,11 @@ pub struct Lighting {
     pub counter: u8,
     /// Strength of the faint sheen just inside the lit edges.
     pub sheen: u8,
+    /// Strength of the narrow, nearly neutral rim seen at every edge. This is
+    /// the Fresnel term: it follows the viewing angle (the distance field)
+    /// rather than only the light direction, so a curved corner keeps a thin
+    /// bright contour even where its normal does not face the light.
+    pub fresnel: u8,
     /// Strength of the dark hairline on the shaded side.
     pub dark: u8,
     /// Width of the bright arc in pixels.
@@ -124,7 +140,7 @@ pub struct Lighting {
 impl Lighting {
     /// Light from the upper left, no highlights at all.
     pub const NONE: Lighting =
-        Lighting { dir: (-96, -237), rim: 0, counter: 0, sheen: 0, dark: 0, rim_width: 3, sheen_width: 8, hotspot: None };
+        Lighting { dir: (-96, -237), rim: 0, counter: 0, sheen: 0, fresnel: 0, dark: 0, rim_width: 3, sheen_width: 8, hotspot: None };
 
     /// Pixels the lighting reaches inward from the edge.
     pub const fn reach(&self) -> i32 {
@@ -401,6 +417,14 @@ fn mix(old: u32, new: u32, cov: u32) -> u32 {
     0xFF00_0000 | pack(m(nr, or), m(ng, og), m(nb, ob))
 }
 
+/// Multiplies an opaque packed colour by `1 - amount / 255`.
+#[inline]
+fn darken(pixel: u32, amount: u32) -> u32 {
+    let (r, g, b) = channels(pixel);
+    let keep = 255 - amount.min(255);
+    pack(div255(r * keep), div255(g * keep), div255(b * keep))
+}
+
 /// Blends one source pixel over `d` at `opacity` (0-255), the arithmetic of
 /// `Canvas::blit_rect_opacity`.
 #[inline]
@@ -484,7 +508,7 @@ impl Canvas<'_> {
         }
         let r = corner.clamp(0, shape.w.min(shape.h) / 2);
         let lens = params.lens;
-        let reach = lens.bezel.max(2);
+        let reach = lens.bezel.max(params.inner_width).max(2);
         let sdf = Sdf::new(shape, r);
         let pixels = self.raw_pixels();
         let grid_start = stage_stamp();
@@ -518,6 +542,8 @@ impl Canvas<'_> {
         let bezel16 = lens.bezel * 16;
         let bezel_recip = recip256(bezel16);
         let depth16 = lens.depth * 16;
+        let inner16 = params.inner_width.max(0) * 16;
+        let inner_on = params.inner_shade > 0 && inner16 > 0;
         let fade = params.fade as u32;
         let lens_on = lens.bezel > 0 && lens.depth > 0;
 
@@ -534,7 +560,18 @@ impl Canvas<'_> {
                         band.push(0);
                         continue;
                     }
-                    let body = grid_color(row, &info, x);
+                    let mut body = grid_color(row, &info, x);
+                    if inner_on && inside < inner16 {
+                        // A soft dark band whose peak sits a few pixels inside
+                        // the outline: the rim itself stays clear and bright,
+                        // and the body starts a little darker, as thick glass
+                        // does when it is seen edge-on. `edge` removes the term
+                        // at the silhouette so it cannot read as a border.
+                        let depth = inside.max(0);
+                        let edge = falloff(depth, 3 * 16);
+                        let band = falloff(depth, inner16) * (256 - edge) >> 8;
+                        body = darken(body, m8(band, params.inner_shade as u32));
+                    }
                     let mut color = body;
                     if lens_on && inside < bezel16 {
                         let inside = inside.max(0);
@@ -670,6 +707,12 @@ impl Canvas<'_> {
                     }
                     let ndl = ((nx * lx + ny * ly) >> 8).clamp(-256, 256);
                     let (mut white, mut black) = (0u32, 0u32);
+                    if light.fresnel != 0 {
+                        // Fresnel: a thin edge response independent of which
+                        // way the edge faces. It is intentionally narrower
+                        // than the directional arc, so the lit side still wins.
+                        white += m8(light.fresnel as u32, falloff(inside, (rim16).max(16)));
+                    }
                     if ndl > 0 {
                         let p = ndl as u32;
                         white += m8(m8(light.rim as u32, (p * p) >> 8), falloff(inside, rim16));
@@ -918,10 +961,13 @@ mod tests {
                 adapt: 72,
                 max_tint: 218,
                 saturation: 310,
+                contrast: 256,
             },
             lens: Lens { bezel: 14, depth: 6, dispersion: 28, clarity: 140 },
             lift_top: 14,
             lift_bottom: -4,
+            inner_shade: 0,
+            inner_width: 0,
             fade: 255,
             phase: (0, 0),
         };
@@ -992,10 +1038,13 @@ mod tests {
                 adapt: 72,
                 max_tint: 218,
                 saturation: 310,
+                contrast: 256,
             },
             lens: Lens { bezel: 14, depth: 7, dispersion: 28, clarity: 140 },
             lift_top: 10,
             lift_bottom: -4,
+            inner_shade: 0,
+            inner_width: 0,
             fade: 255,
             phase: (0, 0),
         };
@@ -1031,10 +1080,19 @@ mod tests {
     use super::*;
     use crate::canvas::Surface;
 
-    const GLASS: GlassParams =
-        GlassParams { shift: 2, radius: 2, passes: 2, tint: Color::rgba(0, 0, 0, 0), adapt: 0, max_tint: 0, saturation: 256 };
+    const GLASS: GlassParams = GlassParams {
+        shift: 2,
+        radius: 2,
+        passes: 2,
+        tint: Color::rgba(0, 0, 0, 0),
+        adapt: 0,
+        max_tint: 0,
+        saturation: 256,
+        contrast: 256,
+    };
     const LENS: Lens = Lens { bezel: 14, depth: 6, dispersion: 0, clarity: 255 };
-    const PARAMS: LiquidParams = LiquidParams { glass: GLASS, lens: LENS, lift_top: 0, lift_bottom: 0, fade: 255, phase: (0, 0) };
+    const PARAMS: LiquidParams =
+        LiquidParams { glass: GLASS, lens: LENS, lift_top: 0, lift_bottom: 0, inner_shade: 0, inner_width: 0, fade: 255, phase: (0, 0) };
 
     /// A backdrop of vertical stripes so lensing is easy to see.
     fn stripes(w: i32, h: i32) -> Surface {
@@ -1161,6 +1219,59 @@ mod tests {
     }
 
     #[test]
+    fn thickness_contour_darkens_inside_the_rim_but_not_the_body() {
+        let mut s = Surface::filled(220, 160, Color::hex(0x808080));
+        let params = LiquidParams { inner_shade: 180, inner_width: 24, ..PARAMS };
+        let mut scratch = GlassScratch::new();
+        let full = Rect::new(0, 0, 220, 160);
+        s.canvas().liquid(Rect::new(20, 20, 180, 120), 24, &params, &mut scratch, full);
+        let at = |x, y| (s.get(x, y).unwrap() & 0xFF) as i32;
+        assert!(at(20, 80) > 0x78, "the refracting outline stays clear: {:#x}", at(20, 80));
+        assert!(at(35, 80) < 0x78, "the glass is darker just inside the rim: {:#x}", at(35, 80));
+        assert_eq!(at(110, 80), 0x80, "the body is untouched");
+        assert_eq!(at(5, 80), 0x80, "outside the shape is untouched");
+    }
+
+    #[test]
+    fn a_second_surface_refracts_the_first_surfaces_output() {
+        let source = stripes(220, 160);
+        let shape_a = Rect::new(20, 20, 120, 100);
+        let shape_b = Rect::new(80, 30, 100, 90);
+        let mut only_b = copy(&source);
+        let mut both = copy(&source);
+        let mut scratch = GlassScratch::new();
+        let full = Rect::new(0, 0, 220, 160);
+        only_b.canvas().liquid(shape_b, 18, &PARAMS, &mut scratch, full);
+        both.canvas().liquid(shape_a, 18, &PARAMS, &mut scratch, full);
+        both.canvas().liquid(shape_b, 18, &PARAMS, &mut scratch, full);
+        // The left rim of the second surface looks through the first one, so it
+        // must not be identical to the same rim over the raw backdrop.
+        let a = only_b.get(84, 75).unwrap();
+        let b = both.get(84, 75).unwrap();
+        assert_ne!(a, b, "the upper glass did not sample the lower glass");
+    }
+
+    #[test]
+    fn a_moving_backdrop_changes_the_refracted_rim() {
+        let first = stripes(220, 160);
+        let mut second = Surface::new(220, 160);
+        for y in 0..160 {
+            for x in 0..220 {
+                second.pixels_mut()[y * 220 + x] = if (x / 3 + 1) % 2 == 0 { 0xFFFF_FFFF } else { 0xFF10_2040 };
+            }
+        }
+        let mut a = copy(&first);
+        let mut b = copy(&second);
+        let mut scratch = GlassScratch::new();
+        let full = Rect::new(0, 0, 220, 160);
+        let shape = Rect::new(30, 20, 150, 110);
+        a.canvas().liquid(shape, 20, &PARAMS, &mut scratch, full);
+        b.canvas().liquid(shape, 20, &PARAMS, &mut scratch, full);
+        assert_ne!(a.get(31, 75).unwrap(), b.get(31, 75).unwrap(), "the rim kept a stale backdrop");
+        assert_ne!(a.get(110, 75).unwrap(), b.get(110, 75).unwrap(), "the body kept a stale backdrop");
+    }
+
+    #[test]
     fn the_result_does_not_depend_on_which_rectangle_is_repainted() {
         let source = stripes(220, 170);
         let mut whole = copy(&source);
@@ -1246,8 +1357,18 @@ mod tests {
         s.canvas().soft_shadow(Rect::new(50, 40, 30, 30), 6, 20, (0, 6), Color::BLACK.with_alpha(100));
     }
 
-    const LIGHT: Lighting =
-        Lighting { dir: (-96, -237), rim: 200, counter: 40, sheen: 60, dark: 150, rim_width: 3, sheen_width: 8, hotspot: None };
+    const LIGHT: Lighting = Lighting {
+        dir: (-96, -237),
+        rim: 200,
+        counter: 40,
+        sheen: 60,
+        // Directional terms only; the Fresnel rim has its own test below.
+        fresnel: 0,
+        dark: 150,
+        rim_width: 3,
+        sheen_width: 8,
+        hotspot: None,
+    };
 
     #[test]
     fn lighting_follows_the_normal_bright_on_the_lit_side_dark_on_the_shaded_side() {
@@ -1283,12 +1404,27 @@ mod tests {
     fn a_hotspot_brightens_the_rim_near_it_and_not_far_away() {
         let shape = Rect::new(10, 10, 160, 70);
         let mut near = Surface::filled(180, 90, Color::hex(0x303030));
-        let still = Lighting { rim: 0, counter: 0, sheen: 0, dark: 0, ..LIGHT };
+        let still = Lighting { rim: 0, counter: 0, sheen: 0, fresnel: 0, dark: 0, ..LIGHT };
         let with_spot = Lighting { hotspot: Some(Hotspot { x: 40, y: 10, radius: 30, strength: 220 }), ..still };
         near.canvas().lighting(shape, 16, &with_spot);
         let at = |x, y| near.get(x, y).unwrap() & 0xFF;
         assert!(at(40, 10) > 0x30 + 20, "lit at the hotspot, got {:#x}", at(40, 10));
         assert_eq!(at(140, 10), 0x30, "untouched far from it");
+    }
+
+    #[test]
+    fn fresnel_keeps_a_narrow_bright_edge_on_every_side() {
+        let base = Color::hex(0x303030);
+        let mut s = Surface::filled(200, 140, base);
+        let light = Lighting { rim: 0, counter: 0, sheen: 0, fresnel: 70, dark: 0, ..LIGHT };
+        s.canvas().lighting(Rect::new(30, 20, 140, 100), 24, &light);
+        let at = |x, y| (s.get(x, y).unwrap() & 0xFF) as i32;
+        assert!(at(100, 119) > 0x30 + 10, "the shaded bottom edge still has a thin rim");
+        assert!(at(30, 70) > 0x30 + 10, "the left edge does too");
+        assert!(at(169, 70) > 0x30 + 10, "so does the right");
+        assert_eq!(at(100, 70), 0x30, "the body is untouched");
+        // It is a rim, not a wash: 12 px inside is already back to the body.
+        assert_eq!(at(100, 107), 0x30);
     }
 
     #[test]

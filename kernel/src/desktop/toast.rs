@@ -110,8 +110,8 @@ impl Toasts {
             let presence = self.presence(notice.expires_ms);
             let card = card.translate((((ONE - presence) as i64 * 44) >> 16) as i32, 0);
             let fade = to_alpha(presence);
-            glass::shadow(&mut c, card, RADIUS, Material::Standard, ((230 * presence as i64) >> 16) as u32);
-            glass::frost_faded(&mut c, card, RADIUS, Material::Standard, fade);
+            glass::shadow(&mut c, card, RADIUS, Material::Regular, ((230 * presence as i64) >> 16) as u32);
+            glass::frost_faded(&mut c, card, RADIUS, Material::Regular, fade);
             c.fill_rounded_rect(Rect::new(card.x + 6, card.y + 12, ACCENT_BAR, card.h - 24), 2, theme.accent.fade(fade));
 
             let text_x = card.x + 6 + ACCENT_BAR + 12;
@@ -150,7 +150,7 @@ impl Toasts {
                     palette::TEXT_DIM.fade(fade),
                 );
             }
-            glass::light(&mut c, card, RADIUS, Material::Standard, Touch { dim: 255 - fade, ..Touch::default() });
+            glass::light(&mut c, card, RADIUS, Material::Regular, Touch { dim: 255 - fade, ..Touch::default() });
         }
     }
 }

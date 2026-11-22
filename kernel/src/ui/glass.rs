@@ -35,16 +35,18 @@ use tiger_gfx::liquid::{Hotspot, Lens, Lighting, LiquidParams};
 /// The kinds of glass surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Material {
-    /// Floating glass that lets the backdrop through: the dock and its pills.
+    /// `glass.clear`: floating, highly transparent glass with strong refraction.
+    /// The dock and its pills.
     Clear,
-    /// Adaptive window glass: window chrome, sidebars, notifications.
-    Standard,
-    /// Control glass that sits above other glass: segmented controls, chips.
-    Elevated,
-    /// Menus, popovers and tooltips.
-    Menu,
-    /// Expanded glass: the launcher and dialogs.
-    Thick,
+    /// `glass.regular`: balanced clarity and readability. Window chrome,
+    /// sidebars, notification cards and shared controls.
+    Regular,
+    /// `glass.smoked`: dark, glossy, high-contrast glass. Menus, popovers and
+    /// the search capsule.
+    Smoked,
+    /// `glass.frosted`: stronger scattering for large surfaces. The launcher,
+    /// dialogs and large panels.
+    Frosted,
     /// The glass of a window that is not in front.
     Inactive,
     /// Text-heavy surfaces: terminal and editor content, the top bar.
@@ -53,7 +55,7 @@ pub enum Material {
 
 #[cfg(test)]
 impl Material {
-    pub const ALL: [Material; 7] = [Self::Clear, Self::Standard, Self::Elevated, Self::Menu, Self::Thick, Self::Inactive, Self::Dense];
+    pub const ALL: [Material; 6] = [Self::Clear, Self::Regular, Self::Smoked, Self::Frosted, Self::Inactive, Self::Dense];
 }
 
 /// A material, or a smooth mix of two (the glass of a window that is gaining
@@ -190,6 +192,8 @@ struct Spec {
     max_tint: u8,
     /// Backdrop saturation, 256 = unchanged.
     saturation: u16,
+    /// Backdrop contrast around mid-grey, 256 = unchanged.
+    contrast: u16,
     /// Blur radius in grid cells per pass (1 is clear glass, 2 is frosted).
     blur: i32,
     /// Lens: rim width, inward reach, dispersion, tint kept on the rim.
@@ -204,9 +208,13 @@ struct Spec {
     rim: u8,
     counter: u8,
     sheen: u8,
+    fresnel: u8,
     dark: u8,
     rim_width: i32,
     sheen_width: i32,
+    /// Thickness contour just inside the rim.
+    inner_shade: u8,
+    inner_width: i32,
     /// Elevation: ambient shadow blur, its peak opacity and vertical offset,
     /// and the peak opacity of the tight contact shadow.
     shadow_blur: i32,
@@ -218,128 +226,122 @@ struct Spec {
 const fn spec(material: Material) -> Spec {
     match material {
         Material::Clear => Spec {
-            tint: Color::rgba(14, 20, 34, 34),
-            adapt: 36,
-            max_tint: 118,
-            saturation: 350,
+            tint: Color::rgba(10, 16, 30, 28),
+            adapt: 34,
+            max_tint: 112,
+            saturation: 368,
+            contrast: 276,
             blur: 1,
+            bezel: 18,
+            depth: 9,
+            dispersion: 44,
+            clarity: 112,
+            lift_top: 30,
+            lift_bottom: 3,
+            rim: 210,
+            counter: 52,
+            sheen: 68,
+            fresnel: 50,
+            dark: 164,
+            rim_width: 3,
+            sheen_width: 10,
+            inner_shade: 52,
+            inner_width: 22,
+            shadow_blur: 40,
+            shadow_alpha: 100,
+            shadow_dy: 12,
+            contact_alpha: 74,
+        },
+        Material::Regular => Spec {
+            tint: Color::rgba(16, 22, 34, 112),
+            adapt: 98,
+            max_tint: 204,
+            saturation: 320,
+            contrast: 264,
+            blur: 2,
             bezel: 16,
             depth: 8,
-            dispersion: 40,
+            dispersion: 32,
             clarity: 120,
-            lift_top: 26,
-            lift_bottom: 2,
-            rim: 190,
-            counter: 44,
-            sheen: 58,
-            dark: 150,
-            rim_width: 3,
-            sheen_width: 9,
-            shadow_blur: 38,
-            shadow_alpha: 96,
-            shadow_dy: 12,
-            contact_alpha: 70,
-        },
-        Material::Standard => Spec {
-            tint: Color::rgba(18, 24, 36, 120),
-            adapt: 96,
-            max_tint: 200,
-            saturation: 300,
-            blur: 2,
-            bezel: 14,
-            depth: 7,
-            dispersion: 28,
-            clarity: 120,
-            lift_top: 12,
-            lift_bottom: -4,
-            rim: 190,
-            counter: 40,
-            sheen: 56,
+            lift_top: 16,
+            lift_bottom: -3,
+            rim: 198,
+            counter: 46,
+            sheen: 62,
+            fresnel: 36,
             dark: 140,
             rim_width: 3,
-            sheen_width: 8,
-            shadow_blur: 36,
-            shadow_alpha: 120,
+            sheen_width: 9,
+            inner_shade: 62,
+            inner_width: 24,
+            shadow_blur: 38,
+            shadow_alpha: 124,
             shadow_dy: 12,
-            contact_alpha: 90,
+            contact_alpha: 92,
         },
-        Material::Elevated => Spec {
-            tint: Color::rgba(26, 32, 48, 120),
-            adapt: 70,
-            max_tint: 205,
-            saturation: 310,
-            blur: 1,
-            bezel: 9,
-            depth: 4,
-            dispersion: 24,
-            clarity: 150,
-            lift_top: 18,
-            lift_bottom: -2,
-            rim: 200,
-            counter: 50,
-            sheen: 64,
-            dark: 130,
-            rim_width: 2,
-            sheen_width: 6,
-            shadow_blur: 20,
-            shadow_alpha: 90,
-            shadow_dy: 6,
-            contact_alpha: 80,
-        },
-        Material::Menu => Spec {
-            tint: Color::rgba(20, 26, 40, 150),
-            adapt: 72,
-            max_tint: 218,
-            saturation: 310,
+        Material::Smoked => Spec {
+            tint: Color::rgba(7, 11, 18, 184),
+            adapt: 44,
+            max_tint: 232,
+            saturation: 348,
+            contrast: 296,
             blur: 2,
-            bezel: 14,
-            depth: 6,
-            dispersion: 30,
-            clarity: 140,
-            lift_top: 14,
-            lift_bottom: -4,
-            rim: 185,
-            counter: 46,
-            sheen: 54,
-            dark: 150,
-            rim_width: 3,
-            sheen_width: 8,
-            shadow_blur: 40,
-            shadow_alpha: 128,
-            shadow_dy: 14,
-            contact_alpha: 90,
-        },
-        Material::Thick => Spec {
-            tint: Color::rgba(20, 27, 42, 160),
-            adapt: 70,
-            max_tint: 226,
-            saturation: 310,
-            blur: 2,
-            bezel: 18,
+            bezel: 16,
             depth: 8,
-            dispersion: 34,
-            clarity: 130,
-            lift_top: 18,
+            dispersion: 26,
+            clarity: 148,
+            lift_top: 12,
+            lift_bottom: -10,
+            rim: 224,
+            counter: 44,
+            sheen: 74,
+            fresnel: 56,
+            dark: 176,
+            rim_width: 2,
+            sheen_width: 9,
+            inner_shade: 76,
+            inner_width: 22,
+            shadow_blur: 46,
+            shadow_alpha: 140,
+            shadow_dy: 16,
+            contact_alpha: 104,
+        },
+        Material::Frosted => Spec {
+            tint: Color::rgba(12, 18, 30, 126),
+            adapt: 80,
+            max_tint: 208,
+            saturation: 308,
+            contrast: 248,
+            blur: 3,
+            bezel: 20,
+            depth: 10,
+            dispersion: 38,
+            clarity: 138,
+            lift_top: 22,
             lift_bottom: -8,
-            rim: 205,
-            counter: 52,
-            sheen: 72,
-            dark: 150,
-            rim_width: 3,
-            sheen_width: 12,
+            rim: 206,
+            counter: 56,
+            sheen: 78,
+            fresnel: 42,
+            dark: 158,
+            rim_width: 4,
+            sheen_width: 13,
+            inner_shade: 64,
+            inner_width: 26,
             shadow_blur: 56,
             shadow_alpha: 150,
             shadow_dy: 20,
-            contact_alpha: 100,
+            contact_alpha: 102,
         },
         Material::Inactive => Spec {
-            tint: Color::rgba(22, 28, 40, 182),
-            adapt: 60,
-            max_tint: 216,
-            saturation: 260,
+            tint: Color::rgba(22, 28, 40, 174),
+            adapt: 58,
+            max_tint: 220,
+            saturation: 276,
+            contrast: 244,
             blur: 2,
-            bezel: 10,
-            depth: 4,
+            bezel: 12,
+            depth: 6,
             dispersion: 0,
             clarity: 150,
             lift_top: 4,
@@ -347,22 +349,26 @@ const fn spec(material: Material) -> Spec {
             rim: 96,
             counter: 18,
             sheen: 28,
+            fresnel: 18,
             dark: 96,
             rim_width: 2,
             sheen_width: 6,
+            inner_shade: 44,
+            inner_width: 18,
             shadow_blur: 26,
             shadow_alpha: 80,
             shadow_dy: 8,
             contact_alpha: 60,
         },
         Material::Dense => Spec {
-            tint: Color::rgba(14, 19, 28, 205),
-            adapt: 40,
-            max_tint: 238,
+            tint: Color::rgba(14, 19, 28, 208),
+            adapt: 38,
+            max_tint: 240,
             saturation: 256,
+            contrast: 240,
             blur: 2,
             bezel: 12,
-            depth: 5,
+            depth: 6,
             dispersion: 14,
             clarity: 140,
             lift_top: 6,
@@ -370,9 +376,12 @@ const fn spec(material: Material) -> Spec {
             rim: 150,
             counter: 30,
             sheen: 30,
+            fresnel: 24,
             dark: 130,
             rim_width: 2,
             sheen_width: 7,
+            inner_shade: 40,
+            inner_width: 18,
             shadow_blur: 32,
             shadow_alpha: 118,
             shadow_dy: 10,
@@ -400,6 +409,7 @@ fn spec_of(blend: Blend) -> Spec {
         adapt: m(a.adapt as i32, b.adapt as i32) as u8,
         max_tint: m(a.max_tint as i32, b.max_tint as i32) as u8,
         saturation: m(a.saturation as i32, b.saturation as i32) as u16,
+        contrast: m(a.contrast as i32, b.contrast as i32) as u16,
         blur: a.blur.max(b.blur),
         bezel: m(a.bezel, b.bezel),
         depth: m(a.depth, b.depth),
@@ -410,9 +420,12 @@ fn spec_of(blend: Blend) -> Spec {
         rim: m(a.rim as i32, b.rim as i32) as u8,
         counter: m(a.counter as i32, b.counter as i32) as u8,
         sheen: m(a.sheen as i32, b.sheen as i32) as u8,
+        fresnel: m(a.fresnel as i32, b.fresnel as i32) as u8,
         dark: m(a.dark as i32, b.dark as i32) as u8,
         rim_width: m(a.rim_width, b.rim_width),
         sheen_width: m(a.sheen_width, b.sheen_width),
+        inner_shade: m(a.inner_shade as i32, b.inner_shade as i32) as u8,
+        inner_width: m(a.inner_width, b.inner_width),
         shadow_blur: m(a.shadow_blur, b.shadow_blur),
         shadow_alpha: m(a.shadow_alpha as i32, b.shadow_alpha as i32) as u8,
         shadow_dy: m(a.shadow_dy, b.shadow_dy),
@@ -427,13 +440,24 @@ fn params(blend: impl Into<Blend>, tier: Tier, area: i64) -> LiquidParams {
         Tier::Full | Tier::Balanced => (3, 1),
         Tier::Lite | Tier::Reduced => (3, 0),
     };
-    let glass = GlassParams { shift, radius, passes: 2, tint: s.tint, adapt: s.adapt, max_tint: s.max_tint, saturation: s.saturation };
+    let glass = GlassParams {
+        shift,
+        radius,
+        passes: 2,
+        tint: s.tint,
+        adapt: s.adapt,
+        max_tint: s.max_tint,
+        saturation: s.saturation,
+        contrast: s.contrast,
+    };
     let dispersion = if tier == Tier::Full { s.dispersion } else { 0 };
     LiquidParams {
         glass,
         lens: Lens { bezel: s.bezel, depth: s.depth, dispersion, clarity: s.clarity },
         lift_top: s.lift_top,
         lift_bottom: s.lift_bottom,
+        inner_shade: s.inner_shade,
+        inner_width: s.inner_width,
         fade: 255,
         phase: (0, 0),
     }
@@ -552,6 +576,7 @@ pub fn lighting(material: impl Into<Blend>, touch: Touch) -> Lighting {
         rim,
         counter: (s.counter as u32 * keep / 255) as u8,
         sheen,
+        fresnel: (s.fresnel as u32 * keep / 255) as u8,
         dark: (s.dark as u32 * keep / 255) as u8,
         rim_width: s.rim_width,
         sheen_width: s.sheen_width,
@@ -568,6 +593,7 @@ pub fn light(canvas: &mut Canvas, rect: Rect, radius: i32, material: impl Into<B
         l.rim = 120;
         l.counter = 90;
         l.sheen = 0;
+        l.fresnel = 0;
         l.dark = 0;
         l.hotspot = None;
     }
@@ -649,6 +675,25 @@ mod tests {
     }
 
     #[test]
+    fn the_four_reusable_profiles_are_present_and_distinct() {
+        let clear = spec(Material::Clear);
+        let regular = spec(Material::Regular);
+        let smoked = spec(Material::Smoked);
+        let frosted = spec(Material::Frosted);
+        // Clear is the most open, smoked the most tinted, frosted the most
+        // scattered. These are the properties the four public materials name.
+        assert!(clear.tint.a() < regular.tint.a());
+        assert!(regular.tint.a() < smoked.tint.a());
+        assert!(clear.dispersion > regular.dispersion);
+        assert!(frosted.blur >= regular.blur && frosted.shadow_blur > regular.shadow_blur);
+        for (name, s) in [("clear", clear), ("regular", regular), ("smoked", smoked), ("frosted", frosted)] {
+            assert!(s.fresnel > 0, "{name} needs a Fresnel rim");
+            assert!(s.inner_shade > 0 && s.inner_width > 0, "{name} needs a thickness contour");
+            assert!(s.depth * 2 <= s.bezel, "{name} lens would fold");
+        }
+    }
+
+    #[test]
     fn the_light_comes_from_the_upper_left() {
         assert!(LIGHT_DIR.0 < 0 && LIGHT_DIR.1 < 0);
         let len2 = LIGHT_DIR.0 * LIGHT_DIR.0 + LIGHT_DIR.1 * LIGHT_DIR.1;
@@ -657,9 +702,9 @@ mod tests {
 
     #[test]
     fn higher_elevation_means_a_stronger_shadow_that_sits_lower() {
-        let (low_ambient, _, low_drop) = shadow_levels(Material::Standard, 128);
-        let (high_ambient, high_contact, high_drop) = shadow_levels(Material::Standard, 384);
+        let (low_ambient, _, low_drop) = shadow_levels(Material::Regular, 128);
+        let (high_ambient, high_contact, high_drop) = shadow_levels(Material::Regular, 384);
         assert!(high_ambient > low_ambient && high_drop > low_drop && high_contact > 0);
-        assert_eq!(shadow_levels(Material::Standard, 0), (0, 0, 0));
+        assert_eq!(shadow_levels(Material::Regular, 0), (0, 0, 0));
     }
 }

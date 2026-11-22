@@ -168,10 +168,10 @@ pub fn tooltip_reveal(c: &mut Canvas, anchor: Rect, text: &str, bounds: Rect, _t
     let t = progress.clamp(0, ONE);
     let shown = card.translate(0, (((ONE - t) as i64 * 6) >> 16) as i32);
     let fade = to_alpha(t);
-    glass::shadow(c, shown, 10, Material::Elevated, ((210 * t as i64) >> 16) as u32);
-    glass::frost_faded(c, shown, 10, Material::Elevated, fade);
+    glass::shadow(c, shown, 10, Material::Regular, ((210 * t as i64) >> 16) as u32);
+    glass::frost_faded(c, shown, 10, Material::Regular, fade);
     c.draw_text_in(Fonts::SMALL, shown.inset_xy(9, 0), Align::Left, text, palette::TEXT.fade(fade));
-    glass::light(c, shown, 10, Material::Elevated, Touch { dim: 255 - fade, ..Touch::default() });
+    glass::light(c, shown, 10, Material::Regular, Touch { dim: 255 - fade, ..Touch::default() });
     card
 }
 
