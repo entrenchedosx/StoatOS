@@ -193,6 +193,40 @@ pub fn program_path(cwd: &str, name: &str) -> Option<String> {
     program_candidates(cwd, name).into_iter().find(|candidate| is_elf(candidate))
 }
 
+fn is_regular_file(path: &str) -> bool {
+    matches!(fs::with(|v| v.metadata(path)), Ok(meta) if meta.kind == NodeKind::File)
+}
+
+/// Candidate paths for a Windows PE the user asked to launch explicitly. A
+/// `.exe` file is routed to TigerWin even when its header is malformed, so the
+/// runtime can print the precise diagnostic instead of the Terminal claiming
+/// the file is not a program at all.
+fn windows_candidates(cwd: &str, name: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Ok(full) = path::normalize(cwd, name) {
+        candidates.push(full.clone());
+        if !name.to_ascii_lowercase().ends_with(".exe") {
+            candidates.push(format!("{full}.exe"));
+        }
+    }
+    if !name.contains('/') {
+        for dir in PROGRAM_DIRS {
+            if name.to_ascii_lowercase().ends_with(".exe") {
+                candidates.push(format!("{dir}/{name}"));
+            } else {
+                candidates.push(format!("{dir}/{name}.exe"));
+            }
+        }
+    }
+    candidates
+}
+
+fn windows_program_path(cwd: &str, name: &str) -> Option<String> {
+    windows_candidates(cwd, name)
+        .into_iter()
+        .find(|candidate| candidate.to_ascii_lowercase().ends_with(".exe") && is_regular_file(candidate))
+}
+
 /// Explains why `name` is not runnable when something with that name exists:
 /// source code and data files are not programs.
 pub fn not_a_program(cwd: &str, name: &str) -> Option<String> {
@@ -254,14 +288,35 @@ pub fn external_plan(command: &tiger_util::cmdline::Command, cwd: &str) -> Optio
     let first = command.args.first()?;
     let piped = !command.pipe.is_empty() || command.input.is_some();
     let first_program = program_path(cwd, first);
-    if !piped && (is_builtin(first) || first_program.is_none()) {
+    let windows_program = if first_program.is_none() && !is_builtin(first) { windows_program_path(cwd, first) } else { None };
+    if !piped && (is_builtin(first) || (first_program.is_none() && windows_program.is_none())) {
         return None;
     }
     if first_program.is_none()
+        && windows_program.is_none()
         && !is_builtin(first)
         && let Some(message) = not_a_program(cwd, first)
     {
         return Some(Err(message));
+    }
+    if let Some(pe) = windows_program {
+        if piped {
+            return Some(Err(format!("{pe}: Windows PE pipelines are not supported yet")));
+        }
+        // Explicitly naming a .exe is an execution request. The file is never
+        // run merely because it was downloaded or opened by another program.
+        let Some(runtime) = program_path("/", "tigerwin") else {
+            return Some(Err("TigerWin runtime /bin/tigerwin.elf is not installed".to_string()));
+        };
+        let mut args = Vec::with_capacity(command.args.len() + 1);
+        args.push(String::from("tigerwin"));
+        args.push(pe);
+        args.extend(command.args[1..].iter().cloned());
+        return Some(Ok(ExternalPlan {
+            builtin_first: None,
+            stages: alloc::vec![tiger_util::exec::Stage { path: runtime, args }],
+            input: None,
+        }));
     }
     let mut stages = Vec::new();
     let mut builtin_first = None;
