@@ -11,10 +11,11 @@
 //! replace, go to line, automatic indentation, mouse selection, explicit save
 //! errors and a build/output pane.
 //!
-//! Build contract: every `*.c` file in the active document's directory is
-//! compiled and linked into one executable named after that directory. This is
-//! how a project with several sources (`main.c`, `add.c`) builds without a
-//! project file, and it is visible in the output pane and program log.
+//! Build contract: a `Tigerfile` in the active document's directory selects
+//! the project builder (`tigerbuild`), which compiles listed sources to objects
+//! and links them. Without a manifest, every `*.c` file in that directory is
+//! compiled and linked into one executable named after the directory. Both
+//! paths are visible in the output pane and program log.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -348,6 +349,10 @@ impl TigerCode {
         for (index, doc) in self.docs.iter().enumerate() {
             if doc.path.as_deref() == Some(path) {
                 self.active = index;
+                let name = self.docs[index].name.clone();
+                if self.docs.iter().filter(|doc| doc.name == name).count() > 1 {
+                    crate::log::info!("tigercode", "TAB duplicate name={name} uses project-relative labels");
+                }
                 crate::log::info!("tigercode", "FOCUS existing {path}");
                 return;
             }
@@ -357,6 +362,10 @@ impl TigerCode {
                 let bytes = text.len();
                 self.docs.push(Document::from_file(path, &text));
                 self.active = self.docs.len() - 1;
+                let name = self.docs[self.active].name.clone();
+                if self.docs.iter().filter(|doc| doc.name == name).count() > 1 {
+                    crate::log::info!("tigercode", "TAB duplicate name={name} uses project-relative labels");
+                }
                 if let Some(parent) = parent_dir(path) {
                     if self.project_root != parent {
                         self.project_root = String::from(parent);
@@ -564,6 +573,7 @@ impl TigerCode {
                                 doc.buffer.set_cursor(Pos::new(line, 0), false);
                                 let target = line.saturating_sub(2);
                                 doc.scroll_line = target;
+                                crate::log::info!("tigercode", "GOTO line={}", line + 1);
                             }
                             self.typing_run = false;
                         } else {
@@ -666,6 +676,69 @@ impl TigerCode {
     // ---------------------------------------------------------------- build
 
     fn build(&mut self) {
+        self.start_build("build");
+    }
+
+    fn rebuild(&mut self) {
+        self.start_build("rebuild");
+    }
+
+    /// Stop a running build before removing anything; then use TigerBuild's own
+    /// clean operation when the project has a Tigerfile, or remove the legacy
+    /// single-directory output otherwise.
+    fn clean(&mut self) {
+        if self.build.running {
+            self.set_status("A build or program is already running", true);
+            return;
+        }
+        let Some(dir) = self.project_dir() else {
+            self.set_status("No project directory", true);
+            return;
+        };
+        self.diagnostics.clear();
+        self.build.log.clear();
+        self.build.last_success = false;
+        self.build.output.clear();
+        self.build.last_output_path = None;
+        if tiger_rt::stat(&format!("{dir}/Tigerfile")).is_ok() {
+            let Some((_, root)) = toolchain() else {
+                self.set_status("TigerDev is not installed (no tigerbuild found)", true);
+                return;
+            };
+            let builder = format!("{root}/bin/tigerbuild");
+            if tiger_rt::stat(&builder).is_err() {
+                self.set_status(format!("TigerDev has no tigerbuild at {builder}"), true);
+                return;
+            }
+            let stage = tiger_util::exec::Stage { path: builder.clone(), args: vec![builder.clone(), String::from("clean"), dir.clone()] };
+            self.log_output(&format!("$ {builder} clean {dir}"));
+            match process::start_job(&[stage], &dir, None, &[]) {
+                Ok(job) => {
+                    self.build.job = Some(job);
+                    self.build.kind = "clean";
+                    self.build.running = true;
+                    self.show_output = true;
+                    self.set_status("Cleaning project...", false);
+                }
+                Err(error) => self.set_status(format!("Cannot start tigerbuild: {error}"), true),
+            }
+            return;
+        }
+        let output = format!("{dir}/{}", output_name(&dir));
+        match tiger_rt::remove(&output) {
+            Ok(()) => {
+                self.set_status(format!("Removed {output}"), false);
+                self.log_output(&format!("removed {output}"));
+            }
+            Err(_) => {
+                self.set_status("Nothing to clean", false);
+                self.log_output("nothing to clean");
+            }
+        }
+        crate::log::info!("tigercode", "CLEAN dir={dir}");
+    }
+
+    fn start_build(&mut self, mode: &'static str) {
         if self.build.running {
             self.set_status("A build or program is already running", true);
             return;
@@ -679,17 +752,23 @@ impl TigerCode {
             self.set_status("No project directory", true);
             return;
         };
-        let sources = match collect_sources(&dir) {
-            Ok(files) if !files.is_empty() => files,
-            Ok(_) => {
-                self.set_status(format!("No .c files in {dir}; save the document first"), true);
-                crate::log::info!("tigercode", "BUILD FAILED no-sources dir={dir}");
-                return;
-            }
-            Err(error) => {
-                self.set_status(format!("Cannot list {dir}: {error}"), true);
-                crate::log::info!("tigercode", "BUILD FAILED list {error}");
-                return;
+        let manifest = format!("{dir}/Tigerfile");
+        let uses_manifest = tiger_rt::stat(&manifest).is_ok();
+        let sources = if uses_manifest {
+            Vec::new()
+        } else {
+            match collect_sources(&dir) {
+                Ok(files) if !files.is_empty() => files,
+                Ok(_) => {
+                    self.set_status(format!("No .c files in {dir}; save the document first"), true);
+                    crate::log::info!("tigercode", "BUILD FAILED no-sources dir={dir}");
+                    return;
+                }
+                Err(error) => {
+                    self.set_status(format!("Cannot list {dir}: {error}"), true);
+                    crate::log::info!("tigercode", "BUILD FAILED list {error}");
+                    return;
+                }
             }
         };
         let (compiler, root) = match toolchain() {
@@ -700,41 +779,57 @@ impl TigerCode {
                 return;
             }
         };
-        let output = format!("{dir}/{}", output_name(&dir));
-        let mut args = vec![
-            compiler.clone(),
-            String::from("-B"),
-            format!("{root}/lib"),
-            String::from("-I"),
-            format!("{root}/include"),
-            String::from("-I"),
-            format!("{root}/lib/tcc/include"),
-            String::from("-L"),
-            format!("{root}/lib"),
-            String::from("-o"),
-            output.clone(),
-        ];
-        args.extend(sources.iter().cloned());
+        let (program, args, output, what) = if uses_manifest {
+            let builder = format!("{root}/bin/tigerbuild");
+            if tiger_rt::stat(&builder).is_err() {
+                self.set_status(format!("TigerDev has no tigerbuild at {builder}"), true);
+                crate::log::info!("tigercode", "BUILD FAILED no-tigerbuild");
+                return;
+            }
+            let output = project_output(&dir).unwrap_or_else(|| format!("{dir}/build/app"));
+            let args = vec![builder.clone(), String::from(mode), dir.clone()];
+            (builder, args, output, String::from("project"))
+        } else {
+            if mode == "rebuild" {
+                let _ = tiger_rt::remove(&format!("{dir}/{}", output_name(&dir)));
+            }
+            let output = format!("{dir}/{}", output_name(&dir));
+            let mut args = vec![
+                compiler.clone(),
+                String::from("-B"),
+                format!("{root}/lib"),
+                String::from("-I"),
+                format!("{root}/include"),
+                String::from("-I"),
+                format!("{root}/lib/tcc/include"),
+                String::from("-L"),
+                format!("{root}/lib"),
+                String::from("-o"),
+                output.clone(),
+            ];
+            args.extend(sources.iter().cloned());
+            (compiler, args, output, format!("{} source(s)", sources.len()))
+        };
         self.diagnostics.clear();
         self.build.output.clear();
         self.build.log.clear();
         self.build.last_success = false;
         self.build.last_output_path = Some(output.clone());
-        self.log_output(&format!("$ {compiler} -o {output} {} source(s)", sources.len()));
-        crate::log::info!("tigercode", "BUILD ARGS {}", args.join(" "));
-        let stage = tiger_util::exec::Stage { path: compiler, args };
+        self.log_output(&format!("$ {} {mode} {dir}", program));
+        crate::log::info!("tigercode", "BUILD ARGS {mode} {}", args.join(" "));
+        let stage = tiger_util::exec::Stage { path: program, args };
         match process::start_job(&[stage], &dir, None, &[]) {
             Ok(job) => {
                 self.build.job = Some(job);
                 self.build.kind = "build";
                 self.build.running = true;
                 self.show_output = true;
-                self.set_status(format!("Building {} source(s)...", sources.len()), false);
-                crate::log::info!("tigercode", "BUILD START dir={dir} sources={} compiler={root}", sources.len());
+                self.set_status(format!("Building {what}..."), false);
+                crate::log::info!("tigercode", "BUILD START dir={dir} what={what} mode={mode} manifest={uses_manifest} compiler={root}");
             }
             Err(error) => {
-                self.set_status(format!("Cannot start the compiler: {error}"), true);
-                self.log_output(&format!("cannot start the compiler: {error}"));
+                self.set_status(format!("Cannot start the build: {error}"), true);
+                self.log_output(&format!("cannot start the build: {error}"));
                 crate::log::info!("tigercode", "BUILD FAILED spawn {error}");
             }
         }
@@ -806,6 +901,11 @@ impl TigerCode {
             self.log_output(line);
         }
         if kind == "build" {
+            for line in text.lines().take(20) {
+                if !line.trim().is_empty() {
+                    crate::log::info!("tigercode", "BUILD LOG {line}");
+                }
+            }
             self.diagnostics = parse_diagnostics(&text);
             let success = status == 0;
             self.build.last_success = success;
@@ -891,8 +991,16 @@ impl TigerCode {
                     self.close_tab(self.active);
                     return;
                 }
+                Key::B if shift => {
+                    self.rebuild();
+                    return;
+                }
                 Key::B => {
                     self.build();
+                    return;
+                }
+                Key::K if shift => {
+                    self.clean();
                     return;
                 }
                 Key::R => {
@@ -1075,11 +1183,26 @@ impl TigerCode {
 
     // --------------------------------------------------------------- pointer
 
+    /// A tab label that stays unambiguous when two open files share a name.
+    /// Only then does it expand to the project-relative path, so ordinary tabs
+    /// keep the compact basename they had before.
+    fn tab_title(&self, index: usize) -> String {
+        let Some(doc) = self.docs.get(index) else { return String::new() };
+        let mark = if doc.buffer.is_modified() { "*" } else { "" };
+        let duplicates = self.docs.iter().filter(|other| other.name == doc.name).count() > 1;
+        if duplicates && let Some(path) = &doc.path {
+            let prefix = format!("{}/", self.project_root.trim_end_matches('/'));
+            let label = path.strip_prefix(&prefix).unwrap_or(path.as_str());
+            return format!("{label}{mark}");
+        }
+        format!("{}{mark}", doc.name)
+    }
+
     fn layout_tabs(&self, width: i32) -> Vec<Rect> {
         let mut out = Vec::new();
         let mut x = SIDEBAR_W;
-        for doc in &self.docs {
-            let w = ((doc.title().chars().count() as i32) * 7 + 34).clamp(80, 200);
+        for index in 0..self.docs.len() {
+            let w = ((self.tab_title(index).chars().count() as i32) * 7 + 34).clamp(80, 200);
             if x + w > width - 40 {
                 break;
             }
@@ -1129,6 +1252,10 @@ impl TigerCode {
                     }
                 } else if buttons[5].contains(Point::new(ev.x, ev.y)) {
                     self.show_output = !self.show_output;
+                } else if buttons[6].contains(Point::new(ev.x, ev.y)) {
+                    self.rebuild();
+                } else if buttons[7].contains(Point::new(ev.x, ev.y)) {
+                    self.clean();
                 }
                 ctx.invalidate();
             }
@@ -1224,6 +1351,12 @@ impl TigerCode {
                 }
                 self.typing_run = false;
                 ctx.invalidate();
+            }
+            if ev.kind == PointerKind::ButtonUp(Button::Left)
+                && let Some(doc) = self.docs.get(doc_index)
+                && let Some((start, end)) = doc.buffer.selection()
+            {
+                crate::log::info!("tigercode", "SELECT lines={}..{} columns={}..{}", start.line + 1, end.line + 1, start.col, end.col);
             }
         }
     }
@@ -1330,7 +1463,7 @@ impl TigerCode {
     fn paint_top(&self, canvas: &mut Canvas<'_>, width: i32, theme: &crate::ui::theme::Theme) {
         canvas.fill_rect(Rect::new(0, 0, width, TOP_H), PANEL);
         canvas.hline(0, TOP_H - 1, width, BORDER);
-        let labels = ["New", "Open", "Save", "Build", "Run", "Output"];
+        let labels = ["New", "Open", "Save", "Build", "Run", "Output", "Rebuild", "Clean"];
         let buttons = top_buttons(width);
         for (index, rect) in buttons.iter().enumerate() {
             let active = (index == 4 && self.build.running) || (index == 5 && self.show_output);
@@ -1354,9 +1487,8 @@ impl TigerCode {
                 canvas.hline(rect.x, rect.y + rect.h - 2, rect.w, ACCENT);
             }
             canvas.vline(rect.x + rect.w - 1, rect.y + 4, rect.h - 8, BORDER);
-            let doc = &self.docs[index];
-            let title = doc.title();
-            let color = if doc.buffer.is_modified() { ACCENT } else { if active { TEXT } else { DIM } };
+            let title = self.tab_title(index);
+            let color = if self.docs[index].buffer.is_modified() { ACCENT } else { if active { TEXT } else { DIM } };
             canvas.draw_text(&Fonts::SMALL, Point::new(rect.x + 8, rect.y + 7), &title, color);
             canvas.draw_text(&Fonts::SMALL, Point::new(rect.x + rect.w - 15, rect.y + 7), "x", FAINT);
         }
@@ -1490,7 +1622,11 @@ impl App for TigerCode {
                     if self.docs.iter().any(|doc| doc.buffer.is_modified()) && !self.confirm_close {
                         self.confirm_close = true;
                         self.set_status("Unsaved changes. Ctrl+Q again discards them.", true);
+                        crate::log::info!("tigercode", "CLOSE blocked dirty key");
                     } else {
+                        if self.docs.iter().any(|doc| doc.buffer.is_modified()) {
+                            crate::log::info!("tigercode", "CLOSE discarded");
+                        }
                         ctx.request(super::Request::CloseWindow);
                     }
                     return;
@@ -1673,6 +1809,28 @@ fn output_name(dir: &str) -> String {
     if name.is_empty() { String::from("program") } else { name }
 }
 
+/// The executable a Tigerfile declares, resolved from the project directory.
+/// `None` means "no Tigerfile or no output line"; TigerBuild's default is
+/// `build/app`, which the editor uses in that case.
+fn project_output(dir: &str) -> Option<String> {
+    // The manifest is small, but keep even this bound on the heap: the editor's
+    // handler stack is shared with its rendering path, and a 64 KiB local array
+    // overflowed it on a real save/build sequence.
+    let mut bytes = vec![0u8; 16 * 1024];
+    let read = tiger_rt::read_file(&format!("{dir}/Tigerfile"), &mut bytes).ok()?;
+    let text = core::str::from_utf8(&bytes[..read]).ok()?;
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some(rest) = line.strip_prefix("output") else { continue };
+        let rest = rest.trim();
+        if rest.is_empty() || rest.split_whitespace().count() != 1 {
+            continue;
+        }
+        return Some(if rest.starts_with('/') { rest.to_string() } else { format!("{dir}/{rest}") });
+    }
+    None
+}
+
 fn collect_sources(dir: &str) -> Result<Vec<String>, String> {
     let mut page = [tiger_protocol::DirRecord::default(); 16];
     let mut offset = 0u64;
@@ -1768,9 +1926,9 @@ fn fit_text(text: &str, columns: i32) -> String {
     out
 }
 
-fn top_buttons(_width: i32) -> [Rect; 6] {
-    let labels = [4, 5, 4, 5, 4, 6];
-    let mut rects = [Rect::new(0, 0, 0, 0); 6];
+fn top_buttons(_width: i32) -> [Rect; 8] {
+    let labels = [4, 5, 4, 5, 4, 6, 7, 5];
+    let mut rects = [Rect::new(0, 0, 0, 0); 8];
     let mut x = 8;
     for (index, chars) in labels.into_iter().enumerate() {
         let w = chars * 7 + 16;

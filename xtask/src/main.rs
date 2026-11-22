@@ -7,6 +7,7 @@ mod audiotest;
 mod cbuild;
 mod cports;
 mod ctest;
+mod debugflow;
 mod devflow;
 mod edition;
 mod elfinspect;
@@ -89,6 +90,7 @@ COMMANDS:
     cports      Fetch (pinned SHA-256), build and link the ported third-party C programs
     ctest       Boot QEMU twice and run the C programs and ports natively in the guest
     devflow     Boot QEMU twice and compile, link and run C inside TigerOS with the native TinyCC SDK (--mem, default 512)
+    debugflow   Boot QEMU and run the native tracing/breakpoint/step/fault acceptance (--mem, default 512)
     firefox-foundation  Boot QEMU and run the kernel/browser-foundation guest suite (--mem, default 1024)
     firefox-runtime  Boot QEMU and run the phase 2 native runtime suite: dynamic linking, libc, libm (--mem, default 1024)
     rust-native Boot the native target_os=tigeros Rust std acceptance program (--mem, default 1024)
@@ -365,6 +367,11 @@ fn real_main() -> Result<()> {
             // carries a compiler, SDK archive and headers. The verdict labels it.
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
+        }),
+        "debugflow" => debugflow::run(&debugflow::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
         }),
         "firefox-foundation" => ffoundation::run(&ffoundation::Options {
             release: opts.release,
@@ -730,7 +737,7 @@ pub fn build_image_with_resources(
 
     let root = util::repo_root();
     // Tiger Code is a signed package (`org.tigeros.tigercode`), not part of the
-    // product initramfs: its 289 KiB pushed the 128 MiB boot module budget over
+    // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
     // the measured Limine allocation. It is installed into persistent `/home`
     // storage and launched from there by the desktop.
     let mut app_bytes: Vec<(String, Vec<u8>)> = apps
@@ -906,7 +913,7 @@ pub fn build_installer_images_full(
     let root = util::repo_root();
 
     // Tiger Code is a signed package (`org.tigeros.tigercode`), not part of the
-    // product initramfs: its 289 KiB pushed the 128 MiB boot module budget over
+    // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
     // the measured Limine allocation. It is installed into persistent `/home`
     // storage and launched from there by the desktop.
     let mut app_bytes: Vec<(String, Vec<u8>)> = apps

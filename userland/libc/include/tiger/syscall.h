@@ -141,6 +141,18 @@ struct tiger_recvfrom2 {
 #define TIGER_SYS_TIMERFD_GETTIME 126
 #define TIGER_SYS_GETSOCKOPT 127
 
+/* ABI 1.20: debugging an explicitly spawned child. TRACE_SPAWN takes the same
+ * struct tiger_spawn_spec as SPAWNV. Stop and register records are arrays of
+ * little-endian uint64_t fields; see <tiger/debug.h> for their layouts. */
+#define TIGER_SYS_TRACE_SPAWN 128
+#define TIGER_SYS_TRACE_WAIT 129
+#define TIGER_SYS_TRACE_CONTINUE 130
+#define TIGER_SYS_TRACE_STEP 131
+#define TIGER_SYS_TRACE_GETREGS 132
+#define TIGER_SYS_TRACE_READ_MEM 133
+#define TIGER_SYS_TRACE_BREAK 134
+#define TIGER_SYS_TRACE_KILL 135
+
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */
 static inline long tiger_syscall(long number, long a, long b, long c, long d)

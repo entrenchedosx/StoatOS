@@ -13,7 +13,7 @@ guest; no host compiler is invoked.
 
 ## Verified result
 
-Phase 38 adds the installed-system acceptance gate:
+Phase 39 extends the installed-system acceptance gate:
 
 ```
 cargo xtask tigerforge --tcg
@@ -25,15 +25,15 @@ through the guest's own Terminal and windows:
 
 | Boot | Checks | Result |
 | --- | --- | --- |
-| 1 | 20 | signed TigerDev and Tiger Code installs, `cc --version`, Tiger Code as a Ring 3 window, typed C source saved, in-OS build, run exit 7, edit/rebuild exit 3 and new output, two-file project, source-line diagnostics, stale executable refused, C GUI compiled/launched/visible, package update |
-| 2 | 5 | source persisted through a hard power-off, project reopened and rebuilt, uninstall, build reports no compiler, reinstall restores build/run |
+| 1 | 36 | signed TigerDev and Tiger Code installs, `cc --version`, Tiger Code as a Ring 3 window, typed C source saved, in-OS build, run exit 7, edit/rebuild exit 3 and new output, two-file project, Tigerfile object build/link, debug-symbol target, TigerDbg symbol breakpoint/stop/registers/memory/clear/step, real `#PF` crash with vector and address, editor find/goto/drag/duplicate tabs, source-line diagnostics and refused stale run, C GUI compiled/launched with kind 11, unsaved-close refusal/discard, package update |
+| 2 | 8 | source persisted through a hard power-off, project reopened and rebuilt, Tigerfile debug project rebuilt, uninstall, no-compiler refusal, reinstall restores build/run |
 | Host | 3 | no kernel exception/panic on either boot, compiler spawn was Ring 3 |
 
-Total: 28 checks, 0 failures. Evidence is in `build/tigerforge/` (serial logs,
+Total: 47 checks, 0 failures. (The Phase 38 total was 28; Phase 39 adds the debugger and editor-interaction checks.) Evidence is in `build/tigerforge/` (serial logs,
 the persistent disk and before/after C-GUI screenshots). This remains a
 compiler-workload configuration; the 128 MiB Desktop boot requirement is
 unchanged and the compiler has **not** been measured there. The compiler, SDK
-and 289 KiB editor are installed packages, not part of the 128 MiB product
+and 298 KiB editor are installed packages, not part of the 128 MiB product
 initramfs; `cargo xtask bootlimit --tcg` verifies that budget independently.
 
 The earlier compiler gate, `cargo xtask devflow --tcg`, remains at 39/39 and the
@@ -157,7 +157,7 @@ The relocated toolchain initially failed to link with
 its compile-time `/usr/lib`. The `cc` driver now supplies the package's
 `crt1.o`/`crti.o` and `-lc -ltcc1 crtn.o` for final links (and passes
 compile-only modes through unchanged), which is the conventional compiler-driver
-split. This is covered by the 28-check gate.
+split. This is covered by the 47-check gate.
 
 ## Native graphical applications
 
@@ -174,16 +174,38 @@ window remains visible for its two-second event loop, and a screenshot pair
 shows the pixels change while it is open. This is also reusable: the SDK is in
 the same `libc.a` that every installed compiler links.
 
-## Debugging and build infrastructure
+## Debugging and build infrastructure (Phase 39)
 
+* ABI 1.20 adds eight ownership-checked calls (`TRACE_SPAWN`, `TRACE_WAIT`,
+  `TRACE_CONTINUE`, `TRACE_STEP`, `TRACE_GETREGS`, `TRACE_READ_MEM`,
+  `TRACE_BREAK`, `TRACE_KILL`). There is no attach: only the process that
+  spawned a child with `TRACE_SPAWN` may inspect it.
+* `tigerdbg` is a Ring 3 instruction-level debugger with `run`, symbol or
+  address `break`, `clear`, `continue`, `stepi`, `registers`, frame-pointer
+  `backtrace`, `memory` and `quit`. Its function names come from the ELF
+  `.symtab`; TinyCC emits no DWARF, so it makes no source-line or
+  local-variable claim. Stripped programs accept address breakpoints only.
+* Software breakpoints are installed by the kernel on present, user,
+  executable pages through the direct map. Page protections and W^X are
+  unchanged. Continue from a breakpoint restores the original byte,
+  single-steps it and re-arms without an extra stop. `#BP` from Ring 3 is
+  delivered through a DPL3 IDT gate.
+* A traced child's real `#PF` becomes a `FAULT` stop with its vector, RIP, CR2
+  and error code instead of the ordinary signal path. Debugger exit kills its
+  traced children; no trace outlives its authority.
+* `tigerbuild` implements the explicit TigerOS `Tigerfile` manifest, not GNU
+  Make: `output`, `sources`, `include`, `cflags`, `ldflags`, `headers`,
+  `runargs`; compile-to-object, separate link, output directories, clean,
+  rebuild and content-hash incremental builds. There is no hardcoded
+  demonstration command and no claim of Makefile compatibility.
+* Tiger Code uses `Tigerfile` when present, falls back to the Phase 38
+  directory build otherwise, and exposes Build, Clean and Rebuild. Duplicate
+  basenames get project-relative tab labels.
 * Compiler errors carry source file and line (`broken.c:6: error: ...`).
-* Programs return real exit statuses; crashes are contained and reported by
-  the kernel (vector, RIP, CR2, error code).
-* `-g` produces a symbol table in the ELF; there is no DWARF reader, no stack
-  unwinder for compiled programs, and no GDB-compatible stub.
-* A userspace debugger needs a ptrace-like API, breakpoint delivery and
-  register access; none of that is exposed today. No kernel-memory debug
-  interface was added.
+  Programs return real exit statuses; crashes retain the kernel's vector, RIP,
+  CR2 and error report.
+* There is still no DWARF reader, GDB stub, source-level stepping, local
+  variable inspection or unrestricted attach.
 
 ## Other languages
 
@@ -230,11 +252,11 @@ guest's serial log; it does not inject source files into `/home`.
 
 ## Next milestone
 
-1. A ptrace-like process-control ABI and a userspace debugger with breakpoints
-   and register inspection, without exposing kernel memory.
+1. A DWARF consumer and source-line breakpoints once the compiler emits usable
+   debug locations; today TinyCC provides symbols but no line table.
 2. Shared-object/dynamic linking or a larger native toolchain after the static
    C workflow; TLS and pthread support depend on TLS relocations TinyCC 0.9.27
    does not emit.
 3. C++ and Python bring-up after the C workflow and editor are complete.
-4. Project metadata and per-file build settings once real projects outgrow the
-   "one directory, one executable" model.
+4. Per-file build flags and richer target graphs once projects outgrow the
+   current Tigerfile `sources`/`cflags`/`ldflags` model.

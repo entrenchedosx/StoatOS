@@ -73,7 +73,7 @@ tg_window *tg_open(const char *title, int width, int height)
     memset(&spec, 0, sizeof spec);
     spec.width = (uint32_t)width;
     spec.height = (uint32_t)height;
-    spec.kind = TG_KIND_ABOUT;
+    spec.kind = TG_KIND_APP;
     length = strlen(text);
     if (length >= TG_TITLE_BYTES) {
         length = TG_TITLE_BYTES - 1;

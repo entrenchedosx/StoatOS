@@ -798,6 +798,11 @@ pid_t tiger_spawnv(const char *path, char *const argv[], char *const envp[], con
     return spawn_common(TIGER_SYS_SPAWNV, path, argv, envp, cwd, map, map_count, NULL);
 }
 
+pid_t tiger_trace_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd)
+{
+    return spawn_common(TIGER_SYS_TRACE_SPAWN, path, argv, envp, cwd, NULL, 0, NULL);
+}
+
 pid_t tiger_spawn_sandbox(const char *path, char *const argv[], char *const envp[], const char *cwd,
                           const struct tiger_fd_map *map, size_t map_count, const char *root)
 {

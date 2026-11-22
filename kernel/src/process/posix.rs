@@ -768,7 +768,48 @@ fn spawnv(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64
     // acceptance process. A user process cannot acquire it by choosing a path
     // whose basename resembles a test binary.
     let unpinned = s.tasks[leader].pinned_cpu.is_none();
-    let mut options = SpawnOptions { argv, env, cwd: cwd.clone(), interp: None, fds, console_defaults: false, unpinned };
+    let mut options = SpawnOptions { argv, env, cwd: cwd.clone(), interp: None, fds, console_defaults: false, unpinned, trace: false };
+    s.defer_fs(
+        i,
+        Box::new(move || {
+            let directory = crate::fs::with(|vfs| match vfs.metadata(&cwd) {
+                Ok(meta) if meta.kind == NodeKind::Directory => Ok(()),
+                Ok(_) => Err(ENOTDIR),
+                Err(error) => Err(fs_error(error)),
+            });
+            if let Err(code) = directory {
+                return FsOutcome::Done(Err(code));
+            }
+            match super::resolve_program(&path, &options.argv) {
+                Ok(program) => {
+                    if let Some(argv) = program.argv {
+                        options.argv = argv;
+                    }
+                    options.interp = program.interp;
+                    let interp = options.interp.clone();
+                    FsOutcome::SpawnV { name, image: program.image, interp, options }
+                }
+                Err(code) => FsOutcome::Done(Err(code)),
+            }
+        }),
+    )
+}
+
+/// `TRACE_SPAWN(spec, spec_len, 0, 0)`: starts a child exactly as SPAWNV does,
+/// then leaves it in its initial stop for the caller. The child is the only
+/// process the caller may trace, and no attach path exists. A restricted
+/// content process cannot use this: it cannot create a peer at all.
+pub(super) fn trace_spawn(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64, i64> {
+    if s.tasks[leader].sandbox.is_some() {
+        return Err(-1);
+    }
+    if a[2] != 0 || a[3] != 0 {
+        return Err(EINVAL);
+    }
+    let request = parse_spawn_request(s, leader, a[0], a[1], true, false)?;
+    let SpawnRequest { path, name, argv, env, cwd, fds } = request;
+    let unpinned = s.tasks[leader].pinned_cpu.is_none();
+    let mut options = SpawnOptions { argv, env, cwd: cwd.clone(), interp: None, fds, console_defaults: false, unpinned, trace: true };
     s.defer_fs(
         i,
         Box::new(move || {
@@ -820,7 +861,7 @@ pub(super) fn sandbox_spawn(s: &mut Scheduler, i: usize, leader: usize, a: [u64;
     let SpawnRequest { path, name, argv, env, fds, .. } = request;
     let frame_limit = super::sandbox::default_frame_limit(crate::memory::frames::stats().total_frames);
     let policy = super::sandbox::Policy::restricted(&root, frame_limit);
-    let mut options = SpawnOptions { argv, env, cwd: root.clone(), interp: None, fds, console_defaults: false, unpinned: false };
+    let mut options = SpawnOptions { argv, env, cwd: root.clone(), interp: None, fds, console_defaults: false, unpinned: false, trace: false };
     s.defer_fs(
         i,
         Box::new(move || {

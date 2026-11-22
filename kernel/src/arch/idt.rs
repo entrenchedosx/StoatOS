@@ -190,6 +190,14 @@ pub fn init() {
         if vector == 0x80 {
             entry.flags = 0xEE; // present, DPL3, interrupt gate: IF cleared
         }
+        // A Ring 3 software breakpoint is delivered as #BP only when vector 3 is
+        // reachable at CPL3. With a DPL0 gate the CPU turns the same `int3`
+        // into a #GP, which is not a breakpoint at all. The handler still runs
+        // on the TSS kernel stack and contains the target; this does not expose
+        // a kernel entry point.
+        if vector == 3 {
+            entry.flags = 0xEE;
+        }
     }
     load();
 }

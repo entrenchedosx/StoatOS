@@ -23,7 +23,7 @@
 //! initramfs.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::qemu::Qmp;
 use crate::scenario::{Driver, find_window, parse_layout};
@@ -45,7 +45,12 @@ const HELLO_V2: &str = "#include <stdio.h>\nint main(void) {\n    printf(\"hello
 const CALC_MAIN: &str =
     "#include <stdio.h>\nint add(int a, int b);\nint main(void) {\n    printf(\"sum=%d\\n\", add(20, 22));\n    return 0;\n}\n";
 const CALC_ADD: &str = "int add(int a, int b) {\n    return a + b;\n}\n";
-const GUI_SOURCE: &str = "#include <tiger/gui.h>\nint main(void) {\n    tg_event e;\n    int i;\n    tg_window *w = tg_open(\"Tiger C GUI\", 320, 200);\n    if (!w) return 9;\n    tg_clear(w, TG_RGB(18, 24, 32));\n    tg_text(w, 20, 30, \"Hello from C\", TG_RGB(245, 185, 80), 3);\n    tg_present(w);\n    for (i = 0; i < 20; i++) {\n        while (tg_poll(w, &e) > 0) {}\n        tg_wait(w, 100);\n    }\n    tg_close(w);\n    return 0;\n}\n";
+const GUI_SOURCE: &str = "#include <stdio.h>\n#include <tiger/gui.h>\nint main(void) {\n    tg_event e;\n    int i;\n    tg_window *w = tg_open(\"Tiger C GUI\", 320, 200);\n    if (!w) { printf(\"tg_open failed err=%d\\n\", tg_last_error()); return 9; }\n    tg_clear(w, TG_RGB(18, 24, 32));\n    tg_text(w, 20, 30, \"Hello from C\", TG_RGB(245, 185, 80), 3);\n    tg_present(w);\n    for (i = 0; i < 20; i++) {\n        while (tg_poll(w, &e) > 0) {}\n        tg_wait(w, 100);\n    }\n    tg_close(w);\n    return 0;\n}\n";
+const CALC_TIGERFILE: &str = "# TigerOS project manifest, not GNU Make\noutput build/calc\nsources main.c add.c\ncflags -g\n";
+const DEBUG_MAIN: &str = "#include <stdio.h>\nint debug_add(int a, int b) {\n    return a + b;\n}\nint debug_crash(int *p) {\n    return *p;\n}\nint main(int argc, char **argv) {\n    printf(\"dbg sum=%d\\n\", debug_add(20, 22));\n    if (argc > 1) return debug_crash((int *)0);\n    return 0;\n}\n";
+const DEBUG_TIGERFILE: &str = "output build/dbg\nsources main.c\ncflags -g\n";
+const DEBUG_SCRIPT: &str = "run\nbreak main\ncontinue\nregisters\nbacktrace\nmemory 0x400000 16\nclear main\nstepi\ncontinue\nquit\n";
+const CRASH_SCRIPT: &str = "run\ncontinue\nregisters\nquit\n";
 const BAD_SOURCE: &str = "int main(void) {\n    return\n}\n";
 
 fn evidence_dir() -> PathBuf {
@@ -175,15 +180,36 @@ fn run_program(d: &mut Driver<'_>, window: u32, status: i64) -> Result<()> {
     Ok(())
 }
 
+/// Waits for one of several acceptable editor log lines, because opening a
+/// file that is already open intentionally focuses it instead of reloading.
+fn wait_log_any(d: &mut Driver<'_>, mark: usize, needles: &[String], label: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let log = d.guest.log();
+        let tail = log.get(mark..).unwrap_or("");
+        if needles.iter().any(|needle| tail.contains(needle)) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return err(format!("timed out waiting for {label}"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn open_path(d: &mut Driver<'_>, window: u32, path: &str) -> Result<()> {
-    focus(d, window)?;
+    // Click the client area as well as the taskbar: after the terminal ran a
+    // foreground debugger, keyboard focus can still be owned by another window.
+    focus_editor(d, window)?;
     let mark = d.mark();
     chord(d, &["ctrl", "o"])?;
     std::thread::sleep(Duration::from_millis(300));
     chord(d, &["ctrl", "a"])?;
     d.qmp.type_text_reliable(path)?;
     d.qmp.send_key(&["ret"], 20)?;
-    d.guest.wait_after(mark, &format!("tigercode: OPEN {path}"), Duration::from_secs(30))?;
+    let opened = format!("tigercode: OPEN {path}");
+    let existing = format!("tigercode: FOCUS existing {path}");
+    wait_log_any(d, mark, &[opened, existing], &format!("Tiger Code to open {path}"))?;
     Ok(())
 }
 
@@ -192,6 +218,21 @@ fn new_document(d: &mut Driver<'_>, window: u32) -> Result<()> {
     let mark = d.mark();
     chord(d, &["ctrl", "n"])?;
     d.guest.wait_after(mark, "tigercode: NEW document", Duration::from_secs(20))?;
+    Ok(())
+}
+
+fn prompt_text(d: &mut Driver<'_>, window: u32, chord_keys: &[&str], text: &str, expected: &str, label: &str) -> Result<()> {
+    focus_editor(d, window)?;
+    release_modifiers(d);
+    let mark = d.mark();
+    chord(d, chord_keys)?;
+    std::thread::sleep(Duration::from_millis(250));
+    chord(d, &["ctrl", "a"])?;
+    d.qmp.type_text_reliable(text)?;
+    d.qmp.send_key(&["ret"], 20)?;
+    if d.guest.wait_after(mark, expected, Duration::from_secs(20)).is_err() {
+        return err(format!("{label}: {text:?} did not log {expected:?}"));
+    }
     Ok(())
 }
 
@@ -305,6 +346,108 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
     run_program(&mut d, code, 0)?;
     d.report.check("a two-file project built and ran", d.guest.log().contains("tigercode: OUTPUT sum=42"), "sum output line");
 
+    // The same project with an explicit Tigerfile, compiled to separate objects
+    // by the signed TigerBuild tool rather than the editor's fallback.
+    new_document(&mut d, code)?;
+    save_as(&mut d, code, "/home/tiger/Projects/calc/Tigerfile")?;
+    type_source(&mut d, code, CALC_TIGERFILE)?;
+    save(&mut d, code)?;
+    build(&mut d, code, true)?;
+    run_program(&mut d, code, 0)?;
+    let log = d.guest.log();
+    d.report.check(
+        "Tiger Code built a Tigerfile project through tigerbuild",
+        log.contains("tigercode: BUILD START") && log.contains("manifest=true") && log.contains("tigercode: OUTPUT sum=42"),
+        "",
+    );
+    d.report.check(
+        "the Tigerfile project produced a separate linked executable",
+        log.contains("/calc/build/calc") || log.contains("bin/tigerbuild build /home/tiger/Projects/calc"),
+        "",
+    );
+
+    // A debug-friendly multi-function program, also built through Tigerfile.
+    new_document(&mut d, code)?;
+    save_as(&mut d, code, "/home/tiger/Projects/dbg/main.c")?;
+    type_source(&mut d, code, DEBUG_MAIN)?;
+    save(&mut d, code)?;
+    new_document(&mut d, code)?;
+    save_as(&mut d, code, "/home/tiger/Projects/dbg/Tigerfile")?;
+    type_source(&mut d, code, DEBUG_TIGERFILE)?;
+    save(&mut d, code)?;
+    build(&mut d, code, true)?;
+    run_program(&mut d, code, 0)?;
+    d.report.check("a debug-symbol program built and ran normally", d.guest.log().contains("tigercode: OUTPUT dbg sum=42"), "dbg output line");
+
+    // TigerDbg is a Ring 3 program using the real trace interface, not a host
+    // shim. A command script drives the same parser as interactive input; the
+    // gate verifies the kernel's genuine trace audit lines and the debugger's
+    // own process status. The Terminal paints interactive output but does not
+    // copy it to the serial log, so no fabricated transcript is accepted here.
+    new_document(&mut d, code)?;
+    save_as(&mut d, code, "/home/tiger/Projects/dbg/normal.dbg")?;
+    type_source(&mut d, code, DEBUG_SCRIPT)?;
+    save(&mut d, code)?;
+    new_document(&mut d, code)?;
+    save_as(&mut d, code, "/home/tiger/Projects/dbg/crash.dbg")?;
+    type_source(&mut d, code, CRASH_SCRIPT)?;
+    save(&mut d, code)?;
+
+    let debugger = format!("{INSTALLED}/bin/tigerdbg --batch /home/tiger/Projects/dbg/normal.dbg /home/tiger/Projects/dbg/build/dbg");
+    let mark = d.mark();
+    focus(&mut d, terminal)?;
+    d.type_line(&debugger)?;
+    d.guest.wait_after(mark, "tigerdbg status=0", Duration::from_secs(60))?;
+    let normal = d.guest.log().get(mark..).unwrap_or("").to_string();
+    d.report.check("TigerDbg completed its command script as a Ring 3 process", normal.contains("tigerdbg status=0"), "debugger did not exit successfully");
+    d.report.check("TigerDbg traced its child through TRACE_SPAWN", normal.contains("trace: initial stop"), "no initial stop");
+    d.report.check("TigerDbg resolved main from the ELF symbol table", normal.contains("trace: break set"), "no symbol breakpoint");
+    d.report.check("the traced target stopped at the real #BP", normal.contains("trace: stop") && normal.contains("event=2"), "no #BP stop");
+    d.report.check("TigerDbg read the stopped register file", normal.contains("trace: registers"), "no register read");
+    d.report.check("TigerDbg inspected target memory through TRACE_READ_MEM", normal.contains("trace: read"), "no target memory read");
+    d.report.check("TigerDbg cleared the breakpoint without changing page protections", normal.contains("trace: break clear"), "no breakpoint clear");
+    d.report.check("TigerDbg executed one traced instruction", normal.contains("trace: resume") && normal.contains("event=3"), "no single-step stop");
+
+    // A genuine crash: the same program with `crash` asks for a null
+    // dereference. TigerDbg must report the kernel's vector and fault address.
+    let crash_debugger = format!("{INSTALLED}/bin/tigerdbg --batch /home/tiger/Projects/dbg/crash.dbg /home/tiger/Projects/dbg/build/dbg crash");
+    let mark = d.mark();
+    focus(&mut d, terminal)?;
+    d.type_line(&crash_debugger)?;
+    d.guest.wait_after(mark, "tigerdbg status=0", Duration::from_secs(60))?;
+    let crash = d.guest.log().get(mark..).unwrap_or("").to_string();
+    d.report.check("the crash debugger completed cleanly", crash.contains("tigerdbg status=0"), "crash debugger failed");
+    d.report.check(
+        "the traced crash stopped with the real #PF, vector and address",
+        crash.contains("event=4") && crash.contains("vector=14") && crash.contains("fault=0x0"),
+        "no genuine fault stop",
+    );
+    d.report.check("a debugger kill reaped the faulting target", crash.contains("trace: kill"), "no trace kill");
+
+    // Editor interactions that the Phase 38 gate did not exercise. Find and
+    // goto are observed in the editor's own log; the duplicate-name tab test
+    // uses two real main.c files in different project directories.
+    open_path(&mut d, code, "/home/tiger/Projects/dbg/main.c")?;
+    prompt_text(&mut d, code, &["ctrl", "f"], "dbg sum", "tigercode: FIND dbg sum", "Tiger Code find")?;
+    prompt_text(&mut d, code, &["ctrl", "g"], "3", "tigercode: GOTO line=3", "Tiger Code goto")?;
+    let (cx, cy, _, _) = d.frame(code)?;
+    let mark = d.mark();
+    d.drag((cx + 300, cy + 120), (100, 36))?;
+    let selected = d.guest.wait_after(mark, "tigercode: SELECT ", Duration::from_secs(20));
+    d.report.check(
+        "dragging in the editor created a real text selection",
+        selected.is_ok(),
+        selected.err().map(|e| e.to_string()).unwrap_or_default(),
+    );
+    let mark = d.mark();
+    open_path(&mut d, code, "/home/tiger/Projects/calc/main.c")?;
+    let duplicate = d.guest.wait_after(mark, "tigercode: TAB duplicate name=main.c", Duration::from_secs(20));
+    d.report.check(
+        "two open files with the same basename are labelled by project path",
+        duplicate.is_ok(),
+        duplicate.err().map(|e| e.to_string()).unwrap_or_default(),
+    );
+
     // Compilation diagnostics: a broken source must fail and must not run.
     new_document(&mut d, code)?;
     save_as(&mut d, code, "/home/tiger/Projects/broken/main.c")?;
@@ -348,8 +491,29 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
         before.diff_pixels(&after) > 40_000,
         format!("pixels changed: {}", before.diff_pixels(&after)),
     );
+    d.report.check(
+        "the C GUI received the external identity, not Tiger About",
+        d.guest.log().contains("kind=11"),
+        "no gui create line with kind=11",
+    );
     d.guest.wait_after(mark, "tigercode: RUN EXIT 0", Duration::from_secs(60))?;
     d.report.check("the graphical C program exited cleanly", true, "");
+
+    // Unsaved changes: the first close chord refuses and keeps the window, the
+    // second explicitly discards. This is real editor state, not a modal mock.
+    focus_editor(&mut d, code)?;
+    d.qmp.type_text_reliable("x")?;
+    let mark = d.mark();
+    chord(&mut d, &["ctrl", "q"])?;
+    let blocked = d.guest.wait_after(mark, "tigercode: CLOSE blocked dirty key", Duration::from_secs(20));
+    let mark = d.mark();
+    chord(&mut d, &["ctrl", "q"])?;
+    let discarded = d.guest.wait_after(mark, "tigercode: CLOSE discarded", Duration::from_secs(20));
+    d.report.check(
+        "closing with unsaved changes refuses once and then discards explicitly",
+        blocked.is_ok() && discarded.is_ok(),
+        blocked.err().or_else(|| discarded.err()).map(|e| e.to_string()).unwrap_or_default(),
+    );
 
     // An update through the package manager; the next boot proves persistence.
     command(
@@ -382,6 +546,17 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
         "the installed compiler and SDK still build after reboot",
         d.guest.log().contains("tigercode: OUTPUT sum=42"),
         "sum output after reboot",
+    );
+
+    // The Tigerfile project and the debug-symbol target persisted with the
+    // same bytes; a rebuild goes through TigerBuild without reinstalling.
+    open_path(&mut d, code, "/home/tiger/Projects/dbg/main.c")?;
+    build(&mut d, code, true)?;
+    run_program(&mut d, code, 0)?;
+    d.report.check(
+        "the Tigerfile project survived and rebuilt after a hard restart",
+        d.guest.log().contains("tigercode: OUTPUT dbg sum=42") && d.guest.log().contains("manifest=true"),
+        "no dbg build after reboot",
     );
 
     // Removing the package must not remove the user's source, and a build must

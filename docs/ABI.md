@@ -1,7 +1,11 @@
-# TigerOS userspace ABI 1.19
+# TigerOS userspace ABI 1.20
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 20** adds calls 128-135 for ownership-checked child tracing,
+with feature bit 29 (`TRACING`); see
+[ABI 1.20](#abi-120-child-tracing) below. It is a small native interface, not
+ptrace or GDB compatibility.
 **Minor version 19** adds call 127, `GETSOCKOPT`, with feature bit 28
 (`SOCKET_OPTIONS`); see [ABI 1.19](#abi-119-getsockopt) below.
 **Minor version 18** adds calls 124-126, `TIMERFD_CREATE`, `TIMERFD_SETTIME` and
@@ -1284,4 +1288,62 @@ than accepted without wall-clock discipline, and `TFD_TIMER_CANCEL_ON_SET` is
 not implemented. Closing the last descriptor releases the timer.
 
 `mremaptest` and `timerfdtest` are the guest regression tests; both are part of
-the 65-check `cargo xtask ctest` run.
+the 67-check `cargo xtask ctest` run.
+
+## ABI 1.20: child tracing
+
+ABI minor version 20 adds eight calls that let one process debug a child it
+explicitly started. There is **no attach**: a task has trace state only when its
+parent used `TRACE_SPAWN`, and every later call is checked against the tracer
+PID recorded on that child. A debugger that exits causes its traced children to
+be killed, so debug authority never outlives the process that was granted it.
+The implementation is in `kernel/src/process/debug.rs`; the C bindings are
+`<tiger/debug.h>` and `tiger_trace_spawn()`.
+
+| Call | Number | Arguments | Result |
+| --- | ---: | --- | --- |
+| `TRACE_SPAWN` | 128 | `spawn_spec*`, `len`, 0, 0 | new child PID, stopped before its first instruction |
+| `TRACE_WAIT` | 129 | `pid`, `stop*`, 64, 0 | 0; copies one 64-byte stop record |
+| `TRACE_CONTINUE` | 130 | `pid`, `signal`, 0, 0 | 0; signal 0 resumes, a non-zero signal terminates the target |
+| `TRACE_STEP` | 131 | `pid`, 0, 0, 0 | 0; executes one instruction and reports `STEP` |
+| `TRACE_GETREGS` | 132 | `pid`, `regs*`, 192, 0 | 0; copies the stopped 24-word register file |
+| `TRACE_READ_MEM` | 133 | `pid`, `address`, `buffer*`, `length` | bytes copied (1-4096) |
+| `TRACE_BREAK` | 134 | `pid`, `address`, `SET|CLEAR`, 0 | 0 |
+| `TRACE_KILL` | 135 | `pid`, 0, 0, 0 | 0 |
+
+`TRACE_SPAWN` accepts the same spawn specification as `SPAWNV`; the child
+inherits descriptors 0-2 and starts in `DebugStop`, pinned to CPU 0. `TRACE_WAIT`
+returns one stop record per wait and blocks until a stop or exit occurs. The
+record is eight little-endian `u64`s: event, signal, pid, status, RIP, fault
+address, CPU vector and error code. Events are `EXIT=0`, `INITIAL=1`,
+`BREAKPOINT=2`, `STEP=3` and `FAULT=4`. Status uses the `WAIT4` encoding
+(`code << 8` for a normal exit, the signal number for a signal death), so
+`WIFEXITED`/`WEXITSTATUS` behave as in the C library.
+
+`TRACE_GETREGS` returns 24 little-endian `u64`s in this order: r15, r14, r13,
+r12, r11, r10, r9, r8, rdi, rsi, rbp, rbx, rdx, rcx, rax, rip, rflags, rsp,
+cs, ss, vector, error, fault address and fs_base. Only a stopped target has a
+stable register file; calling it while running is `EBUSY`. `TRACE_READ_MEM`
+reads only present user pages of the traced child and never commits a lazy page
+as a side effect; at most 4096 bytes per call. It cannot name kernel or another
+process's memory.
+
+A software breakpoint is installed by the kernel on a present, user,
+executable page. The kernel saves the original byte, writes `int3` through the
+direct map, and leaves the page's protection bits unchanged, so W^X remains
+intact. A `#BP` stop reports the address of the replaced instruction. Continue
+from a breakpoint temporarily restores the original byte, single-steps that one
+instruction, and re-arms the breakpoint without reporting an extra stop. Step
+uses the architectural trap flag. Faults in a traced leader are contained as
+`FAULT` records with the real vector, RIP, CR2 and error code instead of taking
+the ordinary signal path. Sibling threads are not traced: there is no
+stop-the-world protocol, and this interface makes no such claim.
+
+At most 32 breakpoints may be active. Duplicate set is a no-op, clear of an
+unknown address is `ENOENT`, and invalid or non-executable addresses are
+rejected before any byte is written. A target that exits keeps its status until
+`TRACE_WAIT` collects it. No call permits attaching to an unrelated process,
+reading kernel memory, or changing another process's registers; `TRACE_SPAWN`
+is refused for a sandboxed process. This is instruction-level debugging, not
+source-level debugging: TinyCC 0.9.27 emits `.symtab` but no DWARF, and the ABI
+has no local-variable or source-line queries.

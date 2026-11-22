@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 19;
+pub const ABI_MINOR: u32 = 20;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -141,8 +141,25 @@ pub mod syscall {
     /// nonblocking connect (ABI 1.19).
     pub const GETSOCKOPT: u64 = 127;
 
+    /// ABI 1.20: narrow debugging of an explicitly spawned child. These are
+    /// not ptrace and do not provide attach, job control or code injection.
+    /// `TRACE_SPAWN` takes the SPAWNV request block; `TRACE_WAIT` fills one
+    /// 64-byte [`crate::abi::debug::STOP_BYTES`] record; `TRACE_CONTINUE`
+    /// takes `(pid, signal)`; `TRACE_STEP` takes `(pid, 0)`; `TRACE_GETREGS`
+    /// fills the 192-byte register record; `TRACE_READ_MEM` reads
+    /// `(pid, address, buffer, length)` only while stopped; `TRACE_BREAK`
+    /// takes `(pid, address, operation)`; `TRACE_KILL` takes `(pid, 0)`.
+    pub const TRACE_SPAWN: u64 = 128;
+    pub const TRACE_WAIT: u64 = 129;
+    pub const TRACE_CONTINUE: u64 = 130;
+    pub const TRACE_STEP: u64 = 131;
+    pub const TRACE_GETREGS: u64 = 132;
+    pub const TRACE_READ_MEM: u64 = 133;
+    pub const TRACE_BREAK: u64 = 134;
+    pub const TRACE_KILL: u64 = 135;
+
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 71] = [
+    pub const ALL: [(&str, u64); 79] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -214,7 +231,55 @@ pub mod syscall {
         ("TIMERFD_SETTIME", TIMERFD_SETTIME),
         ("TIMERFD_GETTIME", TIMERFD_GETTIME),
         ("GETSOCKOPT", GETSOCKOPT),
+        ("TRACE_SPAWN", TRACE_SPAWN),
+        ("TRACE_WAIT", TRACE_WAIT),
+        ("TRACE_CONTINUE", TRACE_CONTINUE),
+        ("TRACE_STEP", TRACE_STEP),
+        ("TRACE_GETREGS", TRACE_GETREGS),
+        ("TRACE_READ_MEM", TRACE_READ_MEM),
+        ("TRACE_BREAK", TRACE_BREAK),
+        ("TRACE_KILL", TRACE_KILL),
     ];
+}
+
+/// Wire contract of the ABI 1.20 child-debugging calls.
+///
+/// A trace belongs to exactly one explicitly spawned child. There is no attach
+/// call: the tracer is the process that called `TRACE_SPAWN`, and every later
+/// operation checks that identity. Breakpoints are installed by the kernel on
+/// executable pages; they never change a page's protection bits.
+pub mod debug {
+    /// Bytes `TRACE_WAIT` writes: eight little-endian `u64` fields.
+    pub const STOP_BYTES: usize = 64;
+    /// Bytes `TRACE_GETREGS` writes: 24 little-endian `u64` fields.
+    pub const REGS_BYTES: usize = 192;
+    /// Most software breakpoints one debugged process may hold.
+    pub const MAX_BREAKPOINTS: usize = 32;
+    /// Largest single `TRACE_READ_MEM` transfer.
+    pub const MAX_READ: usize = 4096;
+
+    /// `TRACE_WAIT` event field.
+    pub mod event {
+        pub const EXIT: u64 = 0;
+        /// The child has been created and has not executed an instruction.
+        pub const INITIAL: u64 = 1;
+        pub const BREAKPOINT: u64 = 2;
+        pub const STEP: u64 = 3;
+        /// A hardware fault was contained; `fault_addr` and `vector` describe it.
+        pub const FAULT: u64 = 4;
+    }
+
+    /// `TRACE_BREAK` operation field.
+    pub mod breakpoint {
+        pub const SET: u64 = 0;
+        pub const CLEAR: u64 = 1;
+    }
+
+    /// The x86 instruction that arms a software breakpoint. It is always
+    /// restored before the target resumes past that instruction.
+    pub const INT3: u8 = 0xcc;
+    /// RFLAGS trap flag: single-step one instruction and take vector 1 (#DB).
+    pub const TRAP_FLAG: u64 = 1 << 8;
 }
 
 /// Wire contract of the ABI 1.18 timer descriptors. The four `u64`s of a
@@ -539,6 +604,11 @@ pub mod feature {
     /// `GETSOCKOPT` with `SO_ERROR`, the socket-error report a portable runtime
     /// reads to finish a connect (ABI 1.19).
     pub const SOCKET_OPTIONS: u64 = 1 << 28;
+    /// `TRACE_SPAWN`, `TRACE_WAIT`, `TRACE_CONTINUE`, `TRACE_STEP`,
+    /// `TRACE_GETREGS`, `TRACE_READ_MEM`, `TRACE_BREAK` and `TRACE_KILL`
+    /// (ABI 1.20). This is a debugging capability for an explicitly spawned
+    /// child, not an attach or kernel-memory interface.
+    pub const TRACING: u64 = 1 << 29;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -567,7 +637,8 @@ pub mod feature {
         | WAIT_STATUS
         | MEMORY_REMAP
         | TIMERS
-        | SOCKET_OPTIONS;
+        | SOCKET_OPTIONS
+        | TRACING;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -877,7 +948,7 @@ mod tests {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
         assert_eq!((info.major, info.minor), (u64::from(ABI_MAJOR), u64::from(ABI_MINOR)));
-        assert_eq!(info.features.count_ones(), 29);
+        assert_eq!(info.features.count_ones(), 30);
     }
 
     #[test]
@@ -924,6 +995,26 @@ mod tests {
             let wanted = std::format!("#define TIGER_SYS_{name} {number}");
             assert!(header.lines().any(|line| line.trim() == wanted), "tiger/syscall.h must contain `{wanted}`");
         }
+    }
+
+    #[test]
+    fn debug_wire_sizes_and_events_are_stable() {
+        assert_eq!(debug::STOP_BYTES, 8 * 8);
+        assert_eq!(debug::REGS_BYTES, 24 * 8);
+        assert_eq!(debug::INT3, 0xcc);
+        assert_eq!(debug::TRAP_FLAG, 1 << 8);
+        let events = [debug::event::EXIT, debug::event::INITIAL, debug::event::BREAKPOINT, debug::event::STEP, debug::event::FAULT];
+        for (index, event) in events.into_iter().enumerate() {
+            assert_eq!(event, index as u64);
+        }
+        assert_ne!(debug::breakpoint::SET, debug::breakpoint::CLEAR);
+        // The C side must agree on the layout, not just the syscall numbers.
+        let header = include_str!("../../../userland/libc/include/tiger/debug.h");
+        assert!(header.contains("#define TIGER_TRACE_STOP_BYTES 64"));
+        assert!(header.contains("#define TIGER_TRACE_REGS_BYTES 192"));
+        assert!(header.contains("#define TIGER_TRACE_MAX_BREAKPOINTS 32"));
+        assert!(header.contains("struct tiger_trace_stop"));
+        assert_eq!(header.matches("uint64_t event;").count(), 1);
     }
 
     #[test]

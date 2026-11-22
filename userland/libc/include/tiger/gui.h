@@ -52,8 +52,11 @@ extern "C" {
 #define TG_SYS_GUI_WAIT 23
 #define TG_SYS_WINDOW_CANCEL_CLOSE 39
 
-/* Application identity stored in the window record.  ABOUT grants no
- * privileges and is the correct choice for an ordinary graphical program. */
+/* Application identity stored in the window record.  APP is the stable
+ * ordinary-client identity: the window manager uses the title supplied to
+ * tg_open rather than calling the program "Tiger About".  No identity grants
+ * any privilege. */
+#define TG_KIND_APP 11
 #define TG_KIND_ABOUT 4
 
 /* Event kinds (the `kind` field). */
