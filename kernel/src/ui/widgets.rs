@@ -6,7 +6,7 @@
 use tiger_gfx::canvas::{Canvas, Paint};
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
-use tiger_gfx::geom::{Point, Rect};
+use tiger_gfx::geom::Rect;
 
 use tiger_gfx::spring::{ONE, to_alpha};
 
@@ -214,14 +214,4 @@ pub fn toggle(c: &mut Canvas, rect: Rect, on: bool, hover: bool, theme: &Theme) 
     c.fill_circle(cx, cy + 1, knob_r + 1, Color::BLACK.with_alpha(70));
     c.fill_circle(cx, cy, knob_r, if on { Color::WHITE } else { Color::hex(0xE4E7EC) });
     c.fill_rect(Rect::new(cx - knob_r / 2, cy - knob_r + 1, knob_r, 1), Color::WHITE.with_alpha(180));
-}
-
-/// Draws a small status chip (e.g. "WORKING").
-pub fn chip(c: &mut Canvas, pos: Point, text: &str, color: Color) -> Rect {
-    let face = Fonts::CAPTION;
-    let w = face.text_width(text) + 14;
-    let rect = Rect::new(pos.x, pos.y, w, 18);
-    c.fill_rounded_rect(rect, 9, color.with_alpha(40));
-    c.draw_text_in(face, rect, Align::Center, text, color);
-    rect
 }

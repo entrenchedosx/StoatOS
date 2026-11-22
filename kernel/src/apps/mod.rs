@@ -123,22 +123,30 @@ impl AppKind {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Terminal => "Tiger Terminal",
-            Self::Files => "Tiger Files",
-            Self::Notes => "Tiger Notes",
-            Self::Settings => "Tiger Settings",
-            Self::About => "Tiger About",
-            Self::Status => "Tiger Processes",
-            Self::Browser => "Tiger Browser",
-            Self::Installer => "Tiger Apps",
-            Self::Calculator => "Tiger Calculator",
-            Self::Help => "Tiger Help",
-            Self::Code => "Tiger Code",
+            Self::Terminal => "Terminal",
+            Self::Files => "Files",
+            Self::Notes => "Notes",
+            Self::Settings => "Settings",
+            Self::About => "System Information",
+            Self::Status => "Processes",
+            Self::Browser => "Browser",
+            Self::Installer => "Apps",
+            Self::Calculator => "Calculator",
+            Self::Help => "Help",
+            Self::Code => "Code",
             Self::External => "Application",
             #[cfg(feature = "security-edition")]
-            Self::SecurityTools => "Tiger Security Tools",
+            Self::SecurityTools => "Security Tools",
             #[cfg(feature = "installer-target")]
-            Self::OsInstaller => "Tiger Installer",
+            Self::OsInstaller => "Install TigerOS",
+        }
+    }
+
+    /// The name under a desktop icon, which has less room than a window title.
+    pub fn desktop_label(self) -> &'static str {
+        match self {
+            Self::About => "System Info",
+            other => other.name(),
         }
     }
 
@@ -170,20 +178,20 @@ impl AppKind {
     /// One-line description for the launcher.
     pub fn description(self) -> &'static str {
         match self {
-            Self::Terminal => "Command line",
-            Self::Files => "Browse the file system",
-            Self::Notes => "Plain-text editor",
-            Self::Settings => "Appearance and input",
-            Self::About => "System information",
-            Self::Status => "Processes and userspace messages",
+            Self::Terminal => "Run commands",
+            Self::Files => "Browse files and folders",
+            Self::Notes => "Write and edit text",
+            Self::Settings => "Appearance and desktop options",
+            Self::About => "Version, memory and storage",
+            Self::Status => "See and end running programs",
             Self::Browser => "Browse the web",
             Self::Installer => "Install and remove applications",
-            Self::Calculator => "Arithmetic with parentheses",
-            Self::Help => "Shortcuts, guides and troubleshooting",
-            Self::Code => "C editor, build and run",
-            Self::External => "Ring 3 client application",
+            Self::Calculator => "Basic calculator",
+            Self::Help => "Shortcuts and how-to guides",
+            Self::Code => "Write, build and run C programs",
+            Self::External => "Application",
             #[cfg(feature = "security-edition")]
-            Self::SecurityTools => "Installed security utilities",
+            Self::SecurityTools => "Analysis tools for files",
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => "Install TigerOS on a disk",
         }

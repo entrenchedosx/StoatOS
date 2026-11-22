@@ -41,15 +41,15 @@ const KNOWN: [Known; 2] = [
     Known {
         id: "org.tigeros.yara",
         name: "YARA",
-        category: "Malware analysis",
-        description: "Compiles YARA rules and scans files with text, hexadecimal and regular-expression patterns. Upstream YARA 4.5.4.",
+        category: "Malware detection",
+        description: "Scans files for patterns described by rules you write, such as text, bytes and expressions. Version 4.5.4. Run it from Terminal.",
         usage: "yara RULES_FILE TARGET_FILE",
     },
     Known {
         id: "org.tigeros.ent",
         name: "ENT",
-        category: "Entropy analysis",
-        description: "Byte entropy, chi-square, arithmetic mean, Monte Carlo pi and serial correlation, used to spot packed or encrypted data.",
+        category: "File analysis",
+        description: "Measures how random a file's bytes are. A very random file is often packed or encrypted. Run it from Terminal.",
         usage: "ent FILE",
     },
 ];
@@ -59,7 +59,6 @@ struct Row {
     installed: bool,
     version: String,
     publisher: String,
-    exec: String,
 }
 
 pub struct SecurityTools {
@@ -102,14 +101,10 @@ impl SecurityTools {
             .iter()
             .enumerate()
             .map(|(known, entry)| match apps.iter().find(|app| app.manifest.id == entry.id) {
-                Some(app) => Row {
-                    known,
-                    installed: true,
-                    version: format!("{}", app.manifest.version),
-                    publisher: app.manifest.publisher.clone(),
-                    exec: app.exec_path(),
-                },
-                None => Row { known, installed: false, version: String::new(), publisher: String::new(), exec: String::new() },
+                Some(app) => {
+                    Row { known, installed: true, version: format!("{}", app.manifest.version), publisher: app.manifest.publisher.clone() }
+                }
+                None => Row { known, installed: false, version: String::new(), publisher: String::new() },
             })
             .collect();
         if self.selected >= self.rows.len() {
@@ -128,12 +123,13 @@ impl SecurityTools {
         let Some(row) = self.rows.get(self.selected) else { return };
         let entry = &KNOWN[row.known];
         if !row.installed {
-            self.notice = Some((String::from("This tool is not installed"), format!("Install a signed {} package to use it.", entry.name)));
+            self.notice =
+                Some((String::from("This tool isn't installed"), format!("Install the {} package from Apps to use it.", entry.name)));
             return;
         }
         let id = entry.id;
         let Some(app) = crate::fs::with(|fs| tiger_pkg::load(fs, id)) else {
-            self.notice = Some((String::from("The installation is incomplete"), String::from(id)));
+            self.notice = Some((String::from("This tool didn't finish installing"), String::from(id)));
             self.refresh();
             return;
         };
@@ -144,7 +140,7 @@ impl SecurityTools {
                 crate::log::info!("security-tools", "launched {} as PID {pid}", entry.id);
                 self.notice = Some((format!("{} started", app.manifest.name), format!("{path} - PID {pid}")));
             }
-            Err(error) => self.notice = Some((format!("Could not start {}", app.manifest.name), String::from(error))),
+            Err(error) => self.notice = Some((format!("Couldn't open {}", app.manifest.name), String::from(error))),
         }
     }
 
@@ -171,7 +167,7 @@ impl App for SecurityTools {
     }
 
     fn title(&self) -> String {
-        String::from("Tiger Security Tools")
+        String::from("Security Tools")
     }
 
     fn take_notice(&mut self) -> Option<(String, String)> {
@@ -203,41 +199,39 @@ impl App for SecurityTools {
                 }
                 _ => {}
             },
-            AppEvent::Pointer(pointer) => {
-                match pointer.kind {
-                    PointerKind::ButtonDown(Button::Left) => {
-                        let p = Point::new(pointer.x, pointer.y);
-                        if self.launch_rect().contains(p) {
-                            self.launch();
+            AppEvent::Pointer(pointer) => match pointer.kind {
+                PointerKind::ButtonDown(Button::Left) => {
+                    let p = Point::new(pointer.x, pointer.y);
+                    if self.launch_rect().contains(p) {
+                        self.launch();
+                        ctx.invalidate();
+                        return;
+                    }
+                    if self.refresh_rect().contains(p) {
+                        self.refresh();
+                        ctx.invalidate();
+                        return;
+                    }
+                    for index in 0..self.rows.len() {
+                        if self.row_rect(index).contains(p) {
+                            self.selected = index;
                             ctx.invalidate();
                             return;
                         }
-                        if self.refresh_rect().contains(p) {
-                            self.refresh();
-                            ctx.invalidate();
-                            return;
-                        }
-                        for index in 0..self.rows.len() {
-                            if self.row_rect(index).contains(p) {
-                                self.selected = index;
-                                ctx.invalidate();
-                                return;
-                            }
-                        }
                     }
-                    PointerKind::Move => {
-                        let p = Point::new(pointer.x, pointer.y);
-                        let launch = self.launch_rect().contains(p);
-                        let refresh = self.refresh_rect().contains(p);
-                        if launch != self.hover_launch || refresh != self.hover_refresh {
-                            self.hover_launch = launch;
-                            self.hover_refresh = refresh;
-                            ctx.invalidate();
-                        }
-                    }
-                    _ => {}
                 }
-            }
+                PointerKind::Move => {
+                    let p = Point::new(pointer.x, pointer.y);
+                    let launch = self.launch_rect().contains(p);
+                    let refresh = self.refresh_rect().contains(p);
+                    if launch != self.hover_launch || refresh != self.hover_refresh {
+                        self.hover_launch = launch;
+                        self.hover_refresh = refresh;
+                        ctx.invalidate();
+                    }
+                }
+                _ => {}
+            },
             AppEvent::Resized(size) => {
                 self.size = *size;
                 ctx.invalidate();
@@ -252,12 +246,12 @@ impl App for SecurityTools {
         canvas.clear(palette::SURFACE);
         canvas.fill_rect(Rect::new(0, 0, size.w, 56), palette::SURFACE_RAISED);
         canvas.hline(0, 56, size.w, palette::BORDER);
-        canvas.draw_text(Fonts::HEADING, Point::new(18, 14), "Tiger Security Tools", palette::TEXT);
+        canvas.draw_text(Fonts::HEADING, Point::new(18, 14), "Security Tools", palette::TEXT);
         let installed = self.rows.iter().filter(|row| row.installed).count();
         canvas.draw_text(
             Fonts::SMALL,
             Point::new(18, 38),
-            &format!("{installed} of {} collection tools installed", self.rows.len()),
+            &format!("{installed} of {} tools installed", self.rows.len()),
             palette::TEXT_DIM,
         );
 
@@ -270,11 +264,11 @@ impl App for SecurityTools {
                 canvas.stroke_rounded_rect(rect, 8, 1, ctx.theme.accent);
             }
             canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(rect.x + 12, rect.y + 6), entry.name, palette::TEXT);
-            let status = if row.installed { format!("v{} - installed", row.version) } else { String::from("not installed") };
+            let status = if row.installed { format!("version {}", row.version) } else { String::from("Not installed") };
             canvas.draw_text(
                 Fonts::SMALL,
                 Point::new(rect.x + 12, rect.y + 26),
-                &format!("{} - {status}", entry.category),
+                &format!("{} · {status}", entry.category),
                 if row.installed { palette::TEXT_DIM } else { palette::TEXT_FAINT },
             );
         }
@@ -300,13 +294,11 @@ impl App for SecurityTools {
             y += 26;
             if row.installed {
                 canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), &format!("Publisher: {}", row.publisher), palette::TEXT_DIM);
-                y += 18;
-                canvas.draw_text(Fonts::SMALL, Point::new(panel.x + 14, y), &row.exec, palette::TEXT_FAINT);
             } else {
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(panel.x + 14, y),
-                    "Not installed. Signed packages install with Tiger Apps or `install`.",
+                    "Not installed. Install its package from Apps.",
                     palette::TEXT_FAINT,
                 );
             }
@@ -316,7 +308,7 @@ impl App for SecurityTools {
             canvas.draw_text(
                 Fonts::SMALL,
                 Point::new(16, size.h - 86),
-                &format!("{} incomplete installation(s): remove and reinstall", self.broken.len()),
+                &format!("{} didn't finish installing. Remove and reinstall.", tiger_util::human::count(self.broken.len(), "tool")),
                 palette::DANGER,
             );
         }
@@ -324,18 +316,11 @@ impl App for SecurityTools {
         widgets::button(canvas, self.refresh_rect(), "Refresh", ButtonKind::Normal, Interaction::new(self.hover_refresh, false), ctx.theme);
         let can_launch = self.selected_row().is_some_and(|row| row.installed);
         if can_launch {
-            widgets::button(
-                canvas,
-                self.launch_rect(),
-                "Launch",
-                ButtonKind::Primary,
-                Interaction::new(self.hover_launch, false),
-                ctx.theme,
-            );
+            widgets::button(canvas, self.launch_rect(), "Open", ButtonKind::Primary, Interaction::new(self.hover_launch, false), ctx.theme);
         } else {
             canvas.fill_rounded_rect(self.launch_rect(), 8, palette::SURFACE_RAISED);
             canvas.stroke_rounded_rect(self.launch_rect(), 8, 1, palette::BORDER);
-            canvas.draw_text_in(Fonts::BODY, self.launch_rect(), Align::Center, "Launch", palette::TEXT_FAINT);
+            canvas.draw_text_in(Fonts::BODY, self.launch_rect(), Align::Center, "Open", palette::TEXT_FAINT);
         }
     }
 }

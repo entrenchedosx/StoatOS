@@ -30,6 +30,26 @@ pub enum VfsError {
     Io,
 }
 
+impl VfsError {
+    /// Why the operation failed, in words for a person (the terminal and logs
+    /// keep the POSIX-style [`Display`](fmt::Display) text).
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::NotFound => "it doesn't exist",
+            Self::NotADirectory => "it isn't a folder",
+            Self::IsADirectory => "it is a folder",
+            Self::AlreadyExists => "that name is already used",
+            Self::InvalidPath => "the name isn't valid",
+            Self::DirectoryNotEmpty => "the folder isn't empty",
+            Self::ReadOnly => "this location is read-only",
+            Self::NoSpace => "the disk is full",
+            Self::Unsupported => "this isn't supported here",
+            Self::Busy => "it is in use",
+            Self::Io => "the disk reported an error",
+        }
+    }
+}
+
 impl fmt::Display for VfsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -50,3 +70,33 @@ impl fmt::Display for VfsError {
 
 /// Result alias for filesystem operations.
 pub type Result<T> = core::result::Result<T, VfsError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_has_its_own_plain_reason() {
+        let all = [
+            VfsError::NotFound,
+            VfsError::NotADirectory,
+            VfsError::IsADirectory,
+            VfsError::AlreadyExists,
+            VfsError::InvalidPath,
+            VfsError::DirectoryNotEmpty,
+            VfsError::ReadOnly,
+            VfsError::NoSpace,
+            VfsError::Unsupported,
+            VfsError::Busy,
+            VfsError::Io,
+        ];
+        for (i, error) in all.iter().enumerate() {
+            assert!(!error.reason().is_empty());
+            for other in &all[i + 1..] {
+                assert_ne!(error.reason(), other.reason());
+            }
+        }
+        assert_eq!(VfsError::NoSpace.reason(), "the disk is full");
+        assert_eq!(alloc::format!("{}", VfsError::NoSpace), "no space left on device", "the terminal keeps the technical text");
+    }
+}

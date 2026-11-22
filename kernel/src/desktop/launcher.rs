@@ -76,7 +76,7 @@ impl Entry {
     fn description(&self) -> &str {
         match self {
             Self::Builtin(kind) => kind.description(),
-            Self::TigerMc => "Native world viewer (partial port)",
+            Self::TigerMc => "Minecraft-style world viewer",
             Self::Installed { description, .. } => description,
         }
     }
@@ -401,8 +401,8 @@ impl Launcher {
             // Header.
             let header = Rect::new(self.panel.x + PADDING, self.panel.y + PADDING, WIDTH - 2 * PADDING, HEADER_H - 6);
             icons::draw_logo(&mut c, Rect::new(header.x + 4, header.y + 8, 40, 40), theme);
-            c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "Tiger Desktop", palette::TEXT);
-            let hint = if self.query.is_empty() { "Type to search applications" } else { &self.query };
+            c.draw_text(Fonts::HEADING, Point::new(header.x + 56, header.y + 6), "TigerOS", palette::TEXT);
+            let hint = if self.query.is_empty() { "Type to search apps" } else { &self.query };
             c.draw_text(
                 Fonts::SMALL,
                 Point::new(header.x + 56, header.y + 32),
@@ -433,7 +433,7 @@ impl Launcher {
             }
             if self.matches.is_empty() {
                 let row = self.row_rect(0);
-                c.draw_text(Fonts::BODY, Point::new(row.x + 12, row.y + 16), "No matching applications", palette::TEXT_DIM);
+                c.draw_text(Fonts::BODY, Point::new(row.x + 12, row.y + 16), "No apps found", palette::TEXT_DIM);
             }
 
             // Power actions.

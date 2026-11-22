@@ -1,6 +1,6 @@
 //! Desktop interaction scenario: every action enters the guest through the
 //! emulated PS/2 keyboard and mouse. Assertions use the kernel's serial log,
-//! the real VFS operations logged by Tiger Files, and screenshots.
+//! the real VFS operations logged by Files, and screenshots.
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -67,7 +67,7 @@ pub(crate) fn wait_listing(d: &mut Driver<'_>, cwd: &str, from: usize) -> Result
             return Ok(names);
         }
         if Instant::now() >= deadline {
-            return util::err(format!("timed out waiting for Tiger Files to list {cwd}"));
+            return util::err(format!("timed out waiting for Files to list {cwd}"));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -94,7 +94,7 @@ fn open_files_menu(d: &mut Driver<'_>, _files: u32, point: (i32, i32)) -> Result
     let mark = d.mark();
     d.right_click_at(point)?;
     let tail = wait_for(d, mark, "files: context menu opened", WAIT)?;
-    menu_rect(&tail, "files: context menu opened").ok_or_else(|| "Tiger Files never logged its context menu".into())
+    menu_rect(&tail, "files: context menu opened").ok_or_else(|| "Files never logged its context menu".into())
 }
 
 fn open_desktop_menu(d: &mut Driver<'_>, point: (i32, i32)) -> Result<LogRect> {
@@ -105,7 +105,7 @@ fn open_desktop_menu(d: &mut Driver<'_>, point: (i32, i32)) -> Result<LogRect> {
 }
 
 fn listing_now(d: &Driver<'_>, cwd: &str) -> Result<Vec<String>> {
-    latest_listing(&d.guest.log(), cwd).ok_or_else(|| format!("Tiger Files never listed {cwd}").into())
+    latest_listing(&d.guest.log(), cwd).ok_or_else(|| format!("Files never listed {cwd}").into())
 }
 
 fn focus_window(d: &mut Driver<'_>, window: u32) -> Result<()> {
@@ -209,7 +209,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
 
     // ---- desktop icon repositioning is a real pointer drag and persists ----
     // Move the startup Terminal clear of the icon column before exercising the
-    // desktop itself. The folder is the first file icon at (140, 18).
+    // desktop itself. The folder is the first file icon at (140, 42).
     let from = d.title_point(terminal)?;
     let (_, _, tw, th) = d.frame(terminal)?;
     let target = ((d.layout.screen_w - tw - 10).max(0), (d.layout.taskbar_y - th - 10).max(0));
@@ -217,10 +217,10 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     std::thread::sleep(Duration::from_millis(150));
     let before = d.shot("03-02a-icons-before-drag")?;
     let mark = d.mark();
-    let icon_from = (188, 68);
-    let icon_to = (430, 120);
+    let icon_from = (188, 92);
+    let icon_to = (430, 144);
     d.drag(icon_from, (icon_to.0 - icon_from.0, icon_to.1 - icon_from.1))?;
-    d.expect("a real pointer drag repositions the desktop New Folder icon", mark, "moved file icon New Folder to (382, 70)");
+    d.expect("a real pointer drag repositions the desktop New Folder icon", mark, "moved file icon New Folder to (382, 94)");
     let after = d.shot("03-02b-icons-after-drag")?;
     d.report.check(
         "the moved desktop icon is repainted at its new position",
@@ -229,7 +229,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     );
     d.expect("the icon position is written to persistent storage", mark, "icon layout stored in /home/tiger/tiger-desktop-layout.conf");
 
-    // ---- open Tiger Files as isolated userspace ----
+    // ---- open Files as isolated userspace ----
     terminal_command(&mut d, terminal, "echo alpha > /home/tiger/drag-a.txt")?;
     terminal_command(&mut d, terminal, "echo beta > /home/tiger/drag-b.txt")?;
     terminal_command(&mut d, terminal, "mkdir /home/tiger/drop")?;
@@ -237,11 +237,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let mark = d.mark();
     d.type_line("open files")?;
     wait_for(&mut d, mark, "gui: attached", Duration::from_secs(60))?;
-    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Tiger Files window is missing")?;
-    app_identity(&mut d, files, "Tiger Files")?;
+    let files = latest_window(&d.guest.log(), "Files").ok_or("Files window is missing")?;
+    app_identity(&mut d, files, "Files")?;
     let home = wait_listing(&mut d, HOME, mark)?;
     d.report.check(
-        "Tiger Files lists the files created through the Terminal",
+        "Files lists the files created through the Terminal",
         home.iter().any(|name| name == "drag-a.txt") && home.iter().any(|name| name == "drag-b.txt"),
         format!("{home:?}"),
     );
@@ -296,7 +296,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     );
 
     // Ctrl-drag copies rather than moving. Return to the source folder first:
-    // the double-click above intentionally left Tiger Files inside `drop`.
+    // the double-click above intentionally left Files inside `drop`.
     focus(&mut d, files)?;
     let mark = d.mark();
     d.qmp.send_key(&["backspace"], 40)?;
@@ -435,11 +435,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     focus(&mut d, files)?;
     let mark = d.mark();
     d.click_at(d.title_button(files, 1)?)?;
-    d.expect("Maximise button maximises Tiger Files", mark, &format!("wm: maximize window {files}"));
+    d.expect("Maximise button maximises Files", mark, &format!("wm: maximize window {files}"));
     d.shot("03-03-maximized")?;
     let mark = d.mark();
     d.click_at(d.title_button(files, 1)?)?;
-    d.expect("Maximise button restores Tiger Files", mark, &format!("wm: unmaximize window {files}"));
+    d.expect("Maximise button restores Files", mark, &format!("wm: unmaximize window {files}"));
 
     focus(&mut d, files)?;
     let mark = d.mark();
@@ -452,8 +452,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
         format!("focused={focused:?}, files={files}"),
     );
 
-    let settings = open_window(&mut d, terminal, "open settings", "Tiger Settings")?;
-    app_identity(&mut d, settings, "Tiger Settings")?;
+    let settings = open_window(&mut d, terminal, "open settings", "Settings")?;
+    app_identity(&mut d, settings, "Settings")?;
     focus(&mut d, settings)?;
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 40)?;
@@ -486,13 +486,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let mark = d.mark();
     d.goto((60, 60))?;
     d.expect("taskbar tooltip disappears when the pointer leaves it", mark, "desktop: tooltip hidden");
-    d.expect("desktop-icon tooltip appears after the hover delay", mark, "desktop: tooltip shown: Tiger Terminal");
+    d.expect("desktop-icon tooltip appears after the hover delay", mark, "desktop: tooltip shown: Terminal");
     d.shot("03-04a-desktop-tooltip")?;
     let mark = d.mark();
     d.click_at(task_point(&d, terminal)?)?;
     d.expect("taskbar click focuses the Terminal", mark, &format!("wm: focus window {terminal}"));
     focus(&mut d, files)?;
-    d.report.check("focus returns to Tiger Files", d.guest.log().contains(&format!("wm: focus window {files}")), "");
+    d.report.check("focus returns to Files", d.guest.log().contains(&format!("wm: focus window {files}")), "");
 
     let dropped = listing_now(&d, DROP)?;
     let drag_a = row_of(&dropped, "drag-a.txt")?;
@@ -546,7 +546,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.drag(from, (blank.0 - from.0, blank.1 - from.1))?;
     d.expect("dropping on empty space is rejected", mark, "files: drop ignored: no folder under pointer");
 
-    let settings = open_window(&mut d, terminal, "open settings", "Tiger Settings")?;
+    let settings = open_window(&mut d, terminal, "open settings", "Settings")?;
     focus(&mut d, settings)?;
     let mark = d.mark();
     let start = d.title_point(settings)?;
@@ -581,8 +581,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     // B is moved back to x=600 before the column-header checks below, which are laid out for that.
     d.drag_window_to(files, 2, 2)?;
     let mark = d.mark();
-    let second = open_window(&mut d, terminal, "open files", "Tiger Files")?;
-    app_identity(&mut d, second, "second Tiger Files")?;
+    let second = open_window(&mut d, terminal, "open files", "Files")?;
+    app_identity(&mut d, second, "second Files")?;
     let _ = wait_listing(&mut d, HOME, mark)?;
     let (source_x, _, source_w, _) = d.frame(files)?;
     d.drag_window_to(second, source_x + source_w + 2, 2)?;
@@ -751,15 +751,15 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let from = d.title_point(terminal)?;
     d.drag(from, (620, 420))?;
     d.expect("the startup Terminal can be moved aside", mark, &format!("moved window {terminal} to ("));
-    // The first desktop file icon was dragged from (140, 18) to (382, 70); its
-    // centre is now (430, 120). Clicking the default cell must not open it.
+    // The first desktop file icon was dragged from (140, 42) to (382, 94); its
+    // centre is now (430, 144). Clicking the default cell must not open it.
     let mark = d.mark();
-    d.double_click_at((430, 120))?;
+    d.double_click_at((430, 144))?;
     let folder = format!("{DESKTOP}/New Folder");
     d.expect("the persisted desktop folder opens from its icon", mark, &format!("desktop: open desktop item {folder}"));
-    d.expect("the persisted desktop folder creates a Tiger Files window", mark, "gui: attached");
-    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("second-boot Tiger Files window is missing")?;
-    app_identity(&mut d, files, "second-boot Tiger Files")?;
+    d.expect("the persisted desktop folder creates a Files window", mark, "gui: attached");
+    let files = latest_window(&d.guest.log(), "Files").ok_or("second-boot Files window is missing")?;
+    app_identity(&mut d, files, "second-boot Files")?;
     let listing = wait_listing(&mut d, &folder, mark)?;
     d.report.check("the persisted New Folder opens as an empty real directory after reboot", listing.is_empty(), format!("{listing:?}"));
     d.shot("03-06-persisted-new-folder")?;
@@ -769,7 +769,7 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     // first boot's operation log.
     let mark = d.mark();
     terminal_command(&mut d, terminal, "open files /home/tiger/xwin-target")?;
-    let xfiles = latest_window(&d.guest.log(), "Tiger Files").ok_or("cross-window persistence Files window is missing")?;
+    let xfiles = latest_window(&d.guest.log(), "Files").ok_or("cross-window persistence Files window is missing")?;
     app_identity(&mut d, xfiles, "cross-window persistence Files")?;
     let xlisting = wait_listing(&mut d, "/home/tiger/xwin-target", mark)?;
     d.report.check(

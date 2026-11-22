@@ -559,7 +559,7 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                 );
                 check(
                     "USB keyboard opened a native app",
-                    log.contains("terminal: exec: open about") && log.contains("Tiger About running in Ring 3"),
+                    log.contains("terminal: exec: open about") && log.contains("System Information running in Ring 3"),
                     "USB typing launched the System information application".into(),
                 );
                 check("USB mouse interrupt-IN input", log.contains("xhci: mouse event Move"), "relative HID movement decoded".into());

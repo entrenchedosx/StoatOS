@@ -131,12 +131,12 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
 
     // ---- application launch latency and private memory ----
     let apps = [
-        ("open notes", "Tiger Notes", "tiger-notes"),
-        ("open files", "Tiger Files", "tiger-files"),
-        ("open calculator", "Tiger Calculator", "tiger-calculator"),
-        ("open help", "Tiger Help", "tiger-help"),
-        ("open settings", "Tiger Settings", "tiger-settings"),
-        ("open processes", "Tiger Processes", "tiger-processes"),
+        ("open notes", "Notes", "tiger-notes"),
+        ("open files", "Files", "tiger-files"),
+        ("open calculator", "Calculator", "tiger-calculator"),
+        ("open help", "Help", "tiger-help"),
+        ("open settings", "Settings", "tiger-settings"),
+        ("open processes", "Processes", "tiger-processes"),
     ];
     for (command, title, process) in apps {
         let mut latency = Samples::default();
@@ -188,7 +188,7 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
     let mut switch = Samples::default();
     let mut notes = None;
     for command in ["open notes", "open files"] {
-        let title = if command == "open notes" { "Tiger Notes" } else { "Tiger Files" };
+        let title = if command == "open notes" { "Notes" } else { "Files" };
         let win = open_app(&mut d, terminal, command, title)?;
         if command == "open notes" {
             notes = Some(win);

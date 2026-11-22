@@ -362,7 +362,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     let files_row = (d.layout.launcher_row0.0, d.layout.launcher_row0.1 + d.layout.launcher_row_pitch);
     d.click_at(files_row)?;
-    d.expect("launcher opens Tiger Files", mark, "launcher: open Tiger Files");
+    d.expect("launcher opens Files", mark, "launcher: open Files");
     d.expect("window manager creates and focuses the Files window", mark, "focus window 2");
 
     // ---- window dragging ----
@@ -379,7 +379,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["down"], 20)?;
     d.qmp.send_key(&["down"], 20)?;
     d.qmp.send_key(&["ret"], 20)?;
-    d.expect("Files: keyboard selection + Enter opens the file in Tiger Notes", mark, "files: open /home/tiger/scratch.txt in Tiger Notes");
+    d.expect("Files: keyboard selection + Enter opens the file in Notes", mark, "files: open /home/tiger/scratch.txt in Notes");
     d.expect("Notes loads the file through the VFS", mark, "notes: opened /home/tiger/scratch.txt");
 
     // ---- Notes: typing and saving ----
@@ -472,12 +472,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.click_at(d.layout.launcher_button)?;
     let settings_row = (d.layout.launcher_row0.0, d.layout.launcher_row0.1 + 3 * d.layout.launcher_row_pitch);
     d.click_at(settings_row)?;
-    d.expect("launcher opens Tiger Settings", mark, "launcher: open Tiger Settings");
-    let settings = find_window(&d.guest.log(), "Tiger Settings").ok_or("Settings window never opened")?;
+    d.expect("launcher opens Settings", mark, "launcher: open Settings");
+    let settings = find_window(&d.guest.log(), "Settings").ok_or("Settings window never opened")?;
     let (sx, sy, _, _) = d.frame(settings)?;
     let mark = d.mark();
     // Swatch 5 ("Sky") in the Appearance section; the client starts one pixel in, below the title bar.
-    d.click_at((sx + 1 + 28 + 5 * 46 + 19, sy + d.layout.title_h + 84 + 19))?;
+    d.click_at((sx + 1 + 28 + 5 * 46 + 19, sy + d.layout.title_h + 74 + 19))?;
     d.expect("Settings: choosing an accent recolours the desktop", mark, "appearance changed: accent Sky");
     let themed = d.shot("07-settings")?;
     d.report.check("theme change visible on screen", maximized.diff_pixels(&themed) > 50_000, "");
@@ -492,7 +492,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.click_at(d.layout.launcher_button)?;
     let about_row = (d.layout.launcher_row0.0, d.layout.launcher_row0.1 + 4 * d.layout.launcher_row_pitch);
     d.click_at(about_row)?;
-    d.expect("launcher opens Tiger About", mark, "launcher: open Tiger About");
+    d.expect("launcher opens System Information", mark, "launcher: open System Information");
     let about = d.shot("08-about")?;
     d.report.check("About window painted", themed.diff_pixels(&about) > 30_000, "");
 
@@ -521,13 +521,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         .and_then(|tail| tail.lines().find_map(|line| line.split("terminal: started PID ").nth(1)?.split(':').next()?.parse::<u32>().ok()))
         .ok_or("launched native application PID missing from log")?;
     let mark = d.mark();
-    d.type_line(&format!("send {launched} Hello from Tiger Terminal"))?;
+    d.type_line(&format!("send {launched} Hello from Terminal"))?;
     d.expect("terminal routes standard input to a userspace process", mark, &format!("terminal: queued input PID {launched}"));
     d.expect("userspace runtime consumes actual standard input", mark, "tiger-status stdin received");
     let mark = d.mark();
     d.type_line("open processes")?;
-    d.expect("desktop opens the native application monitor", mark, "Tiger Processes");
-    let processes = find_window(&d.guest.log(), "Tiger Processes").ok_or("process monitor window missing")?;
+    d.expect("desktop opens the native application monitor", mark, "Processes");
+    let processes = find_window(&d.guest.log(), "Processes").ok_or("process monitor window missing")?;
     let process_shot = d.shot("09b-processes")?;
     d.report.check("process monitor and userspace text IPC rendered", sysfs.diff_pixels(&process_shot) > 10_000, "09b-processes.png");
     d.click_at(d.title_button(processes, 0)?)?;

@@ -204,11 +204,11 @@ impl Terminal {
         };
         term.lines.push(Line {
             spans: alloc::vec![
-                Span::new("Tiger Terminal", palette::TERM_OK),
-                Span::new(alloc::format!("  ·  TigerOS {}", crate::sysinfo::Build::VERSION), palette::TEXT_DIM)
+                Span::new("TigerOS", palette::TERM_OK),
+                Span::new(alloc::format!(" {}", crate::sysinfo::Build::VERSION), palette::TEXT_DIM)
             ],
         });
-        term.lines.push(Line::plain("Type 'help' to list commands, 'about' for system details. Tab completes.", palette::TEXT_DIM));
+        term.lines.push(Line::plain("Type help to see the available commands.", palette::TEXT_DIM));
         term.lines.push(Line::plain("", palette::TERM_TEXT));
         let (cell, line_h, _, _) = term.metrics();
         crate::log::info!("terminal", "metrics: cell={cell} line_h={line_h} padding={PADDING}");
@@ -797,9 +797,16 @@ impl Terminal {
         // A program that finished while the user was elsewhere is worth a notice.
         if !self.focused {
             let name = command.split_whitespace().next().unwrap_or("program");
-            ctx.notify(if ok { "Program finished" } else { "Program failed" }, &alloc::format!("{name}: {line}"));
+            if ok {
+                ctx.notify(&alloc::format!("{name} finished"), "The program completed without errors.");
+            } else {
+                ctx.notify(&alloc::format!("{name} stopped with an error"), &line);
+            }
         }
-        self.push(Line::plain(line, if ok { palette::TEXT_DIM } else { palette::TERM_ERROR }));
+        // A program that succeeded and printed its own output needs no epilogue.
+        if !ok || end.statuses.iter().any(|&s| s != 0) {
+            self.push(Line::plain(line, palette::TERM_ERROR));
+        }
     }
 
     /// Keys while a program runs: they feed the program, not the shell.

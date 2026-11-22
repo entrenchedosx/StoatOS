@@ -3,9 +3,9 @@
 //! `cargo xtask apps` runs the whole developer-and-user story with real input:
 //! a project is generated with `new-app`, built and packaged with the SDK
 //! commands, and its package (plus deliberately broken ones) is put into a test
-//! image. In the guest the packages are installed through Tiger Files and the
+//! image. In the guest the packages are installed through Files and the
 //! Terminal, the application is started from the launcher search, updated,
-//! uninstalled from the Tiger Apps window, and reinstalled; then the machine is
+//! uninstalled from the Apps window, and reinstalled; then the machine is
 //! powered off and booted again to prove the installation persists.
 //!
 //! `cargo xtask app-run` is the same boot for one package.
@@ -230,17 +230,17 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     d.report.check("no broken package was installed", !log.contains("installer: installed"), "");
     type_command(&mut d, terminal, "apps", "the broken packages left nothing behind", "apps: 0 installed, 0 incomplete")?;
 
-    // 2. Double-click a package in Tiger Files: the installer opens and installs it.
-    type_command(&mut d, terminal, &format!("open files {GUI_PACKAGES}"), "Tiger Files opens the package folder", "gui: attached")?;
+    // 2. Double-click a package in Files: the installer opens and installs it.
+    type_command(&mut d, terminal, &format!("open files {GUI_PACKAGES}"), "Files opens the package folder", "gui: attached")?;
     std::thread::sleep(Duration::from_millis(1500));
-    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("no Tiger Files window")?;
+    let files = latest_window(&d.guest.log(), "Files").ok_or("no Files window")?;
     let (fx, fy, _, _) = d.frame(files)?;
     let mark = d.mark();
     d.double_click_at((fx + 1 + 150 + 180, fy + d.layout.title_h + 48 + 28 + 15))?;
-    d.expect("double-clicking a .tapp in Files opens it in Tiger Apps", mark, "open package");
+    d.expect("double-clicking a .tapp in Files opens it in Apps", mark, "open package");
     std::thread::sleep(Duration::from_millis(1500));
     d.shot("a01-installer-review")?;
-    let installer = latest_window(&d.guest.log(), "Tiger Apps").ok_or("the installer window did not open")?;
+    let installer = latest_window(&d.guest.log(), "Apps").ok_or("the installer window did not open")?;
     focus(&mut d, installer)?;
     let mark = d.mark();
     tap(&mut d, "ret")?;
@@ -264,7 +264,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "p"], 40)?;
     d.expect("Ctrl+P in the launcher pins the application to the dock", mark, &format!("desktop: dock: pinned {ID}"));
-    d.expect("the dock shows the new pin after the defaults", mark, "desktop: dock pins: Tiger Files, Tiger Terminal, Hello Tiger");
+    d.expect("the dock shows the new pin after the defaults", mark, "desktop: dock pins: Files, Terminal, Hello Tiger");
     std::thread::sleep(Duration::from_millis(500));
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 20)?;
@@ -299,10 +299,10 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     d.expect("the application closes on request", mark, &format!("{ID} status=0"));
     std::thread::sleep(Duration::from_millis(800));
 
-    // 5. Uninstall from the Tiger Apps window (two clicks: the second confirms).
+    // 5. Uninstall from the Apps window (two clicks: the second confirms).
     type_command(&mut d, terminal, "open apps", "the application manager opens", "gui: attached")?;
     std::thread::sleep(Duration::from_millis(1500));
-    let manager = latest_window(&d.guest.log(), "Tiger Apps").ok_or("no Tiger Apps window")?;
+    let manager = latest_window(&d.guest.log(), "Apps").ok_or("no Apps window")?;
     let (mx, my, _, _) = d.frame(manager)?;
     d.shot("a04-manager")?;
     let uninstall = (mx + 1 + 20 + 600 - 112 + 50, my + d.layout.title_h + 64 + 12 + 9 + 16);
@@ -359,7 +359,7 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
     d.report.check("the interrupted-install recovery pass found nothing to clean", !log.contains("cleaned up"), "");
     d.report.check(
         "the dock pin survived the reboot",
-        log.contains("desktop: dock pins: Tiger Files, Tiger Terminal, Hello Tiger"),
+        log.contains("desktop: dock pins: Files, Terminal, Hello Tiger"),
         log.lines().filter(|l| l.contains("dock pins")).collect::<Vec<_>>().join(" | "),
     );
     d.shot("a06-dock-after-reboot")?;

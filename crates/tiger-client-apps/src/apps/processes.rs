@@ -1,5 +1,5 @@
-//! Tiger Processes: the live process table, ending processes and the status
-//! lines graphical processes publish, built from TigerUI controls.
+//! Processes: the live process table and ending programs, plus a System tab
+//! with memory, storage and processor details, built from TigerUI controls.
 //!
 //! Everything here runs in the application's own Ring 3 address space. The
 //! table comes from the PROCESS_INFO syscall, and ending a process uses KILL,
@@ -14,7 +14,7 @@ use tiger_gfx::canvas::Canvas;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
 use tiger_input::{Key, KeyEvent, PointerKind};
-use tiger_ui::controls::{Button, ButtonEvent, ListEvent, ListView, TextField};
+use tiger_ui::controls::{Button, ButtonEvent, ListEvent, ListView};
 use tiger_ui::progress::Progress;
 use tiger_ui::tabs::{TabBar, TabEvent};
 use tiger_util::human;
@@ -69,14 +69,23 @@ pub fn parse_table(text: &str) -> Vec<ProcessRow> {
         .collect()
 }
 
-/// Parses PROCESS_MESSAGES output: records of `pid`, newline, message, 0x1E.
-pub fn parse_messages(text: &str) -> Vec<(u64, String)> {
-    text.split('\u{1e}')
-        .filter_map(|record| {
-            let (pid, message) = record.split_once('\n')?;
-            Some((pid.trim().parse().ok()?, String::from(message)))
-        })
-        .collect()
+/// What to call a process in the table: the application's name for the
+/// programs the desktop starts, otherwise the executable's own name.
+fn display_name(name: &str) -> &str {
+    match name {
+        "tiger-terminal" => "Terminal",
+        "tiger-files" => "Files",
+        "tiger-notes" => "Notes",
+        "tiger-settings" => "Settings",
+        "tiger-about" => "System Information",
+        "tiger-processes" => "Processes",
+        "tiger-browser" => "Browser",
+        "tiger-installer" => "Apps",
+        "tiger-calculator" => "Calculator",
+        "tiger-help" => "Help",
+        "tiger-code" => "Code",
+        other => other,
+    }
 }
 
 /// A readable scheduler state: the kernel prints Rust's debug form.
@@ -277,28 +286,20 @@ struct Layout {
     columns: Rect,
     list: Rect,
     end: Rect,
-    worker: Rect,
-    messages: Rect,
-    input: Rect,
     notice: Rect,
 }
 
 fn layout(size: Size) -> Layout {
     let width = (size.w - 2 * PAD).max(0);
     let top = HEADER_HEIGHT + TAB_HEIGHT;
-    let list_height = (size.h - (top + 32) - 214).max(78);
+    let list_height = (size.h - (top + 32) - 84).max(78);
     let list = Rect::new(PAD, top + 32, width, list_height);
     let buttons_y = list.bottom() + 8;
-    let messages_top = buttons_y + 30 + 34;
-    let input = Rect::new(PAD, (size.h - 66).max(messages_top), width, 30);
     Layout {
         columns: Rect::new(PAD, top + 8, width, 24),
         list,
-        end: Rect::new(PAD, buttons_y, 130, 30),
-        worker: Rect::new(PAD + 140, buttons_y, 190, 30),
-        messages: Rect::new(PAD, messages_top, width, (input.y - messages_top - 8).max(0)),
-        input,
-        notice: Rect::new(PAD, size.h - 30, width, 20),
+        end: Rect::new(PAD + 2, buttons_y, 130, 30),
+        notice: Rect::new(PAD + 142, buttons_y + 5, (width - 142).max(0), 20),
     }
 }
 
@@ -317,12 +318,9 @@ fn columns(width: i32) -> [(i32, i32); 6] {
 
 pub struct Processes {
     rows: Vec<ProcessRow>,
-    messages: Vec<(u64, String)>,
     list: ListView,
     selected_pid: Option<u64>,
     end: Button,
-    worker: Button,
-    input: TextField,
     notice: String,
     size: Size,
     /// Processes this application started; they are ended when it exits.
@@ -347,12 +345,9 @@ impl Processes {
     pub fn new() -> Self {
         let mut app = Self {
             rows: Vec::new(),
-            messages: Vec::new(),
             list: ListView::new(ROW_HEIGHT),
             selected_pid: None,
-            end: Button::new("End Process", ButtonKind::Primary),
-            worker: Button::new("Start Status Worker", ButtonKind::Normal),
-            input: TextField { focused: true, ..TextField::default() },
+            end: Button::new("End process", ButtonKind::Primary),
             notice: String::new(),
             size: AppKind::Status.default_size(),
             started: Vec::new(),
@@ -369,20 +364,20 @@ impl Processes {
 
     fn refresh(&mut self) -> bool {
         let mut rows = parse_table(&crate::process::snapshot());
+        // Programs that have already exited are history, not something to manage.
+        rows.retain(|row| !row.state.starts_with("Terminated"));
         sort_rows(&mut rows, self.sort.0, self.sort.1);
-        let messages = parse_messages(&crate::process::messages());
-        let mut changed = rows != self.rows || messages != self.messages;
+        let mut changed = rows != self.rows;
         if self.tabs.selected() == 1 {
             let system = SystemView::read();
             changed |= system != self.system;
             self.system = system;
         }
         self.rows = rows;
-        self.messages = messages;
         // The selection follows the process, not the row number.
         self.list.selected = self.selected_pid.and_then(|pid| self.rows.iter().position(|row| row.pid == pid));
         if self.selected_pid.is_some() && self.list.selected.is_none() {
-            self.notice = format!("PID {} has ended", self.selected_pid.unwrap_or(0));
+            self.notice = String::from("That program has ended");
             self.selected_pid = None;
         }
         self.list.clamp(self.rows.len(), layout(self.size).list.h);
@@ -397,7 +392,7 @@ impl Processes {
     fn select_index(&mut self, index: usize) {
         let pid = self.rows.get(index).map(|row| row.pid);
         if pid != self.selected_pid && self.confirm_end.take().is_some() {
-            self.notice = String::from("End cancelled");
+            self.notice = String::new();
         }
         self.selected_pid = pid;
     }
@@ -407,13 +402,13 @@ impl Processes {
         // Ending a process loses its unsaved work: ask once.
         if self.confirm_end != Some(pid) {
             self.confirm_end = Some(pid);
-            self.notice = format!("End PID {pid} ({name})? Press End Process or Delete again to confirm; select another row to cancel");
+            self.notice = format!("End {}? Unsaved work in it is lost. Press End process again to confirm.", display_name(&name));
             return;
         }
         self.confirm_end = None;
         self.notice = match crate::process::kill_code(pid) {
-            Ok(()) => format!("Ended PID {pid}"),
-            Err(code) => format!("Cannot end PID {pid}: {}", explain_error(code)),
+            Ok(()) => String::from("Ended"),
+            Err(code) => format!("Couldn't end it: {}", explain_error(code)),
         };
         self.refresh();
     }
@@ -423,9 +418,9 @@ impl Processes {
             Ok(pid) => {
                 self.started.push(pid);
                 self.select_pid(pid);
-                format!("Started status worker as PID {pid}")
+                format!("Started a test program (PID {pid})")
             }
-            Err(error) => format!("Cannot start the status worker: {error}"),
+            Err(error) => format!("Couldn't start the test program: {error}"),
         };
         self.refresh();
     }
@@ -469,23 +464,6 @@ impl Processes {
             self.list.select(index, self.rows.len(), layout(self.size).list.h);
             self.select_index(index);
         }
-    }
-
-    fn send_input(&mut self) {
-        let Some(pid) = self.selected().map(|row| row.pid) else {
-            self.notice = String::from("Select a process to send input to");
-            return;
-        };
-        let mut line = self.input.text.clone();
-        line.push('\n');
-        self.notice = match crate::process::send_input_code(pid, line.as_bytes()) {
-            Ok(()) => {
-                self.input.text.clear();
-                self.input.caret = 0;
-                format!("Sent {} bytes to PID {pid}", line.len())
-            }
-            Err(code) => format!("Cannot send to PID {pid}: {}", explain_error(code)),
-        };
     }
 
     fn sync_selection(&mut self, index: Option<usize>) {
@@ -629,12 +607,9 @@ impl App for Processes {
                 self.list.clamp(self.rows.len(), layout(size).list.h);
                 ctx.invalidate();
             }
-            AppEvent::FocusChanged(focused) => {
-                self.input.focused = focused;
-                ctx.invalidate();
-            }
+            AppEvent::FocusChanged(_) => ctx.invalidate(),
             AppEvent::PointerLeft => {
-                let changed = self.list.pointer_left() | self.end.cancel() | self.worker.cancel();
+                let changed = self.list.pointer_left() | self.end.cancel();
                 if changed {
                     ctx.invalidate();
                 }
@@ -680,10 +655,6 @@ impl App for Processes {
                     self.end_selected();
                     redraw = true;
                 }
-                if self.worker.on_pointer(lay.worker, pointer) == ButtonEvent::Clicked {
-                    self.start_worker();
-                    redraw = true;
-                }
                 // Button hover/press changes also need a repaint.
                 if matches!(pointer.kind, PointerKind::Move | PointerKind::ButtonDown(_) | PointerKind::ButtonUp(_)) {
                     redraw = true;
@@ -715,18 +686,14 @@ impl App for Processes {
                 }
                 match key.key {
                     Key::Delete if plain(&key) => self.end_selected(),
+                    // Developer shortcut: starts a child program so ending one can be tested.
                     Key::R if key.modifiers.ctrl() => self.start_worker(),
-                    Key::Enter | Key::KeypadEnter => self.send_input(),
                     Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End if plain(&key) => {
                         self.list.on_key(key, self.rows.len(), lay.list.h);
                         let selected = self.list.selected;
                         self.sync_selection(selected);
                     }
-                    _ => {
-                        if !self.input.on_key(key) {
-                            return;
-                        }
-                    }
+                    _ => return,
                 }
                 ctx.invalidate();
             }
@@ -741,7 +708,7 @@ impl App for Processes {
         canvas.fill_rect(Rect::new(0, 0, size.w, HEADER_HEIGHT), palette::SURFACE_RAISED);
         canvas.draw_text(Fonts::HEADING, Point::new(PAD + 2, 10), "Processes", palette::TEXT);
         let memory: u64 = self.rows.iter().map(ProcessRow::memory_bytes).sum();
-        let summary = format!("{} processes · {} private memory", self.rows.len(), human::bytes(memory));
+        let summary = format!("{} running · {} of memory in use", self.rows.len(), human::bytes(memory));
         canvas.draw_text(Fonts::SMALL, Point::new(PAD + 2, 40), &summary, palette::TEXT_DIM);
         canvas.hline(0, HEADER_HEIGHT, size.w, palette::BORDER);
         let strip = Rect::new(0, HEADER_HEIGHT, size.w, TAB_HEIGHT);
@@ -796,7 +763,7 @@ impl App for Processes {
                 let ink = if dim { palette::TEXT_FAINT } else { palette::TEXT };
                 let cells = [
                     (format!("{}", row.pid), Align::Right),
-                    (row.name.clone(), Align::Left),
+                    (String::from(display_name(&row.name)), Align::Left),
                     (describe_state(&row.state), Align::Left),
                     (format!("{}", row.parent), Align::Right),
                     (human::bytes(row.memory_bytes()), Align::Right),
@@ -810,41 +777,13 @@ impl App for Processes {
             }
         }
         if self.rows.is_empty() {
-            canvas.draw_text_in(Fonts::BODY, lay.list, Align::Center, "The process table is empty", palette::TEXT_DIM);
+            canvas.draw_text_in(Fonts::BODY, lay.list, Align::Center, "No programs are running", palette::TEXT_DIM);
         }
 
         self.end.paint(canvas, lay.end, ctx.theme, false);
-        self.worker.paint(canvas, lay.worker, ctx.theme, false);
-        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(PAD, lay.end.bottom() + 12), "Messages from graphical processes", ctx.theme.accent);
 
-        {
-            let mut messages = canvas.clipped(lay.messages);
-            let mut y = lay.messages.y;
-            if self.messages.is_empty() {
-                messages.draw_text(
-                    Fonts::SMALL,
-                    Point::new(lay.messages.x, y),
-                    "None yet. Start the status worker to see one.",
-                    palette::TEXT_DIM,
-                );
-            }
-            let line = Fonts::MONO.line_height + 2;
-            'records: for (pid, message) in &self.messages {
-                for (i, text) in message.lines().enumerate() {
-                    if y + line > lay.messages.bottom() {
-                        break 'records;
-                    }
-                    let text = if i == 0 { format!("[{pid}] {text}") } else { format!("     {text}") };
-                    messages.draw_text_grid(Fonts::MONO, lay.messages.x, y + Fonts::MONO.cap_height(), &text, palette::TEXT);
-                    y += line;
-                }
-            }
-        }
-
-        let target = self.selected().map_or(String::from("select a process"), |row| format!("PID {}", row.pid));
-        self.input.paint(canvas, lay.input, &format!("Send a line to {target}"), ctx.theme);
         if !self.notice.is_empty() {
-            canvas.draw_text_in(Fonts::SMALL, lay.notice, Align::Left, &self.notice, palette::TEXT_DIM);
+            canvas.draw_text_in(Fonts::BODY, lay.notice, Align::Left, &self.notice, palette::TEXT_DIM);
         }
     }
 
@@ -893,14 +832,6 @@ mod tests {
     }
 
     #[test]
-    fn message_records_split_on_the_separator() {
-        let text = "5\nhello\nsecond line\u{1e}9\nother\u{1e}";
-        assert_eq!(parse_messages(text), alloc::vec![(5, "hello\nsecond line".into()), (9, "other".into())]);
-        assert!(parse_messages("garbage without separator or pid").is_empty());
-        assert!(parse_messages("notanumber\nx\u{1e}").is_empty());
-    }
-
-    #[test]
     fn states_are_described_in_words() {
         assert_eq!(describe_state("Runnable"), "Running");
         assert_eq!(describe_state("Waiting(12)"), "Waiting for PID 12");
@@ -917,10 +848,8 @@ mod tests {
             let l = layout(size);
             assert!(l.list.w >= 0 && l.list.h >= 78, "{size:?}");
             assert!(l.list.bottom() <= l.end.y, "buttons sit below the list");
-            assert!(l.messages.y >= l.end.bottom(), "messages sit below the buttons");
-            assert!(l.messages.bottom() <= l.input.y);
             if size.h >= 400 {
-                assert!(l.input.bottom() <= l.notice.y, "{size:?}");
+                assert!(l.end.bottom() <= size.h, "{size:?}");
                 assert!(l.notice.bottom() <= size.h, "{size:?}");
             }
         }

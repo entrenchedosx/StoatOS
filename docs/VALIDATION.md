@@ -17,6 +17,34 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## Project Coherence: naming, wording and Settings (22 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, local `main`, starting at `10f7063` plus other work already in the tree. The
+change set and the findings are in [UX_COHERENCE.md](UX_COHERENCE.md); before and after screens are in
+`docs/evidence/ux-before/` and `docs/evidence/ux-after/`. Build memory note: the first attempts to compile the
+kernel died with `rustc-LLVM ERROR: out of memory` because another program held 46 GB of the host's virtual memory;
+the runs below were made after it was closed.
+
+| Run | Result |
+| --- | --- |
+| `cargo test` (default members) | **634 passed, 0 failed**, including the new tests for `human::count`, `VfsError::reason`, legacy dock pin names and the Settings tab order, arrow keys and hit areas |
+| `cargo xtask shots` (512 MiB) | **17/17**, before and after the change; 12 screens captured each time |
+| `cargo xtask ux` (512 MiB, two boots) | **141/141** on the final tree. A first run of the new text found 4 failures, all expectations that named the old wording (D12, D13, E4, E5); they were updated and the run repeated. The new workflow G (Settings by keyboard, System Information details) passes |
+| `cargo xtask smoke02` (512 MiB) | **150/150** |
+| `cargo xtask interactions` (512 MiB) | **114/114** |
+| `cargo xtask apps` (512 MiB) | **57/57** (install, run, update, remove through the Apps window) |
+| `cargo xtask tigerforge` (512 MiB) | **exit 0, 47 checks passed, none failed**: edit, build, run, a failing build is reported and does not run a stale executable, uninstall and reinstall of the developer tools |
+| `cargo xtask bootlimit` | **6/7**. The padded 2767 KiB image fails in Limine (`High memory allocator: Out of memory`); the product-sized image with a damaged member and both oversize checks pass. Boot ELF 3302 KiB + 2767 KiB = 6069 KiB, above the 6050 KiB that BOOT_MEMORY.md records as the largest payload that booted; the baseline's 3298 KiB ELF gives 6065 KiB, which that document records as failing. **Not run on a pre-change build**, so this is arithmetic, not a comparison |
+| `cargo xtask smoke02 --mem 128` | **Does not reach the desktop** ("desktop ready" never logged; Limine prints nothing). Run twice with this change and once with this change's files stashed (HEAD plus the other uncommitted work): **the same failure in all three**, so it is not caused by this change. The payload is 5988 KiB with it, 5990 KiB without |
+| `cargo xtask lint` | **Fails before reaching clippy**: `cargo fmt --check` reports differences in `process/*`, `tigerwin.rs`, `tcc.rs`, `glass_lab.rs` and others this change did not author. `cargo clippy --no-deps` on `tiger-util`, `tiger-vfs`, `tiger-ui` and `tiger-client-apps`: 28 errors, all in `tiger_code.rs`, none in files changed here (one lint raised by new code was fixed). Workspace clippy stops earlier in `tiger-gfx` (2 precedence lints). Not run: kernel and userspace clippy |
+
+Guest-clock figures logged by `ux` (TCG, not hardware): application launch to first window, 7 launches, mean 31 ms,
+worst 115 ms (the first Terminal); first output of an interactive program 6-33 ms.
+
+Not re-run: Security edition, TigerWin, the live disk installer, `liquid`, `glasscheck`, `dnd`, `browser`.
+The Terminal, Files, Apps, Settings, System Information, Processes and Notes windows were exercised by the runs above;
+Security Tools and the disk installer text changed but were only compiled.
+
 ## Phase 32 NSS PKCS#11, certificates and controlled TLS (21 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, local `main`. Every result is a Ring 3 guest

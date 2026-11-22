@@ -31,9 +31,28 @@ pub fn duration(secs: u64) -> String {
     }
 }
 
+/// `1 item`, `3 items`: a count with its noun, so messages never say "item(s)".
+pub fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else if ["s", "x", "ch", "sh"].iter().any(|end| noun.ends_with(end)) {
+        format!("{n} {noun}es")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_take_the_right_plural() {
+        assert_eq!(count(0, "item"), "0 items");
+        assert_eq!(count(1, "item"), "1 item");
+        assert_eq!(count(12, "file"), "12 files");
+        assert_eq!(count(2, "match"), "2 matches");
+    }
 
     #[test]
     fn byte_sizes() {

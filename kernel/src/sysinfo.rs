@@ -58,10 +58,6 @@ pub fn applications() -> &'static str {
     }
 }
 
-pub fn applications_badge() -> &'static str {
-    if cfg!(feature = "legacy-desktop") { "COMPATIBILITY MODE" } else { "ISOLATED USERSPACE" }
-}
-
 /// One-line version string.
 pub fn version_line() -> String {
     format!("TigerOS {} ({}) x86_64, built with {}", Build::VERSION, Build::revision(), Build::RUSTC)

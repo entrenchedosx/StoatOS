@@ -196,7 +196,7 @@ fn terminal_selection(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
 
 /// Word wrap, Find, Replace all, Go to line and a saved/reopened document in Notes.
 fn notes_editing(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
-    let notes = open_app(d, terminal, "open notes", "Tiger Notes")?;
+    let notes = open_app(d, terminal, "open notes", "Notes")?;
     focus(d, notes)?;
     // Name the file, then type into the editor.
     d.qmp.send_key(&["ctrl", "l"], 40)?;
@@ -251,7 +251,7 @@ fn notes_editing(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 40)?;
     d.expect("an unmodified Notes window closes without a prompt", mark, &format!("wm: close window {notes}"));
-    let notes = open_app(d, terminal, "open notes /home/tiger/wrap.txt", "Tiger Notes")?;
+    let notes = open_app(d, terminal, "open notes /home/tiger/wrap.txt", "Notes")?;
     let log = d.guest.log();
     d.report.check(
         "reopening shows the saved document",
@@ -358,9 +358,9 @@ fn notes_picker(d: &mut Driver<'_>, notes: u32, original: &str) -> Result<()> {
     Ok(())
 }
 
-/// Breadcrumb navigation and type-ahead filtering in Tiger Files.
+/// Breadcrumb navigation and type-ahead filtering in Files.
 fn files_navigation(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
-    let files = open_app(d, terminal, "open files /home/tiger", "Tiger Files")?;
+    let files = open_app(d, terminal, "open files /home/tiger", "Files")?;
     focus(d, files)?;
     std::thread::sleep(Duration::from_millis(800));
     let log = d.guest.log();
@@ -409,7 +409,7 @@ fn files_navigation(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.expect("Enter opens the filtered match", mark, "files: navigated to /home/tiger/Documents");
     let mark = d.mark();
     d.qmp.type_text("zzzz")?;
-    d.expect("a filter with no match says so", mark, "files: error shown: No name contains");
+    d.expect("a filter with no match says so", mark, "files: error shown: Nothing matches");
     d.qmp.send_key(&["esc"], 40)?;
     d.expect("Escape clears the filter", mark, "files: filter cleared");
     Ok(())
@@ -441,9 +441,9 @@ fn alt_tab_overlay(d: &mut Driver<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Tiger Calculator (keyboard and mouse) and Tiger Help (search and navigation).
+/// Calculator (keyboard and mouse) and Help (search and navigation).
 fn utilities(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
-    let calc = open_app(d, terminal, "open calculator", "Tiger Calculator")?;
+    let calc = open_app(d, terminal, "open calculator", "Calculator")?;
     focus(d, calc)?;
     let mark = d.mark();
     d.qmp.type_text("2+3*4")?;
@@ -475,22 +475,22 @@ fn utilities(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.qmp.send_key(&["alt", "f4"], 40)?;
     d.expect("the calculator closes", mark, &format!("wm: close window {calc}"));
 
-    let help = open_app(d, terminal, "open help", "Tiger Help")?;
+    let help = open_app(d, terminal, "open help", "Help")?;
     focus(d, help)?;
-    d.expect("Tiger Help opens on its first topic with all topics listed", 0, "help: topic \"Getting started\" (1 of 9)");
+    d.expect("Help opens on its first topic with all topics listed", 0, "help: topic \"Getting started\" (1 of 11)");
     d.shot("08-14-help")?;
     let mark = d.mark();
     d.qmp.type_text("wrap")?;
     d.expect("searching narrows the topics", mark, "help: search \"wrap\" -> 1 topic(s)");
-    d.expect("and selects the matching one", mark, "help: topic \"Tiger Notes\" (1 of 1)");
+    d.expect("and selects the matching one", mark, "help: topic \"Notes\" (1 of 1)");
     d.shot("08-15-help-search")?;
     let mark = d.mark();
     d.qmp.send_key(&["esc"], 40)?;
-    d.expect("Escape clears the search", mark, "help: search \"\" -> 9 topic(s)");
+    d.expect("Escape clears the search", mark, "help: search \"\" -> 11 topic(s)");
     let (fx, fy, _, _) = d.frame(help)?;
     let mark = d.mark();
     d.click_at((fx + 1 + 110, fy + d.layout.title_h + 56 + 30 + 14))?;
-    d.expect("clicking a topic opens it", mark, "help: topic \"Desktop shortcuts\" (2 of 9)");
+    d.expect("clicking a topic opens it", mark, "help: topic \"Desktop shortcuts\" (2 of 11)");
     Ok(())
 }
 
@@ -501,11 +501,11 @@ fn control_rect(line: &str, label: &str) -> Option<[i32; 4]> {
     (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
 }
 
-/// Tiger Processes: sortable columns, the System tab, and its numbers compared
+/// Processes: sortable columns, the System tab, and its numbers compared
 /// with the kernel's own boot record.
 fn system_monitor(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     let mark = d.mark();
-    let win = open_app(d, terminal, "open processes", "Tiger Processes")?;
+    let win = open_app(d, terminal, "open processes", "Processes")?;
     focus(d, win)?;
     let line = d.guest.wait_after(mark, "processes: controls: columns:", WAIT)?;
     let (fx, fy, _, _) = d.frame(win)?;

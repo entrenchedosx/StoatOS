@@ -39,10 +39,10 @@ const PLACES: [(&str, &str); 7] = [
     ("Home", HOME),
     ("Desktop", "/home/tiger/Desktop"),
     ("Documents", "/home/tiger/Documents"),
-    ("Root", "/"),
-    ("Temp", "/tmp"),
-    ("System", "/sys"),
-    ("Applications", "/bin"),
+    ("Computer", "/"),
+    ("Temporary files", "/tmp"),
+    ("System files", "/sys"),
+    ("Programs", "/bin"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,11 +332,11 @@ impl Files {
             self.selection.iter().filter_map(|&i| self.entries.get(i)).map(|entry| entry.name.clone()).collect();
         self.storage_label = match crate::fs::with(|v| v.space(&self.cwd)) {
             Ok(space) => format!(
-                "{} · {} free",
-                if space.persistent { "Persistent disk" } else { "Volatile RAM" },
+                "{}{} free",
+                if space.persistent { "" } else { "Temporary storage · " },
                 human::bytes(space.total_bytes.saturating_sub(space.used_bytes))
             ),
-            Err(error) => format!("Storage: {error}"),
+            Err(_) => String::new(),
         };
         match crate::fs::with(|v| v.read_dir(&self.cwd)) {
             Ok(mut entries) => {
@@ -368,7 +368,7 @@ impl Files {
             }
             Err(e) => {
                 self.entries.clear();
-                self.set_status(Tone::Error, format!("Cannot read {}: {e}", self.cwd));
+                self.set_status(Tone::Error, format!("Couldn't open this folder because {}.", e.reason()));
             }
         }
         // Selections survive a refresh by path, not by row index: creating,
@@ -494,7 +494,7 @@ impl Files {
             self.selected = None;
             self.selection.clear();
             self.update_preview();
-            self.set_status(Tone::Error, format!("No name contains \"{}\"; Backspace edits, Esc clears", self.filter));
+            self.set_status(Tone::Error, format!("Nothing matches \"{}\". Backspace edits the filter, Esc clears it.", self.filter));
         } else {
             self.select(Some(0));
             self.set_status(Tone::Info, format!("Filter \"{}\": {shown} of {total}; Esc clears", self.filter));
@@ -529,7 +529,7 @@ impl Files {
         editor.insert_str(&self.cwd);
         self.mode = Mode::Location { editor, selected: true };
         self.blink = true;
-        self.set_status(Tone::Info, "Enter a folder path, then press Enter (Esc cancels)");
+        self.set_status(Tone::Info, "Type a folder path and press Enter. Esc cancels.");
     }
 
     fn open_selected(&mut self, ctx: &mut AppCtx) {
@@ -550,10 +550,10 @@ impl Files {
         match handler {
             assoc::Handler::Program => match crate::process::spawn_path(&full) {
                 Ok(pid) => {
-                    self.set_status(Tone::Ok, format!("Started {} as PID {pid}", entry.name));
+                    self.set_status(Tone::Ok, format!("Started {}", entry.name));
                     crate::log::info!("files", "started PID {pid}: {full}");
                 }
-                Err(error) => self.set_status(Tone::Error, format!("Cannot launch {}: {error}", entry.name)),
+                Err(error) => self.set_status(Tone::Error, format!("Couldn't start {}: {error}", entry.name)),
             },
             assoc::Handler::WindowsProgram => {
                 // TigerWin is an ordinary Ring 3 ELF. Files passes the image as
@@ -563,37 +563,37 @@ impl Files {
                 let argv = alloc::vec![b"tigerwin".to_vec(), full.as_bytes().to_vec()];
                 match crate::process::spawn_argv(RUNTIME, argv, Vec::new(), &self.cwd) {
                     Ok(pid) => {
-                        self.set_status(Tone::Ok, format!("Started {} in TigerWin as PID {pid}", entry.name));
+                        self.set_status(Tone::Ok, format!("Started {} (Windows program)", entry.name));
                         crate::log::info!("files", "started Windows PE PID {pid}: {full}");
                     }
-                    Err(error) => self.set_status(Tone::Error, format!("Cannot launch {} in TigerWin: {error}", entry.name)),
+                    Err(error) => self.set_status(Tone::Error, format!("Couldn't start {}: {error}", entry.name)),
                 }
             }
             assoc::Handler::Package => {
-                crate::log::info!("files", "open package {full} in Tiger Apps");
+                crate::log::info!("files", "open package {full} in Apps");
                 ctx.open(AppKind::Installer, Some(&full));
-                self.set_status(Tone::Ok, format!("Opened {} in Tiger Apps", entry.name));
+                self.set_status(Tone::Ok, format!("Opened {} in Apps", entry.name));
             }
             assoc::Handler::TextEditor => {
-                crate::log::info!("files", "open {full} in Tiger Notes");
+                crate::log::info!("files", "open {full} in Notes");
                 ctx.open(AppKind::Notes, Some(&full));
-                self.set_status(Tone::Ok, format!("Opened {} in Tiger Notes", entry.name));
+                self.set_status(Tone::Ok, format!("Opened {} in Notes", entry.name));
             }
             assoc::Handler::Unsupported => {
                 crate::log::info!("files", "no application is associated with {}", entry.name);
-                self.set_status(Tone::Info, format!("No application is associated with {}", entry.name));
+                self.set_status(Tone::Info, format!("There is no app to open {}", entry.name));
             }
         }
     }
 
     fn request_delete(&mut self) {
         if self.selection.is_empty() {
-            return self.set_status(Tone::Info, "Select something to delete first");
+            return self.set_status(Tone::Info, "Select something to delete");
         }
         self.confirm_delete = true;
         self.set_status(
             Tone::Error,
-            format!("Delete {} selected item(s)? Press Delete again to confirm; Esc cancels", self.selection.len()),
+            format!("Delete {}? This can't be undone. Press Delete to confirm, Esc to cancel.", human::count(self.selection.len(), "item")),
         );
     }
 
@@ -601,7 +601,7 @@ impl Files {
         self.confirm_delete = false;
         let paths = self.selected_paths();
         if paths.is_empty() {
-            return self.set_status(Tone::Info, "Select something to delete first");
+            return self.set_status(Tone::Info, "Select something to delete");
         }
         let mut deleted = 0usize;
         let mut first_error = None;
@@ -612,7 +612,7 @@ impl Files {
                     crate::log::info!("files", "deleted {full}");
                 }
                 Err(error) => {
-                    first_error.get_or_insert_with(|| format!("{full}: {error}"));
+                    first_error.get_or_insert_with(|| format!("{full}: {}", error.reason()));
                 }
             };
         }
@@ -621,21 +621,21 @@ impl Files {
         self.refresh();
         match first_error {
             Some(error) => {
-                self.fail_notice(&format!("Deleted {deleted} of {} items. {error}", paths.len()));
-                self.set_status(Tone::Error, format!("Deleted {deleted}/{} items; {error}", paths.len()))
+                self.fail_notice(&format!("Deleted {deleted} of {}. {error}", human::count(paths.len(), "item")));
+                self.set_status(Tone::Error, format!("Deleted {deleted} of {}. {error}", human::count(paths.len(), "item")))
             }
-            None => self.set_status(Tone::Ok, format!("Deleted {deleted} item(s)")),
+            None => self.set_status(Tone::Ok, format!("Deleted {}", human::count(deleted, "item"))),
         }
     }
 
     fn set_clipboard(&mut self, cut: bool) {
         let paths = self.selected_paths();
         if paths.is_empty() {
-            return self.set_status(Tone::Info, "Select files first");
+            return self.set_status(Tone::Info, "Select something to copy first");
         }
         let count = paths.len();
         if !crate::clipboard::set_files(cut, &paths) {
-            return self.set_status(Tone::Error, "That selection cannot be placed on the clipboard");
+            return self.set_status(Tone::Error, "Couldn't copy that selection");
         }
         crate::log::info!("files", "clipboard {} item(s): {}", if cut { "cut" } else { "copied" }, paths.join(", "));
         self.clipboard = Some(FileClipboard { cut, paths });
@@ -648,7 +648,7 @@ impl Files {
         // Always read the central clipboard at paste time: another window may
         // have replaced it, and a stale local cut would delete unrelated files.
         let Some((cut, paths)) = crate::clipboard::get_files() else {
-            return self.set_status(Tone::Info, "Clipboard has no files");
+            return self.set_status(Tone::Info, "There is nothing to paste");
         };
         let clip = FileClipboard { cut, paths };
         let mut done = 0usize;
@@ -664,7 +664,7 @@ impl Files {
                 continue;
             }
             if inside(&self.cwd, src) {
-                first_error.get_or_insert_with(|| format!("Cannot put {name} inside itself"));
+                first_error.get_or_insert_with(|| format!("Can't put {name} inside itself"));
                 continue;
             }
             // Never overwrite: a name that is taken gets "copy" appended.
@@ -682,7 +682,7 @@ impl Files {
                     crate::log::info!("files", "{} {src} to {destination}", if clip.cut { "moved" } else { "copied" });
                 }
                 Err(error) => {
-                    first_error.get_or_insert_with(|| format!("{name}: {error}"));
+                    first_error.get_or_insert_with(|| format!("{name}: {}", error.reason()));
                 }
             }
         }
@@ -702,11 +702,11 @@ impl Files {
         let note = if renamed > 0 { format!(" ({renamed} renamed so nothing was overwritten)") } else { String::new() };
         match first_error {
             Some(error) => {
-                self.fail_notice(&format!("Pasted {done} of {} items. {error}", clip.paths.len()));
-                self.set_status(Tone::Error, format!("Pasted {done}/{} items; {error}", clip.paths.len()))
+                self.fail_notice(&format!("Pasted {done} of {}. {error}", human::count(clip.paths.len(), "item")));
+                self.set_status(Tone::Error, format!("Pasted {done} of {}. {error}", human::count(clip.paths.len(), "item")))
             }
             None if done == 0 && skipped > 0 => self.set_status(Tone::Info, "Already in this folder"),
-            None => self.set_status(Tone::Ok, format!("Pasted {done} item(s){note}")),
+            None => self.set_status(Tone::Ok, format!("Pasted {}{note}", human::count(done, "item"))),
         }
     }
 
@@ -716,7 +716,7 @@ impl Files {
         self.filter.clear();
         let paths = self.selected_paths();
         if paths.is_empty() {
-            return self.set_status(Tone::Info, "Select something to duplicate first");
+            return self.set_status(Tone::Info, "Select something to duplicate");
         }
         let mut done = 0usize;
         let mut first_error = None;
@@ -732,7 +732,7 @@ impl Files {
                     last_name = Some(copy_name);
                 }
                 Err(error) => {
-                    first_error.get_or_insert_with(|| format!("{name}: {error}"));
+                    first_error.get_or_insert_with(|| format!("{name}: {}", error.reason()));
                 }
             }
         }
@@ -742,22 +742,22 @@ impl Files {
         }
         match first_error {
             Some(error) => {
-                self.fail_notice(&format!("Duplicated {done} of {} items. {error}", paths.len()));
-                self.set_status(Tone::Error, format!("Duplicated {done}/{} items; {error}", paths.len()))
+                self.fail_notice(&format!("Duplicated {done} of {}. {error}", human::count(paths.len(), "item")));
+                self.set_status(Tone::Error, format!("Duplicated {done} of {}. {error}", human::count(paths.len(), "item")))
             }
-            None => self.set_status(Tone::Ok, format!("Duplicated {done} item(s)")),
+            None => self.set_status(Tone::Ok, format!("Duplicated {}", human::count(done, "item"))),
         }
     }
 
     fn finish_drag(&mut self, drag: Drag) {
         let Some(index) = drag.target else {
             crate::log::info!("files", "drop ignored: no folder under pointer ({} item(s))", drag.paths.len());
-            return self.set_status(Tone::Info, "Drop on a folder to move or copy");
+            return self.set_status(Tone::Info, "Drop items on a folder to move them");
         };
         let Some(entry) = self.entries.get(index) else { return };
         if entry.kind != NodeKind::Directory {
             crate::log::info!("files", "drop ignored: destination is not a folder");
-            return self.set_status(Tone::Error, "That is not a folder");
+            return self.set_status(Tone::Error, "That isn't a folder");
         }
         let folder = entry.name.clone();
         let destination = path::join(&self.cwd, &folder);
@@ -770,7 +770,7 @@ impl Files {
             }
             let target = path::join(&destination, name);
             if crate::fs::with(|v| v.exists(&target)) {
-                first_error.get_or_insert_with(|| format!("{name} already exists"));
+                first_error.get_or_insert_with(|| format!("{name} already exists here"));
                 continue;
             }
             let result = if drag.copy { copy_path(src, &target) } else { crate::fs::with(|v| v.rename(src, &target)) };
@@ -780,7 +780,7 @@ impl Files {
                     crate::log::info!("files", "{} {src} to {target}", if drag.copy { "copied" } else { "moved" });
                 }
                 Err(error) => {
-                    first_error.get_or_insert_with(|| format!("{name}: {error}"));
+                    first_error.get_or_insert_with(|| format!("{name}: {}", error.reason()));
                 }
             }
         }
@@ -793,8 +793,11 @@ impl Files {
             self.ensure_selection_visible();
         }
         match first_error {
-            Some(error) => self.set_status(Tone::Error, format!("Dropped {done}/{} items; {error}", drag.paths.len())),
-            None => self.set_status(Tone::Ok, format!("{} {done} item(s) into {folder}", if drag.copy { "Copied" } else { "Moved" })),
+            Some(error) => self.set_status(Tone::Error, format!("Moved {done} of {}. {error}", human::count(drag.paths.len(), "item"))),
+            None => self.set_status(
+                Tone::Ok,
+                format!("{} {} into {folder}", if drag.copy { "Copied" } else { "Moved" }, human::count(done, "item")),
+            ),
         }
     }
 
@@ -807,7 +810,7 @@ impl Files {
             return;
         }
         if path::validate_name(name).is_err() {
-            return self.set_status(Tone::Error, "That name is not valid");
+            return self.set_status(Tone::Error, "That isn't a valid name");
         }
         let full = path::join(&self.cwd, name);
         let result = crate::fs::with(|v| {
@@ -825,9 +828,9 @@ impl Files {
                 self.mode = Mode::Browse;
                 self.refresh();
                 self.select(self.entries.iter().position(|e| e.name == name));
-                self.set_status(Tone::Ok, format!("Created {full}"));
+                self.set_status(Tone::Ok, format!("Created {name}"));
             }
-            Err(e) => self.set_status(Tone::Error, format!("Cannot create {full}: {e}")),
+            Err(e) => self.set_status(Tone::Error, format!("Couldn't create {name}: {}.", e.reason())),
         }
     }
 
@@ -836,7 +839,7 @@ impl Files {
         self.filter.clear();
         let name = name.trim();
         if path::validate_name(name).is_err() {
-            return self.set_status(Tone::Error, "That name is not valid");
+            return self.set_status(Tone::Error, "That isn't a valid name");
         }
         let new = path::join(&self.cwd, name);
         let result = crate::fs::with(|v| {
@@ -853,13 +856,13 @@ impl Files {
                 self.select(self.entries.iter().position(|entry| entry.name == name));
                 self.set_status(Tone::Ok, format!("Renamed to {name}"));
             }
-            Err(error) => self.set_status(Tone::Error, format!("Cannot rename: {error}")),
+            Err(error) => self.set_status(Tone::Error, format!("Couldn't rename: {}.", error.reason())),
         }
     }
 
     fn begin_rename(&mut self) {
         let Some(index) = self.selected else {
-            return self.set_status(Tone::Info, "Select a file or folder to rename first");
+            return self.set_status(Tone::Info, "Select a file or folder to rename");
         };
         let entry = &self.entries[index];
         let mut editor = LineEditor::new();
@@ -871,7 +874,7 @@ impl Files {
             rename_from: Some(path::join(&self.cwd, &entry.name)),
         };
         self.scroll = 0;
-        self.set_status(Tone::Info, "Rename: Ctrl+A replaces the name; Enter commits, Esc cancels");
+        self.set_status(Tone::Info, "Type a new name, then press Enter. Esc cancels.");
     }
 
     fn update_preview(&mut self) {
@@ -1030,7 +1033,7 @@ impl Files {
 
     fn open_properties(&mut self) {
         let Some(index) = self.selected else {
-            return self.set_status(Tone::Info, "Select an item to inspect first");
+            return self.set_status(Tone::Info, "Select an item to see its properties");
         };
         self.properties = Some(index);
         let (dialog, close) = self.property_rects();
@@ -1080,12 +1083,12 @@ impl Files {
             if let Some(drag) = self.drag.take() {
                 self.drag_start = None;
                 crate::log::info!("files", "drag cancelled with {} item(s)", drag.paths.len());
-                self.set_status(Tone::Info, "Drag cancelled");
+                self.set_status(Tone::Info, "Cancelled");
                 return;
             }
             if self.confirm_delete {
                 self.confirm_delete = false;
-                self.set_status(Tone::Info, "Delete cancelled");
+                self.set_status(Tone::Info, "Cancelled");
                 return;
             }
         }
@@ -1170,7 +1173,7 @@ impl Files {
             } else if let Some(target) = target {
                 match path::normalize(&self.cwd, &target) {
                     Ok(full) => self.navigate(&full, true),
-                    Err(error) => self.set_status(Tone::Error, format!("Invalid path: {error}")),
+                    Err(error) => self.set_status(Tone::Error, format!("That isn't a valid path ({error})")),
                 }
             }
             self.blink = true;
@@ -1327,11 +1330,7 @@ impl Files {
         self.scroll = 0;
         self.set_status(
             Tone::Info,
-            if folder {
-                "Name the new folder, then press Enter (Esc cancels)"
-            } else {
-                "Name the new file, then press Enter (Esc cancels)"
-            },
+            if folder { "Name the new folder and press Enter. Esc cancels." } else { "Name the new file and press Enter. Esc cancels." },
         );
     }
 
@@ -1473,7 +1472,7 @@ impl Files {
                     self.drag_start = None;
                     crate::log::info!("files", "drag cancelled with {} item(s)", drag.paths.len());
                 }
-                self.set_status(Tone::Info, "Drag cancelled");
+                self.set_status(Tone::Info, "Cancelled");
             }
             DragPhase::End => {
                 self.external_target = None;
@@ -1486,7 +1485,7 @@ impl Files {
             DragPhase::Drop => {
                 self.external_target = None;
                 let Some((copy, paths)) = ctx.drag_payload() else {
-                    self.set_status(Tone::Error, "The drag payload is no longer available");
+                    self.set_status(Tone::Error, "Those items are no longer available");
                     ctx.invalidate();
                     return;
                 };
@@ -1509,11 +1508,11 @@ impl Files {
         let mut first_error = None;
         for src in paths {
             let Some((_, name)) = path::split_parent(src) else {
-                first_error.get_or_insert_with(|| String::from("invalid source path"));
+                first_error.get_or_insert_with(|| String::from("one of the items is no longer there"));
                 continue;
             };
             if destination == src || destination.starts_with(&format!("{src}/")) {
-                first_error.get_or_insert_with(|| format!("{name} cannot be moved into itself"));
+                first_error.get_or_insert_with(|| format!("Can't put {name} inside itself"));
                 continue;
             }
             let target = path::join(destination, name);
@@ -1521,7 +1520,7 @@ impl Files {
                 continue;
             }
             if crate::fs::with(|v| v.exists(&target)) {
-                first_error.get_or_insert_with(|| format!("{name} already exists"));
+                first_error.get_or_insert_with(|| format!("{name} already exists here"));
                 continue;
             }
             let result = if copy { copy_path(src, &target) } else { crate::fs::with(|v| v.rename(src, &target)) };
@@ -1531,15 +1530,17 @@ impl Files {
                     crate::log::info!("files", "{} {src} to {target}", if copy { "copied" } else { "moved" });
                 }
                 Err(error) => {
-                    first_error.get_or_insert_with(|| format!("{name}: {error}"));
+                    first_error.get_or_insert_with(|| format!("{name}: {}", error.reason()));
                 }
             }
         }
         self.refresh();
         crate::log::info!("files", "external drop {} {done}/{} item(s) into {label}", if copy { "copied" } else { "moved" }, paths.len());
         match first_error {
-            Some(error) => self.set_status(Tone::Error, format!("Dropped {done}/{} items; {error}", paths.len())),
-            None => self.set_status(Tone::Ok, format!("{} {done} item(s) into {label}", if copy { "Copied" } else { "Moved" })),
+            Some(error) => self.set_status(Tone::Error, format!("Moved {done} of {}. {error}", human::count(paths.len(), "item"))),
+            None => {
+                self.set_status(Tone::Ok, format!("{} {} into {label}", if copy { "Copied" } else { "Moved" }, human::count(done, "item")))
+            }
         }
     }
 
@@ -1796,7 +1797,7 @@ impl App for Files {
 
     fn title(&self) -> String {
         let name = path::split_parent(&self.cwd).map_or("/", |(_, n)| n);
-        format!("{name} — Tiger Files")
+        format!("{name} — Files")
     }
 
     fn cursor_at(&self, p: Point) -> CursorKind {
@@ -1836,7 +1837,7 @@ impl App for Files {
     }
 
     fn take_notice(&mut self) -> Option<(String, String)> {
-        self.pending_notice.take().map(|summary| (String::from("File operation failed"), summary))
+        self.pending_notice.take().map(|summary| (String::from("Files"), summary))
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {
@@ -1968,8 +1969,15 @@ impl App for Files {
         canvas.hline(0, layout.status.y, layout.status.w, palette::BORDER);
         let (text, color) = match self.hover.and_then(tooltip) {
             Some(tip) => (String::from(tip), palette::TEXT_DIM),
+            None if self.status.is_empty() => {
+                let text = match self.selection.len() {
+                    0 => human::count(self.entries.len(), "item"),
+                    n => format!("{n} of {} selected", human::count(self.entries.len(), "item")),
+                };
+                (text, palette::TEXT_DIM)
+            }
             None => (
-                format!("{}  ·  {}", self.storage_label, self.status),
+                self.status.clone(),
                 match self.tone {
                     Tone::Info => palette::TEXT_DIM,
                     Tone::Ok => palette::SUCCESS,
@@ -1977,7 +1985,11 @@ impl App for Files {
                 },
             ),
         };
-        canvas.draw_text_in(Fonts::SMALL, Rect::new(12, layout.status.y, self.size.w - 24, STATUS_H), Align::Left, &text, color);
+        let free_w = Fonts::SMALL.text_width(&self.storage_label);
+        let right = Rect::new(self.size.w - free_w - 12, layout.status.y, free_w, STATUS_H);
+        canvas.draw_text_in(Fonts::SMALL, right, Align::Right, &self.storage_label, palette::TEXT_FAINT);
+        let left_w = (right.x - 24).max(0);
+        canvas.draw_text_in(Fonts::SMALL, Rect::new(12, layout.status.y, left_w, STATUS_H), Align::Left, &text, color);
         self.paint_tooltip(canvas, &layout, ctx.now_ms, theme);
         self.paint_drag(canvas, theme);
         // Menus and the properties dialog are overlays above window content.

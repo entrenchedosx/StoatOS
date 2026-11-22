@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn ellipsize_cuts_on_character_boundaries() {
-        assert_eq!(ellipsize("Tiger Files", 17), "Tiger Files");
+        assert_eq!(ellipsize("Files and Folders", 17), "Files and Folders");
         assert_eq!(ellipsize("日本語日本語日本語", 5).chars().count(), 5);
         assert!(ellipsize("a very long window title indeed", 10).ends_with('\u{2026}'));
         assert_eq!(ellipsize("abc", 0), "\u{2026}");

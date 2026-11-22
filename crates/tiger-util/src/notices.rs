@@ -110,8 +110,8 @@ mod tests {
     #[test]
     fn identical_notices_fold_and_extend_lifetime() {
         let mut queue = NoticeQueue::new();
-        queue.push(0, "Stopped", "Tiger Notes exited");
-        queue.push(5000, "Stopped", "Tiger Notes exited");
+        queue.push(0, "Stopped", "Notes exited");
+        queue.push(5000, "Stopped", "Notes exited");
         assert_eq!(queue.visible().len(), 1);
         assert_eq!(queue.visible()[0].repeats, 2);
         assert!(!queue.expire(LIFETIME_MS + 100), "refreshed notice must outlive the first deadline");

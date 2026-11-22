@@ -219,7 +219,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let terminal = find_window(&log, "Terminal").ok_or("startup Terminal never created a window")?;
     let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
-    let terminal_pid = app_identity(&mut d, terminal, "Tiger Terminal")?;
+    let terminal_pid = app_identity(&mut d, terminal, "Terminal")?;
     probe_memory(&mut d, terminal, "Terminal only")?;
     let boot = d.shot("02-01-boot")?;
     d.report.check(
@@ -241,10 +241,10 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("mouse opens the native launcher", mark, "launcher opened");
     d.shot("02-02-launcher")?;
     d.click_at((d.layout.launcher_row0.0, d.layout.launcher_row0.1 + d.layout.launcher_row_pitch))?;
-    d.expect("launcher starts Tiger Files", mark, "launcher: open Tiger Files");
-    d.expect("Tiger Files creates a user graphical window", mark, "gui: attached");
-    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Files window missing")?;
-    let files_pid = app_identity(&mut d, files, "Tiger Files")?;
+    d.expect("launcher starts Files", mark, "launcher: open Files");
+    d.expect("Files creates a user graphical window", mark, "gui: attached");
+    let files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing")?;
+    let files_pid = app_identity(&mut d, files, "Files")?;
     // Capture the release composition using real pointer gestures, then restore
     // both frames so the functional scenario retains its established geometry.
     let original_files = d.frame(files)?;
@@ -272,11 +272,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["down"], 40)?;
     d.qmp.send_key(&["down"], 40)?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("userspace Files opens a document in separate Notes", mark, &format!("files: open {DOCUMENT} in Tiger Notes"));
+    d.expect("userspace Files opens a document in separate Notes", mark, &format!("files: open {DOCUMENT} in Notes"));
     d.expect("userspace Notes reads the document", mark, &format!("notes: opened {DOCUMENT}"));
     d.expect("Notes window attaches to compositor", mark, "gui: attached");
-    let notes = latest_window(&d.guest.log(), "Tiger Notes").ok_or("Notes window missing")?;
-    let notes_pid = app_identity(&mut d, notes, "Tiger Notes")?;
+    let notes = latest_window(&d.guest.log(), "Notes").ok_or("Notes window missing")?;
+    let notes_pid = app_identity(&mut d, notes, "Notes")?;
     probe_memory(&mut d, terminal, "Terminal, Files and Notes")?;
     let log = d.guest.log();
     let cr3s: std::collections::HashSet<_> =
@@ -333,7 +333,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("pasted text reaches a separate application through a real file", mark, &format!("notes: opened {CLIPBOARD_FILE} (8 bytes)"));
     d.expect("clipboard output has exact content", mark, &format!("hash={:#x}", note_fingerprint(b"TIGER02\n")));
     d.expect("clipboard verification Notes creates its own window", mark, "gui: attached");
-    let pasted = latest_window(&d.guest.log(), "Tiger Notes").ok_or("clipboard verification Notes missing")?;
+    let pasted = latest_window(&d.guest.log(), "Notes").ok_or("clipboard verification Notes missing")?;
     d.shot("02-04-clipboard-concurrent")?;
     d.click_at(d.title_button(pasted, 0)?)?;
     d.expect("closing a user window exits its application", mark, &format!("close window {pasted}"));
@@ -348,8 +348,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.type_line(&format!("open notes {DOCUMENT}"))?;
     check_document(&mut d, mark, "relaunching Notes reopens the saved document")?;
     d.expect("relaunched Notes receives a new graphical window", mark, "gui: attached");
-    let notes = latest_window(&d.guest.log(), "Tiger Notes").ok_or("relaunched Notes missing")?;
-    let new_pid = app_identity(&mut d, notes, "relaunched Tiger Notes")?;
+    let notes = latest_window(&d.guest.log(), "Notes").ok_or("relaunched Notes missing")?;
+    let new_pid = app_identity(&mut d, notes, "relaunched Notes")?;
     d.report.check("relaunch allocates a new process identity", new_pid != notes_pid, format!("old={notes_pid} new={new_pid}"));
     let mark = d.mark();
     let (x, y, _, _) = d.frame(notes)?;
@@ -534,7 +534,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect(
         "abnormal exit of a graphical process raises a desktop notification",
         mark,
-        "desktop: notice: Application stopped: Tiger Processes exited with status 134",
+        "desktop: notice: Processes stopped: The program stopped unexpectedly (code 134).",
     );
     let toast = d.shot("02-07-crash-notice")?;
     let (card_right, card_bottom) = (d.layout.screen_w - 14, d.layout.taskbar_y - 14);
@@ -705,17 +705,17 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         );
     }
 
-    // ---- Tiger About, Settings and Processes as isolated processes ----
+    // ---- System Information, Settings and Processes as isolated processes ----
     focus(&mut d, terminal)?;
     let mark = d.mark();
     d.type_line("open about")?;
-    d.expect("Tiger About window is created by a userspace process", mark, "gui: attached");
-    let about = latest_window(&d.guest.log(), "Tiger About").ok_or("About window missing")?;
-    app_identity(&mut d, about, "Tiger About")?;
+    d.expect("System Information window is created by a userspace process", mark, "gui: attached");
+    let about = latest_window(&d.guest.log(), "System Information").ok_or("About window missing")?;
+    app_identity(&mut d, about, "System Information")?;
     probe_memory(&mut d, terminal, "plus About")?;
     let about_shot = d.shot("02-08-about")?;
     d.report.check(
-        "Tiger About renders system information from Ring 3",
+        "System Information renders system information from Ring 3",
         about_shot.distinct_colors() > 300 && about_shot.lit_fraction() > 0.9,
         "02-08-about.png",
     );
@@ -723,14 +723,14 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     focus(&mut d, terminal)?;
     let mark = d.mark();
     d.type_line("open settings")?;
-    d.expect("Tiger Settings window is created by a userspace process", mark, "gui: attached");
-    let settings = latest_window(&d.guest.log(), "Tiger Settings").ok_or("Settings window missing")?;
-    app_identity(&mut d, settings, "Tiger Settings")?;
+    d.expect("Settings window is created by a userspace process", mark, "gui: attached");
+    let settings = latest_window(&d.guest.log(), "Settings").ok_or("Settings window missing")?;
+    app_identity(&mut d, settings, "Settings")?;
     probe_memory(&mut d, terminal, "plus Settings")?;
     let (frame_x, frame_y, _, _) = d.frame(settings)?;
     // Client origin is inside the 1-pixel border and below the title bar; the
     // sixth accent swatch ("Sky") is the app's own layout constant.
-    let swatch = (frame_x + 1 + 28 + 5 * 46 + 19, frame_y + d.layout.title_h + 84 + 19);
+    let swatch = (frame_x + 1 + 28 + 5 * 46 + 19, frame_y + d.layout.title_h + 74 + 19);
     let mark = d.mark();
     d.click_at(swatch)?;
     d.expect("an isolated Settings process changes the desktop accent", mark, "desktop: appearance changed: accent Sky");
@@ -741,9 +741,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     focus(&mut d, terminal)?;
     let mark = d.mark();
     d.type_line("open processes")?;
-    d.expect("Tiger Processes window is created by a userspace process", mark, "gui: attached");
-    let processes = latest_window(&d.guest.log(), "Tiger Processes").ok_or("Processes window missing")?;
-    let processes_pid = app_identity(&mut d, processes, "Tiger Processes")?;
+    d.expect("Processes window is created by a userspace process", mark, "gui: attached");
+    let processes = latest_window(&d.guest.log(), "Processes").ok_or("Processes window missing")?;
+    let processes_pid = app_identity(&mut d, processes, "Processes")?;
     probe_memory(&mut d, terminal, "all six applications")?;
     focus(&mut d, processes)?;
     let mark = d.mark();
@@ -802,13 +802,13 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let layout = parse_layout(&log)?;
     let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
-    app_identity(&mut d, terminal, "second-boot Tiger Terminal")?;
+    app_identity(&mut d, terminal, "second-boot Terminal")?;
     let mark = d.mark();
     d.type_line(&format!("open notes {DOCUMENT}"))?;
     check_document(&mut d, mark, "saved document survives complete TigerOS reboot")?;
     d.expect("second-boot Notes is an actual userspace graphical process", mark, "gui: attached");
-    let notes = latest_window(&d.guest.log(), "Tiger Notes").ok_or("second-boot Notes missing")?;
-    app_identity(&mut d, notes, "second-boot Tiger Notes")?;
+    let notes = latest_window(&d.guest.log(), "Notes").ok_or("second-boot Notes missing")?;
+    app_identity(&mut d, notes, "second-boot Notes")?;
     let shot = d.shot("02-06-persisted-after-reboot")?;
     d.report.check(
         "persistent document renders through graphical IPC after reboot",
@@ -841,15 +841,15 @@ pub fn run_visual(guest: &mut Guest, shots: &Path, report: &mut Report) -> Resul
     let terminal = find_window(&guest.log(), "Terminal").ok_or("Terminal missing")?;
     let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
-    app_identity(&mut d, terminal, "Tiger Terminal")?;
+    app_identity(&mut d, terminal, "Terminal")?;
     let mark = d.mark();
     d.click_at(d.layout.launcher_button)?;
     d.expect("launcher responds", mark, "launcher opened");
     d.click_at((d.layout.launcher_row0.0, d.layout.launcher_row0.1 + d.layout.launcher_row_pitch))?;
-    d.expect("Files launches", mark, "launcher: open Tiger Files");
+    d.expect("Files launches", mark, "launcher: open Files");
     d.guest.wait_after(mark, "gui: attached", Duration::from_secs(30))?;
-    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Files missing")?;
-    app_identity(&mut d, files, "Tiger Files")?;
+    let files = latest_window(&d.guest.log(), "Files").ok_or("Files missing")?;
+    app_identity(&mut d, files, "Files")?;
     focus(&mut d, terminal)?;
     let (x, y, _, _) = d.frame(terminal)?;
     d.drag((x + 90, y + 18), (34 - x, d.layout.screen_h / 4 - y))?;

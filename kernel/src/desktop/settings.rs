@@ -38,6 +38,16 @@ impl GlassQuality {
         }
     }
 
+    /// The word shown in Settings. [`name`](Self::name) stays the stored form, so
+    /// settings saved by an older version still load.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lite => "Low",
+            Self::Opaque => "Off",
+            other => other.name(),
+        }
+    }
+
     /// The tier the compositor uses. `usable_bytes` is the machine's usable RAM:
     /// Auto picks Full from 256 MiB up and Balanced below, so a 128 MiB machine
     /// keeps the blur at the cheaper grid instead of losing it.

@@ -151,15 +151,15 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     // to reach the next count; the most recently opened one is the top window
     // and is dragged over the rest of the cascade.
     results.push(phase(&mut d, 1, terminal, &evidence)?);
-    let files = crate::scenario08::open_app(&mut d, terminal, "open files", "Tiger Files")?;
+    let files = crate::scenario08::open_app(&mut d, terminal, "open files", "Files")?;
     results.push(phase(&mut d, 2, files, &evidence)?);
-    crate::scenario08::open_app(&mut d, terminal, "open notes", "Tiger Notes")?;
-    let settings = crate::scenario08::open_app(&mut d, terminal, "open settings", "Tiger Settings")?;
+    crate::scenario08::open_app(&mut d, terminal, "open notes", "Notes")?;
+    let settings = crate::scenario08::open_app(&mut d, terminal, "open settings", "Settings")?;
     results.push(phase(&mut d, 4, settings, &evidence)?);
-    crate::scenario08::open_app(&mut d, terminal, "open calculator", "Tiger Calculator")?;
-    crate::scenario08::open_app(&mut d, terminal, "open help", "Tiger Help")?;
-    crate::scenario08::open_app(&mut d, terminal, "open about", "Tiger About")?;
-    let processes = crate::scenario08::open_app(&mut d, terminal, "open processes", "Tiger Processes")?;
+    crate::scenario08::open_app(&mut d, terminal, "open calculator", "Calculator")?;
+    crate::scenario08::open_app(&mut d, terminal, "open help", "Help")?;
+    crate::scenario08::open_app(&mut d, terminal, "open about", "System Information")?;
+    let processes = crate::scenario08::open_app(&mut d, terminal, "open processes", "Processes")?;
     results.push(phase(&mut d, 8, processes, &evidence)?);
 
     // Peak retained-body memory with all eight windows alive. This changes the

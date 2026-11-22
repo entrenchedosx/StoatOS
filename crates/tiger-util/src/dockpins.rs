@@ -14,7 +14,7 @@ pub const MAX_PINS: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PinRecord {
-    /// A built-in application, by its display name (`Tiger Files`).
+    /// A built-in application, by its display name (`Files`).
     App(String),
     /// An installed package, by id.
     Installed(String),
@@ -30,7 +30,28 @@ impl PinRecord {
 
 /// What is pinned before the user changes anything.
 pub fn defaults() -> Vec<PinRecord> {
-    alloc::vec![PinRecord::App(String::from("Tiger Files")), PinRecord::App(String::from("Tiger Terminal"))]
+    alloc::vec![PinRecord::App(String::from("Files")), PinRecord::App(String::from("Terminal"))]
+}
+
+/// The name a built-in application had before the "Tiger" prefix was dropped,
+/// mapped to its current name, so pins saved by an older version still resolve.
+fn current_name(name: String) -> String {
+    match name.as_str() {
+        "Tiger About" => String::from("System Information"),
+        "Tiger Installer" => String::from("Install TigerOS"),
+        "Tiger Terminal"
+        | "Tiger Files"
+        | "Tiger Notes"
+        | "Tiger Settings"
+        | "Tiger Processes"
+        | "Tiger Browser"
+        | "Tiger Apps"
+        | "Tiger Calculator"
+        | "Tiger Help"
+        | "Tiger Code"
+        | "Tiger Security Tools" => String::from(&name["Tiger ".len()..]),
+        _ => name,
+    }
 }
 
 fn clean(text: &str) -> Option<String> {
@@ -46,7 +67,7 @@ pub fn parse(text: &str) -> Vec<PinRecord> {
         let Some((kind, rest)) = line.trim().split_once(' ') else { continue };
         let Some(key) = clean(rest) else { continue };
         let record = match kind {
-            "app" => PinRecord::App(key),
+            "app" => PinRecord::App(current_name(key)),
             "installed" => PinRecord::Installed(key),
             _ => continue,
         };
@@ -91,9 +112,9 @@ mod tests {
     #[test]
     fn pins_round_trip_in_order() {
         let pins = alloc::vec![
-            PinRecord::App(String::from("Tiger Notes")),
+            PinRecord::App(String::from("Notes")),
             PinRecord::Installed(String::from("org.example.hello-tiger")),
-            PinRecord::App(String::from("Tiger Files")),
+            PinRecord::App(String::from("Files")),
         ];
         assert_eq!(parse(&serialize(&pins)), pins);
         assert_eq!(serialize(&[]), "");
@@ -101,14 +122,10 @@ mod tests {
 
     #[test]
     fn damaged_files_lose_pins_but_never_misbehave() {
-        let text = "app Tiger Files\n\ngarbage\napp\nfuture-kind something\napp Tiger Files\ninstalled \ninstalled a.b\n  app   Tiger Notes  \nunknown x y\napp \u{7}bad\n";
+        let text = "app Files\n\ngarbage\napp\nfuture-kind something\napp Files\ninstalled \ninstalled a.b\n  app   Notes  \nunknown x y\napp \u{7}bad\n";
         assert_eq!(
             parse(text),
-            [
-                PinRecord::App(String::from("Tiger Files")),
-                PinRecord::Installed(String::from("a.b")),
-                PinRecord::App(String::from("Tiger Notes"))
-            ]
+            [PinRecord::App(String::from("Files")), PinRecord::Installed(String::from("a.b")), PinRecord::App(String::from("Notes"))]
         );
         assert!(parse("\0\0\0\u{ff}").is_empty());
         let long = alloc::format!("app {}\n", "x".repeat(500));
@@ -127,10 +144,24 @@ mod tests {
     }
 
     #[test]
+    fn pins_saved_under_the_old_names_still_resolve() {
+        let old = "app Tiger Files\napp Tiger About\napp Tiger Terminal\napp Tiger Files\napp Calculator\n";
+        assert_eq!(
+            parse(old),
+            [
+                PinRecord::App(String::from("Files")),
+                PinRecord::App(String::from("System Information")),
+                PinRecord::App(String::from("Terminal")),
+                PinRecord::App(String::from("Calculator")),
+            ]
+        );
+    }
+
+    #[test]
     fn defaults_match_the_original_dock() {
         let d = defaults();
         assert_eq!(d.len(), 2);
-        assert_eq!(d[0].key(), "Tiger Files");
-        assert_eq!(d[1].key(), "Tiger Terminal");
+        assert_eq!(d[0].key(), "Files");
+        assert_eq!(d[1].key(), "Terminal");
     }
 }

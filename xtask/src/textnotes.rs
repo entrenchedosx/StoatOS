@@ -1,7 +1,7 @@
-//! `cargo xtask notes-text`: Tiger Notes drawn through real FreeType/HarfBuzz.
+//! `cargo xtask notes-text`: Notes drawn through real FreeType/HarfBuzz.
 //!
 //! The fixture boots a 1024 MiB guest with `tiger-notes-text` as its startup
-//! application. That is the ordinary Tiger Notes application compiled with the
+//! application. That is the ordinary Notes application compiled with the
 //! `shaped-notes` feature: it reads a font through the VFS, loads it with
 //! FreeType, shapes each editor row with HarfBuzz and composites the glyphs
 //! itself. The harness requires the guest's engine/glyph lines, then captures
@@ -33,7 +33,7 @@ fn evidence_dir() -> PathBuf {
 /// The document both the fixture and the installable package carry. Arabic and
 /// mixed lines make bidi and fallback visible, not just Latin shaping.
 pub const TYPOGRAPHY_DOCUMENT: &str = "\
-Tiger Notes draws this document through real FreeType and HarfBuzz.
+Notes draws this document through real FreeType and HarfBuzz.
 AVATAR office waffle fi fl ffi — kerning and ligatures are shaped.
 naïve café — Ünïcödé — 0123456789
 مرحبا بالعالم — Arabic joins and falls back to Noto Naskh
@@ -55,9 +55,9 @@ pub fn build_package(release: bool) -> Result<PathBuf> {
     let version = tiger_pkg::Version::parse("1.0.0").ok_or("invalid package version")?;
     let manifest = tiger_pkg::Manifest {
         id: "tiger.notes.text".to_string(),
-        name: "Tiger Notes (Text)".to_string(),
+        name: "Notes (Text)".to_string(),
         version,
-        description: "Tiger Notes with FreeType/HarfBuzz shaping, Unicode bidi and font fallback".to_string(),
+        description: "Notes with FreeType/HarfBuzz shaping, Unicode bidi and font fallback".to_string(),
         publisher: "TigerOS".to_string(),
         exec: "tiger-notes-text".to_string(),
         min_abi: (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR),
@@ -117,13 +117,13 @@ fn wait_for(child: &mut std::process::Child, serial: &Path, needle: &str, timeou
     }
 }
 
-/// Frame rectangle `(x, y, width, height)` of the window titled Tiger Notes.
+/// Frame rectangle `(x, y, width, height)` of the window titled Notes.
 /// The title is set before the window is created (Notes opens its document in
 /// the constructor), so the `wm: open window` line already names the file.
 fn notes_frame(log: &str) -> Option<(u32, i32, i32, i32, i32)> {
     log.lines().find_map(|line| {
         let rest = line.split("wm: open window ").nth(1)?;
-        if !rest.contains("Tiger Notes") {
+        if !rest.contains("Notes") {
             return None;
         }
         let (id, rest) = rest.split_once(' ')?;
@@ -193,11 +193,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let painted = wait_for(&mut child, &serial, "notes: shaped-text first row:", Duration::from_secs(300));
     let mut report = Report { rows: Vec::new() };
-    report.check(
-        "Tiger Notes painted a shaped editor row",
-        painted.is_ok(),
-        painted.as_ref().err().map(|e| e.to_string()).unwrap_or_default(),
-    );
+    report.check("Notes painted a shaped editor row", painted.is_ok(), painted.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
 
     // Raise Notes above the desktop's Terminal so the pixel checks below see
     // the editor, not whatever window happens to be on top.
@@ -263,7 +259,7 @@ pub fn run(opts: &Options) -> Result<()> {
 
     let frame = notes_frame(&log);
     report.check(
-        "Tiger Notes created its window",
+        "Notes created its window",
         frame.is_some(),
         frame.map(|(_, x, y, w, h)| format!("frame {x},{y} {w}x{h}")).unwrap_or_default(),
     );

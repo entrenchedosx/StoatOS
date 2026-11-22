@@ -1,4 +1,4 @@
-//! Tiger Help: offline documentation with search.
+//! Help: offline documentation with search.
 //!
 //! The text lives in this file, so it ships with the system and cannot drift
 //! from a separate documents folder. Every shortcut named here is one the
@@ -27,10 +27,10 @@ const PAD: i32 = 12;
 pub const TOPICS: &[(&str, &str)] = &[
     (
         "Getting started",
-        "TigerOS starts at the desktop. The launcher lists every application; type to search it.\n\
-- Press the Super key (or click TigerOS in the dock) to open the launcher.\n\
+        "TigerOS starts at the desktop. The launcher lists your apps; type to search it.\n\
+- Press the Super key (or click the TigerOS button in the dock) to open the launcher.\n\
 - Enter starts the highlighted application. Esc closes the launcher.\n\
-- Open Tiger Files to see your files, Tiger Terminal for the command line, Tiger Notes to write.\n\
+- Open Files to see your files, Terminal for the command line, Notes to write.\n\
 - Your files live in /home/tiger. They stay after a restart when the machine has a data disk.\n\
 Use the search box on the left to find a topic. Every shortcut listed in this help works.",
     ),
@@ -48,8 +48,8 @@ Use the search box on the left to find a topic. Every shortcut listed in this he
 Dock: the launcher button is on the left, then pinned applications, then one button per open window. Right-click a pinned application and choose Unpin from dock. In the launcher, right-click an entry or press Ctrl+P to pin or unpin it. Pins are saved and survive a restart; the pin of an uninstalled application disappears on its own.",
     ),
     (
-        "Tiger Files",
-        "Tiger Files shows folders and files.\n\
+        "Files",
+        "Files shows folders and files.\n\
 - Double-click or press Enter to open a folder or file. Backspace goes up one folder.\n\
 - The path bar at the top is a row of folder names: click one to jump to that folder. Ctrl+L (or clicking the empty part of the bar) lets you type a path instead.\n\
 - Alt+Left and Alt+Right move through the folders you visited. Alt+Up goes to the parent. Alt+Home goes home.\n\
@@ -62,7 +62,7 @@ Dock: the launcher button is on the left, then pinned applications, then one but
 Files never overwrites an existing file without asking.",
     ),
     (
-        "Tiger Terminal",
+        "Terminal",
         "The Terminal runs commands. Type help to list them.\n\
 - Tab completes commands and file names. Up and Down recall earlier commands.\n\
 - Ctrl+C stops the running program. Ctrl+D closes its input. Ctrl+L clears the screen.\n\
@@ -74,8 +74,8 @@ Files never overwrites an existing file without asking.",
 Commands for applications: open files, open notes path, open settings; apps lists installed applications; install file.tapp, uninstall id and launch id manage them.",
     ),
     (
-        "Tiger Notes",
-        "Tiger Notes is a plain-text editor.\n\
+        "Notes",
+        "Notes is a plain-text editor.\n\
 - Type a file name in the box at the top (Ctrl+L focuses it), then press Ctrl+S to save. Ctrl+Shift+S asks for a new name. Ctrl+O opens the file named in the box.\n\
 - A dot in the title and modified in the status bar mean there are unsaved changes. Closing, opening or starting a new document asks before it throws changes away.\n\
 - Ctrl+Z undoes, Ctrl+Y (or Ctrl+Shift+Z) redoes. Typing is undone a word at a time.\n\
@@ -86,13 +86,31 @@ Commands for applications: open files, open notes path, open settings; apps list
 Notes does not colour code; it is for text.",
     ),
     (
+        "Code",
+        "Code is an editor for C programs. It builds and runs them with the developer tools (TigerDev), an app you install from Apps.
+- Ctrl+N starts a new file. Ctrl+Shift+S saves it under a name you type; after that Ctrl+S saves your changes. Keep each program in its own folder under /home/tiger, for example /home/tiger/hello/main.c. That folder is the project.
+- Ctrl+B builds the project. Errors appear in the output panel with their line numbers. Ctrl+R runs the program that was just built and shows what it prints.
+- Ctrl+O opens a file. Ctrl+F finds, Ctrl+H replaces and Ctrl+G goes to a line. Ctrl+Z undoes and Ctrl+Y redoes.
+- Ctrl+W closes the current tab and asks first if it has unsaved changes.
+If the developer tools are not installed, building tells you so and nothing is changed.",
+    ),
+    (
+        "Settings",
+        "Settings changes how TigerOS looks and behaves. Every change takes effect immediately and is saved automatically when the computer has a data disk.
+- Accent color, wallpaper and transparency change the look of the desktop. Off makes windows solid.
+- Reduce animations turns off window movement effects.
+- Show icons on the desktop and the 24-hour time format change the desktop and the clock.
+- Pointer speed changes how far the pointer moves for each movement of the mouse.
+Without a mouse: Tab moves between controls, Space or Enter changes the selected one and the arrow keys move within a group or adjust the speed.",
+    ),
+    (
         "Installing applications",
         "Applications come as .tapp packages.\n\
-- In Tiger Files, double-click the package. Tiger Apps shows its name, version, publisher, size and checksum, then asks Install or Cancel.\n\
+- In Files, double-click the package. Apps shows its name, version, publisher, size and checksum, then asks Install or Cancel.\n\
 - Or in the Terminal: install file.tapp. Add --update to replace a newer version with an older one.\n\
 - Installed applications appear in the launcher (with their own icon if the package has one). Pin one to the dock with Ctrl+P in the launcher.\n\
-- To remove an application: open Tiger Apps (launcher or: open apps), click Uninstall, then Confirm. Its saved data in /home/tiger/AppData/<id> is kept unless you tick the box to delete it too.\n\
-Packages are not signed. A checksum shows a package is intact, not who made it, and the publisher name is only what the author typed. Installed applications get no special privileges, but they can read and write your files under /home, so install only packages you trust.\n\
+- To remove an application: open Apps (launcher or: open apps), click Uninstall, then Confirm. Its saved data in /home/tiger/AppData/<id> is kept unless you tick the box to delete it too.\n\
+Packages are signed. Apps only installs a package whose signature comes from a publisher TigerOS trusts, and it shows who signed it before you install. Installed apps get no special privileges, but they can read and write your files under /home, so install only apps you trust.\n\
 An install that fails or is interrupted leaves nothing half-installed; an update keeps the old version until the new one is complete.",
     ),
     (
@@ -102,7 +120,7 @@ An install that fails or is interrupted leaves nothing half-installed; an update
 - cargo xtask app-build --path ../hello-tiger compiles it for TigerOS.\n\
 - cargo xtask app-run --path ../hello-tiger --tcg starts a virtual machine, installs the app and launches it.\n\
 The project is an ordinary Cargo package. src/lib.rs holds logic you can test on your computer with cargo test; src/main.rs opens a window with tiger_ui, draws with tiger_gfx and uses system calls through tiger_rt.\n\
-An installed application can draw in its own window, receive keyboard and mouse input, use the network and read and write files under /home and /tmp. It cannot start other programs, change settings or power off the machine. There is no compiler on TigerOS itself: applications are built elsewhere.",
+An installed application can draw in its own window, receive keyboard and mouse input, use the network and read and write files under /home and /tmp. It cannot start other programs, change settings or power off the machine. Rust applications are built on another computer. C programs can be written, built and run on TigerOS itself with Code, once the developer tools are installed.",
     ),
     (
         "Building .tapp packages",
@@ -117,8 +135,8 @@ The tool checks the finished package with the same code the installer uses, so a
         "Troubleshooting",
         "- A package will not install: the message names the reason (damaged, incomplete, not an executable, asks for privileges, icon invalid, not enough space, needs a newer system). Nothing is changed when an install is refused.\n\
 - An application does not start: in the Terminal run cat /sys/kmsg to read the system log; applications print there with their name first.\n\
-- The disk is full: Tiger Files shows free space in its status bar. Delete or move files and try again.\n\
-- A file is missing from Tiger Files: a filter may be active (see the tag in the path bar). Press Esc to clear it.\n\
+- The disk is full: Files shows free space in its status bar. Delete or move files and try again.\n\
+- A file is missing from Files: a filter may be active (see the tag in the path bar). Press Esc to clear it.\n\
 - Notes will not open a file: it may be binary, larger than 1 MiB or a folder.\n\
 - The wrong window is in front: hold Alt and press Tab to pick one.\n\
 - Something looks wrong after a crash: restart from the launcher. Files you saved are kept; unsaved text in an open Notes window is not.",
@@ -299,8 +317,8 @@ impl App for Help {
 
     fn title(&self) -> String {
         match self.matches.get(self.selected) {
-            Some(&topic) => format!("{} — Tiger Help", TOPICS[topic].0),
-            None => String::from("Tiger Help"),
+            Some(&topic) => format!("{} — Help", TOPICS[topic].0),
+            None => String::from("Help"),
         }
     }
 
@@ -374,7 +392,7 @@ mod tests {
     fn every_topic_is_reachable_and_nonempty() {
         let help = Help::new(None);
         assert_eq!(help.matches.len(), TOPICS.len());
-        assert_eq!(TOPICS.len(), 9);
+        assert_eq!(TOPICS.len(), 11);
         for (title, body) in TOPICS {
             assert!(!title.is_empty() && body.lines().count() >= 3, "{title}");
         }
@@ -383,7 +401,7 @@ mod tests {
     #[test]
     fn search_narrows_and_selects_the_best_topic() {
         let help = Help::new(Some("wrap"));
-        assert_eq!(TOPICS[help.matches[0]].0, "Tiger Notes");
+        assert_eq!(TOPICS[help.matches[0]].0, "Notes");
         let help = Help::new(Some("pin dock"));
         assert!(help.matches.iter().any(|&t| TOPICS[t].0 == "Desktop shortcuts"));
         assert!(Help::new(Some("zzzzqqqq")).matches.is_empty());

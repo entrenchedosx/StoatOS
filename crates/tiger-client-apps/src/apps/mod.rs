@@ -62,17 +62,17 @@ impl AppKind {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            Self::Terminal => "Tiger Terminal",
-            Self::Files => "Tiger Files",
-            Self::Notes => "Tiger Notes",
-            Self::Settings => "Tiger Settings",
-            Self::About => "Tiger About",
-            Self::Status => "Tiger Processes",
-            Self::Browser => "Tiger Browser",
-            Self::Installer => "Tiger Apps",
-            Self::Calculator => "Tiger Calculator",
-            Self::Help => "Tiger Help",
-            Self::Code => "Tiger Code",
+            Self::Terminal => "Terminal",
+            Self::Files => "Files",
+            Self::Notes => "Notes",
+            Self::Settings => "Settings",
+            Self::About => "System Information",
+            Self::Status => "Processes",
+            Self::Browser => "Browser",
+            Self::Installer => "Apps",
+            Self::Calculator => "Calculator",
+            Self::Help => "Help",
+            Self::Code => "Code",
         }
     }
     pub fn default_size(self) -> Size {
