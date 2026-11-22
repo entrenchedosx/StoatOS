@@ -412,7 +412,7 @@ pub fn app_validate(opts: &crate::Options) -> Result<()> {
     println!("capabilities: {}", if m.capabilities.is_empty() { "none".to_string() } else { m.capabilities.join(", ") });
     println!("depends:     {}", if m.depends.is_empty() { "nothing".to_string() } else { m.depends.join(", ") });
     match package.signature {
-        Some(_) => println!("signature:   ed25519 over the package body ({})", &tiger_pkg::hex(&package.body_digest)[..16]),
+        Some(_) => println!("signature:   ECDSA P-256 signature over the package body ({})", &tiger_pkg::hex(&package.body_digest)[..16]),
         None => println!("signature:   none (unsigned)"),
     }
     println!("files:       {} ({} KiB installed)", package.files.len(), package.total_bytes().div_ceil(1024));

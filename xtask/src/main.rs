@@ -30,6 +30,8 @@ mod notespackage;
 mod nspr;
 mod nss;
 mod nssstack;
+mod pkgflow;
+mod pkgrepo;
 mod prune;
 mod qemu;
 mod rtsuite;
@@ -131,6 +133,9 @@ COMMANDS:
     app-package Build an app project, sign and write its .tapp (--path dir --key key)
     app-validate Check a .tapp package without installing it (--path file.tapp [--trust file])
     app-trust   Write the trusted-publisher list image builds install (--key key [--path out])
+    pkgflow     Install two packages from the repository through the Apps window with real input (--tcg; set TIGER_PACKAGES_URL to test a local copy)
+    app-sign    Sign a .tapp with a publisher key (--path in.tapp --key key [--out out.tapp])
+    get         List the packages in github.com/entrenchedosx/tiger-packages (no arguments), or download and verify some (get <name>...)
     ent         Build, sign, install and run the ENT security tool (--tcg [--mem 512] [--key key])
     yara        Build, sign, install and run upstream YARA 4.5.4 (--tcg [--mem 512] [--key key])
     security-edition  Install TigerOS Security with the graphical installer, reboot it and verify its tools
@@ -142,7 +147,7 @@ COMMANDS:
     tigermc     Build and install the native TigerMC component; --run validates it
     image       Build the bootable disk image (build/tigeros-<profile>.img)
     data-image  Create the writable data disk if it does not already exist
-    run         Build the image and boot it in QEMU
+    run         Build the image and boot it in QEMU (--package <name|file> adds a package to install in the Apps window)
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
     visual      Capture real Files/Terminal composition at the requested resolution
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
@@ -223,6 +228,11 @@ struct Options {
     nss_build_only: bool,
     prune_apply: bool,
     prune_build_caches: bool,
+    /// Words that are not options: package names for `get`.
+    positional: Vec<String>,
+    /// `--package` arguments for `run`: a package file or a name from the package repository.
+    packages: Vec<String>,
+    native_out: Option<PathBuf>,
 }
 
 fn main() {
@@ -254,6 +264,9 @@ fn real_main() -> Result<()> {
             "--path" => opts.native_path = Some(args.next().ok_or("--path needs a directory")?.into()),
             "--key" => opts.package_key = Some(args.next().ok_or("--key needs a key file")?.into()),
             "--trust" => opts.trust_file = Some(args.next().ok_or("--trust needs a trusted-publishers file")?.into()),
+            "--list" => {}
+            "--package" => opts.packages.push(args.next().ok_or("--package needs a package name or a .tapp file")?),
+            "--out" => opts.native_out = Some(args.next().ok_or("--out needs a file path")?.into()),
             "--name" => opts.native_name = Some(args.next().ok_or("--name needs a value")?),
             "--template" => opts.native_template = Some(args.next().ok_or("--template needs counter, viewer, multiwindow or prefs")?),
             "--assets" => opts.native_assets = Some(args.next().ok_or("--assets needs a directory")?.into()),
@@ -266,6 +279,7 @@ fn real_main() -> Result<()> {
                 let value = args.next().ok_or("--mem needs a value in MiB")?;
                 opts.memory_mib = Some(value.parse().map_err(|_| format!("invalid --mem value {value:?}"))?);
             }
+            other if !other.starts_with("--") => opts.positional.push(other.to_string()),
             other => return err(format!("unknown option {other:?}; try `cargo xtask help`")),
         }
     }
@@ -478,6 +492,9 @@ fn real_main() -> Result<()> {
         "app-package" => sdk::app_package(&opts),
         "app-validate" => sdk::app_validate(&opts),
         "app-trust" => trust::app_trust(&opts),
+        "app-sign" => pkgrepo::app_sign(&opts),
+        "get" => pkgrepo::get(&opts),
+        "pkgflow" => pkgflow::run(&opts),
         "ent" => security::command(&opts),
         "yara" => yara::command(&opts),
         "security-edition" => edition::command(&opts),
@@ -849,7 +866,10 @@ pub fn build_image_with_resources(
 /// `build_image_with_resources` and the installer images install it as
 /// `/etc/trusted-publishers`; without it the resulting system trusts nobody.
 pub fn default_trust_resource() -> Result<Option<(String, Vec<u8>)>> {
-    let path = util::build_dir().join("trusted-publishers");
+    // A list made with `app-trust` wins; otherwise the publishers TigerOS ships
+    // trusting (the package repository's key) are installed.
+    let made = util::build_dir().join("trusted-publishers");
+    let path = if made.is_file() { made } else { util::repo_root().join(pkgrepo::TRUST_FILE) };
     if !path.is_file() {
         return Ok(None);
     }
@@ -1335,6 +1355,18 @@ fn run(opts: &Options) -> Result<()> {
             return err(format!("boot image not found: {}", image.display()));
         }
         image
+    } else if !opts.packages.is_empty() {
+        if opts.legacy {
+            return err("--package does not work with --legacy");
+        }
+        let resources = pkgrepo::resources_for(&opts.packages)?;
+        // Packages such as TigerDev are larger than the 128 MiB boot budget allows, so this image
+        // is for the default 512 MiB machine and says so instead of failing in the bootloader.
+        if opts.memory_mib.is_some_and(|mib| mib < 512) {
+            return err("--package needs at least 512 MiB (--mem 512 is the default)");
+        }
+        LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
+        build_image_with_resources(opts.release, &[], opts.resolution, &[], &[], Some("tigeros-packages.img"), &resources)?
     } else {
         build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)?
     };

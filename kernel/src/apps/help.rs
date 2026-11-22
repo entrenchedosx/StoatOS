@@ -105,10 +105,11 @@ Without a mouse: Tab moves between controls, Space or Enter changes the selected
     ),
     (
         "Installing applications",
-        "Applications come as .tapp packages.\n\
-- In Files, double-click the package. Apps shows its name, version, publisher, size and checksum, then asks Install or Cancel.\n\
-- Or in the Terminal: install file.tapp. Add --update to replace a newer version with an older one.\n\
-- Installed applications appear in the launcher (with their own icon if the package has one). Pin one to the dock with Ctrl+P in the launcher.\n\
+        "Applications come as .tapp packages. The ones that are ready to use are in github.com/entrenchedosx/tiger-packages.\n\
+- To get one: on your computer, in the TigerOS folder, run cargo xtask get --list to see the packages, then cargo xtask run --package NAME (for example yara) to start TigerOS with it ready.\n\
+- In TigerOS, open Apps. Under Ready to install, click Install next to the app. Apps shows its name, publisher, who signed it and its size, then asks Install or Cancel.\n\
+- Or in the Terminal: install /usr/share/packages/NAME-VERSION.tapp (ls /usr/share/packages lists them). Add --update to replace a newer version with an older one. In Files, double-clicking a .tapp does the same as Install.\n\
+- Installed applications appear in the launcher (with their own icon if the package has one). Pin one to the dock with Ctrl+P in the launcher. Programs that run from the command line, such as ent and yara, are run by name in the Terminal.\n\
 - To remove an application: open Apps (launcher or: open apps), click Uninstall, then Confirm. Its saved data in /home/tiger/AppData/<id> is kept unless you tick the box to delete it too.\n\
 Packages are signed. Apps only installs a package whose signature comes from a publisher TigerOS trusts, and it shows who signed it before you install. Installed apps get no special privileges, but they can read and write your files under /home, so install only apps you trust.\n\
 An install that fails or is interrupted leaves nothing half-installed; an update keeps the old version until the new one is complete.",

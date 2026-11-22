@@ -628,6 +628,23 @@ pub mod signing {
         }
     }
 
+    /// Replaces a package's signature with `key`'s: the way a package signed
+    /// by one publisher (for example a validation build) is re-issued by
+    /// another. The files and manifest are untouched, so the body digest, and
+    /// with it what the new signature covers, is the same as before.
+    pub fn resign_package(bytes: &[u8], key: &SigningKey) -> Result<Vec<u8>, PkgError> {
+        let parsed = structure(bytes)?;
+        if parsed.format != FORMAT_VERSION {
+            return Err(PkgError::NotAPackage);
+        }
+        // Signed format 2 is body, a one flag byte, the signature, then the digest.
+        let tail = if parsed.signature.is_some() { 33 + SIGNATURE_BYTES } else { 33 };
+        if bytes.len() < tail {
+            return Err(PkgError::Truncated);
+        }
+        sign_unsigned_body(&bytes[..bytes.len() - tail], key)
+    }
+
     /// Adds a publisher signature to an unsigned format-2 package and returns
     /// the signed bytes. Nothing else about the package changes.
     pub fn sign_package(bytes: &[u8], key: &SigningKey) -> Result<Vec<u8>, PkgError> {
@@ -642,10 +659,13 @@ pub mod signing {
         if bytes.len() < 33 {
             return Err(PkgError::Truncated);
         }
-        let body = &bytes[..bytes.len() - 33];
+        sign_unsigned_body(&bytes[..bytes.len() - 33], key)
+    }
+
+    fn sign_unsigned_body(body: &[u8], key: &SigningKey) -> Result<Vec<u8>, PkgError> {
         let message = super::signing_message(&super::sha256(body));
         let signature = key.sign_message(&message);
-        let mut out = Vec::with_capacity(bytes.len() + SIGNATURE_BYTES);
+        let mut out = Vec::with_capacity(body.len() + 1 + SIGNATURE_BYTES + 32);
         out.extend_from_slice(body);
         out.push(1);
         out.extend_from_slice(&signature);
@@ -1538,6 +1558,24 @@ mod tests {
             }
             let _ = parse(&sample, (1, 12));
         }
+    }
+
+    #[test]
+    fn a_signed_package_can_be_reissued_by_another_publisher() {
+        let signed = signed_package("com.test.hello", "1.0.0");
+        let other = super::signing::SigningKey::from_seed(&[9u8; 32]).expect("valid scalar");
+        let reissued = super::signing::resign_package(&signed, &other).expect("resign");
+        let mut other_trust = TrustedPublishers::new();
+        other_trust.add(other.public_key(), "Someone Else");
+        let package = parse(&reissued, (1, 12)).expect("still a valid package");
+        assert_eq!(package.publisher(&other_trust).unwrap().name, "Someone Else");
+        assert_eq!(package.publisher(&trust()).unwrap_err(), PkgError::Untrusted, "the old publisher no longer matches");
+        // Nothing but the signature changed.
+        assert_eq!(package.manifest.id, "com.test.hello");
+        assert_eq!(reissued.len(), signed.len());
+        // An unsigned package can be signed the same way.
+        let fresh = super::signing::resign_package(&package_bytes("com.test.hello", "1.0.0"), &other).expect("sign");
+        assert_eq!(fresh, reissued);
     }
 
     #[test]

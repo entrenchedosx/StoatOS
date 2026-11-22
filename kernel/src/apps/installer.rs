@@ -4,7 +4,9 @@
 //! Opened with a package path (from Tiger Files, the Terminal or the launcher)
 //! it shows what the package claims to be and asks before touching anything.
 //! Opened without one it lists the installed applications with an Uninstall
-//! button each. All the work is done by `tiger_pkg`, the same code the Terminal
+//! button each, and below them the packages that are ready to install: the
+//! valid, trusted `.tapp` files in `/usr/share/packages` (where
+//! `cargo xtask run --package <name>` puts them) with an Install button each. All the work is done by `tiger_pkg`, the same code the Terminal
 //! commands use; this file is only the interface.
 
 use alloc::boxed::Box;
@@ -24,6 +26,12 @@ use crate::ui::widgets::{self, ButtonKind, Interaction};
 
 const ROW_H: i32 = 54;
 const HEADER_H: i32 = 64;
+/// Where packages handed to the guest appear.
+const PACKAGE_DIR: &str = "/usr/share/packages";
+/// Most packages listed as ready to install.
+const MAX_READY: usize = 8;
+/// Height of the "Ready to install" heading.
+const HEADING_H: i32 = 30;
 
 /// What the package on screen turned out to be.
 enum Review {
@@ -44,6 +52,16 @@ enum Review {
     Invalid(String),
 }
 
+/// A package that can be installed now: valid, signed by a trusted publisher
+/// and not already installed at this version.
+struct Ready {
+    path: String,
+    name: String,
+    version: String,
+    /// "Update from 1.0.0" when an older version is installed.
+    note: String,
+}
+
 enum Screen {
     Manage,
     /// Boxed: a review holds the package bytes (up to 24 MiB), and the enum is
@@ -59,6 +77,10 @@ pub struct Installer {
     screen: Screen,
     apps: Vec<Installed>,
     broken: Vec<String>,
+    ready: Vec<Ready>,
+    /// The ready package the keyboard acts on.
+    focus: usize,
+    hover_ready: Option<usize>,
     hover: Option<usize>,
     /// Row waiting for the second click that confirms an uninstall.
     confirm: Option<usize>,
@@ -85,6 +107,9 @@ impl Installer {
             screen: Screen::Manage,
             apps: Vec::new(),
             broken: Vec::new(),
+            ready: Vec::new(),
+            focus: 0,
+            hover_ready: None,
             hover: None,
             confirm: None,
             purge: false,
@@ -104,6 +129,45 @@ impl Installer {
         self.apps = apps;
         self.broken = broken;
         self.confirm = None;
+        self.ready = Self::find_ready();
+        self.focus = self.focus.min(self.ready.len().saturating_sub(1));
+        if !self.ready.is_empty() {
+            let names: Vec<&str> = self.ready.iter().map(|r| r.name.as_str()).collect();
+            crate::log::info!("installer", "ready to install: {}", names.join(", "));
+        }
+    }
+
+    /// The packages in [`PACKAGE_DIR`] that `review` accepts and that are not
+    /// installed yet, by name. A package the installer would refuse is not
+    /// offered; opening it in Files still explains why.
+    fn find_ready() -> Vec<Ready> {
+        let Ok(mut entries) = crate::fs::with(|fs| fs.read_dir(PACKAGE_DIR)) else { return Vec::new() };
+        entries.retain(|entry| entry.name.ends_with(".tapp"));
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut ready = Vec::new();
+        for entry in entries.into_iter().take(MAX_READY * 2) {
+            let path = format!("{PACKAGE_DIR}/{}", entry.name);
+            if let Review::Ready { name, version, installed, .. } = Self::review(&path) {
+                let note = match &installed {
+                    Some(old) if *old == version => continue,
+                    Some(old) => format!("Update from version {old}"),
+                    None => String::new(),
+                };
+                ready.push(Ready { path, name, version, note });
+            }
+            if ready.len() == MAX_READY {
+                break;
+            }
+        }
+        ready
+    }
+
+    fn open_ready(&mut self, index: usize) {
+        if let Some(ready) = self.ready.get(index) {
+            let path = ready.path.clone();
+            crate::log::info!("installer", "reviewing {path}");
+            self.screen = Screen::Review(path.clone(), Box::new(Self::review(&path)));
+        }
     }
 
     fn review(path: &str) -> Review {
@@ -224,6 +288,23 @@ impl Installer {
         Rect::new(row.right() - 112, row.y + 9, 100, 32)
     }
 
+    /// Where the "Ready to install" section starts: below every installed app
+    /// and every incomplete installation.
+    fn ready_top(&self) -> i32 {
+        // With nothing installed the window says so on one line first.
+        let empty_note = if self.apps.is_empty() && self.broken.is_empty() { 34 } else { 0 };
+        HEADER_H + 12 + (self.apps.len() + self.broken.len()) as i32 * ROW_H + empty_note
+    }
+
+    fn ready_rect(&self, index: usize, width: i32) -> Rect {
+        Rect::new(20, self.ready_top() + HEADING_H + index as i32 * ROW_H, width - 40, ROW_H - 6)
+    }
+
+    fn install_rect(&self, index: usize, width: i32) -> Rect {
+        let row = self.ready_rect(index, width);
+        Rect::new(row.right() - 112, row.y + 9, 100, 32)
+    }
+
     fn purge_rect(&self, size: tiger_gfx::geom::Size) -> Rect {
         Rect::new(20, size.h - 44, 18, 18)
     }
@@ -234,6 +315,13 @@ impl Installer {
                 if self.purge_rect(size).outset(4).contains(p) {
                     self.purge = !self.purge;
                     return true;
+                }
+                for index in 0..self.ready.len() {
+                    if self.install_rect(index, size.w).contains(p) {
+                        self.focus = index;
+                        self.open_ready(index);
+                        return true;
+                    }
                 }
                 for index in 0..self.apps.len() {
                     if self.uninstall_rect(index, size.w).contains(p) {
@@ -317,8 +405,10 @@ impl App for Installer {
                     }
                     PointerKind::Move => {
                         let hover = (0..self.apps.len()).find(|&i| self.uninstall_rect(i, size.w).contains(p));
-                        if hover != self.hover {
+                        let hover_ready = (0..self.ready.len()).find(|&i| self.install_rect(i, size.w).contains(p));
+                        if hover != self.hover || hover_ready != self.hover_ready {
                             self.hover = hover;
+                            self.hover_ready = hover_ready;
                             ctx.invalidate();
                         }
                     }
@@ -335,6 +425,18 @@ impl App for Installer {
                     ctx.invalidate();
                 }
                 (Screen::Manage, Key::Escape) => ctx.request(super::Request::CloseWindow),
+                (Screen::Manage, Key::Down) if !self.ready.is_empty() => {
+                    self.focus = (self.focus + 1).min(self.ready.len() - 1);
+                    ctx.invalidate();
+                }
+                (Screen::Manage, Key::Up) if !self.ready.is_empty() => {
+                    self.focus = self.focus.saturating_sub(1);
+                    ctx.invalidate();
+                }
+                (Screen::Manage, Key::Enter) if !self.ready.is_empty() => {
+                    self.open_ready(self.focus);
+                    ctx.invalidate();
+                }
                 (Screen::Manage, Key::P) => {
                     self.purge = !self.purge;
                     ctx.invalidate();
@@ -366,13 +468,7 @@ impl App for Installer {
         match &self.screen {
             Screen::Manage => {
                 if self.apps.is_empty() && self.broken.is_empty() {
-                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 24), "No apps are installed yet.", palette::TEXT_DIM);
-                    canvas.draw_text(
-                        Fonts::SMALL,
-                        Point::new(24, HEADER_H + 50),
-                        "To install one, open its .tapp file in Files.",
-                        palette::TEXT_DIM,
-                    );
+                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 20), "No apps are installed yet.", palette::TEXT_DIM);
                 }
                 for (index, app) in self.apps.iter().enumerate() {
                     let row = self.row_rect(index, size.w);
@@ -417,6 +513,49 @@ impl App for Installer {
                             Point::new(24, y),
                             &format!("{name} didn't finish installing. Uninstall it and try again."),
                             palette::DANGER,
+                        );
+                    }
+                }
+                // Packages that are ready to install.
+                let top = self.ready_top();
+                if top + HEADING_H < size.h - 60 {
+                    canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, top + 4), "Ready to install", ctx.theme.accent);
+                    if self.ready.is_empty() {
+                        let help = "Nothing is waiting. Get apps from github.com/entrenchedosx/tiger-packages: on your computer run \"cargo xtask get --list\", then start TigerOS with \"cargo xtask run --package <name>\". They appear here.";
+                        for (i, text) in wrap(help, size.w - 48).into_iter().take(4).enumerate() {
+                            canvas.draw_text(Fonts::BODY, Point::new(24, top + HEADING_H + i as i32 * 20), &text, palette::TEXT_DIM);
+                        }
+                    }
+                    for (index, ready) in self.ready.iter().enumerate() {
+                        let row = self.ready_rect(index, size.w);
+                        if row.bottom() > size.h - 60 {
+                            break;
+                        }
+                        canvas.fill_rounded_rect(row, 8, palette::SURFACE_RAISED);
+                        if self.focus == index {
+                            canvas.stroke_rounded_rect(row, 8, 1, ctx.theme.accent);
+                        }
+                        canvas.draw_text(
+                            Fonts::BODY_MEDIUM,
+                            Point::new(row.x + 14, row.y + 7),
+                            &format!("{}  {}", ready.name, ready.version),
+                            palette::TEXT,
+                        );
+                        let line = if ready.note.is_empty() { "Signed by a trusted publisher" } else { ready.note.as_str() };
+                        canvas.draw_text_in(
+                            Fonts::SMALL,
+                            Rect::new(row.x + 14, row.y + 28, row.w - 140, 18),
+                            Align::Left,
+                            line,
+                            palette::TEXT_DIM,
+                        );
+                        widgets::button(
+                            canvas,
+                            self.install_rect(index, size.w),
+                            if ready.note.is_empty() { "Install" } else { "Update" },
+                            ButtonKind::Primary,
+                            Interaction::new(self.hover_ready == Some(index), false),
+                            theme,
                         );
                     }
                 }

@@ -7,9 +7,13 @@ checks it again after a power cycle.
 
 ## For users
 
-An application arrives as a `.tapp` package.
+An application arrives as a `.tapp` package. The ready-made ones are in the public repository
+[github.com/entrenchedosx/tiger-packages](https://github.com/entrenchedosx/tiger-packages); [PACKAGES.md](PACKAGES.md)
+shows how to get them and install them in four steps.
 
-* **Tiger Files:** open the folder, double-click the package. *Tiger Apps* opens and shows the application's name,
+* **Apps:** the window lists the packages that are ready to install, with an **Install** button each (packages handed to
+  TigerOS with `cargo xtask run --package <name>` are there). Click it, check the review, click **Install**.
+* **Files:** open the folder, double-click the package. *Apps* opens and shows the application's name,
   version, identifier, publisher, size, checksum and permissions, then asks **Install** or **Cancel**. A package that is
   damaged, incomplete, not an executable, or asks for privileges is refused with the reason; nothing is changed.
 * **Launcher:** installed applications appear in the launcher beside the built-in ones. Type part of a name to search.
