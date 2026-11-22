@@ -1,4 +1,4 @@
-# Liquid glass (Project Liquid)
+# Liquid glass (Project TigerGlass)
 
 > **Current material and motion document.** The earlier frosted-glass implementation record is
 > [TIGERGLASS.md](TIGERGLASS.md); it is archived history and is superseded by this page.
@@ -14,6 +14,18 @@ has a linear framebuffer from the bootloader and nothing else, and everything he
 (the kernel target has no floating point).
 
 ![desktop](images/liquid-desktop.png)
+
+**Project TigerGlass Next** adds adaptive contrast, a thickness contour inside the refracting rim and a Fresnel edge
+term, consolidates the reusable materials into `glass.clear`, `glass.regular`, `glass.smoked` and `glass.frosted`, and
+adds a compositor-level App Library comparison scene with a slowly drifting background tile. The scene is real glass
+over real pixels, not a screenshot:
+
+| Dark | Light |
+| --- | --- |
+| ![comparison scene, dark](images/glasslab-dark.png) | ![comparison scene, light](images/glasslab-light.png) |
+
+The App Library reference image itself is not checked into this repository, so the comparison is against the optical
+qualities listed in the brief, not a pixel-identical reproduction of Apple's renderer.
 
 ## What the compositor was, and what it is
 
@@ -35,7 +47,9 @@ A surface is drawn in three steps around its own content (`kernel/src/ui/glass.r
 1. **`liquid`: backdrop, lens, tint.**
    * *Sampling.* The backdrop behind the surface is averaged into a coarse grid (4 px cells at Full, 8 px otherwise;
      large surfaces use the coarse grid because their own content covers most of it), blurred with a separable box
-     filter (two passes approximate a Gaussian), then saturated and tinted per cell. The grid is anchored at buffer
+     filter (two passes approximate a Gaussian), then contrast-, saturation- and tint-adjusted per cell. Contrast follows
+     the backdrop luminance a little, in the same direction as the adaptive tint: dark content keeps its colour, bright
+     content keeps its readability. The grid is anchored at buffer
      (0, 0), so a pixel's result never depends on which rectangle was being repainted (a host test repaints one shape
      in three odd pieces and requires bit-identical pixels).
    * *Refraction.* Within the *bezel* (the rim, 8 to 18 px wide depending on the material) every pixel computes its
@@ -47,6 +61,9 @@ A surface is drawn in three steps around its own content (`kernel/src/ui/glass.r
      blue channels are displaced by slightly different amounts (dispersion, Full tier), which leaves a faint colour
      fringe at a high-contrast edge. The refracted rim keeps only part of the surface tint (`clarity`), so it is
      clearer than the body, and it blends into the body toward the inner end of the bezel, so there is no seam.
+   * *Thickness.* Just inside the refracting rim, a soft dark contour follows the rounded shape and fades into the
+     body. Its peak is a few pixels inside the silhouette, so the clear rim and its highlight stay on the outside and
+     the glass reads as a thick edge rather than a plastic card.
    * *Silhouette.* Anti-aliased coverage from the same distance field, so straight edges, corners and pill ends are all
      smooth, and a surface that is fading in blends into its backdrop with the same coverage.
    * *No self-refraction.* The rim results are computed first from untouched backdrop pixels and kept in scratch
@@ -55,7 +72,9 @@ A surface is drawn in three steps around its own content (`kernel/src/ui/glass.r
 3. **`lighting`: specular rim and edge shading**, added on top of whatever is there now. For each pixel within a few
    pixels of the outline, the normal is dotted with the direction of the light (from the upper left): a bright arc
    where the surface faces the light, a weaker glint on the opposite side, a faint sheen just inside the lit edges
-   and a dark hairline on the shaded side. It follows curvature (a corner is lit gradually, not by a uniform stroke).
+   and a dark hairline on the shaded side. A narrow Fresnel term is present on every edge regardless of light
+   direction, so corners keep a continuous bright contour where the directional arc would fall away. It follows
+   curvature (a corner is lit gradually, not by a uniform stroke).
    White is reduced and the dark line strengthened over a bright backdrop, which is how the highlight stays visible
    on dark glass and does not glow on light glass. A *hotspot* can add light near a point: the pointer over the dock,
    the grab point of a dragged window, the row hovered in a menu. A moving window tilts the light against its motion.
@@ -65,9 +84,10 @@ offset follow the surface's elevation (an inactive window sits lower than the ac
 higher). Windows use precomputed separable profiles (cheap); the dock, menus, tooltips and notifications use an
 analytic distance-field shadow.
 
-*Environment adaptation.* The tint strength rises with the luminance of the backdrop (per material, capped), the
-rim is clearer than the body, and specular white and the dark line scale with the luminance under them. A dark,
-bright, saturated or busy backdrop each therefore gives a different result; a fixed opacity is never used.
+*Environment adaptation.* The tint strength rises with the luminance of the backdrop (per material, capped), contrast
+shifts slightly with the same signal, the rim is clearer than the body, and specular white and the dark line scale with
+the luminance under them. A dark, bright, saturated or busy backdrop each therefore gives a different result; a fixed
+opacity is never used.
 
 Bounded memory: the blur grid is at most 160,000 cells per buffer, and the rim records at most 196,608 entries (768 KiB).
 A surface that would exceed either falls back to a tinted shape; it never allocates more.
@@ -83,20 +103,53 @@ under the damaged rectangle in full; with five stacked windows that was the whol
 
 ### Materials (one table, not per-widget constants)
 
-| Material | Used by | Tint (base α) | Blur | Rim width / reach | Notes |
-| --- | --- | --- | --- | --- | --- |
-| Clear | dock | 34 | light | 16 px, 8 | brightest, most colour, strongest dispersion |
-| Standard | window glass, notifications | 120 | frosted | 14 px, 7 | adaptive to 200 |
-| Elevated | tooltips, controls on glass | 120 | light | 9 px, 4 | |
-| Menu | context menus, popovers | 150 | frosted | 14 px, 6 | strongest ambient shadow |
-| Thick | launcher | 160 | frosted | 18 px, 8 | widest bezel |
-| Inactive | windows that are not in front | 182 | frosted | 10 px, 4 | weaker rim; blends to the active material as focus changes |
-| Dense | top bar, Terminal, Notes, Browser windows | 205 | frosted | 12 px, 5 | most opaque, for text |
+| Material | Used by | Tint (base α → cap) | Blur cells | Rim width / reach | Fresnel | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `glass.clear` (Clear) | dock and its pills | 28 → 112 | 1 | 18 px, 9 | 50 | brightest, most backdrop colour, 44 dispersion; strongest thickness contour |
+| `glass.regular` (Regular) | window chrome, sidebars, notification cards, controls | 112 → 204 | 2 | 16 px, 8 | 36 | balanced clarity and text readability; 32 dispersion |
+| `glass.smoked` (Smoked) | menus, popovers, search capsules | 184 → 232 | 2 | 16 px, 8 | 56 | dark glossy, highest contrast, strongest inner contour; 26 dispersion |
+| `glass.frosted` (Frosted) | launcher, dialogs, large panels, app groups | 126 → 208 | 3 | 20 px, 10 | 42 | widest scattering and bezel; 38 dispersion |
+| Inactive | windows that are not in front | 174 → 220 | 2 | 12 px, 6 | 18 | weaker rim; blends to the active material as focus changes |
+| Dense | top bar, Terminal, Notes, Browser windows | 208 → 240 | 2 | 12 px, 6 | 24 | most opaque, for text |
+
+The three app-oriented profiles are the reusable public materials. `Inactive` and `Dense` are supporting roles for
+focus and text-heavy surfaces, not extra decoration. The previous `Standard`, `Elevated`, `Menu` and `Thick` names were
+call-site roles; they map to `Regular`, `Regular`/`Smoked`, `Smoked` and `Frosted` respectively.
 
 Quality tiers (Settings → Glass quality): **Auto** chooses Full at 256 MiB or more and Balanced below; **Full** (4 px
 grid, dispersion), **Balanced** (8 px grid), **Lite** (no blur; the rim still refracts and is still lit), **Opaque**
 (reduced transparency: solid high-contrast surfaces, no sampling, plain outlines). Nothing is silently dropped to plain
 transparency: Lite keeps the lens.
+
+### TigerGlass Next comparison scene
+
+`Ctrl+Alt+G` replaces the wallpaper and desktop icons with a full-screen App Library scene; `Ctrl+Alt+L` switches its
+backdrop between dark and light. It is not an overlay or a screenshot: the scene is composited below the window layer,
+and every panel is drawn by the same `glass::shadow` → `glass::frost` → content → `glass::light` pipeline as the rest of
+the desktop. Real Files, Terminal and Calculator windows still paint above it and can be dragged across it. The two
+groups deliberately use different profiles: **Productivity** is `glass.frosted`, **Utilities** is `glass.regular`; the
+search capsule and footer note are `glass.smoked`.
+
+| Dark scene | Light scene |
+| --- | --- |
+| ![dark comparison scene](images/glasslab-dark.png) | ![light comparison scene](images/glasslab-light.png) |
+
+| Real window over both groups | Window dragged over the glass |
+| --- | --- |
+| ![Files over app groups](images/glasslab-overlap.png) | ![window dragged across glass](images/glasslab-drag.png) |
+
+The scene has bright app tiles *behind* the glass, a saturated colour field below both groups, and overlapping real
+windows. A visible lens bend is easiest to see where a tile or colour-well boundary crosses a group's rim; the interior
+shows the blurred, tinted and contrast-adapted version rather than a uniform grey. Toggling the scene invalidates window
+glass caches and damages the full screen, so a window cannot keep a backdrop from the previous desktop.
+
+One of the background tiles, just under the frosted group's top edge, drifts on a four-second loop (about 36 x 20 px).
+The desktop advances it every 80 ms, repaints only the tile's motion union plus the glass reach, and drops only the
+window glass caches that intersect that region. This is the live proof that the lower layer is re-sampled: the lens at
+the group edge bends a different part of the tile as it moves, while the rest of the scene keeps its retained pixels.
+
+The scene's dark/light switch changes the **backdrop**, not the desktop theme. The UI is still the dark palette; the
+purpose is to prove the same material adapts to luminance and colour rather than being tuned for one wallpaper.
 
 ## Motion
 
@@ -147,8 +200,8 @@ tests cover each).
   controls (coloured while the window is active, glyphs on hover), a 12 px corner radius, and a 12 px glass border through
   which the lensed backdrop shows. The window surface is a plain rectangle; its rounded silhouette and its fade toward the
   border are applied by the compositor (`Canvas::blit_shaped`) from the same distance field.
-* **Menus, tooltips, notifications, launcher.** Menu, Elevated, Standard and Thick glass with shadow and light, the
-  motion above, a hover pill with an accent tint, and the light catching the rim beside a highlighted menu entry.
+* **Menus, tooltips, notifications, launcher.** Smoked, Regular and Frosted glass with shadow and light, the motion
+  above, a hover pill with an accent tint, and the light catching the rim beside a highlighted menu entry.
 * **Applications.** The shared controls: buttons (a raised key with a lit top edge, a pressed state that sinks, an
   accent-filled primary), icon buttons, text fields (inset, accent ring and halo when focused), slim scrollbars, toggles
   with a lit knob, list rows (rounded accent selection), separators. Files, Settings, Notes, Calculator, Processes, Help,
@@ -156,6 +209,36 @@ tests cover each).
   their window. No application's *layout* was redesigned, and Settings gained one control (the Opaque quality).
 
 ## Measurements
+
+### TigerGlass Next (current tree, 22 November 2026)
+
+These are the guest's own TSC timings from a **single TCG run** at 1024 MiB, 1280x800, Full Glass, with 488 MiB
+committed to the guest. The host was busy (the same session had already failed image builds for memory pressure), and
+TCG is not real hardware. Treat these as relative correctness/cost evidence, not a speed claim and not a comparison
+with the older table below (different tree, memory size and host load).
+
+| Open windows | Frame p50 | Worst frame | Glass stage (mean) | Damage | Glass cache |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 60.9 ms | 71.6 ms | 22.4 ms | 384k px | 4 reused, 0 rebuilt |
+| 2 | 91.4 ms | 143.7 ms | 41.7 ms | 451k px | 4 reused, 1 rebuilt |
+| 4 | 157.4 ms | 225.4 ms | 62.1 ms | 522k px | 5 reused, 1 rebuilt |
+| 8 | 234.8 ms | 342.1 ms | 122.5 ms | 540k px | 0 reused, 0 rebuilt |
+
+With labels full and eight windows retained: window-manager backing **25,215 KiB**, glass bodies **13,953 KiB**
+(cap 32,768 KiB), kernel heap **40,113 KiB used / 40,140 KiB peak**, **0 allocation failures**. The blur scratch was
+**488 KiB** at 1280x800 Full. The work breaks down per surface in the guest's `desktop: liquid:` lines as roughly
+2.8 ms grid, 2.4 ms rim lens and 1.2 ms write (about 6.5 ms of glass work per surface across the report interval).
+
+The comparison scene itself was also exercised: with both groups, the search capsule and the note visible, the log
+reported **424 KiB** of glass scratch, 29–45 surfaces per interval, 10.5–14.1 ms total per surface and frame p50 from
+314 ms to 354 ms while panning a real window with the drifting tile running. That is the price of several large
+Full-glass panels on a CPU renderer under TCG; it is not a hardware frame rate.
+
+Allocations: there is no per-frame allocation counter in this build. The measurable facts are the bounded scratch and
+cache figures above, `WM_GLASS_CACHE_BYTES` staying under its cap, and no heap allocation failures during the profile.
+The ordinary `cargo xtask liquid` tour was idle for 7 s and produced 20 frames, 49.8 ms of composition in that second.
+
+### Earlier optimisation history
 
 Same machine, same QEMU configuration (512 MiB, 1280x800), same `cargo xtask shots` tour on the baseline (HEAD
 `c944a84`, unmodified), on the first liquid tree, and on the tree after the drag optimisation. The numbers are the guest's
@@ -218,9 +301,19 @@ All of it is from the real guest, boot to desktop, driven with real input by `ca
 [liquid-bursts.txt](evidence/liquid-bursts.txt) and the window manager's own frame counts in
 [liquid-motion.txt](evidence/liquid-motion.txt).
 
+The TigerGlass Next scene is captured by `cargo xtask glasslab --tcg` (five runtime checks: scene visible, dark →
+light → dark via real `Ctrl+Alt+L`, scene driven from the keyboard, no panic). It boots the real guest, presses the
+real hotkeys, opens real applications over the scene, and dumps the framebuffer. Evidence lives in
+`build/validation/glasslab/`.
+
 | What | Image |
 | --- | --- |
 | Desktop, top bar and dock | [liquid-desktop.png](images/liquid-desktop.png) |
+| Current desktop after the material pass | [liquid-next-desktop.png](images/liquid-next-desktop.png) |
+| Current glass context menu | [liquid-next-menu.png](images/liquid-next-menu.png) |
+| App Library scene, dark and light | [glasslab-dark.png](images/glasslab-dark.png), [glasslab-light.png](images/glasslab-light.png) |
+| Real Files over both glass groups | [glasslab-overlap.png](images/glasslab-overlap.png) |
+| A window dragged across the refracting groups | [glasslab-drag.png](images/glasslab-drag.png) |
 | Dock magnification, tooltip, running dots | [liquid-dock-hover.png](images/liquid-dock-hover.png) |
 | Overlapping windows, one active | [liquid-overlapping.png](images/liquid-overlapping.png) |
 | Focus switch | [liquid-focus.png](images/liquid-focus.png) |
@@ -251,7 +344,7 @@ result, but I have not seen those animations play.
 
 * **GPU acceleration**: none exists in this OS.
 * **Light appearance**: NOT IMPLEMENTED. The palette is dark only; there is a reduced-transparency tier, not a light
-  theme.
+  theme. The comparison scene's light mode changes its wallpaper-like backdrop, not the UI palette.
 * **Typography**: the glyph rasteriser is unchanged (Inter, pre-rasterised at build time, greyscale anti-aliasing).
   Layout and weights changed (centred titles, medium-weight controls); text is crisp because it is drawn after, not
   through, the glass, but the renderer itself was not improved.
@@ -262,7 +355,14 @@ result, but I have not seen those animations play.
 * **Application layouts** were not redesigned, only the shared controls, so some interiors are still plain.
 * Refraction samples only what has already been composited; a glass surface over another glass surface refracts the
   one beneath it, as intended, but not something that is drawn *later* in the frame.
-* Backdrop complexity (busy detail) is handled by blur and luminance only; there is no local-contrast adaptation.
+* Backdrop complexity (busy detail) is handled by blur, luminance and a global per-material contrast curve; there is no
+  per-pixel local-contrast or saliency adaptation.
+* No HDR, bloom, environment map, true anisotropic reflection or motion blur. The highlights are analytic functions of
+  the distance field and one light direction, not a rendered environment.
+* **Reference image unavailable**: the supplied App Library screenshot is not in the repository, so the visual
+  comparison in this document is against the listed optical qualities, not a side-by-side pixel measurement.
+* **Limited scene motion**: only one background tile drifts; the colour wells and the rest of the icon field are static.
+  The animation runs at a fixed 80 ms phase step, not at a measured display refresh, and there is no motion blur.
 
 ## Verification
 
@@ -273,5 +373,25 @@ restore, maximise, unmaximise, close with the ghost released, reopen, switch to 
 renderer (`liquid.rs`: distance field, lens, no-fold mapping, dispersion, seam freedom, fade, shaped blit, lighting,
 hotspot, shadows, scaled blit), the springs (`spring.rs`), the window motion (`motion.rs`) and the material table
 (`glass.rs`).
+The current tree's checks are:
+
+| Check | Result |
+| --- | --- |
+| `cargo test -p tiger-gfx` | 105 passed; includes thickness contour, second-surface refraction, moving backdrop, contrast, offscreen identity, seam and partial-repaint tests |
+| `cargo test -p tiger-ui` | 61 passed; includes the six-row material table and the four public profiles |
+| `cargo check -p tiger-kernel`, `cargo check -p xtask` | passed |
+| `cargo xtask glasscheck --tcg` | 304 and 296 cached-versus-reference complete-framebuffer comparisons in two runs, **0 mismatches in both**; eight-window cache lifecycle, shortcut moving under glass, crash/close reclaim |
+| `cargo xtask glasslab --tcg` | 5/5 scene checks: visible, dark → light → dark from real keys, keyboard-driven, no panic |
+| `cargo xtask liquid --tcg` | 33/33 input/motion checks; Opaque round trip; 76 compose reports |
+| `cargo xtask glassmulti --tcg` | no panic; one-/two-/four-/eight-window frame and retention profile |
+
+The cached-versus-reference check is the important correctness one: every settled frame is painted twice, once through
+the retained/cached path and once by a direct reference paint, and the complete framebuffers must be bit-identical. It
+was run after the material changes, including a desktop icon moving under a real Terminal window.
+
+That gate found a real one-level defect in the retained-body path on the final pass: the body's backdrop stopped exactly
+at the lens reach, while the direct path could read one bilinear neighbour farther, so a rim pixel changed by one level
+after a focus-driven rebuild. The cached body now carries a two-pixel guard margin (`CACHE_MARGIN = MARGIN + 2`); two
+subsequent runs completed **304/304** and **296/296** with no mismatches. No threshold or comparison was relaxed.
 
 ![menu](images/liquid-menu.png)

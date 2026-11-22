@@ -14,6 +14,7 @@ mod elfinspect;
 mod ffoundation;
 mod firefox_target;
 mod glasscheck;
+mod glasslab;
 mod glassmulti;
 mod gui_fault;
 mod hardware;
@@ -114,6 +115,7 @@ COMMANDS:
     apps        Application platform scenario: SDK build, install, launch, update, uninstall, reboot
     perf        Measure boot, launch, install, Alt+Tab and frame times in QEMU (guest or host clock, labelled)
     glassmulti  Measure one, two, four and eight overlapping glass windows in the real desktop
+    glasslab    Show the App-Library comparison scene, capture dark/light and overlapping windows
     install-test Install TigerOS to a fresh disposable SATA disk, reboot it and verify persistence
     glasscheck  Compare cached and uncached complete frames after real glass invalidation
                 (--fault glass-cache deliberately skips icon invalidation to prove detection)
@@ -450,6 +452,7 @@ fn real_main() -> Result<()> {
         "sdk" => scenario09::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "perf" => scenario11::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "glassmulti" => glassmulti::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
+        "glasslab" => glasslab::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(1024)),
         "glasscheck" => {
             let (fault, direct) = match opts.fault.as_deref() {
                 None => (false, false),

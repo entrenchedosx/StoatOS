@@ -394,7 +394,7 @@ impl Launcher {
                 self.panel.inset(RADIUS),
             );
         }
-        glass::frost_faded(&mut outer, shown, RADIUS, Material::Thick, fade);
+        glass::frost_faded(&mut outer, shown, RADIUS, Material::Frosted, fade);
         {
             let mut c = outer.clipped(shown);
 
@@ -447,6 +447,6 @@ impl Launcher {
             icons::draw_glyph(&mut c, Glyph::Restart, Rect::new(r.x + 12, r.y + 9, 16, 16), palette::TEXT_DIM, theme);
             icons::draw_glyph(&mut c, Glyph::Power, Rect::new(s.x + 12, s.y + 9, 16, 16), palette::DANGER, theme);
         }
-        glass::light(&mut outer, shown, RADIUS, Material::Thick, Touch { dim: 255 - fade, ..Touch::default() });
+        glass::light(&mut outer, shown, RADIUS, Material::Frosted, Touch { dim: 255 - fade, ..Touch::default() });
     }
 }

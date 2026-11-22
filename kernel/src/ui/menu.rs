@@ -244,8 +244,8 @@ impl ContextMenu {
             GeomRect::new(lerp(seed.x, full.x, t), lerp(seed.y, full.y, t), lerp(seed.w, full.w, t), lerp(seed.h, full.h, t))
         };
         let fade = to_alpha(t.max(ONE / 4));
-        glass::shadow(canvas, shown, RADIUS, Material::Menu, ((256 * t as i64) >> 16) as u32);
-        glass::frost_faded(canvas, shown, RADIUS, Material::Menu, fade);
+        glass::shadow(canvas, shown, RADIUS, Material::Smoked, ((256 * t as i64) >> 16) as u32);
+        glass::frost_faded(canvas, shown, RADIUS, Material::Smoked, fade);
         {
             let mut c = canvas.clipped(shown);
             for (index, item) in self.items.iter().enumerate() {
@@ -267,7 +267,7 @@ impl ContextMenu {
         // The rim catches light beside the highlighted entry.
         let hot =
             self.highlight.filter(|_| t >= ONE).map(|i| Hotspot { x: full.x, y: self.item_rect(i).center().y, radius: 56, strength: 150 });
-        glass::light(canvas, shown, RADIUS, Material::Menu, Touch { boost: 0, hot, tilt: (0, 0), dim: 255 - fade });
+        glass::light(canvas, shown, RADIUS, Material::Smoked, Touch { boost: 0, hot, tilt: (0, 0), dim: 255 - fade });
     }
 }
 

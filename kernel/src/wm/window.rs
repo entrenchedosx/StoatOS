@@ -23,8 +23,10 @@ pub type WindowId = u32;
 
 /// Padding around a cached glass body: the part of the scene the lens may read
 /// at the window's edge, so a cached body refracts exactly what the direct
-/// path would.
-const CACHE_MARGIN: i32 = crate::ui::glass::MARGIN;
+/// path would. Two extra pixels cover the bilinear neighbour of a sample at
+/// the nominal reach; without them the body clamps one texel earlier than the
+/// direct path and a rim pixel can differ by one level.
+const CACHE_MARGIN: i32 = crate::ui::glass::MARGIN + 2;
 /// Ceiling for one cached body. A maximised 1280x800 window needs 4.2 MiB with
 /// the margin; anything larger is rendered directly rather than cached.
 pub const MAX_GLASS_CACHE_BYTES: usize = 6 * 1024 * 1024;
@@ -755,7 +757,7 @@ fn shadowed(frame: Rect) -> Rect {
 }
 
 fn base_material(kind: AppKind) -> Material {
-    if matches!(kind, AppKind::Terminal | AppKind::Notes | AppKind::Browser) { Material::Dense } else { Material::Standard }
+    if matches!(kind, AppKind::Terminal | AppKind::Notes | AppKind::Browser) { Material::Dense } else { Material::Regular }
 }
 
 fn paint_surface(canvas: &mut Canvas, clip: Rect, w: &Subject<'_>, mut cache: Option<&mut GlassCache>, epoch: u64, live: bool) {
