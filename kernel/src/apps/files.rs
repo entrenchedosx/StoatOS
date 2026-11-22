@@ -555,6 +555,20 @@ impl Files {
                 }
                 Err(error) => self.set_status(Tone::Error, format!("Cannot launch {}: {error}", entry.name)),
             },
+            assoc::Handler::WindowsProgram => {
+                // TigerWin is an ordinary Ring 3 ELF. Files passes the image as
+                // an argument; it never executes the PE directly or grants it
+                // any capability the runtime does not already have.
+                const RUNTIME: &str = "/bin/tigerwin.elf";
+                let argv = alloc::vec![b"tigerwin".to_vec(), full.as_bytes().to_vec()];
+                match crate::process::spawn_argv(RUNTIME, argv, Vec::new(), &self.cwd) {
+                    Ok(pid) => {
+                        self.set_status(Tone::Ok, format!("Started {} in TigerWin as PID {pid}", entry.name));
+                        crate::log::info!("files", "started Windows PE PID {pid}: {full}");
+                    }
+                    Err(error) => self.set_status(Tone::Error, format!("Cannot launch {} in TigerWin: {error}", entry.name)),
+                }
+            }
             assoc::Handler::Package => {
                 crate::log::info!("files", "open package {full} in Tiger Apps");
                 ctx.open(AppKind::Installer, Some(&full));

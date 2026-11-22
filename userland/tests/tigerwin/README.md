@@ -19,9 +19,15 @@ gcc -shared -nostdlib -Os -fno-stack-protector -fno-asynchronous-unwind-tables \
     -Wl,--entry=DllMain -Wl,--subsystem,windows -Wl,--dynamicbase \
     -Wl,--out-implib,libhelper.dll.a -o helper.dll helper.c
 gcc ... dlltest.c -L. -lhelper -lkernel32
+gcc ... invalid.c -lkernel32
+gcc ... registry.c -ladvapi32 -lkernel32
+gcc ... forwardtest.c -L. -lforward -lkernel32
 gcc -shared ... -Wl,--out-implib,libabsent.dll.a -o absent.dll absent.c
 gcc ... missing.c -L. -labsent -lkernel32
 rm absent.dll libabsent.dll.a
+gcc -Os -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables \
+    -Wl,--gc-sections -Wl,--entry=entry -Wl,--subsystem,windows \
+    -Wl,--dynamicbase -o gui.exe gui.c -luser32 -lgdi32 -lkernel32
 ```
 
 `bad.exe` is a deliberately truncated copy of `hello.exe`; it exercises the
@@ -38,3 +44,19 @@ image, and `bad-reloc.exe` changes a relocation entry to unsupported type 15.
 
 SHA-256 is recorded in `SHA256SUMS` and checked by the `tigerwin` acceptance
 gate against the bytes copied into the guest image.
+
+`gui.exe` is a genuine GUI-subsystem PE32+ image. It imports USER32 and GDI32,
+registers a class, creates a TigerGlass-backed window, paints with GDI text and
+brushes, counts real mouse clicks and space presses, and handles `WM_CLOSE`
+through `DestroyWindow`/`PostQuitMessage`. It is built with the Windows entry
+point `entry` and no Microsoft C runtime.
+
+`forward.dll` is built from `forward.c` and `forward.def`; its `forward_sum`
+export is a PE forwarder to `helper.helper_add`. `forwardtest.exe` imports that
+forwarder and proves that the loader follows it into a second PE DLL.
+
+`invalid.exe` checks that bogus Windows handles and modules are rejected with
+Win32 errors. `registry.exe` creates a value under `HKEY_CURRENT_USER` and
+reads it back through `RegOpenKeyExW` in a later process. `notepad-x64.exe` is the unchanged third-party
+probe described in `thirdparty/NOTICE.md`; Phase 40 records its precise missing
+API and does not claim that it runs.

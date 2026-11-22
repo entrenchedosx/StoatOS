@@ -1,8 +1,16 @@
 # TigerWin: Windows x64 PE execution
 
-TigerWin is a userspace Windows executable compatibility subsystem. The real
+TigerWin is a userspace Windows executable compatibility subsystem. A real
 PE32+ image is mapped and executed by an ordinary TigerOS Ring 3 process; it is
 not translated to ELF, recompiled, run by Wine, or executed on the host.
+
+Phase 40 extends the Phase 39 console loader into a small Windows application
+runtime: native PE DLL exports (including forwarding), module references, a
+typed handle table, a confined Windows filesystem namespace, a user registry
+store, and a genuine USER32/GDI32 window path presented by TigerGlass. It is
+still a narrow subset, not a general Windows compatibility claim. See
+[`TIGERWIN_COMPATIBILITY.md`](TIGERWIN_COMPATIBILITY.md) for the exact matrix
+and tested hashes.
 
 ## Architecture
 
@@ -14,10 +22,12 @@ Tiger Terminal / Files (explicit launch request)
   PE parser and bounds checks
   image mapping at the PE ImageBase
   base relocations
-  import/export resolution and DLL loading
+  import/export resolution, export forwarding, DLL loading
   W^X section protection
   Windows x64 ABI thunks
+  USER32/GDI32 message and paint translation
         |
+        +--> TigerGlass window, GDI surface, pointer/keyboard events
         v
 Windows x64 PE entry point (Ring 3, same process)
 ```
@@ -32,22 +42,26 @@ The loader performs these steps before entering the image:
 1. Read the complete file into userspace and validate DOS `MZ`, `e_lfanew`, the
    `PE\0\0` signature, machine `0x8664`, PE32+ optional header, section table,
    image size and header size.
-2. Reject non-console executables, malformed sections, overlapping sections,
-   raw data outside the file, zero/oversized images, unaligned images/sections,
-   W+X sections, malformed directories and unsupported TLS directories.
+2. Accept console and GUI subsystems, reject other subsystems, malformed
+   sections, overlapping sections, raw data outside the file, zero/oversized
+   images, unaligned images/sections, W+X sections, malformed directories and
+   unsupported TLS directories.
 3. Reserve the PE `ImageBase` with `MAP_FIXED` anonymous read/write memory.
 4. The anonymous mapping is zero-filled by the kernel; copy raw section data
    and leave BSS tails zero, so no host/process data can leak into the image.
 5. Apply `IMAGE_REL_BASED_DIR64` and `IMAGE_REL_BASED_HIGHLOW` relocations.
    Unsupported types and out-of-image targets are fatal.
 6. Resolve imports by name (and PE DLL exports by ordinal). Built-in
-   KERNEL32/NTDLL/SHELL32 thunks are used for supported APIs; real PE DLLs are
-   mapped recursively, their exports resolved, and `DllMain(DLL_PROCESS_ATTACH)`
-   called once before the dependent image runs.
+   KERNEL32/NTDLL/SHELL32/USER32/GDI32/ADVAPI32 thunks are used for supported
+   APIs; real PE DLLs are mapped recursively, their exports resolved, and
+   `DllMain(DLL_PROCESS_ATTACH)` called once before the dependent image runs.
+   An exported address in the export directory is treated as a forwarder and
+   resolved through the named built-in or PE DLL (loading the target if needed).
 7. Give every section the union of its page protections and make headers
    read-only. Writable executable memory is never created; executables are
    W^X at all times except the initial read/write mapping before protection.
-8. Call the PE entry point using the Windows x64 ABI.
+8. Call the PE entry point using the Windows x64 ABI. A GUI entry point may
+   block in `GetMessageW` while TigerGlass dispatches input.
 
 The runtime runs with the same TigerOS scheduler, filesystem, page allocator and
 hardware drivers as every other userspace program.
@@ -60,6 +74,12 @@ the 32-byte shadow space, 16-byte stack alignment at call boundaries, and the
 Microsoft non-volatile register set. The loaded PE calls its imports through
 the normal Windows IAT; those entries point at the ms_abi thunks.
 
+`WNDPROC` callbacks are invoked through a `WNDPROC` function pointer declared
+with the same ABI. The GUI fixture is compiled by MinGW-w64 using the real
+Windows SDK headers and calls `RegisterClassExW`, `CreateWindowExW`,
+`GetMessageW`, `DispatchMessageW`, `BeginPaint`, `EndPaint`, `TextOutW` and
+`Rectangle`; the callback returns through the Windows x64 convention.
+
 UTF-16 strings are passed as 16-bit units. `WriteConsoleW` converts UTF-16
 (including surrogate pairs) to UTF-8 for a TigerOS console pipe; `WriteFile`
 remains byte-oriented, as it is on Windows.
@@ -70,67 +90,113 @@ TigerWin does **not** claim a Windows TEB/PEB, GS-based TLS, SEH/unwinding,
 APCs, fibers, or a real Windows loader lock. An image with a TLS data directory
 is rejected with an explicit diagnostic rather than running with an invalid TEB
 or fake TLS. C++ exceptions / `__try` / stack unwinding from PE code are not
-supported and must not be described as working. Ordinary custom-entry console
-programs that do not depend on those facilities are the supported target.
+supported and must not be described as working. The Microsoft C runtime is not
+implemented; the supported target is a custom-entry image whose imports are
+covered by the compatibility tables.
+
+`FreeLibrary` is not a success stub: it decrements the module reference count,
+runs `DllMain(DLL_PROCESS_DETACH)` when the last reference is released, and
+unmaps a non-main PE module. Built-in modules are process-lifetime system
+tables and are never unmapped.
+
+## GUI and message translation
+
+`CreateWindowExW` opens a normal TigerGlass client window (APP identity) with
+the requested client dimensions and title. The runtime owns:
+
+- a class registry keyed by the wide class name and its `WNDPROC`;
+- a window table with class, title, client rectangle, current brush and paint
+  state;
+- a bounded Windows message queue and `WM_QUIT` state;
+- a typed HDC/brush object table.
+
+`GetMessageW` polls TigerGlass events and translates:
+
+- pointer down/up/move to `WM_LBUTTONDOWN`/`WM_LBUTTONUP`/`WM_RBUTTONDOWN`/...
+  and `WM_MOUSEMOVE`;
+- key events to `WM_KEYDOWN` plus `WM_CHAR` through `TranslateMessage`;
+- window-close to `WM_CLOSE`;
+- resize/focus to `WM_SIZE`/`WM_ACTIVATE`.
+
+`WM_PAINT` is generated when the window is invalidated. The PE procedure paints
+through `BeginPaint`/`EndPaint`; `EndPaint` presents the TigerGlass surface.
+`WM_CLOSE` normally reaches `DestroyWindow`/`PostQuitMessage`, after which
+`GetMessageW` returns zero and the PE exits. The fixture verifies that the
+window is visible, that a real click and space press change GDI pixels, and
+that the title-button close exits with status 0.
+
+## Windows filesystem namespace
+
+Windows paths are confined to `/home/tiger/.tigerwin/C`:
+
+- `C:\` maps to that root;
+- `/` and `\` separators are normalized;
+- relative paths are rooted in the app namespace;
+- UNC paths and `..` traversal are rejected with `ERROR_ACCESS_DENIED`.
+
+File handles are entries in a typed Windows handle table, not TigerOS file
+descriptors. `CreateFileW`, `ReadFile`, `WriteFile`, `SetFilePointer`,
+`GetFileSize`, `DeleteFileW`, `CreateDirectoryW` and `GetFileAttributesW` are
+implemented for the fixture scope. Directory enumeration and full Windows
+sharing/access fidelity are not implemented.
+
+## Registry foundation
+
+TigerWin has a small user-scoped registry store persisted at
+`/home/tiger/.tigerwin/registry.txt`:
+
+- `HKEY_CURRENT_USER` only; HKLM/protected roots are denied;
+- `RegCreateKeyExW`, `RegOpenKeyExW`, `RegCloseKey`;
+- `RegSetValueExW`, `RegQueryValueExW`, `RegDeleteValueW`;
+- REG_SZ, REG_EXPAND_SZ, REG_BINARY and REG_DWORD (with validation);
+- handle ownership and bounded value sizes.
+
+The `registry.exe` fixture writes a value in one Windows process and reads it
+back in a second process. This is a compatibility store, not TigerOS system
+configuration and not a general registry/ACL implementation.
 
 ## Compatibility matrix
 
-Legend: **yes** = implemented and exercised by the acceptance fixture;
-**partial** = implemented with explicit limitations; **no** = rejected or not
-implemented.
+The full status table is in
+[`TIGERWIN_COMPATIBILITY.md`](TIGERWIN_COMPATIBILITY.md). In summary:
 
-| Area | Status | Notes |
-| --- | --- | --- |
-| PE32+ AMD64 validation | yes | DOS/NT/optional/section bounds, machine 0x8664 |
-| Section mapping, BSS, W^X | yes | page-aligned sections; W+X rejected |
-| DIR64 / HIGHLOW relocations | yes | altered image base fixture |
-| PE import table by name | yes | KERNEL32, SHELL32; genuine PE DLL |
-| PE export table by name | yes | `helper.dll` exports |
-| PE export by ordinal | partial | PE export ordinals; built-in ordinal imports not implemented |
-| DLL `DllMain(DLL_PROCESS_ATTACH)` | yes | called once before dependents |
-| Forwarded exports / delay-load | no | rejected with a diagnostic |
-| TLS directory | no | rejected rather than faked |
-| SEH / unwind | no | unsupported; do not claim compatibility |
-| Console std handles and byte I/O | yes | stdin/stdout/stderr |
-| `WriteConsoleW` UTF-16 | yes | surrogate-aware conversion to UTF-8 |
-| `CreateFileW`, `ReadFile`, `WriteFile`, `CloseHandle` | yes | `C:\` maps into the TigerOS VFS |
-| File attributes, size, seek, delete, mkdir | yes | basic Win32 semantics |
-| HeapAlloc/HeapFree/ReAlloc | yes | backed by the TigerOS C heap |
-| VirtualAlloc/Free/Protect | partial | W^X enforced; protections are a subset |
-| ExitProcess / exit status | yes | status reaches Terminal |
-| CommandLineToArgvW / GetCommandLineW | yes | UTF-16 fixture |
-| GetEnvironmentVariableW / environment block | yes | inherits Terminal environment |
-| Process/thread IDs, Sleep, tick counters | yes | translated to TigerOS values |
-| Real DLL loading/initialization | yes | one PE DLL fixture |
-| USER32 / GDI32 / windows | no | GUI subsystem rejected |
-| MSVCRT / UCRT / full CRT startup | no | not yet; custom entry only |
-| COM/OLE, registry, sockets, .NET | no | future milestones |
-| 32-bit / WoW64 | no | PE32 (not PE32+) rejected |
-| Windows kernel drivers / anti-cheat | no | never supported as user-mode images |
+- **SUPPORTED**: PE validation, relocations, named imports, PE export
+  forwarding, DllMain attach, console file/heap APIs, UTF conversion, the
+  tested USER32/GDI32 window path, real pointer/key input, WM_CLOSE and exit;
+- **PARTIAL**: module reference/detach, built-in module coverage, GUI ANSI
+  wrappers, filesystem semantics, registry, MessageBox, some runtime APIs;
+- **MISSING/BLOCKED**: TLS/TEB, SEH, CRT, threads/synchronization, delay
+  imports, directory enumeration, fonts/printing, 32-bit/WoW64;
+- **BLOCKED (third-party)**: the MIT-licensed Notepad x64 release is parsed but
+  stops at `KERNEL32.dll!MulDiv`; its broader USER32/COMDLG32/printing imports
+  are outside this phase.
 
-This is a narrow console compatibility layer, not a claim that arbitrary Windows
-programs run. Do not describe a Windows application as compatible until it has
-been executed and its behavior checked.
+This is not a claim that arbitrary Windows programs run. Do not describe a
+Windows application as compatible until it has been executed and its behavior
+checked.
 
 ## User experience
 
-The Terminal now recognizes an explicitly named `.exe`:
+The Terminal recognizes an explicitly named `.exe`:
 
 ```
-/opt/tigerwin/hello.exe
+/opt/tigerwin/gui.exe
 ```
 
-The Terminal routes that explicit request to `/bin/tigerwin.elf`; it does not
-execute a PE because it was merely downloaded or opened. Malformed images,
-missing DLLs and unresolved APIs are reported by the runtime with the image or
-DLL name. Tiger Files double-click association is a later UI milestone and is
-not implemented by this phase.
+The Terminal routes that explicit request to `/bin/tigerwin.elf`. Tiger Files
+maps the same extension to its Windows-program handler and starts the runtime
+with the selected image path; opening the file is always a user action. A PE is
+never executed because it was merely downloaded or associated. Malformed
+images, missing DLLs, unresolved APIs and unsupported subsystems are reported
+by the runtime with the image or DLL/API name. A `.exe` receives no extra
+privilege beyond the ordinary Ring 3 runtime process.
 
 ## Fixtures and acceptance
 
 `userland/tests/tigerwin` contains the exact MinGW-w64-produced PE bytes and
 their sources. `SHA256SUMS` and `xtask/src/tigerwin.rs` pin every byte used by
-the gate.
+the gate. `userland/tests/tigerwin/thirdparty/NOTICE.md` records the
+third-party Notepad provenance and license.
 
 Run the gate with:
 
@@ -139,24 +205,34 @@ cargo xtask tigerwin --tcg --mem 512
 ```
 
 It boots a labelled 512 MiB test image with the fixtures at `/opt/tigerwin`,
-executes them through Tiger Terminal, and checks the serial log. The image is a
-test fixture, not the 128 MiB Desktop product image.
+executes them through Tiger Terminal, drives real QMP mouse/keyboard input for
+the GUI fixture, and checks serial output plus QEMU screenshots. The `.exe`
+Terminal association is gate-tested; the Tiger Files association uses the same
+runtime and is compile-checked, but the gate does not drive the Files UI. The
+image is a test fixture, not the 128 MiB Desktop product image; TigerWin is
+deliberately installed as an extra app only in this large-payload fixture.
 
-The current gate reports 32 checks. It covers:
+The gate currently reports 46 checks. It covers:
 
-- minimal console `hello.exe` printing `Hello from Windows EXE on TigerOS` and
-  exiting 0;
-- UTF-16 argument/environment fixture (`args.exe`) and exit status 7;
+- minimal console `hello.exe` and exit 0;
+- UTF-16 arguments/environment (`args.exe`) and exit status 7;
 - `CreateFileW`/`WriteFile`/`ReadFile`, heap and `VirtualAlloc` (`file.exe`);
-- a real PE DLL export and `DllMain` (`dlltest.exe` + `helper.dll`);
+- a real PE DLL export and `DllMain` (`dlltest.exe` + `helper.dll`), including
+  `LoadLibraryW`/`FreeLibrary`;
+- a forwarded export through `forward.dll` to `helper.dll`;
 - a relocated image loaded at `0x150000000` (`reloc.exe`);
 - missing DLL and malformed/truncated PE diagnostics;
 - writable-executable, overlapping-section, invalid-import and unsupported
   relocation rejection;
+- invalid Windows handles/modules (`invalid.exe`);
+- a user registry write and read across two Windows processes;
 - a PE page fault contained to its process while the desktop survives;
 - two separate Windows process launches;
 - an explicit `.exe` Terminal association;
-- the ordinary native ELF path in the same Terminal.
+- the ordinary native ELF path in the same Terminal;
+- the third-party Notepad import diagnostic;
+- a genuine GUI PE: window creation, GDI pixels, real click, real space, and
+  clean WM_CLOSE exit.
 
 The host never supplies a simulated Windows API response: the PE executes its
 own machine code and calls the real thunks.
@@ -170,6 +246,10 @@ own machine code and calls the real thunks.
   capped at 512 MiB, sections at 96, and import thunk scans are bounded.
 - W^X is preserved; headers become read-only; no page is made W+X.
 - Relocations and IAT writes are bounds checked.
+- Windows paths cannot escape the per-user compatibility root; UNC and `..`
+  are denied. Registry keys are HKCU-only and bounded.
+- Window/HDC/brush/file/module/registry handles have explicit types and
+  invalid handles fail with Win32 errors rather than being dereferenced.
 - `ExitProcess` and natural process faults terminate only the Windows process;
   the existing TigerOS fault containment and frame cleanup remain in force.
 - `.exe` files are never auto-executed by association or download; the user (or
@@ -179,14 +259,13 @@ TIG-SEC-002 and unrestricted SMP remain out of scope for this phase.
 
 ## Next milestones
 
-1. MSVCRT/UCRT console startup and a conventional CRT-linked Hello World.
-2. More KERNEL32: console input events, environment blocks, file sharing and
-   error-code fidelity.
-3. TLS/TEB implementation designed around a real Windows-compatible structure,
-   or continued explicit rejection.
-4. USER32/GDI32 window and message mapping onto TigerGlass; MessageBox first.
-5. Files `.exe` association and a clear launch diagnostic UI.
-6. Registry, COM, Winsock and a larger compatibility catalogue.
+1. MSVCRT/UCRT-compatible startup and a conventional CRT-linked Hello World.
+2. A real Windows TEB/PEB/TLS design, or continued explicit rejection, then
+   thread-local callbacks/data.
+3. Threads, synchronization and process creation.
+4. Directory enumeration, sharing/access semantics, menus, controls and a
+   larger USER32/GDI32 font surface driven by a third-party trace.
+5. COM, Winsock and printing only after the above.
 
 Each is a separate milestone with its own fixtures. No broad application or
-gaming compatibility claim follows from the console slice.
+gaming compatibility claim follows from the console/GUI slice.
