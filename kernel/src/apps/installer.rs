@@ -174,16 +174,16 @@ impl Installer {
                     report.bytes,
                     report.publisher
                 );
-                self.notice = Some((String::from("Application installed"), format!("{name} {}", report.version)));
+                self.notice = Some((String::from("App installed"), format!("{name} {}", report.version)));
                 let text = match report.replaced {
-                    Some(old) => format!("{name} was updated from {old} to {}. Find it in the launcher.", report.version),
-                    None => format!("{name} {} is installed. Find it in the launcher.", report.version),
+                    Some(old) => format!("{name} was updated from version {old} to {}.", report.version),
+                    None => format!("{name} {} is ready. Find it in the launcher.", report.version),
                 };
                 Screen::Done { ok: true, text }
             }
             Err(error) => {
                 crate::log::info!("installer", "install of {name} failed: {error}");
-                Screen::Done { ok: false, text: format!("{name} was not installed: {error}. Nothing was changed.") }
+                Screen::Done { ok: false, text: format!("{name} wasn't installed: {error}. Nothing was changed.") }
             }
         };
         self.refresh();
@@ -199,11 +199,11 @@ impl Installer {
             Ok(report) => {
                 crate::log::info!("installer", "uninstalled {id} data_kept={}", report.data_kept);
                 self.notice = Some((
-                    format!("{name} was uninstalled"),
-                    String::from(if report.data_kept { "Its data was kept." } else { "Its data was removed." }),
+                    format!("{name} was removed"),
+                    String::from(if report.data_kept { "Its saved data was kept." } else { "Its saved data was deleted too." }),
                 ));
             }
-            Err(error) => self.notice = Some((format!("Could not uninstall {name}"), error.to_string())),
+            Err(error) => self.notice = Some((format!("Couldn't uninstall {name}"), error.to_string())),
         }
         self.refresh();
     }
@@ -297,7 +297,7 @@ impl App for Installer {
     }
 
     fn title(&self) -> String {
-        String::from("Tiger Apps")
+        String::from("Apps")
     }
 
     fn take_notice(&mut self) -> Option<(String, String)> {
@@ -357,20 +357,20 @@ impl App for Installer {
         canvas.hline(0, HEADER_H, size.w, palette::BORDER);
         let theme = ctx.theme;
         let title = match &self.screen {
-            Screen::Manage => "Installed applications",
-            Screen::Review(..) => "Install application",
-            Screen::Done { ok: true, .. } => "Done",
-            Screen::Done { ok: false, .. } => "Installation failed",
+            Screen::Manage => "Apps",
+            Screen::Review(..) => "Install app",
+            Screen::Done { ok: true, .. } => "Installed",
+            Screen::Done { ok: false, .. } => "Couldn't install",
         };
         canvas.draw_text(Fonts::HEADING, Point::new(20, 16), title, palette::TEXT);
         match &self.screen {
             Screen::Manage => {
                 if self.apps.is_empty() && self.broken.is_empty() {
-                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 24), "No applications are installed.", palette::TEXT_DIM);
+                    canvas.draw_text(Fonts::BODY, Point::new(24, HEADER_H + 24), "No apps are installed yet.", palette::TEXT_DIM);
                     canvas.draw_text(
                         Fonts::SMALL,
                         Point::new(24, HEADER_H + 50),
-                        "Open a .tapp file in Tiger Files to install one.",
+                        "To install one, open its .tapp file in Files.",
                         palette::TEXT_DIM,
                     );
                 }
@@ -386,7 +386,11 @@ impl App for Installer {
                         &format!("{}  {}", app.manifest.name, app.manifest.version),
                         palette::TEXT,
                     );
-                    let line = format!("{} - {}", app.manifest.id, app.manifest.description);
+                    let line = if app.manifest.publisher.is_empty() {
+                        app.manifest.description.clone()
+                    } else {
+                        format!("{} · {}", app.manifest.publisher, app.manifest.description)
+                    };
                     canvas.draw_text_in(
                         Fonts::SMALL,
                         Rect::new(row.x + 14, row.y + 28, row.w - 140, 18),
@@ -411,7 +415,7 @@ impl App for Installer {
                         canvas.draw_text(
                             Fonts::SMALL,
                             Point::new(24, y),
-                            &format!("{name}: incomplete installation, not launchable"),
+                            &format!("{name} didn't finish installing. Uninstall it and try again."),
                             palette::DANGER,
                         );
                     }
@@ -424,7 +428,7 @@ impl App for Installer {
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(purge.right() + 8, purge.y + 2),
-                    "Also delete the application's saved data when uninstalling (P)",
+                    "Also delete the app's saved data (P)",
                     palette::TEXT_DIM,
                 );
             }
@@ -437,15 +441,15 @@ impl App for Installer {
                         canvas.draw_text_in(Fonts::BODY, Rect::new(150, y - 3, size.w - 170, 22), Align::Left, value, color);
                         y += 26;
                     };
-                    line("Identifier", id, palette::TEXT);
-                    line("Publisher", &if publisher.is_empty() { String::from("(none given)") } else { publisher.clone() }, palette::TEXT);
-                    line("Signed by", &format!("{signed_by} (trusted key)"), palette::SUCCESS);
+                    line("Publisher", &if publisher.is_empty() { String::from("Not given") } else { publisher.clone() }, palette::TEXT);
+                    line("Verified", &format!("Signed by {signed_by}"), palette::SUCCESS);
                     line("Size", &format!("{} KiB", bytes.div_ceil(1024)), palette::TEXT);
-                    line("Checksum", &digest[..32.min(digest.len())], palette::TEXT_DIM);
-                    line("Permissions", "None. Installed apps run with no special privileges.", palette::TEXT);
+                    line("Permissions", "None. It can use your files but has no special access.", palette::TEXT);
                     if let Some(old) = installed {
-                        line("Installed", &format!("version {old} will be replaced"), palette::TEXT);
+                        line("Installed", &format!("Version {old} will be replaced"), palette::TEXT);
                     }
+                    line("Package ID", id, palette::TEXT_DIM);
+                    line("Checksum", &digest[..32.min(digest.len())], palette::TEXT_DIM);
                     for text in wrap(description, size.w - 48).into_iter().take(3) {
                         canvas.draw_text(Fonts::BODY, Point::new(24, y + 6), &text, palette::TEXT);
                         y += 20;
@@ -472,7 +476,7 @@ impl App for Installer {
                     canvas.draw_text(
                         Fonts::BODY_MEDIUM,
                         Point::new(24, HEADER_H + 24),
-                        "This package cannot be installed.",
+                        "This package can't be installed.",
                         palette::DANGER,
                     );
                     for (i, text) in wrap(why, size.w - 48).into_iter().take(6).enumerate() {
@@ -486,7 +490,7 @@ impl App for Installer {
                 canvas.draw_text(
                     Fonts::BODY_MEDIUM,
                     Point::new(24, HEADER_H + 24),
-                    if *ok { "Success" } else { "Nothing was installed" },
+                    if *ok { "Installed successfully" } else { "Nothing was installed" },
                     if *ok { palette::SUCCESS } else { palette::DANGER },
                 );
                 for (i, line) in wrap(text, size.w - 48).into_iter().take(6).enumerate() {

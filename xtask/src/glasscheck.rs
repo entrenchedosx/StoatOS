@@ -145,7 +145,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         // A second, third and fourth glass window overlap the Terminal. Opening
         // each one changes focus and z-order; moving Files across the Terminal
         // rebuilds the lower and upper backdrops in both directions.
-        let files = crate::scenario08::open_app(&mut d, terminal, "open files", "Tiger Files")?;
+        let files = crate::scenario08::open_app(&mut d, terminal, "open files", "Files")?;
         let (tx, ty, _, _) = d.frame(terminal)?;
         d.drag_window_to(files, tx + 120, ty + 80)?;
         std::thread::sleep(Duration::from_millis(700));
@@ -158,8 +158,8 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         d.click_at(crate::scenario02::task_point(&d, files)?)?;
         std::thread::sleep(Duration::from_millis(500));
 
-        let notes = crate::scenario08::open_app(&mut d, terminal, "open notes", "Tiger Notes")?;
-        let settings = crate::scenario08::open_app(&mut d, terminal, "open settings", "Tiger Settings")?;
+        let notes = crate::scenario08::open_app(&mut d, terminal, "open notes", "Notes")?;
+        let settings = crate::scenario08::open_app(&mut d, terminal, "open settings", "Settings")?;
         d.click_at(d.title_button(settings, 2)?)?;
         std::thread::sleep(Duration::from_millis(500));
         d.click_at(crate::scenario02::task_point(&d, settings)?)?;
@@ -167,10 +167,10 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         let _ = d.shot("glasscheck-05-four-windows")?;
 
         // Reach the eight-window configuration used by the product stress test.
-        let _calculator = crate::scenario08::open_app(&mut d, terminal, "open calculator", "Tiger Calculator")?;
-        let _help = crate::scenario08::open_app(&mut d, terminal, "open help", "Tiger Help")?;
-        let _about = crate::scenario08::open_app(&mut d, terminal, "open about", "Tiger About")?;
-        let processes = crate::scenario08::open_app(&mut d, terminal, "open processes", "Tiger Processes")?;
+        let _calculator = crate::scenario08::open_app(&mut d, terminal, "open calculator", "Calculator")?;
+        let _help = crate::scenario08::open_app(&mut d, terminal, "open help", "Help")?;
+        let _about = crate::scenario08::open_app(&mut d, terminal, "open about", "System Information")?;
+        let processes = crate::scenario08::open_app(&mut d, terminal, "open processes", "Processes")?;
         let _ = d.shot("glasscheck-06-eight-windows")?;
         let eight = d.guest.log().matches("wm: open window ").count();
         d.report.check("the scene reached eight simultaneously open windows", eight >= 8, format!("{eight} window-open records"));
@@ -186,7 +186,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         std::thread::sleep(Duration::from_millis(3000));
         let closed = d.guest.log().get(mark_close..).unwrap_or_default().contains(&format!("wm: close window {processes}"));
         d.report.check("Alt+F4 destroys a cached glass window", closed, format!("window {processes}"));
-        let files_pid = crate::scenario02::app_identity(&mut d, files, "Tiger Files")?;
+        let files_pid = crate::scenario02::app_identity(&mut d, files, "Files")?;
         d.click_at(d.title_point(terminal)?)?;
         std::thread::sleep(Duration::from_millis(300));
         d.type_line(&format!("kill {files_pid}"))?;
@@ -194,7 +194,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         let crashed = d.guest.log().contains(&format!("close window {files}"));
         d.report.check("a crashed client's glass window is reclaimed", crashed, format!("pid {files_pid}"));
 
-        // Content changes behind an overlapping glass window: Tiger Files is
+        // Content changes behind an overlapping glass window: Files is
         // raised over the Terminal while a foreground C program keeps writing
         // output underneath it. Scrolling then changes the Terminal's client
         // surface again through a normal input-driven path.
@@ -203,7 +203,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         d.click_at(d.title_point(terminal)?)?;
         std::thread::sleep(Duration::from_millis(300));
         d.type_line("c-gen 1200")?;
-        let _ = crate::scenario08::open_app(&mut d, terminal, "open files", "Tiger Files")?;
+        let _ = crate::scenario08::open_app(&mut d, terminal, "open files", "Files")?;
         std::thread::sleep(Duration::from_millis(2500));
         d.click_at(d.title_point(terminal)?)?;
         std::thread::sleep(Duration::from_millis(300));
@@ -215,7 +215,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32, fault: bool, direct: bool)
         // Rapid create/destroy: two complete Notes lifetimes after the larger
         // scene has been reduced again.
         for cycle in 0..2 {
-            let id = crate::scenario08::open_app(&mut d, terminal, "open notes", "Tiger Notes")?;
+            let id = crate::scenario08::open_app(&mut d, terminal, "open notes", "Notes")?;
             d.qmp.send_key(&["alt", "f4"], 40)?;
             std::thread::sleep(Duration::from_millis(1600));
             d.report.check(

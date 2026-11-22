@@ -1,6 +1,6 @@
 //! Cross-window drag-and-drop stress (`cargo xtask dnd`).
 //!
-//! Two Tiger Files windows are laid out side by side without overlapping (the source at the
+//! Two Files windows are laid out side by side without overlapping (the source at the
 //! top-left, the destination to its right), then files are dragged from one to the other, one
 //! round per file, alternating a paced drag with a flick (press, move and release with no pause).
 //! Every wait is on guest state: the Files app's own `moved` / `external drop` lines, the
@@ -120,10 +120,10 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, report: &mut Report, r
         terminal_command(&mut d, terminal, &format!("echo payload-{n} > {SRC}/f{n:02}.txt"))?;
     }
 
-    let a = open_window(&mut d, terminal, "open files", "Tiger Files")?;
+    let a = open_window(&mut d, terminal, "open files", "Files")?;
     navigate(&mut d, a, SRC)?;
     d.drag_window_to(a, 2, 30)?;
-    let b = open_window(&mut d, terminal, "open files", "Tiger Files")?;
+    let b = open_window(&mut d, terminal, "open files", "Files")?;
     navigate(&mut d, b, DST)?;
     // 780-wide windows cannot both fit in 1280 px; B starts where A ends and runs off the right edge,
     // which keeps every point the test touches on screen and the two windows disjoint.

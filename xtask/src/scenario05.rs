@@ -42,11 +42,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     settle();
 
     for (command, window, name) in [
-        ("open files", "Tiger Files", "s03-files"),
-        ("open notes /home/tiger/scratch.txt", "Tiger Notes", "s04-notes"),
-        ("open settings", "Tiger Settings", "s05-settings"),
-        ("open processes", "Tiger Processes", "s06-processes"),
-        ("open about", "Tiger About", "s07-about"),
+        ("open files", "Files", "s03-files"),
+        ("open notes /home/tiger/scratch.txt", "Notes", "s04-notes"),
+        ("open settings", "Settings", "s05-settings"),
+        ("open processes", "Processes", "s06-processes"),
+        ("open about", "System Information", "s07-about"),
     ] {
         focus(&mut d, terminal)?;
         let mark = d.mark();
@@ -101,7 +101,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     d.shot("s12-tooltip")?;
     // Drag smoothness: move the Files window around while the compositor
     // reports its per-second composition cost in the guest log.
-    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Files window missing")?;
+    let files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing")?;
     focus(&mut d, files)?;
     let mark = d.mark();
     for _ in 0..3 {

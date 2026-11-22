@@ -164,6 +164,7 @@ evidence, not current status:
   record. Current material and motion system: [LIQUID_GLASS.md](LIQUID_GLASS.md).
 - [DESIGN_0.6.md](DESIGN_0.6.md) and the numbered `DESIGN_0.6.*` files — the
   0.6 redesign record and its phase notes.
+- [UX_COHERENCE.md](UX_COHERENCE.md) — naming, wording, Settings and System Information pass; before/after screens.
 - [DESKTOP_0.8.md](DESKTOP_0.8.md), [DESKTOP_2_2.md](DESKTOP_2_2.md),
   [DESKTOP_2_3.md](DESKTOP_2_3.md) — desktop implementation records.
 - [HANDOFF_0.4.md](HANDOFF_0.4.md), [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md),

@@ -7,7 +7,8 @@
 //! evidence but nothing is asserted from pixels alone.
 //!
 //! The workflows follow the 0.8 brief: A text editing, B file management,
-//! C multitasking, D terminal, E failure recovery, F input stress.
+//! C multitasking, D terminal, E failure recovery, F input stress. The
+//! coherence pass added G, Settings and System Information by keyboard.
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -94,7 +95,7 @@ fn wait_listing(d: &mut Driver<'_>, cwd: &str, from: usize) -> Result<Vec<String
             return Ok(names);
         }
         if Instant::now() >= deadline {
-            return util::err(format!("timed out waiting for Tiger Files to list {cwd}"));
+            return util::err(format!("timed out waiting for Files to list {cwd}"));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -109,7 +110,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let terminal = find_window(&log, "Terminal").ok_or("startup Terminal window is missing")?;
     let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
-    app_identity(&mut d, terminal, "Tiger Terminal")?;
+    app_identity(&mut d, terminal, "Terminal")?;
     d.shot("04-01-boot")?;
     std::thread::sleep(Duration::from_millis(300));
 
@@ -203,7 +204,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // A program that finishes while the Terminal is in the background posts a
     // notification; one that finishes in front of the user does not (D11 above
     // produced no notice).
-    let quiet_before = d.guest.log().matches("desktop: notice: Program").count();
+    let quiet_before = d.guest.log().matches("The program completed without errors").count();
     let mark = d.mark();
     d.type_line("c-sleeper 2500")?;
     d.expect("D13 a timed program starts", mark, "terminal: foreground program started: c-sleeper 2500");
@@ -214,8 +215,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["ctrl", "alt", "t"], 40)?;
     d.expect("D13 Ctrl+Alt+T opens a second Terminal, taking focus from the first", focus_mark, "gui: attached");
     d.expect("D13 the background program finishes", mark, "terminal: ran 1 program(s): exit status 0");
-    d.expect("D13 finishing in the background posts a notification", mark, "desktop: notice: Program finished: c-sleeper: exit status 0");
-    let noisy_after = d.guest.log().matches("desktop: notice: Program").count();
+    d.expect(
+        "D13 finishing in the background posts a notification",
+        mark,
+        "desktop: notice: c-sleeper finished: The program completed without errors.",
+    );
+    let noisy_after = d.guest.log().matches("The program completed without errors").count();
     d.report.check(
         "D13 the foreground programs earlier in the run posted no notification",
         quiet_before == 0 && noisy_after == 1,
@@ -235,7 +240,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         t,
         "/tmp/ux.c",
         "D12 a .c source file is explained, not executed",
-        "terminal: error shown: /tmp/ux.c: C source code is not a program",
+        "terminal: error shown: /tmp/ux.c: this is C source code, not a program",
     )?;
     // Tab completes an installed program name (a unique prefix) and Enter runs it.
     focus(&mut d, t)?;
@@ -259,8 +264,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     run_in_terminal(&mut d, t, "open notes", "A1 Notes opens from the Terminal", "terminal: exec: open notes")?;
     d.expect("A1 Notes attaches a window", mark, "gui: attached");
     std::thread::sleep(Duration::from_millis(700));
-    let notes = latest_window(&d.guest.log(), "Tiger Notes").ok_or("Notes window missing")?;
-    app_identity(&mut d, notes, "Tiger Notes")?;
+    let notes = latest_window(&d.guest.log(), "Notes").ok_or("Notes window missing")?;
+    app_identity(&mut d, notes, "Notes")?;
     // Type three lines. The second "alpha beta" is typed twice so copy and
     // paste can be compared with typed text.
     for (i, line) in ["alpha beta", "gamma delta"].iter().enumerate() {
@@ -340,7 +345,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         &format!("notes: opened {NOTE} ({} bytes) hash={:#x}", NOTE_TEXT.len(), note_fingerprint(NOTE_TEXT.as_bytes())),
     )?;
     std::thread::sleep(Duration::from_millis(600));
-    let notes = latest_window(&d.guest.log(), "Tiger Notes").ok_or("reopened Notes window missing")?;
+    let notes = latest_window(&d.guest.log(), "Notes").ok_or("reopened Notes window missing")?;
     d.shot("04-06-notes-reopened")?;
     // Right-click menu in the editor.
     let (nx, ny, _, _) = frame_now(&d, notes)?;
@@ -385,8 +390,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     )?;
     d.expect("B1 Files attaches a window", mark, "files: listed /home/tiger");
     std::thread::sleep(Duration::from_millis(700));
-    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Files window missing")?;
-    app_identity(&mut d, files, "Tiger Files")?;
+    let files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing")?;
+    app_identity(&mut d, files, "Files")?;
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "n"], 40)?;
     d.qmp.type_text("ux-dir")?;
@@ -419,13 +424,13 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["f2"], 40)?;
     d.qmp.type_text("ux-b.txt")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("E4 renaming onto an existing name is refused with an explanation", mark, "files: error shown: Cannot rename: ");
+    d.expect("E4 renaming onto an existing name is refused with an explanation", mark, "files: error shown: Couldn't rename: ");
     d.qmp.send_key(&["esc"], 40)?;
     let mark = d.mark();
     d.qmp.send_key(&["f2"], 40)?;
     d.qmp.type_text("bad/name")?;
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("E5 an invalid name is refused with an explanation", mark, "files: error shown: That name is not valid");
+    d.expect("E5 an invalid name is refused with an explanation", mark, "files: error shown: That isn't a valid name");
     d.qmp.send_key(&["esc"], 40)?;
     // Delete the duplicate: two presses, the first only asks.
     let mark = d.mark();
@@ -458,7 +463,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("B11 Enter opens the selected folder", mark, "files: listed /home/tiger/ux-dir");
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "v"], 40)?;
-    d.expect("B11 a folder cannot be pasted into itself", mark, "files: error shown: Pasted 0/1 items; Cannot put ux-dir inside itself");
+    d.expect("B11 a folder cannot be pasted into itself", mark, "files: error shown: Pasted 0 of 1 item. Can't put ux-dir inside itself");
     let mark = d.mark();
     d.qmp.send_key(&["backspace"], 40)?;
     d.expect("B11 Backspace goes up one folder", mark, "files: listed /home/tiger ");
@@ -469,8 +474,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // ======================= C. Multitasking ===========================
     // Three windows are open: Terminal (oldest), Notes, Files (newest, focused).
     let log = d.guest.log();
-    let notes_now = latest_window(&log, "Tiger Notes").ok_or("Notes window missing")?;
-    let files_now = latest_window(&log, "Tiger Files").ok_or("Files window missing")?;
+    let notes_now = latest_window(&log, "Notes").ok_or("Notes window missing")?;
+    let files_now = latest_window(&log, "Files").ok_or("Files window missing")?;
     let mark = d.mark();
     focus(&mut d, files_now)?;
     d.qmp.send_key(&["alt", "tab"], 60)?;
@@ -631,6 +636,41 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         "terminal: exec: echo input-still-works",
     )?;
     d.shot("04-10-input-stress")?;
+
+    // ======================= G. Settings and System Information =======
+    // Everything on the Settings page can be reached and changed from the
+    // keyboard, and System Information keeps technical detail on its own page.
+    let settings = crate::scenario03::open_window(&mut d, terminal, "open settings", "Settings")?;
+    focus(&mut d, settings)?;
+    let mark = d.mark();
+    // Tab visits every control in reading order: 7 accents, 3 wallpapers, 5
+    // transparency levels, then "Reduce animations" as the 16th stop.
+    for _ in 0..16 {
+        d.qmp.send_key(&["tab"], 40)?;
+    }
+    d.qmp.send_key(&["spc"], 40)?;
+    d.expect("G1 Tab and Space switch on Reduce animations without the mouse", mark, "desktop: reduced motion on");
+    let mark = d.mark();
+    d.qmp.send_key(&["spc"], 40)?;
+    d.expect("G2 Space switches it off again", mark, "desktop: reduced motion off");
+    d.shot("04-11-settings-keyboard")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["alt", "f4"], 40)?;
+    d.expect("G3 Alt+F4 closes Settings", mark, &format!("wm: close window {settings}"));
+
+    let about = crate::scenario03::open_window(&mut d, terminal, "open about", "System Information")?;
+    focus(&mut d, about)?;
+    let mark = d.mark();
+    d.qmp.send_key(&["d"], 40)?;
+    d.expect("G4 D shows the technical details page", mark, "about: showing technical details");
+    d.shot("04-12-system-information-details")?;
+    let mark = d.mark();
+    d.qmp.send_key(&["d"], 40)?;
+    d.expect("G5 D returns to the summary", mark, "about: showing the summary");
+    let mark = d.mark();
+    d.qmp.send_key(&["alt", "f4"], 40)?;
+    d.expect("G6 Alt+F4 closes System Information", mark, &format!("wm: close window {about}"));
+    focus(&mut d, terminal)?;
 
     // ======================= measurements ==============================
     // Guest-clock figures read back from the serial log. They are measured

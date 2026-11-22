@@ -3,7 +3,7 @@
 //! The fixtures in `userland/tests/tigerwin` are authentic MinGW-w64 PE32+
 //! images. They are copied into a clearly labelled 512 MiB QEMU fixture at
 //! `/opt/tigerwin`, then executed by the native `/bin/tigerwin.elf` through
-//! Tiger Terminal. The checks read the kernel's serial log; none of the PE
+//! Terminal. The checks read the kernel's serial log; none of the PE
 //! output is synthesized by the host.
 
 use std::path::{Path, PathBuf};

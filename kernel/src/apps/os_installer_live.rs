@@ -456,7 +456,7 @@ impl App for OsInstaller {
     }
 
     fn title(&self) -> String {
-        String::from("Tiger Installer")
+        String::from("Install TigerOS")
     }
 
     fn tick_interval_ms(&self) -> Option<u64> {
@@ -543,16 +543,15 @@ impl App for OsInstaller {
         let mut y = 82;
         match page {
             Page::Welcome => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Install TigerOS on a disposable disk", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Install TigerOS", palette::TEXT);
                 y += 34;
                 for text in [
-                    "This installs the complete TigerOS system: its kernel, TigerGlass",
-                    "desktop, applications and boot loader, using a verified GPT/EFI image.",
+                    "This copies TigerOS onto an empty disk so the computer can start from it.",
                     "",
-                    "The installer will only write to a blank SATA target. It will not",
-                    "modify the boot medium or any existing partition table.",
+                    "The installer only writes to a blank SATA disk. It never changes the",
+                    "disk you started from or any disk that already has partitions.",
                     "",
-                    "You will see exactly which disk will be erased before anything is written.",
+                    "You will see which disk is erased before anything is written.",
                 ] {
                     canvas.draw_text(Fonts::BODY, Point::new(24, y), text, palette::TEXT_DIM);
                     y += 22;
@@ -567,16 +566,13 @@ impl App for OsInstaller {
                 canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Keyboard", palette::TEXT_DIM);
                 canvas.draw_text(Fonts::BODY, Point::new(180, y - 3), "US keyboard", palette::TEXT);
                 y += 42;
-                for text in [
-                    "This preview includes the built-in English locale and US keyboard only.",
-                    "No additional language packs are installed, so no other choice would be genuine.",
-                ] {
+                for text in ["English and the US keyboard are the only choices for now."] {
                     canvas.draw_text(Fonts::SMALL, Point::new(24, y), text, palette::TEXT_FAINT);
                     y += 20;
                 }
             }
             Page::Hardware => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Hardware compatibility", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Your computer", palette::TEXT);
                 y += 36;
                 let firmware = crate::boot::info().firmware.name();
                 let bootloader = crate::boot::info().bootloader_name();
@@ -594,12 +590,12 @@ impl App for OsInstaller {
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(24, y),
-                    "A blank AHCI/SATA disk and a writable data disk are required.",
+                    "You need a blank SATA disk and a data disk you can write to.",
                     palette::TEXT_FAINT,
                 );
             }
             Page::Edition => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose the installed configuration", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose an edition", palette::TEXT);
                 y += 32;
                 let options = [
                     (Edition::Desktop, "The standard TigerOS desktop and its applications."),
@@ -618,25 +614,30 @@ impl App for OsInstaller {
                     canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(rect.x + 16, rect.y + 8), edition.name(), palette::TEXT);
                     canvas.draw_text(Fonts::SMALL, Point::new(rect.x + 16, rect.y + 28), description, palette::TEXT_DIM);
                     if selected {
-                        canvas.draw_text(Fonts::SMALL, Point::new(rect.right() - 54, rect.y + 18), "selected", ctx.theme.accent);
+                        canvas.draw_text(Fonts::SMALL, Point::new(rect.right() - 54, rect.y + 18), "Selected", ctx.theme.accent);
                     }
                 }
                 y = self.edition_rect(1, size).bottom() + 22;
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(24, y),
-                    "Both editions share one kernel, desktop and package format; only the provisioned set differs.",
+                    "Both editions are the same system. Security adds analysis tools.",
                     palette::TEXT_FAINT,
                 );
             }
             Page::Target => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Select the installation target", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Choose a disk", palette::TEXT);
                 y += 36;
                 canvas.fill_rounded_rect(Rect::new(20, y, size.w - 40, 106), 10, palette::SURFACE_RAISED);
                 canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(34, y + 14), &self.target_line(), palette::TEXT);
                 let detail = match &self.target {
                     Some(target) => {
-                        format!("Blank={}  Writable={}  Size={} bytes", target.blank, target.writable, target.sectors.saturating_mul(512))
+                        format!(
+                            "{} · {} · {}",
+                            if target.blank { "Blank" } else { "Not blank" },
+                            if target.writable { "Writable" } else { "Read-only" },
+                            tiger_util::human::bytes(target.sectors.saturating_mul(512))
+                        )
                     }
                     None => self.target_error.clone().unwrap_or_else(|| String::from("No target found")),
                 };
@@ -644,7 +645,7 @@ impl App for OsInstaller {
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(34, y + 64),
-                    "Only a blank disk is accepted; an existing partition table is refused.",
+                    "Only blank disks can be used. A disk with partitions is refused.",
                     palette::TEXT_FAINT,
                 );
                 y += 124;
@@ -672,9 +673,9 @@ impl App for OsInstaller {
                 }
             }
             Page::Confirm => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Confirm the destructive operation", palette::TEXT);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Erase this disk?", palette::TEXT);
                 y += 38;
-                canvas.draw_text(Fonts::BODY, Point::new(24, y), "The installer will write to:", palette::TEXT_DIM);
+                canvas.draw_text(Fonts::BODY, Point::new(24, y), "TigerOS will be installed on:", palette::TEXT_DIM);
                 y += 28;
                 canvas.draw_text(
                     Fonts::BODY,
@@ -685,10 +686,8 @@ impl App for OsInstaller {
                 y += 30;
                 y += 6;
                 for text in [
-                    "This replaces the selected disk's partition table and EFI system",
-                    "partition with the installable TigerOS image. All data on the target",
-                    "is destroyed. The installation medium and the data disk are not",
-                    "formatted by this step.",
+                    "All files on this disk will be deleted. This can't be undone.",
+                    "The disk you started from and your data disk are not touched.",
                 ] {
                     canvas.draw_text(Fonts::SMALL, Point::new(24, y), text, palette::TEXT_DIM);
                     y += 20;
@@ -701,16 +700,11 @@ impl App for OsInstaller {
                 canvas.draw_text(
                     Fonts::SMALL,
                     Point::new(check.right() + 10, check.y),
-                    "I understand that this disk will be erased (Space)",
+                    "I understand this disk will be erased (Space)",
                     if self.armed { palette::TEXT } else { palette::TEXT_DIM },
                 );
                 y += 34;
-                canvas.draw_text(
-                    Fonts::SMALL,
-                    Point::new(24, y),
-                    &format!("Image: {} bytes; every written byte is read back and verified.", self.source.map_or(0, |s| s.len())),
-                    palette::TEXT_FAINT,
-                );
+                canvas.draw_text(Fonts::SMALL, Point::new(24, y), "Everything written is read back and checked.", palette::TEXT_FAINT);
             }
             Page::Installing => {
                 canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Installing TigerOS", palette::TEXT);
@@ -744,16 +738,12 @@ impl App for OsInstaller {
                 );
             }
             Page::Done => {
-                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "Installation verified", palette::SUCCESS);
+                canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(24, y), "TigerOS is installed", palette::SUCCESS);
                 y += 36;
                 for text in [
-                    "The target now contains a complete, independently bootable TigerOS system.",
-                    "Every sector was read back and matched the installable image.",
+                    "The disk was checked after writing and matches the installer.",
                     "",
-                    "Remove the installation medium, then restart the machine.",
-                    "The installed system will boot its own kernel and TigerGlass desktop.",
-                    "",
-                    "A persistence marker was written to /home/tiger/installer-proof.txt.",
+                    "Remove the installation medium, then restart the computer.",
                 ] {
                     canvas.draw_text(Fonts::BODY, Point::new(24, y), text, palette::TEXT_DIM);
                     y += 22;

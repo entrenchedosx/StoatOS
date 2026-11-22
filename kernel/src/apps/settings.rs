@@ -1,7 +1,10 @@
-//! Tiger Settings: accent colour, wallpaper, desktop options and pointer speed.
+//! Settings: appearance, desktop options and mouse speed.
 //!
 //! Every control changes the live [`Settings`]; the desktop notices the change,
 //! re-renders what depends on it and stores the result in the user's home.
+//! Only settings the system really acts on are listed here. The whole page can
+//! be used from the keyboard: Tab moves between controls, Space or Enter
+//! changes the focused one and the arrow keys move within a group.
 
 use alloc::format;
 use alloc::string::String;
@@ -10,11 +13,11 @@ use tiger_gfx::canvas::{Canvas, Paint, Surface};
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
-use tiger_input::{Button, Key, PointerEvent, PointerKind};
+use tiger_input::{Button, Key, Modifiers, PointerEvent, PointerKind};
 
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
-use crate::desktop::settings::{CONFIG_PATH, GlassQuality, POINTER_SPEED_RANGE};
-use crate::ui::theme::{ACCENT_PRESETS, Fonts, palette};
+use crate::desktop::settings::{GlassQuality, POINTER_SPEED_RANGE};
+use crate::ui::theme::{ACCENT_PRESETS, Fonts, Theme, palette};
 use crate::ui::wallpaper::WallpaperStyle;
 use crate::ui::widgets;
 
@@ -24,55 +27,89 @@ const MARGIN: i32 = 28;
 enum Target {
     Accent(usize),
     Wallpaper(usize),
+    Glass(usize),
+    ReduceMotion,
     DesktopIcons,
     Clock24h,
-    ReduceMotion,
-    Glass(usize),
     Slider,
+}
+
+impl Target {
+    /// Every control in reading order, which is also the Tab order.
+    fn all() -> impl Iterator<Item = Target> {
+        (0..ACCENT_PRESETS.len())
+            .map(Target::Accent)
+            .chain((0..WallpaperStyle::ALL.len()).map(Target::Wallpaper))
+            .chain((0..GlassQuality::ALL.len()).map(Target::Glass))
+            .chain([Target::ReduceMotion, Target::DesktopIcons, Target::Clock24h, Target::Slider])
+    }
+
+    /// The control `step` places along from this one within its group (the
+    /// accent colors, the wallpapers or the transparency levels), for the arrow
+    /// keys. `None` for a control that is not part of a group.
+    fn neighbor(self, step: i32) -> Option<Target> {
+        let shift = |index: usize, count: usize| (index as i32 + step).clamp(0, count as i32 - 1) as usize;
+        match self {
+            Self::Accent(i) => Some(Self::Accent(shift(i, ACCENT_PRESETS.len()))),
+            Self::Wallpaper(i) => Some(Self::Wallpaper(shift(i, WallpaperStyle::ALL.len()))),
+            Self::Glass(i) => Some(Self::Glass(shift(i, GlassQuality::ALL.len()))),
+            _ => None,
+        }
+    }
 }
 
 struct Layout {
     swatches: [Rect; 7],
     cards: [Rect; 3],
+    glass: [Rect; 5],
+    motion_toggle: Rect,
     icons_toggle: Rect,
     clock_toggle: Rect,
-    motion_toggle: Rect,
     slider: Rect,
-    glass: [Rect; 5],
 }
 
 impl Layout {
+    // Vertical positions of the labels and sections, top to bottom.
+    const ACCENT_LABEL: i32 = 52;
+    const WALLPAPER_LABEL: i32 = 122;
+    const GLASS_LABEL: i32 = 232;
+    const DESKTOP_HEADING: i32 = 344;
+    const MOUSE_HEADING: i32 = 456;
+
     fn new(size: Size) -> Self {
-        let swatches = core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * 46, 84, 38, 38));
+        let swatches = core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * 46, 74, 38, 38));
         let card_w = ((size.w - 2 * MARGIN - 24) / 3).clamp(100, 170);
-        let cards = core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * (card_w + 12), 160, card_w, 82));
+        let cards = core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * (card_w + 12), 142, card_w, 76));
         let toggle = |y| Rect::new(size.w - MARGIN - 44, y, 44, 24);
+        let gap = 8;
+        let width = (size.w - 2 * MARGIN - 4 * gap) / 5;
+        let glass = core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * (width + gap), 252, width, 30));
         Self {
             swatches,
             cards,
-            icons_toggle: toggle(292),
-            clock_toggle: toggle(332),
-            motion_toggle: toggle(372),
-            slider: Rect::new(MARGIN, 448, size.w - 2 * MARGIN - 70, 20),
-            glass: {
-                let gap = 8;
-                let width = (size.w - 2 * MARGIN - 4 * gap) / 5;
-                core::array::from_fn(|i| Rect::new(MARGIN + i as i32 * (width + gap), 528, width, 32))
-            },
+            glass,
+            motion_toggle: toggle(296),
+            icons_toggle: toggle(376),
+            clock_toggle: toggle(408),
+            slider: Rect::new(MARGIN, 512, size.w - 2 * MARGIN - 70, 20),
+        }
+    }
+
+    /// The area a control occupies, for hit-testing and its focus ring.
+    fn rect_of(&self, target: Target) -> Rect {
+        match target {
+            Target::Accent(i) => self.swatches[i],
+            Target::Wallpaper(i) => self.cards[i],
+            Target::Glass(i) => self.glass[i],
+            Target::ReduceMotion => self.motion_toggle.outset(4),
+            Target::DesktopIcons => self.icons_toggle.outset(4),
+            Target::Clock24h => self.clock_toggle.outset(4),
+            Target::Slider => grow_y(self.slider, 8),
         }
     }
 
     fn target_at(&self, p: Point) -> Option<Target> {
-        self.swatches
-            .iter()
-            .position(|r| r.contains(p))
-            .map(Target::Accent)
-            .or_else(|| self.cards.iter().position(|r| r.contains(p)).map(Target::Wallpaper))
-            .or_else(|| self.icons_toggle.outset(4).contains(p).then_some(Target::DesktopIcons))
-            .or_else(|| self.clock_toggle.outset(4).contains(p).then_some(Target::Clock24h))
-            .or_else(|| self.motion_toggle.outset(4).contains(p).then_some(Target::ReduceMotion))
-            .or_else(|| self.glass.iter().position(|r| r.contains(p)).map(Target::Glass))
-            .or_else(|| grow_y(self.slider, 8).contains(p).then_some(Target::Slider))
+        Target::all().find(|&target| self.rect_of(target).contains(p))
     }
 }
 
@@ -84,6 +121,8 @@ fn grow_y(rect: Rect, d: i32) -> Rect {
 pub struct SettingsApp {
     size: Size,
     hover: Option<Target>,
+    /// The control the keyboard acts on, once the person has pressed Tab.
+    focus: Option<Target>,
     dragging_slider: bool,
     coast_preview: Option<Surface>,
 }
@@ -96,7 +135,7 @@ impl Default for SettingsApp {
 
 impl SettingsApp {
     pub fn new() -> Self {
-        Self { size: AppKind::Settings.default_size(), hover: None, dragging_slider: false, coast_preview: None }
+        Self { size: AppKind::Settings.default_size(), hover: None, focus: None, dragging_slider: false, coast_preview: None }
     }
 
     fn set_slider(&self, x: i32, ctx: &mut AppCtx) {
@@ -113,10 +152,10 @@ impl SettingsApp {
         match target {
             Target::Accent(i) => ctx.settings.accent = i,
             Target::Wallpaper(i) => ctx.settings.wallpaper = WallpaperStyle::ALL[i],
+            Target::Glass(i) => ctx.settings.glass = GlassQuality::ALL[i],
             Target::DesktopIcons => ctx.settings.show_desktop_icons = !ctx.settings.show_desktop_icons,
             Target::Clock24h => ctx.settings.clock_24h = !ctx.settings.clock_24h,
             Target::ReduceMotion => ctx.settings.reduce_motion = !ctx.settings.reduce_motion,
-            Target::Glass(i) => ctx.settings.glass = GlassQuality::ALL[i],
             Target::Slider => {
                 self.dragging_slider = true;
                 self.set_slider(x, ctx);
@@ -140,6 +179,7 @@ impl SettingsApp {
             }
             PointerKind::ButtonDown(Button::Left) => {
                 if let Some(target) = layout.target_at(p) {
+                    self.focus = Some(target);
                     self.activate(target, p.x, ctx);
                 }
                 ctx.invalidate();
@@ -150,6 +190,46 @@ impl SettingsApp {
             }
             _ => {}
         }
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers, ctx: &mut AppCtx) {
+        let all: alloc::vec::Vec<Target> = Target::all().collect();
+        let at = self.focus.and_then(|focus| all.iter().position(|&t| t == focus));
+        match key {
+            Key::Tab => {
+                let next = match (at, modifiers.contains(Modifiers::SHIFT)) {
+                    (None, false) => 0,
+                    (None, true) => all.len() - 1,
+                    (Some(i), false) => (i + 1) % all.len(),
+                    (Some(i), true) => (i + all.len() - 1) % all.len(),
+                };
+                self.focus = Some(all[next]);
+            }
+            Key::Space | Key::Enter => {
+                if let Some(focus) = self.focus
+                    && focus != Target::Slider
+                {
+                    self.activate(focus, 0, ctx);
+                }
+            }
+            Key::Left | Key::Right => {
+                let step = if key == Key::Left { -1 } else { 1 };
+                match self.focus {
+                    Some(Target::Slider) | None => {
+                        let (lo, hi) = POINTER_SPEED_RANGE;
+                        ctx.settings.pointer_speed = (ctx.settings.pointer_speed + step).clamp(lo, hi);
+                    }
+                    Some(focus) => {
+                        if let Some(next) = focus.neighbor(step) {
+                            self.focus = Some(next);
+                            self.activate(next, 0, ctx);
+                        }
+                    }
+                }
+            }
+            _ => return,
+        }
+        ctx.invalidate();
     }
 }
 
@@ -170,19 +250,7 @@ impl App for SettingsApp {
                 self.size = size;
                 ctx.invalidate();
             }
-            AppEvent::Key(key) if key.pressed => {
-                // Keyboard control of the pointer-speed slider.
-                let step = match key.key {
-                    Key::Left => -1,
-                    Key::Right => 1,
-                    _ => 0,
-                };
-                if step != 0 {
-                    let (lo, hi) = POINTER_SPEED_RANGE;
-                    ctx.settings.pointer_speed = (ctx.settings.pointer_speed + step).clamp(lo, hi);
-                    ctx.invalidate();
-                }
-            }
+            AppEvent::Key(key) if key.pressed => self.key(key.key, key.modifiers, ctx),
             _ => {}
         }
     }
@@ -195,17 +263,17 @@ impl App for SettingsApp {
         canvas.clear(palette::SURFACE);
 
         // Appearance.
-        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 18), "Appearance", palette::TEXT);
-        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, 58), "Accent colour", palette::TEXT_DIM);
+        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 16), "Appearance", palette::TEXT);
+        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::ACCENT_LABEL), "Accent color", palette::TEXT_DIM);
         for (i, (name, rgb)) in ACCENT_PRESETS.iter().enumerate() {
             let selected = settings.accent == i;
             widgets::swatch(canvas, layout.swatches[i], Color::hex(*rgb), selected, self.hover == Some(Target::Accent(i)));
             if selected {
-                canvas.draw_text(Fonts::SMALL, Point::new(MARGIN + 7 * 46 + 8, 94), name, palette::TEXT);
+                canvas.draw_text(Fonts::SMALL, Point::new(MARGIN + 7 * 46 + 8, 84), name, palette::TEXT);
             }
         }
 
-        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, 134), "Wallpaper", palette::TEXT_DIM);
+        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::WALLPAPER_LABEL), "Wallpaper", palette::TEXT_DIM);
         for (i, style) in WallpaperStyle::ALL.into_iter().enumerate() {
             let card = layout.cards[i];
             let preview = Rect::new(card.x, card.y, card.w, card.h - 24);
@@ -239,21 +307,29 @@ impl App for SettingsApp {
             );
         }
 
-        // Desktop options.
-        canvas.hline(MARGIN, 262, self.size.w - 2 * MARGIN, palette::BORDER);
-        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 270), "Desktop", palette::TEXT);
-        for (rect, label, on, target) in [
-            (layout.icons_toggle, "Show desktop shortcuts", settings.show_desktop_icons, Target::DesktopIcons),
-            (layout.clock_toggle, "24-hour clock", settings.clock_24h, Target::Clock24h),
-            (layout.motion_toggle, "Reduce motion (no animations)", settings.reduce_motion, Target::ReduceMotion),
-        ] {
-            canvas.draw_text_in(Fonts::BODY, Rect::new(MARGIN, rect.y, rect.x - MARGIN, rect.h), Align::Left, label, palette::TEXT);
-            widgets::toggle(canvas, rect, on, self.hover == Some(target), theme);
+        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::GLASS_LABEL), "Transparency", palette::TEXT_DIM);
+        let hint = "Off makes windows solid, which is easier to read.";
+        let hint_w = Fonts::SMALL.text_width(hint);
+        canvas.draw_text(Fonts::SMALL, Point::new(self.size.w - MARGIN - hint_w, Layout::GLASS_LABEL + 2), hint, palette::TEXT_FAINT);
+        for (i, quality) in GlassQuality::ALL.into_iter().enumerate() {
+            let rect = layout.glass[i];
+            let selected = settings.glass == quality;
+            let hover = self.hover == Some(Target::Glass(i));
+            let kind = if selected { widgets::ButtonKind::Primary } else { widgets::ButtonKind::Normal };
+            widgets::button(canvas, rect, quality.label(), kind, widgets::Interaction::new(hover, false), theme);
         }
+        self.toggle_row(canvas, &layout, theme, Target::ReduceMotion, "Reduce animations", settings.reduce_motion);
 
-        // Pointer.
-        canvas.hline(MARGIN, 416, self.size.w - 2 * MARGIN, palette::BORDER);
-        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 424), "Pointer", palette::TEXT);
+        // Desktop.
+        canvas.hline(MARGIN, Layout::DESKTOP_HEADING - 8, self.size.w - 2 * MARGIN, palette::BORDER);
+        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, Layout::DESKTOP_HEADING), "Desktop", palette::TEXT);
+        self.toggle_row(canvas, &layout, theme, Target::DesktopIcons, "Show icons on the desktop", settings.show_desktop_icons);
+        self.toggle_row(canvas, &layout, theme, Target::Clock24h, "Show time in 24-hour format", settings.clock_24h);
+
+        // Mouse.
+        canvas.hline(MARGIN, Layout::MOUSE_HEADING - 8, self.size.w - 2 * MARGIN, palette::BORDER);
+        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, Layout::MOUSE_HEADING), "Mouse", palette::TEXT);
+        canvas.draw_text(Fonts::BODY_MEDIUM, Point::new(MARGIN, Layout::MOUSE_HEADING + 30), "Pointer speed", palette::TEXT_DIM);
         let (lo, hi) = POINTER_SPEED_RANGE;
         let slider = layout.slider;
         let track = Rect::new(slider.x, slider.y + slider.h / 2 - 3, slider.w, 6);
@@ -273,36 +349,84 @@ impl App for SettingsApp {
             palette::TEXT,
         );
 
-        // Glass quality.
-        canvas.hline(MARGIN, 484, self.size.w - 2 * MARGIN, palette::BORDER);
-        canvas.draw_text(Fonts::HEADING, Point::new(MARGIN, 492), "Glass quality", palette::TEXT);
-        canvas.draw_text(
-            Fonts::SMALL,
-            Point::new(MARGIN + 142, 499),
-            "Opaque turns transparency off for maximum contrast.",
-            palette::TEXT_FAINT,
-        );
-        for (i, quality) in GlassQuality::ALL.into_iter().enumerate() {
-            let rect = layout.glass[i];
-            let selected = settings.glass == quality;
-            let hover = self.hover == Some(Target::Glass(i));
-            let kind = if selected { widgets::ButtonKind::Primary } else { widgets::ButtonKind::Normal };
-            widgets::button(canvas, rect, quality.name(), kind, widgets::Interaction::new(hover, false), theme);
+        // The keyboard focus ring, drawn last so nothing covers it.
+        if let Some(focus) = self.focus {
+            let rect = layout.rect_of(focus);
+            let radius = match focus {
+                Target::Accent(_) => rect.w / 2,
+                Target::Slider | Target::ReduceMotion | Target::DesktopIcons | Target::Clock24h => rect.h / 2,
+                Target::Wallpaper(_) | Target::Glass(_) => 8,
+            };
+            canvas.stroke_rounded_rect(rect.outset(2), radius + 2, 2, theme.accent.with_alpha(190));
         }
 
-        // Say what is true of this boot: /home is only persistent when the data
-        // disk mounted. Ask about the mount, not the config file, which does
-        // not exist until the first change is saved.
-        let storage = if crate::fs::with(|v| v.space("/home")).is_ok_and(|space| space.persistent) {
-            "persistent disk"
+        // Say what is true of this boot: /home is only kept when the data disk
+        // mounted. Ask about the mount, not the config file, which does not
+        // exist until the first change is saved.
+        let kept = crate::fs::with(|v| v.space("/home")).is_ok_and(|space| space.persistent);
+        let (text, color) = if kept {
+            ("Changes take effect immediately and are saved automatically.", palette::TEXT_FAINT)
         } else {
-            "volatile this boot"
+            ("Changes take effect immediately but won't be kept after a restart (no data disk).", palette::TEXT_DIM)
         };
-        canvas.draw_text(
-            Fonts::SMALL,
-            Point::new(MARGIN, self.size.h - 26),
-            &format!("Changes apply immediately and are saved to {CONFIG_PATH} ({storage})."),
-            palette::TEXT_FAINT,
-        );
+        canvas.draw_text(Fonts::SMALL, Point::new(MARGIN, self.size.h - 26), text, color);
+    }
+}
+
+impl SettingsApp {
+    /// A label on the left and a switch on the right.
+    fn toggle_row(&self, canvas: &mut Canvas, layout: &Layout, theme: &Theme, target: Target, label: &str, on: bool) {
+        let rect = match target {
+            Target::ReduceMotion => layout.motion_toggle,
+            Target::DesktopIcons => layout.icons_toggle,
+            _ => layout.clock_toggle,
+        };
+        canvas.draw_text_in(Fonts::BODY, Rect::new(MARGIN, rect.y, rect.x - MARGIN, rect.h), Align::Left, label, palette::TEXT);
+        widgets::toggle(canvas, rect, on, self.hover == Some(target), theme);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use super::*;
+
+    #[test]
+    fn tab_order_visits_every_control_once_in_reading_order() {
+        let all: Vec<Target> = Target::all().collect();
+        assert_eq!(all.len(), ACCENT_PRESETS.len() + WallpaperStyle::ALL.len() + GlassQuality::ALL.len() + 4);
+        assert_eq!(all[0], Target::Accent(0));
+        assert_eq!(all[15], Target::ReduceMotion, "the keyboard test in `cargo xtask ux` presses Tab 16 times to reach it");
+        assert_eq!(all.last(), Some(&Target::Slider));
+        for (i, target) in all.iter().enumerate() {
+            assert!(!all[i + 1..].contains(target), "{target:?} appears twice");
+        }
+    }
+
+    #[test]
+    fn arrow_keys_move_within_a_group_and_stop_at_its_ends() {
+        assert_eq!(Target::Accent(0).neighbor(-1), Some(Target::Accent(0)));
+        assert_eq!(Target::Accent(3).neighbor(1), Some(Target::Accent(4)));
+        assert_eq!(Target::Wallpaper(1).neighbor(1), Some(Target::Wallpaper(2)));
+        assert_eq!(Target::Wallpaper(2).neighbor(1), Some(Target::Wallpaper(2)));
+        assert_eq!(Target::Glass(4).neighbor(1), Some(Target::Glass(4)));
+        assert_eq!(Target::ReduceMotion.neighbor(1), None);
+        assert_eq!(Target::Slider.neighbor(-1), None);
+    }
+
+    #[test]
+    fn controls_do_not_overlap_and_fit_the_smallest_window() {
+        for size in [Size::new(560, 560), AppKind::Settings.default_size(), Size::new(1200, 900)] {
+            let layout = Layout::new(size);
+            let all: Vec<Target> = Target::all().collect();
+            for (i, a) in all.iter().enumerate() {
+                let rect = layout.rect_of(*a);
+                assert!(rect.x >= 0 && rect.right() <= size.w && rect.y >= 0 && rect.bottom() <= size.h - 20, "{a:?} {rect:?} in {size:?}");
+                for b in &all[i + 1..] {
+                    assert!(!rect.intersects(&layout.rect_of(*b)), "{a:?} overlaps {b:?} in {size:?}");
+                }
+            }
+        }
     }
 }

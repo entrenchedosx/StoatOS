@@ -6,8 +6,8 @@
 //! recomposes just those rectangles from back to front: wallpaper, shortcuts,
 //! windows, taskbar, launcher, cursor.
 
-pub mod launcher;
 mod glass_lab;
+pub mod launcher;
 pub mod settings;
 pub mod settings_channel;
 pub mod shortcuts;
@@ -39,8 +39,8 @@ use crate::ui::widgets;
 use crate::wm::window::SnapSide;
 use crate::wm::window::{Hit, TitleButton, WindowId};
 use crate::wm::{Env, SystemAction, WindowManager};
-use launcher::{Launcher, Outcome};
 use glass_lab::GlassLab;
+use launcher::{Launcher, Outcome};
 use settings::Settings;
 use shortcuts::Shortcuts;
 use taskbar::{Taskbar, TaskbarHit, TaskbarState};
@@ -277,7 +277,7 @@ impl Desktop {
             }
             None => {
                 crate::log::info!("desktop", "dock: full, cannot pin {}", record.key());
-                self.toasts.push(now_ms, "Dock is full", "Unpin an application first.");
+                self.toasts.push(now_ms, "The dock is full", "Unpin an app to make room.");
                 self.damage(self.toasts.extent());
             }
         }
@@ -388,17 +388,17 @@ impl Desktop {
             let hit = self.taskbar.hit_test(p, self.wm.windows())?;
             let anchor = self.taskbar.rect_of(hit, self.wm.windows());
             let label = match hit {
-                TaskbarHit::Launcher => String::from("Open the launcher"),
-                TaskbarHit::Pin(i) => format!("Launch {}", self.taskbar.pins().get(i)?.name),
+                TaskbarHit::Launcher => String::from("Apps"),
+                TaskbarHit::Pin(i) => format!("Open {}", self.taskbar.pins().get(i)?.name),
                 TaskbarHit::Window(id) => {
                     let window = self.wm.windows().iter().find(|w| w.id == id)?;
                     if self.wm.focused() == Some(id) && !window.is_minimized() {
                         format!("Minimize {}", window.title)
                     } else {
-                        format!("Focus {}", window.title)
+                        format!("Switch to {}", window.title)
                     }
                 }
-                TaskbarHit::Tray => String::from("UTC clock · Open Settings"),
+                TaskbarHit::Tray => String::from("Time (UTC). Click to open Settings"),
                 TaskbarHit::Volume => {
                     let info = crate::audio::info();
                     if info.muted {
@@ -724,7 +724,7 @@ impl Desktop {
                 match crate::process::spawn_installed(&id) {
                     Ok(pid) => crate::log::info!("desktop", "installed app {id} isolated pid={pid}"),
                     Err(error) => {
-                        self.toasts.push(now_ms, "Application could not start", &alloc::format!("{id}: {error}"));
+                        self.toasts.push(now_ms, "Couldn't open the app", &alloc::format!("{error}"));
                         self.damage(self.toasts.extent());
                     }
                 }
@@ -736,7 +736,7 @@ impl Desktop {
                 match crate::process::spawn_path("/bin/tigermc.elf") {
                     Ok(pid) => crate::log::info!("desktop", "TigerMC isolated pid={pid}"),
                     Err(error) => {
-                        self.toasts.push(now_ms, "TigerMC could not start", &alloc::format!("{error:?}"));
+                        self.toasts.push(now_ms, "Couldn't open TigerMC", &alloc::format!("{error:?}"));
                         self.damage(self.toasts.extent());
                     }
                 }
@@ -987,7 +987,7 @@ impl Desktop {
             Some(error) => format!("{done}/{total} item(s) to {destination}; {error}"),
             None => format!("{done}/{total} item(s) to {destination}"),
         };
-        self.toasts.push(now_ms, if message.contains(';') { "Drop incomplete" } else { "Files" }, &message);
+        self.toasts.push(now_ms, if message.contains(';') { "Some items weren't copied" } else { "Files" }, &message);
         self.damage(self.toasts.extent());
     }
 
@@ -1041,9 +1041,9 @@ impl Desktop {
         let maximized = window.is_maximized();
         let restore = MenuItem::new("Restore", "");
         let restore = if minimized || maximized { restore } else { restore.disabled() };
-        let minimise = MenuItem::new("Minimise", "");
+        let minimise = MenuItem::new("Minimize", "");
         let minimise = if minimized { minimise.disabled() } else { minimise };
-        let toggle = MenuItem::new(if maximized { "Restore" } else { "Maximise" }, "");
+        let toggle = MenuItem::new(if maximized { "Restore" } else { "Maximize" }, "");
         let toggle = if minimized { toggle.disabled() } else { toggle };
         let items = Vec::from([restore, minimise, toggle, MenuItem::new("Close", "Alt+F4").separated()]);
         let bounds = self.menu_bounds();

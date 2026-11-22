@@ -457,14 +457,20 @@ fn remove(server: &mut Server, handle: u64) -> Option<crate::memory::shared::Run
 pub fn owner_exit_with_status(pid: u64, status: i64, app_kind: Option<u32>) {
     let mut server = SERVER.lock();
     if status != 0 && status != 137 {
-        let window = server.windows.iter().find(|w| w.owner == pid).map(|w| {
-            (String::from(if w.kind == AppKind::External { w.title.as_str() } else { w.kind.name() }), true)
-        });
+        let window = server
+            .windows
+            .iter()
+            .find(|w| w.owner == pid)
+            .map(|w| (String::from(if w.kind == AppKind::External { w.title.as_str() } else { w.kind.name() }), true));
         let launched = app_kind.and_then(|kind| AppKind::ALL.get(kind as usize)).map(|kind| (kind.name(), false));
         let launched = launched.map(|(name, reported)| (String::from(name), reported));
         match window.or(launched) {
-            Some((name, true)) => push_notice(&mut server, "Application stopped", &format!("{name} exited with status {status}.")),
-            Some((name, false)) => push_notice(&mut server, "Application could not start", &format!("{name} exited with status {status}.")),
+            Some((name, true)) => {
+                push_notice(&mut server, &format!("{name} stopped"), &format!("The program stopped unexpectedly (code {status})."))
+            }
+            Some((name, false)) => {
+                push_notice(&mut server, &format!("Couldn't open {name}"), &format!("The program stopped while starting (code {status})."))
+            }
             None => {}
         }
     }

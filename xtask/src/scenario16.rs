@@ -126,17 +126,17 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     let mark = d.mark();
     d.type_line("open files")?;
     burst_when(&mut d, "open-files", mark, "wm: open window", 12, 16, &mut notes)?;
-    d.expect("Tiger Files opens", mark, "gui: attached");
+    d.expect("Files opens", mark, "gui: attached");
     settle(1200);
-    let files = latest_window(&d.guest.log(), "Tiger Files").ok_or("Files window missing")?;
+    let files = latest_window(&d.guest.log(), "Files").ok_or("Files window missing")?;
     d.shot("l05-files")?;
     d.report.check("the opening window logged its motion settling", d.guest.log().contains("motion settled after"), "");
 
     // 4. More windows: overlapping, one active.
     for (command, name, shot) in [
-        ("open notes /home/tiger/scratch.txt", "Tiger Notes", "l06-notes"),
-        ("open settings", "Tiger Settings", "l07-settings"),
-        ("open about", "Tiger About", "l08-about"),
+        ("open notes /home/tiger/scratch.txt", "Notes", "l06-notes"),
+        ("open settings", "Settings", "l07-settings"),
+        ("open about", "System Information", "l08-about"),
     ] {
         focus(&mut d, terminal)?;
         let mark = d.mark();
@@ -145,7 +145,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
         settle(1100);
         d.shot(shot)?;
     }
-    let settings = latest_window(&d.guest.log(), "Tiger Settings").ok_or("Settings window missing")?;
+    let settings = latest_window(&d.guest.log(), "Settings").ok_or("Settings window missing")?;
     d.shot("l09-overlapping-windows")?;
 
     // 5. Focus switching: click another window's title and watch the glass change.
@@ -274,7 +274,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     settle(500);
     let (sx, sy, sw, _) = d.frame(settings)?;
     let width = (sw - 2 - 2 * 28 - 4 * 8) / 5;
-    let button = (sx + 1 + 28 + 4 * (width + 8) + width / 2, sy + d.layout.title_h + 528 + 16);
+    let button = (sx + 1 + 28 + 4 * (width + 8) + width / 2, sy + d.layout.title_h + 252 + 15);
     let mark = d.mark();
     d.click_at(button)?;
     d.expect("choosing Opaque switches to reduced transparency", mark, "Reduced transparency");
@@ -286,7 +286,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     super_d(&mut d)?;
     settle(600);
     // And back to Auto.
-    let auto = (sx + 1 + 28 + width / 2, sy + d.layout.title_h + 528 + 16);
+    let auto = (sx + 1 + 28 + width / 2, sy + d.layout.title_h + 252 + 15);
     let mark = d.mark();
     d.click_at(auto)?;
     d.expect("choosing Auto restores the glass", mark, "glass quality Auto");

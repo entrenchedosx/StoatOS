@@ -20,15 +20,15 @@ pub const PACKAGE_NAME: &str = "TigerDev";
 pub const PACKAGE_VERSION: &str = "1.0.0";
 pub const UPDATE_VERSION: &str = "1.0.1";
 /// The executable TigerPKG launches for this application. Launching it is the
-/// compiler itself; the editor is Tiger Code, a separate signed application.
+/// compiler itself; the editor is Code, a separate signed application.
 pub const EXECUTABLE: &str = "bin/cc";
 
-/// Tiger Code ships as its own signed package so the 298 KiB editor is not in
+/// Code ships as its own signed package so the 298 KiB editor is not in
 /// the 128 MiB product initramfs, where it would exceed the measured Limine
 /// boot-module budget. Installing it into `/home` keeps it persistent and lets
 /// the desktop launch it through the ordinary installed-application path.
 pub const CODE_PACKAGE_ID: &str = "org.tigeros.tigercode";
-pub const CODE_PACKAGE_NAME: &str = "Tiger Code";
+pub const CODE_PACKAGE_NAME: &str = "Code";
 pub const CODE_PACKAGE_VERSION: &str = "1.0.0";
 pub const CODE_EXECUTABLE: &str = "bin/tiger-code.elf";
 pub const CODE_PACKAGE_FILE: &str = "/usr/share/packages/org.tigeros.tigercode-1.0.0.tapp";
@@ -63,7 +63,7 @@ fn manifest(version: &str) -> tiger_pkg::Manifest {
         // The verified publisher name is taken from the trust file, not this.
         publisher: String::new(),
         exec: String::from(EXECUTABLE),
-        // Tiger Code and the driver use ordinary file, process and window
+        // Code and the driver use ordinary file, process and window
         // calls present since ABI 1.4.
         min_abi: (1, 4),
         capabilities: Vec::new(),
@@ -75,8 +75,8 @@ fn code_manifest() -> tiger_pkg::Manifest {
     tiger_pkg::Manifest {
         id: String::from(CODE_PACKAGE_ID),
         name: String::from(CODE_PACKAGE_NAME),
-        version: tiger_pkg::Version::parse(CODE_PACKAGE_VERSION).expect("a valid Tiger Code version"),
-        description: String::from("Tiger Code editor with in-OS build and run"),
+        version: tiger_pkg::Version::parse(CODE_PACKAGE_VERSION).expect("a valid Code version"),
+        description: String::from("Code editor with in-OS build and run"),
         // The verified publisher name is taken from the trust file, not this.
         publisher: String::new(),
         exec: String::from(CODE_EXECUTABLE),
@@ -88,10 +88,10 @@ fn code_manifest() -> tiger_pkg::Manifest {
 
 fn code_readme() -> Vec<u8> {
     let mut text = String::new();
-    text.push_str("Tiger Code — the TigerOS code editor\n");
+    text.push_str("Code — the TigerOS code editor\n");
     text.push_str("======================================\n\n");
     text.push_str("Installed at /home/tiger/Applications/org.tigeros.tigercode.\n\n");
-    text.push_str("Open it with `open code` in Tiger Terminal or from the launcher.\n");
+    text.push_str("Open it with `open code` in Terminal or from the launcher.\n");
     text.push_str("Ctrl+B builds every .c file in the active document's directory and\n");
     text.push_str("Ctrl+R runs the result. The compiler comes from the signed TigerDev\n");
     text.push_str("package; without it, Build reports that no compiler is installed.\n");
@@ -110,7 +110,7 @@ fn sdk_readme() -> Vec<u8> {
     text.push_str("  include/    TigerOS public C headers\n");
     text.push_str("  lib/        libc.a, libm.a, libtcc1.a, crt1.o, crti.o, crtn.o\n");
     text.push_str("  lib/tcc/    TinyCC's own headers\n\n");
-    text.push_str("Tiger Code: Ctrl+B builds the active project (Tigerfile when\n");
+    text.push_str("Code: Ctrl+B builds the active project (Tigerfile when\n");
     text.push_str("present, otherwise every .c file in the document's directory)\n");
     text.push_str("and Ctrl+R runs the result.\n\n");
     text.push_str("Tigerdbg (replace PROG with the compiled ELF):\n\n");
@@ -120,7 +120,7 @@ fn sdk_readme() -> Vec<u8> {
     text.push_str("  (tdbg) continue\n\n");
     text.push_str("Tigerbuild (a Tigerfile lives in the project directory):\n\n");
     text.push_str("  tigerbuild build\n  tigerbuild run\n\n");
-    text.push_str("From Tiger Terminal (replace PATH with the project's main.c):\n\n");
+    text.push_str("From Terminal (replace PATH with the project's main.c):\n\n");
     text.push_str("  /home/tiger/Applications/org.tigeros.tigerdev/bin/cc -o hello PATH\n");
     text.push_str("  ./hello\n\n");
     text.push_str("Limits: single-threaded C only (TinyCC 0.9.27 cannot emit static\n");
@@ -165,16 +165,16 @@ pub fn build(release: bool) -> Result<Build> {
         return err(format!("TigerDev has {} files; a package holds at most 128", files.len()));
     }
     let apps = crate::build_userspace(release)?;
-    let (_, code_path) = apps.iter().find(|(name, _)| *name == "tiger-code").ok_or("the Tiger Code executable did not build")?;
+    let (_, code_path) = apps.iter().find(|(name, _)| *name == "tiger-code").ok_or("the Code executable did not build")?;
     let mut code_files: Vec<(String, Vec<u8>)> = Vec::new();
     code_files.push((String::from(CODE_EXECUTABLE), std::fs::read(code_path)?));
     code_files.push((String::from("share/doc/README.md"), code_readme()));
     if code_files.len() > tiger_pkg::MAX_FILES {
-        return err(format!("Tiger Code has {} files; a package holds at most 128", code_files.len()));
+        return err(format!("Code has {} files; a package holds at most 128", code_files.len()));
     }
-    let unsigned_code = tiger_pkg::build(&code_manifest(), &code_files).map_err(|error| format!("building Tiger Code: {error}"))?;
+    let unsigned_code = tiger_pkg::build(&code_manifest(), &code_files).map_err(|error| format!("building Code: {error}"))?;
     tiger_pkg::parse(&unsigned_code, (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR))
-        .map_err(|error| format!("Tiger Code fails package validation: {error}"))?;
+        .map_err(|error| format!("Code fails package validation: {error}"))?;
     let code_package = crate::trust::sign(&unsigned_code)?;
     let mut packages = Vec::new();
     for version in [PACKAGE_VERSION, UPDATE_VERSION] {
@@ -193,7 +193,7 @@ pub fn build(release: bool) -> Result<Build> {
         UPDATE_VERSION
     );
     println!(
-        "Tiger Code: {} files, package {} KiB ({}), signed by the validation publisher",
+        "Code: {} files, package {} KiB ({}), signed by the validation publisher",
         code_files.len(),
         code_package.len() / 1024,
         CODE_PACKAGE_VERSION

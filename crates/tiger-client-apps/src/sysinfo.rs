@@ -19,9 +19,6 @@ pub fn os_release() -> String {
 pub fn applications() -> &'static str {
     "Ring 3 processes; compositor and drivers in kernel"
 }
-pub fn applications_badge() -> &'static str {
-    "ISOLATED USERSPACE"
-}
 pub fn uptime_text() -> String {
     read("/sys/uptime")
 }

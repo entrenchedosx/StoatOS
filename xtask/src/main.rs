@@ -146,16 +146,16 @@ COMMANDS:
     smoke       Boot headless in QEMU, drive keyboard/mouse over QMP and verify
     visual      Capture real Files/Terminal composition at the requested resolution
     smoke02     Verify isolated graphical apps, clipboard and reboot persistence
-    interactions  Drive desktop and Tiger Files menus, selection, drag/drop and window controls
+    interactions  Drive desktop and Files menus, selection, drag/drop and window controls
     typography  Boot the desktop, shape Unicode with real FreeType/HarfBuzz and capture it (--tcg, --mem, default 1024)
-    notes-text  Draw Tiger Notes through FreeType/HarfBuzz and capture the real editor (--tcg, --mem, default 1024)
+    notes-text  Draw Notes through FreeType/HarfBuzz and capture the real editor (--tcg, --mem, default 1024)
     text-package  Build the installable .tapp of the shaped Notes with its fonts
     notes-package Install the shaped-Notes .tapp in a guest, launch, edit, restart and uninstall (--tcg, --mem, default 1024)
     app-sizes   Build the userspace executables and print their sizes (measure, do not enforce)
     text-suite  Run the shared text library's native bidi/fallback/cluster tests (--tcg, --mem, default 512)
     shots       Boot, open every application and capture screenshots (no assertions)
     liquid      Liquid-glass evidence tour: real input, animation bursts, reduced transparency
-    browser     Drive Tiger Browser from its desktop icon against local HTTP fixtures
+    browser     Drive Browser from its desktop icon against local HTTP fixtures
     ux          Desktop usability acceptance: terminal, notes, files, window management, input
     gui-fault   Boot a fault-injection kernel and verify GUI attach-failure cleanup
     disk-fault  Boot a kernel whose disk stalls and verify timeout, reset and retry
@@ -746,7 +746,7 @@ pub fn build_image_with_resources(
     let efi = limine::bootx64_efi()?;
 
     let root = util::repo_root();
-    // Tiger Code is a signed package (`org.tigeros.tigercode`), not part of the
+    // Code is a signed package (`org.tigeros.tigercode`), not part of the
     // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
     // the measured Limine allocation. It is installed into persistent `/home`
     // storage and launched from there by the desktop.
@@ -922,7 +922,7 @@ pub fn build_installer_images_full(
     let efi_bytes = std::fs::read(&efi)?;
     let root = util::repo_root();
 
-    // Tiger Code is a signed package (`org.tigeros.tigercode`), not part of the
+    // Code is a signed package (`org.tigeros.tigercode`), not part of the
     // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
     // the measured Limine allocation. It is installed into persistent `/home`
     // storage and launched from there by the desktop.
@@ -1302,7 +1302,7 @@ fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Resul
         // 2.3: Notes owns the native file picker and the discard dialog (release 269 KiB, was under 225).
         ("tiger-notes", 600),
         ("tiger-about", 450),
-        // Tiger Code owns the editor, project listing and build console; it
+        // Code owns the editor, project listing and build console; it
         // links no other application.
         ("tiger-code", 700),
         ("tiger-processes", 450),

@@ -103,7 +103,7 @@ pub fn render(size: Size, style: WallpaperStyle, theme: &Theme, reserved_bottom:
     let word_w = Fonts::DISPLAY.text_width(word);
     let word_y = mark.bottom() + 22;
     canvas.draw_text(Fonts::DISPLAY, Point::new(cx - word_w / 2, word_y), word, Color::WHITE.with_alpha(228));
-    let tag = "Tiger Desktop";
+    let tag = "TigerOS";
     let tag_w = Fonts::LARGE.text_width(tag);
     canvas.draw_text(Fonts::LARGE, Point::new(cx - tag_w / 2, word_y + Fonts::DISPLAY.line_height + 4), tag, Color::WHITE.with_alpha(120));
 

@@ -374,7 +374,7 @@ impl WindowManager {
                 Ok(pid) => crate::log::info!("gui", "launch {} pid={pid}; waiting for user window", kind.name()),
                 Err(error) => {
                     crate::log::warn!("gui", "cannot launch {}: {error}", kind.name());
-                    crate::gui::notify("Cannot open application", &format!("{}: {error}", kind.name()));
+                    crate::gui::notify(&format!("Couldn't open {}", kind.name()), &format!("{error}"));
                 }
             }
             // Window attachment is asynchronous: the process creates its own

@@ -286,7 +286,7 @@ impl Browser {
             }
         }
         if crate::fs::with(|fs| fs.write_file(PROFILE_PATH, text.as_bytes())).is_err() {
-            self.notice = Some((String::from("Tiger Browser"), String::from("Could not save the browser profile")));
+            self.notice = Some((String::from("Browser"), String::from("Couldn't save your bookmarks and history.")));
         }
     }
 
@@ -558,7 +558,7 @@ impl Browser {
 
     fn new_tab(&mut self, text: &str) {
         if self.tabs.len() >= MAX_TABS {
-            self.notice = Some((String::from("Tiger Browser"), String::from("Too many tabs are open")));
+            self.notice = Some((String::from("Browser"), String::from("Too many tabs are open. Close one to open another.")));
             return;
         }
         self.tabs.push(Tab::new());
@@ -1613,7 +1613,7 @@ impl App for Browser {
 
     fn title(&self) -> String {
         let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
-        if tab.title.is_empty() { String::from("Tiger Browser") } else { format!("{} - Tiger Browser", tab.title) }
+        if tab.title.is_empty() { String::from("Browser") } else { format!("{} - Browser", tab.title) }
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {

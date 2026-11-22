@@ -4,7 +4,7 @@
 //!    installed image (same kernel, same desktop, different provisioned package
 //!    set and `/etc/edition`).
 //! 2. Boot the live medium against a brand-new, zero-filled SATA target, open
-//!    Tiger Installer through the launcher, choose the Security edition, install,
+//!    Install TigerOS through the launcher, choose the Security edition, install,
 //!    and confirm the written disk is byte-identical to the Security image.
 //! 3. Boot that disk alone (no installer medium). Its first boot installs the
 //!    signed ENT and YARA packages through TigerPKG, then both tools run on
@@ -207,16 +207,16 @@ fn security_session(guest: &mut Guest, shots: &Path, report: &mut Report, phase:
         let mark = d.mark();
         d.qmp.send_key(&["meta_l"], 30)?;
         d.qmp.type_text("security")?;
-        let _ = d.expect("the launcher finds Tiger Security Tools", mark, "launcher search \"security\" matches=1");
+        let _ = d.expect("the launcher finds Security Tools", mark, "launcher search \"security\" matches=1");
         d.qmp.send_key(&["ret"], 30)?;
         let _ = d.expect(
-            "Tiger Security Tools lists the two installed tools from the registry",
+            "Security Tools lists the two installed tools from the registry",
             mark,
             "security-tools: registry: 2 installed of 2 known, 0 incomplete",
         );
         d.qmp.send_key(&["ret"], 30)?;
         let _ = d.expect(
-            "Tiger Security Tools starts an installed tool through the native spawn path",
+            "Security Tools starts an installed tool through the native spawn path",
             mark,
             "security-tools: launched org.tigeros.",
         );

@@ -39,9 +39,13 @@ pub const DESKTOP_DIR: &str = "/home/tiger/Desktop";
 /// so changing wallpaper/accent cannot overwrite them.
 pub const LAYOUT_PATH: &str = "/home/tiger/tiger-desktop-layout.conf";
 const CELL_W: i32 = 96;
-const CELL_H: i32 = 100;
+const CELL_H: i32 = 92;
+/// Vertical distance between the tops of two icons in a column.
+const PITCH: i32 = CELL_H + 2;
 const ICON: i32 = 52;
 const MARGIN: i32 = 18;
+/// The first icon starts below the top panel, which would otherwise cover it.
+const TOP: i32 = super::taskbar::PANEL_HEIGHT + 12;
 /// Two clicks on the same icon within this many milliseconds launch it.
 const DOUBLE_CLICK_MS: u64 = 500;
 const FILE_COL_X: i32 = 140;
@@ -119,13 +123,13 @@ impl Shortcuts {
     }
 
     pub fn cell(index: usize) -> Rect {
-        Rect::new(MARGIN, MARGIN + index as i32 * (CELL_H + 6), CELL_W, CELL_H)
+        Rect::new(MARGIN, TOP + index as i32 * PITCH, CELL_W, CELL_H)
     }
 
     pub fn file_cell(index: usize) -> Rect {
         let column = index / FILE_ROWS;
         let row = index % FILE_ROWS;
-        Rect::new(FILE_COL_X + column as i32 * (CELL_W + 4), MARGIN + row as i32 * (CELL_H + 6), CELL_W, CELL_H)
+        Rect::new(FILE_COL_X + column as i32 * (CELL_W + 4), TOP + row as i32 * PITCH, CELL_W, CELL_H)
     }
 
     fn app_rect(&self, index: usize) -> Rect {
@@ -142,7 +146,7 @@ impl Shortcuts {
 
     fn clamp_position(&self, mut position: Point) -> Point {
         position.x = position.x.clamp(0, (self.work_area.w - CELL_W).max(0));
-        position.y = position.y.clamp(0, (self.work_area.h - CELL_H).max(0));
+        position.y = position.y.clamp(self.work_area.y, (self.work_area.bottom() - CELL_H).max(self.work_area.y));
         position
     }
 
@@ -458,8 +462,8 @@ impl Shortcuts {
             icons::draw_app_icon(&mut c, kind.icon(), icon, theme);
             let label = Rect::new(cell.x, cell.y + ICON + 14, cell.w, 18);
             // Drop shadow keeps the label readable on any wallpaper.
-            c.draw_text_in(Fonts::SMALL, label.translate(1, 1), Align::Center, kind.name(), Color::BLACK.with_alpha(190));
-            c.draw_text_in(Fonts::SMALL, label, Align::Center, kind.name(), Color::WHITE.with_alpha(240));
+            c.draw_text_in(Fonts::SMALL, label.translate(1, 1), Align::Center, kind.desktop_label(), Color::BLACK.with_alpha(190));
+            c.draw_text_in(Fonts::SMALL, label, Align::Center, kind.desktop_label(), Color::WHITE.with_alpha(240));
         }
 
         for (i, entry) in self.files.iter().enumerate() {

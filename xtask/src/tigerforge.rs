@@ -2,9 +2,9 @@
 //!
 //! One disposable installed-system fixture, booted twice on a persistent disk:
 //!
-//! 1. install the signed TigerDev and Tiger Code packages through the running
+//! 1. install the signed TigerDev and Code packages through the running
 //!    system;
-//! 2. open Tiger Code from the Terminal (`open code`), a separate Ring 3 ELF;
+//! 2. open Code from the Terminal (`open code`), a separate Ring 3 ELF;
 //! 3. create a project by typing C into the editor and saving it;
 //! 4. build it with the installed compiler and run the resulting ELF;
 //! 5. edit, save, rebuild and observe the new output;
@@ -103,13 +103,13 @@ fn open_code(d: &mut Driver<'_>, terminal: u32) -> Result<u32> {
     d.guest.wait_after(mark, "gui: launched tiger-code", Duration::from_secs(30))?;
     let deadline = std::time::Instant::now() + Duration::from_secs(40);
     loop {
-        if let Some(window) = find_window(&d.guest.log(), "Tiger Code") {
+        if let Some(window) = find_window(&d.guest.log(), "Code") {
             std::thread::sleep(Duration::from_millis(600));
             focus(d, window)?;
             return Ok(window);
         }
         if std::time::Instant::now() > deadline {
-            return err("Tiger Code did not open a window");
+            return err("Code did not open a window");
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -209,7 +209,7 @@ fn open_path(d: &mut Driver<'_>, window: u32, path: &str) -> Result<()> {
     d.qmp.send_key(&["ret"], 20)?;
     let opened = format!("tigercode: OPEN {path}");
     let existing = format!("tigercode: FOCUS existing {path}");
-    wait_log_any(d, mark, &[opened, existing], &format!("Tiger Code to open {path}"))?;
+    wait_log_any(d, mark, &[opened, existing], &format!("Code to open {path}"))?;
     Ok(())
 }
 
@@ -286,24 +286,24 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
         spawned.err().or_else(|| exited.err()).map(|e| e.to_string()).unwrap_or_else(|| format!("version line: {version_line}")),
     );
 
-    // Tiger Code is installed, not baked into the 128 MiB product image.
-    command(&mut d, terminal, &format!("install {CODE_PACKAGE_FILE}"), "Tiger Code install", "installer: installed org.tigeros.tigercode")?;
+    // Code is installed, not baked into the 128 MiB product image.
+    command(&mut d, terminal, &format!("install {CODE_PACKAGE_FILE}"), "Code install", "installer: installed org.tigeros.tigercode")?;
     let code_install = d.guest.log();
     d.report.check(
-        "the running system installed the signed Tiger Code package",
+        "the running system installed the signed Code package",
         code_install.contains("installer: installed org.tigeros.tigercode 1.0.0"),
-        "Tiger Code install log line",
+        "Code install log line",
     );
 
     let code = open_code(&mut d, terminal)?;
-    d.report.check("Tiger Code opened as a separate window", true, "");
+    d.report.check("Code opened as a separate window", true, "");
     let log = d.guest.log();
     d.report.check(
-        "Tiger Code runs in Ring 3 with a process of its own",
+        "Code runs in Ring 3 with a process of its own",
         log.contains(" org.tigeros.tigercode entry=0x"),
         "tiger-code spawn line",
     );
-    d.report.check("the editor window belongs to Tiger Code", find_window(&log, "Tiger Code").is_some(), "");
+    d.report.check("the editor window belongs to Code", find_window(&log, "Code").is_some(), "");
 
     type_source(&mut d, code, HELLO_V1)?;
     save_as(&mut d, code, FIRST_PROJECT)?;
@@ -356,7 +356,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
     run_program(&mut d, code, 0)?;
     let log = d.guest.log();
     d.report.check(
-        "Tiger Code built a Tigerfile project through tigerbuild",
+        "Code built a Tigerfile project through tigerbuild",
         log.contains("tigercode: BUILD START") && log.contains("manifest=true") && log.contains("tigercode: OUTPUT sum=42"),
         "",
     );
@@ -428,8 +428,8 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
     // goto are observed in the editor's own log; the duplicate-name tab test
     // uses two real main.c files in different project directories.
     open_path(&mut d, code, "/home/tiger/Projects/dbg/main.c")?;
-    prompt_text(&mut d, code, &["ctrl", "f"], "dbg sum", "tigercode: FIND dbg sum", "Tiger Code find")?;
-    prompt_text(&mut d, code, &["ctrl", "g"], "3", "tigercode: GOTO line=3", "Tiger Code goto")?;
+    prompt_text(&mut d, code, &["ctrl", "f"], "dbg sum", "tigercode: FIND dbg sum", "Code find")?;
+    prompt_text(&mut d, code, &["ctrl", "g"], "3", "tigercode: GOTO line=3", "Code goto")?;
     let (cx, cy, _, _) = d.frame(code)?;
     let mark = d.mark();
     d.drag((cx + 300, cy + 120), (100, 36))?;
@@ -492,7 +492,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
         format!("pixels changed: {}", before.diff_pixels(&after)),
     );
     d.report.check(
-        "the C GUI received the external identity, not Tiger About",
+        "the C GUI received the external identity, not System Information",
         d.guest.log().contains("kind=11"),
         "no gui create line with kind=11",
     );

@@ -393,7 +393,7 @@ impl Notes {
     /// Loads the file named in the path field.
     fn open_path(&mut self) {
         let Ok(full) = self.resolved_path() else {
-            return self.set_status(Tone::Error, "That is not a valid path");
+            return self.set_status(Tone::Error, "That isn't a valid path");
         };
         // Opening replaces the document: unsaved edits would be lost, so ask first.
         if self.buffer.is_modified() && self.armed.as_ref() != Some(&Armed::Open(full.clone())) {
@@ -411,7 +411,7 @@ impl Notes {
             vfs.read_file(&full)
         });
         match result {
-            Ok(bytes) if bytes.contains(&0) => self.set_status(Tone::Error, format!("{full} looks like a binary file; not opened")),
+            Ok(bytes) if bytes.contains(&0) => self.set_status(Tone::Error, format!("{full} isn't a text file, so it wasn't opened")),
             Ok(bytes) => {
                 self.buffer = TextBuffer::from_text(&String::from_utf8_lossy(&bytes));
                 self.history = TextHistory::new(&self.buffer);
@@ -423,16 +423,16 @@ impl Notes {
                 self.scroll_sub = 0;
                 self.focus = Focus::Editor;
                 self.armed = None;
-                self.set_status(Tone::Ok, format!("Opened {full} ({} bytes)", bytes.len()));
+                self.set_status(Tone::Ok, format!("Opened {full}"));
                 crate::log::info!("notes", "opened {full} ({} bytes) hash={:#x}", bytes.len(), content_hash(&bytes));
             }
-            Err(e) => self.set_status(Tone::Error, format!("Cannot open {full}: {e}")),
+            Err(e) => self.set_status(Tone::Error, format!("Couldn't open {full}: {}", e.reason())),
         }
     }
 
     fn save(&mut self) {
         let Ok(full) = self.resolved_path() else {
-            return self.set_status(Tone::Error, "Enter a valid file path first");
+            return self.set_status(Tone::Error, "Type a file name in the box at the top first");
         };
         if self.path_text.trim().ends_with('/') || crate::fs::with(|vfs| vfs.is_dir(&full)) {
             // No file name yet: choose one in the picker rather than failing.
@@ -454,13 +454,13 @@ impl Notes {
                 self.file = Some(full.clone());
                 self.path_text = full.clone();
                 self.path_caret = self.path_text.chars().count();
-                self.set_status(Tone::Ok, format!("Saved {full} ({} bytes)", text.len()));
+                self.set_status(Tone::Ok, format!("Saved {full}"));
                 crate::log::info!("notes", "saved {full} ({} bytes) hash={:#x}", text.len(), content_hash(text.as_bytes()));
             }
             Err(e) => {
                 // Unsaved work is at risk: make sure it is noticed.
-                self.pending_notice = Some(format!("Cannot save {full}: {e}"));
-                self.set_status(Tone::Error, format!("Cannot save {full}: {e}"))
+                self.pending_notice = Some(format!("{full}: {}.", e.reason()));
+                self.set_status(Tone::Error, format!("Couldn't save {full}: {}", e.reason()))
             }
         }
     }
@@ -483,7 +483,7 @@ impl Notes {
         self.scroll_sub = 0;
         self.armed = None;
         self.focus = Focus::Editor;
-        self.set_status(Tone::Info, "New document. To save it, type a file name in the path box and press Ctrl+S");
+        self.set_status(Tone::Info, "New file. To save it, type a file name in the box at the top and press Ctrl+S");
     }
 
     fn close_dialog_rects(&self) -> (Rect, [Rect; 3]) {
@@ -873,7 +873,7 @@ impl Notes {
         self.last_edit = None;
         self.armed = None;
         self.find_note = format!("{total} replaced");
-        self.set_status(Tone::Ok, format!("Replaced {total} match(es)"));
+        self.set_status(Tone::Ok, format!("Replaced {}", tiger_util::human::count(total, "match")));
         crate::log::info!("notes", "replace all: {total} replacement(s)");
         self.ensure_cursor_visible();
     }
@@ -1633,7 +1633,7 @@ impl App for Notes {
 
     fn title(&self) -> String {
         let name = self.file.as_deref().and_then(|f| path::split_parent(f).map(|(_, n)| n)).unwrap_or("Untitled");
-        format!("{}{} — Tiger Notes", name, if self.buffer.is_modified() { " •" } else { "" })
+        format!("{}{} — Notes", name, if self.buffer.is_modified() { " •" } else { "" })
     }
 
     fn tick_interval_ms(&self) -> Option<u64> {
@@ -1660,7 +1660,7 @@ impl App for Notes {
     }
 
     fn take_notice(&mut self) -> Option<(String, String)> {
-        self.pending_notice.take().map(|summary| (String::from("Document not saved"), summary))
+        self.pending_notice.take().map(|summary| (String::from("Your changes haven't been saved"), summary))
     }
 
     fn on_event(&mut self, event: &AppEvent, ctx: &mut AppCtx) {

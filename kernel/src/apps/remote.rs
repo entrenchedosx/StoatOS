@@ -94,7 +94,7 @@ impl App for RemoteApp {
                 }
                 if self.close_deadline.is_some_and(|deadline| ctx.now_ms >= deadline) {
                     crate::log::warn!("gui", "close timeout pid={} handle={}; terminating client", self.owner, self.handle);
-                    crate::gui::notify("Application stopped responding", self.kind.name());
+                    crate::gui::notify(&alloc::format!("{} isn't responding", self.kind.name()), "It was closed.");
                     let _ = crate::process::kill(self.owner);
                     ctx.request(Request::CloseWindow);
                     return;

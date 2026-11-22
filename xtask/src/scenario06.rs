@@ -1,4 +1,4 @@
-//! Tiger Browser acceptance scenario (`cargo xtask browser`).
+//! Browser acceptance scenario (`cargo xtask browser`).
 //!
 //! Every action enters the guest through the emulated keyboard and mouse: the
 //! browser is started by double-clicking its desktop icon, addresses are typed
@@ -25,8 +25,8 @@ use crate::smoke::{Guest, Report};
 use crate::util::Result;
 
 const PORT: u16 = 8081;
-/// The Browser is the seventh desktop icon: column x = 18, cell height 100 + 6.
-const ICON: (i32, i32) = (66, 18 + 6 * 106 + 30);
+/// The Browser is the seventh desktop icon: column x = 18, first cell at y = 42, pitch 94.
+const ICON: (i32, i32) = (66, 42 + 6 * 94 + 30);
 
 const STYLE: &str = "body{margin:0;background:#fffbe6;font-family:sans-serif}\
 .row{display:flex;gap:10px;padding:10px}\
@@ -285,7 +285,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // 1. Launch from the desktop icon.
     let mark = d.mark();
     d.double_click_at(ICON)?;
-    let attached = d.expect("double-clicking the Browser icon starts the installed browser", mark, "Tiger Browser running in Ring 3");
+    let attached = d.expect("double-clicking the Browser icon starts the installed browser", mark, "Browser running in Ring 3");
     d.expect("the browser opens its start page", mark, "browser: loaded about:home");
     let window = browser_window(d);
     d.report.check("the browser has a window", window.is_some(), "");
@@ -490,7 +490,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     std::thread::sleep(Duration::from_millis(1000));
     let mark = d.mark();
     d.double_click_at(ICON)?;
-    d.expect("the browser launches again after being closed", mark, "Tiger Browser running in Ring 3");
+    d.expect("the browser launches again after being closed", mark, "Browser running in Ring 3");
     d.expect("the relaunched browser reads its saved profile", mark, "browser: profile: 1 bookmark");
     std::thread::sleep(Duration::from_millis(1200));
     d.shot("b13-relaunched")?;
@@ -510,7 +510,7 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     std::thread::sleep(Duration::from_millis(1500));
     let mark = d.mark();
     d.double_click_at(ICON)?;
-    d.expect("after a reboot the browser still launches from its icon", mark, "Tiger Browser running in Ring 3");
+    d.expect("after a reboot the browser still launches from its icon", mark, "Browser running in Ring 3");
     d.expect("the bookmark and history survived the power cycle", mark, "browser: profile: 1 bookmark");
     std::thread::sleep(Duration::from_millis(1200));
     d.shot("b14-after-reboot")?;

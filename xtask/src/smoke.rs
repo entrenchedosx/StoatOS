@@ -27,14 +27,14 @@ pub struct Options {
     pub resolution: Option<(u32, u32)>,
     pub graphical_apps: bool,
     pub visual: bool,
-    /// Run the focused desktop/Tiger Files real-input interaction scenario.
+    /// Run the focused desktop/Files real-input interaction scenario.
     pub interactions: bool,
     pub ux: bool,
     pub shots: bool,
     /// With `shots`: run the liquid-glass animation and material tour instead.
     pub liquid: bool,
     pub productivity: bool,
-    /// Run the Tiger Browser acceptance scenario.
+    /// Run the Browser acceptance scenario.
     pub browser: bool,
     /// Boot the GUI attach-fault build and run the focused failure scenario.
     pub gui_fault: bool,

@@ -1,7 +1,7 @@
 //! `cargo xtask install-test`: the graphical-installer-to-reboot acceptance gate.
 //!
 //! Boot 1 is the installer live medium with a freshly created, zero-filled SATA
-//! target. The driver opens Tiger Installer through the real launcher search,
+//! target. The driver opens Install TigerOS through the real launcher search,
 //! advances its graphical pages with keyboard input, acknowledges the
 //! destructive confirmation and starts the install. The guest verifies every
 //! written sector by reading it back. After shutdown the host also checks that
@@ -9,7 +9,7 @@
 //!
 //! Boot 2 attaches that target as the normal boot disk with the same data disk.
 //! It must reach TigerGlass without the installer medium, read the persistence
-//! marker through Tiger Notes, and Boot 3 must read the same marker again after
+//! marker through Notes, and Boot 3 must read the same marker again after
 //! a complete VM restart.
 //!
 //! Every disk is a newly created file under `build/validation`; no host block
@@ -190,7 +190,7 @@ fn run_live(
         qmp.send_key(&["ret"], 30)?;
         guest.wait_after(mark, "installer: os installer opened", Duration::from_secs(60))?;
         guest.wait_after(mark, "installer: page welcome", Duration::from_secs(10))?;
-        report.check("Tiger Installer opened from the graphical launcher", true, "");
+        report.check("Install TigerOS opened from the graphical launcher", true, "");
 
         qmp.screendump(&shots.join("installer-welcome.png"), "png")?;
         qmp.send_key(&["ret"], 30)?;

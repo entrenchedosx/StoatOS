@@ -130,7 +130,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "df", usage: "df [path]", help: "storage capacity, usage and persistence", run: cmd_df },
     Command { name: "sync", usage: "sync", help: "flush filesystem and device buffers", run: cmd_sync },
     Command { name: "ver", usage: "ver", help: "TigerOS version and build", run: cmd_ver },
-    Command { name: "open", usage: "open app [file]", help: "open terminal, files, notes, settings, about or processes", run: cmd_open },
+    Command { name: "open", usage: "open app [file]", help: "open an app, such as files, notes or settings", run: cmd_open },
     Command { name: "ps", usage: "ps", help: "show scheduler tasks, process state and CPU slices", run: cmd_ps },
     Command { name: "export", usage: "export [NAME=value]", help: "set an environment variable, or list them all", run: cmd_export },
     Command { name: "unset", usage: "unset NAME...", help: "remove environment variables", run: cmd_unset },
@@ -235,11 +235,9 @@ pub fn not_a_program(cwd: &str, name: &str) -> Option<String> {
     Some(if meta.kind == NodeKind::Directory {
         format!("{name}: is a directory (use cd {name})")
     } else if full.ends_with(".c") || full.ends_with(".h") {
-        format!(
-            "{name}: C source code is not a program. Open it in Tiger Code, or install TigerDev and run its cc, then run the executable it produces"
-        )
+        format!("{name}: this is C source code, not a program. Open it in Code to build and run it")
     } else {
-        format!("{name}: not an executable program (it is not an ELF file; Tiger Notes can open it)")
+        format!("{name}: not a program. Open it in Notes to read it")
     })
 }
 
@@ -446,7 +444,7 @@ fn cmd_help(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
         }
         return Flow::Continue;
     }
-    out.spans(alloc::vec![Span::new("Tiger Terminal commands", palette::TERM_OK)]);
+    out.spans(alloc::vec![Span::new("Commands", palette::TERM_OK)]);
     for c in COMMANDS {
         out.spans(alloc::vec![Span::new(format!("  {:<9}", c.name), palette::TERM_DIR), Span::new(c.help, palette::TERM_TEXT),]);
     }
@@ -479,10 +477,7 @@ fn cmd_about(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     let label = |k: &str, v: String, out: &mut Out| {
         out.spans(alloc::vec![Span::new(format!("  {k:<13}"), palette::TERM_DIR), Span::new(v, palette::TERM_TEXT)]);
     };
-    out.spans(alloc::vec![
-        Span::new("TigerOS ", palette::TERM_OK),
-        Span::new(format!("{} — Tiger Desktop", sysinfo::Build::VERSION), palette::TERM_TEXT)
-    ]);
+    out.spans(alloc::vec![Span::new("TigerOS ", palette::TERM_OK), Span::new(sysinfo::Build::VERSION, palette::TERM_TEXT)]);
     label("Kernel", sysinfo::version_line(), out);
     let cpu_text = sysinfo::cpuinfo_text();
     let cpu = cpu_text.lines().find_map(|line| line.strip_prefix("Model name:")).unwrap_or("unavailable").trim();
@@ -711,21 +706,23 @@ fn cmd_send(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
 
 fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     let Some(name) = args.first() else {
-        out.error("usage: open terminal|files|notes|settings|about|processes [path]");
+        out.error("usage: open app [path]  (for example: open files, open notes notes.txt)");
         return Flow::Continue;
     };
     let lowered = name.to_lowercase();
-    let kind = AppKind::ALL.into_iter().find(|k| {
-        let full = k.name().to_lowercase();
-        full == lowered || full.trim_start_matches("tiger ") == lowered
-    });
+    // "about" and "info" are the old and short names of System Information.
+    let lowered = match lowered.as_str() {
+        "about" | "info" | "system" => String::from("system information"),
+        other => String::from(other),
+    };
+    let kind = AppKind::ALL.into_iter().find(|k| k.name().to_lowercase() == lowered);
     match kind {
         Some(kind) => {
             let arg = args.get(1).and_then(|p| resolve(shell.cwd, p).ok());
             shell.ctx.request(Request::Open { kind, arg });
-            out.ok(format!("opening {}", kind.name()));
+            out.ok(format!("Opening {}", kind.name()));
         }
-        None => out.error(format!("open: unknown application {name:?}")),
+        None => out.error(format!("open: there is no app called {name:?}")),
     }
     Flow::Continue
 }

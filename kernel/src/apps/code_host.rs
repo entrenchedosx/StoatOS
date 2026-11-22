@@ -27,7 +27,7 @@ impl App for CodeHost {
     }
 
     fn title(&self) -> String {
-        String::from("Tiger Code")
+        String::from("Code")
     }
 
     fn on_event(&mut self, _event: &AppEvent, _ctx: &mut AppCtx) {}
@@ -35,9 +35,9 @@ impl App for CodeHost {
     fn paint(&mut self, canvas: &mut Canvas<'_>, _ctx: &PaintCtx) {
         let size: Size = canvas.size();
         canvas.fill_rect(canvas.bounds(), Color::hex(0x14181F));
-        canvas.draw_text(&Fonts::HEADING, Point::new(28, 40), "Tiger Code", Color::WHITE);
+        canvas.draw_text(&Fonts::HEADING, Point::new(28, 40), "Code", Color::WHITE);
         canvas.draw_text(&Fonts::BODY, Point::new(28, 80), "The editor runs in Ring 3 as /bin/tiger-code.elf.", Color::hex(0xD8DDE6));
-        canvas.draw_text(&Fonts::BODY, Point::new(28, 104), "Use the Tiger Desktop launcher, or type: open code", Color::hex(0xD8DDE6));
+        canvas.draw_text(&Fonts::BODY, Point::new(28, 104), "Open Code from the launcher, or type: open code", Color::hex(0xD8DDE6));
         canvas.draw_text(&Fonts::BODY, Point::new(28, 128), "This compatibility window cannot host the real editor.", Color::hex(0x989FAB));
         let _ = size;
     }

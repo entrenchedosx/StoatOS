@@ -321,7 +321,7 @@ impl TigerCode {
         self.docs.push(Document::untitled());
         self.active = self.docs.len() - 1;
         self.status_error = false;
-        self.set_status("New untitled document", false);
+        self.set_status("New file", false);
         crate::log::info!("tigercode", "NEW document");
     }
 
@@ -377,7 +377,7 @@ impl TigerCode {
                 crate::log::info!("tigercode", "OPEN {path} bytes={bytes}");
             }
             Err(error) => {
-                self.set_status(format!("Cannot open {path}: {error}"), true);
+                self.set_status(format!("Couldn't open {path}: {error}"), true);
                 crate::log::info!("tigercode", "OPEN-FAILED {path} {error}");
             }
         }
@@ -387,7 +387,7 @@ impl TigerCode {
         let Some(doc) = self.docs.get(index) else { return false };
         let target = path.map(String::from).or_else(|| doc.path.clone());
         let Some(target) = target else {
-            self.set_status("Choose a file name with Ctrl+Shift+S", true);
+            self.set_status("Give this file a name first (Ctrl+Shift+S)", true);
             return false;
         };
         let text = doc.buffer.to_text();
@@ -412,7 +412,7 @@ impl TigerCode {
                 true
             }
             Err(error) => {
-                self.set_status(format!("Cannot save {target}: {error}"), true);
+                self.set_status(format!("Couldn't save {target}: {error}"), true);
                 crate::log::info!("tigercode", "SAVE-FAILED {target} {error}");
                 false
             }
@@ -692,7 +692,7 @@ impl TigerCode {
             return;
         }
         let Some(dir) = self.project_dir() else {
-            self.set_status("No project directory", true);
+            self.set_status("Save the file in a folder first (Ctrl+Shift+S)", true);
             return;
         };
         self.diagnostics.clear();
@@ -702,12 +702,12 @@ impl TigerCode {
         self.build.last_output_path = None;
         if tiger_rt::stat(&format!("{dir}/Tigerfile")).is_ok() {
             let Some((_, root)) = toolchain() else {
-                self.set_status("TigerDev is not installed (no tigerbuild found)", true);
+                self.set_status("The C developer tools aren't installed. Install TigerDev from Apps.", true);
                 return;
             };
             let builder = format!("{root}/bin/tigerbuild");
             if tiger_rt::stat(&builder).is_err() {
-                self.set_status(format!("TigerDev has no tigerbuild at {builder}"), true);
+                self.set_status(format!("The developer tools are incomplete ({builder} is missing). Reinstall TigerDev from Apps."), true);
                 return;
             }
             let stage = tiger_util::exec::Stage { path: builder.clone(), args: vec![builder.clone(), String::from("clean"), dir.clone()] };
@@ -720,7 +720,7 @@ impl TigerCode {
                     self.show_output = true;
                     self.set_status("Cleaning project...", false);
                 }
-                Err(error) => self.set_status(format!("Cannot start tigerbuild: {error}"), true),
+                Err(error) => self.set_status(format!("Couldn't start the build tool: {error}"), true),
             }
             return;
         }
@@ -749,7 +749,7 @@ impl TigerCode {
             return;
         }
         let Some(dir) = self.project_dir() else {
-            self.set_status("No project directory", true);
+            self.set_status("Save the file in a folder first (Ctrl+Shift+S)", true);
             return;
         };
         let manifest = format!("{dir}/Tigerfile");
@@ -765,7 +765,7 @@ impl TigerCode {
                     return;
                 }
                 Err(error) => {
-                    self.set_status(format!("Cannot list {dir}: {error}"), true);
+                    self.set_status(format!("Couldn't read the folder {dir}: {error}"), true);
                     crate::log::info!("tigercode", "BUILD FAILED list {error}");
                     return;
                 }
@@ -774,7 +774,7 @@ impl TigerCode {
         let (compiler, root) = match toolchain() {
             Some(found) => found,
             None => {
-                self.set_status("TigerDev is not installed (no cc found)", true);
+                self.set_status("The C developer tools aren't installed. Install TigerDev from Apps.", true);
                 crate::log::info!("tigercode", "BUILD FAILED no-compiler");
                 return;
             }
@@ -782,7 +782,7 @@ impl TigerCode {
         let (program, args, output, what) = if uses_manifest {
             let builder = format!("{root}/bin/tigerbuild");
             if tiger_rt::stat(&builder).is_err() {
-                self.set_status(format!("TigerDev has no tigerbuild at {builder}"), true);
+                self.set_status(format!("The developer tools are incomplete ({builder} is missing). Reinstall TigerDev from Apps."), true);
                 crate::log::info!("tigercode", "BUILD FAILED no-tigerbuild");
                 return;
             }
@@ -828,7 +828,7 @@ impl TigerCode {
                 crate::log::info!("tigercode", "BUILD START dir={dir} what={what} mode={mode} manifest={uses_manifest} compiler={root}");
             }
             Err(error) => {
-                self.set_status(format!("Cannot start the build: {error}"), true);
+                self.set_status(format!("Couldn't start the build: {error}"), true);
                 self.log_output(&format!("cannot start the build: {error}"));
                 crate::log::info!("tigercode", "BUILD FAILED spawn {error}");
             }
@@ -841,13 +841,13 @@ impl TigerCode {
             return;
         }
         let Some(path) = self.build.last_output_path.clone() else {
-            self.set_status("Build the project before running it", true);
+            self.set_status("Build the program first (Ctrl+B)", true);
             self.log_output("nothing to run: build first");
             crate::log::info!("tigercode", "RUN REFUSED no-build");
             return;
         };
         if !self.build.last_success {
-            self.set_status("The last build failed; not running a stale executable", true);
+            self.set_status("The last build failed, so there is nothing new to run. Fix the errors and build again.", true);
             self.log_output("not running: the last build failed");
             crate::log::info!("tigercode", "RUN REFUSED stale");
             return;
@@ -869,7 +869,7 @@ impl TigerCode {
                 crate::log::info!("tigercode", "RUN START {path}");
             }
             Err(error) => {
-                self.set_status(format!("Cannot run {path}: {error}"), true);
+                self.set_status(format!("Couldn't run {path}: {error}"), true);
                 crate::log::info!("tigercode", "RUN FAILED {path} {error}");
             }
         }
@@ -910,10 +910,10 @@ impl TigerCode {
             let success = status == 0;
             self.build.last_success = success;
             if success {
-                self.set_status(format!("Build succeeded (status 0)"), false);
+                self.set_status("Build succeeded", false);
                 crate::log::info!("tigercode", "BUILD OK status=0 diagnostics={}", self.diagnostics.len());
             } else {
-                self.set_status(format!("Build failed (status {status})"), true);
+                self.set_status(format!("Build failed (exit code {status}). See the output below."), true);
                 crate::log::info!(
                     "tigercode",
                     "BUILD FAILED status={status} diagnostics={} output_bytes={}",
@@ -932,7 +932,10 @@ impl TigerCode {
                 }
             }
         } else {
-            self.set_status(format!("Program exited with status {status}"), status != 0);
+            self.set_status(
+                if status == 0 { String::from("The program finished") } else { format!("The program stopped with exit code {status}") },
+                status != 0,
+            );
             crate::log::info!("tigercode", "RUN EXIT {status}");
             for line in text.lines().take(20) {
                 if !line.trim().is_empty() {
@@ -1473,9 +1476,11 @@ impl TigerCode {
             let label = if index == 4 && self.build.running { "Stop" } else { labels[index] };
             canvas.draw_text_in(&Fonts::SMALL, *rect, tiger_gfx::font::Align::Center, label, TEXT);
         }
-        let right = format!("{}", if self.build.running { "working..." } else { "Tiger Code" });
-        let text_width = Fonts::SMALL.text_width(&right);
-        canvas.draw_text(&Fonts::SMALL, Point::new(width - text_width - 10, 8), &right, FAINT);
+        if self.build.running {
+            let right = "Working...";
+            let text_width = Fonts::SMALL.text_width(right);
+            canvas.draw_text(&Fonts::SMALL, Point::new(width - text_width - 10, 8), right, FAINT);
+        }
     }
 
     fn paint_tabs(&self, canvas: &mut Canvas<'_>, width: i32) {
@@ -1529,9 +1534,9 @@ impl TigerCode {
         let header = if self.build.running {
             format!("{} running...", if self.build.kind == "build" { "Build" } else { "Program" })
         } else if !self.build.log.is_empty() {
-            String::from("Build / program output")
+            String::from("Output")
         } else {
-            String::from("Build / program output - Ctrl+B builds, Ctrl+R runs")
+            String::from("Output - Ctrl+B builds, Ctrl+R runs")
         };
         canvas.draw_text(
             &Fonts::SMALL,
@@ -1576,7 +1581,7 @@ impl TigerCode {
         let message = fit_text(&self.status, (width - 260).max(20) / 6);
         canvas.draw_text(&Fonts::SMALL, Point::new(190, y + 5), &message, if self.status_error { ERROR } else { TEXT });
         let available = toolchain().is_some();
-        let tool_label = if available { "TigerDev cc" } else { "no compiler" };
+        let tool_label = if available { "Compiler ready" } else { "No compiler" };
         let width_used = Fonts::SMALL.text_width(tool_label);
         canvas.draw_text(&Fonts::SMALL, Point::new(width - width_used - 8, y + 5), tool_label, if available { OK } else { ERROR });
     }
@@ -1588,8 +1593,10 @@ impl App for TigerCode {
     }
 
     fn title(&self) -> String {
-        let doc = self.active_doc().map(|doc| doc.title()).unwrap_or_else(|| String::from("Tiger Code"));
-        format!("Tiger Code - {doc}")
+        match self.active_doc() {
+            Some(doc) => format!("{} — Code", doc.title()),
+            None => String::from("Code"),
+        }
     }
 
     fn tick_interval_ms(&self) -> Option<u64> {

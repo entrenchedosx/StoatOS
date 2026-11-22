@@ -110,14 +110,14 @@ fn scenario(guest: &mut crate::smoke::Guest, shots: &std::path::Path, report: &m
     let mark = d.mark();
     d.type_line(&format!("launch {ID}"))?;
     d.expect("the installed application starts", mark, "wm: open window");
-    d.expect("Tiger Notes opens the packaged document", mark, &format!("notes: opened {INSTALLED}/share/typography.txt"));
+    d.expect("Notes opens the packaged document", mark, &format!("notes: opened {INSTALLED}/share/typography.txt"));
     d.expect("the shaped engine loads the package's own font faces", mark, "notes: shaped text engine: FreeType");
     d.expect("the document is laid out with Unicode bidi", mark, "notes: bidi row: base=1");
     std::thread::sleep(Duration::from_millis(800));
     let notes = d.shot("p02-installed-notes")?;
     let changed = desktop.diff_pixels(&notes);
     d.report.check("the shaped Notes window is drawn on the real framebuffer", changed > 50_000, format!("{changed} pixels changed"));
-    let notes_window = crate::scenario02::latest_window(&d.guest.log(), "Tiger Notes").ok_or("no Tiger Notes window")?;
+    let notes_window = crate::scenario02::latest_window(&d.guest.log(), "Notes").ok_or("no Notes window")?;
 
     // 3. Editing: the caret is placed with a click, the typed text is shaped,
     //    undo/redo go through the document history, and Ctrl+S writes the file
@@ -153,7 +153,7 @@ fn scenario(guest: &mut crate::smoke::Guest, shots: &std::path::Path, report: &m
     d.report.check("a restart sees the data saved before it", reopened == saved, format!("saved {saved} bytes, reopened {reopened}"));
     std::thread::sleep(Duration::from_millis(600));
     d.shot("p04-restarted")?;
-    let second = crate::scenario02::latest_window(&d.guest.log(), "Tiger Notes").ok_or("the restarted application has no window")?;
+    let second = crate::scenario02::latest_window(&d.guest.log(), "Notes").ok_or("the restarted application has no window")?;
     focus(&mut d, second)?;
     let mark = d.mark();
     d.qmp.send_key(&["alt", "f4"], 40)?;

@@ -78,7 +78,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     // Real windows over the scene: the window glass now refracts the groups.
     super_d(&mut d)?;
     crate::scenario02::focus(&mut d, terminal)?;
-    let files = crate::scenario08::open_app(&mut d, terminal, "open files", "Tiger Files")?;
+    let files = crate::scenario08::open_app(&mut d, terminal, "open files", "Files")?;
     settle(900);
     d.drag_window_to(files, 96, 220)?;
     settle(700);
@@ -108,7 +108,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     settle(800);
     d.shot("glasslab-04-dragged-over-glass")?;
 
-    let calculator = crate::scenario08::open_app(&mut d, terminal, "open calculator", "Tiger Calculator")?;
+    let calculator = crate::scenario08::open_app(&mut d, terminal, "open calculator", "Calculator")?;
     settle(700);
     d.drag_window_to(calculator, 900, 170)?;
     settle(700);
