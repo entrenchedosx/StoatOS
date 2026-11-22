@@ -27,6 +27,7 @@ use x86_64::{
     structures::paging::PhysFrame,
 };
 
+mod debug;
 mod event;
 mod filelock;
 mod ksched;
@@ -127,6 +128,9 @@ fn setup_tls(space: &mut AddressSpace, template: Option<&TlsTemplate>, slot: usi
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Runnable,
+    /// A traced child stopped for its debugger. It is not schedulable until
+    /// TRACE_CONTINUE or TRACE_STEP clears the stop.
+    DebugStop,
     Sleeping(u64),
     Waiting(u64),
     GuiWait(u64),
@@ -255,6 +259,10 @@ struct Task {
     /// delivered instead, the return path must move past the instruction and
     /// report EINTR.
     restart_syscall: bool,
+    /// Present only on the leader of a child started by TRACE_SPAWN. It names
+    /// the one process allowed to inspect this address space and owns the
+    /// software-breakpoint bytes the kernel put into its text pages.
+    trace: Option<debug::Trace>,
 }
 
 #[derive(Clone)]
@@ -317,6 +325,7 @@ impl Task {
             sandbox: None,
             sandbox_slot: None,
             restart_syscall: false,
+            trace: None,
         }
     }
 }
@@ -364,6 +373,8 @@ pub(crate) struct SpawnOptions {
     /// workload sets this until general application/driver concurrency is
     /// audited; every other user process stays with the desktop on CPU 0.
     pub unpinned: bool,
+    /// Start the child stopped for the tracer that called TRACE_SPAWN.
+    pub trace: bool,
 }
 
 pub(crate) const DEFAULT_CWD: &str = "/home/tiger";
@@ -380,6 +391,7 @@ impl SpawnOptions {
             fds: Vec::new(),
             console_defaults: true,
             unpinned: false,
+            trace: false,
         }
     }
 }
@@ -1087,6 +1099,7 @@ impl Scheduler {
         let (tls, fs_base) = (image.tls, image.fs_base);
         let tls_template = image.tls_template;
         let table = self.build_fd_table(&options)?;
+        let traced = options.trace;
         let pid = self.next_pid;
         self.next_pid = self.next_pid.checked_add(1).ok_or("PID exhausted")?;
         // PID and TID are separate namespaces. A leader keeps tid == pid when
@@ -1102,7 +1115,7 @@ impl Scheduler {
             name: name.to_string(),
             user: true,
             leader: true,
-            state: State::Runnable,
+            state: if traced { State::DebugStop } else { State::Runnable },
             frame: Some(TrapFrame::user(entry, initial_rsp)),
             fx: FxState::clean(),
             space: Some(space),
@@ -1143,7 +1156,7 @@ impl Scheduler {
             // kernel sets `unpinned` only for trusted acceptance images or for
             // children of an already-unpinned acceptance process; a filename
             // chosen by a user cannot change this policy.
-            pinned_cpu: if options.unpinned { None } else { Some(0) },
+            pinned_cpu: if options.unpinned && !traced { None } else { Some(0) },
             thread_slots: 1,
             live_threads: 1,
             tls_template,
@@ -1154,14 +1167,18 @@ impl Scheduler {
             sandbox: None,
             sandbox_slot: None,
             restart_syscall: false,
+            trace: traced.then(|| debug::Trace::new(parent, entry)),
         };
         crate::log::info!(
             "process",
-            "spawn pid={pid} parent={parent} {name} entry={:#x} cr3={:#x} tp={:#x}",
+            "spawn pid={pid} parent={parent} {name} entry={:#x} cr3={:#x} tp={:#x} traced={traced}",
             entry,
             task.space.as_ref().unwrap().root(),
             fs_base
         );
+        if traced {
+            crate::log::info!("trace", "initial stop pid={pid} entry={entry:#x} tracer={parent}");
+        }
         if let Some(i) = slot {
             self.tasks[i] = task;
         } else {
@@ -1320,6 +1337,7 @@ impl Scheduler {
             sandbox: self.tasks[parent].sandbox.clone(),
             sandbox_slot: tree_slot.map(|slot| slot.commit()),
             restart_syscall: false,
+            trace: None,
         };
         let index = match slot {
             Some(index) => {
@@ -1710,7 +1728,16 @@ impl Scheduler {
                 first_wait4.get_or_insert(index);
             });
         }
-        let preferred = first_waiter.or(first_wait4);
+        // A debugger blocked in TRACE_WAIT re-executes the call so it can
+        // build the stop or exit record from the task state.
+        let mut trace_waiter = None;
+        self.waiters.wake_all(debug::TRACE_EVENT_BASE + pid, |waiter| {
+            if let Some(task) = tasks.get_mut(waiter as usize) {
+                task.state = State::Runnable;
+                trace_waiter.get_or_insert(waiter as usize);
+            }
+        });
+        let preferred = first_waiter.or(first_wait4).or(trace_waiter);
         if let Some(index) = preferred
             && self.tasks[index].state == State::Runnable
         {
@@ -1721,7 +1748,10 @@ impl Scheduler {
                 child.parent = 0;
             }
         }
-        if autoreap {
+        // A traced child has its own status collector: TRACE_WAIT. It must not
+        // disappear because the debugger ignored SIGCHLD or is not blocked in
+        // WAIT4 at this instant.
+        if autoreap && self.tasks[leader].trace.is_none() {
             // POSIX: a child whose parent has SIGCHLD set to SIG_IGN is reaped
             // automatically. Without this every such child stayed a zombie
             // holding a task-table entry for the parent's whole lifetime, so a
@@ -1733,6 +1763,10 @@ impl Scheduler {
         if parent != 0 {
             signal::queue_child_exit(self, parent);
         }
+        // If the exiting process was a debugger, no traced child may survive it
+        // stopped or running. This is the EXITKILL rule: authority over a trace
+        // ends with the process that was granted it.
+        self.trace_orphans(pid);
     }
 
     /// Ends one thread. The last thread finalizes the process; a non-leader can
@@ -2032,8 +2066,7 @@ pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
 /// never changes the CPU placement: the child is pinned to CPU 0 like every
 /// other ordinary process.
 pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) -> Result<u64, &'static str> {
-    let mut options =
-        SpawnOptions { argv, env, cwd: cwd.to_string(), interp: None, fds: Vec::new(), console_defaults: true, unpinned: false };
+        let mut options = SpawnOptions { argv, env, cwd: cwd.to_string(), interp: None, fds: Vec::new(), console_defaults: true, unpinned: false, trace: false };
     let program = resolve_program(path, &options.argv).map_err(loader_text)?;
     if let Some(argv) = program.argv {
         options.argv = argv;
@@ -2070,7 +2103,7 @@ pub fn spawn_installed(id: &str) -> Result<u64, String> {
 }
 
 /// The signed package that carries Tiger Code when it is not part of the
-/// product initramfs. The 289 KiB editor is deliberately kept out of the
+/// product initramfs. The 298 KiB editor is deliberately kept out of the
 /// 128 MiB boot image; installing it into `/home` makes it available without
 /// spending the constrained boot-module budget.
 pub const TIGER_CODE_PACKAGE: &str = "org.tigeros.tigercode";
@@ -2348,6 +2381,17 @@ pub fn fault(frame: &mut TrapFrame) {
             return;
         }
         _ => {}
+    }
+    // A traced child does not take the signal path: its debugger sees the real
+    // vector, RIP and fault address first. Lazy commitment above already
+    // returned, so a normal demand page never becomes a debug event.
+    match s.trace_fault(i, frame, cr2) {
+        Some(true) => {
+            s.switch(frame, false);
+            return;
+        }
+        Some(false) => return,
+        None => {}
     }
     // A handler installed for the hardware exception gets a chance to repair
     // the fault; without one the ABI 1.x status (128 + CPU vector) is kept.
@@ -2861,6 +2905,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     let (e, f) = (frame.r8, frame.r9);
     let mut reschedule = false;
     let mut flow = posix::Flow::default();
+    let caller_pid = s.tasks[leader].pid;
     let result: Result<i64, i64> = (|| {
         match frame.rax {
             0 => Ok(1),
@@ -2885,6 +2930,17 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             // per-CPU scheduler state, not a firmware CPU count.
             118 => Ok(crate::arch::smp::cpu_index() as i64),
             123 => mremap_call(&mut s, leader, a, b, c, d, e),
+            // ABI 1.20: debugging is limited to a child this process started
+            // with TRACE_SPAWN. The trace record, not a global table, grants
+            // every operation.
+            128 => posix::trace_spawn(&mut s, i, leader, [a, b, c, d]),
+            129 => s.trace_wait(i, caller_pid, a, b, c, &mut flow),
+            130 => s.trace_resume(caller_pid, a, false, b),
+            131 => s.trace_resume(caller_pid, a, true, 0),
+            132 => s.trace_regs(caller_pid, a, b, c),
+            133 => s.trace_read_mem(caller_pid, a, b, c, d),
+            134 => s.trace_break(caller_pid, a, b, c),
+            135 => s.trace_kill(caller_pid, a),
             // ABI 1.16 audio: the mixer state, writing samples, and the
             // volume/mute control the panel also drives.
             120 => audio_info_call(&s, a, b),
@@ -3105,7 +3161,12 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     let mut header = [0u8; 12];
                     s.tasks[leader].space.as_ref().unwrap().copy_in(a, &mut header).map_err(|_| -14i64)?;
                     let kind = u32::from_le_bytes(header[8..12].try_into().unwrap());
-                    if kind as usize >= crate::apps::AppKind::ALL.len() || s.tasks[leader].app_kind.is_some_and(|identity| identity != kind)
+                    // Identity 11 is the stable ordinary Ring 3 client. It is
+                    // deliberately absent from ALL (no launcher entry), so it
+                    // needs its own bound check here.
+                    let external = kind == tiger_protocol::app_kind::EXTERNAL;
+                    if (!external && kind as usize >= crate::apps::AppKind::ALL.len())
+                        || s.tasks[leader].app_kind.is_some_and(|identity| identity != kind)
                     {
                         return Err(-13);
                     }

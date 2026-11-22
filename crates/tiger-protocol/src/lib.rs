@@ -61,6 +61,10 @@ pub mod app_kind {
     pub const CALCULATOR: u32 = 8;
     pub const HELP: u32 = 9;
     pub const CODE: u32 = 10;
+    /// Stable identity for an ordinary Ring 3 client application. It is not in
+    /// the kernel's launcher list; it only tells the window manager to use the
+    /// client's own title rather than a built-in application label.
+    pub const EXTERNAL: u32 = 11;
 }
 
 /// Privileges of a process, fixed by the kernel when it is created.

@@ -5,7 +5,8 @@ C library, startup objects, headers and documentation. Tiger Code is the
 system's native Ring 3 code editor. Together they make the loop
 
 ```
-Tiger Code -> save -> installed cc (Ring 3) -> static ELF -> run -> output
+Tiger Code -> save -> tigerbuild (Tigerfile) -> cc objects -> link -> run
+                                                          -> tigerdbg
 ```
 
 work on an ordinary installed TigerOS system. The host cross-builds the
@@ -44,6 +45,8 @@ The package installs under:
 /home/tiger/Applications/org.tigeros.tigerdev/
     bin/cc          driver with the SDK search paths
     bin/tcc         TinyCC 0.9.27
+    bin/tigerbuild  TigerOS-native project builder (Tigerfile, not GNU Make)
+    bin/tigerdbg    Ring 3 instruction-level debugger for a traced child
     include/        TigerOS public headers, including tiger/gui.h
     lib/libc.a      C library and math
     lib/libm.a      math archive (contents are also in libc.a)
@@ -79,7 +82,7 @@ Tiger Code is installed by `org.tigeros.tigercode` as
 Ring 3 process launched by the desktop with no extra capabilities. It reuses
 TigerOS's monospaced font, surface and event infrastructure. It is not a kernel
 app and cannot create windows or edit files on another process's behalf.
-Packaging it keeps the 289 KiB editor out of the 128 MiB product initramfs;
+Packaging it keeps the 298 KiB editor out of the 128 MiB product initramfs;
 `open code` reports that the package is required if it is not installed.
 
 | Action | Key |
@@ -90,6 +93,8 @@ Packaging it keeps the 289 KiB editor out of the 128 MiB product initramfs;
 | Save As | Ctrl+Shift+S |
 | Close tab | Ctrl+W |
 | Build | Ctrl+B |
+| Rebuild (clean, then build) | Ctrl+Shift+B |
+| Clean build products | Ctrl+Shift+K |
 | Run | Ctrl+R |
 | Stop build/program | Ctrl+. |
 | Undo / redo | Ctrl+Z / Ctrl+Y |
@@ -108,11 +113,31 @@ project sidebar. Settings (last project directory) are stored in
 
 ### Build model
 
-Build compiles every `*.c` file in the active document's directory into one
-executable named after that directory. For example, saving
-`/home/tiger/Projects/calc/main.c` and `add.c` and pressing Ctrl+B produces
-`/home/tiger/Projects/calc/calc`. There is no project file, plugin system or
-per-file build configuration yet.
+If the active document's directory contains a `Tigerfile`, Build invokes the
+installed `tigerbuild` on that project: it compiles each listed source to a
+real object in `build/obj/`, then links the objects into the `output` path.
+`include`, `cflags`, `ldflags`, `headers` and `runargs` are supported. Header
+content and compiler flags are part of the incremental hash, so a changed
+header rebuilds conservatively; a failed compile never records a current
+object. A `-g` in `cflags` is also passed to the link, because TinyCC strips
+executables unless the link is asked for debug symbols; the builder reports
+`symbols=N main=yes|no` so a debug target's state is visible. Clean and Rebuild
+are explicit actions, not hidden side effects.
+
+A minimal project is:
+
+```
+# TigerOS project manifest, not GNU Make
+output build/calc
+sources main.c add.c
+include include
+cflags -g
+```
+
+Without a Tigerfile, the editor retains the Phase 38 fallback: every `*.c` in
+the active document's directory is compiled into one executable named after
+that directory. That fallback is convenient for small experiments, not a
+substitute for the project builder.
 
 Before building, modified documents are saved. The build runs the installed
 `cc` as an ordinary child process with a captured stdout/stderr pipe. Its
@@ -124,6 +149,16 @@ shows the program's stdout/stderr and its real exit status.
 If TigerDev is not installed, a build reports `BUILD FAILED no-compiler` and
 does not pretend to compile. Reinstalling the package restores the loop; user
 sources are untouched by install, update and uninstall.
+
+### TigerDbg
+
+`tigerdbg PROGRAM [args...]` starts a child only through `TRACE_SPAWN`; there is
+no attach to an unrelated process. It implements `run`, `break NAME|0xADDR`,
+`clear NAME|0xADDR`, `continue`, `stepi`, `registers`, `backtrace`,
+`memory 0xADDR [len]` and `quit`. Function names come from the ELF `.symtab`;
+TinyCC emits symbols but no DWARF, so there are no source-line breakpoints or
+local-variable claims. Backtrace is explicitly a frame-pointer walk. Stripped
+programs accept address breakpoints only; the debugger says so.
 
 ## C graphical SDK
 
@@ -179,11 +214,13 @@ button (the program observes `tg_should_close` or a `TG_EVENT_CLOSE` after
   build workload do not fit the product boot contract. That configuration is
   labelled as a developer/validation image, not as the 128 MiB product
   requirement.
-* C GUI windows are attached with the existing `About` window identity (there
-  is no dedicated guest-window kind yet), so the focused-window label can read
-  "Tiger About" while a C program's own window is active. The window title,
-  pixels and events are the program's own; this is a cosmetic identity limit.
-* There is no debugger, breakpoint API, DWARF consumer or language server.
+* C GUI windows use the stable ordinary-client identity 11. The kernel accepts
+  that identity even though it is intentionally absent from the launcher list,
+  and the window manager labels the window with the C program's own title.
+* There is no DWARF consumer, source-line debugger, local-variable inspection,
+  GDB protocol or language server. TigerDbg is instruction-level and uses ELF
+  function symbols plus address breakpoints; frame-pointer backtraces are
+  explicitly limited to unoptimised code that keeps `rbp`.
 
 ## Verified acceptance
 

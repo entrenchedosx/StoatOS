@@ -180,7 +180,15 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
             create.validate().map_err(|_| EINVAL)?;
             let (width, height) = (create.width, create.height);
             let bytes = dimensions(width, height)?;
-            let kind = *AppKind::ALL.get(create.kind as usize).ok_or(EINVAL)?;
+            // Kind 11 is the stable "ordinary Ring 3 client" identity. It is
+            // resolved before the launcher list because the security/installer
+            // editions use index 11 for their kernel-hosted application, and a
+            // client must never borrow another window's identity there.
+            let kind = if create.kind == tiger_protocol::app_kind::EXTERNAL {
+                AppKind::External
+            } else {
+                *AppKind::ALL.get(create.kind as usize).ok_or(EINVAL)?
+            };
             let title = create.title().map_err(|_| EINVAL)?;
             let title = String::from(if title.is_empty() { kind.name() } else { title });
             let mut server = SERVER.lock();
@@ -449,8 +457,11 @@ fn remove(server: &mut Server, handle: u64) -> Option<crate::memory::shared::Run
 pub fn owner_exit_with_status(pid: u64, status: i64, app_kind: Option<u32>) {
     let mut server = SERVER.lock();
     if status != 0 && status != 137 {
-        let window = server.windows.iter().find(|w| w.owner == pid).map(|w| (w.kind.name(), true));
+        let window = server.windows.iter().find(|w| w.owner == pid).map(|w| {
+            (String::from(if w.kind == AppKind::External { w.title.as_str() } else { w.kind.name() }), true)
+        });
         let launched = app_kind.and_then(|kind| AppKind::ALL.get(kind as usize)).map(|kind| (kind.name(), false));
+        let launched = launched.map(|(name, reported)| (String::from(name), reported));
         match window.or(launched) {
             Some((name, true)) => push_notice(&mut server, "Application stopped", &format!("{name} exited with status {status}.")),
             Some((name, false)) => push_notice(&mut server, "Application could not start", &format!("{name} exited with status {status}.")),

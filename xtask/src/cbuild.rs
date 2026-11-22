@@ -844,6 +844,17 @@ pub struct LinkSpec<'a> {
 
 /// Links a static ELF and verifies it, returning its path.
 pub fn link(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>) -> Result<PathBuf> {
+    link_inner(toolchain, libc, spec, true)
+}
+
+/// Links a static ELF with its `.symtab` intact. Only debugging acceptance
+/// images use this: product executables stay stripped, while a target that a
+/// guest debugger must name by function keeps the symbols TinyCC emits.
+pub fn link_unstripped(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>) -> Result<PathBuf> {
+    link_inner(toolchain, libc, spec, false)
+}
+
+fn link_inner(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>, strip: bool) -> Result<PathBuf> {
     let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
     std::fs::create_dir_all(output.parent().expect("output directory"))?;
     let mut cmd = Command::new(&toolchain.lld);
@@ -853,10 +864,13 @@ pub fn link(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>) -> Result<P
     // with the headers outside every segment silently broke exceptions.
     cmd.args(["--image-base=0x400000", "-e", "_start"])
         .args(["-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro", "--no-dynamic-linker", "--build-id=none"])
-        .args(["--gc-sections", "-static", "-s", "--eh-frame-hdr"])
+        .args(["--gc-sections", "-static", "--eh-frame-hdr"])
         .arg("-z")
-        .arg(format!("stack-size={}", spec.stack_kib * 1024))
-        .arg("-o")
+        .arg(format!("stack-size={}", spec.stack_kib * 1024));
+    if strip {
+        cmd.arg("-s");
+    }
+    cmd.arg("-o")
         .arg(&output)
         .arg(&libc.crt0)
         .args(spec.objects);
@@ -1373,6 +1387,33 @@ pub fn build_programs(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String,
 /// programs should not pack every program into its boot image.
 pub fn build_named(toolchain: &Toolchain, libc: &Libc, names: &[&str]) -> Result<Vec<(String, PathBuf)>> {
     build_programs_where(toolchain, libc, |name| names.contains(&name))
+}
+
+/// Builds the developer tools that ship inside TigerDev rather than the product
+/// initramfs: `tigerdbg` and `tigerbuild`. They live in `userland/devtools` so
+/// the ordinary `/bin` program scan and the 128 MiB boot budget never see them.
+pub fn build_devtools(toolchain: &Toolchain, libc: &Libc) -> Result<Vec<(String, PathBuf)>> {
+    let directory = util::repo_root().join("userland/devtools");
+    let objects = output_dir().join("devtools");
+    std::fs::create_dir_all(&objects)?;
+    let mut built = Vec::new();
+    for name in ["tigerdbg", "tigerbuild"] {
+        let source = directory.join(format!("{name}.c"));
+        let object = objects.join(format!("{name}.o"));
+        compile(
+            toolchain,
+            &Compile {
+                source: &source,
+                object: &object,
+                include_dirs: &[directory.clone(), util::repo_root().join("userland/programs")],
+                defines: &[],
+                strict: true,
+            },
+        )?;
+        let elf = link(toolchain, libc, &LinkSpec { name, objects: &[object], stack_kib: 256 })?;
+        built.push((name.to_string(), elf));
+    }
+    Ok(built)
 }
 
 fn build_programs_where(toolchain: &Toolchain, libc: &Libc, wanted: impl Fn(&str) -> bool) -> Result<Vec<(String, PathBuf)>> {

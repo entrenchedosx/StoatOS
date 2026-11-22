@@ -19,6 +19,12 @@ __BEGIN_DECLS
 pid_t tiger_spawnv(const char *path, char *const argv[], char *const envp[], const char *cwd, const struct tiger_fd_map *map,
                    size_t map_count);
 
+/* Starts a child stopped for the calling process (ABI 1.20). The child has
+ * executed no instruction; the caller is the only process permitted to inspect
+ * it and must use TIGER_SYS_TRACE_* in <tiger/debug.h>. Returns the child's pid,
+ * or -1 with errno. There is no attach to an unrelated process. */
+pid_t tiger_trace_spawn(const char *path, char *const argv[], char *const envp[], const char *cwd);
+
 /* Spawns `path` as a kernel-restricted content process (ABI 1.13). The child
  * may read and write only inside `root` (an absolute directory below /home or
  * /tmp), may read a small /sys allowlist, holds no launcher capabilities, cannot

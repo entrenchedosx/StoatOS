@@ -26,6 +26,7 @@ use tiger_gfx::trig::cos_q10;
 use tiger_util::datetime::{DateTime, MONTH_NAMES};
 use tiger_util::dockpins::PinRecord;
 
+use crate::apps::AppKind;
 use crate::ui::glass::{self, Material, Touch};
 use crate::ui::icons;
 use crate::ui::theme::{Fonts, Theme, palette};
@@ -611,7 +612,7 @@ impl Taskbar {
         let context = state
             .focused
             .and_then(|id| state.windows.iter().find(|w| w.id == id && !w.is_minimized()))
-            .map_or("Desktop", |w| w.kind.name());
+            .map_or("Desktop", |w| if w.kind == AppKind::External { w.title.as_str() } else { w.kind.name() });
         c.draw_text_in(Fonts::SMALL, Rect::new(142, 0, 240, PANEL_HEIGHT), Align::Left, context, palette::TEXT_DIM);
         let text = match state.wall_clock {
             Some(now) => {

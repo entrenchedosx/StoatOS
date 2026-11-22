@@ -23,7 +23,7 @@ pub const UPDATE_VERSION: &str = "1.0.1";
 /// compiler itself; the editor is Tiger Code, a separate signed application.
 pub const EXECUTABLE: &str = "bin/cc";
 
-/// Tiger Code ships as its own signed package so the 289 KiB editor is not in
+/// Tiger Code ships as its own signed package so the 298 KiB editor is not in
 /// the 128 MiB product initramfs, where it would exceed the measured Limine
 /// boot-module budget. Installing it into `/home` keeps it persistent and lets
 /// the desktop launch it through the ordinary installed-application path.
@@ -105,11 +105,21 @@ fn sdk_readme() -> Vec<u8> {
     text.push_str("Installed at /home/tiger/Applications/org.tigeros.tigerdev.\n\n");
     text.push_str("  bin/cc      driver: TinyCC with the SDK search paths\n");
     text.push_str("  bin/tcc     the compiler itself\n");
+    text.push_str("  bin/tigerdbg    instruction-level debugger for a traced child\n");
+    text.push_str("  bin/tigerbuild  incremental Tigerfile project builder\n");
     text.push_str("  include/    TigerOS public C headers\n");
     text.push_str("  lib/        libc.a, libm.a, libtcc1.a, crt1.o, crti.o, crtn.o\n");
     text.push_str("  lib/tcc/    TinyCC's own headers\n\n");
-    text.push_str("From Tiger Code: Ctrl+B builds every .c file in the active\n");
-    text.push_str("document's directory and Ctrl+R runs the result.\n\n");
+    text.push_str("Tiger Code: Ctrl+B builds the active project (Tigerfile when\n");
+    text.push_str("present, otherwise every .c file in the document's directory)\n");
+    text.push_str("and Ctrl+R runs the result.\n\n");
+    text.push_str("Tigerdbg (replace PROG with the compiled ELF):\n\n");
+    text.push_str("  tigerdbg PROG\n");
+    text.push_str("  (tdbg) break main\n");
+    text.push_str("  (tdbg) run\n");
+    text.push_str("  (tdbg) continue\n\n");
+    text.push_str("Tigerbuild (a Tigerfile lives in the project directory):\n\n");
+    text.push_str("  tigerbuild build\n  tigerbuild run\n\n");
     text.push_str("From Tiger Terminal (replace PATH with the project's main.c):\n\n");
     text.push_str("  /home/tiger/Applications/org.tigeros.tigerdev/bin/cc -o hello PATH\n");
     text.push_str("  ./hello\n\n");
@@ -127,9 +137,13 @@ pub fn build(release: bool) -> Result<Build> {
     let libc = cbuild::build_libc(&toolchain)?;
     let sdk = crate::tcc::build(&toolchain, &libc)?;
     let wrapper = cbuild::build_named(&toolchain, &libc, &["tccwrap"])?.into_iter().next().ok_or("the cc driver did not build")?;
+    let devtools = cbuild::build_devtools(&toolchain, &libc)?;
 
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     files.push((String::from("bin/cc"), std::fs::read(&wrapper.1)?));
+    for (name, path) in &devtools {
+        files.push((format!("bin/{name}"), std::fs::read(path)?));
+    }
     files.push((String::from("bin/tcc"), std::fs::read(&sdk.compiler)?));
     files.push((String::from("lib/libc.a"), std::fs::read(&sdk.libc)?));
     files.push((String::from("lib/libtcc1.a"), std::fs::read(&sdk.libtcc1)?));

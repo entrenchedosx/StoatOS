@@ -9,6 +9,7 @@ pub mod about;
 pub mod browser;
 pub mod calculator;
 pub mod code_host;
+pub mod external;
 pub mod files;
 pub mod help;
 pub mod installer;
@@ -50,6 +51,11 @@ pub enum AppKind {
     Calculator,
     Help,
     Code,
+    /// A Ring 3 client that is not one of the desktop's built-in applications.
+    /// Its stable protocol index is 11; it is deliberately absent from `ALL`,
+    /// so no launcher or desktop icon can create it, and the window manager
+    /// uses the client's title instead of a built-in application name.
+    External,
     /// The installed security collection. Kernel-hosted like the OS installer
     /// because it reads the application registry and starts registered
     /// executables; it grants no privilege and the tools run in Ring 3. Only the
@@ -128,6 +134,7 @@ impl AppKind {
             Self::Calculator => "Tiger Calculator",
             Self::Help => "Tiger Help",
             Self::Code => "Tiger Code",
+            Self::External => "Application",
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Tiger Security Tools",
             #[cfg(feature = "installer-target")]
@@ -149,6 +156,8 @@ impl AppKind {
             Self::Calculator => "tiger-calculator",
             Self::Help => "tiger-help",
             Self::Code => "tiger-code",
+            // Never spawned: a Ring 3 client owns its own GUID window.
+            Self::External => "",
             // Never spawned: the window is hosted by the kernel.
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "tiger-security-tools",
@@ -172,6 +181,7 @@ impl AppKind {
             Self::Calculator => "Arithmetic with parentheses",
             Self::Help => "Shortcuts, guides and troubleshooting",
             Self::Code => "C editor, build and run",
+            Self::External => "Ring 3 client application",
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Installed security utilities",
             #[cfg(feature = "installer-target")]
@@ -192,6 +202,7 @@ impl AppKind {
             Self::Calculator => AppIcon::Calculator,
             Self::Help => AppIcon::Help,
             Self::Code => AppIcon::Notes,
+            Self::External => AppIcon::Package,
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => AppIcon::Package,
             #[cfg(feature = "installer-target")]
@@ -213,6 +224,7 @@ impl AppKind {
             Self::Calculator => Size::new(330, 470),
             Self::Help => Size::new(860, 520),
             Self::Code => Size::new(960, 620),
+            Self::External => Size::new(640, 480),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Size::new(760, 480),
             #[cfg(feature = "installer-target")]
@@ -234,6 +246,7 @@ impl AppKind {
             Self::Calculator => Size::new(280, 380),
             Self::Help => Size::new(560, 320),
             Self::Code => Size::new(560, 360),
+            Self::External => Size::new(320, 240),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Size::new(560, 360),
             #[cfg(feature = "installer-target")]
@@ -255,6 +268,7 @@ impl AppKind {
             Self::Calculator => Box::new(calculator::Calculator::new(arg)),
             Self::Help => Box::new(help::Help::new(arg)),
             Self::Code => Box::new(code_host::CodeHost::new()),
+            Self::External => Box::new(external::ExternalHost::new()),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Box::new(security_tools::SecurityTools::new()),
             #[cfg(feature = "installer-target")]

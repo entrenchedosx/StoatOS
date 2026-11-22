@@ -1510,6 +1510,106 @@ impl AddressSpace {
         self.copy(addr, data.as_ptr().cast_mut(), data.len(), true)
     }
 
+    /// Resolves one page for a debugger read or write without committing a lazy
+    /// page and without changing its protection. `execute` selects the stricter
+    /// rule used for software breakpoints: the page must belong to an executable
+    /// VMA. Every page reached here is present and marked user, so the tracer can
+    /// never name a kernel address.
+    fn debug_page(&self, page: u64, execute: bool) -> Result<u64, &'static str> {
+        if page < USER_START || page >= USER_END {
+            return Err("debug address is outside user space");
+        }
+        let index = self.vma_index(page).ok_or("debug address is not mapped")?;
+        let vma = self.vmas[index];
+        if !vma.prot.read || execute && !vma.prot.execute {
+            return Err("debug address is not accessible");
+        }
+        let entry = Self::existing_leaf(self.root, page).ok_or("debug address is not present")?;
+        // SAFETY: the entry belongs to this live address space.
+        let value = unsafe { entry.read() };
+        if value & PRESENT == 0 || value & USER == 0 {
+            return Err("debug address is not present");
+        }
+        Ok(value & ADDRESS)
+    }
+
+    /// Copies memory out of another process for its authorized tracer. Lazy
+    /// pages are refused rather than committed: inspection must not change the
+    /// target's memory map as a side effect.
+    pub fn debug_peek(&self, addr: u64, out: &mut [u8]) -> Result<(), &'static str> {
+        let Some(end) = addr.checked_add(out.len() as u64) else { return Err("debug range overflow") };
+        if out.is_empty() {
+            return Ok(());
+        }
+        if addr < USER_START || end > USER_END {
+            return Err("debug range is outside user space");
+        }
+        let mut at = addr;
+        let mut written = 0usize;
+        while at < end {
+            let page = at & !(PAGE - 1);
+            let offset = at - page;
+            let phys = self.debug_page(page, false)?;
+            let take = out.len().min((PAGE - offset) as usize);
+            // SAFETY: the frame is present, owned by this address space and
+            // aliased through the direct map; the complete range was checked.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    phys_to_virt(PhysAddr::new(phys + offset)).as_ptr::<u8>(),
+                    out[written..].as_mut_ptr(),
+                    take,
+                );
+            }
+            at += take as u64;
+            written += take;
+        }
+        Ok(())
+    }
+
+    /// Writes debugger bytes into executable pages without making them writable
+    /// to the target. This exists only for a software breakpoint: the kernel
+    /// validates the whole range, confirms each page is present and executable,
+    /// and copies through the direct map. No page table permission changes.
+    pub fn debug_patch_code(&mut self, addr: u64, data: &[u8]) -> Result<(), &'static str> {
+        let Some(end) = addr.checked_add(data.len() as u64) else { return Err("debug range overflow") };
+        if data.is_empty() {
+            return Ok(());
+        }
+        if addr < USER_START || end > USER_END {
+            return Err("debug range is outside user space");
+        }
+        // Validate every page before writing a byte, so a refused range cannot
+        // leave a half-installed instruction.
+        let mut check = addr & !(PAGE - 1);
+        while check < end {
+            self.debug_page(check, true)?;
+            check += PAGE;
+        }
+        let mut at = addr;
+        let mut written = 0usize;
+        while at < end {
+            let page = at & !(PAGE - 1);
+            let offset = at - page;
+            let phys = self.debug_page(page, true)?;
+            let take = data.len().min((PAGE - offset) as usize);
+            // SAFETY: the frame is present, owned by this address space, and
+            // the whole range was validated as executable. The target cannot run
+            // concurrently with this call: the scheduler lock is held and a
+            // traced child is stopped.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data[written..].as_ptr(),
+                    phys_to_virt(PhysAddr::new(phys + offset)).as_mut_ptr::<u8>(),
+                    take,
+                );
+            }
+            at += take as u64;
+            written += take;
+        }
+        crate::arch::smp::mark_tlb_dirty();
+        Ok(())
+    }
+
     /// Physical address of `page` for a copy, committing a lazy page first.
     fn ensure_page(&self, page: u64, write: bool) -> Result<u64, &'static str> {
         let Some(index) = self.vma_index(page) else { return Err("invalid user buffer") };
