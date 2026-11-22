@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::image;
 use crate::qemu::Qmp;
+use crate::scenario::{Driver, find_window, parse_layout};
 use crate::smoke::{self, Guest, Report};
 use crate::util::{self, Result, err};
 
@@ -27,13 +28,19 @@ const FIXTURES: &[(&str, &str)] = &[
     ("reloc.exe", "ff5dbe99590e954a5f2bc1fecc651a07edf761dfd32a86e7f11838095d8ac0a1"),
     ("crash.exe", "b6f67177ba4057eb40cc4ec8786b946085aa8bfe4252d8ded894b284e7608015"),
     ("helper.dll", "274c44a47b23e928cc363da39c158a0b82e2ba62ebc05c963e04230b84ab2d1a"),
-    ("dlltest.exe", "1a004eae1c70bf564f20b139ebef08258aac6f1a95b14b46841261c78ecf9fd1"),
+    ("dlltest.exe", "34fb4214a589540c73e20fded1131c8d74c9533ad0b81421ecbb322a1a665788"),
+    ("invalid.exe", "1f570f3f5ba7277bc46df7d95d8bf2c6b911092b669c75b2260585b58a013cbc"),
+    ("forward.dll", "fda55b1703b79f9bde1545cc61e1f4b80bf1f92dca6e776c05aa2d6942541d84"),
+    ("forwardtest.exe", "ded01475184d827f15a8dfa87913a140b79dc4abd8639e8f2594b590b260bed6"),
+    ("registry.exe", "bf6bbf61e6115872cda1768a37b768d5f196f3b7ce08c685bb619462163e7cd9"),
+    ("notepad-x64.exe", "7f2ebe9a4daa3817690a0f83a3980a4fd5d831674d7246630b68f9c93c9cda5d"),
     ("missing.exe", "7e2f2d7eb9e11118de27fc35b536f1798cb54596835398a3a569960fe659dfc3"),
     ("bad.exe", "cf7faa766959aa7ac70ce27c253eed8afa297505b56f07765d6df38d1d087e99"),
     ("bad-wx.exe", "59fb00081bf14c663069fa1ad315e1e3a4f7277fc768cae0f3abafe60df578b7"),
     ("bad-overlap.exe", "1c6226a22c48bdeb6e2834f2fb1c47e98797c63540505ead84c97fbf306437eb"),
     ("bad-import.exe", "814db98ef3c029fbaa8bc4024eba71d6aaaf09d123de3d7e40ff87abb510da70"),
     ("bad-reloc.exe", "93cd70ef9db44dd2c153adf9a9c4928611a136af80193e90c797d247aded9c1f"),
+    ("gui.exe", "30363237488ce06d9ddebad06526fb1fedb69d5305ad4dd59d33df381601f5a3"),
 ];
 
 fn evidence_dir() -> PathBuf {
@@ -190,6 +197,30 @@ pub fn run(opts: &Options) -> Result<()> {
         "terminal: ran 1 program(s): exit status 0",
     )?;
 
+    // 4b. Typed handles are not TigerOS file descriptors. A bogus Windows
+    // HANDLE and HMODULE must produce Win32 failure and the matching error.
+    run_expect(
+        &mut guest,
+        &mut qmp,
+        &mut report,
+        "invalid handles",
+        "tigerwin /opt/tigerwin/invalid.exe",
+        "terminal: output: invalid: invalid handles and modules rejected",
+        "terminal: ran 1 program(s): exit status 0",
+    )?;
+
+    // 5. A forwarded DLL export resolves through helper.dll loaded from the
+    // Windows image's directory, rather than being rejected.
+    run_expect(
+        &mut guest,
+        &mut qmp,
+        &mut report,
+        "forwarded export",
+        "tigerwin /opt/tigerwin/forwardtest.exe",
+        "terminal: output: forward sum=42",
+        "terminal: ran 1 program(s): exit status 0",
+    )?;
+
     // 5. A non-preferred image base forces base relocations before execution.
     run_expect(
         &mut guest,
@@ -198,6 +229,27 @@ pub fn run(opts: &Options) -> Result<()> {
         "reloc.exe",
         "tigerwin --image-base=0x150000000 /opt/tigerwin/reloc.exe",
         "terminal: output: relocation survived",
+        "terminal: ran 1 program(s): exit status 0",
+    )?;
+
+    // 5b. A user-scoped registry key is persisted by the compatibility layer,
+    // not by a native TigerOS configuration file exposed as a Windows key.
+    run_expect(
+        &mut guest,
+        &mut qmp,
+        &mut report,
+        "registry writes a user value",
+        "tigerwin /opt/tigerwin/registry.exe",
+        "terminal: output: registry: wrote hello",
+        "terminal: ran 1 program(s): exit status 0",
+    )?;
+    run_expect(
+        &mut guest,
+        &mut qmp,
+        &mut report,
+        "registry read-back across Windows processes",
+        "tigerwin /opt/tigerwin/registry.exe",
+        "terminal: output: registry: read hello via open",
         "terminal: ran 1 program(s): exit status 0",
     )?;
 
@@ -242,6 +294,19 @@ pub fn run(opts: &Options) -> Result<()> {
         "missing DLL is reported by name",
         mark,
         "tigerwin: /opt/tigerwin/missing.exe: missing DLL absent.dll",
+        Duration::from_secs(30),
+    );
+
+    // 8b. A real, independently developed MIT-licensed x64 GUI image. Its
+    // import table is parsed in full; Phase 40 stops at the first unsupported
+    // system DLL instead of pretending the application is compatible.
+    let mark = command(&mut guest, &mut qmp, "tigerwin /opt/tigerwin/notepad-x64.exe")?;
+    expect(
+        &mut guest,
+        &mut report,
+        "third-party GUI image is parsed and its missing API is reported",
+        mark,
+        "tigerwin: /opt/tigerwin/notepad-x64.exe: unresolved import KERNEL32.dll!MulDiv",
         Duration::from_secs(30),
     );
 
@@ -307,6 +372,69 @@ pub fn run(opts: &Options) -> Result<()> {
         "terminal: ran 1 program(s): exit status 0",
     )?;
 
+    // 9. A genuine GUI-subsystem PE32+ image. The window is created by the PE's
+    // own USER32 calls and painted by its GDI calls; QMP supplies real input.
+    std::fs::create_dir_all(evidence.join("screenshots"))?;
+    let mark = command(&mut guest, &mut qmp, "tigerwin /opt/tigerwin/gui.exe")?;
+    let opened = guest.wait_after(mark, "wm: open window", Duration::from_secs(30));
+    report.check(
+        "the Windows GUI image creates a TigerGlass window",
+        opened.is_ok(),
+        opened.err().map(|error| error.to_string()).unwrap_or_default(),
+    );
+    let window_id = find_window(&guest.log(), "TigerWin GUI");
+    report.check(
+        "the window carries the title requested by CreateWindowExW",
+        window_id.is_some(),
+        format!("window id: {window_id:?}"),
+    );
+    if let Some(window_id) = window_id {
+        let layout = parse_layout(&guest.log())?;
+        let mut d = Driver {
+            guest: &mut guest,
+            qmp,
+            layout,
+            shots: evidence.join("screenshots"),
+            report: &mut report,
+        };
+        std::thread::sleep(Duration::from_millis(700));
+        let painted = d.shot("p10-win32-gui-initial")?;
+        let (x, y, _, _) = d.frame(window_id)?;
+        let client_y = y + d.layout.title_h;
+        d.click_at((x + 120, client_y + 150))?;
+        std::thread::sleep(Duration::from_millis(600));
+        let clicked = d.shot("p10-win32-gui-click")?;
+        let changed = painted.diff_pixels(&clicked);
+        d.report.check(
+            "a real left click changes the PE's GDI output",
+            changed > 200,
+            format!("{changed} pixels changed"),
+        );
+        d.click_at((x + 120, client_y + 150))?;
+        d.qmp.type_text(" ")?;
+        std::thread::sleep(Duration::from_millis(600));
+        let keyed = d.shot("p10-win32-gui-key")?;
+        let key_changed = clicked.diff_pixels(&keyed);
+        d.report.check(
+            "a real space keypress changes the PE's GDI output",
+            key_changed > 50,
+            format!("{key_changed} pixels changed"),
+        );
+        let close = d.title_button(window_id, 0)?;
+        d.click_at(close)?;
+        let exited = d.guest.wait_after(mark, "terminal: ran 1 program(s): exit status 0", Duration::from_secs(30));
+        d.report.check(
+            "WM_CLOSE destroys the window and the PE exits cleanly",
+            exited.is_ok(),
+            exited.err().map(|error| error.to_string()).unwrap_or_default(),
+        );
+        d.qmp.quit();
+        let _ = d.guest.child.wait();
+    } else {
+        qmp.quit();
+        let _ = guest.child.wait();
+    }
+
     let log = guest.log();
     report.check(
         "no kernel exception or panic during PE execution",
@@ -318,8 +446,6 @@ pub fn run(opts: &Options) -> Result<()> {
         log.matches("terminal: foreground program started: tigerwin").count() >= 8,
         format!("{} TigerWin launches", log.matches("terminal: foreground program started: tigerwin").count()),
     );
-    qmp.quit();
-    let _ = guest.child.wait();
     std::fs::write(evidence.join("serial.log"), &log)?;
     finish(&evidence, &report)
 }

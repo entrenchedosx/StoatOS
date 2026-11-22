@@ -1,0 +1,3 @@
+LIBRARY forward
+EXPORTS
+    forward_sum=helper.helper_add @1

@@ -1,5 +1,5 @@
 /*
- * TigerWin: a native userspace loader for Windows x86-64 PE32+ console images.
+ * TigerWin: a native userspace loader for Windows x86-64 PE32+ images.
  *
  * TigerWin is an ordinary Ring 3 TigerOS ELF. It parses a PE image, maps its
  * sections into this process, applies base relocations, resolves imports from
@@ -9,10 +9,12 @@
  * kernel is involved.
  *
  * This is deliberately a compatibility subsystem, not Wine and not a Windows
- * VM. The supported surface is small and honest: console handles, a subset of
- * file APIs, heap/virtual memory, UTF-16 helpers and basic module lookup. PE
- * TLS, SEH/unwinding, COM, registry and GUI APIs are rejected or reported as
- * unsupported rather than stubbed with false success.
+ * VM. The supported surface is small and honest: console and GUI subsystem
+ * entry points, typed handles, file/heap/virtual memory, UTF-16 helpers, PE
+ * module loading with forwarding, a user registry store and a USER32/GDI32
+ * window subset presented by TigerGlass. PE TLS, SEH/unwinding, the C runtime,
+ * COM and broad kernel APIs are rejected or reported as unsupported rather
+ * than stubbed with false success.
  */
 
 #include <errno.h>
@@ -25,6 +27,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <tiger/gui.h>
 #include <unistd.h>
 
 #define WINAPI __attribute__((ms_abi))
@@ -32,6 +35,7 @@
 #define TW_MAX_IMAGE (512u * 1024u * 1024u)
 #define TW_MAX_MODULES 32
 #define TW_MAX_HANDLES 64
+#define TW_WINDOWS_ROOT "/home/tiger/.tigerwin/C"
 
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -55,6 +59,94 @@ typedef wchar16 *LPWCH;
 typedef char *LPSTR;
 typedef const char *LPCSTR;
 typedef DWORD *LPDWORD;
+typedef u64 WPARAM;
+typedef i64 LPARAM;
+typedef i64 LRESULT;
+typedef void *HWND;
+typedef void *HDC;
+typedef void *HKEY;
+typedef void *HBRUSH;
+typedef void *HPEN;
+typedef void *HGDIOBJ;
+typedef void *HINSTANCE;
+typedef void *HMENU;
+typedef u16 ATOM;
+typedef DWORD COLORREF;
+
+typedef struct rect {
+    i32 left;
+    i32 top;
+    i32 right;
+    i32 bottom;
+} RECT;
+
+typedef struct point {
+    i32 x;
+    i32 y;
+} POINT;
+
+typedef struct paint_struct {
+    HDC hdc;
+    BOOL fErase;
+    RECT rcPaint;
+    BOOL fRestore;
+    BOOL fIncUpdate;
+    u8 rgbReserved[32];
+} PAINTSTRUCT;
+
+typedef struct message {
+    HWND hwnd;
+    UINT message;
+    WPARAM wParam;
+    LPARAM lParam;
+    DWORD time;
+    POINT pt;
+} MSG;
+
+typedef LRESULT(WINAPI *WNDPROC)(HWND, UINT, WPARAM, LPARAM);
+
+typedef struct wndclass_ex {
+    UINT cbSize;
+    UINT style;
+    WNDPROC lpfnWndProc;
+    int cbClsExtra;
+    int cbWndExtra;
+    HINSTANCE hInstance;
+    void *hIcon;
+    void *hCursor;
+    HBRUSH hbrBackground;
+    LPCWSTR lpszMenuName;
+    LPCWSTR lpszClassName;
+    void *hIconSm;
+} WNDCLASSEXW;
+
+typedef struct wndclass_a {
+    UINT style;
+    WNDPROC lpfnWndProc;
+    int cbClsExtra;
+    int cbWndExtra;
+    HINSTANCE hInstance;
+    void *hIcon;
+    void *hCursor;
+    HBRUSH hbrBackground;
+    LPCSTR lpszMenuName;
+    LPCSTR lpszClassName;
+} WNDCLASSA;
+
+typedef struct wndclass_ex_a {
+    UINT cbSize;
+    UINT style;
+    WNDPROC lpfnWndProc;
+    int cbClsExtra;
+    int cbWndExtra;
+    HINSTANCE hInstance;
+    void *hIcon;
+    void *hCursor;
+    HBRUSH hbrBackground;
+    LPCSTR lpszMenuName;
+    LPCSTR lpszClassName;
+    void *hIconSm;
+} WNDCLASSEXA;
 
 #define TRUE 1
 #define FALSE 0
@@ -96,6 +188,200 @@ typedef DWORD *LPDWORD;
 #define DLL_PROCESS_ATTACH 1u
 #define DLL_PROCESS_DETACH 0u
 
+/* USER32/GDI32 subset. Values are the Windows SDK values so an unmodified
+ * MinGW/MSVC-built PE sees its own constants, messages and structures. */
+#define TW_MAX_CLASSES 16
+#define TW_MAX_GUI_WINDOWS 8
+#define TW_MAX_MESSAGES 64
+#define TW_MAX_GDI_OBJECTS 32
+#define WM_NULL 0x0000u
+#define WM_CREATE 0x0001u
+#define WM_DESTROY 0x0002u
+#define WM_MOVE 0x0003u
+#define WM_SIZE 0x0005u
+#define WM_ACTIVATE 0x0006u
+#define WM_SETFOCUS 0x0007u
+#define WM_KILLFOCUS 0x0008u
+#define WM_SETTEXT 0x000cu
+#define WM_GETTEXT 0x000du
+#define WM_GETTEXTLENGTH 0x000eu
+#define WM_PAINT 0x000fu
+#define WM_CLOSE 0x0010u
+#define WM_QUIT 0x0012u
+#define WM_ERASEBKGND 0x0014u
+#define WM_SHOWWINDOW 0x0018u
+#define WM_GETMINMAXINFO 0x0024u
+#define WM_NCCREATE 0x0081u
+#define WM_NCDESTROY 0x0082u
+#define WM_NCCALCSIZE 0x0083u
+#define WM_NCHITTEST 0x0084u
+#define WM_KEYDOWN 0x0100u
+#define WM_KEYUP 0x0101u
+#define WM_CHAR 0x0102u
+#define WM_SYSKEYDOWN 0x0104u
+#define WM_SYSKEYUP 0x0105u
+#define WM_SYSCHAR 0x0106u
+#define WM_INITDIALOG 0x0110u
+#define WM_COMMAND 0x0111u
+#define WM_SYSCOMMAND 0x0112u
+#define WM_TIMER 0x0113u
+#define WM_MOUSEMOVE 0x0200u
+#define WM_LBUTTONDOWN 0x0201u
+#define WM_LBUTTONUP 0x0202u
+#define WM_LBUTTONDBLCLK 0x0203u
+#define WM_RBUTTONDOWN 0x0204u
+#define WM_RBUTTONUP 0x0205u
+#define WM_RBUTTONDBLCLK 0x0206u
+#define WM_MBUTTONDOWN 0x0207u
+#define WM_MBUTTONUP 0x0208u
+#define WM_MBUTTONDBLCLK 0x0209u
+#define WM_MOUSEWHEEL 0x020au
+#define WM_MOUSEHWHEEL 0x020eu
+#define WM_CAPTURECHANGED 0x0215u
+#define WM_USER 0x0400u
+#define WS_OVERLAPPED 0x00000000u
+#define WS_POPUP 0x80000000u
+#define WS_CHILD 0x40000000u
+#define WS_MINIMIZE 0x20000000u
+#define WS_VISIBLE 0x10000000u
+#define WS_DISABLED 0x08000000u
+#define WS_CLIPSIBLINGS 0x04000000u
+#define WS_CLIPCHILDREN 0x02000000u
+#define WS_MAXIMIZE 0x01000000u
+#define WS_CAPTION 0x00c00000u
+#define WS_BORDER 0x00800000u
+#define WS_DLGFRAME 0x00400000u
+#define WS_VSCROLL 0x00200000u
+#define WS_HSCROLL 0x00100000u
+#define WS_SYSMENU 0x00080000u
+#define WS_THICKFRAME 0x00040000u
+#define WS_GROUP 0x00020000u
+#define WS_TABSTOP 0x00010000u
+#define WS_OVERLAPPEDWINDOW (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+#define WS_MINIMIZEBOX 0x00020000u
+#define WS_MAXIMIZEBOX 0x00010000u
+#define CS_VREDRAW 0x0001u
+#define CS_HREDRAW 0x0002u
+#define CS_DBLCLKS 0x0008u
+#define SW_HIDE 0
+#define SW_SHOWNORMAL 1
+#define SW_SHOW 5
+#define COLOR_WINDOW 5
+#define IDOK 1
+#define IDCANCEL 2
+#define MB_OK 0x00000000u
+#define MB_ICONERROR 0x00000010u
+#define MB_ICONWARNING 0x00000030u
+#define MB_ICONINFORMATION 0x00000040u
+#define VK_BACK 0x08u
+#define VK_TAB 0x09u
+#define VK_RETURN 0x0du
+#define VK_SHIFT 0x10u
+#define VK_CONTROL 0x11u
+#define VK_MENU 0x12u
+#define VK_PAUSE 0x13u
+#define VK_CAPITAL 0x14u
+#define VK_ESCAPE 0x1bu
+#define VK_SPACE 0x20u
+#define VK_PRIOR 0x21u
+#define VK_NEXT 0x22u
+#define VK_END 0x23u
+#define VK_HOME 0x24u
+#define VK_LEFT 0x25u
+#define VK_UP 0x26u
+#define VK_RIGHT 0x27u
+#define VK_DOWN 0x28u
+#define VK_INSERT 0x2du
+#define VK_DELETE 0x2eu
+#define VK_F1 0x70u
+#define VK_F12 0x7bu
+#define MK_LBUTTON 0x0001u
+#define MK_RBUTTON 0x0002u
+#define MK_SHIFT 0x0004u
+#define MK_CONTROL 0x0008u
+#define MK_MBUTTON 0x0010u
+#define PM_NOREMOVE 0x0000u
+#define PM_REMOVE 0x0001u
+#define PM_NOYIELD 0x0002u
+#define GWL_STYLE (-16)
+#define GWL_EXSTYLE (-20)
+#define GWL_WNDPROC (-4)
+#define GWLP_WNDPROC (-4)
+#define HWND_MESSAGE ((HWND)(intptr_t)-3)
+#define HKEY_CURRENT_USER ((HANDLE)(uintptr_t)0x80000001u)
+#define HKEY_LOCAL_MACHINE ((HANDLE)(uintptr_t)0x80000002u)
+#define KEY_QUERY_VALUE 0x0001u
+#define KEY_SET_VALUE 0x0002u
+#define KEY_CREATE_SUB_KEY 0x0004u
+#define KEY_ENUMERATE_SUB_KEYS 0x0008u
+#define KEY_READ 0x20019u
+#define KEY_WRITE 0x20006u
+#define KEY_ALL_ACCESS 0x000f003fu
+#define REG_SZ 1u
+#define REG_EXPAND_SZ 2u
+#define REG_BINARY 3u
+#define REG_DWORD 4u
+#define REG_CREATED_NEW_KEY 1u
+#define REG_OPENED_EXISTING_KEY 2u
+#define ERROR_MORE_DATA 234u
+#define TW_MAX_REG_KEYS 32
+#define TW_MAX_REG_VALUES 24
+#define TW_MAX_REG_DATA 4096
+
+struct tw_reg_value {
+    int used;
+    char name[128];
+    DWORD type;
+    DWORD size;
+    u8 *data;
+};
+
+struct tw_reg_key {
+    int used;
+    char path[256];
+    struct tw_reg_value values[TW_MAX_REG_VALUES];
+};
+
+static struct tw_reg_key registry_keys[TW_MAX_REG_KEYS];
+static int registry_loaded;
+
+struct tw_window_class {
+    int used;
+    char name[96];
+    WNDPROC proc;
+    UINT style;
+};
+
+struct tw_gui_window {
+    int used;
+    HWND hwnd;
+    tg_window *tg;
+    WNDPROC proc;
+    char title[96];
+    RECT client;
+    int shown;
+    int paint_pending;
+    int destroy_pending;
+    HBRUSH brush;
+    POINT current;
+};
+
+struct tw_gdi_object {
+    int used;
+    DWORD color;
+};
+
+static struct tw_window_class window_classes[TW_MAX_CLASSES];
+static struct tw_gui_window gui_windows[TW_MAX_GUI_WINDOWS];
+static struct tw_gdi_object gdi_objects[TW_MAX_GDI_OBJECTS];
+static MSG queued_messages[TW_MAX_MESSAGES];
+static int queue_head;
+static int queue_count;
+static int quit_posted;
+static int quit_code;
+static DWORD gdi_text_color = 0x00ffffffu;
+static int gdi_bk_mode = 1;
+
 #define IMAGE_FILE_MACHINE_AMD64 0x8664u
 #define IMAGE_FILE_DLL 0x2000u
 #define IMAGE_FILE_RELOCS_STRIPPED 0x0001u
@@ -127,6 +413,7 @@ struct module {
     int is_main;
     int loaded;
     int initialised;
+    int refs;
 };
 
 static struct module modules[TW_MAX_MODULES];
@@ -482,8 +769,8 @@ static int pe_parse(const u8 *file, size_t size, struct pe_view *pe, char *why, 
         snprintf(why, why_len, "section table is truncated");
         return -1;
     }
-    if (subsystem != PE_SUBSYSTEM_WINDOWS_CUI && !(characteristics & IMAGE_FILE_DLL)) {
-        snprintf(why, why_len, subsystem == PE_SUBSYSTEM_WINDOWS_GUI ? "GUI subsystem is not supported yet" : "unsupported PE subsystem %u", subsystem);
+    if (subsystem != PE_SUBSYSTEM_WINDOWS_CUI && subsystem != PE_SUBSYSTEM_WINDOWS_GUI) {
+        snprintf(why, why_len, "unsupported PE subsystem %u", subsystem);
         return -1;
     }
     if ((characteristics & IMAGE_FILE_DLL) && subsystem != PE_SUBSYSTEM_WINDOWS_CUI && subsystem != PE_SUBSYSTEM_WINDOWS_GUI) {
@@ -740,6 +1027,13 @@ static int pe_protect_sections(struct module *mod, const struct pe_view *pe, cha
 
 /* --------------------------------------------------------------- modules */
 
+static struct module *load_module_file(const char *path, u64 requested, int is_main, char *why, size_t why_len);
+static int import_candidate(const char *dll, char *out, size_t cap);
+static void *builtin_lookup(const char *module, const char *name, u32 ordinal);
+static const char *builtin_module_name(const char *name);
+static void free_module(struct module *mod);
+static int forwarding_depth;
+
 static struct module *module_by_base(HMODULE base)
 {
     for (int i = 0; i < module_count; i++) {
@@ -799,7 +1093,49 @@ static void *export_lookup(struct module *mod, const char *wanted, u32 ordinal)
             return NULL;
         }
         if (rva >= export && rva < export + size) {
-            return NULL; /* forwarded export: not supported */
+            const char *forward = rva_string(mod, rva);
+            if (!forward) {
+                return NULL;
+            }
+            char target_module[96];
+            const char *dot = strchr(forward, '.');
+            if (!dot || dot == forward || !dot[1]) {
+                return NULL;
+            }
+            size_t name_len = (size_t)(dot - forward);
+            if (name_len >= sizeof target_module) {
+                return NULL;
+            }
+            memcpy(target_module, forward, name_len);
+            target_module[name_len] = 0;
+            const char *target_name = dot + 1;
+            const char *builtin_target = builtin_module_name(target_module);
+            if (builtin_target) {
+                return builtin_lookup(builtin_target, target_name, 0);
+            }
+            if (forwarding_depth >= 8) {
+                return NULL;
+            }
+            forwarding_depth++;
+            char target_file[1024];
+            snprintf(target_file, sizeof target_file, "%s.dll", target_module);
+            struct module *target = module_by_name(base_name(target_file));
+            if (!target) {
+                char candidate[1024];
+                if (import_candidate(target_file, candidate, sizeof candidate) != 0) {
+                    forwarding_depth--;
+                    return NULL;
+                }
+                char ignore[256];
+                target = load_module_file(candidate, 0, 0, ignore, sizeof ignore);
+                if (!target) {
+                    forwarding_depth--;
+                    return NULL;
+                }
+            }
+            void *resolved = export_lookup(target, target_name, 0);
+            forwarding_depth--;
+            return resolved;
         }
         return mod->base + rva;
     }
@@ -814,7 +1150,7 @@ static int module_dir(const struct module *mod, char *out, size_t cap)
 
 static const char *builtin_module_name(const char *name)
 {
-    static const char *const names[] = {"kernel32", "kernelbase", "ntdll", "shell32", "user32", "gdi32", "msvcrt"};
+    static const char *const names[] = {"kernel32", "kernelbase", "ntdll", "shell32", "user32", "gdi32", "advapi32", "msvcrt"};
     char short_name[96];
     copy_string(short_name, sizeof short_name, name);
     char *dot = strrchr(short_name, '.');
@@ -832,6 +1168,18 @@ static const char *builtin_module_name(const char *name)
             if (name_equal(short_name, "shell32")) {
                 return "shell32.dll";
             }
+            if (name_equal(short_name, "user32")) {
+                return "user32.dll";
+            }
+            if (name_equal(short_name, "gdi32")) {
+                return "gdi32.dll";
+            }
+            if (name_equal(short_name, "advapi32")) {
+                return "advapi32.dll";
+            }
+            if (name_equal(short_name, "msvcrt")) {
+                return "msvcrt.dll";
+            }
             return names[i];
         }
     }
@@ -840,7 +1188,9 @@ static const char *builtin_module_name(const char *name)
 
 static int is_builtin(HMODULE module)
 {
-    return (uintptr_t)module >= 0x30000000u && (uintptr_t)module < 0x30010000u;
+    uintptr_t value = (uintptr_t)module;
+    return value == 0x30000001u || value == 0x30000002u || value == 0x30000003u ||
+           value == 0x30000004u || value == 0x30000005u || value == 0x30000006u;
 }
 
 static const char *builtin_for_handle(HMODULE module)
@@ -853,6 +1203,15 @@ static const char *builtin_for_handle(HMODULE module)
     }
     if ((uintptr_t)module == 0x30000003u) {
         return "shell32.dll";
+    }
+    if ((uintptr_t)module == 0x30000004u) {
+        return "user32.dll";
+    }
+    if ((uintptr_t)module == 0x30000005u) {
+        return "gdi32.dll";
+    }
+    if ((uintptr_t)module == 0x30000006u) {
+        return "advapi32.dll";
     }
     return NULL;
 }
@@ -928,6 +1287,10 @@ static int tw_path_to_unix(LPCWSTR wide, char *out, size_t cap)
     } else if (p[0] == '\\' && p[1] == '?' && p[2] == '?' && p[3] == '\\') {
         p += 4;
     }
+    if (p[0] == '\\' && p[1] == '\\') {
+        tw_set_error(ERROR_ACCESS_DENIED);
+        return -1; /* UNC/network namespaces are outside the app sandbox. */
+    }
     if (p[0] && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) {
         if (ascii_lower((unsigned char)p[0]) != 'c') {
             tw_set_error(ERROR_FILE_NOT_FOUND);
@@ -947,36 +1310,40 @@ static int tw_path_to_unix(LPCWSTR wide, char *out, size_t cap)
     char normalized[1024];
     size_t used = 0;
     int absolute = *p == '/' || *p == '\\';
-    if (!absolute) {
-        if (!tw_cwd[0]) {
-            if (!getcwd(tw_cwd, sizeof tw_cwd)) {
-                copy_string(tw_cwd, sizeof tw_cwd, "/home/tiger");
-            }
-        }
-        copy_string(normalized, sizeof normalized, tw_cwd);
-        used = strlen(normalized);
-        if (used && normalized[used - 1] != '/') {
-            normalized[used++] = '/';
-            normalized[used] = 0;
-        }
+    copy_string(normalized, sizeof normalized, TW_WINDOWS_ROOT);
+    used = strlen(normalized);
+    if (used && normalized[used - 1] != '/') {
+        normalized[used++] = '/';
+        normalized[used] = 0;
     }
     while (*p && used + 1 < sizeof normalized) {
         char c = *p++;
         if (c == '\\') {
             c = '/';
         }
+        if (c == '/' && absolute && used && normalized[used - 1] == '/') {
+            continue;
+        }
         if (c == '/' && used && normalized[used - 1] == '/') {
             continue;
         }
-        if (c == '/' && !used) {
-            normalized[used++] = '/';
-            continue;
+        if (c == '.' && p[0] == '.' && (p[1] == '/' || p[1] == '\\' || p[1] == 0)) {
+            tw_set_error(ERROR_ACCESS_DENIED);
+            return -1; /* never let a Windows path escape its namespace */
         }
         normalized[used++] = c;
     }
     normalized[used] = 0;
     copy_string(out, cap, normalized);
     return 0;
+}
+
+static void tw_prepare_windows_root(void)
+{
+    mkdir("/home/tiger/.tigerwin", 0700);
+    mkdir(TW_WINDOWS_ROOT, 0700);
+    mkdir(TW_WINDOWS_ROOT "/tmp", 0700);
+    copy_string(tw_cwd, sizeof tw_cwd, TW_WINDOWS_ROOT);
 }
 
 static void tw_unix_to_win(const char *path, char *out, size_t cap)
@@ -1712,6 +2079,9 @@ static void *builtin_lookup(const char *module, const char *name, u32 ordinal);
 #define BUILTIN_KERNEL32 ((HMODULE)(uintptr_t)0x30000001u)
 #define BUILTIN_NTDLL ((HMODULE)(uintptr_t)0x30000002u)
 #define BUILTIN_SHELL32 ((HMODULE)(uintptr_t)0x30000003u)
+#define BUILTIN_USER32 ((HMODULE)(uintptr_t)0x30000004u)
+#define BUILTIN_GDI32 ((HMODULE)(uintptr_t)0x30000005u)
+#define BUILTIN_ADVAPI32 ((HMODULE)(uintptr_t)0x30000006u)
 
 static HMODULE WINAPI tw_GetModuleHandleW(LPCWSTR name)
 {
@@ -1728,7 +2098,20 @@ static HMODULE WINAPI tw_GetModuleHandleW(LPCWSTR name)
         if (name_equal(builtin, "ntdll.dll")) {
             return BUILTIN_NTDLL;
         }
-        return BUILTIN_SHELL32;
+        if (name_equal(builtin, "shell32.dll")) {
+            return BUILTIN_SHELL32;
+        }
+        if (name_equal(builtin, "user32.dll")) {
+            return BUILTIN_USER32;
+        }
+        if (name_equal(builtin, "gdi32.dll")) {
+            return BUILTIN_GDI32;
+        }
+        if (name_equal(builtin, "advapi32.dll")) {
+            return BUILTIN_ADVAPI32;
+        }
+        tw_set_error(ERROR_MOD_NOT_FOUND);
+        return NULL;
     }
     struct module *mod = module_by_name(base_name(text));
     if (!mod) {
@@ -1806,6 +2189,7 @@ static HMODULE WINAPI tw_LoadLibraryW(LPCWSTR name)
         tw_set_error(ERROR_MOD_NOT_FOUND);
         return NULL;
     }
+    mod->refs++;
     return (HMODULE)mod->base;
 }
 
@@ -1842,7 +2226,8 @@ static void *WINAPI tw_GetProcAddress(HMODULE module, LPCSTR name)
         tw_set_error(ERROR_MOD_NOT_FOUND);
         return NULL;
     }
-    void *address = export_lookup(mod, name, 0);
+    u32 ordinal = (uintptr_t)name < 0x10000u ? (u32)(uintptr_t)name : 0;
+    void *address = export_lookup(mod, ordinal ? NULL : name, ordinal);
     if (!address) {
         tw_set_error(ERROR_PROC_NOT_FOUND);
     }
@@ -1851,7 +2236,38 @@ static void *WINAPI tw_GetProcAddress(HMODULE module, LPCSTR name)
 
 static BOOL WINAPI tw_FreeLibrary(HMODULE module)
 {
-    (void)module;
+    if (!module) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (is_builtin(module)) {
+        return TRUE;
+    }
+    struct module *mod = module_by_base(module);
+    if (!mod || mod->is_main) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (mod->refs > 1) {
+        mod->refs--;
+        return TRUE;
+    }
+    if (mod->initialised && mod->entry_rva) {
+        typedef BOOL(WINAPI * dllmain_fn)(HMODULE, DWORD, LPVOID);
+        dllmain_fn detach = (dllmain_fn)(void *)(mod->base + mod->entry_rva);
+        detach((HMODULE)mod->base, DLL_PROCESS_DETACH, NULL);
+    }
+    int slot = (int)(mod - modules);
+    int last = module_count - 1;
+    free_module(mod);
+    if (slot != last) {
+        modules[slot] = modules[last];
+        if (main_module == &modules[last]) {
+            main_module = &modules[slot];
+        }
+        memset(&modules[last], 0, sizeof modules[last]);
+    }
+    module_count--;
     return TRUE;
 }
 
@@ -1955,6 +2371,1397 @@ static LPWSTR *WINAPI tw_CommandLineToArgvW(LPCWSTR command_line, int *count)
     return arguments;
 }
 
+/* ------------------------------------------------------- USER32 / GDI32 */
+
+static LRESULT WINAPI tw_DefWindowProcW(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+
+static HWND tw_hwnd_from_slot(int slot)
+{
+    return (HWND)(uintptr_t)(0x31000000u + (u32)slot);
+}
+
+static int tw_hwnd_slot(HWND hwnd)
+{
+    uintptr_t value = (uintptr_t)hwnd;
+    if (value >= 0x31000000u && value < 0x31000000u + TW_MAX_GUI_WINDOWS) {
+        int slot = (int)(value - 0x31000000u);
+        return gui_windows[slot].used ? slot : -1;
+    }
+    return -1;
+}
+
+static struct tw_gui_window *tw_gui_window(HWND hwnd)
+{
+    int slot = tw_hwnd_slot(hwnd);
+    return slot >= 0 ? &gui_windows[slot] : NULL;
+}
+
+static HDC tw_hdc_from_slot(int slot)
+{
+    return (HDC)(uintptr_t)(0x32000000u + (u32)slot);
+}
+
+static struct tw_gui_window *tw_hdc_window(HDC hdc)
+{
+    uintptr_t value = (uintptr_t)hdc;
+    if (value >= 0x32000000u && value < 0x32000000u + TW_MAX_GUI_WINDOWS) {
+        int slot = (int)(value - 0x32000000u);
+        if (gui_windows[slot].used) {
+            return &gui_windows[slot];
+        }
+    }
+    return NULL;
+}
+
+static HBRUSH tw_brush_from_slot(int slot)
+{
+    return (HBRUSH)(uintptr_t)(0x33000000u + (u32)slot);
+}
+
+static int tw_brush_slot(HBRUSH brush)
+{
+    uintptr_t value = (uintptr_t)brush;
+    if (value >= 0x33000000u && value < 0x33000000u + TW_MAX_GDI_OBJECTS) {
+        int slot = (int)(value - 0x33000000u);
+        return gdi_objects[slot].used ? slot : -1;
+    }
+    return -1;
+}
+
+static u32 tw_colorref_to_argb(DWORD color)
+{
+    return 0xff000000u | ((color & 0x000000ffu) << 16) | (color & 0x0000ff00u) | ((color >> 16) & 0x000000ffu);
+}
+
+static void tw_queue_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (queue_count >= TW_MAX_MESSAGES) {
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return;
+    }
+    MSG *msg = &queued_messages[(queue_head + queue_count) % TW_MAX_MESSAGES];
+    memset(msg, 0, sizeof *msg);
+    msg->hwnd = hwnd;
+    msg->message = message;
+    msg->wParam = wparam;
+    msg->lParam = lparam;
+    msg->time = (DWORD)(clock() / (CLOCKS_PER_SEC / 1000));
+    queue_count++;
+}
+
+static int tw_pop_message(MSG *out, int remove)
+{
+    if (queue_count <= 0) {
+        return 0;
+    }
+    MSG *msg = &queued_messages[queue_head];
+    if (out) {
+        *out = *msg;
+    }
+    if (remove) {
+        queue_head = (queue_head + 1) % TW_MAX_MESSAGES;
+        queue_count--;
+    }
+    return 1;
+}
+
+static struct tw_window_class *tw_find_class(const char *name)
+{
+    if (!name) {
+        return NULL;
+    }
+    for (int i = 0; i < TW_MAX_CLASSES; i++) {
+        if (window_classes[i].used && name_equal(window_classes[i].name, name)) {
+            return &window_classes[i];
+        }
+    }
+    return NULL;
+}
+
+static LRESULT tw_send_message(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window || !window->proc) {
+        return 0;
+    }
+    LRESULT result = window->proc(hwnd, message, wparam, lparam);
+    if (message == WM_PAINT && window->tg) {
+        /* Present even when the window procedure painted through GetDC instead
+         * of EndPaint. EndPaint also presents, so the operation is idempotent. */
+        tg_present(window->tg);
+    }
+    return result;
+}
+
+static UINT tw_key_to_vk(int key)
+{
+    if (key >= TG_KEY_A && key <= TG_KEY_Z) {
+        return (UINT)('A' + (key - TG_KEY_A));
+    }
+    if (key >= TG_KEY_0 && key <= TG_KEY_9) {
+        return (UINT)('0' + (key - TG_KEY_0));
+    }
+    switch (key) {
+        case TG_KEY_ESCAPE: return VK_ESCAPE;
+        case TG_KEY_TAB: return VK_TAB;
+        case TG_KEY_SPACE: return VK_SPACE;
+        case TG_KEY_ENTER: return VK_RETURN;
+        case TG_KEY_BACKSPACE: return VK_BACK;
+        case TG_KEY_DELETE: return VK_DELETE;
+        case TG_KEY_HOME: return VK_HOME;
+        case TG_KEY_END: return VK_END;
+        case TG_KEY_PAGE_UP: return VK_PRIOR;
+        case TG_KEY_PAGE_DOWN: return VK_NEXT;
+        case TG_KEY_UP: return VK_UP;
+        case TG_KEY_DOWN: return VK_DOWN;
+        case TG_KEY_LEFT: return VK_LEFT;
+        case TG_KEY_RIGHT: return VK_RIGHT;
+        default: return 0;
+    }
+}
+
+static void tw_queue_pointer(struct tw_gui_window *window, const tg_event *event)
+{
+    LPARAM position = (LPARAM)(((u32)(u16)event->b << 16) | (u16)event->a);
+    UINT key_state = 0;
+    switch (event->c) {
+        case TG_POINTER_MOVE:
+            tw_queue_message(window->hwnd, WM_MOUSEMOVE, key_state, position);
+            return;
+        case TG_POINTER_DOWN:
+        case TG_POINTER_UP: {
+            int down = event->c == TG_POINTER_DOWN;
+            if (event->d & TG_BUTTON_LEFT) {
+                tw_queue_message(window->hwnd, down ? WM_LBUTTONDOWN : WM_LBUTTONUP, down ? MK_LBUTTON : 0, position);
+            }
+            if (event->d & TG_BUTTON_RIGHT) {
+                tw_queue_message(window->hwnd, down ? WM_RBUTTONDOWN : WM_RBUTTONUP, down ? MK_RBUTTON : 0, position);
+            }
+            if (event->d & TG_BUTTON_MIDDLE) {
+                tw_queue_message(window->hwnd, down ? WM_MBUTTONDOWN : WM_MBUTTONUP, down ? MK_MBUTTON : 0, position);
+            }
+            return;
+        }
+        case TG_POINTER_SCROLL:
+            tw_queue_message(window->hwnd, WM_MOUSEWHEEL, (WPARAM)((u32)event->d << 16), position);
+            return;
+        default:
+            return;
+    }
+}
+
+static void tw_poll_window(struct tw_gui_window *window)
+{
+    if (!window->tg) {
+        return;
+    }
+    tg_event event;
+    while (tg_poll(window->tg, &event) > 0) {
+        switch (event.kind) {
+            case TG_EVENT_KEY: {
+                UINT vk = tw_key_to_vk(event.a);
+                if (vk) {
+                    tw_queue_message(window->hwnd, WM_KEYDOWN, vk, 1);
+                }
+                break;
+            }
+            case TG_EVENT_POINTER:
+                tw_queue_pointer(window, &event);
+                break;
+            case TG_EVENT_CLOSE:
+                if (!window->destroy_pending) {
+                    tw_queue_message(window->hwnd, WM_CLOSE, 0, 0);
+                    window->destroy_pending = 1;
+                }
+                break;
+            case TG_EVENT_RESIZE: {
+                int width = tg_width(window->tg);
+                int height = tg_height(window->tg);
+                window->client.right = width;
+                window->client.bottom = height;
+                tw_queue_message(window->hwnd, WM_SIZE, 0, (LPARAM)(((u32)(u16)height << 16) | (u16)width));
+                break;
+            }
+            case TG_EVENT_FOCUS:
+                tw_queue_message(window->hwnd, WM_ACTIVATE, event.flags ? 1 : 0, 0);
+                break;
+            default:
+                break;
+        }
+    }
+    if (tg_should_close(window->tg) && !window->destroy_pending) {
+        tw_queue_message(window->hwnd, WM_CLOSE, 0, 0);
+        window->destroy_pending = 1;
+    }
+}
+
+static void tw_queue_paint(struct tw_gui_window *window)
+{
+    if (window->paint_pending && window->tg) {
+        window->paint_pending = 0;
+        tw_queue_message(window->hwnd, WM_PAINT, 0, 0);
+    }
+}
+
+static ATOM WINAPI tw_RegisterClassExW(const WNDCLASSEXW *cls)
+{
+    if (!cls || cls->cbSize < sizeof(WNDCLASSEXW) || !cls->lpfnWndProc || !cls->lpszClassName) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    char name[96];
+    if (!u16_to_u8(cls->lpszClassName, name, sizeof name) || !name[0]) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    struct tw_window_class *existing = tw_find_class(name);
+    if (existing) {
+        existing->proc = cls->lpfnWndProc;
+        existing->style = cls->style;
+        return (ATOM)1;
+    }
+    for (int i = 0; i < TW_MAX_CLASSES; i++) {
+        if (!window_classes[i].used) {
+            window_classes[i].used = 1;
+            copy_string(window_classes[i].name, sizeof window_classes[i].name, name);
+            window_classes[i].proc = cls->lpfnWndProc;
+            window_classes[i].style = cls->style;
+            return (ATOM)(i + 1);
+        }
+    }
+    tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+    return 0;
+}
+
+static ATOM WINAPI tw_RegisterClassExA(const WNDCLASSEXA *cls)
+{
+    if (!cls || cls->cbSize < sizeof(WNDCLASSEXA) || !cls->lpfnWndProc || !cls->lpszClassName) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    u16 *name = u8_to_u16_alloc(cls->lpszClassName);
+    if (!name) {
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+    WNDCLASSEXW wide;
+    wide.cbSize = sizeof wide;
+    wide.style = cls->style;
+    wide.lpfnWndProc = cls->lpfnWndProc;
+    wide.cbClsExtra = cls->cbClsExtra;
+    wide.cbWndExtra = cls->cbWndExtra;
+    wide.hInstance = cls->hInstance;
+    wide.hIcon = cls->hIcon;
+    wide.hCursor = cls->hCursor;
+    wide.hbrBackground = cls->hbrBackground;
+    wide.lpszMenuName = NULL;
+    wide.lpszClassName = name;
+    wide.hIconSm = NULL;
+    ATOM atom = tw_RegisterClassExW(&wide);
+    free(name);
+    return atom;
+}
+
+static ATOM WINAPI tw_RegisterClassA(const WNDCLASSA *cls)
+{
+    if (!cls) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    WNDCLASSEXA expanded;
+    expanded.cbSize = sizeof expanded;
+    expanded.style = cls->style;
+    expanded.lpfnWndProc = cls->lpfnWndProc;
+    expanded.cbClsExtra = cls->cbClsExtra;
+    expanded.cbWndExtra = cls->cbWndExtra;
+    expanded.hInstance = cls->hInstance;
+    expanded.hIcon = cls->hIcon;
+    expanded.hCursor = cls->hCursor;
+    expanded.hbrBackground = cls->hbrBackground;
+    expanded.lpszMenuName = NULL;
+    expanded.lpszClassName = cls->lpszClassName;
+    expanded.hIconSm = NULL;
+    return tw_RegisterClassExA(&expanded);
+}
+
+static HWND WINAPI tw_CreateWindowExW(DWORD ex_style, LPCWSTR class_name, LPCWSTR window_name, DWORD style, int x, int y, int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID param)
+{
+    (void)ex_style;
+    (void)style;
+    (void)x;
+    (void)y;
+    (void)menu;
+    (void)instance;
+    (void)param;
+    if (parent) {
+        tw_set_error(ERROR_CALL_NOT_IMPLEMENTED);
+        return NULL;
+    }
+    char class_text[96];
+    char title[96];
+    if (!class_name || !u16_to_u8(class_name, class_text, sizeof class_text) || !class_text[0]) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    struct tw_window_class *cls = tw_find_class(class_text);
+    if (!cls) {
+        tw_set_error(1407); /* ERROR_CLASS_DOES_NOT_EXIST */
+        return NULL;
+    }
+    u16_to_u8(window_name, title, sizeof title);
+    if (width < 64 || width > 1920 || height < 64 || height > 1080) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    int slot = -1;
+    for (int i = 0; i < TW_MAX_GUI_WINDOWS; i++) {
+        if (!gui_windows[i].used) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    tg_window *tg = tg_open(title, width, height);
+    if (!tg) {
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    struct tw_gui_window *window = &gui_windows[slot];
+    memset(window, 0, sizeof *window);
+    window->used = 1;
+    window->hwnd = tw_hwnd_from_slot(slot);
+    window->tg = tg;
+    window->proc = cls->proc;
+    window->client.right = width;
+    window->client.bottom = height;
+    window->paint_pending = 1;
+    copy_string(window->title, sizeof window->title, title);
+    LRESULT created = tw_send_message(window->hwnd, WM_CREATE, 0, 0);
+    if (created == -1) {
+        tg_close(tg);
+        memset(window, 0, sizeof *window);
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    return window->hwnd;
+}
+
+static HWND WINAPI tw_CreateWindowExA(DWORD ex_style, LPCSTR class_name, LPCSTR window_name, DWORD style, int x, int y, int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID param)
+{
+    if (!class_name) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    u16 *class_wide = u8_to_u16_alloc(class_name);
+    u16 *title_wide = u8_to_u16_alloc(window_name ? window_name : "");
+    if (!class_wide || !title_wide) {
+        free(class_wide);
+        free(title_wide);
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    HWND result = tw_CreateWindowExW(ex_style, class_wide, title_wide, style, x, y, width, height, parent, menu, instance, param);
+    free(class_wide);
+    free(title_wide);
+    return result;
+}
+
+static BOOL WINAPI tw_ShowWindow(HWND hwnd, int command)
+{
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window) {
+        return FALSE;
+    }
+    int previous = window->shown;
+    window->shown = command != SW_HIDE;
+    if (window->shown) {
+        window->paint_pending = 1;
+    }
+    return previous;
+}
+
+static BOOL WINAPI tw_UpdateWindow(HWND hwnd)
+{
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window) {
+        return FALSE;
+    }
+    if (window->paint_pending) {
+        window->paint_pending = 0;
+        tw_send_message(hwnd, WM_PAINT, 0, 0);
+    }
+    if (window->tg) {
+        tg_present(window->tg);
+    }
+    return TRUE;
+}
+
+static BOOL WINAPI tw_DestroyWindow(HWND hwnd)
+{
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window) {
+        return FALSE;
+    }
+    tw_send_message(hwnd, WM_DESTROY, 0, 0);
+    if (window->tg) {
+        tg_close(window->tg);
+        window->tg = NULL;
+    }
+    memset(window, 0, sizeof *window);
+    return TRUE;
+}
+
+static LRESULT WINAPI tw_DefWindowProcW(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    (void)wparam;
+    (void)lparam;
+    switch (message) {
+        case WM_CLOSE:
+            tw_DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_NCCALCSIZE:
+            return 0;
+        default:
+            return 0;
+    }
+}
+
+static void WINAPI tw_PostQuitMessage(int code)
+{
+    quit_posted = 1;
+    quit_code = code;
+}
+
+static BOOL WINAPI tw_PostMessageW(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (hwnd && !tw_gui_window(hwnd)) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (message == WM_QUIT) {
+        tw_PostQuitMessage((int)wparam);
+        return TRUE;
+    }
+    tw_queue_message(hwnd, message, wparam, lparam);
+    return TRUE;
+}
+
+static LRESULT WINAPI tw_SendMessageW(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (!tw_gui_window(hwnd)) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    return tw_send_message(hwnd, message, wparam, lparam);
+}
+
+static BOOL WINAPI tw_GetMessageW(MSG *message, HWND hwnd, UINT first, UINT last)
+{
+    if (!message) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return (BOOL)-1;
+    }
+    for (;;) {
+        if (tw_pop_message(message, 1)) {
+            if (hwnd && message->hwnd != hwnd) {
+                continue;
+            }
+            if (first || last) {
+                if (message->message < first || (last && message->message > last)) {
+                    continue;
+                }
+            }
+            return TRUE;
+        }
+        if (quit_posted) {
+            memset(message, 0, sizeof *message);
+            message->message = WM_QUIT;
+            message->wParam = (WPARAM)quit_code;
+            return FALSE;
+        }
+        for (int i = 0; i < TW_MAX_GUI_WINDOWS; i++) {
+            if (gui_windows[i].used) {
+                tw_poll_window(&gui_windows[i]);
+                tw_queue_paint(&gui_windows[i]);
+            }
+        }
+        if (queue_count) {
+            continue;
+        }
+        tg_window *wait = NULL;
+        for (int i = 0; i < TW_MAX_GUI_WINDOWS; i++) {
+            if (gui_windows[i].used && gui_windows[i].tg) {
+                wait = gui_windows[i].tg;
+                break;
+            }
+        }
+        if (wait) {
+            tg_wait(wait, 20);
+        } else {
+            usleep(10000);
+        }
+    }
+}
+
+static BOOL WINAPI tw_PeekMessageW(MSG *message, HWND hwnd, UINT first, UINT last, UINT remove)
+{
+    if (!message) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    for (int i = 0; i < TW_MAX_GUI_WINDOWS; i++) {
+        if (gui_windows[i].used) {
+            tw_poll_window(&gui_windows[i]);
+            tw_queue_paint(&gui_windows[i]);
+        }
+    }
+    for (int i = 0; i < queue_count; i++) {
+        MSG *candidate = &queued_messages[(queue_head + i) % TW_MAX_MESSAGES];
+        if (hwnd && candidate->hwnd != hwnd) {
+            continue;
+        }
+        if (first || last) {
+            if (candidate->message < first || (last && candidate->message > last)) {
+                continue;
+            }
+        }
+        *message = *candidate;
+        if (remove & PM_REMOVE) {
+            if (i == 0) {
+                queue_head = (queue_head + 1) % TW_MAX_MESSAGES;
+                queue_count--;
+            } else {
+                for (int j = i; j < queue_count - 1; j++) {
+                    queued_messages[(queue_head + j) % TW_MAX_MESSAGES] = queued_messages[(queue_head + j + 1) % TW_MAX_MESSAGES];
+                }
+                queue_count--;
+            }
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL WINAPI tw_TranslateMessage(const MSG *message)
+{
+    if (!message) {
+        return FALSE;
+    }
+    if (message->message == WM_KEYDOWN || message->message == WM_SYSKEYDOWN) {
+        UINT key = (UINT)message->wParam;
+        if (key >= '0' && key <= '9') {
+            tw_queue_message(message->hwnd, WM_CHAR, key, message->lParam);
+            return TRUE;
+        }
+        if (key >= 'A' && key <= 'Z') {
+            tw_queue_message(message->hwnd, WM_CHAR, key, message->lParam);
+            return TRUE;
+        }
+        if (key == VK_SPACE || key == VK_RETURN || key == VK_BACK || key == VK_TAB) {
+            tw_queue_message(message->hwnd, WM_CHAR, key, message->lParam);
+            return TRUE;
+        }
+    }
+    return TRUE;
+}
+
+static LRESULT WINAPI tw_DispatchMessageW(const MSG *message)
+{
+    if (!message) {
+        return 0;
+    }
+    return tw_send_message(message->hwnd, message->message, message->wParam, message->lParam);
+}
+
+static BOOL WINAPI tw_SetWindowTextW(HWND hwnd, LPCWSTR text)
+{
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window || !text) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    u16_to_u8(text, window->title, sizeof window->title);
+    return TRUE;
+}
+
+static BOOL WINAPI tw_SetWindowTextA(HWND hwnd, LPCSTR text)
+{
+    if (!text) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    u16 *wide = u8_to_u16_alloc(text);
+    if (!wide) {
+        return FALSE;
+    }
+    BOOL result = tw_SetWindowTextW(hwnd, wide);
+    free(wide);
+    return result;
+}
+
+static BOOL WINAPI tw_GetClientRect(HWND hwnd, RECT *rect)
+{
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window || !rect) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *rect = window->client;
+    return TRUE;
+}
+
+static BOOL WINAPI tw_InvalidateRect(HWND hwnd, const RECT *rect, BOOL erase)
+{
+    (void)rect;
+    (void)erase;
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    window->paint_pending = 1;
+    return TRUE;
+}
+
+static BOOL WINAPI tw_ValidateRect(HWND hwnd, const RECT *rect)
+{
+    (void)rect;
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    window->paint_pending = 0;
+    return TRUE;
+}
+
+static HDC WINAPI tw_BeginPaint(HWND hwnd, PAINTSTRUCT *paint)
+{
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window || !paint) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    window->paint_pending = 0;
+    memset(paint, 0, sizeof *paint);
+    paint->hdc = tw_hdc_from_slot(tw_hwnd_slot(hwnd));
+    paint->fErase = TRUE;
+    paint->rcPaint = window->client;
+    return paint->hdc;
+}
+
+static BOOL WINAPI tw_EndPaint(HWND hwnd, const PAINTSTRUCT *paint)
+{
+    (void)paint;
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window) {
+        return FALSE;
+    }
+    if (window->tg) {
+        tg_present(window->tg);
+    }
+    return TRUE;
+}
+
+static HDC WINAPI tw_GetDC(HWND hwnd)
+{
+    struct tw_gui_window *window = tw_gui_window(hwnd);
+    if (!window) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+    return tw_hdc_from_slot(tw_hwnd_slot(hwnd));
+}
+
+static int WINAPI tw_ReleaseDC(HWND hwnd, HDC hdc)
+{
+    (void)hwnd;
+    (void)hdc;
+    return tw_gui_window(hwnd) ? 1 : 0;
+}
+
+static HBRUSH WINAPI tw_CreateSolidBrush(COLORREF color)
+{
+    for (int i = 0; i < TW_MAX_GDI_OBJECTS; i++) {
+        if (!gdi_objects[i].used) {
+            gdi_objects[i].used = 1;
+            gdi_objects[i].color = color;
+            return tw_brush_from_slot(i);
+        }
+    }
+    tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+    return NULL;
+}
+
+static BOOL WINAPI tw_DeleteObject(HGDIOBJ object)
+{
+    int slot = tw_brush_slot((HBRUSH)object);
+    if (slot >= 0) {
+        gdi_objects[slot].used = 0;
+        for (int i = 0; i < TW_MAX_GUI_WINDOWS; i++) {
+            if (gui_windows[i].brush == (HBRUSH)object) {
+                gui_windows[i].brush = NULL;
+            }
+        }
+        return TRUE;
+    }
+    tw_set_error(ERROR_INVALID_HANDLE);
+    return FALSE;
+}
+
+static HGDIOBJ WINAPI tw_SelectObject(HDC hdc, HGDIOBJ object)
+{
+    struct tw_gui_window *window = tw_hdc_window(hdc);
+    if (!window) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+    int slot = tw_brush_slot((HBRUSH)object);
+    if (slot < 0) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return NULL;
+    }
+    HBRUSH previous = window->brush;
+    window->brush = (HBRUSH)object;
+    return previous;
+}
+
+static int WINAPI tw_FillRect(HDC hdc, const RECT *rect, HBRUSH brush)
+{
+    struct tw_gui_window *window = tw_hdc_window(hdc);
+    int slot = tw_brush_slot(brush);
+    if (!window || !rect || slot < 0 || !window->tg) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    int width = rect->right - rect->left;
+    int height = rect->bottom - rect->top;
+    if (width > 0 && height > 0) {
+        tg_fill_rect(window->tg, rect->left, rect->top, width, height, tw_colorref_to_argb(gdi_objects[slot].color));
+    }
+    return 1;
+}
+
+static BOOL WINAPI tw_TextOutW(HDC hdc, int x, int y, LPCWSTR text, int count)
+{
+    struct tw_gui_window *window = tw_hdc_window(hdc);
+    if (!window || !window->tg || !text || count < -1) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (count < 0) {
+        count = tw_lstrlenW(text);
+    }
+    wchar16 buffer[512];
+    int copy = count < (int)(sizeof buffer / sizeof buffer[0]) - 1 ? count : (int)(sizeof buffer / sizeof buffer[0]) - 1;
+    memcpy(buffer, text, (size_t)copy * sizeof(wchar16));
+    buffer[copy] = 0;
+    char utf8[512];
+    u16_to_u8(buffer, utf8, sizeof utf8);
+    tg_text(window->tg, x, y, utf8, tw_colorref_to_argb(gdi_text_color), 2);
+    return TRUE;
+}
+
+static BOOL WINAPI tw_TextOutA(HDC hdc, int x, int y, LPCSTR text, int count)
+{
+    struct tw_gui_window *window = tw_hdc_window(hdc);
+    if (!window || !window->tg || !text || count < -1) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    char buffer[512];
+    if (count < 0) {
+        count = tw_lstrlenA(text);
+    }
+    int copy = count < (int)sizeof buffer - 1 ? count : (int)sizeof buffer - 1;
+    memcpy(buffer, text, (size_t)copy);
+    buffer[copy] = 0;
+    tg_text(window->tg, x, y, buffer, tw_colorref_to_argb(gdi_text_color), 2);
+    return TRUE;
+}
+
+static BOOL WINAPI tw_Rectangle(HDC hdc, int left, int top, int right, int bottom)
+{
+    struct tw_gui_window *window = tw_hdc_window(hdc);
+    if (!window || !window->tg) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    int width = right - left;
+    int height = bottom - top;
+    if (width <= 0 || height <= 0) {
+        return TRUE;
+    }
+    if (window->brush) {
+        int slot = tw_brush_slot(window->brush);
+        if (slot >= 0) {
+            tg_fill_rect(window->tg, left, top, width, height, tw_colorref_to_argb(gdi_objects[slot].color));
+        }
+    }
+    tg_frame(window->tg, left, top, width, height, tw_colorref_to_argb(gdi_text_color));
+    return TRUE;
+}
+
+static BOOL WINAPI tw_MoveToEx(HDC hdc, int x, int y, POINT *previous)
+{
+    struct tw_gui_window *window = tw_hdc_window(hdc);
+    if (!window) {
+        return FALSE;
+    }
+    if (previous) {
+        *previous = window->current;
+    }
+    window->current.x = x;
+    window->current.y = y;
+    return TRUE;
+}
+
+static BOOL WINAPI tw_LineTo(HDC hdc, int x, int y)
+{
+    struct tw_gui_window *window = tw_hdc_window(hdc);
+    if (!window || !window->tg) {
+        return FALSE;
+    }
+    tg_line(window->tg, window->current.x, window->current.y, x, y, tw_colorref_to_argb(gdi_text_color));
+    window->current.x = x;
+    window->current.y = y;
+    return TRUE;
+}
+
+static DWORD WINAPI tw_SetTextColor(HDC hdc, COLORREF color)
+{
+    (void)hdc;
+    DWORD previous = gdi_text_color;
+    gdi_text_color = color;
+    return previous;
+}
+
+static int WINAPI tw_SetBkMode(HDC hdc, int mode)
+{
+    (void)hdc;
+    int previous = gdi_bk_mode;
+    gdi_bk_mode = mode;
+    return previous;
+}
+
+static HGDIOBJ WINAPI tw_GetStockObject(int object)
+{
+    (void)object;
+    return NULL;
+}
+
+static int WINAPI tw_MessageBoxW(HWND owner, LPCWSTR text, LPCWSTR caption, UINT type)
+{
+    (void)owner;
+    (void)type;
+    char body[512];
+    char title[96];
+    u16_to_u8(text, body, sizeof body);
+    u16_to_u8(caption, title, sizeof title);
+    if (!title[0]) {
+        copy_string(title, sizeof title, "TigerWin");
+    }
+    tg_window *window = tg_open(title, 420, 190);
+    if (!window) {
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return IDCANCEL;
+    }
+    tg_clear(window, TG_RGB(18, 24, 32));
+    tg_frame(window, 0, 0, 420, 190, TG_RGB(90, 110, 130));
+    tg_text(window, 24, 28, body, TG_RGB(232, 238, 245), 2);
+    tg_fill_rect(window, 160, 126, 100, 34, TG_RGB(48, 112, 160));
+    tg_text(window, 188, 138, "OK", TG_RGB(255, 255, 255), 2);
+    tg_present(window);
+    int result = IDOK;
+    for (;;) {
+        if (tg_should_close(window)) {
+            result = IDCANCEL;
+            break;
+        }
+        tg_event event;
+        int done = 0;
+        while (tg_poll(window, &event) > 0) {
+            if (event.kind == TG_EVENT_CLOSE) {
+                result = IDCANCEL;
+                done = 1;
+                break;
+            }
+            if (event.kind == TG_EVENT_KEY && (event.a == TG_KEY_ENTER || event.a == TG_KEY_ESCAPE || event.a == TG_KEY_SPACE)) {
+                done = 1;
+                break;
+            }
+            if (event.kind == TG_EVENT_POINTER && event.c == TG_POINTER_UP) {
+                done = 1;
+                break;
+            }
+        }
+        if (done) {
+            break;
+        }
+        tg_wait(window, 20);
+    }
+    tg_close(window);
+    return result;
+}
+
+static int WINAPI tw_MessageBoxA(HWND owner, LPCSTR text, LPCSTR caption, UINT type)
+{
+    u16 *text_wide = u8_to_u16_alloc(text ? text : "");
+    u16 *caption_wide = u8_to_u16_alloc(caption ? caption : "");
+    if (!text_wide || !caption_wide) {
+        free(text_wide);
+        free(caption_wide);
+        return IDCANCEL;
+    }
+    int result = tw_MessageBoxW(owner, text_wide, caption_wide, type);
+    free(text_wide);
+    free(caption_wide);
+    return result;
+}
+
+/* ------------------------------------------------------------ registry */
+
+#define TW_REGISTRY_FILE "/home/tiger/.tigerwin/registry.txt"
+
+static int reg_hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+static int reg_load(void)
+{
+    if (registry_loaded) {
+        return 0;
+    }
+    registry_loaded = 1;
+    u8 *file = NULL;
+    size_t bytes = 0;
+    if (tw_read_file(TW_REGISTRY_FILE, &file, &bytes) != 0) {
+        return 0;
+    }
+    char *text = (char *)file;
+    size_t used = 0;
+    while (used < bytes) {
+        char *line = text + used;
+        char *end = memchr(line, '\n', bytes - used);
+        if (!end) {
+            end = text + bytes;
+        }
+        *end = 0;
+        used = (size_t)(end - text) + 1;
+        if (!line[0] || line[0] == '#') {
+            continue;
+        }
+        char *first = strchr(line, '\t');
+        char *second = first ? strchr(first + 1, '\t') : NULL;
+        char *third = second ? strchr(second + 1, '\t') : NULL;
+        if (!first || !second || !third) {
+            continue;
+        }
+        *first = 0;
+        *second = 0;
+        *third = 0;
+        const char *path = line;
+        const char *name = first + 1;
+        DWORD type = (DWORD)strtoul(second + 1, NULL, 10);
+        struct tw_reg_key *key = NULL;
+        for (int i = 0; i < TW_MAX_REG_KEYS; i++) {
+            if (registry_keys[i].used && name_equal(registry_keys[i].path, path)) {
+                key = &registry_keys[i];
+                break;
+            }
+        }
+        if (!key) {
+            for (int i = 0; i < TW_MAX_REG_KEYS; i++) {
+                if (!registry_keys[i].used) {
+                    key = &registry_keys[i];
+                    key->used = 1;
+                    copy_string(key->path, sizeof key->path, path);
+                    break;
+                }
+            }
+        }
+        if (!key) {
+            continue;
+        }
+        struct tw_reg_value *value = NULL;
+        for (int i = 0; i < TW_MAX_REG_VALUES; i++) {
+            if (key->values[i].used && strcmp(key->values[i].name, name) == 0) {
+                value = &key->values[i];
+                break;
+            }
+            if (!key->values[i].used && !value) {
+                value = &key->values[i];
+            }
+        }
+        if (!value) {
+            continue;
+        }
+        const char *hex = third + 1;
+        size_t hex_len = strlen(hex);
+        if (hex_len % 2 || hex_len / 2 > TW_MAX_REG_DATA) {
+            continue;
+        }
+        u8 *data = malloc(hex_len / 2 ? hex_len / 2 : 1);
+        if (!data) {
+            continue;
+        }
+        int invalid = 0;
+        for (size_t i = 0; i < hex_len / 2; i++) {
+            int high = reg_hex_digit(hex[i * 2]);
+            int low = reg_hex_digit(hex[i * 2 + 1]);
+            if (high < 0 || low < 0) {
+                invalid = 1;
+                break;
+            }
+            data[i] = (u8)((high << 4) | low);
+        }
+        if (invalid) {
+            free(data);
+            continue;
+        }
+        if (value->data) {
+            free(value->data);
+        }
+        value->used = 1;
+        copy_string(value->name, sizeof value->name, name);
+        value->type = type;
+        value->size = (DWORD)(hex_len / 2);
+        value->data = data;
+    }
+    free(file);
+    return 0;
+}
+
+static int reg_save(void)
+{
+    char line[TW_MAX_REG_DATA * 2 + 512];
+    int fd = open(TW_REGISTRY_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        return -1;
+    }
+    int ok = 1;
+    for (int i = 0; i < TW_MAX_REG_KEYS && ok; i++) {
+        struct tw_reg_key *key = &registry_keys[i];
+        if (!key->used) {
+            continue;
+        }
+        for (int j = 0; j < TW_MAX_REG_VALUES && ok; j++) {
+            struct tw_reg_value *value = &key->values[j];
+            if (!value->used) {
+                continue;
+            }
+            int at = snprintf(line, sizeof line, "%s\t%s\t%u\t", key->path, value->name, (unsigned)value->type);
+            if (at < 0 || (size_t)at + (size_t)value->size * 2 + 1 >= sizeof line) {
+                ok = 0;
+                break;
+            }
+            static const char hex[] = "0123456789abcdef";
+            for (DWORD k = 0; k < value->size; k++) {
+                line[at++] = hex[value->data[k] >> 4];
+                line[at++] = hex[value->data[k] & 15];
+            }
+            line[at++] = '\n';
+            if (!tw_write_all(fd, line, (size_t)at)) {
+                ok = 0;
+            }
+        }
+    }
+    close(fd);
+    return ok ? 0 : -1;
+}
+
+static struct tw_reg_key *reg_key_for_handle(HKEY key)
+{
+    uintptr_t value = (uintptr_t)key;
+    if (value >= 0x34000000u && value < 0x34000000u + TW_MAX_REG_KEYS) {
+        int slot = (int)(value - 0x34000000u);
+        return registry_keys[slot].used ? &registry_keys[slot] : NULL;
+    }
+    return NULL;
+}
+
+static int reg_is_current_user(HKEY key)
+{
+    uintptr_t value = (uintptr_t)key;
+    return value == 0x80000001u || value == (uintptr_t)(intptr_t)(i32)0x80000001;
+}
+
+static HKEY reg_handle_for_key(struct tw_reg_key *key)
+{
+    int slot = (int)(key - registry_keys);
+    return (HKEY)(uintptr_t)(0x34000000u + (u32)slot);
+}
+
+static int reg_canonical_path(LPCWSTR subkey, char *out, size_t cap)
+{
+    char text[512];
+    if (!subkey || !u16_to_u8(subkey, text, sizeof text)) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    const char *p = text;
+    if (strncmp(p, "HKEY_CURRENT_USER\\", 18) == 0) {
+        p += 18;
+    } else if (strncmp(p, "HKCU\\", 5) == 0) {
+        p += 5;
+    }
+    while (*p == '\\') {
+        p++;
+    }
+    if (!*p) {
+        copy_string(out, cap, "HKCU");
+        return 0;
+    }
+    snprintf(out, cap, "HKCU\\%s", p);
+    return 0;
+}
+
+static struct tw_reg_key *reg_find_key(const char *path)
+{
+    for (int i = 0; i < TW_MAX_REG_KEYS; i++) {
+        if (registry_keys[i].used && name_equal(registry_keys[i].path, path)) {
+            return &registry_keys[i];
+        }
+    }
+    return NULL;
+}
+
+static struct tw_reg_key *reg_create_key(const char *path)
+{
+    struct tw_reg_key *key = reg_find_key(path);
+    if (key) {
+        return key;
+    }
+    for (int i = 0; i < TW_MAX_REG_KEYS; i++) {
+        if (!registry_keys[i].used) {
+            registry_keys[i].used = 1;
+            copy_string(registry_keys[i].path, sizeof registry_keys[i].path, path);
+            return &registry_keys[i];
+        }
+    }
+    return NULL;
+}
+
+static struct tw_reg_value *reg_find_value(struct tw_reg_key *key, const char *name)
+{
+    for (int i = 0; i < TW_MAX_REG_VALUES; i++) {
+        if (key->values[i].used && strcmp(key->values[i].name, name) == 0) {
+            return &key->values[i];
+        }
+    }
+    return NULL;
+}
+
+static struct tw_reg_value *reg_create_value(struct tw_reg_key *key, const char *name)
+{
+    struct tw_reg_value *value = reg_find_value(key, name);
+    if (value) {
+        return value;
+    }
+    for (int i = 0; i < TW_MAX_REG_VALUES; i++) {
+        if (!key->values[i].used) {
+            key->values[i].used = 1;
+            copy_string(key->values[i].name, sizeof key->values[i].name, name);
+            return &key->values[i];
+        }
+    }
+    return NULL;
+}
+
+static int reg_value_name(LPCWSTR name, char *out, size_t cap)
+{
+    if (!name) {
+        copy_string(out, cap, "");
+        return 0;
+    }
+    if (!u16_to_u8(name, out, cap)) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    if (strchr(out, '\t') || strchr(out, '\n')) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    return 0;
+}
+
+static int WINAPI tw_RegOpenKeyExW(HKEY root, LPCWSTR subkey, DWORD options, DWORD access, HKEY *result)
+{
+    (void)options;
+    (void)access;
+    if (!result) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    if (!reg_is_current_user(root)) {
+        return (int)ERROR_ACCESS_DENIED;
+    }
+    reg_load();
+    char path[256];
+    if (reg_canonical_path(subkey, path, sizeof path) != 0) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    struct tw_reg_key *key = reg_find_key(path);
+    if (!key) {
+        return (int)ERROR_FILE_NOT_FOUND;
+    }
+    *result = reg_handle_for_key(key);
+    return 0;
+}
+
+static int WINAPI tw_RegCreateKeyExW(HKEY root, LPCWSTR subkey, DWORD reserved, LPWSTR class_name, DWORD options, DWORD access, LPVOID security, HKEY *result, LPDWORD disposition)
+{
+    (void)reserved;
+    (void)class_name;
+    (void)options;
+    (void)access;
+    (void)security;
+    if (!result) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    if (!reg_is_current_user(root)) {
+        return (int)ERROR_ACCESS_DENIED;
+    }
+    reg_load();
+    char path[256];
+    if (reg_canonical_path(subkey, path, sizeof path) != 0) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    struct tw_reg_key *key = reg_find_key(path);
+    int created = key == NULL;
+    key = reg_create_key(path);
+    if (!key) {
+        return (int)ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (disposition) {
+        *disposition = created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY;
+    }
+    *result = reg_handle_for_key(key);
+    if (reg_save() != 0) {
+        return (int)ERROR_ACCESS_DENIED;
+    }
+    return 0;
+}
+
+static int WINAPI tw_RegCloseKey(HKEY key)
+{
+    struct tw_reg_key *entry = reg_key_for_handle(key);
+    if (!entry) {
+        return (int)ERROR_INVALID_HANDLE;
+    }
+    return 0;
+}
+
+static int WINAPI tw_RegSetValueExW(HKEY key, LPCWSTR name, DWORD reserved, DWORD type, const u8 *data, DWORD size)
+{
+    (void)reserved;
+    if (!data || size > TW_MAX_REG_DATA || (type != REG_SZ && type != REG_EXPAND_SZ && type != REG_BINARY && type != REG_DWORD)) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    if (type == REG_DWORD && size != 4) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    struct tw_reg_key *entry = reg_key_for_handle(key);
+    if (!entry) {
+        return (int)ERROR_INVALID_HANDLE;
+    }
+    char value_name[128];
+    if (reg_value_name(name, value_name, sizeof value_name) != 0) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    struct tw_reg_value *value = reg_create_value(entry, value_name);
+    if (!value) {
+        return (int)ERROR_NOT_ENOUGH_MEMORY;
+    }
+    u8 *copy = malloc(size ? size : 1);
+    if (!copy) {
+        return (int)ERROR_NOT_ENOUGH_MEMORY;
+    }
+    memcpy(copy, data, size);
+    if (value->data) {
+        free(value->data);
+    }
+    value->data = copy;
+    value->size = size;
+    value->type = type;
+    if (reg_save() != 0) {
+        return (int)ERROR_ACCESS_DENIED;
+    }
+    return 0;
+}
+
+static int WINAPI tw_RegQueryValueExW(HKEY key, LPCWSTR name, LPDWORD reserved, LPDWORD type, u8 *data, LPDWORD size)
+{
+    (void)reserved;
+    if (!size) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    struct tw_reg_key *entry = reg_key_for_handle(key);
+    if (!entry) {
+        return (int)ERROR_INVALID_HANDLE;
+    }
+    char value_name[128];
+    if (reg_value_name(name, value_name, sizeof value_name) != 0) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    struct tw_reg_value *value = reg_find_value(entry, value_name);
+    if (!value) {
+        return (int)ERROR_FILE_NOT_FOUND;
+    }
+    if (type) {
+        *type = value->type;
+    }
+    if (!data) {
+        *size = value->size;
+        return 0;
+    }
+    if (*size < value->size) {
+        *size = value->size;
+        return (int)ERROR_MORE_DATA;
+    }
+    memcpy(data, value->data, value->size);
+    *size = value->size;
+    return 0;
+}
+
+static int WINAPI tw_RegDeleteValueW(HKEY key, LPCWSTR name)
+{
+    struct tw_reg_key *entry = reg_key_for_handle(key);
+    if (!entry) {
+        return (int)ERROR_INVALID_HANDLE;
+    }
+    char value_name[128];
+    if (reg_value_name(name, value_name, sizeof value_name) != 0) {
+        return (int)ERROR_INVALID_PARAMETER;
+    }
+    struct tw_reg_value *value = reg_find_value(entry, value_name);
+    if (!value) {
+        return (int)ERROR_FILE_NOT_FOUND;
+    }
+    free(value->data);
+    memset(value, 0, sizeof *value);
+    if (reg_save() != 0) {
+        return (int)ERROR_ACCESS_DENIED;
+    }
+    return 0;
+}
+
 struct builtin_export {
     const char *module;
     const char *name;
@@ -2021,6 +3828,63 @@ static const struct builtin_export builtins[] = {
     BUILTIN("ntdll.dll", "RtlCopyMemory", tw_RtlCopyMemory),
     BUILTIN("ntdll.dll", "RtlExitUserProcess", tw_RtlExitUserProcess),
     BUILTIN("shell32.dll", "CommandLineToArgvW", tw_CommandLineToArgvW),
+    BUILTIN("user32.dll", "RegisterClassExW", tw_RegisterClassExW),
+    BUILTIN("user32.dll", "RegisterClassA", tw_RegisterClassA),
+    BUILTIN("user32.dll", "RegisterClassExA", tw_RegisterClassExA),
+    BUILTIN("user32.dll", "CreateWindowExW", tw_CreateWindowExW),
+    BUILTIN("user32.dll", "CreateWindowExA", tw_CreateWindowExA),
+    BUILTIN("user32.dll", "DestroyWindow", tw_DestroyWindow),
+    BUILTIN("user32.dll", "DefWindowProcW", tw_DefWindowProcW),
+    BUILTIN("user32.dll", "DefWindowProcA", tw_DefWindowProcW),
+    BUILTIN("user32.dll", "ShowWindow", tw_ShowWindow),
+    BUILTIN("user32.dll", "UpdateWindow", tw_UpdateWindow),
+    BUILTIN("user32.dll", "GetMessageW", tw_GetMessageW),
+    BUILTIN("user32.dll", "GetMessageA", tw_GetMessageW),
+    BUILTIN("user32.dll", "PeekMessageW", tw_PeekMessageW),
+    BUILTIN("user32.dll", "PeekMessageA", tw_PeekMessageW),
+    BUILTIN("user32.dll", "TranslateMessage", tw_TranslateMessage),
+    BUILTIN("user32.dll", "DispatchMessageW", tw_DispatchMessageW),
+    BUILTIN("user32.dll", "DispatchMessageA", tw_DispatchMessageW),
+    BUILTIN("user32.dll", "PostQuitMessage", tw_PostQuitMessage),
+    BUILTIN("user32.dll", "PostMessageW", tw_PostMessageW),
+    BUILTIN("user32.dll", "PostMessageA", tw_PostMessageW),
+    BUILTIN("user32.dll", "SendMessageW", tw_SendMessageW),
+    BUILTIN("user32.dll", "SendMessageA", tw_SendMessageW),
+    BUILTIN("user32.dll", "SetWindowTextW", tw_SetWindowTextW),
+    BUILTIN("user32.dll", "SetWindowTextA", tw_SetWindowTextA),
+    BUILTIN("user32.dll", "GetClientRect", tw_GetClientRect),
+    BUILTIN("user32.dll", "InvalidateRect", tw_InvalidateRect),
+    BUILTIN("user32.dll", "ValidateRect", tw_ValidateRect),
+    BUILTIN("user32.dll", "BeginPaint", tw_BeginPaint),
+    BUILTIN("user32.dll", "EndPaint", tw_EndPaint),
+    BUILTIN("user32.dll", "GetDC", tw_GetDC),
+    BUILTIN("user32.dll", "ReleaseDC", tw_ReleaseDC),
+    BUILTIN("user32.dll", "FillRect", tw_FillRect),
+    BUILTIN("user32.dll", "MessageBoxW", tw_MessageBoxW),
+    BUILTIN("user32.dll", "MessageBoxA", tw_MessageBoxA),
+    BUILTIN("gdi32.dll", "BeginPaint", tw_BeginPaint),
+    BUILTIN("gdi32.dll", "EndPaint", tw_EndPaint),
+    BUILTIN("gdi32.dll", "GetDC", tw_GetDC),
+    BUILTIN("gdi32.dll", "ReleaseDC", tw_ReleaseDC),
+    BUILTIN("gdi32.dll", "TextOutW", tw_TextOutW),
+    BUILTIN("gdi32.dll", "TextOutA", tw_TextOutA),
+    BUILTIN("gdi32.dll", "Rectangle", tw_Rectangle),
+    BUILTIN("gdi32.dll", "MoveToEx", tw_MoveToEx),
+    BUILTIN("gdi32.dll", "LineTo", tw_LineTo),
+    BUILTIN("gdi32.dll", "CreateSolidBrush", tw_CreateSolidBrush),
+    BUILTIN("gdi32.dll", "SelectObject", tw_SelectObject),
+    BUILTIN("gdi32.dll", "DeleteObject", tw_DeleteObject),
+    BUILTIN("gdi32.dll", "FillRect", tw_FillRect),
+    BUILTIN("gdi32.dll", "SetTextColor", tw_SetTextColor),
+    BUILTIN("gdi32.dll", "SetBkMode", tw_SetBkMode),
+    BUILTIN("gdi32.dll", "GetStockObject", tw_GetStockObject),
+    BUILTIN("advapi32.dll", "RegOpenKeyExW", tw_RegOpenKeyExW),
+    BUILTIN("advapi32.dll", "RegOpenKeyExW", tw_RegOpenKeyExW),
+    BUILTIN("advapi32.dll", "RegCreateKeyExW", tw_RegCreateKeyExW),
+    BUILTIN("advapi32.dll", "RegCloseKey", tw_RegCloseKey),
+    BUILTIN("advapi32.dll", "RegSetValueExW", tw_RegSetValueExW),
+    BUILTIN("advapi32.dll", "RegQueryValueExW", tw_RegQueryValueExW),
+    BUILTIN("advapi32.dll", "RegDeleteValueW", tw_RegDeleteValueW),
 };
 
 static void *builtin_lookup(const char *module, const char *name, u32 ordinal)
@@ -2124,6 +3988,7 @@ static int resolve_imports(struct module *mod, char *why, size_t why_len)
                     return -1;
                 }
             }
+            dependency->refs++;
         }
         for (u32 thunk = 0; thunk < 65536; thunk++) {
             u64 at = (u64)original + (u64)thunk * 8;
@@ -2328,6 +4193,7 @@ static int tw_run(int argc, char **argv)
     if (!getcwd(tw_cwd, sizeof tw_cwd)) {
         copy_string(tw_cwd, sizeof tw_cwd, "/home/tiger");
     }
+    tw_prepare_windows_root();
     tw_build_command_line(argc, argv);
     char why[512];
     struct module *main = load_module_file(program, requested, 1, why, sizeof why);

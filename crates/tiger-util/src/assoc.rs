@@ -11,6 +11,8 @@ pub enum Handler {
     TextEditor,
     /// Run it as a program (a Ring 3 ELF).
     Program,
+    /// Launch it through the TigerWin Windows compatibility runtime.
+    WindowsProgram,
     /// An application package (`.tapp`): review and install it.
     Package,
     /// Nothing is associated with this kind of file.
@@ -26,7 +28,7 @@ const TEXT: &[&str] = &[
 /// Extensions of formats that are not text and have no viewer yet.
 const BINARY: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "pdf", "zip", "gz", "tar", "xz", "7z", "bin", "img", "iso", "o", "a", "so", "dll",
-    "exe", "ttf", "otf", "wav", "mp3", "mp4", "ogg", "ppm",
+    "ttf", "otf", "wav", "mp3", "mp4", "ogg", "ppm",
 ];
 
 /// The handler a file's name decides, or `None` when the name says nothing
@@ -41,6 +43,8 @@ pub fn by_name(name: &str) -> Option<Handler> {
         Some(Handler::Package)
     } else if extension.eq_ignore_ascii_case("elf") {
         Some(Handler::Program)
+    } else if extension.eq_ignore_ascii_case("exe") {
+        Some(Handler::WindowsProgram)
     } else if matches(TEXT) {
         Some(Handler::TextEditor)
     } else if matches(BINARY) {
@@ -89,6 +93,8 @@ mod tests {
         assert_eq!(by_name("main.rs"), Some(Handler::TextEditor));
         assert_eq!(by_name("tiger-notes.elf"), Some(Handler::Program));
         assert_eq!(by_name("PROGRAM.ELF"), Some(Handler::Program));
+        assert_eq!(by_name("hello.exe"), Some(Handler::WindowsProgram));
+        assert_eq!(by_name("HELLO.EXE"), Some(Handler::WindowsProgram));
         assert_eq!(by_name("hello.TAPP"), Some(Handler::Package));
         assert_eq!(by_name("photo.PNG"), Some(Handler::Unsupported));
         assert_eq!(by_name("archive.tar"), Some(Handler::Unsupported));
@@ -127,6 +133,7 @@ mod tests {
     fn handler_reads_content_only_when_the_name_is_inconclusive() {
         let never = || -> Option<alloc::vec::Vec<u8>> { panic!("must not read the file") };
         assert_eq!(handler_for("a.txt", never), Handler::TextEditor);
+        assert_eq!(handler_for("a.exe", never), Handler::WindowsProgram);
         assert_eq!(handler_for("a.png", never), Handler::Unsupported);
         assert_eq!(handler_for("script", || Some(b"echo hi\n".to_vec())), Handler::TextEditor);
         assert_eq!(handler_for("empty", || Some(vec![])), Handler::TextEditor);
