@@ -38,6 +38,21 @@ the runs below were made after it was closed.
 | `cargo xtask smoke02 --mem 128` | **Does not reach the desktop** ("desktop ready" never logged; Limine prints nothing). Run twice with this change and once with this change's files stashed (HEAD plus the other uncommitted work): **the same failure in all three**, so it is not caused by this change. The payload is 5988 KiB with it, 5990 KiB without |
 | `cargo xtask lint` | **Fails before reaching clippy**: `cargo fmt --check` reports differences in `process/*`, `tigerwin.rs`, `tcc.rs`, `glass_lab.rs` and others this change did not author. `cargo clippy --no-deps` on `tiger-util`, `tiger-vfs`, `tiger-ui` and `tiger-client-apps`: 28 errors, all in `tiger_code.rs`, none in files changed here (one lint raised by new code was fixed). Workspace clippy stops earlier in `tiger-gfx` (2 precedence lints). Not run: kernel and userspace clippy |
 
+Second part (package ids, placeholder icons, first-run files), same environment:
+
+| Run | Result |
+| --- | --- |
+| `cargo test` | all host tests pass |
+| `cargo xtask apps` | **57/57** with the plain ids |
+| `cargo xtask tigerforge` | **exit 0, 47 passed, none failed** |
+| `cargo xtask ux` | **141/141** |
+| `cargo xtask diskfull` | **30/30** |
+| `cargo xtask perf` | exit 0 (report in `build/validation/perf/perf.txt`) |
+| `cargo xtask security-edition` | **33/33** after one fix: the first run failed because typing "installer" in the launcher no longer found the disk installer |
+| `cargo xtask install-test` | **50/50** |
+| `cargo xtask shots` | **17/17** (Code now has its own icon) |
+| `cargo xtask sdk` | **Does not start**: the image build stops with `initramfs 3323 KiB (limit 2768)` because the fixture packages are larger than the product budget. The failure is in the size guard before any guest boots; it was not run against a pre-change build, so whether it predates this work is not established |
+
 Guest-clock figures logged by `ux` (TCG, not hardware): application launch to first window, 7 launches, mean 31 ms,
 worst 115 ms (the first Terminal); first output of an interactive program 6-33 ms.
 

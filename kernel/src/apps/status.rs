@@ -146,7 +146,7 @@ impl App for Status {
             canvas.draw_text(
                 Fonts::SMALL,
                 Point::new(18, y),
-                "No GUI_TEXT messages received. Ctrl+R launches Tiger Status.",
+                "No GUI_TEXT messages received. Ctrl+R starts a test program.",
                 palette::TEXT_DIM,
             );
         }

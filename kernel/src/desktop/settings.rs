@@ -131,7 +131,7 @@ impl Settings {
         config.set("desktop_icons", self.show_desktop_icons);
         config.set("reduce_motion", self.reduce_motion);
         config.set("glass", self.glass.name());
-        let mut text = String::from("# Tiger Desktop settings\n");
+        let mut text = String::from("# TigerOS desktop settings\n");
         text.push_str(&config.render());
         text
     }

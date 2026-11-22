@@ -2,7 +2,7 @@
  * `cc`: the installed TigerDev driver.
  *
  * The package's compiler and SDK live under
- * /home/tiger/Applications/org.tigeros.tigerdev. TinyCC finds its runtime
+ * /home/tiger/Applications/tigerdev. TinyCC finds its runtime
  * helper next to `-B` and its headers/libraries on the explicit search paths.
  * Startup objects are the one thing it only looks for in its compile-time
  * `/usr/lib`, so for a final link this driver supplies crt1.o/crti.o itself,
@@ -18,7 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define TIGERDEV_ROOT "/home/tiger/Applications/org.tigeros.tigerdev"
+#define TIGERDEV_ROOT "/home/tiger/Applications/tigerdev"
 #define TIGERDEV_TCC TIGERDEV_ROOT "/bin/tcc"
 
 static int compile_only(const char *arg)

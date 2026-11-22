@@ -60,7 +60,7 @@ Package signatures prove that a package is the one a trusted publisher signed; t
 `libyara`'s compiler, lexer/parser and generated grammar, hex grammar, atoms,
 Aho-Corasick, regex lexer/parser/VM, arena, scanning engine, file mapping and the
 upstream `yara` command-line scanner. `cargo xtask yara` compiles and links them with the
-TigerOS C runtime and signs the result as `org.tigeros.yara`.
+TigerOS C runtime and signs the result as `yara`.
 
 Two build-time selections are made, exactly as YARA's own build system makes them:
 
@@ -98,7 +98,7 @@ run unprivileged in Ring 3. It is not a Ring 3 process, which is a deviation fro
 
 The acceptance gate opens the window from the real launcher, checks that it reports the
 two installed tools it found in the registry, then presses Enter and requires the spawn
-log line `security-tools: launched org.tigeros.<tool> as PID <n>`; the launched executable
+log line `security-tools: launched <tool> as PID <n>`; the launched executable
 is the installed, signed one from `/home/tiger/Applications`.
 
 ## 4. Other tools

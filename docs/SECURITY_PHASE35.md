@@ -57,7 +57,7 @@ cargo xtask ent --build-only             # just build and package
 Inside the guest, after installing:
 
 ```text
-run /home/tiger/Applications/org.tigeros.ent/bin/ent /usr/share/security/sample.bin
+run /home/tiger/Applications/ent/bin/ent /usr/share/security/sample.bin
 ```
 
 ## 3. The TigerOS Security collection

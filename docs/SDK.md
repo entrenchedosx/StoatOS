@@ -35,8 +35,8 @@ older than the project's `abi`).
 ```text
 cargo xtask new-app --name notes-viewer --template viewer --path ../notes-viewer
 cargo xtask app-build    --path ../notes-viewer      # compile for TigerOS
-cargo xtask app-package  --path ../notes-viewer      # dist/org.example.notes-viewer-0.1.0.tapp
-cargo xtask app-validate --path ../notes-viewer/dist/org.example.notes-viewer-0.1.0.tapp
+cargo xtask app-package  --path ../notes-viewer      # dist/notes-viewer-0.1.0.tapp
+cargo xtask app-validate --path ../notes-viewer/dist/notes-viewer-0.1.0.tapp
 cargo xtask app-run      --path ../notes-viewer --tcg   # boot a guest, install, launch, screenshot
 cd ../notes-viewer && cargo test --lib --target <your host triple>   # the logic's unit tests
 ```
@@ -53,10 +53,10 @@ cd ../notes-viewer && cargo test --lib --target <your host triple>   # the logic
 On a running TigerOS, put the `.tapp` under `/home/tiger`, open it in Tiger Files (or use the Terminal) and launch it:
 
 ```text
-install /home/tiger/org.example.notes-viewer-0.1.0.tapp
+install /home/tiger/notes-viewer-0.1.0.tapp
 apps
-launch org.example.notes-viewer
-uninstall org.example.notes-viewer          # --purge also removes /home/tiger/AppData/<id>
+launch notes-viewer
+uninstall notes-viewer          # --purge also removes /home/tiger/AppData/<id>
 ```
 
 `app-validate` runs the installer's own checks on a package **without installing it** and says what is wrong and what

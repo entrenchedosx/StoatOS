@@ -19,12 +19,12 @@ use crate::scenario02::focus;
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
 
-const ID: &str = "org.tigeros.ent";
+const ID: &str = "ent";
 const NAME: &str = "ENT";
 const VERSION: &str = "1.0.0";
 const PACKAGES: &str = "/usr/share/packages";
 const SAMPLE: &str = "/usr/share/security/sample.bin";
-const INSTALLED: &str = "/home/tiger/Applications/org.tigeros.ent/bin/ent";
+const INSTALLED: &str = "/home/tiger/Applications/ent/bin/ent";
 
 fn source_dir() -> PathBuf {
     util::repo_root().join("userland/ports/ent")
@@ -224,7 +224,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/org.tigeros.ent-1.0.0.tapp"),
+        &format!("install {PACKAGES}/ent-1.0.0.tapp"),
         "the ENT package installs from a trusted signature",
         "signed by TigerOS Test Publisher",
     )?;
@@ -280,7 +280,7 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
         "the installed tool runs again without reinstalling",
         "Entropy = ",
     )?;
-    type_command(&mut d, terminal, "uninstall org.tigeros.ent", "the tool uninstalls cleanly", "uninstalled org.tigeros.ent")?;
+    type_command(&mut d, terminal, "uninstall ent", "the tool uninstalls cleanly", "uninstalled ent")?;
     type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;
     Ok(())
 }

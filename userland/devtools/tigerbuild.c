@@ -466,7 +466,7 @@ static const char *compiler_path(void)
     if (environment && *environment) {
         return environment;
     }
-    const char *installed = "/home/tiger/Applications/org.tigeros.tigerdev/bin/cc";
+    const char *installed = "/home/tiger/Applications/tigerdev/bin/cc";
     struct stat info;
     if (stat(installed, &info) == 0) {
         return installed;

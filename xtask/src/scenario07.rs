@@ -20,7 +20,7 @@ use crate::util::{self, Result, err};
 
 const PACKAGES: &str = "/usr/share/packages";
 const GUI_PACKAGES: &str = "/usr/share/packages-gui";
-const ID: &str = "org.example.hello-tiger";
+const ID: &str = "hello-tiger";
 
 pub struct Fixtures {
     pub image: PathBuf,
@@ -90,7 +90,7 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
     }
     add(format!("{PACKAGES}/badicon.tapp"), tiger_pkg::build(&parsed.manifest, &with_bad_icon).map_err(|e| e.to_string())?);
     let manifest = |capabilities: Vec<String>| tiger_pkg::Manifest {
-        id: "org.example.bad".to_string(),
+        id: "bad".to_string(),
         name: "Bad".to_string(),
         version: tiger_pkg::Version { major: 1, minor: 0, patch: 0 },
         description: String::new(),
@@ -101,9 +101,9 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
         depends: Vec::new(),
     };
     let mut dependent_manifest = parsed.manifest.clone();
-    dependent_manifest.id = "org.example.needs-base".to_string();
+    dependent_manifest.id = "needs-base".to_string();
     dependent_manifest.name = "Needs Base".to_string();
-    dependent_manifest.depends = vec!["org.example.base".to_string()];
+    dependent_manifest.depends = vec!["base".to_string()];
     let dependent_files: Vec<(String, Vec<u8>)> = parsed.files.iter().map(|file| (file.path.clone(), file.data.to_vec())).collect();
     add(
         format!("{PACKAGES}/dependent.tapp"),
@@ -222,7 +222,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         ("unsigned", "not signed by any trusted publisher"),
         ("foreign", "no trusted publisher signed this package"),
         ("tampered", "no trusted publisher signed this package"),
-        ("dependent", "needs org.example.base"),
+        ("dependent", "needs base"),
     ] {
         type_command(&mut d, terminal, &format!("install {PACKAGES}/{name}.tapp"), &format!("the {name} package is refused: {why}"), why)?;
     }

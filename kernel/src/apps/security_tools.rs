@@ -39,14 +39,14 @@ struct Known {
 
 const KNOWN: [Known; 2] = [
     Known {
-        id: "org.tigeros.yara",
+        id: "yara",
         name: "YARA",
         category: "Malware detection",
         description: "Scans files for patterns described by rules you write, such as text, bytes and expressions. Version 4.5.4. Run it from Terminal.",
         usage: "yara RULES_FILE TARGET_FILE",
     },
     Known {
-        id: "org.tigeros.ent",
+        id: "ent",
         name: "ENT",
         category: "File analysis",
         description: "Measures how random a file's bytes are. A very random file is often packed or encrypted. Run it from Terminal.",

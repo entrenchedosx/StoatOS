@@ -42,6 +42,11 @@ pub enum AppIcon {
     Package,
     Calculator,
     Help,
+    Code,
+    /// Only the Security edition has an app that uses it.
+    #[allow(dead_code)]
+    Security,
+    Game,
 }
 
 /// Maps the 96-unit design grid onto a square target rectangle.
@@ -200,6 +205,9 @@ fn tile_colors(icon: AppIcon) -> (Color, Color) {
         AppIcon::Package => (Color::hex(0xF58FB4), Color::hex(0xB42E6B)),
         AppIcon::Calculator => (Color::hex(0xFF9E6B), Color::hex(0xC24B1A)),
         AppIcon::Help => (Color::hex(0xB6E86A), Color::hex(0x4F9A1C)),
+        AppIcon::Code => (Color::hex(0x8E9BFF), Color::hex(0x3B3FC4)),
+        AppIcon::Security => (Color::hex(0xFF8A80), Color::hex(0xB02A37)),
+        AppIcon::Game => (Color::hex(0xD9A877), Color::hex(0x7A4F2A)),
     }
 }
 
@@ -286,6 +294,25 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
                 // A question mark: the hook and the dot.
                 g.poly_line(c, &[o(34, 38), o(38, 28), o(50, 24), o(62, 30), o(62, 42), o(50, 52), o(48, 62)], 8, main);
                 g.circle(c, 48 + dx, 76 + dy, 5, main);
+            }
+            AppIcon::Code => {
+                // Angle brackets around a slash: source code.
+                g.poly_line(c, &[o(38, 28), o(20, 48), o(38, 68)], 8, main);
+                g.poly_line(c, &[o(58, 28), o(76, 48), o(58, 68)], 8, main);
+                g.line(c, o(53, 24), o(43, 72), 5, back);
+            }
+            AppIcon::Security => {
+                // A shield with a check mark.
+                g.polygon(c, &[o(48, 14), o(76, 24), o(76, 50), o(48, 82), o(20, 50), o(20, 24)], main);
+                if dx == 0 {
+                    g.poly_line(c, &[(35, 46), (45, 57), (63, 35)], 7, tile_colors(icon).1.with_alpha(230));
+                }
+            }
+            AppIcon::Game => {
+                // A cube: lit top, two shaded sides.
+                g.polygon(c, &[o(48, 14), o(78, 30), o(48, 46), o(18, 30)], back);
+                g.polygon(c, &[o(18, 34), o(46, 50), o(46, 82), o(18, 66)], main);
+                g.polygon(c, &[o(50, 50), o(78, 34), o(78, 66), o(50, 82)], back);
             }
             AppIcon::About => {
                 g.ring(c, 48 + dx, 48 + dy, 30, 6, main);
