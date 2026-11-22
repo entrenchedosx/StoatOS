@@ -66,7 +66,7 @@ the follow-up.
 
 The product initramfs is **2686 KiB** (kernel 12957 KiB, boot ELF 3270 KiB,
 boot payload 5957 KiB). Tiger Code is a signed package installed under
-`/home/tiger/Applications/org.tigeros.tigercode`, not a product initramfs file:
+`/home/tiger/Applications/tigercode`, not a product initramfs file:
 adding its 289 KiB executable to the product image pushed the budget image over
 the measured 128 MiB Limine allocation and `cargo xtask bootlimit --tcg` failed
 4/7. With the editor packaged, `bootlimit` is 7/7 again: the 2768 KiB budget

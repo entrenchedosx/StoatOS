@@ -79,7 +79,7 @@ Two files are added rather than patched:
 
 ## What the guest toolchain installs
 
-Paths are relative to `/home/tiger/Applications/org.tigeros.tigerdev`:
+Paths are relative to `/home/tiger/Applications/tigerdev`:
 
 | Path | Contents |
 | --- | --- |

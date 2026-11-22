@@ -113,7 +113,7 @@ mod tests {
     fn pins_round_trip_in_order() {
         let pins = alloc::vec![
             PinRecord::App(String::from("Notes")),
-            PinRecord::Installed(String::from("org.example.hello-tiger")),
+            PinRecord::Installed(String::from("hello-tiger")),
             PinRecord::App(String::from("Files")),
         ];
         assert_eq!(parse(&serialize(&pins)), pins);

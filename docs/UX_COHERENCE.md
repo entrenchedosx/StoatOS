@@ -131,6 +131,28 @@ Space switches it off; Alt+F4 closes Settings; D shows System Information's tech
 
 Results of the validation runs are in `docs/VALIDATION.md` under "Project Coherence".
 
+## Placeholders and fake identifiers
+
+TigerOS has no package server, domain or website behind it, so names that implied one were removed.
+
+* **Package ids.** `org.tigeros.tigercode`, `org.tigeros.tigerdev`, `org.tigeros.yara`, `org.tigeros.ent` and the
+  SDK's `org.example.<name>` look like web domains. They are now `tigercode`, `tigerdev`, `yara`, `ent` and
+  `<name>`. An id is 3 to 64 lowercase letters, digits, `.` and `-` (`tiger_pkg::valid_id`), so no format change was
+  needed; `cargo xtask new-app` now asks for a name of at least 3 characters. Install folders and app data
+  follow the id (`/home/tiger/Applications/tigercode`, `/home/tiger/AppData/tigercode`). **A disk that already has
+  the old packages installed keeps them under the old names; reinstall the new packages and delete the old folders.**
+* **Fake URLs.** `HOME_URL="https://github.com/tigeros/tigeros"` in `/sys/os-release` and the `repository` field in
+  `Cargo.toml` pointed at a repository that does not exist. Both are removed.
+* **Placeholder icons.** Code reused the Notes icon, Security Tools the Apps icon and TigerMC the Files icon. Each
+  now has its own (`AppIcon::Code`, `Security`, `Game`).
+* **Stale first-run files.** `Welcome.txt`, `Documents/shortcuts.txt`, `scratch.txt` and `/etc/motd` told new users
+  that the file system lives in RAM with "no disk driver yet", that the kernel draws every app, that F2 makes a
+  folder, and used the old "Tiger X" names. They now describe the system as it is.
+* **Messages.** "Tiger Code is not installed (install tigercode)" is now "Code isn't installed. Install the Code
+  package from Apps."
+* The launcher can still find the disk installer by typing "installer" (its description is "Run the TigerOS
+  installer"); the Security edition test caught that the rename had broken it.
+
 ## Remaining
 
 * Notes still saves through a path box, and Files has no trash, so a delete cannot be undone. Both want a real

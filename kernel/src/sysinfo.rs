@@ -65,7 +65,7 @@ pub fn version_line() -> String {
 
 pub fn os_release() -> String {
     format!(
-        "NAME=\"TigerOS\"\nVERSION=\"{}\"\nID=tigeros\nPRETTY_NAME=\"TigerOS {}\"\nBUILD_ID=\"{}\"\nBUILD_PROFILE=\"{}\"\nBUILD_TARGET=\"{}\"\nHOME_URL=\"https://github.com/tigeros/tigeros\"\n",
+        "NAME=\"TigerOS\"\nVERSION=\"{}\"\nID=tigeros\nPRETTY_NAME=\"TigerOS {}\"\nBUILD_ID=\"{}\"\nBUILD_PROFILE=\"{}\"\nBUILD_TARGET=\"{}\"\n",
         Build::VERSION,
         Build::VERSION,
         Build::revision(),

@@ -60,7 +60,7 @@ it.
 ## SDK layout
 
 Paths are relative to the installed package root
-`/home/tiger/Applications/org.tigeros.tigerdev`:
+`/home/tiger/Applications/tigerdev`:
 
 | Path | Contents |
 | --- | --- |
@@ -109,7 +109,7 @@ processes` remains the app launcher.
 ## Graphical editor
 
 Tiger Code is the native code editor. It is installed as
-`/home/tiger/Applications/org.tigeros.tigercode/bin/tiger-code.elf`, a separate
+`/home/tiger/Applications/tigercode/bin/tiger-code.elf`, a separate
 Ring 3 process launched by the desktop (`open code` in the Terminal) with no
 extra capabilities. It reuses the existing monospaced text and surface
 infrastructure and owns only its own buffers.
@@ -132,16 +132,16 @@ binary: Run reports `RUN REFUSED stale`. Diagnostics such as
 
 ## Packaging and persistence
 
-TigerDev is a real signed `.tapp` (`org.tigeros.tigerdev`, 82 files, 1042 KiB)
+TigerDev is a real signed `.tapp` (`tigerdev`, 82 files, 1042 KiB)
 built by `cargo xtask tigerdev` and installed through the existing TigerPKG
 validation and transaction path. It installs under
-`/home/tiger/Applications/org.tigeros.tigerdev` with `bin/cc`, `bin/tcc`,
+`/home/tiger/Applications/tigerdev` with `bin/cc`, `bin/tcc`,
 `lib/libc.a`, `libm.a`, `libtcc1.a`, startup objects, public headers and
 documentation.
 
-Tiger Code is a second signed `.tapp` (`org.tigeros.tigercode`, 2 files) built
+Tiger Code is a second signed `.tapp` (`tigercode`, 2 files) built
 by the same command. It installs the editor under
-`/home/tiger/Applications/org.tigeros.tigercode` and the desktop launches that
+`/home/tiger/Applications/tigercode` and the desktop launches that
 copy. Packaging the editor keeps it out of the constrained product initramfs;
 the acceptance image carries both `.tapp` files under `/usr/share/packages` and
 installs them through the running system.

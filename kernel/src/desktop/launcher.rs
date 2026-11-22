@@ -83,7 +83,7 @@ impl Entry {
     fn icon(&self) -> crate::ui::icons::AppIcon {
         match self {
             Self::Builtin(kind) => kind.icon(),
-            Self::TigerMc => crate::ui::icons::AppIcon::Files,
+            Self::TigerMc => crate::ui::icons::AppIcon::Game,
             Self::Installed { .. } => crate::ui::icons::AppIcon::Package,
         }
     }

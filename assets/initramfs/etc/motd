@@ -1,2 +1,2 @@
-TigerOS - a Rust-native operating system.
-Ring 3 ELF programs run alongside Tiger Desktop. Try ps or open processes.
+TigerOS
+Type help to see the available commands.

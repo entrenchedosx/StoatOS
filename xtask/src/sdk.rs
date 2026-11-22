@@ -24,8 +24,7 @@ use crate::util::{self, Result, err};
 const ABI: (u32, u32) = (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR);
 
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 40
+    (3..=40).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && name.as_bytes()[0].is_ascii_lowercase()
         && !name.ends_with('-')
@@ -131,13 +130,14 @@ pub fn generate_with(name: &str, dir: &Path, template: &str) -> Result<()> {
     let (main_source, lib_source, description) = template_sources(template)?;
     let name = name.to_string();
     if !valid_name(&name) {
-        return err(format!("invalid app name {name:?}: use lowercase letters, digits and '-', starting with a letter"));
+        return err(format!("invalid app name {name:?}: use 3 to 40 lowercase letters, digits and '-', starting with a letter"));
     }
     if dir.exists() && std::fs::read_dir(dir)?.next().is_some() {
         return err(format!("{} already exists and is not empty; nothing was changed", dir.display()));
     }
     let sdk = util::repo_root().to_string_lossy().replace('\\', "/");
-    let id = format!("org.example.{name}");
+    // The package id is the app name: there is no registry or domain behind it.
+    let id = name.clone();
     let title = title_case(&name);
     let crate_name = name.replace('-', "_");
     let fill = |template: &str| -> String {

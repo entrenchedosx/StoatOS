@@ -31,10 +31,10 @@ use crate::scenario02::focus;
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result, err};
 
-const PACKAGE_FILE: &str = "/usr/share/packages/org.tigeros.tigerdev-1.0.0.tapp";
-const UPDATE_FILE: &str = "/usr/share/packages/org.tigeros.tigerdev-1.0.1.tapp";
+const PACKAGE_FILE: &str = "/usr/share/packages/tigerdev-1.0.0.tapp";
+const UPDATE_FILE: &str = "/usr/share/packages/tigerdev-1.0.1.tapp";
 const CODE_PACKAGE_FILE: &str = crate::tigerdev::CODE_PACKAGE_FILE;
-const INSTALLED: &str = "/home/tiger/Applications/org.tigeros.tigerdev";
+const INSTALLED: &str = "/home/tiger/Applications/tigerdev";
 const FIRST_PROJECT: &str = "/home/tiger/Projects/hello/main.c";
 const MULTI_MAIN: &str = "/home/tiger/Projects/calc/main.c";
 const MULTI_ADD: &str = "/home/tiger/Projects/calc/add.c";
@@ -255,12 +255,12 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
     let qmp = Qmp::from_child(&mut guest.child)?;
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
 
-    command(&mut d, terminal, &format!("install {PACKAGE_FILE}"), "TigerDev install", "installer: installed org.tigeros.tigerdev")?;
+    command(&mut d, terminal, &format!("install {PACKAGE_FILE}"), "TigerDev install", "installer: installed tigerdev")?;
     d.report.check("the running system installed the signed TigerDev package", true, "");
     let log = d.guest.log();
     d.report.check(
         "the package installed into the persistent application directory",
-        log.contains("installer: installed org.tigeros.tigerdev 1.0.0"),
+        log.contains("installer: installed tigerdev 1.0.0"),
         "install log line",
     );
     d.report.check(
@@ -287,22 +287,18 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
     );
 
     // Code is installed, not baked into the 128 MiB product image.
-    command(&mut d, terminal, &format!("install {CODE_PACKAGE_FILE}"), "Code install", "installer: installed org.tigeros.tigercode")?;
+    command(&mut d, terminal, &format!("install {CODE_PACKAGE_FILE}"), "Code install", "installer: installed tigercode")?;
     let code_install = d.guest.log();
     d.report.check(
         "the running system installed the signed Code package",
-        code_install.contains("installer: installed org.tigeros.tigercode 1.0.0"),
+        code_install.contains("installer: installed tigercode 1.0.0"),
         "Code install log line",
     );
 
     let code = open_code(&mut d, terminal)?;
     d.report.check("Code opened as a separate window", true, "");
     let log = d.guest.log();
-    d.report.check(
-        "Code runs in Ring 3 with a process of its own",
-        log.contains(" org.tigeros.tigercode entry=0x"),
-        "tiger-code spawn line",
-    );
+    d.report.check("Code runs in Ring 3 with a process of its own", log.contains(" tigercode entry=0x"), "tiger-code spawn line");
     d.report.check("the editor window belongs to Code", find_window(&log, "Code").is_some(), "");
 
     type_source(&mut d, code, HELLO_V1)?;
@@ -377,7 +373,11 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
     save(&mut d, code)?;
     build(&mut d, code, true)?;
     run_program(&mut d, code, 0)?;
-    d.report.check("a debug-symbol program built and ran normally", d.guest.log().contains("tigercode: OUTPUT dbg sum=42"), "dbg output line");
+    d.report.check(
+        "a debug-symbol program built and ran normally",
+        d.guest.log().contains("tigercode: OUTPUT dbg sum=42"),
+        "dbg output line",
+    );
 
     // TigerDbg is a Ring 3 program using the real trace interface, not a host
     // shim. A command script drives the same parser as interactive input; the
@@ -399,18 +399,35 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
     d.type_line(&debugger)?;
     d.guest.wait_after(mark, "tigerdbg status=0", Duration::from_secs(60))?;
     let normal = d.guest.log().get(mark..).unwrap_or("").to_string();
-    d.report.check("TigerDbg completed its command script as a Ring 3 process", normal.contains("tigerdbg status=0"), "debugger did not exit successfully");
+    d.report.check(
+        "TigerDbg completed its command script as a Ring 3 process",
+        normal.contains("tigerdbg status=0"),
+        "debugger did not exit successfully",
+    );
     d.report.check("TigerDbg traced its child through TRACE_SPAWN", normal.contains("trace: initial stop"), "no initial stop");
     d.report.check("TigerDbg resolved main from the ELF symbol table", normal.contains("trace: break set"), "no symbol breakpoint");
-    d.report.check("the traced target stopped at the real #BP", normal.contains("trace: stop") && normal.contains("event=2"), "no #BP stop");
+    d.report.check(
+        "the traced target stopped at the real #BP",
+        normal.contains("trace: stop") && normal.contains("event=2"),
+        "no #BP stop",
+    );
     d.report.check("TigerDbg read the stopped register file", normal.contains("trace: registers"), "no register read");
     d.report.check("TigerDbg inspected target memory through TRACE_READ_MEM", normal.contains("trace: read"), "no target memory read");
-    d.report.check("TigerDbg cleared the breakpoint without changing page protections", normal.contains("trace: break clear"), "no breakpoint clear");
-    d.report.check("TigerDbg executed one traced instruction", normal.contains("trace: resume") && normal.contains("event=3"), "no single-step stop");
+    d.report.check(
+        "TigerDbg cleared the breakpoint without changing page protections",
+        normal.contains("trace: break clear"),
+        "no breakpoint clear",
+    );
+    d.report.check(
+        "TigerDbg executed one traced instruction",
+        normal.contains("trace: resume") && normal.contains("event=3"),
+        "no single-step stop",
+    );
 
     // A genuine crash: the same program with `crash` asks for a null
     // dereference. TigerDbg must report the kernel's vector and fault address.
-    let crash_debugger = format!("{INSTALLED}/bin/tigerdbg --batch /home/tiger/Projects/dbg/crash.dbg /home/tiger/Projects/dbg/build/dbg crash");
+    let crash_debugger =
+        format!("{INSTALLED}/bin/tigerdbg --batch /home/tiger/Projects/dbg/crash.dbg /home/tiger/Projects/dbg/build/dbg crash");
     let mark = d.mark();
     focus(&mut d, terminal)?;
     d.type_line(&crash_debugger)?;
@@ -516,13 +533,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report, memory_mib: 
     );
 
     // An update through the package manager; the next boot proves persistence.
-    command(
-        &mut d,
-        terminal,
-        &format!("install {UPDATE_FILE} --update"),
-        "TigerDev update",
-        "installer: installed org.tigeros.tigerdev 1.0.1",
-    )?;
+    command(&mut d, terminal, &format!("install {UPDATE_FILE} --update"), "TigerDev update", "installer: installed tigerdev 1.0.1")?;
     d.report.check("a signed update replaced the installed toolchain", true, "");
     let _ = (memory_mib, tcg);
     Ok(())
@@ -561,7 +572,7 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
 
     // Removing the package must not remove the user's source, and a build must
     // say the compiler is gone. Reinstalling restores the workflow.
-    command(&mut d, terminal, "uninstall org.tigeros.tigerdev", "TigerDev uninstall", "installer: uninstalled org.tigeros.tigerdev")?;
+    command(&mut d, terminal, "uninstall tigerdev", "TigerDev uninstall", "installer: uninstalled tigerdev")?;
     d.report.check("the toolchain can be uninstalled", true, "");
     focus(&mut d, code)?;
     let mark = d.mark();
@@ -573,7 +584,7 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
         no_compiler.err().map(|e| e.to_string()).unwrap_or_default(),
     );
 
-    command(&mut d, terminal, &format!("install {UPDATE_FILE}"), "TigerDev reinstall", "installer: installed org.tigeros.tigerdev 1.0.1")?;
+    command(&mut d, terminal, &format!("install {UPDATE_FILE}"), "TigerDev reinstall", "installer: installed tigerdev 1.0.1")?;
     focus_editor(&mut d, code)?;
     build(&mut d, code, true)?;
     run_program(&mut d, code, 0)?;

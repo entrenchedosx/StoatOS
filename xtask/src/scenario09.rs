@@ -165,7 +165,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
             terminal,
             &format!("install {PACKAGES}/{file}"),
             &format!("{name} installs from its .tapp"),
-            &format!("installer: installed org.example.{name}"),
+            &format!("installer: installed {name}"),
         )?;
     }
     type_command(&mut d, terminal, "apps", "all three SDK applications are registered", "apps: 3 installed, 0 incomplete")?;
@@ -189,7 +189,7 @@ fn reaped(d: &mut Driver<'_>, label: &str, mark: usize, pid: u32) {
 
 /// File Viewer: native picker (cancel, error, open, filter), scrolling, clean exit.
 fn viewer(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
-    let (mark, pid, ids) = launch(d, terminal, "org.example.file-viewer", "file-viewer WINDOW 640x440", "File Viewer", 1)?;
+    let (mark, pid, ids) = launch(d, terminal, "file-viewer", "file-viewer WINDOW 640x440", "File Viewer", 1)?;
     let win = ids[0];
     focus(d, win)?;
     d.shot("09-01-viewer-empty")?;
@@ -248,7 +248,7 @@ fn viewer(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
 
 /// Multi-window: separate state, closing one keeps the rest, cleanup on the last.
 fn multi_window(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
-    let (mark, pid, ids) = launch(d, terminal, "org.example.multi-window", "multi-window WINDOW", "Multi Window", 2)?;
+    let (mark, pid, ids) = launch(d, terminal, "multi-window", "multi-window WINDOW", "Multi Window", 2)?;
     let (w1, w2) = (ids[0], ids[1]);
     d.shot("09-05-multi-two-windows")?;
     let count = (99, 114);
@@ -296,7 +296,7 @@ fn multi_window(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
 
 /// Preferences: written on every change, restored by the next run.
 fn prefs(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
-    let (mark, pid, ids) = launch(d, terminal, "org.example.prefs-demo", "prefs-demo WINDOW 460x290", "Prefs Demo", 1)?;
+    let (mark, pid, ids) = launch(d, terminal, "prefs-demo", "prefs-demo WINDOW 460x290", "Prefs Demo", 1)?;
     let win = ids[0];
     d.expect("the first run has no saved settings and starts at launch 1", mark, "prefs-demo PREFS LOADED launches=1 accent=0 note=");
     d.expect("it saves them immediately", mark, "prefs-demo PREFS SAVED accent=0 launches=1");
@@ -313,7 +313,7 @@ fn prefs(d: &mut Driver<'_>, terminal: u32) -> Result<()> {
     d.qmp.send_key(&["esc"], 60)?;
     reaped(d, "the preferences app exits cleanly", at, pid);
     // A second run restores what the first saved.
-    let (_, pid2, _) = launch(d, terminal, "org.example.prefs-demo", "prefs-demo WINDOW 460x290", "Prefs Demo", 1)?;
+    let (_, pid2, _) = launch(d, terminal, "prefs-demo", "prefs-demo WINDOW 460x290", "Prefs Demo", 1)?;
     let log = d.guest.log();
     d.report.check(
         "the next run restores accent, note and counts launch 2",
@@ -336,7 +336,7 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
     type_command(&mut d, terminal, "apps", "the applications survived the reboot", "apps: 3 installed, 0 incomplete")?;
-    let (mark, _, _) = launch(&mut d, terminal, "org.example.prefs-demo", "prefs-demo WINDOW 460x290", "Prefs Demo", 1)?;
+    let (mark, _, _) = launch(&mut d, terminal, "prefs-demo", "prefs-demo WINDOW 460x290", "Prefs Demo", 1)?;
     d.expect("after a reboot the preferences come back from disk", mark, "prefs-demo PREFS LOADED launches=3 accent=1 note=hello");
     d.shot("09-08-prefs-after-reboot")?;
     Ok(())

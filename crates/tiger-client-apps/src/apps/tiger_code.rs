@@ -34,9 +34,9 @@ use crate::ui::theme::Fonts;
 
 const HOME: &str = "/home/tiger";
 const DEFAULT_PROJECT: &str = "/home/tiger/Projects";
-const APP_DATA: &str = "/home/tiger/AppData/org.tigeros.tigercode";
-const SETTINGS: &str = "/home/tiger/AppData/org.tigeros.tigercode/settings.conf";
-const INSTALLED_ROOT: &str = "/home/tiger/Applications/org.tigeros.tigerdev";
+const APP_DATA: &str = "/home/tiger/AppData/tigercode";
+const SETTINGS: &str = "/home/tiger/AppData/tigercode/settings.conf";
+const INSTALLED_ROOT: &str = "/home/tiger/Applications/tigerdev";
 const SYSTEM_COMPILER: &str = "/usr/bin/cc";
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_OUTPUT_LINES: usize = 200;

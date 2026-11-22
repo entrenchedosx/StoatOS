@@ -24,8 +24,8 @@ use crate::scenario02::focus;
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
 
-const YARA: &str = "/home/tiger/Applications/org.tigeros.yara";
-const ENT: &str = "/home/tiger/Applications/org.tigeros.ent/bin/ent";
+const YARA: &str = "/home/tiger/Applications/yara";
+const ENT: &str = "/home/tiger/Applications/ent/bin/ent";
 
 pub fn command(opts: &crate::Options) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
@@ -173,8 +173,8 @@ fn security_session(guest: &mut Guest, shots: &Path, report: &mut Report, phase:
     guest.wait_for("gui: attached", Duration::from_secs(60))?;
     let log = guest.log();
     if phase == 0 {
-        report.check("first boot provisioned the signed ENT package", log.contains("provision: installed org.tigeros.ent"), "");
-        report.check("first boot provisioned the signed YARA package", log.contains("provision: installed org.tigeros.yara"), "");
+        report.check("first boot provisioned the signed ENT package", log.contains("provision: installed ent"), "");
+        report.check("first boot provisioned the signed YARA package", log.contains("provision: installed yara"), "");
         report.check(
             "first boot recorded the provisioning result and wrote its marker",
             log.contains("Security edition provisioning finished: 2 installed, 0 refused"),
@@ -215,11 +215,7 @@ fn security_session(guest: &mut Guest, shots: &Path, report: &mut Report, phase:
             "security-tools: registry: 2 installed of 2 known, 0 incomplete",
         );
         d.qmp.send_key(&["ret"], 30)?;
-        let _ = d.expect(
-            "Security Tools starts an installed tool through the native spawn path",
-            mark,
-            "security-tools: launched org.tigeros.",
-        );
+        let _ = d.expect("Security Tools starts an installed tool through the native spawn path", mark, "security-tools: launched ");
         type_command(
             &mut d,
             terminal,
@@ -234,13 +230,7 @@ fn security_session(guest: &mut Guest, shots: &Path, report: &mut Report, phase:
             "the preinstalled YARA compiles rules and matches the fixture",
             "tiger_demo",
         )?;
-        type_command(
-            &mut d,
-            terminal,
-            "uninstall org.tigeros.yara",
-            "a preinstalled tool can be removed with TigerPKG",
-            "uninstalled org.tigeros.yara",
-        )?;
+        type_command(&mut d, terminal, "uninstall yara", "a preinstalled tool can be removed with TigerPKG", "uninstalled yara")?;
         type_command(&mut d, terminal, "apps", "the uninstall is reflected in the registry", "apps: 1 installed, 0 incomplete")?;
     } else if phase == 1 {
         type_command(&mut d, terminal, "apps", "the remaining tool is still installed after a reboot", "apps: 1 installed, 0 incomplete")?;
@@ -251,13 +241,7 @@ fn security_session(guest: &mut Guest, shots: &Path, report: &mut Report, phase:
             "the installed ENT still runs after a reboot",
             "Entropy = ",
         )?;
-        type_command(
-            &mut d,
-            terminal,
-            "uninstall org.tigeros.ent",
-            "the last preinstalled tool uninstalls cleanly",
-            "uninstalled org.tigeros.ent",
-        )?;
+        type_command(&mut d, terminal, "uninstall ent", "the last preinstalled tool uninstalls cleanly", "uninstalled ent")?;
         type_command(&mut d, terminal, "apps", "the registry is empty", "apps: 0 installed, 0 incomplete")?;
     } else {
         type_command(

@@ -21,9 +21,9 @@ The packages are built from the repository with:
 cargo xtask tigerdev
 ```
 
-That writes `build/tigerdev/org.tigeros.tigerdev-1.0.0.tapp` (and a 1.0.1
+That writes `build/tigerdev/tigerdev-1.0.0.tapp` (and a 1.0.1
 update used by the acceptance test), the signed editor package
-`org.tigeros.tigercode-1.0.0.tapp`, and leaves an unpacked copy of the
+`tigercode-1.0.0.tapp`, and leaves an unpacked copy of the
 toolchain in `build/tigerdev-package/` for inspection. All are signed with the
 publisher trusted by the validation image; a deployment signs with its own
 publisher key. The private key is never part of an image, a package or this
@@ -32,17 +32,17 @@ repository.
 Inside TigerOS:
 
 ```
-install /usr/share/packages/org.tigeros.tigerdev-1.0.0.tapp
-install /usr/share/packages/org.tigeros.tigercode-1.0.0.tapp
-install /usr/share/packages/org.tigeros.tigerdev-1.0.1.tapp --update
-uninstall org.tigeros.tigercode
-uninstall org.tigeros.tigerdev
+install /usr/share/packages/tigerdev-1.0.0.tapp
+install /usr/share/packages/tigercode-1.0.0.tapp
+install /usr/share/packages/tigerdev-1.0.1.tapp --update
+uninstall tigercode
+uninstall tigerdev
 ```
 
 The package installs under:
 
 ```
-/home/tiger/Applications/org.tigeros.tigerdev/
+/home/tiger/Applications/tigerdev/
     bin/cc          driver with the SDK search paths
     bin/tcc         TinyCC 0.9.27
     bin/tigerbuild  TigerOS-native project builder (Tigerfile, not GNU Make)
@@ -77,8 +77,8 @@ Open it from Tiger Terminal:
 open code
 ```
 
-Tiger Code is installed by `org.tigeros.tigercode` as
-`/home/tiger/Applications/org.tigeros.tigercode/bin/tiger-code.elf`, a separate
+Tiger Code is installed by `tigercode` as
+`/home/tiger/Applications/tigercode/bin/tiger-code.elf`, a separate
 Ring 3 process launched by the desktop with no extra capabilities. It reuses
 TigerOS's monospaced font, surface and event infrastructure. It is not a kernel
 app and cannot create windows or edit files on another process's behalf.
@@ -109,7 +109,7 @@ The editor provides line numbers, tabbed documents, C keyword/string/number/
 preprocessor/comment colouring, four-space auto-indent after `{`, mouse
 selection, dirty `*` indicators, find/replace, go-to-line, error messages and a
 project sidebar. Settings (last project directory) are stored in
-`/home/tiger/AppData/org.tigeros.tigercode/settings.conf`.
+`/home/tiger/AppData/tigercode/settings.conf`.
 
 ### Build model
 

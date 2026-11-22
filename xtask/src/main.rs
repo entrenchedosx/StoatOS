@@ -746,7 +746,7 @@ pub fn build_image_with_resources(
     let efi = limine::bootx64_efi()?;
 
     let root = util::repo_root();
-    // Code is a signed package (`org.tigeros.tigercode`), not part of the
+    // Code is a signed package (`tigercode`), not part of the
     // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
     // the measured Limine allocation. It is installed into persistent `/home`
     // storage and launched from there by the desktop.
@@ -922,7 +922,7 @@ pub fn build_installer_images_full(
     let efi_bytes = std::fs::read(&efi)?;
     let root = util::repo_root();
 
-    // Code is a signed package (`org.tigeros.tigercode`), not part of the
+    // Code is a signed package (`tigercode`), not part of the
     // product initramfs: its 298 KiB pushed the 128 MiB boot module budget over
     // the measured Limine allocation. It is installed into persistent `/home`
     // storage and launched from there by the desktop.

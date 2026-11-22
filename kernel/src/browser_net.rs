@@ -15,7 +15,7 @@ pub struct Connection;
 
 impl Connection {
     pub fn begin(_host: &str, _port: u16, _secure: Option<&TlsContext>) -> Result<Connection, String> {
-        Err(String::from("networking is only available to the isolated Tiger Browser process"))
+        Err(String::from("networking is only available to the isolated Browser process"))
     }
 
     pub fn connected(&mut self) -> Result<bool, String> {
@@ -40,6 +40,6 @@ impl TlsContext {
     }
 
     pub fn load() -> Result<TlsContext, String> {
-        Err(String::from("secure connections are only available to the isolated Tiger Browser process"))
+        Err(String::from("secure connections are only available to the isolated Browser process"))
     }
 }

@@ -25,14 +25,14 @@ use crate::scenario02::focus;
 use crate::smoke::{Guest, Report};
 use crate::util::{self, Result};
 
-const ID: &str = "org.tigeros.yara";
+const ID: &str = "yara";
 const NAME: &str = "YARA";
 const VERSION: &str = "4.5.4";
 const PACKAGES: &str = "/usr/share/packages";
 const RULES: &str = "/usr/share/security/demo.yar";
 const BAD_RULES: &str = "/usr/share/security/bad.yar";
 const SAMPLE: &str = "/usr/share/security/sample.bin";
-const INSTALLED: &str = "/home/tiger/Applications/org.tigeros.yara/bin/yara";
+const INSTALLED: &str = "/home/tiger/Applications/yara/bin/yara";
 
 fn source_dir() -> PathBuf {
     util::repo_root().join("userland/ports/yara")
@@ -299,7 +299,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/org.tigeros.yara-4.5.4.tapp"),
+        &format!("install {PACKAGES}/yara-4.5.4.tapp"),
         "the YARA package installs from a trusted signature",
         "signed by TigerOS Test Publisher",
     )?;
@@ -351,7 +351,7 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
         "the installed engine scans again without reinstalling",
         "tiger_demo",
     )?;
-    type_command(&mut d, terminal, "uninstall org.tigeros.yara", "the engine uninstalls cleanly", "uninstalled org.tigeros.yara")?;
+    type_command(&mut d, terminal, "uninstall yara", "the engine uninstalls cleanly", "uninstalled yara")?;
     type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;
     Ok(())
 }

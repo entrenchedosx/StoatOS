@@ -193,7 +193,7 @@ impl AppKind {
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Analysis tools for files",
             #[cfg(feature = "installer-target")]
-            Self::OsInstaller => "Install TigerOS on a disk",
+            Self::OsInstaller => "Run the TigerOS installer",
         }
     }
 
@@ -209,10 +209,10 @@ impl AppKind {
             Self::Installer => AppIcon::Package,
             Self::Calculator => AppIcon::Calculator,
             Self::Help => AppIcon::Help,
-            Self::Code => AppIcon::Notes,
+            Self::Code => AppIcon::Code,
             Self::External => AppIcon::Package,
             #[cfg(feature = "security-edition")]
-            Self::SecurityTools => AppIcon::Package,
+            Self::SecurityTools => AppIcon::Security,
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => AppIcon::Package,
         }

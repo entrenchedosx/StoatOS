@@ -72,11 +72,11 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let dir = util::build_dir().join("diskfull-e2e");
     let _ = std::fs::remove_dir_all(&dir);
     let resources = vec![
-        (format!("{PACKAGES}/a1.tapp"), package(&dir, "app-a", "org.example.app-a", "0.1.0", 3, 11)?),
-        (format!("{PACKAGES}/a2.tapp"), package(&dir, "app-a", "org.example.app-a", "0.2.0", 5, 12)?),
-        (format!("{PACKAGES}/huge.tapp"), package(&dir, "app-huge", "org.example.app-huge", "0.1.0", 9, 13)?),
-        (format!("{PACKAGES}/b.tapp"), package(&dir, "app-b", "org.example.app-b", "0.1.0", 3, 14)?),
-        (format!("{PACKAGES}/c.tapp"), package(&dir, "app-c", "org.example.app-c", "0.1.0", 3, 15)?),
+        (format!("{PACKAGES}/a1.tapp"), package(&dir, "app-a", "app-a", "0.1.0", 3, 11)?),
+        (format!("{PACKAGES}/a2.tapp"), package(&dir, "app-a", "app-a", "0.2.0", 5, 12)?),
+        (format!("{PACKAGES}/huge.tapp"), package(&dir, "app-huge", "app-huge", "0.1.0", 9, 13)?),
+        (format!("{PACKAGES}/b.tapp"), package(&dir, "app-b", "app-b", "0.1.0", 3, 14)?),
+        (format!("{PACKAGES}/c.tapp"), package(&dir, "app-c", "app-c", "0.1.0", 3, 15)?),
         crate::trust::resource(),
     ];
     // These fixtures are large on purpose and the guest boots with 512 MiB.
@@ -141,14 +141,14 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         &mut d,
         &format!("install {PACKAGES}/a1.tapp"),
         "1. an app that fits installs on the small disk",
-        "installer: installed org.example.app-a 0.1.0",
+        "installer: installed app-a 0.1.0",
     )?;
     d.shot("10-01-installed")?;
 
     // 2. The upgrade needs more than is free: refused with the real numbers; v1 untouched.
     let mark = d.mark();
     d.type_line(&format!("install {PACKAGES}/a2.tapp"))?;
-    d.expect("2. an upgrade that cannot fit is refused", mark, "installer: install of org.example.app-a failed: not enough disk space");
+    d.expect("2. an upgrade that cannot fit is refused", mark, "installer: install of app-a failed: not enough disk space");
     d.shot("10-02-upgrade-refused")?;
     let line = d.guest.log().get(mark..).unwrap_or("").lines().find(|l| l.contains("not enough disk space")).unwrap_or("").to_string();
     d.report.check(
@@ -158,8 +158,8 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     );
     let mark = d.mark();
     ok(&mut d, "apps", "2. the registry still lists exactly the old app, none incomplete", "apps: 1 installed, 0 incomplete")?;
-    d.expect("2. and it is still version 0.1.0, not the refused 0.2.0", mark, "terminal: apps: org.example.app-a 0.1.0");
-    let (_, _, _) = launch(&mut d, terminal, "org.example.app-a", "app-a WINDOW", "App A", 1)?;
+    d.expect("2. and it is still version 0.1.0, not the refused 0.2.0", mark, "terminal: apps: app-a 0.1.0");
+    let (_, _, _) = launch(&mut d, terminal, "app-a", "app-a WINDOW", "App A", 1)?;
     d.report.check("the previous version still launches after the failed upgrade", true, "");
     d.shot("10-03-old-version-runs")?;
     d.qmp.send_key(&["esc"], 60)?;
@@ -167,11 +167,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     // 3. A new app that cannot fit.
     let mark = d.mark();
     d.type_line(&format!("install {PACKAGES}/huge.tapp"))?;
-    d.expect(
-        "3. a new app larger than the disk is refused",
-        mark,
-        "installer: install of org.example.app-huge failed: not enough disk space",
-    );
+    d.expect("3. a new app larger than the disk is refused", mark, "installer: install of app-huge failed: not enough disk space");
     ok(&mut d, "apps", "3. nothing of the refused app is registered", "apps: 1 installed, 0 incomplete")?;
 
     // 4. The failures left the space intact: another app of the same size as the first still fits.
@@ -179,7 +175,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         &mut d,
         &format!("install {PACKAGES}/b.tapp"),
         "4. after the failures an app that fits still installs (no space was leaked)",
-        "installer: installed org.example.app-b 0.1.0",
+        "installer: installed app-b 0.1.0",
     )?;
     // ... and the disk really is nearly full now: a third such app is refused (the control).
     let mark = d.mark();
@@ -187,14 +183,14 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     d.expect(
         "4. with the disk nearly full the next app is refused (control)",
         mark,
-        "installer: install of org.example.app-c failed: not enough disk space",
+        "installer: install of app-c failed: not enough disk space",
     );
     ok(&mut d, "apps", "4. two applications are installed, none incomplete", "apps: 2 installed, 0 incomplete")?;
 
     // 5. A failed uninstall changes nothing.
     let mark = d.mark();
-    d.type_line("uninstall org.example.no-such-app")?;
-    d.expect("5. uninstalling an unknown id fails with a message", mark, "installer: uninstall of org.example.no-such-app failed");
+    d.type_line("uninstall no-such-app")?;
+    d.expect("5. uninstalling an unknown id fails with a message", mark, "installer: uninstall of no-such-app failed");
     ok(&mut d, "apps", "5. the failed uninstall removed nothing", "apps: 2 installed, 0 incomplete")?;
 
     type_command(&mut d, terminal, "shutdown", "the guest powers off cleanly", "powering off")?;
@@ -218,10 +214,10 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
     )?;
     let log = d.guest.log();
     d.report.check("6. start-up recovery had nothing to clean up (no partial install existed)", !log.contains("cleaned up"), "");
-    let (_, _, _) = launch(&mut d, terminal, "org.example.app-a", "app-a WINDOW", "App A", 1)?;
+    let (_, _, _) = launch(&mut d, terminal, "app-a", "app-a WINDOW", "App A", 1)?;
     d.report.check("6. the first application still launches after the reboot", true, "");
     let log = d.guest.log();
-    d.report.check("6. and it is still version 0.1.0", log.contains("terminal: apps: org.example.app-a 0.1.0"), "");
+    d.report.check("6. and it is still version 0.1.0", log.contains("terminal: apps: app-a 0.1.0"), "");
     d.shot("10-04-after-reboot")?;
     Ok(())
 }

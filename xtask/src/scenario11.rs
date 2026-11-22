@@ -173,10 +173,10 @@ fn session(guest: &mut Guest, evidence: &std::path::Path, lines: &mut Vec<String
     for _ in 0..INSTALLS {
         let mark = d.mark();
         d.type_line(&format!("install {PACKAGES}/perf.tapp --update"))?;
-        d.guest.wait_after(mark, "installer: installed org.example.perf-app", Duration::from_secs(60))?;
+        d.guest.wait_after(mark, "installer: installed perf-app", Duration::from_secs(60))?;
         let log = d.guest.log();
         let typed = first_line_after(&log, mark, "terminal: exec: install").and_then(stamp_ms);
-        let done = first_line_after(&log, mark, "installer: installed org.example.perf-app").and_then(stamp_ms);
+        let done = first_line_after(&log, mark, "installer: installed perf-app").and_then(stamp_ms);
         if let (Some(a), Some(b)) = (typed, done) {
             install.push(b - a);
         }

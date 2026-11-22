@@ -4,7 +4,7 @@
 //! everything a user compiles is compiled inside TigerOS. The package carries
 //! the compiler, its runtime helper, the TigerOS C library and math objects,
 //! startup objects, every public header, TinyCC's own headers and the SDK
-//! documentation. It installs into `/home/tiger/Applications/org.tigeros.tigerdev`
+//! documentation. It installs into `/home/tiger/Applications/tigerdev`
 //! through the existing TigerPKG transaction and signature checks, so it
 //! survives reboot and an upgrade keeps the working version until the new one
 //! is complete.
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::cbuild;
 use crate::util::{self, Result, err};
 
-pub const PACKAGE_ID: &str = "org.tigeros.tigerdev";
+pub const PACKAGE_ID: &str = "tigerdev";
 pub const PACKAGE_NAME: &str = "TigerDev";
 /// The version whose update is exercised by the acceptance run.
 pub const PACKAGE_VERSION: &str = "1.0.0";
@@ -27,11 +27,11 @@ pub const EXECUTABLE: &str = "bin/cc";
 /// the 128 MiB product initramfs, where it would exceed the measured Limine
 /// boot-module budget. Installing it into `/home` keeps it persistent and lets
 /// the desktop launch it through the ordinary installed-application path.
-pub const CODE_PACKAGE_ID: &str = "org.tigeros.tigercode";
+pub const CODE_PACKAGE_ID: &str = "tigercode";
 pub const CODE_PACKAGE_NAME: &str = "Code";
 pub const CODE_PACKAGE_VERSION: &str = "1.0.0";
 pub const CODE_EXECUTABLE: &str = "bin/tiger-code.elf";
-pub const CODE_PACKAGE_FILE: &str = "/usr/share/packages/org.tigeros.tigercode-1.0.0.tapp";
+pub const CODE_PACKAGE_FILE: &str = "/usr/share/packages/tigercode-1.0.0.tapp";
 
 pub struct Build {
     pub files: Vec<(String, Vec<u8>)>,
@@ -90,7 +90,7 @@ fn code_readme() -> Vec<u8> {
     let mut text = String::new();
     text.push_str("Code — the TigerOS code editor\n");
     text.push_str("======================================\n\n");
-    text.push_str("Installed at /home/tiger/Applications/org.tigeros.tigercode.\n\n");
+    text.push_str("Installed at /home/tiger/Applications/tigercode.\n\n");
     text.push_str("Open it with `open code` in Terminal or from the launcher.\n");
     text.push_str("Ctrl+B builds every .c file in the active document's directory and\n");
     text.push_str("Ctrl+R runs the result. The compiler comes from the signed TigerDev\n");
@@ -102,7 +102,7 @@ fn sdk_readme() -> Vec<u8> {
     let mut text = String::new();
     text.push_str("TigerDev — the TigerOS C toolchain\n");
     text.push_str("====================================\n\n");
-    text.push_str("Installed at /home/tiger/Applications/org.tigeros.tigerdev.\n\n");
+    text.push_str("Installed at /home/tiger/Applications/tigerdev.\n\n");
     text.push_str("  bin/cc      driver: TinyCC with the SDK search paths\n");
     text.push_str("  bin/tcc     the compiler itself\n");
     text.push_str("  bin/tigerdbg    instruction-level debugger for a traced child\n");
@@ -121,7 +121,7 @@ fn sdk_readme() -> Vec<u8> {
     text.push_str("Tigerbuild (a Tigerfile lives in the project directory):\n\n");
     text.push_str("  tigerbuild build\n  tigerbuild run\n\n");
     text.push_str("From Terminal (replace PATH with the project's main.c):\n\n");
-    text.push_str("  /home/tiger/Applications/org.tigeros.tigerdev/bin/cc -o hello PATH\n");
+    text.push_str("  /home/tiger/Applications/tigerdev/bin/cc -o hello PATH\n");
     text.push_str("  ./hello\n\n");
     text.push_str("Limits: single-threaded C only (TinyCC 0.9.27 cannot emit static\n");
     text.push_str("TLS relocations, so errno is process-global); tcc -run (JIT) is\n");
@@ -205,11 +205,8 @@ pub fn build(release: bool) -> Result<Build> {
 /// They are staged under `/usr/share/packages`, the same directory the Security
 /// edition provisions from; they are not installed until the guest asks.
 pub fn resources(build: &Build) -> Vec<(String, Vec<u8>)> {
-    let mut resources: Vec<(String, Vec<u8>)> = build
-        .packages
-        .iter()
-        .map(|(version, bytes)| (format!("/usr/share/packages/org.tigeros.tigerdev-{version}.tapp"), bytes.clone()))
-        .collect();
+    let mut resources: Vec<(String, Vec<u8>)> =
+        build.packages.iter().map(|(version, bytes)| (format!("/usr/share/packages/tigerdev-{version}.tapp"), bytes.clone())).collect();
     resources.push((String::from(CODE_PACKAGE_FILE), build.code_package.clone()));
     resources
 }
