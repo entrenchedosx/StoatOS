@@ -8,6 +8,7 @@
 pub mod about;
 pub mod browser;
 pub mod calculator;
+pub mod code_host;
 pub mod files;
 pub mod help;
 pub mod installer;
@@ -48,6 +49,7 @@ pub enum AppKind {
     Installer,
     Calculator,
     Help,
+    Code,
     /// The installed security collection. Kernel-hosted like the OS installer
     /// because it reads the application registry and starts registered
     /// executables; it grants no privilege and the tools run in Ring 3. Only the
@@ -64,7 +66,7 @@ pub enum AppKind {
 
 impl AppKind {
     #[cfg(feature = "installer-target")]
-    pub const ALL: [AppKind; 11] = [
+    pub const ALL: [AppKind; 12] = [
         AppKind::Terminal,
         AppKind::Files,
         AppKind::Notes,
@@ -75,9 +77,25 @@ impl AppKind {
         AppKind::Installer,
         AppKind::Calculator,
         AppKind::Help,
+        AppKind::Code,
         AppKind::OsInstaller,
     ];
     #[cfg(all(feature = "security-edition", not(feature = "installer-target")))]
+    pub const ALL: [AppKind; 12] = [
+        AppKind::Terminal,
+        AppKind::Files,
+        AppKind::Notes,
+        AppKind::Settings,
+        AppKind::About,
+        AppKind::Status,
+        AppKind::Browser,
+        AppKind::Installer,
+        AppKind::Calculator,
+        AppKind::Help,
+        AppKind::Code,
+        AppKind::SecurityTools,
+    ];
+    #[cfg(not(any(feature = "installer-target", feature = "security-edition")))]
     pub const ALL: [AppKind; 11] = [
         AppKind::Terminal,
         AppKind::Files,
@@ -89,20 +107,7 @@ impl AppKind {
         AppKind::Installer,
         AppKind::Calculator,
         AppKind::Help,
-        AppKind::SecurityTools,
-    ];
-    #[cfg(not(any(feature = "installer-target", feature = "security-edition")))]
-    pub const ALL: [AppKind; 10] = [
-        AppKind::Terminal,
-        AppKind::Files,
-        AppKind::Notes,
-        AppKind::Settings,
-        AppKind::About,
-        AppKind::Status,
-        AppKind::Browser,
-        AppKind::Installer,
-        AppKind::Calculator,
-        AppKind::Help,
+        AppKind::Code,
     ];
     /// The applications that get a desktop icon: every built-in except the
     /// installer, which is opened by Files and the launcher. (Eight icons also
@@ -122,6 +127,7 @@ impl AppKind {
             Self::Installer => "Tiger Apps",
             Self::Calculator => "Tiger Calculator",
             Self::Help => "Tiger Help",
+            Self::Code => "Tiger Code",
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Tiger Security Tools",
             #[cfg(feature = "installer-target")]
@@ -142,6 +148,7 @@ impl AppKind {
             Self::Installer => "tiger-installer",
             Self::Calculator => "tiger-calculator",
             Self::Help => "tiger-help",
+            Self::Code => "tiger-code",
             // Never spawned: the window is hosted by the kernel.
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "tiger-security-tools",
@@ -164,6 +171,7 @@ impl AppKind {
             Self::Installer => "Install and remove applications",
             Self::Calculator => "Arithmetic with parentheses",
             Self::Help => "Shortcuts, guides and troubleshooting",
+            Self::Code => "C editor, build and run",
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Installed security utilities",
             #[cfg(feature = "installer-target")]
@@ -183,6 +191,7 @@ impl AppKind {
             Self::Installer => AppIcon::Package,
             Self::Calculator => AppIcon::Calculator,
             Self::Help => AppIcon::Help,
+            Self::Code => AppIcon::Notes,
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => AppIcon::Package,
             #[cfg(feature = "installer-target")]
@@ -203,6 +212,7 @@ impl AppKind {
             Self::Installer => Size::new(640, 460),
             Self::Calculator => Size::new(330, 470),
             Self::Help => Size::new(860, 520),
+            Self::Code => Size::new(960, 620),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Size::new(760, 480),
             #[cfg(feature = "installer-target")]
@@ -223,6 +233,7 @@ impl AppKind {
             Self::Installer => Size::new(520, 380),
             Self::Calculator => Size::new(280, 380),
             Self::Help => Size::new(560, 320),
+            Self::Code => Size::new(560, 360),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Size::new(560, 360),
             #[cfg(feature = "installer-target")]
@@ -243,6 +254,7 @@ impl AppKind {
             Self::Installer => Box::new(installer::Installer::new(arg)),
             Self::Calculator => Box::new(calculator::Calculator::new(arg)),
             Self::Help => Box::new(help::Help::new(arg)),
+            Self::Code => Box::new(code_host::CodeHost::new()),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Box::new(security_tools::SecurityTools::new()),
             #[cfg(feature = "installer-target")]

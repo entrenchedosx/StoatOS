@@ -29,6 +29,7 @@ pub mod processes;
 pub mod settings;
 #[path = "../../../../kernel/src/apps/terminal/mod.rs"]
 pub mod terminal;
+pub mod tiger_code;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -43,9 +44,10 @@ pub enum AppKind {
     Installer,
     Calculator,
     Help,
+    Code,
 }
 impl AppKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Terminal,
         Self::Files,
         Self::Notes,
@@ -56,6 +58,7 @@ impl AppKind {
         Self::Installer,
         Self::Calculator,
         Self::Help,
+        Self::Code,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -69,6 +72,7 @@ impl AppKind {
             Self::Installer => "Tiger Apps",
             Self::Calculator => "Tiger Calculator",
             Self::Help => "Tiger Help",
+            Self::Code => "Tiger Code",
         }
     }
     pub fn default_size(self) -> Size {
@@ -83,6 +87,7 @@ impl AppKind {
             Self::Installer => Size::new(640, 460),
             Self::Calculator => Size::new(330, 470),
             Self::Help => Size::new(860, 520),
+            Self::Code => Size::new(960, 620),
         }
     }
     pub fn create(self, arg: Option<&str>) -> Box<dyn App> {
@@ -97,6 +102,7 @@ impl AppKind {
             Self::Installer => Box::new(installer::Installer::new(arg)),
             Self::Calculator => Box::new(calculator::Calculator::new(arg)),
             Self::Help => Box::new(help::Help::new(arg)),
+            Self::Code => Box::new(tiger_code::TigerCode::new(arg)),
         }
     }
 }

@@ -2069,11 +2069,28 @@ pub fn spawn_installed(id: &str) -> Result<u64, String> {
     Ok(pid)
 }
 
+/// The signed package that carries Tiger Code when it is not part of the
+/// product initramfs. The 289 KiB editor is deliberately kept out of the
+/// 128 MiB boot image; installing it into `/home` makes it available without
+/// spending the constrained boot-module budget.
+pub const TIGER_CODE_PACKAGE: &str = "org.tigeros.tigercode";
+
 pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &'static str> {
     let name = kind.executable();
     let path = format!("/bin/{name}.elf");
     let mut options = SpawnOptions::plain(&path);
-    let program = resolve_program(&path, &options.argv).map_err(|_| "application executable missing")?;
+    let program = match resolve_program(&path, &options.argv) {
+        Ok(program) => program,
+        Err(_) if kind == crate::apps::AppKind::Code => {
+            // The editor is installed rather than built into the product image.
+            // Its package executable opens the same Ring 3 window kind, and it
+            // runs with no capabilities like every other installed program.
+            let pid = spawn_installed(TIGER_CODE_PACKAGE).map_err(|_| "Tiger Code is not installed (install org.tigeros.tigercode)")?;
+            crate::log::info!("gui", "launched tiger-code as isolated pid={pid} (installed package)");
+            return Ok(pid);
+        }
+        Err(_) => return Err("application executable missing"),
+    };
     if let Some(argv) = program.argv {
         options.argv = argv;
     }

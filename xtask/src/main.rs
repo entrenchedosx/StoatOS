@@ -55,6 +55,8 @@ mod stress;
 mod tcc;
 mod textnotes;
 mod textsuite;
+mod tigerdev;
+mod tigerforge;
 mod toolchain_build;
 mod trust;
 mod typography;
@@ -128,6 +130,8 @@ COMMANDS:
     yara        Build, sign, install and run upstream YARA 4.5.4 (--tcg [--mem 512] [--key key])
     security-edition  Install TigerOS Security with the graphical installer, reboot it and verify its tools
     app-run     Package an app, boot TigerOS, install and launch it (--path dir --tcg)
+    tigerdev    Build the signed TigerDev C toolchain packages
+    tigerforge  In-OS development acceptance: install, edit, build, run, reboot (--tcg)
     native      Build a standalone external app and optionally boot it
     tigermc     Build and install the native TigerMC component; --run validates it
     image       Build the bootable disk image (build/tigeros-<profile>.img)
@@ -466,6 +470,8 @@ fn real_main() -> Result<()> {
         "yara" => yara::command(&opts),
         "security-edition" => edition::command(&opts),
         "app-run" => sdk::app_run(&opts),
+        "tigerdev" => tigerdev::package(opts.release),
+        "tigerforge" => tigerforge::run(opts.release, opts.tcg, opts.memory_mib.unwrap_or(512)),
         "tigermc" => native::tigermc(&opts),
         "data-image" => {
             let path = opts.data_image.unwrap_or_else(|| util::build_dir().join("data.img"));
@@ -723,8 +729,15 @@ pub fn build_image_with_resources(
     let efi = limine::bootx64_efi()?;
 
     let root = util::repo_root();
-    let mut app_bytes: Vec<(String, Vec<u8>)> =
-        apps.iter().map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?))).collect::<Result<_>>()?;
+    // Tiger Code is a signed package (`org.tigeros.tigercode`), not part of the
+    // product initramfs: its 289 KiB pushed the 128 MiB boot module budget over
+    // the measured Limine allocation. It is installed into persistent `/home`
+    // storage and launched from there by the desktop.
+    let mut app_bytes: Vec<(String, Vec<u8>)> = apps
+        .iter()
+        .filter(|(name, _)| *name != "tiger-code")
+        .map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?)))
+        .collect::<Result<_>>()?;
     // C programs available from the Terminal in every image (those the caller
     // supplies itself, as the test image does, are not added twice).
     for (name, path) in cbuild::demo_programs()? {
@@ -892,8 +905,15 @@ pub fn build_installer_images_full(
     let efi_bytes = std::fs::read(&efi)?;
     let root = util::repo_root();
 
-    let mut app_bytes: Vec<(String, Vec<u8>)> =
-        apps.iter().map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?))).collect::<Result<_>>()?;
+    // Tiger Code is a signed package (`org.tigeros.tigercode`), not part of the
+    // product initramfs: its 289 KiB pushed the 128 MiB boot module budget over
+    // the measured Limine allocation. It is installed into persistent `/home`
+    // storage and launched from there by the desktop.
+    let mut app_bytes: Vec<(String, Vec<u8>)> = apps
+        .iter()
+        .filter(|(name, _)| *name != "tiger-code")
+        .map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?)))
+        .collect::<Result<_>>()?;
     for (name, path) in cbuild::demo_programs()? {
         app_bytes.push((format!("/bin/{name}.elf"), std::fs::read(path)?));
     }
@@ -1132,6 +1152,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "tiger-terminal",
         "tiger-files",
         "tiger-notes",
+        "tiger-code",
         "tiger-browser",
         "tiger-installer",
         "tiger-calculator",
@@ -1257,13 +1278,16 @@ pub fn app_sizes(release: bool) -> Result<()> {
 /// several times larger.
 fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Result<()> {
     let scale: u64 = if release { 1 } else { 2 };
-    let limits: [(&str, u64); 10] = [
+    let limits: [(&str, u64); 11] = [
         ("tiger-installer", 600),
         ("tiger-calculator", 450),
         ("tiger-help", 500),
         // 2.3: Notes owns the native file picker and the discard dialog (release 269 KiB, was under 225).
         ("tiger-notes", 600),
         ("tiger-about", 450),
+        // Tiger Code owns the editor, project listing and build console; it
+        // links no other application.
+        ("tiger-code", 700),
         ("tiger-processes", 450),
         ("tiger-settings", 550),
         ("tiger-files", 700),

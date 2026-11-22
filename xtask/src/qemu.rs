@@ -415,6 +415,29 @@ impl Qmp {
     }
 
     /// Types an ASCII string (letters, digits, space, a few punctuation marks).
+    /// Types text as explicit key-down/key-up events. Unlike `send-key` with a
+    /// modifier list, every modifier transition is a separate acknowledged
+    /// event, so a long inject cannot lose Shift between two characters.
+    pub fn type_text_reliable(&mut self, text: &str) -> Result<()> {
+        for ch in text.chars() {
+            let (shift, code) = qcode_for(ch).ok_or_else(|| format!("cannot type {ch:?} through QMP"))?;
+            if shift {
+                self.key_event("shift", true)?;
+            }
+            self.key_event(code, true)?;
+            self.key_event(code, false)?;
+            if shift {
+                self.key_event("shift", false)?;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for modifier in ["shift", "ctrl", "alt"] {
+            self.key_event(modifier, false)?;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    }
+
     pub fn type_text(&mut self, text: &str) -> Result<()> {
         for ch in text.chars() {
             let (shift, code) = qcode_for(ch).ok_or_else(|| format!("cannot type {ch:?} through QMP"))?;
@@ -522,6 +545,16 @@ pub fn qcode_for(ch: char) -> Option<(bool, &'static str)> {
         '!' => (true, "1"),
         '$' => (true, "4"),
         '?' => (true, "slash"),
+        '#' => (true, "3"),
+        '%' => (true, "5"),
+        '^' => (true, "6"),
+        '@' => (true, "2"),
+        '[' => (false, "bracket_left"),
+        ']' => (false, "bracket_right"),
+        '{' => (true, "bracket_left"),
+        '}' => (true, "bracket_right"),
+        '\\' => (false, "backslash"),
+        '`' => (false, "grave_accent"),
         '~' => (true, "grave_accent"),
         '&' => (true, "7"),
         '*' => (true, "8"),
@@ -564,6 +597,11 @@ mod tests {
         assert_eq!(qcode_for('|'), Some((true, "backslash")));
         assert_eq!(qcode_for('<'), Some((true, "comma")));
         assert_eq!(qcode_for('"'), Some((true, "apostrophe")));
+        assert_eq!(qcode_for('#'), Some((true, "3")));
+        assert_eq!(qcode_for('{'), Some((true, "bracket_left")));
+        assert_eq!(qcode_for('['), Some((false, "bracket_left")));
+        assert_eq!(qcode_for('\\'), Some((false, "backslash")));
+        assert_eq!(qcode_for('@'), Some((true, "2")));
         assert_eq!(qcode_for('\u{00e9}'), None);
     }
 }

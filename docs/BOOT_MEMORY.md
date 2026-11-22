@@ -62,6 +62,19 @@ not a product regression. The 2816/9216 KiB budgets do not model the NIC/disk
 hole; recovering about 25 KiB of payload or measuring a network-aware budget is
 the follow-up.
 
+## Phase 38 measurement (21 November 2026)
+
+The product initramfs is **2686 KiB** (kernel 12957 KiB, boot ELF 3270 KiB,
+boot payload 5957 KiB). Tiger Code is a signed package installed under
+`/home/tiger/Applications/org.tigeros.tigercode`, not a product initramfs file:
+adding its 289 KiB executable to the product image pushed the budget image over
+the measured 128 MiB Limine allocation and `cargo xtask bootlimit --tcg` failed
+4/7. With the editor packaged, `bootlimit` is 7/7 again: the 2768 KiB budget
+boots at 128 MiB, a 7600 KiB image stops in Limine, the same image boots at
+512 MiB, and the damaged-member image still reaches the desktop. The TigerForge
+validation image carries the TigerDev and Tiger Code `.tapp` files and runs at
+512 MiB; it is not a product configuration.
+
 ## Phase 25 measurement (19 November 2026)
 
 The dynamic-loader code grew the kernel boot ELF from 3234 KiB to **3250 KiB** (kernel

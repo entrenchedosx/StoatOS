@@ -202,7 +202,7 @@ pub fn not_a_program(cwd: &str, name: &str) -> Option<String> {
         format!("{name}: is a directory (use cd {name})")
     } else if full.ends_with(".c") || full.ends_with(".h") {
         format!(
-            "{name}: C source code is not a program. TigerOS cannot compile C itself; build it on the host (cargo xtask cbuild) and run the resulting program"
+            "{name}: C source code is not a program. Open it in Tiger Code, or install TigerDev and run its cc, then run the executable it produces"
         )
     } else {
         format!("{name}: not an executable program (it is not an ELF file; Tiger Notes can open it)")

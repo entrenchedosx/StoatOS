@@ -62,6 +62,11 @@ and the static-link fixups required by TigerOS's ELF loader:
    slot and PLT/data references can live there. The static path now fills PLT
    and data slots from the symbol table after `relocate_syms()` has given each
    symbol its final address.
+The relocated TigerDev package also needs its startup objects found under
+`/home`; TinyCC continues to search its compile-time `/usr/lib` for those, so
+the `bin/cc` driver supplies the package's `crt1.o`/`crti.o` and `-lc -ltcc1
+crtn.o` explicitly on final links. This is a driver concern, not a compiler
+patch, and keeps the installed compiler image unchanged.
 
 Two files are added rather than patched:
 
@@ -74,16 +79,18 @@ Two files are added rather than patched:
 
 ## What the guest toolchain installs
 
+Paths are relative to `/home/tiger/Applications/org.tigeros.tigerdev`:
+
 | Path | Contents |
 | --- | --- |
-| `/usr/bin/cc`, `/usr/bin/tcc` | the compiler (same ELF; TigerOS has no symlinks) |
-| `/usr/lib/libc.a` | the TigerOS C library and libm, built for this SDK |
-| `/usr/lib/libtcc1.a` | TinyCC's runtime helpers (`__va_start`, `__va_arg`, `alloca`, 64-bit division) |
-| `/usr/lib/crt1.o` | TigerOS `_start`/`__tiger_start` entry object |
-| `/usr/lib/crti.o`, `/usr/lib/crtn.o` | empty startup/finalisation objects TinyCC expects |
-| `/usr/lib/libm.a` | empty archive: libm objects already live in `libc.a` |
-| `/usr/include` | public TigerOS C headers |
-| `/usr/lib/tcc/include` | TinyCC's own `stdarg.h`, `stddef.h`, `stdbool.h`, `float.h`, `varargs.h` |
+| `bin/cc`, `bin/tcc` | the compiler (same ELF; TigerOS has no symlinks) |
+| `lib/libc.a` | the TigerOS C library and libm, built for this SDK |
+| `lib/libtcc1.a` | TinyCC's runtime helpers (`__va_start`, `__va_arg`, `alloca`, 64-bit division) |
+| `lib/crt1.o` | TigerOS `_start`/`__tiger_start` entry object |
+| `lib/crti.o`, `lib/crtn.o` | empty startup/finalisation objects TinyCC expects |
+| `lib/libm.a` | empty archive: libm objects already live in `libc.a` |
+| `include/` | public TigerOS C headers |
+| `lib/tcc/include` | TinyCC's own `stdarg.h`, `stddef.h`, `stdbool.h`, `float.h`, `varargs.h` |
 
 ## Supported C
 
