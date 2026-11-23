@@ -64,6 +64,16 @@ pub fn git_command() -> Command {
                 | "GIT_EXTERNAL_DIFF"
                 | "GIT_DIFF_OPTS"
                 | "GIT_PAGER"
+                | "GIT_EXEC_PATH"
+                | "GIT_TEMPLATE_DIR"
+                | "GIT_SSH"
+                | "GIT_SSH_COMMAND"
+                | "GIT_SSH_VARIANT"
+                | "GIT_ASKPASS"
+                | "GIT_PROXY_COMMAND"
+                | "GIT_EDITOR"
+                | "GIT_SEQUENCE_EDITOR"
+                | "GIT_MERGE_AUTOEDIT"
                 | "PAGER"
         ) || name.starts_with("GIT_CONFIG_KEY_")
             || name.starts_with("GIT_CONFIG_VALUE_")

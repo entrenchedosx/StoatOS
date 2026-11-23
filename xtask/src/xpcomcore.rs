@@ -187,11 +187,9 @@ pub fn run(opts: &Options) -> Result<()> {
     println!("C toolchain: {}", toolchain.describe());
     let libc = cbuild::build_libc(&toolchain)?;
     let cxx = libc.cxx.clone().ok_or("the pinned libc++ sources are missing; run `cargo xtask fetch-libcxx`")?;
-    let cxx_wrapper = util::build_dir().join(if cfg!(windows) { "tigeros-cxx.bat" } else { "tigeros-cxx" });
-    let cc_wrapper = util::build_dir().join(if cfg!(windows) { "tigeros-cc.bat" } else { "tigeros-cc" });
-    if !cxx_wrapper.is_file() || !cc_wrapper.is_file() {
-        return err("the TigerOS C/C++ compiler wrappers are missing; run `cargo xtask cbuild`");
-    }
+    // Read the selected toolchain and regenerate both driver wrappers. A stale
+    // `build/tigeros-*.bat` must never be executed just because it exists.
+    let (cc_wrapper, cxx_wrapper) = cbuild::fresh_compiler_wrappers(&stage, &toolchain)?;
     let nspr = util::build_dir().join("c/ports/nspr/libnspr4.a");
     if !nspr.is_file() {
         return err("the guest NSPR archive is missing; run `cargo xtask nspr` once to build it");
@@ -210,6 +208,7 @@ pub fn run(opts: &Options) -> Result<()> {
             gecko.join("xpcom/ds"),
             gecko.join("xpcom/threads"),
             gecko.join("gfx/src"),
+            root.join("userland/libc/include"),
             root.join("build/ext/nspr-4.35/nspr/pr/include"),
             root.join("build/ext/nspr-4.35/nspr/lib/libc/include"),
             root.join("build/ext/nspr-4.35/tiger-src/pr/include"),
@@ -428,5 +427,30 @@ fn wait_for(child: &mut std::process::Child, serial: &Path, needle: &str, app: &
             return err(format!("timed out waiting for {needle:?}; last lines, newest first: {tail:?}"));
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_expected_check_is_unique_and_present_in_the_guest_source() {
+        let source = include_str!("../../userland/ports/xpcomcore/xpcom_core_test.cpp");
+        let mut seen = std::collections::BTreeSet::new();
+        for name in EXPECTED_CHECKS {
+            assert!(seen.insert(*name), "duplicate expected check: {name}");
+            let needle = format!("check(\"{name}\"");
+            let count = source.matches(&needle).count();
+            // Two calls are allowed only for the mutually exclusive worker
+            // success/failure branches; the serial parser rejects any duplicate
+            // that actually executes. A missing or third call is always a bug.
+            let expected = if matches!(*name, "threadsafe-worker-method" | "threadsafe-destroyed-on-worker") {
+                2
+            } else {
+                1
+            };
+            assert_eq!(count, expected, "guest source calls {name} {count} times, expected {expected}");
+        }
     }
 }

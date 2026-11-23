@@ -539,8 +539,9 @@ int main(void)
             check("threadsafe-worker-method", false);
             check("threadsafe-destroyed-on-worker", false);
         }
-        /* If a join failed, the worker may still touch the lock, so leak it
-         * rather than destroying synchronization the worker still uses. */
+        /* If a join failed, the worker may still touch the globals, so leak
+         * the synchronization objects and leave the globals pointing at them.
+         * Nulling them would turn a join failure into a worker crash. */
         if (joined || !worker) {
             if (g_thread_cv) {
                 PR_DestroyCondVar(g_thread_cv);
@@ -548,9 +549,9 @@ int main(void)
             if (g_thread_lock) {
                 PR_DestroyLock(g_thread_lock);
             }
+            g_thread_cv = nullptr;
+            g_thread_lock = nullptr;
         }
-        g_thread_cv = nullptr;
-        g_thread_lock = nullptr;
     }
 
     /* Concurrent AddRef/Release stress. The main thread holds the only stable

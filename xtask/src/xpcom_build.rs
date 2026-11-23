@@ -111,6 +111,7 @@ const INTEGRITY_ROOTS: &[&str] = &[
     "gfx/src",
     "third_party/rust/bitflags",
     "third_party/rust/encoding_rs",
+    "third_party/rust/cfg-if",
 ];
 
 /// Read a pinned blob with Git plumbing. `cat-file blob` has no textconv, pager
@@ -295,7 +296,7 @@ pub(crate) fn clear_python_caches(gecko: &Path) -> Result<()> {
 fn clear_cache_dirs(dir: &Path) -> Result<()> {
     let root = std::fs::symlink_metadata(dir)
         .map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
-    if root.file_type().is_symlink() || !root.is_dir() {
+    if is_redirect(&root) || !root.is_dir() {
         return err(format!("compiled source root is not a real directory: {}", dir.display()));
     }
     let entries = std::fs::read_dir(dir)
@@ -307,7 +308,7 @@ fn clear_cache_dirs(dir: &Path) -> Result<()> {
         let name = name.to_str().ok_or_else(|| format!("non-UTF-8 path in {}", dir.display()))?;
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() {
+        if is_redirect(&metadata) {
             if name == "__pycache__" {
                 return err(format!("generated Python cache is a symlink: {}", path.display()));
             }
@@ -438,7 +439,7 @@ fn walk_source_dir(
     let dir = gecko.join(relative);
     let metadata = std::fs::symlink_metadata(&dir)
         .map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if is_redirect(&metadata) || !metadata.is_dir() {
         return err(format!("compiled source root is not a real directory: {}", dir.display()));
     }
     let entries = std::fs::read_dir(&dir)
@@ -455,7 +456,7 @@ fn walk_source_dir(
         validate_integrity_path(&relative_child)?;
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path)?;
-        if metadata.file_type().is_symlink() {
+        if is_redirect(&metadata) {
             if !allowed.contains(&relative_child) {
                 return err(format!(
                     "symlink in the compiled Mozilla slice is not recorded in a patch: {relative_child}"
@@ -489,6 +490,24 @@ fn walk_source_dir(
 
 /// Reject paths that could escape the checkout or be reinterpreted by
 /// `git hash-object --stdin-paths` (which C-unquotes a line beginning `"`).
+/// Windows junctions are reparse points but `FileType::is_symlink` does not
+/// necessarily report them. Reject every reparse-point directory before the
+/// walk can leave the checkout.
+fn is_redirect(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 fn validate_integrity_path(path: &str) -> Result<()> {
     if path.is_empty()
         || path.contains('\n')
@@ -516,15 +535,16 @@ fn verify_hashes(gecko: &Path, tree: &BTreeMap<String, TreeEntry>, paths: &[Stri
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot hash the pinned Mozilla files: {e}"))?;
-    {
+    let write_result = {
         let mut stdin = child.stdin.take().ok_or("git hash-object stdin was not available")?;
-        for path in paths {
-            writeln!(stdin, "{path}")?;
-        }
-    }
+        let result = paths.iter().try_for_each(|path| writeln!(stdin, "{path}"));
+        drop(stdin);
+        result
+    };
     let output = child
         .wait_with_output()
         .map_err(|e| format!("cannot finish hashing the pinned Mozilla files: {e}"))?;
+    write_result.map_err(|e| format!("cannot write paths to git hash-object: {e}"))?;
     if !output.status.success() {
         return err(format!(
             "cannot hash the pinned Mozilla files: {}",
@@ -791,24 +811,30 @@ pub(crate) fn compile_string_layer(
 pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx: &Path, cc: &Path) -> Result<PathBuf> {
     let (sysroot, libc_source, _) = rust_native::prepare_native_sources()?;
     // This is a host-executed wrapper. Rebuild it in a fresh directory every
-    // run rather than trusting a previously cached executable.
+    // run with the pinned rustc, rather than trusting an ambient `rustc` on
+    // PATH or a previously cached executable.
     let wrapper_dir = stage.join("rust-wrapper");
     reset_dir(&wrapper_dir, "native Rust compiler wrapper")?;
     let wrapper = wrapper_dir.join(if cfg!(windows) { "rustc-sysroot.exe" } else { "rustc-sysroot" });
     let root = util::repo_root();
-    let mut command = Command::new("rustc");
-    command.args(["-O", "--edition=2021"]).arg(root.join("userland/rust/rustc-sysroot.rs")).arg("-o").arg(&wrapper);
-    run_logged(command, &stage.join("logs/rust-wrapper.log"), "native Rust compiler wrapper")?;
     let real_sysroot = rust_native::host_rustc()?;
     let real_rustc = real_sysroot.join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
+    let mut command = Command::new(&real_rustc);
+    command.args(["-O", "--edition=2021"]).arg(root.join("userland/rust/rustc-sysroot.rs")).arg("-o").arg(&wrapper);
+    run_logged(command, &stage.join("logs/rust-wrapper.log"), "native Rust compiler wrapper")?;
 
+    // This directory is host-executed build state. Recreate it so a stale
+    // Cargo.lock or .cargo/config.toml cannot select a different compiler,
+    // linker or dependency than the manifest written below.
     let project = stage.join("rust");
+    reset_dir(&project, "native Rust project")?;
     std::fs::create_dir_all(project.join("src"))?;
     let manifest = format!(
-        "[package]\nname = \"tiger-nsstring\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"staticlib\"]\n\n[dependencies]\nnsstring = {{ path = {} }}\n\n[patch.crates-io]\nbitflags = {{ path = {} }}\nencoding_rs = {{ path = {} }}\n\n[workspace]\n",
+        "[package]\nname = \"tiger-nsstring\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"staticlib\"]\n\n[dependencies]\nnsstring = {{ path = {} }}\n\n[patch.crates-io]\nbitflags = {{ path = {} }}\nencoding_rs = {{ path = {} }}\ncfg-if = {{ path = {} }}\n\n[workspace]\n",
         toml_path(&gecko.join("xpcom/rust/nsstring"))?,
         toml_path(&gecko.join("third_party/rust/bitflags"))?,
-        toml_path(&gecko.join("third_party/rust/encoding_rs"))?
+        toml_path(&gecko.join("third_party/rust/encoding_rs"))?,
+        toml_path(&gecko.join("third_party/rust/cfg-if"))?
     );
     // Mozilla builds `nsstring` as an rlib. Cargo needs a staticlib target to
     // emit an archive for the C++ link; this wrapper is that target, and the
@@ -816,11 +842,44 @@ pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx
     std::fs::write(project.join("Cargo.toml"), manifest)?;
     std::fs::write(project.join("src/lib.rs"), "pub use nsstring::nsAString;\n")?;
 
+    // Force a clean Rust build as well. Cargo's fingerprints are useful for
+    // incremental work, but this gate must not reuse an artifact produced by a
+    // different wrapper, target or environment.
     let target_dir = stage.join("rust-target");
+    reset_dir(&target_dir, "native Rust target")?;
     let libc_arg = format!("patch.crates-io.libc.path={}", toml_path(&libc_source)?);
     let mut command = Command::new("cargo");
+    command.current_dir(&project);
+    // Ambient Cargo/Rust configuration can inject a compiler wrapper, linker,
+    // runner, flags or a different toolchain. None of that belongs to this gate.
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        let remove = matches!(
+            name.as_ref(),
+            "RUSTC"
+                | "RUSTC_WRAPPER"
+                | "RUSTC_WORKSPACE_WRAPPER"
+                | "RUSTFLAGS"
+                | "RUSTDOCFLAGS"
+                | "CARGO_ENCODED_RUSTFLAGS"
+                | "CARGO_CONFIG"
+                | "CARGO_TARGET_DIR"
+                | "CFLAGS"
+                | "CXXFLAGS"
+                | "CPPFLAGS"
+                | "CC"
+                | "CXX"
+                | "AR"
+                | "RUSTUP_TOOLCHAIN"
+        ) || name.starts_with("CARGO_TARGET_")
+            || name.starts_with("CARGO_BUILD_")
+            || name.starts_with("CARGO_PROFILE_")
+            || name.starts_with("RUSTDOC");
+        if remove {
+            command.env_remove(&key);
+        }
+    }
     command
-        .current_dir(&project)
         .env("RUSTC", &wrapper)
         .env("TIGER_REAL_RUSTC", &real_rustc)
         .env("TIGER_SYSROOT", &sysroot)

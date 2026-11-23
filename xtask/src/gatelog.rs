@@ -62,7 +62,10 @@ fn key_value(token: &str, key: &str) -> Option<usize> {
 }
 
 fn app_exit_status(line: &str, app: &str) -> Option<i32> {
-    let rest = line.split_once("process: exit")?.1;
+    // The kernel emits this record at INFO level after a timestamp. Requiring
+    // the level and category together keeps an application's printf output
+    // from impersonating the kernel's exit record.
+    let rest = line.split_once("INFO  process: exit ")?.1;
     let tokens: Vec<&str> = rest.split_whitespace().collect();
     let at = tokens.iter().position(|token| *token == app)?;
     tokens.get(at + 1)?.strip_prefix("status=")?.parse().ok()
@@ -170,7 +173,7 @@ pub fn parse(log: &str, expectation: &Expectation<'_>) -> Report {
         }
     }
     if expectation.require_mem && report.mem_count != 1 {
-        report.missing.push("XPCOM-CORE-MEM".to_string());
+        report.missing.push(format!("{}-MEM", expectation.prefix));
     }
     if !expectation.require_mem {
         report.mem_count = 0;
@@ -195,7 +198,7 @@ mod tests {
             "XPCOM-TEST-PASS beta".to_string(),
             "XPCOM-TEST-MEM live=16 arena=64 arenas=1".to_string(),
             "XPCOM-TEST-DONE pass=2 fail=0".to_string(),
-            "INFO  process: exit pid=7 suite status=0 preemptions=1 threads=1".to_string(),
+            "[    1.0] INFO  process: exit pid=7 suite status=0 preemptions=1 threads=1".to_string(),
         ]
         .join("\n")
     }
@@ -254,8 +257,9 @@ mod tests {
     #[test]
     fn only_a_kernel_process_exit_counts_as_the_app_exit() {
         assert_eq!(app_status("suite xpcom-test status=0\n", "xpcom-test"), None);
+        assert_eq!(app_status("INFO process: exit pid=7 xpcom-test status=0\n", "xpcom-test"), None);
         assert_eq!(
-            app_status("INFO process: exit pid=7 xpcom-test status=0\n", "xpcom-test"),
+            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=0\n", "xpcom-test"),
             Some(0)
         );
     }

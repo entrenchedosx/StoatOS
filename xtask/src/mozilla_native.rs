@@ -210,19 +210,33 @@ fn ensure_backend(objdir: &Path) -> Result<()> {
 
 fn prepare_wrapper(stage: &Path) -> Result<PathBuf> {
     let root = util::repo_root();
-    let wrapper = stage.join(if cfg!(windows) { "rustc-sysroot.exe" } else { "rustc-sysroot" });
-    let source = root.join("userland/rust/rustc-sysroot.rs");
-    let stale = !wrapper.is_file() || std::fs::metadata(&source)?.modified()? > std::fs::metadata(&wrapper)?.modified()?;
-    if stale {
-        println!("native jsrust: building the sysroot compiler wrapper...");
-        let mut command = Command::new("rustc");
-        command.args(["-O", "--edition=2021"]).arg(&source).arg("-o").arg(&wrapper);
-        run_logged(command, &evidence_dir().join("wrapper.log"), "native Rust compiler wrapper")?;
+    // Host-executed code: rebuild it every run with the pinned rustc. A cached
+    // wrapper behind a modified-time check is not a trustworthy compiler.
+    let wrapper_dir = stage.join("rust-wrapper");
+    match std::fs::remove_dir_all(&wrapper_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return err(format!("cannot clear native Rust wrapper {}: {error}", wrapper_dir.display())),
     }
+    std::fs::create_dir_all(&wrapper_dir)?;
+    let wrapper = wrapper_dir.join(if cfg!(windows) { "rustc-sysroot.exe" } else { "rustc-sysroot" });
+    let source = root.join("userland/rust/rustc-sysroot.rs");
+    let real_sysroot = rust_native::host_rustc()?;
+    let real_rustc = real_sysroot.join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
+    let mut command = Command::new(&real_rustc);
+    command.args(["-O", "--edition=2021"]).arg(&source).arg("-o").arg(&wrapper);
+    run_logged(command, &evidence_dir().join("wrapper.log"), "native Rust compiler wrapper")?;
     Ok(wrapper)
 }
 
-fn build_jsrust(private_sysroot: &Path, libc_source: &Path, stage: &Path) -> Result<PathBuf> {
+fn build_jsrust(
+    private_sysroot: &Path,
+    libc_source: &Path,
+    stage: &Path,
+    toolchain: &cbuild::Toolchain,
+    cc: &Path,
+    cxx: &Path,
+) -> Result<PathBuf> {
     let root = util::repo_root();
     let jsrust = root.join("build/ext/gecko-dev/js/src/rust");
     let workspace = std::fs::read_to_string(jsrust.join("Cargo.toml"))?;
@@ -253,12 +267,6 @@ fn build_jsrust(private_sysroot: &Path, libc_source: &Path, stage: &Path) -> Res
     let wrapper = prepare_wrapper(stage)?;
     let real_sysroot = rust_native::host_rustc()?;
     let real_rustc = real_sysroot.join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
-    let cc = util::build_dir().join(if cfg!(windows) { "tigeros-cc.bat" } else { "tigeros-cc" });
-    let cxx = util::build_dir().join(if cfg!(windows) { "tigeros-cxx.bat" } else { "tigeros-cxx" });
-    if !cc.is_file() || !cxx.is_file() {
-        return err(format!("native C/C++ wrappers are missing ({} and {}); run `cargo xtask cbuild` first", cc.display(), cxx.display()));
-    }
-    let toolchain = cbuild::Toolchain::find()?;
     let target_dir = root.join("build/ext/gecko-build/rust-native-target");
     std::fs::create_dir_all(&target_dir)?;
     let libc_arg = format!("patch.crates-io.libc.path=\"{}\"", libc_source.to_string_lossy().replace('\\', "/"));
@@ -270,8 +278,8 @@ fn build_jsrust(private_sysroot: &Path, libc_source: &Path, stage: &Path) -> Res
         .env("TIGER_SYSROOT", private_sysroot)
         .env("RUSTC_BOOTSTRAP", "1")
         .env("CARGO_TARGET_DIR", &target_dir)
-        .env("CC", &cc)
-        .env("CXX", &cxx)
+        .env("CC", cc)
+        .env("CXX", cxx)
         .env("AR", toolchain.ar())
         .args(["build", "--release", "--locked", "--offline"])
         .args(["-Z", "build-std=std,panic_abort", "-Z", "json-target-spec"])
@@ -308,9 +316,12 @@ pub fn run(opts: &Options) -> Result<()> {
     let stage = util::build_dir().join("phase3b");
     let (private_sysroot, libc_source, _) = rust_native::prepare_native_sources()?;
     println!("native Rust sysroot: {}", private_sysroot.display());
+    let toolchain = cbuild::Toolchain::find()?;
+    let libc = cbuild::build_libc(&toolchain)?;
+    let (cc, cxx) = cbuild::fresh_compiler_wrappers(&stage, &toolchain)?;
 
     println!("gate 2/4: compile genuine native libjsrust.a");
-    let archive = build_jsrust(&private_sysroot, &libc_source, &stage)?;
+    let archive = build_jsrust(&private_sysroot, &libc_source, &stage, &toolchain, &cc, &cxx)?;
     let native_hash = sha256(&archive)?;
     println!("native libjsrust.a SHA-256: {native_hash}");
     std::fs::write(evidence.join("libjsrust.sha256"), format!("{native_hash}  {}\n", archive.display()))?;
@@ -318,8 +329,6 @@ pub fn run(opts: &Options) -> Result<()> {
     std::fs::create_dir_all(sysroot.join("usr/lib"))?;
     std::fs::copy(&archive, sysroot.join("usr/lib/libjsrust.a"))?;
     std::fs::copy(&archive, evidence.join("libjsrust.a"))?;
-    let toolchain = cbuild::Toolchain::find()?;
-    let libc = cbuild::build_libc(&toolchain)?;
     std::fs::copy(&libc.archive, sysroot.join("usr/lib/libc.a"))?;
     println!("installed native archives in {}", sysroot.display());
 
