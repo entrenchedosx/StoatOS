@@ -287,6 +287,16 @@ static void test_isolation(void)
     printf("ctest: isolation: two processes both mapped their heap at %s and each kept its own contents\n", address_a);
 }
 
+static void test_wide_io(void)
+{
+    Capture c;
+    int ran = run("wide", NULL, NULL, NULL, -1, &c) == 0;
+    int ok = ran && c.status == 0 && contains(&c, "wide PASS\n");
+    char why[300];
+    explain(&c, why, sizeof why);
+    report("wide-io", ok, "%s", why);
+}
+
 static void test_program(const char *name, const char *expect)
 {
     Capture c;
@@ -1065,6 +1075,7 @@ int main(void)
         test_program("heap", "heap PASS");
         test_program("fmt", "fmt PASS");
         test_program("misc", "misc PASS");
+        test_wide_io();
         test_program("fdtest", "fdtest PASS");
         test_program("badptr", "badptr PASS");
         test_program("threads", "threads PASS");

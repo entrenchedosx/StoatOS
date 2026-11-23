@@ -288,5 +288,13 @@ mod tests {
             app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=0\n", "xpcom-test"),
             Some(0)
         );
+        assert_eq!(
+            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=7\n", "xpcom-test"),
+            Some(7)
+        );
+        assert_eq!(
+            app_status("[ 1.0] INFO  process: exit pid=7 xpcom-test status=oops\n", "xpcom-test"),
+            None
+        );
     }
 }

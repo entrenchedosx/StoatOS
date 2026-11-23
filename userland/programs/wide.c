@@ -1,0 +1,86 @@
+/*
+ * Runtime checks for the wide-character paths used by the C library.
+ *
+ * The XPCOM string layer is byte oriented, but the libc provides wide I/O for
+ * C++ runtime users. These checks are deliberately in a separate process so an
+ * assertion failure or crash is contained by the normal ctest runner.
+ */
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <wchar.h>
+
+static int failures;
+
+static void check(int condition, const char *name)
+{
+    if (!condition) {
+        printf("wide: FAIL %s\n", name);
+        failures++;
+    }
+}
+
+int main(void)
+{
+    const char *path = "/tmp/wide-test.txt";
+    FILE *file = fopen(path, "w+b");
+    check(file != NULL, "open");
+    if (!file) {
+        return 1;
+    }
+
+    check(fputws(L"wide\n", file) != WEOF, "fputws-ascii");
+    check(fputwc(L'X', file) != WEOF, "fputwc-ascii");
+    check(fputwc(L'\u00e9', file) != WEOF, "fputwc-utf8");
+    check(fputws(L"\u00e9\n", file) != WEOF, "fputws-utf8");
+    check(fputws(L"", file) != WEOF, "fputws-empty");
+    check(fflush(file) == 0, "flush");
+    check(fseek(file, 0, SEEK_SET) == 0, "seek");
+
+    static const wchar_t expected_wide[] = L"wide\nX\u00e9\u00e9\n";
+    for (size_t i = 0; expected_wide[i]; i++) {
+        check(fgetwc(file) == (wint_t)expected_wide[i], "fgetwc");
+    }
+    check(fgetwc(file) == WEOF && feof(file), "fgetwc-eof");
+    check(fseek(file, 0, SEEK_SET) == 0, "seek-after-wide-read");
+
+    char bytes[32];
+    size_t count = fread(bytes, 1, sizeof bytes, file);
+    static const char expected[] = "wide\nX\xc3\xa9\xc3\xa9\n";
+    check(count == sizeof expected - 1 && memcmp(bytes, expected, count) == 0, "output-bytes");
+    fclose(file);
+    unlink(path);
+
+    wchar_t formatted[32];
+    int written = swprintf(formatted, 32, L"%s %d", "ok", 7);
+    check(written == 4 && wcscmp(formatted, L"ok 7") == 0, "swprintf");
+
+    const wchar_t *source = L"A\u00e9";
+    const wchar_t *next = source;
+    char encoded[8] = {0};
+    size_t encoded_count = wcsnrtombs(encoded, &next, 2, sizeof encoded, NULL);
+    check(encoded_count == 3 && next == NULL && memcmp(encoded, "A\xc3\xa9", 3) == 0, "wcsnrtombs");
+
+    const wchar_t *whole = source;
+    char whole_bytes[8] = {0};
+    size_t whole_count = wcsrtombs(whole_bytes, &whole, sizeof whole_bytes, NULL);
+    check(whole_count == 3 && whole == NULL && memcmp(whole_bytes, "A\xc3\xa9", 3) == 0, "wcsrtombs");
+
+    const wchar_t *limited = source;
+    char limited_bytes[2] = {0};
+    size_t limited_count = wcsnrtombs(limited_bytes, &limited, 2, sizeof limited_bytes, NULL);
+    check(limited_count == 1 && limited_bytes[0] == 'A' && limited == source + 1, "wcsnrtombs-limit");
+
+    const wchar_t invalid[] = {0xd800, 0};
+    const wchar_t *bad = invalid;
+    char discard[8];
+    errno = 0;
+    size_t bad_count = wcsnrtombs(discard, &bad, 1, sizeof discard, NULL);
+    check(bad_count == (size_t)-1 && errno == EILSEQ, "wcsnrtombs-surrogate");
+
+    if (!failures) {
+        printf("wide PASS\n");
+    }
+    return failures ? 1 : 0;
+}

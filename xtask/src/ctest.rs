@@ -29,6 +29,7 @@ const FIRST_BOOT: &[&str] = &[
     "heap",
     "fmt",
     "misc",
+    "wide-io",
     "fdtest",
     "badptr",
     "threads",
