@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -112,6 +113,7 @@ pub fn reset_file(path: &Path, label: &str) -> Result<()> {
 /// process might still be writing a disk image.
 pub struct ValidationLock {
     path: PathBuf,
+    token: String,
 }
 
 /// Free bytes on the volume holding `path`, or `None` if it cannot be determined.
@@ -166,20 +168,41 @@ impl ValidationLock {
         fs::create_dir_all(&build)?;
         require_free_space()?;
         let path = build.join(".validation-running");
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => Ok(Self { path }),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => err(format!(
-                "another validation or prune process holds {}; remove it only after confirming no QEMU or cargo process is running",
-                path.display()
-            )),
-            Err(error) => err(format!("cannot create validation lock {}: {error}", path.display())),
+        let token = format!(
+            "{}:{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default()
+        );
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return err(format!(
+                    "another validation or prune process holds {}; remove it only after confirming no QEMU or cargo process is running",
+                    path.display()
+                ));
+            }
+            Err(error) => return err(format!("cannot create validation lock {}: {error}", path.display())),
+        };
+        if let Err(error) = writeln!(file, "{token}") {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return err(format!("cannot initialize validation lock {}: {error}", path.display()));
         }
+        Ok(Self { path, token })
     }
 }
 
 impl Drop for ValidationLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        // Remove only the lock this process wrote. If someone removed and
+        // recreated the path while this process was running, deleting the new
+        // lock would let two validations run concurrently.
+        if fs::read_to_string(&self.path).ok().as_deref().map(str::trim_end) == Some(self.token.as_str()) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 

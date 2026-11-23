@@ -577,11 +577,21 @@ pub fn shutdown(qmp: &mut Qmp, child: &mut Child, timeout: Duration) -> Result<(
     qmp.quit();
     let started = Instant::now();
     loop {
-        if child.try_wait()?.is_some() {
-            return Ok(());
+        if let Some(status) = child.try_wait()? {
+            if status.success() {
+                return Ok(());
+            }
+            return err(format!("QEMU exited ({status}) after the guest finished"));
         }
         if started.elapsed() >= timeout {
-            return terminate(child, timeout);
+            // Normal QMP quit failed. Clean up the process, but do not turn a
+            // wedged emulator into a passing gate: after killing it, report the
+            // timeout rather than success.
+            let cleanup = terminate(child, timeout);
+            return match cleanup {
+                Ok(()) => err("QEMU did not exit after QMP quit and was killed"),
+                Err(error) => err(format!("QEMU did not exit after QMP quit; cleanup failed: {error}")),
+            };
         }
         std::thread::sleep(Duration::from_millis(25));
     }
