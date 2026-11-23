@@ -13,10 +13,11 @@ starting a new checklist.
 > The canonical claim index is
 > [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).
 
-Last updated: 23 November 2026 (Phase 41 — the genuine XPCOM string layer, `xpcom/string`,
-`nsTArray` and the Rust `nsstring` bridge, is built for `x86_64-unknown-tigeros` and
-GUEST-VERIFIED by `cargo xtask xpcom-string`; there is still no XPCOM component manager
-and no Gecko runtime. Earlier: Phase 29 — the text stack is a shared userspace archive,
+Last updated: 23 November 2026 (Phase 42 — the genuine Mozilla XPCOM object foundation,
+`nsISupports`, `NS_TableDrivenQI`, `nsCOMPtr`, `RefPtr`, inherited refcounting and atomic
+refcounts across real NSPR threads, is GUEST-VERIFIED by `cargo xtask xpcom-core` (43/43);
+the Phase 41 string layer remains 21/21. There is still no XPCOM threads layer, component
+manager or Gecko runtime. Earlier: Phase 29 — the text stack is a shared userspace archive,
 `libtigertext.a`, with ICU 58 bidi levels and L2 order, per-cluster fallback, and caret/
 hit-testing over shaped clusters; the shaped Notes integration passes 14/14 and the native
 engine suite 25/25. Phase 28 added genuine FreeType 2.7.1 and HarfBuzz 1.4.1 shaping in a
@@ -182,7 +183,7 @@ claim Firefox itself is ready until phase 6 and 7 rows are green.**
 | MOZ-001 | NSPR | `userland/ports/nspr` | Genuine Mozilla NSPR 4.35, built from the SHA-256-verified upstream release tarball, running in the guest: 64/64 unit checks (runtime init, 4 concurrent + 40 reused threads, thread-private storage, locks, condvars with signal and timeout, monotonic time, alarms and cancellation, files/metadata/pipes/poll, TCP client, nonblocking connect through `PR_ConnectContinue`, refused connect, listener bind/listen/sockname/nonblocking accept, UDP round trip, DNS, fd and thread exhaustion) plus an 18/18 integrated application started through the kernel's `fork`/`execve`/`waitpid` | Not integrated into a Gecko build; static archive only, no shared library; no accepted TCP connection (no inbound host path); `PR_Shm*`, `PR_LoadLibrary` and IPv6 unsupported | `userland/ports/nspr`, `xtask/src/nspr.rs`, `docs/NSPR.md` | GUEST-VERIFIED | `cargo xtask nspr --tcg --mem 512`: `nspr: SUMMARY pass=64 fail=0`, `nsprmoz: SUMMARY pass=18 fail=0`, 3 host HTTP requests, exit status 0 | Runs in a 512 MiB validation image, not the 128 MiB product boot; needed ABI 1.19 `GETSOCKOPT`/`SO_ERROR` and an implicit UDP bind | 5 |
 | MOZ-002 | NSS / TLS for Gecko | `userland/ports/nss`, `xtask/src/nssstack.rs` | Authentic Mozilla NSS 3.28.6 from the SHA-256-pinned Firefox 52.9.0esr source, linked with NSPR 4.35 and SQLite 3.46.1, running in Ring 3. Genuine softoken/PKCS#11, SQLite `cert9.db`/`key4.db`, classic X.509 chain/trust/hostname/validity validation and libssl are built. `pkcs11` 24 checks, `nssinit` 11, `nssdb` 9, `certverify` 34 and `nsstls` 34 all pass. The TLS test negotiates TLS 1.2 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` against a local test CA, performs an HTTP/1.1 GET, and rejects expired, not-yet-valid, wrong-hostname, untrusted and interrupted fixtures plus abrupt post-handshake truncation | No Gecko/Necko integration; legacy NSS release not accepted as production security; no public trust store, TLS 1.3, client certificates, OCSP enforcement, HTTP/2 or session-resumption claim. The fixture CA is installed only in a disposable validation image | `userland/ports/nss`, `xtask/src/nssstack.rs`, `docs/NSS.md` | PARTIAL, GUEST-VERIFIED (controlled fixture) | `TIGEROS_QEMU_CPU=max cargo xtask nsstls --tcg --mem 1024`: 34 checks, `SUMMARY fail=0`; default CPU fails closed with `strong=0`; `certverify`: 34 checks | A maintained NSS release, Gecko integration and a real trust-store policy remain required; do not promote this compatibility stack to production | 5 |
 | MOZ-003 | SpiderMonkey | `build/ext/gecko-dev` (2025-07-08 probe) | Modern `js/src` configure completes for `x86_64-unknown-tigeros`. The Rust dependency is now genuine native `jsrust`: `libjsrust.a` is built with Rust 1.99.1 and `target_os=tigeros` from the controlled `js/src/rust` workspace, then selected by the real linker. The shell is an 18,291,688-byte static x86-64 ELF at base `0x400000` with page-aligned LOAD segments. The guest initializes self-hosted/JIT code and passes arithmetic, strings, objects, arrays, closures, exceptions, GC, typed arrays, promises, a hot JIT loop, and WebAssembly compilation, memory and traps; two independent launches exit 0 | Full Gecko embedding, direct per-function optimization-status introspection, broader JS/module coverage, Intl, and the complete Mozilla Rust/XPCOM graph | `toolchain/mozilla`, `userland/programs/js-runner.c`, `userland/js/smoke.js`, `xtask/src/mozilla_native.rs`, `xtask/src/jsshell.rs` | GUEST-VERIFIED (native Rust link) | `cargo xtask mozilla-native --tcg --mem 1024`: 26/26 checks, 0 failures, `done=true`, two `exit0=true` launches; native archive SHA-256 `54adc866...`; shell SHA-256 `0f42a0a4...`; ELF base/segment checks | The shell is a large-payload test image, not part of the 128 MiB product image; Gecko browser/XPCOM integration is still absent | 5 |
-| MOZ-004 | Gecko platform/XPCOM | `build/ext/gecko-dev/xpcom`, `xtask/src/xpcomstring.rs` | From pinned Gecko 142 (`5836a062`), the genuine **XPCOM string layer** is compiled for `x86_64-unknown-tigeros` and guest-verified: `nsTSubstring`/`nsString`/`nsAutoString`, UTF-8↔UTF-16 conversion (astral surrogate pairs, U+FFFD replacement for malformed input), `nsTextFormatter` with the `mozilla::Printf`/double-conversion units its header path requires, `nsTArray`, `nsDependentCString`, the case-insensitive comparator and `nsCRTGlue`; the real Rust `nsstring` crate supplies the conversion bridge (the `NS_ConvertUTF8toUTF16`/`NS_ConvertASCIItoUTF16` checks execute it), and XPIDL headers come from Mozilla's own `print_header` emitter. 21/21 guest checks | XPCOM base/threads, the component manager and registry, `nsISupports` lifecycle/cycle collector, `nsDebugImpl`, xpcomglue, widget backend for TigerGlass, prefs, profile service | `xtask/src/xpcomstring.rs`, `userland/ports/xpcomstring/`, `toolchain/mozilla/gen_xpidl_header.py` | PARTIAL (string slice GUEST-VERIFIED) | `cargo xtask xpcom-string --tcg --mem 512`: 21/21, `done=true`, totals matched, no kernel fault | The slice is a static test image, not libxul; `NS_ABORT_OOM` is the documented `MOZ_CRASH` hook from `nsDebug.h` because `nsDebugImpl` needs the XPCOM application runtime | 5, 6 |
+| MOZ-004 | Gecko platform/XPCOM | `build/ext/gecko-dev/xpcom`, `xtask/src/xpcomcore.rs`, `xtask/src/xpcomstring.rs` | From pinned Gecko 142 (`5836a062`), the genuine **XPCOM object foundation** runs in the guest: real `nsISupports` vtable and XPIDL IIDs, table-driven `NS_TableDrivenQI`, `AddRef`/`Release`, canonical `nsISupports` and invalid-interface paths, `nsCOMPtr`/`RefPtr`/`already_AddRefed`/`CallQueryInterface`, inherited refcounting and `mozilla::ThreadSafeAutoRefCnt` across NSPR threads (43/43 checks). The Phase 41 string layer (`nsTString`, UTF-8/UTF-16, `nsTextFormatter`, `nsTArray`, Rust `nsstring`) remains 21/21. XPIDL headers, including every `xpcom/threads` interface and the test interfaces, come from Mozilla's `print_header` emitter; `nsISupportsImpl.cpp` and `nsCOMPtr.cpp` are compiled upstream units | The XPCOM threads layer (`nsThread`, event targets, timers), component manager and registry, cycle collector, `nsDebugImpl`, xpcomglue, `NS_InitXPCOM`/`NS_InitMinimalXPCOM`, widget backend, prefs, profile service | `xtask/src/xpcomcore.rs`, `xtask/src/xpcom_build.rs`, `userland/ports/xpcomcore/`, `toolchain/mozilla/gen_xpidl_header.py` | PARTIAL (object foundation GUEST-VERIFIED) | `cargo xtask xpcom-core --tcg --mem 512`: 43/43, `done=true`, totals matched, no kernel fault; `cargo xtask xpcom-string`: 21/21 | Static test images, not libxul; no component creation through a component manager; the cross-thread test uses NSPR threads, not `nsThread` | 5, 6 |
 | MOZ-005 | Necko | — | — | Mozilla's networking layer over NSPR/NSS sockets | — | MISSING | — | — | 5, 6 |
 | MOZ-006 | Rust-based Mozilla components (style, mp4parse, etc.) | `userland/rust/patches/`, `build/ext/gecko-dev/third_party/rust/mp4parse`, `build/ext/gecko-dev/js/src/rust`, `build/ext/gecko-dev/xpcom/rust/nsstring` | Two genuine Mozilla crates now build for `x86_64-unknown-tigeros` and run in the guest: `jsrust` (through SpiderMonkey) and `nsstring` (through the XPCOM string suite), the latter with vendored `encoding_rs 0.8.35` and `bitflags 2.9.0` selected from `third_party/rust`. Genuine vendored `mp4parse 0.17.0` compiles for the native target but has not been guest-run. The style-system crates are not in this sparse checkout | Guest-link/run of a style or layout crate; the full style/XPCOM dependency graph; build-system integration | `docs/RUST_NATIVE.md`, `xtask/src/xpcomstring.rs`, `build/mozilla-native/` | PARTIAL (jsrust and nsstring GUEST-VERIFIED; mp4parse COMPILED ONLY) | `cargo xtask mozilla-native`; `cargo xtask xpcom-string --tcg --mem 512` | The Gecko workspace is sparse; no style component checkout or complete Gecko dependency graph | 5 |
 | MOZ-007 | ICU / Intl | — | — | ICU data, locale, Unicode collation | — | MISSING | — | Modern Firefox requires ICU | 5 |
@@ -361,7 +362,7 @@ trees compile or run.
 | Dependency | Current TigerOS state | Boundary to the first rendered page |
 | --- | --- | --- |
 | Native Rust PAL/`std` | PARTIAL: working `std` selects the Linux-ABI shim; native identity spec exists | Implement the native `std` PAL, then build Mozilla's Rust components without `--disable-rust` |
-| XPCOM/Gecko platform | PARTIAL: the genuine XPCOM string layer (`xpcom/string`, `nsTArray`, `nsTextFormatter`, Rust `nsstring`) is built and guest-verified; the XPCOM runtime, component manager and Gecko platform are absent | Add `toolkit`, `gfx`, `widget`, `netwerk`, `security/nss` and the in-tree font/ICU data to the sparse checkout; add TigerOS platform adapters and configure rules |
+| XPCOM/Gecko platform | PARTIAL: the genuine XPCOM object foundation (`nsISupports`, `NS_TableDrivenQI`, `nsCOMPtr`, `RefPtr`, inherited and thread-safe refcounting) and the string layer are guest-verified; the XPCOM threads layer, component manager and Gecko platform are absent | Add `toolkit`, `gfx`, `widget`, `netwerk`, `security/nss` and the in-tree font/ICU data to the sparse checkout; add TigerOS platform adapters and configure rules |
 | NSPR | GUEST-VERIFIED standalone (4.35, 64 unit checks plus 18 integrated) | Link the Mozilla tree against this NSPR and exercise its IPC/poll paths from XPCOM |
 | NSS/freebl and certificate trust | PARTIAL | Authentic NSS 3.28.6 softoken/PKCS#11, SQLite certificate store, X.509 validation and a controlled TLS 1.2 fixture run in the guest; a maintained NSS release, public trust-store policy and Gecko integration remain missing |
 | Necko and IPv6/HTTP2 | MISSING; TigerOS has IPv4 TCP/UDP/DNS only | Bring up Necko after NSS; local `file:`/`data:` first-page tests do not require it |
@@ -539,9 +540,53 @@ copy-on-write isolation, `ReplaceLiteral`, `CompressWhitespace`,
 space-padded; the test asserts that and the zero-padded `%+04x` form. This is
 Mozilla's behaviour, not a test adjustment.
 
-This is **not** XPCOM. There is no component manager, registry, `nsISupports`
-refcounting/cycle collector, XPCOM threads layer, xpcomglue, or Gecko runtime.
+At the time of Phase 41 this was **not** XPCOM: there was no component manager,
+registry, `nsISupports` refcounting/cycle collector, XPCOM threads layer,
+xpcomglue, or Gecko runtime. Phase 42 adds the object foundation above.
 `NS_ABORT_OOM` is supplied by `userland/ports/xpcomstring/oom_abort.cpp` with the
 contract `nsDebug.h` itself uses for standalone builds (`MOZ_CRASH`), because
 `nsDebugImpl.cpp` links the whole application runtime. The image is a dedicated
 test image, not the 128 MiB product boot.
+
+
+## Phase 42 XPCOM object foundation (23 November 2026)
+
+`cargo xtask xpcom-core --tcg --mem 512` compiles Mozilla's object foundation
+from Gecko `5836a062` and executes it in the guest: **43/43 checks, 0 failures,
+`done=true`, totals matched, no kernel fault**.
+
+New upstream units: `xpcom/base/nsISupportsImpl.cpp` (the real
+`NS_TableDrivenQI`), `xpcom/base/nsCOMPtr.cpp`, and the headers
+`nsISupportsImpl.h`, `nsISupportsUtils.h`, `nsCOMPtr.h` and `nsID.h`, linked
+with the Phase 41 `xpcom/string` closure and Rust `nsstring` bridge. XPIDL
+headers for every `xpcom/threads` interface (15 files, required by
+`nsThreadUtils.h`) and for the test-only `nsITigerProbe`/`nsITigerProbeChild`
+interfaces are generated by Mozilla's `print_header`; the test classes use
+`NS_DECL_ISUPPORTS`, `NS_IMPL_ISUPPORTS`, `NS_DECL_ISUPPORTS_INHERITED` and
+`NS_IMPL_ISUPPORTS_INHERITED`.
+
+Guest-verified behaviour: XPIDL IID constants; the zero-based refcount
+contract; balanced `AddRef`/`Release`; destruction exactly on the last release;
+`nsCOMPtr` scope/forget/swap and null-QI; `RefPtr` raw/copy/forget ownership;
+table-driven QI for both interfaces, pointer adjustment to the second base,
+canonical `nsISupports`, `NS_ERROR_NO_INTERFACE` with a cleared out-parameter,
+QI back from the adjusted pointer, `CallQueryInterface` success/failure;
+interface methods including `nsString` and UTF-8 astral round trips; inherited
+refcounting; a real NSPR worker whose final `Release` destroys an
+`NS_DECL_THREADSAFE_ISUPPORTS` object on that worker; and four NSPR threads
+performing 4 000 AddRef/Release pairs without leaking or corrupting the atomic
+count.
+
+Platform correction: the TigerOS patch in `mfbt/DbgMacro.h` used to hide every
+stream-based `mozilla::DebugValue` because libc++ lacked iostreams. Phase 23 has
+since provided them, and `nsCOMPtr.h` needs `DebugValue` to compile. The branch
+is removed in `toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch`;
+`MOZ_DBG` remains expression-only on TigerOS, so nothing new is linked.
+
+Not built or claimed: `nsID.cpp` (`Parse`/`ToString`, which needs NSS and the
+main-thread runtime), `nsThread`/event targets/timers, the component manager
+and registry, cycle collector, `nsDebugImpl`, xpcomglue, and
+`NS_InitXPCOM`/`NS_InitMinimalXPCOM`. Gecko 142 has no `NS_InitXPCOM2`; the
+minimal entry needs `nsThreadManager`, `nsTimerImpl`, the component manager,
+the cycle collector, shared thread pools and telemetry, so it remains a later
+milestone.

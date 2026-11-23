@@ -65,6 +65,8 @@ mod tigerwin;
 mod toolchain_build;
 mod trust;
 mod typography;
+mod xpcom_build;
+mod xpcomcore;
 mod xpcomstring;
 mod util;
 mod yara;
@@ -102,6 +104,7 @@ COMMANDS:
     js          Boot QEMU with the linked SpiderMonkey shell and run the native JavaScript acceptance script (--mem, default 1024)
     mozilla-native  Compile genuine native Mozilla jsrust, relink SpiderMonkey, and run the JS/WebAssembly guest suite (--tcg, --mem, default 1024)
     xpcom-string  Compile the genuine Mozilla XPCOM string layer and Rust nsstring bridge, then run its guest suite (--tcg, --mem, default 512)
+    xpcom-core  Compile Mozilla nsISupports/nsCOMPtr/RefPtr and run the XPCOM object-lifetime and cross-thread refcount suite (--tcg, --mem, default 512)
     firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
     hardware    Boot ACPI/PCI discovery on q35 and pc QEMU models with multiple CPU counts (--tcg, --mem)
     smp         Focused SMP gate: single-CPU fallback plus 2- and 4-vCPU AP startup/IPI runs (--tcg, --mem)
@@ -464,6 +467,12 @@ fn real_main() -> Result<()> {
             data_mib: opts.data_mib.unwrap_or(128),
         }),
         "xpcom-string" => xpcomstring::run(&xpcomstring::Options {
+            release: opts.release,
+            tcg: opts.tcg,
+            memory_mib: opts.memory_mib.unwrap_or(512),
+            data_mib: opts.data_mib.unwrap_or(128),
+        }),
+        "xpcom-core" => xpcomcore::run(&xpcomcore::Options {
             release: opts.release,
             tcg: opts.tcg,
             memory_mib: opts.memory_mib.unwrap_or(512),

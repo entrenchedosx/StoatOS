@@ -417,14 +417,15 @@ No Firefox/Gecko browser exists. NSPR 4.35 is guest-verified; the modern
 SpiderMonkey shell links and executes JavaScript under its recorded test
 configuration (26/26 guest checks, including WebAssembly memory and traps); the
 genuine XPCOM string layer (`nsString`/`nsAutoString`, UTF-8↔UTF-16 conversion,
-`nsTextFormatter`, `nsTArray` and the Rust `nsstring` bridge) builds for
-`x86_64-unknown-tigeros` and passes 21/21 guest checks; NSS freebl
-cryptography, softoken/PKCS#11, the SQLite certificate database, X.509
-validation and a controlled NSS TLS 1.2 handshake run in the guest. The XPCOM
-runtime (component manager, registry, `nsISupports` lifecycle, threads) and
-Gecko/Necko remain absent, and the NSS release is a legacy compatibility
-target, not a production security claim. The separate Tiger Browser is not
-Firefox. See
+`nsTextFormatter`, `nsTArray` and the Rust `nsstring` bridge) and the XPCOM
+object foundation (`nsISupports`, table-driven `QueryInterface`, `nsCOMPtr`,
+`RefPtr`, inherited and thread-safe refcounting across NSPR threads) build for
+`x86_64-unknown-tigeros` and pass 21/21 and 43/43 guest checks respectively;
+NSS freebl cryptography, softoken/PKCS#11, the SQLite certificate database,
+X.509 validation and a controlled NSS TLS 1.2 handshake run in the guest. The
+XPCOM threads layer, component manager, registry and Gecko/Necko remain
+absent, and the NSS release is a legacy compatibility target, not a production
+security claim. The separate Tiger Browser is not Firefox. See
 [FIREFOX_PORT.md](FIREFOX_PORT.md), [NSS.md](NSS.md) and
 [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
 
@@ -594,7 +595,23 @@ not rerun: this phase changes sockets and a packaged application, which those su
 | Milestone | Status | Evidence |
 | --- | --- | --- |
 | Genuine XPCOM string layer | GUEST-VERIFIED | `cargo xtask xpcom-string --tcg --mem 512`: 21/21 checks, 0 failures, `done=true`, totals matched, no kernel fault. `xpcom/string`, `nsTArray`, `nsCRTGlue`, the mfbt/mozalloc/mozglue units the layer references and the Rust `nsstring` bridge are built for `x86_64-unknown-tigeros`; the static test ELF is 863 208 bytes. |
-| XPCOM runtime and component manager | MISSING | No `nsISupports` lifecycle, registry, component manager, XPCOM threads, xpcomglue or Gecko runtime; `NS_ABORT_OOM` is the documented `nsDebug.h` `MOZ_CRASH` contract. |
+| XPCOM runtime and component manager (as of Phase 41) | MISSING | No registry, component manager, XPCOM threads, xpcomglue or Gecko runtime. Phase 42 adds the `nsISupports` object foundation below; `NS_ABORT_OOM` is the documented `nsDebug.h` `MOZ_CRASH` contract. |
 
 The NSS/XPCOM row in the Phase 30 table records the state before this milestone.
 Final-tree gates: `cargo xtask xpcom-string --tcg --mem 512` **21/21**; `cargo xtask ctest --tcg --mem 512` **67/67** over two boots.
+
+
+## Phase 42 XPCOM object foundation (23 November 2026)
+
+| Milestone | Status | Evidence |
+| --- | --- | --- |
+| Genuine `nsISupports` object foundation | GUEST-VERIFIED | `cargo xtask xpcom-core --tcg --mem 512`: 43/43 checks, 0 failures, `done=true`, totals matched, no kernel fault. `NS_TableDrivenQI`, `AddRef`/`Release`, `nsCOMPtr`, `RefPtr`, `CallQueryInterface` and inherited refcounting run in Ring 3. |
+| XPIDL interfaces and IIDs | GUEST-VERIFIED | Mozilla's `print_header` generates `nsISupports` plus all 15 `xpcom/threads` headers and the test interfaces; the guest checks the generated IID bytes, canonical `nsISupports`, pointer adjustment to a second interface and `NS_ERROR_NO_INTERFACE`. |
+| Thread-safe reference counting | PARTIAL, GUEST-VERIFIED | `NS_DECL_THREADSAFE_ISUPPORTS` object shared with a real NSPR worker: the worker's final `Release` destroys it on that worker; four workers perform 4 000 AddRef/Release pairs. This is not `nsThread` or an event target. |
+| Component manager and XPCOM initialization | MISSING | No registry, component manager, cycle collector, `nsThreadManager`, timers, `NS_InitXPCOM` or `NS_InitMinimalXPCOM`. |
+
+Final-tree gates: `cargo xtask xpcom-core --tcg --mem 512` **43/43**;
+`cargo xtask xpcom-string --tcg --mem 512` **21/21** after the shared-build
+refactor; `cargo xtask ctest --tcg --mem 512` **67/67** over two boots. The test
+ELF is 781 680 bytes and reports 6 656 live heap bytes in one 65 536-byte arena
+at exit. It is a dedicated test image, not the 128 MiB product boot.
