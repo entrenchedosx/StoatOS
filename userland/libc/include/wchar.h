@@ -62,6 +62,7 @@ wint_t getwc(FILE *stream);
 wint_t ungetwc(wint_t character, FILE *stream);
 wint_t fputwc(wchar_t character, FILE *stream);
 wint_t putwc(wchar_t character, FILE *stream);
+wint_t fputws(const wchar_t *s, FILE *stream);
 int fwide(FILE *stream, int mode);
 int swprintf(wchar_t *s, size_t n, const wchar_t *format, ...);
 long wcstol(const wchar_t *s, wchar_t **end, int base);

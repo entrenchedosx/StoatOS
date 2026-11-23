@@ -186,15 +186,22 @@ fn build_native_elf() -> Result<PathBuf> {
         std::fs::remove_dir_all(&target_dir)?;
     }
     let real_sysroot = host_rustc()?;
-    let wrapper = stage.join(if cfg!(windows) { "rustc-sysroot.exe" } else { "rustc-sysroot" });
-    let wrapper_source = root.join("userland/rust/rustc-sysroot.rs");
-    let wrapper_stale = !wrapper.is_file() || std::fs::metadata(&wrapper_source)?.modified()? > std::fs::metadata(&wrapper)?.modified()?;
-    if wrapper_stale {
-        println!("native Rust: building the sysroot compiler wrapper...");
-        let mut command = Command::new("rustc");
-        command.args(["-O", "--edition=2021"]).arg(&wrapper_source).arg("-o").arg(&wrapper);
-        run_checked(command, "host rustc wrapper build")?;
+    let real_rustc = real_sysroot.join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
+    // Rebuild the host wrapper in a fresh directory. A stale executable must
+    // not survive a source change or an interrupted build.
+    let wrapper_dir = stage.join("rust-wrapper-native");
+    match std::fs::remove_dir_all(&wrapper_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return err(format!("cannot clear native Rust wrapper {}: {error}", wrapper_dir.display())),
     }
+    std::fs::create_dir_all(&wrapper_dir)?;
+    let wrapper = wrapper_dir.join(if cfg!(windows) { "rustc-sysroot.exe" } else { "rustc-sysroot" });
+    let wrapper_source = root.join("userland/rust/rustc-sysroot.rs");
+    println!("native Rust: building the sysroot compiler wrapper...");
+    let mut command = Command::new(&real_rustc);
+    command.args(["-O", "--edition=2021"]).arg(&wrapper_source).arg("-o").arg(&wrapper);
+    run_checked(command, "host rustc wrapper build")?;
 
     let toolchain = crate::cbuild::Toolchain::find()?;
     let libc = crate::cbuild::build_libc(&toolchain)?;
@@ -263,7 +270,7 @@ fn build_native_elf() -> Result<PathBuf> {
     command
         .current_dir(root.join("userland/rust/rt-rust-native"))
         .env("RUSTC", &wrapper)
-        .env("TIGER_REAL_RUSTC", real_sysroot.join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" }))
+        .env("TIGER_REAL_RUSTC", &real_rustc)
         .env("TIGER_SYSROOT", &private_sysroot)
         .env("RUSTC_BOOTSTRAP", "1")
         .env("RUSTFLAGS", rustflags)

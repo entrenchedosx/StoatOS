@@ -287,6 +287,19 @@ wint_t putwc(wchar_t character, FILE *stream)
     return fputwc(character, stream);
 }
 
+wint_t fputws(const wchar_t *s, FILE *stream)
+{
+    if (!s) {
+        return WEOF;
+    }
+    while (*s) {
+        if (fputwc(*s++, stream) == WEOF) {
+            return WEOF;
+        }
+    }
+    return 0;
+}
+
 int fwide(FILE *stream, int mode)
 {
     (void)stream;

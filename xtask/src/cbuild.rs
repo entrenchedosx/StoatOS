@@ -86,6 +86,12 @@ impl Toolchain {
         &self.ar
     }
 
+    /// The C/C++ compiler selected for TigerOS builds. Callers that need a
+    /// fresh driver wrapper must not guess a path from `build/`.
+    pub fn clang(&self) -> &Path {
+        &self.clang
+    }
+
     pub fn describe(&self) -> String {
         let version = Command::new(&self.clang)
             .arg("--version")
@@ -95,6 +101,125 @@ impl Toolchain {
             .and_then(|text| text.lines().next().map(str::to_string))
             .unwrap_or_else(|| "unknown version".into());
         format!("{version}; linker {}", self.lld.display())
+    }
+}
+
+/// Recreate the host-side C and C++ driver wrappers used by gates that need the
+/// TigerOS target but do not link through `cbuild`. The old build directory
+/// contained wrappers that were never regenerated, so an interrupted build or a
+/// stale artifact could silently choose a different compiler or sysroot.
+///
+/// The wrappers use only the selected clang, the repository's libc headers and
+/// libc++ checkout. `-nostdinc` plus explicit include roots prevents a host
+/// system-header directory from leaking into the build.
+pub fn fresh_compiler_wrappers(stage: &Path, toolchain: &Toolchain) -> Result<(PathBuf, PathBuf)> {
+    let dir = stage.join("compiler-wrappers");
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return err(format!("cannot clear compiler wrappers {}: {error}", dir.display())),
+    }
+    std::fs::create_dir_all(&dir)?;
+    let resource = Command::new(toolchain.clang())
+        .arg("-print-resource-dir")
+        .output()
+        .map_err(|e| format!("cannot ask clang for its resource directory: {e}"))?;
+    if !resource.status.success() {
+        return err(format!(
+            "clang --print-resource-dir failed: {}",
+            String::from_utf8_lossy(&resource.stderr).trim()
+        ));
+    }
+    let resource = PathBuf::from(String::from_utf8_lossy(&resource.stdout).trim());
+    let resource_include = resource.join("include");
+    let libc_include = util::repo_root().join("userland/libc/include");
+    let cxx_site = cxx_site_dir();
+    let libcxx = libcxx_root();
+    let libcxx_include = libcxx.join("libcxx/include");
+    let libcxxabi_include = libcxx.join("libcxxabi/include");
+    let libunwind_include = libcxx.join("libunwind/include");
+    for (path, label) in [
+        (&resource_include, "clang resource headers"),
+        (&libc_include, "TigerOS libc headers"),
+        (&cxx_site, "libc++ site headers"),
+        (&libcxx_include, "libc++ headers"),
+        (&libcxxabi_include, "libc++abi headers"),
+        (&libunwind_include, "libunwind headers"),
+    ] {
+        if !path.is_dir() {
+            return err(format!("{label} are missing at {}", path.display()));
+        }
+    }
+
+    let cc = dir.join(if cfg!(windows) { "tigeros-cc.bat" } else { "tigeros-cc" });
+    let cxx = dir.join(if cfg!(windows) { "tigeros-cxx.bat" } else { "tigeros-cxx" });
+    let clang = toolchain.clang();
+    let base = |extra_cxx: bool| -> Result<Vec<String>> {
+        let mut args = vec![
+            quote_driver_arg(clang)?,
+            "--target=x86_64-unknown-tigeros".to_string(),
+            "-nostdinc".to_string(),
+        ];
+        if extra_cxx {
+            // libc++ ships forwarding C headers such as <stddef.h> that use
+            // `#include_next`; they must come before the clang resource and
+            // TigerOS libc headers that they forward to.
+            args.extend([
+                "-stdlib=libc++".to_string(),
+                "-nostdinc++".to_string(),
+                "-isystem".to_string(),
+                quote_driver_arg(&cxx_site)?,
+                "-isystem".to_string(),
+                quote_driver_arg(&libcxx_include)?,
+                "-isystem".to_string(),
+                quote_driver_arg(&libcxxabi_include)?,
+                "-isystem".to_string(),
+                quote_driver_arg(&libunwind_include)?,
+            ]);
+        }
+        args.extend([
+            "-isystem".to_string(),
+            quote_driver_arg(&resource_include)?,
+            "-isystem".to_string(),
+            quote_driver_arg(&libc_include)?,
+        ]);
+        Ok(args)
+    };
+    let cc_text = if cfg!(windows) {
+        format!("@echo off\r\n{} %*\r\n", base(false)?.join(" "))
+    } else {
+        format!("#!/bin/sh\nexec {} \"$@\"\n", base(false)?.join(" "))
+    };
+    let cxx_text = if cfg!(windows) {
+        format!("@echo off\r\n{} %*\r\n", base(true)?.join(" "))
+    } else {
+        format!("#!/bin/sh\nexec {} \"$@\"\n", base(true)?.join(" "))
+    };
+    util::reset_file(&cc, "C compiler wrapper")?;
+    util::reset_file(&cxx, "C++ compiler wrapper")?;
+    std::fs::write(&cc, cc_text)?;
+    std::fs::write(&cxx, cxx_text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [&cc, &cxx] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    Ok((cc, cxx))
+}
+
+fn quote_driver_arg(path: &Path) -> Result<String> {
+    let text = path.to_str().ok_or_else(|| format!("compiler path is not valid UTF-8: {}", path.display()))?;
+    if text.contains('"') || text.contains('\n') || text.contains('\r') || (cfg!(windows) && text.contains('%')) {
+        return err(format!("compiler path contains a wrapper delimiter: {}", path.display()));
+    }
+    if cfg!(windows) {
+        Ok(format!("\"{text}\""))
+    } else {
+        // Single quotes are literal in POSIX sh; close, escape, and reopen for
+        // an embedded quote so a checkout path cannot expand a variable.
+        Ok(format!("'{}'", text.replace('\'', "'\\''")))
     }
 }
 

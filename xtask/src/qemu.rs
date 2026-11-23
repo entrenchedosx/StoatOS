@@ -380,7 +380,10 @@ impl Qmp {
 
     /// Presses and releases keys together (a chord such as `["ctrl", "a"]`).
     pub fn send_key(&mut self, qcodes: &[&str], hold_ms: u32) -> Result<()> {
-        let keys: Vec<String> = qcodes.iter().map(|k| format!(r#"{{"type":"qcode","data":"{k}"}}"#)).collect();
+        let keys: Vec<String> = qcodes
+            .iter()
+            .map(|k| Ok(format!(r#"{{"type":"qcode","data":{}}}"#, json_string(k)?)))
+            .collect::<Result<_>>()?;
         self.execute(&format!(r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{hold_ms}}}}}"#, keys.join(",")))?;
         // QMP acknowledges before the timed key releases occur. Waiting for
         // those releases prevents the following chord inheriting Ctrl/Shift
@@ -392,8 +395,9 @@ impl Qmp {
     /// Presses or releases one key without the timed auto-release of
     /// `send-key`, so a modifier can stay held across a pointer action.
     pub fn key_event(&mut self, qcode: &str, down: bool) -> Result<()> {
+        let qcode = json_string(qcode)?;
         self.execute(&format!(
-            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{qcode}"}}}}}}]}}}}"#
+            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":{qcode}}}}}}}]}}}}"#
         ))?;
         Ok(())
     }
@@ -402,8 +406,10 @@ impl Qmp {
     /// handler bound to `display` (for example a USB keyboard bound with
     /// `-device usb-kbd,display=video0`).
     pub fn key_event_on(&mut self, display: &str, qcode: &str, down: bool) -> Result<()> {
+        let display = json_string(display)?;
+        let qcode = json_string(qcode)?;
         self.execute(&format!(
-            r#"{{"execute":"input-send-event","arguments":{{"device":"{display}","events":[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{qcode}"}}}}}}]}}}}"#
+            r#"{{"execute":"input-send-event","arguments":{{"device":{display},"events":[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":{qcode}}}}}}}]}}}}"#
         ))?;
         Ok(())
     }
@@ -497,8 +503,9 @@ impl Qmp {
 
     /// Presses or releases a mouse button (`left`, `right`, `middle`).
     pub fn mouse_button(&mut self, button: &str, down: bool) -> Result<()> {
+        let button = json_string(button)?;
         self.execute(&format!(
-            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"btn","data":{{"down":{down},"button":"{button}"}}}}]}}}}"#
+            r#"{{"execute":"input-send-event","arguments":{{"events":[{{"type":"btn","data":{{"down":{down},"button":{button}}}}}]}}}}"#
         ))?;
         Ok(())
     }
