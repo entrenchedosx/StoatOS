@@ -216,18 +216,56 @@ size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps)
     return 1;
 }
 
-size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps)
+/* Encode one wide character as UTF-8. TigerOS uses a Unicode-wide wchar_t,
+ * so surrogate code points are invalid rather than something to combine. */
+static size_t encode_utf8(wchar_t wc, char encoded[4])
 {
-    (void)ps;
-    if (!s) {
-        return 1;
-    }
-    if (wc < 0 || wc > 0x7f) {
+    if (wc < 0) {
         errno = EILSEQ;
         return (size_t)-1;
     }
-    *s = (char)wc;
-    return 1;
+    if (wc <= 0x7f) {
+        encoded[0] = (char)wc;
+        return 1;
+    }
+    if (wc <= 0x7ff) {
+        encoded[0] = (char)(0xc0 | ((unsigned long)wc >> 6));
+        encoded[1] = (char)(0x80 | ((unsigned long)wc & 0x3f));
+        return 2;
+    }
+    if (wc >= 0xd800 && wc <= 0xdfff) {
+        errno = EILSEQ;
+        return (size_t)-1;
+    }
+    if ((unsigned long)wc <= 0xffff) {
+        encoded[0] = (char)(0xe0 | ((unsigned long)wc >> 12));
+        encoded[1] = (char)(0x80 | (((unsigned long)wc >> 6) & 0x3f));
+        encoded[2] = (char)(0x80 | ((unsigned long)wc & 0x3f));
+        return 3;
+    }
+    if ((unsigned long)wc <= 0x10ffff) {
+        encoded[0] = (char)(0xf0 | ((unsigned long)wc >> 18));
+        encoded[1] = (char)(0x80 | (((unsigned long)wc >> 12) & 0x3f));
+        encoded[2] = (char)(0x80 | (((unsigned long)wc >> 6) & 0x3f));
+        encoded[3] = (char)(0x80 | ((unsigned long)wc & 0x3f));
+        return 4;
+    }
+    errno = EILSEQ;
+    return (size_t)-1;
+}
+
+size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps)
+{
+    (void)ps;
+    char encoded[4];
+    size_t width = encode_utf8(wc, encoded);
+    if (width == (size_t)-1) {
+        return width;
+    }
+    if (s) {
+        memcpy(s, encoded, width);
+    }
+    return width;
 }
 
 size_t mbsrtowcs(wchar_t *dst, const char **src, size_t len, mbstate_t *ps)
@@ -258,10 +296,55 @@ size_t mbsrtowcs(wchar_t *dst, const char **src, size_t len, mbstate_t *ps)
     return n;
 }
 
+static wint_t decode_utf8(FILE *stream)
+{
+    int first = getc(stream);
+    if (first == EOF) {
+        return WEOF;
+    }
+    if (first < 0x80) {
+        return (wint_t)first;
+    }
+    unsigned long value;
+    int continuation;
+    if ((first & 0xe0) == 0xc0) {
+        value = (unsigned long)(first & 0x1f);
+        continuation = 1;
+    } else if ((first & 0xf0) == 0xe0) {
+        value = (unsigned long)(first & 0x0f);
+        continuation = 2;
+    } else if ((first & 0xf8) == 0xf0) {
+        value = (unsigned long)(first & 0x07);
+        continuation = 3;
+    } else {
+        ungetc(first, stream);
+        errno = EILSEQ;
+        return WEOF;
+    }
+    for (int i = 0; i < continuation; i++) {
+        int next = getc(stream);
+        if (next == EOF) {
+            errno = EILSEQ;
+            return WEOF;
+        }
+        if ((next & 0xc0) != 0x80) {
+            ungetc(next, stream);
+            errno = EILSEQ;
+            return WEOF;
+        }
+        value = (value << 6) | (unsigned long)(next & 0x3f);
+    }
+    if ((continuation == 1 && value < 0x80) || (continuation == 2 && value < 0x800) ||
+        (continuation == 3 && value < 0x10000) || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+        errno = EILSEQ;
+        return WEOF;
+    }
+    return (wint_t)value;
+}
+
 wint_t fgetwc(FILE *stream)
 {
-    int c = getc(stream);
-    return c == EOF ? WEOF : (wint_t)c;
+    return decode_utf8(stream);
 }
 
 wint_t getwc(FILE *stream)
@@ -279,7 +362,12 @@ wint_t ungetwc(wint_t character, FILE *stream)
 
 wint_t fputwc(wchar_t character, FILE *stream)
 {
-    return putc((int)character, stream) == EOF ? WEOF : (wint_t)character;
+    char encoded[4];
+    size_t width = wcrtomb(encoded, character, NULL);
+    if (width == (size_t)-1 || fwrite(encoded, 1, width, stream) != width) {
+        return WEOF;
+    }
+    return (wint_t)character;
 }
 
 wint_t putwc(wchar_t character, FILE *stream)
@@ -488,28 +576,9 @@ size_t wcsrtombs(char *dst, const wchar_t **src, size_t len, mbstate_t *ps)
     size_t n = 0;
     while (*s) {
         char encoded[4];
-        size_t width;
-        if ((unsigned long)*s <= 0x7f) {
-            encoded[0] = (char)*s;
-            width = 1;
-        } else if ((unsigned long)*s <= 0x7ff) {
-            encoded[0] = (char)(0xc0 | ((unsigned long)*s >> 6));
-            encoded[1] = (char)(0x80 | ((unsigned long)*s & 0x3f));
-            width = 2;
-        } else if ((unsigned long)*s <= 0xffff && (*s < 0xd800 || *s > 0xdfff)) {
-            encoded[0] = (char)(0xe0 | ((unsigned long)*s >> 12));
-            encoded[1] = (char)(0x80 | (((unsigned long)*s >> 6) & 0x3f));
-            encoded[2] = (char)(0x80 | ((unsigned long)*s & 0x3f));
-            width = 3;
-        } else if ((unsigned long)*s <= 0x10ffff) {
-            encoded[0] = (char)(0xf0 | ((unsigned long)*s >> 18));
-            encoded[1] = (char)(0x80 | (((unsigned long)*s >> 12) & 0x3f));
-            encoded[2] = (char)(0x80 | (((unsigned long)*s >> 6) & 0x3f));
-            encoded[3] = (char)(0x80 | ((unsigned long)*s & 0x3f));
-            width = 4;
-        } else {
-            errno = EILSEQ;
-            return (size_t)-1;
+        size_t width = encode_utf8(*s, encoded);
+        if (width == (size_t)-1) {
+            return width;
         }
         if (dst && n + width > len) {
             break;
@@ -538,17 +607,21 @@ size_t wcsnrtombs(char *dst, const wchar_t **src, size_t nwc, size_t len, mbstat
     (void)ps;
     const wchar_t *s = *src;
     size_t n = 0;
-    while (nwc != 0 && *s != 0 && (!dst || n < len)) {
-        if (*s > 0x7f) {
-            errno = EILSEQ;
-            return (size_t)-1;
+    while (nwc != 0 && *s != 0) {
+        char encoded[4];
+        size_t width = encode_utf8(*s, encoded);
+        if (width == (size_t)-1) {
+            return width;
+        }
+        if (dst && n + width > len) {
+            break;
         }
         if (dst) {
-            dst[n] = (char)*s;
+            memcpy(dst + n, encoded, width);
         }
         s++;
         nwc--;
-        n++;
+        n += width;
     }
     if (dst) {
         if (*s == 0) {
