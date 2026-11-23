@@ -49,7 +49,7 @@ pub(crate) fn run_logged(mut command: Command, log: &Path, label: &str) -> Resul
 }
 
 pub(crate) fn revision(path: &Path) -> Result<String> {
-    let output = Command::new("git")
+    let output = util::git_command()
         .args(["--no-replace-objects", "-C", &path.to_string_lossy()])
         .args(["rev-parse", "HEAD"])
         .output()

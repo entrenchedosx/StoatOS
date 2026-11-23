@@ -7,11 +7,12 @@
 //! module substitutes for Mozilla code: it only drives Mozilla's own sources,
 //! XPIDL emitter and Rust crates.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
-use crate::mozilla_native::run_logged;
+use crate::mozilla_native::{MOZILLA_REVISION, run_logged};
 use crate::rust_native;
 use crate::util::{self, Result, err};
 
@@ -100,13 +101,28 @@ pub(crate) const THREADS_MOZILLA_EXPORTS: &[&str] = &[
     "VsyncTaskManager.h",
 ];
 
-/// `git show` of a pinned blob. The gecko-dev checkout is sparse; a few headers
-/// that these slices include live outside the checked-out directories.
+/// Every directory whose files can be compiled, imported, or read as IDL by
+/// the XPCOM slices. Pathspecs and the filesystem walk use this exact list.
+const INTEGRITY_ROOTS: &[&str] = &[
+    "xpcom",
+    "mfbt",
+    "mozglue/misc",
+    "memory/mozalloc",
+    "gfx/src",
+    "third_party/rust/bitflags",
+    "third_party/rust/encoding_rs",
+];
+
+/// Read a pinned blob with Git plumbing. `cat-file blob` has no textconv, pager
+/// or external-diff path, unlike porcelain commands that may honor checkout
+/// configuration. The gecko-dev checkout is sparse; a few headers that these
+/// slices include live outside the checked-out directories.
 pub(crate) fn pinned_blob(gecko: &Path, path: &str) -> Result<Vec<u8>> {
-    let output = Command::new("git")
-        .args(["--no-replace-objects", "-C", &gecko.to_string_lossy(), "show", &format!("HEAD:{path}")])
+    let output = util::git_command()
+        .args(["--no-replace-objects", "--no-pager", "-C", &gecko.to_string_lossy()])
+        .args(["cat-file", "blob", &format!("{MOZILLA_REVISION}:{path}")])
         .output()
-        .map_err(|e| format!("cannot run git show for {path}: {e}"))?;
+        .map_err(|e| format!("cannot run git cat-file for {path}: {e}"))?;
     if !output.status.success() {
         return err(format!("{} is missing from the checkout and from the pinned revision", path));
     }
@@ -261,57 +277,280 @@ fn allowed_patch_paths(root: &Path) -> Result<BTreeSet<String>> {
     Ok(allowed)
 }
 
-/// Verify that the checkout cannot inject host-executed Python, Rust build
-/// scripts or unexpected C++ into this slice. The checkout is intentionally
-/// patched for TigerOS, so only paths recorded in `toolchain/mozilla/*.patch`
-/// are accepted.
+#[derive(Debug)]
+struct TreeEntry {
+    oid: String,
+}
+
+/// Delete generated Python bytecode caches under every compiled root. They are
+/// ignored artifacts, so a later filesystem walk must not have to trust Git's
+/// ignore rules to notice them.
+pub(crate) fn clear_python_caches(gecko: &Path) -> Result<()> {
+    for root in INTEGRITY_ROOTS.iter().copied() {
+        clear_cache_dirs(&gecko.join(root))?;
+    }
+    Ok(())
+}
+
+fn clear_cache_dirs(dir: &Path) -> Result<()> {
+    let root = std::fs::symlink_metadata(dir)
+        .map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
+    if root.file_type().is_symlink() || !root.is_dir() {
+        return err(format!("compiled source root is not a real directory: {}", dir.display()));
+    }
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
+    let mut entries: Vec<_> = entries.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(|| format!("non-UTF-8 path in {}", dir.display()))?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            if name == "__pycache__" {
+                return err(format!("generated Python cache is a symlink: {}", path.display()));
+            }
+            continue;
+        }
+        if metadata.is_dir() {
+            if name == "__pycache__" {
+                std::fs::remove_dir_all(&path)
+                    .map_err(|e| format!("cannot remove generated Python cache {}: {e}", path.display()))?;
+            } else {
+                clear_cache_dirs(&path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify the checkout by raw content, not by `git status`. Ignore rules,
+/// skip-worktree, assume-unchanged, filters and a modified index can all hide
+/// a changed or added source from status; a pinned-tree hash and a filesystem
+/// walk cannot.
+///
+/// The checkout is intentionally patched for TigerOS, so only paths recorded
+/// in `toolchain/mozilla/*.patch` may differ. Sparse-checkout files that are
+/// absent are not compiled and are skipped.
 pub(crate) fn verify_gecko_integrity(root: &Path, gecko: &Path) -> Result<()> {
     let allowed = allowed_patch_paths(root)?;
-    let output = Command::new("git")
+    let tree = tree_entries(gecko)?;
+    if tree.is_empty() {
+        return err("the pinned Mozilla tree exposes no files in the compiled slice");
+    }
+    let present = collect_present_files(gecko, &tree, &allowed)?;
+    verify_hashes(gecko, &tree, &present)
+}
+
+fn tree_entries(gecko: &Path) -> Result<BTreeMap<String, TreeEntry>> {
+    let mut command = util::git_command();
+    command
         .args(["--no-replace-objects", "-C", &gecko.to_string_lossy()])
-        .args(["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--"])
-        .args([
-            "*.py",
-            "*.idl",
-            // Every header, source, IDL and Rust crate in the XPCOM slice,
-            // not only the .cpp files named in the build lists.
-            "xpcom",
-            "mfbt",
-            "mozglue/misc",
-            "memory/mozalloc",
-            "gfx/src",
-            "third_party/rust/bitflags",
-            "third_party/rust/encoding_rs",
-        ])
+        .args(["ls-tree", "-r", "-z", MOZILLA_REVISION, "--"])
+        .args(INTEGRITY_ROOTS.iter().copied());
+    let output = command
         .output()
-        .map_err(|e| format!("cannot inspect the Mozilla checkout: {e}"))?;
+        .map_err(|e| format!("cannot read the pinned Mozilla tree: {e}"))?;
     if !output.status.success() {
         return err(format!(
-            "cannot inspect the Mozilla checkout: {}",
+            "cannot read the pinned Mozilla tree: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    check_status_records(&String::from_utf8_lossy(&output.stdout), &allowed)
+    parse_tree(&output.stdout)
 }
 
-/// Reject every dirty path that is not recorded in a tracked patch.
-fn check_status_records(output: &str, allowed: &BTreeSet<String>) -> Result<()> {
-    for record in output.split('\0') {
+fn parse_tree(output: &[u8]) -> Result<BTreeMap<String, TreeEntry>> {
+    let mut tree = BTreeMap::new();
+    for record in output.split(|byte| *byte == 0) {
         if record.is_empty() {
             continue;
         }
-        let bytes = record.as_bytes();
-        if bytes.len() < 4 || bytes[2] != b' ' {
-            return err(format!("unparsable git status record in the Mozilla checkout: {record:?}"));
+        let tab = record
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| format!("unparsable tree record: {:?}", String::from_utf8_lossy(record)))?;
+        let path = std::str::from_utf8(&record[tab + 1..])
+            .map_err(|_| "non-UTF-8 path in the pinned Mozilla tree".to_string())?;
+        validate_integrity_path(path)?;
+        let mut fields = record[..tab].split(|byte| *byte == b' ').filter(|field| !field.is_empty());
+        let mode = fields
+            .next()
+            .ok_or_else(|| format!("tree record has no mode: {path}"))?;
+        let kind = fields
+            .next()
+            .ok_or_else(|| format!("tree record has no type: {path}"))?;
+        let oid = fields
+            .next()
+            .ok_or_else(|| format!("tree record has no object id: {path}"))?;
+        if fields.next().is_some() {
+            return err(format!("tree record has extra fields: {path}"));
         }
-        let status = &record[..2];
-        if status.starts_with('R') || status.starts_with('C') {
-            return err(format!("unexpected rename in the pinned Mozilla checkout: {record:?}"));
+        let mode = std::str::from_utf8(mode)
+            .ok()
+            .and_then(|value| u32::from_str_radix(value, 8).ok())
+            .ok_or_else(|| format!("unparsable tree mode for {path}"))?;
+        // Only regular files are safe to hash and compile. Symlinks and
+        // submodules can redirect reads outside the pinned tree.
+        if mode & 0o170000 != 0o100000 {
+            return err(format!("non-regular file in the compiled Mozilla slice: {path}"));
         }
-        let path = &record[3..];
-        if !allowed.contains(path) {
+        if kind != b"blob" {
+            return err(format!("non-blob entry in the compiled Mozilla slice: {path}"));
+        }
+        let oid = std::str::from_utf8(oid)
+            .map_err(|_| format!("non-UTF-8 object id for {path}"))?
+            .to_string();
+        if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return err(format!("unexpected object id for {path}: {oid}"));
+        }
+        if tree.insert(path.to_string(), TreeEntry { oid }).is_some() {
+            return err(format!("duplicate tree path in the compiled Mozilla slice: {path}"));
+        }
+    }
+    Ok(tree)
+}
+
+/// Walk the compiled roots, rejecting files that are not in the pinned tree
+/// and returning every present non-patched file whose bytes must be checked.
+fn collect_present_files(
+    gecko: &Path,
+    tree: &BTreeMap<String, TreeEntry>,
+    allowed: &BTreeSet<String>,
+) -> Result<Vec<String>> {
+    let mut files = Vec::new();
+    for root in INTEGRITY_ROOTS.iter().copied() {
+        walk_source_dir(gecko, root, tree, allowed, &mut files)?;
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+fn walk_source_dir(
+    gecko: &Path,
+    relative: &str,
+    tree: &BTreeMap<String, TreeEntry>,
+    allowed: &BTreeSet<String>,
+    files: &mut Vec<String>,
+) -> Result<()> {
+    let dir = gecko.join(relative);
+    let metadata = std::fs::symlink_metadata(&dir)
+        .map_err(|e| format!("compiled source root is unavailable {}: {e}", dir.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return err(format!("compiled source root is not a real directory: {}", dir.display()));
+    }
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| format!("cannot read compiled source root {}: {e}", dir.display()))?;
+    let mut entries: Vec<_> = entries.collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(|| format!("non-UTF-8 path in {}", dir.display()))?;
+        if name.contains('\n') || name.contains('\r') {
+            return err(format!("unusable file name in the compiled Mozilla slice: {name:?}"));
+        }
+        let relative_child = format!("{relative}/{name}");
+        validate_integrity_path(&relative_child)?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            if !allowed.contains(&relative_child) {
+                return err(format!(
+                    "symlink in the compiled Mozilla slice is not recorded in a patch: {relative_child}"
+                ));
+            }
+            continue;
+        }
+        if metadata.is_dir() {
+            if tree.contains_key(&relative_child) && !allowed.contains(&relative_child) {
+                return err(format!(
+                    "tracked source file was replaced by a directory: {relative_child}"
+                ));
+            }
+            walk_source_dir(gecko, &relative_child, tree, allowed, files)?;
+        } else if metadata.is_file() {
+            if !tree.contains_key(&relative_child) {
+                if !allowed.contains(&relative_child) {
+                    return err(format!(
+                        "untracked file in the compiled Mozilla slice: {relative_child}"
+                    ));
+                }
+            } else if !allowed.contains(&relative_child) {
+                files.push(relative_child);
+            }
+        } else {
+            return err(format!("special file in the compiled Mozilla slice: {relative_child}"));
+        }
+    }
+    Ok(())
+}
+
+/// Reject paths that could escape the checkout or be reinterpreted by
+/// `git hash-object --stdin-paths` (which C-unquotes a line beginning `"`).
+fn validate_integrity_path(path: &str) -> Result<()> {
+    if path.is_empty()
+        || path.contains('\n')
+        || path.contains('\r')
+        || path.contains('\\')
+        || path.starts_with('"')
+        || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return err(format!("unusable path in the pinned Mozilla tree: {path:?}"));
+    }
+    Ok(())
+}
+
+fn verify_hashes(gecko: &Path, tree: &BTreeMap<String, TreeEntry>, paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut command = util::git_command();
+    command
+        .args(["--no-replace-objects", "-C", &gecko.to_string_lossy()])
+        .args(["hash-object", "--no-filters", "--stdin-paths"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot hash the pinned Mozilla files: {e}"))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("git hash-object stdin was not available")?;
+        for path in paths {
+            writeln!(stdin, "{path}")?;
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("cannot finish hashing the pinned Mozilla files: {e}"))?;
+    if !output.status.success() {
+        return err(format!(
+            "cannot hash the pinned Mozilla files: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let hashes: Vec<&str> = std::str::from_utf8(&output.stdout)
+        .map_err(|_| "git hash-object produced non-UTF-8 output")?
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if hashes.len() != paths.len() {
+        return err(format!(
+            "git hash-object returned {} hashes for {} files",
+            hashes.len(),
+            paths.len()
+        ));
+    }
+    for (path, hash) in paths.iter().zip(hashes) {
+        let expected = tree
+            .get(path)
+            .ok_or_else(|| format!("hashed a file that is not in the pinned tree: {path}"))?;
+        if hash != expected.oid {
             return err(format!(
-                "pinned Mozilla checkout has an unrecorded change to {path} ({status}); only toolchain/mozilla/*.patch changes are allowed"
+                "pinned Mozilla checkout differs from {MOZILLA_REVISION} at {path}; only toolchain/mozilla/*.patch changes are allowed"
             ));
         }
     }
@@ -322,14 +561,61 @@ fn check_status_records(output: &str, allowed: &BTreeSet<String>) -> Result<()> 
 mod tests {
     use super::*;
 
+    fn tree_record(mode: &str, kind: &str, path: &str) -> Vec<u8> {
+        format!("{mode} {kind} 0000000000000000000000000000000000000000\t{path}\0").into_bytes()
+    }
+
     #[test]
-    fn integrity_rejects_headers_idls_and_renames() {
-        let none = BTreeSet::new();
-        assert!(check_status_records(" M xpcom/base/nsCOMPtr.h\0", &none).is_err());
-        assert!(check_status_records("?? xpcom/threads/evil.idl\0", &none).is_err());
-        assert!(check_status_records("R  xpcom/base/a.h\0xpcom/base/b.h\0", &none).is_err());
-        let allowed = BTreeSet::from(["mfbt/DbgMacro.h".to_string()]);
-        assert!(check_status_records(" M mfbt/DbgMacro.h\0", &allowed).is_ok());
+    fn tree_parser_accepts_regular_blobs_and_rejects_redirections() {
+        let parsed = parse_tree(&tree_record("100644", "blob", "xpcom/base/nsCOMPtr.h")).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parse_tree(&tree_record("120000", "blob", "xpcom/base/evil.h")).is_err());
+        assert!(parse_tree(&tree_record("160000", "commit", "xpcom/base/submodule")).is_err());
+        assert!(parse_tree(&tree_record("100644", "blob", "xpcom/base/a\nb.h")).is_err());
+        assert!(parse_tree(&tree_record("100644", "blob", "xpcom/../escape.h")).is_err());
+        assert!(parse_tree(&tree_record("100644", "blob", "\"quoted.h")).is_err());
+    }
+
+    #[test]
+    fn tree_parser_rejects_duplicates_and_malformed_records() {
+        let mut duplicate = tree_record("100644", "blob", "xpcom/base/a.h");
+        duplicate.extend(tree_record("100644", "blob", "xpcom/base/a.h"));
+        assert!(parse_tree(&duplicate).is_err());
+        assert!(parse_tree(b"not a tree record\0").is_err());
+        assert!(parse_tree(b"100644 blob nothex\ta.h\0").is_err());
+    }
+
+    #[test]
+    fn filesystem_walk_rejects_an_extra_file_in_a_compiled_root() {
+        let base = util::build_dir().join(format!("integrity-walk-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for root in INTEGRITY_ROOTS.iter().copied() {
+            std::fs::create_dir_all(base.join(root)).unwrap();
+        }
+        std::fs::create_dir_all(base.join("xpcom/base")).unwrap();
+        std::fs::write(base.join("xpcom/base/a.h"), b"expected").unwrap();
+        let mut tree = BTreeMap::new();
+        tree.insert(
+            "xpcom/base/a.h".to_string(),
+            TreeEntry { oid: "0000000000000000000000000000000000000000".to_string() },
+        );
+        let allowed = BTreeSet::new();
+        assert_eq!(
+            collect_present_files(&base, &tree, &allowed).unwrap(),
+            vec!["xpcom/base/a.h".to_string()]
+        );
+
+        std::fs::write(base.join("xpcom/base/evil.idl"), b"untracked").unwrap();
+        assert!(collect_present_files(&base, &tree, &allowed).is_err());
+        std::fs::remove_file(base.join("xpcom/base/evil.idl")).unwrap();
+
+        std::fs::write(base.join("xpcom/base/patch-added.h"), b"allowed").unwrap();
+        let allowed = BTreeSet::from(["xpcom/base/patch-added.h".to_string()]);
+        assert_eq!(
+            collect_present_files(&base, &tree, &allowed).unwrap(),
+            vec!["xpcom/base/a.h".to_string()]
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
@@ -504,13 +790,15 @@ pub(crate) fn compile_string_layer(
 /// with Cargo wrapping it in a `staticlib` (Mozilla builds it as an rlib).
 pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx: &Path, cc: &Path) -> Result<PathBuf> {
     let (sysroot, libc_source, _) = rust_native::prepare_native_sources()?;
-    let wrapper = stage.join(if cfg!(windows) { "rustc-sysroot.exe" } else { "rustc-sysroot" });
-    if !wrapper.is_file() {
-        let root = util::repo_root();
-        let mut command = Command::new("rustc");
-        command.args(["-O", "--edition=2021"]).arg(root.join("userland/rust/rustc-sysroot.rs")).arg("-o").arg(&wrapper);
-        run_logged(command, &stage.join("logs/rust-wrapper.log"), "native Rust compiler wrapper")?;
-    }
+    // This is a host-executed wrapper. Rebuild it in a fresh directory every
+    // run rather than trusting a previously cached executable.
+    let wrapper_dir = stage.join("rust-wrapper");
+    reset_dir(&wrapper_dir, "native Rust compiler wrapper")?;
+    let wrapper = wrapper_dir.join(if cfg!(windows) { "rustc-sysroot.exe" } else { "rustc-sysroot" });
+    let root = util::repo_root();
+    let mut command = Command::new("rustc");
+    command.args(["-O", "--edition=2021"]).arg(root.join("userland/rust/rustc-sysroot.rs")).arg("-o").arg(&wrapper);
+    run_logged(command, &stage.join("logs/rust-wrapper.log"), "native Rust compiler wrapper")?;
     let real_sysroot = rust_native::host_rustc()?;
     let real_rustc = real_sysroot.join("bin").join(if cfg!(windows) { "rustc.exe" } else { "rustc" });
 
