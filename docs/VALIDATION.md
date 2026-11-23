@@ -2252,3 +2252,57 @@ timer implementation; no component manager, registry, cycle collector,
 `nsDebugImpl`, xpcomglue or Gecko runtime; `NS_InitXPCOM` and
 `NS_InitMinimalXPCOM` are not called. The test is a dedicated large-payload
 image, not the 128 MiB product boot.
+
+## Phase 42 security hardening (23 November 2026)
+
+A focused audit of the Phase 42 object slice and its host harness found and
+fixed the following issues. This is not a proof that the code is
+vulnerability-free; the residual trust boundaries are listed below.
+
+- **Guest-log trust.** The gates counted PASS lines and compared only the
+  guest-reported total, so a skipped check could be hidden by duplicating
+  another PASS line; a missing memory record, a post-DONE line, or a non-zero
+  app exit could still pass. `xtask/src/gatelog.rs` now requires every one of
+  the 43 object and 21 string check names exactly once, exactly one DONE with
+  matching totals, one valid `XPCOM-CORE-MEM` record, no PASS/FAIL/MEM after
+  DONE, no malformed marker, a kernel-reported `xpcom-*-test status=0`, and no
+  kernel exception/panic. Six unit tests cover the accept, missing, duplicate,
+  missing-memory, non-zero-exit, prose and post-DONE cases.
+- **Dirty Gecko checkout.** The gates executed Python from the checkout and
+  built Rust crates from it, but checked only `HEAD`. `verify_gecko_integrity`
+  now rejects unrecorded changes under Python files, `xpcom/idl-parser`,
+  `xpcom/rust`, the two pinned Rust dependencies, the compiled XPCOM/mfbt/
+  mozalloc closure and the IDL parser; git runs with `--no-replace-objects`
+  and `core.fsmonitor=false`. Python runs with `-I`, and `ErrorList.py` is
+  launched from `toolchain/mozilla/error_list_driver.py` rather than `-c` with
+  the checkout as cwd, so a checkout-local `sitecustomize.py` is not on
+  `sys.path` at startup on any supported Python. The Mozilla virtualenv is
+  chosen deterministically.
+- **QEMU path injection.** Image, firmware, serial and audio paths are checked
+  for comma/quote/newline delimiters before being interpolated into QEMU
+  option strings, and screendump paths are JSON-escaped for QMP.
+- **Thread-test races.** The cross-thread test could let the worker release
+  before the main thread, destroying the object on the wrong thread; it also
+  joined a null thread or freed state while a worker was alive. A ready/go
+  condition-variable handshake makes the main release happen first, every
+  create/join is checked, failed joins leak rather than race, and stress
+  arguments live on the heap until all joins succeed.
+- **Suppressed diagnostics.** TigerOS test and OOM sources now compile with
+  `-Wall -Wextra -Werror`; Mozilla headers are `-isystem`, and only the
+  wrapper's link-time flags are exempted from the unused-argument diagnostic.
+- **Reproducibility.** The malformed trailing `shell/moz.build` hunk in patch
+  `0002` was removed, and the four previously unrecorded JS shell/runtime edits
+  are now `0003-tigeros-js-shell-runtime.patch`. All three patches apply to a
+  pristine pinned tree, and the five audited files match byte-for-byte.
+- **Shutdown.** QEMU shutdown now has a bounded wait and reaps or kills a
+  wedged emulator instead of blocking forever.
+
+Final gates on this code: `cargo xtask xpcom-core --tcg --mem 512` **43/43**,
+`cargo xtask xpcom-string --tcg --mem 512` **21/21**, and
+`cargo xtask ctest --tcg --mem 512` **67/67**. The strict-log and QMP tests
+pass. These are test images, not the product boot.
+
+Residual trust boundaries: the pinned checkout itself, the local Python/Cargo/
+LLVM/QEMU toolchains, `build/ext/gecko-build/dist/include`, and the
+patch-listed C++ files are trusted inputs. The gates do not run a sanitizer or
+fuzzer, and the test-only XPIDL component accepts no untrusted network input.

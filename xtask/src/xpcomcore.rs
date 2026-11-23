@@ -18,6 +18,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::cbuild;
+use crate::gatelog;
 use crate::mozilla_native::{MOZILLA_REVISION, NATIVE_TARGET, revision, run_logged};
 use crate::qemu;
 use crate::util::{self, Result, err};
@@ -30,9 +31,53 @@ pub struct Options {
     pub data_mib: u32,
 }
 
-/// The number the guest must report. A deleted or skipped case fails the gate
-/// even if every remaining line says PASS.
-const EXPECTED_CHECKS: usize = 43;
+/// Every check the guest must report exactly once. A deleted, duplicated or
+/// skipped case fails the gate even if every remaining line says PASS.
+const EXPECTED_CHECKS: &[&str] = &[
+    "iid-matches-xpidl-uuid",
+    "iid-distinct-and-reflexive",
+    "construct-and-refcount",
+    "release-keeps-alive",
+    "final-release-destroys",
+    "addref-release-balance",
+    "balance-final-release",
+    "nscomptr-scope-release",
+    "nscomptr-forget-transfers",
+    "nscomptr-forget-destroys-once",
+    "nscomptr-swap",
+    "query-null-interface",
+    "refptr-holds-raw",
+    "refptr-copy-shares",
+    "refptr-copy-release-keeps-alive",
+    "refptr-scope-destroys-once",
+    "refptr-forget-to-nscomptr",
+    "refptr-forget-destroys-once",
+    "qi-primary-interface",
+    "qi-second-interface",
+    "qi-canonical-ISupports",
+    "qi-unknown-clears-out",
+    "qi-child-back-to-supports",
+    "call-query-interface-success",
+    "call-query-interface-failure",
+    "qi-balanced-refcount",
+    "qi-final-release-destroys",
+    "method-add",
+    "method-attribute",
+    "method-utf8-roundtrip",
+    "method-error-propagation",
+    "method-object-destroyed",
+    "inherited-method",
+    "inherited-qi",
+    "inherited-refcount",
+    "inherited-destruction",
+    "threadsafe-worker-created",
+    "threadsafe-main-release",
+    "threadsafe-worker-method",
+    "threadsafe-destroyed-on-worker",
+    "threadsafe-stress-survives",
+    "threadsafe-stress-refcount-restored",
+    "threadsafe-stress-final-release",
+];
 
 fn stage_dir() -> PathBuf {
     util::build_dir().join("xpcom-core")
@@ -114,6 +159,10 @@ pub fn run(opts: &Options) -> Result<()> {
     if actual != MOZILLA_REVISION {
         return err(format!("Mozilla is at {actual}, expected pinned {MOZILLA_REVISION}"));
     }
+    // The host executes the IDL parser and builds Rust crates from this tree.
+    // Refuse unexpected edits in the files that can execute or be compiled,
+    // rather than trusting a matching HEAD alone.
+    xpcom_build::verify_gecko_integrity(&root, &gecko)?;
     let dist_include = root.join("build/ext/gecko-build/dist/include");
     if !dist_include.join("mozilla/Assertions.h").is_file() {
         return err(
@@ -179,7 +228,7 @@ pub fn run(opts: &Options) -> Result<()> {
         built.push(object);
     }
     let test_object = objects.join("xpcom-core-test.o");
-    compiler.compile_with(
+    compiler.compile_checked(
         &root.join("userland/ports/xpcomcore/xpcom_core_test.cpp"),
         &test_object,
         &defines,
@@ -188,7 +237,7 @@ pub fn run(opts: &Options) -> Result<()> {
     )?;
     built.push(test_object);
     let oom_object = objects.join("oom-abort.o");
-    compiler.compile_with(
+    compiler.compile_checked(
         &root.join("userland/ports/xpcomstring/oom_abort.cpp"),
         &oom_object,
         &defines,
@@ -251,59 +300,112 @@ pub fn run(opts: &Options) -> Result<()> {
     };
     let mut child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
     let mut qmp = qemu::Qmp::from_child(&mut child)?;
-    let finished = wait_for(&mut child, &serial, "XPCOM-CORE-DONE", Duration::from_secs(900));
-    std::thread::sleep(Duration::from_millis(300));
+    let done_wait = wait_for(&mut child, &serial, "XPCOM-CORE-DONE", "xpcom-core-test", Duration::from_secs(900));
+    let exit_wait: Result<()> = if done_wait.is_ok() {
+        wait_for_app_exit(&mut child, &serial, "xpcom-core-test", Duration::from_secs(30))
+    } else {
+        Err("the suite did not reach its DONE marker".into())
+    };
+    // Never leave a wedged emulator or a zombie behind on a failed gate.
+    let _ = qemu::shutdown(&mut qmp, &mut child, Duration::from_secs(10));
     let log = std::fs::read(&serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-    qmp.quit();
-    let _ = child.wait();
+    let report = gatelog::parse(
+        &log,
+        &gatelog::Expectation {
+            prefix: "XPCOM-CORE",
+            app: "xpcom-core-test",
+            names: EXPECTED_CHECKS,
+            require_mem: true,
+        },
+    );
 
-    let mut passed = 0usize;
-    let mut failures = 0usize;
-    for line in log.lines().filter(|line| line.contains("XPCOM-CORE-")) {
+    for line in log.lines() {
         if let Some(rest) = line.find("XPCOM-CORE-PASS ").map(|at| line[at + 16..].trim_end()) {
             println!("  [PASS] {rest}");
-            passed += 1;
         } else if let Some(rest) = line.find("XPCOM-CORE-FAIL ").map(|at| line[at + 16..].trim_end()) {
             println!("  [FAIL] {rest}");
-            failures += 1;
         }
     }
-    let summary = done_totals(&log);
-    let totals_match = summary == Some((passed, failures));
-    let done = summary.is_some();
-    let no_kernel_fault = !log.contains("KERNEL EXCEPTION") && !log.contains("KERNEL PANIC");
-    println!("XPCOM core checks: {passed} passed, {failures} failed, done={done}, totals_match={totals_match}");
-    let result = finished.is_ok() && totals_match && failures == 0 && no_kernel_fault && passed == EXPECTED_CHECKS;
+    let totals_match = report.done_totals == Some((report.passed, report.failures));
+    let done = report.done_count == 1;
+    println!(
+        "XPCOM core checks: {} passed, {} failed, done={done}, totals_match={totals_match}, missing={}, duplicates={}, unexpected={}, app_exit={}",
+        report.passed,
+        report.failures,
+        report.missing.len(),
+        report.duplicates.len(),
+        report.unexpected.len(),
+        report.app_exit_ok
+    );
+    let result = done_wait.is_ok() && exit_wait.is_ok() && report.accepted();
     let verdict = format!(
-        "TigerOS XPCOM object foundation: {}\nchecks={passed}/{EXPECTED_CHECKS} failures={failures}\nserial={}\n",
+        "TigerOS XPCOM object foundation: {}\nchecks={}/{} failures={}\nserial={}\n",
         if result { "GUEST-VERIFIED" } else { "FAILED" },
+        report.passed,
+        EXPECTED_CHECKS.len(),
+        report.failures,
         serial.display()
     );
     std::fs::write(stage.join("result.txt"), &verdict)?;
     println!("{verdict}");
     if !result {
-        if let Err(error) = finished {
+        if let Err(error) = done_wait {
             println!("  boot error: {error}");
+        }
+        if let Err(error) = exit_wait {
+            println!("  exit error: {error}");
+        }
+        if !report.missing.is_empty() {
+            println!("  missing checks: {:?}", report.missing);
+        }
+        if !report.duplicates.is_empty() {
+            println!("  duplicate checks: {:?}", report.duplicates);
+        }
+        if !report.unexpected.is_empty() {
+            println!("  unexpected checks: {:?}", report.unexpected);
+        }
+        if !report.unknown.is_empty() {
+            println!("  unrecognised suite output: {:?}", report.unknown);
         }
         return err("the XPCOM object suite did not complete successfully");
     }
     Ok(())
 }
 
-fn done_totals(log: &str) -> Option<(usize, usize)> {
-    log.lines().find_map(|line| {
-        let rest = line.split_once("XPCOM-CORE-DONE pass=")?.1;
-        let (pass, fail) = rest.split_once(" fail=")?;
-        Some((pass.trim().parse().ok()?, fail.split_whitespace().next()?.parse().ok()?))
-    })
+fn wait_for_app_exit(child: &mut std::process::Child, serial: &Path, app: &str, timeout: Duration) -> Result<()> {
+    let started = Instant::now();
+    let marker = format!("{app} status=");
+    loop {
+        let log = std::fs::read(serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+        if let Some(at) = log.find(&marker) {
+            let status = log[at + marker.len()..].split_whitespace().next().unwrap_or("");
+            if status == "0" {
+                return Ok(());
+            }
+            return err(format!("{app} exited with status {status}"));
+        }
+        if log.contains("KERNEL EXCEPTION") || log.contains("KERNEL PANIC") {
+            return err("the kernel reported a fatal error before the XPCOM suite exited");
+        }
+        if let Some(status) = child.try_wait()? {
+            return err(format!("QEMU exited ({status}) before {app} reported its exit status"));
+        }
+        if started.elapsed() > timeout {
+            return err(format!("timed out waiting for {app} to exit"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
-fn wait_for(child: &mut std::process::Child, serial: &Path, needle: &str, timeout: Duration) -> Result<()> {
+fn wait_for(child: &mut std::process::Child, serial: &Path, needle: &str, app: &str, timeout: Duration) -> Result<()> {
     let started = Instant::now();
     loop {
         let log = std::fs::read(serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
         if log.contains(needle) {
             return Ok(());
+        }
+        if let Some(status) = gatelog::app_status(&log, app) {
+            return err(format!("{app} exited with status {status} before {needle:?} appeared"));
         }
         if log.contains("KERNEL EXCEPTION") || log.contains("KERNEL PANIC") {
             return err("the kernel reported a fatal error before the XPCOM suite finished");

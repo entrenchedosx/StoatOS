@@ -50,7 +50,7 @@ pub(crate) fn run_logged(mut command: Command, log: &Path, label: &str) -> Resul
 
 pub(crate) fn revision(path: &Path) -> Result<String> {
     let output = Command::new("git")
-        .args(["-C", &path.to_string_lossy()])
+        .args(["--no-replace-objects", "-C", &path.to_string_lossy()])
         .args(["rev-parse", "HEAD"])
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;

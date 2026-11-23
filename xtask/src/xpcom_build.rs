@@ -7,6 +7,7 @@
 //! module substitutes for Mozilla code: it only drives Mozilla's own sources,
 //! XPIDL emitter and Rust crates.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -103,7 +104,7 @@ pub(crate) const THREADS_MOZILLA_EXPORTS: &[&str] = &[
 /// that these slices include live outside the checked-out directories.
 pub(crate) fn pinned_blob(gecko: &Path, path: &str) -> Result<Vec<u8>> {
     let output = Command::new("git")
-        .args(["-C", &gecko.to_string_lossy(), "show", &format!("HEAD:{path}")])
+        .args(["--no-replace-objects", "-C", &gecko.to_string_lossy(), "show", &format!("HEAD:{path}")])
         .output()
         .map_err(|e| format!("cannot run git show for {path}: {e}"))?;
     if !output.status.success() {
@@ -118,7 +119,11 @@ pub(crate) fn moz_python() -> Result<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).ok_or("cannot locate the home directory")?;
     let srcdirs = PathBuf::from(home).join(".mozbuild").join("srcdirs");
     if let Ok(entries) = std::fs::read_dir(&srcdirs) {
-        for entry in entries.flatten() {
+        let mut entries: Vec<_> = entries.flatten().collect();
+        // read_dir order is filesystem-dependent; choose deterministically so
+        // the gate does not silently switch virtualenvs between runs.
+        entries.sort_by_key(|entry| entry.path());
+        for entry in entries {
             for candidate in ["Scripts/python.exe", "bin/python3", "bin/python"] {
                 let path = entry.path().join("_virtualenvs").join("build").join(candidate);
                 if path.is_file() {
@@ -155,10 +160,7 @@ pub(crate) struct Compiler {
 }
 
 impl Compiler {
-    pub(crate) fn compile(&self, source: &Path, object: &Path, defines: &[&str], log_name: &str) -> Result<()> {
-        self.compile_with(source, object, defines, &[], log_name)
-    }
-
+    /// Compile Mozilla code, whose own build config owns diagnostics.
     pub(crate) fn compile_with(
         &self,
         source: &Path,
@@ -167,16 +169,54 @@ impl Compiler {
         extra_flags: &[&str],
         log_name: &str,
     ) -> Result<()> {
+        self.compile_impl(source, object, defines, extra_flags, log_name, true)
+    }
+
+    /// Compile TigerOS test/platform code with warnings enabled. Mozilla
+    /// headers are treated as system headers so only our code is held to
+    /// `-Werror`.
+    pub(crate) fn compile_checked(
+        &self,
+        source: &Path,
+        object: &Path,
+        defines: &[&str],
+        extra_flags: &[&str],
+        log_name: &str,
+    ) -> Result<()> {
+        self.compile_impl(source, object, defines, extra_flags, log_name, false)
+    }
+
+    fn compile_impl(
+        &self,
+        source: &Path,
+        object: &Path,
+        defines: &[&str],
+        extra_flags: &[&str],
+        log_name: &str,
+        suppress_warnings: bool,
+    ) -> Result<()> {
         let mut command = Command::new(&self.cxx);
-        // Mozilla's build has its own warning configuration; these slices are
-        // not a Mozilla build, so diagnostics are not part of the gates.
-        command.args(["-std=gnu++20", "-O1", "-w", "-fPIC"]).args(["-fno-exceptions", "-fno-rtti"]);
+        command.args(["-std=gnu++20", "-O1", "-fPIC"]).args(["-fno-exceptions", "-fno-rtti"]);
+        if suppress_warnings {
+            command.arg("-w");
+        } else {
+            // The TigerOS compiler wrapper adds link-time flags (`-L`,
+            // `-stdlib=libc++`) that clang reports as unused for `-c`; that
+            // is a wrapper detail, not a defect in the code under test.
+            command.args([
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wno-unused-parameter",
+                "-Wno-unused-command-line-argument",
+            ]);
+        }
         command.args(extra_flags);
         for define in defines {
             command.arg(format!("-D{define}"));
         }
         for include in &self.includes {
-            command.arg("-I").arg(include);
+            command.arg(if suppress_warnings { "-I" } else { "-isystem" }).arg(include);
         }
         command.arg("-c").arg(source).arg("-o").arg(object);
         let log = self.stage.join("logs").join(format!("{log_name}.log"));
@@ -184,13 +224,116 @@ impl Compiler {
     }
 }
 
+/// Paths changed by the tracked Mozilla patches. Everything else in the
+/// host-executed or compiled slice must match the pinned revision.
+fn allowed_patch_paths(root: &Path) -> Result<BTreeSet<String>> {
+    let mut allowed = BTreeSet::new();
+    let patches = root.join("toolchain/mozilla");
+    for entry in std::fs::read_dir(&patches)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|extension| extension != "patch") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)?;
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("diff --git a/") else { continue };
+            let Some((from, _)) = rest.split_once(" b/") else { continue };
+            allowed.insert(from.to_string());
+        }
+    }
+    if allowed.is_empty() {
+        return err("no Mozilla patch paths found; cannot verify the pinned checkout");
+    }
+    Ok(allowed)
+}
+
+/// Verify that the checkout cannot inject host-executed Python, Rust build
+/// scripts or unexpected C++ into this slice. The checkout is intentionally
+/// patched for TigerOS, so only paths recorded in `toolchain/mozilla/*.patch`
+/// are accepted.
+pub(crate) fn verify_gecko_integrity(root: &Path, gecko: &Path) -> Result<()> {
+    let allowed = allowed_patch_paths(root)?;
+    let output = Command::new("git")
+        .args(["--no-replace-objects", "-C", &gecko.to_string_lossy()])
+        .args(["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--"])
+        .args([
+            "*.py",
+            "xpcom/idl-parser",
+            "xpcom/base/ErrorList.py",
+            "xpcom/rust",
+            "third_party/rust/bitflags",
+            "third_party/rust/encoding_rs",
+            "xpcom/string",
+            "xpcom/base/nsISupportsImpl.cpp",
+            "xpcom/base/nsCOMPtr.cpp",
+            "xpcom/ds/nsTArray.cpp",
+            "xpcom/base/nsCRTGlue.cpp",
+            "mfbt",
+            "mozglue/misc/Printf.cpp",
+            "memory/mozalloc",
+        ])
+        .output()
+        .map_err(|e| format!("cannot inspect the Mozilla checkout: {e}"))?;
+    if !output.status.success() {
+        return err(format!(
+            "cannot inspect the Mozilla checkout: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    for record in String::from_utf8_lossy(&output.stdout).split('\0') {
+        if record.is_empty() {
+            continue;
+        }
+        let bytes = record.as_bytes();
+        if bytes.len() < 4 || bytes[2] != b' ' {
+            return err(format!("unparsable git status record in the Mozilla checkout: {record:?}"));
+        }
+        let status = &record[..2];
+        if status.starts_with('R') || status.starts_with('C') {
+            return err(format!("unexpected rename in the pinned Mozilla checkout: {record:?}"));
+        }
+        let path = &record[3..];
+        if !allowed.contains(path) {
+            return err(format!(
+                "pinned Mozilla checkout has an unrecorded change to {path} ({status}); only toolchain/mozilla/*.patch changes are allowed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Quote a path as a TOML basic string for Cargo manifests and `--config`.
+fn toml_path(path: &Path) -> Result<String> {
+    let text = path.to_str().ok_or_else(|| format!("path is not valid UTF-8: {}", path.display()))?;
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for ch in text.replace('\\', "/").chars() {
+        match ch {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
+            ch => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    Ok(quoted)
+}
+
 /// Generate `ErrorList.h` with Mozilla's `xpcom/base/ErrorList.py`.
 pub(crate) fn generate_error_list(gecko: &Path, include: &Path, python: &Path, stage: &Path) -> Result<()> {
     std::fs::create_dir_all(include)?;
     let error_list = include.join("ErrorList.h");
-    let script = "import sys, ErrorList; ErrorList.error_list_h(open(sys.argv[1], 'w'))";
+    // Run a trusted repo driver rather than `-c` with the checkout as cwd, so
+    // a checkout-local `sitecustomize.py` is never on sys.path at startup.
+    // `-I` also excludes user site-packages and PYTHON* environment overrides.
     let mut command = Command::new(python);
-    command.current_dir(gecko.join("xpcom/base")).args(["-c", script]).arg(&error_list);
+    command
+        .arg("-I")
+        .arg(util::repo_root().join("toolchain/mozilla/error_list_driver.py"))
+        .arg(gecko.join("xpcom/base"))
+        .arg(&error_list);
     run_logged(command, &stage.join("logs/error-list.log"), "ErrorList.h generation")
 }
 
@@ -207,6 +350,7 @@ pub(crate) fn generate_idl_headers(
     let root = util::repo_root();
     let mut command = Command::new(python);
     command
+        .arg("-I")
         .arg(root.join("toolchain/mozilla/gen_xpidl_header.py"))
         .args(["--srcdir", &gecko.to_string_lossy()])
         .args(["--outdir", &include.to_string_lossy()]);
@@ -333,12 +477,11 @@ pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx
 
     let project = stage.join("rust");
     std::fs::create_dir_all(project.join("src"))?;
-    let path = |value: &Path| value.to_string_lossy().replace('\\', "/");
     let manifest = format!(
-        "[package]\nname = \"tiger-nsstring\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"staticlib\"]\n\n[dependencies]\nnsstring = {{ path = \"{}\" }}\n\n[patch.crates-io]\nbitflags = {{ path = \"{}\" }}\nencoding_rs = {{ path = \"{}\" }}\n\n[workspace]\n",
-        path(&gecko.join("xpcom/rust/nsstring")),
-        path(&gecko.join("third_party/rust/bitflags")),
-        path(&gecko.join("third_party/rust/encoding_rs"))
+        "[package]\nname = \"tiger-nsstring\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"staticlib\"]\n\n[dependencies]\nnsstring = {{ path = {} }}\n\n[patch.crates-io]\nbitflags = {{ path = {} }}\nencoding_rs = {{ path = {} }}\n\n[workspace]\n",
+        toml_path(&gecko.join("xpcom/rust/nsstring"))?,
+        toml_path(&gecko.join("third_party/rust/bitflags"))?,
+        toml_path(&gecko.join("third_party/rust/encoding_rs"))?
     );
     // Mozilla builds `nsstring` as an rlib. Cargo needs a staticlib target to
     // emit an archive for the C++ link; this wrapper is that target, and the
@@ -347,7 +490,7 @@ pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx
     std::fs::write(project.join("src/lib.rs"), "pub use nsstring::nsAString;\n")?;
 
     let target_dir = stage.join("rust-target");
-    let libc_arg = format!("patch.crates-io.libc.path=\"{}\"", path(&libc_source));
+    let libc_arg = format!("patch.crates-io.libc.path={}", toml_path(&libc_source)?);
     let mut command = Command::new("cargo");
     command
         .current_dir(&project)

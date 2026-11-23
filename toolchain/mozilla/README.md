@@ -6,12 +6,14 @@ contains `js/src`, `js/public`, `mfbt`, `config`, `build`, `python`,
 `third_party/python` and `testing/mozbase`.
 
 Apply `0001-tigeros-target.patch` after checking out the pinned commit, then
-apply the SpiderMonkey probe patch:
+the SpiderMonkey probe and JS shell/runtime patches:
 
-    git -C build/ext/gecko-dev apply \
+    git -c core.autocrlf=false -C build/ext/gecko-dev apply \
       ../../../toolchain/mozilla/0001-tigeros-target.patch
-    git -C build/ext/gecko-dev apply \
+    git -c core.autocrlf=false -C build/ext/gecko-dev apply \
       ../../../toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch
+    git -c core.autocrlf=false -C build/ext/gecko-dev apply \
+      ../../../toolchain/mozilla/0003-tigeros-js-shell-runtime.patch
 
 `0001` adds:
 
@@ -34,6 +36,14 @@ and the classic locale facets are real libc++ facilities. Remaining guards are
 for Linux-specific diagnostics (for example page-fault counters) and the
 non-`codecvt` UTF-8/UTF-16 path; the patch does not remove or fake Gecko's
 formatting.
+
+`0003` records the JS shell/runtime fixes that were previously present only in
+the working tree: no `-pie` for TigerOS executables, exception reporting when
+self-hosted code initialization fails, the 0x400000/page-aligned shell link
+flags, and separate booleans for each self-hosting initialization result so a
+failure path is not folded away under the TigerOS build. The XPCOM gates verify
+that no unrecorded change exists in the source and parser paths they compile or
+execute.
 
 The compiler side must be the patched clang from `toolchain/llvm`; an unpatched
 clang maps `--target=x86_64-tigeros` to an unknown kernel and configure stops

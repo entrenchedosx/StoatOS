@@ -13,6 +13,7 @@ mod edition;
 mod elfinspect;
 mod ffoundation;
 mod firefox_target;
+mod gatelog;
 mod glasscheck;
 mod glasslab;
 mod glassmulti;
