@@ -86,6 +86,10 @@ impl Toolchain {
         &self.ar
     }
 
+    pub fn lld(&self) -> &Path {
+        &self.lld
+    }
+
     /// The C/C++ compiler selected for TigerOS builds. Callers that need a
     /// fresh driver wrapper must not guess a path from `build/`.
     pub fn clang(&self) -> &Path {
@@ -482,13 +486,15 @@ pub fn build_libc(toolchain: &Toolchain) -> Result<Libc> {
     if !failures.is_empty() {
         return err(failures.join("\n"));
     }
-    if !jobs.is_empty() || !archive.is_file() {
-        let _ = std::fs::remove_file(&archive);
-        let mut cmd = Command::new(&toolchain.ar);
-        cmd.arg("rcs").arg(&archive).args(&object_paths);
-        util::run(&mut cmd)?;
-        println!("libc: rebuilt {} object(s) into {}", jobs.len(), archive.display());
-    }
+    // Rebuild the archive even when no object changed. `ar rcs` replaces
+    // members but never removes a member whose source was deleted; recreating
+    // the archive from the current object list prevents a stale object from
+    // surviving a source deletion.
+    let _ = std::fs::remove_file(&archive);
+    let mut cmd = Command::new(&toolchain.ar);
+    cmd.arg("rcs").arg(&archive).args(&object_paths);
+    util::run(&mut cmd)?;
+    println!("libc: rebuilt {} object(s) into {}", jobs.len(), archive.display());
     let cxx = build_cxx_runtime(toolchain, newest)?;
     Ok(Libc { crt0, archive, cxx })
 }
@@ -897,13 +903,12 @@ fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<O
     if !failures.is_empty() {
         return err(failures.join("\n"));
     }
-    if !jobs.is_empty() || !archive.is_file() {
-        let _ = std::fs::remove_file(&archive);
-        let mut cmd = Command::new(&toolchain.ar);
-        cmd.arg("rcs").arg(&archive).args(&object_paths);
-        util::run(&mut cmd)?;
-        println!("libcxx: rebuilt {} object(s) into {}", jobs.len(), archive.display());
-    }
+    // As with libc, recreate both archives from their current member lists.
+    let _ = std::fs::remove_file(&archive);
+    let mut cmd = Command::new(&toolchain.ar);
+    cmd.arg("rcs").arg(&archive).args(&object_paths);
+    util::run(&mut cmd)?;
+    println!("libcxx: rebuilt {} object(s) into {}", jobs.len(), archive.display());
     // A stock C++ archive without TigerOS's cxxrt.cpp compatibility shim. The
     // SpiderMonkey shell supplies its own __cxa_pure_virtual and mozalloc abort;
     // linking cxxrt.o as well would be a duplicate definition. libcxx.a keeps
@@ -924,13 +929,11 @@ fn build_cxx_runtime(toolchain: &Toolchain, libc_newest: SystemTime) -> Result<O
     let mut cxx_only: Vec<PathBuf> =
         object_paths.iter().filter(|path| path.file_stem().and_then(|stem| stem.to_str()) != Some("cxxrt")).cloned().collect();
     cxx_only.extend(standalone_extra);
-    if !jobs.is_empty() || !standalone.is_file() {
-        let _ = std::fs::remove_file(&standalone);
-        let mut cmd = Command::new(&toolchain.ar);
-        cmd.arg("rcs").arg(&standalone).args(&cxx_only);
-        util::run(&mut cmd)?;
-        println!("libc++: rebuilt stock archive without cxxrt into {}", standalone.display());
-    }
+    let _ = std::fs::remove_file(&standalone);
+    let mut cmd = Command::new(&toolchain.ar);
+    cmd.arg("rcs").arg(&standalone).args(&cxx_only);
+    util::run(&mut cmd)?;
+    println!("libc++: rebuilt stock archive without cxxrt into {}", standalone.display());
     Ok(Some(archive))
 }
 
@@ -1154,13 +1157,11 @@ pub fn build_pie_libc(toolchain: &Toolchain) -> Result<PieLibc> {
     if !failures.is_empty() {
         return err(failures.join("\n"));
     }
-    if !pending.is_empty() || !archive.is_file() {
-        let _ = std::fs::remove_file(&archive);
-        let mut cmd = Command::new(&toolchain.ar);
-        cmd.arg("rcs").arg(&archive).args(&object_paths);
-        util::run(&mut cmd)?;
-        println!("libc-pie: rebuilt {} object(s) into {}", pending.len(), archive.display());
-    }
+    let _ = std::fs::remove_file(&archive);
+    let mut cmd = Command::new(&toolchain.ar);
+    cmd.arg("rcs").arg(&archive).args(&object_paths);
+    util::run(&mut cmd)?;
+    println!("libc-pie: rebuilt {} object(s) into {}", pending.len(), archive.display());
     Ok(PieLibc { crt0, archive })
 }
 
@@ -1259,16 +1260,16 @@ pub fn build_interpreter(toolchain: &Toolchain) -> Result<PathBuf> {
     if !failures.is_empty() {
         return err(failures.join("\n"));
     }
-    if !pending.is_empty() || !output.is_file() {
-        let mut cmd = Command::new(&toolchain.lld);
-        cmd.args(["--image-base=0x40000000", "-e", "_start", "-z", "max-page-size=4096"])
-            .args(["-z", "separate-code", "-z", "norelro", "-z", "stack-size=131072", "--no-dynamic-linker"])
-            .args(["--build-id=none", "-s", "--eh-frame-hdr", "--gc-sections"])
-            .arg("-o")
-            .arg(&output)
-            .args(&object_paths);
-        util::run(&mut cmd)?;
-    }
+    // Always relink from the current source-derived object list; otherwise a
+    // deleted source's old object could remain in the interpreter image.
+    let mut cmd = Command::new(&toolchain.lld);
+    cmd.args(["--image-base=0x40000000", "-e", "_start", "-z", "max-page-size=4096"])
+        .args(["-z", "separate-code", "-z", "norelro", "-z", "stack-size=131072", "--no-dynamic-linker"])
+        .args(["--build-id=none", "-s", "--eh-frame-hdr", "--gc-sections"])
+        .arg("-o")
+        .arg(&output)
+        .args(&object_paths);
+    util::run(&mut cmd)?;
     verify_interpreter(&output)?;
     Ok(output)
 }
