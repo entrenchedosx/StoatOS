@@ -79,6 +79,28 @@ int main(void)
     size_t bad_count = wcsnrtombs(discard, &bad, 1, sizeof discard, NULL);
     check(bad_count == (size_t)-1 && errno == EILSEQ, "wcsnrtombs-surrogate");
 
+    static const char utf8[] = "A\xc3\xa9\xf0\x9f\x98\x80";
+    const char *all = utf8;
+    wchar_t decoded[8];
+    size_t decoded_count = mbsrtowcs(decoded, &all, 8, NULL);
+    check(decoded_count == 3 && all == NULL && decoded[0] == L'A' && decoded[1] == 0xe9 &&
+              decoded[2] == 0x1f600,
+          "mbsrtowcs");
+
+    const char *partial = utf8;
+    wchar_t partial_output[8];
+    size_t partial_count = mbsnrtowcs(partial_output, &partial, 4, 8, NULL);
+    check(partial_count == 2 && partial == utf8 + 3 && partial_output[0] == L'A' && partial_output[1] == 0xe9,
+          "mbsnrtowcs-limit");
+
+    mbstate_t state = {0};
+    wchar_t one;
+    size_t incomplete = mbrtowc(&one, "\xf0\x9f", 2, &state);
+    check(incomplete == (size_t)-2, "mbrtowc-incomplete");
+    errno = 0;
+    size_t overlong = mbrtowc(&one, "\xc0\x80", 2, NULL);
+    check(overlong == (size_t)-1 && errno == EILSEQ, "mbrtowc-overlong");
+
     if (!failures) {
         printf("wide PASS\n");
     }

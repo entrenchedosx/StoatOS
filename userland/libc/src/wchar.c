@@ -190,30 +190,87 @@ int mbsinit(const mbstate_t *ps)
     return !ps || ps->__state == 0;
 }
 
-size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps)
+/* Decode one complete UTF-8 sequence from at most n bytes. Returns the number
+ * of bytes used, (size_t)-2 when the sequence is incomplete, or (size_t)-1
+ * with errno=EILSEQ for an invalid or overlong sequence. */
+static size_t decode_utf8_char(const char *s, size_t n, wchar_t *out)
 {
-    (void)ps;
-    if (!s) {
-        return 0;
-    }
     if (!n) {
         return (size_t)-2;
     }
-    unsigned char c = (unsigned char)*s;
-    if (!c) {
+    unsigned char first = (unsigned char)s[0];
+    if (first < 0x80) {
+        if (out) {
+            *out = (wchar_t)first;
+        }
+        return 1;
+    }
+    int continuation;
+    unsigned long value;
+    if ((first & 0xe0) == 0xc0) {
+        value = (unsigned long)(first & 0x1f);
+        continuation = 1;
+    } else if ((first & 0xf0) == 0xe0) {
+        value = (unsigned long)(first & 0x0f);
+        continuation = 2;
+    } else if ((first & 0xf8) == 0xf0) {
+        value = (unsigned long)(first & 0x07);
+        continuation = 3;
+    } else {
+        errno = EILSEQ;
+        return (size_t)-1;
+    }
+    if (n < (size_t)continuation + 1) {
+        return (size_t)-2;
+    }
+    for (int i = 0; i < continuation; i++) {
+        unsigned char next = (unsigned char)s[1 + i];
+        if ((next & 0xc0) != 0x80) {
+            errno = EILSEQ;
+            return (size_t)-1;
+        }
+        value = (value << 6) | (unsigned long)(next & 0x3f);
+    }
+    if ((continuation == 1 && value < 0x80) || (continuation == 2 && value < 0x800) ||
+        (continuation == 3 && value < 0x10000) || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+        errno = EILSEQ;
+        return (size_t)-1;
+    }
+    if (out) {
+        *out = (wchar_t)value;
+    }
+    return (size_t)continuation + 1;
+}
+
+size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps)
+{
+    if (!s) {
+        if (ps) {
+            ps->__state = 0;
+        }
+        return 0;
+    }
+    if (ps) {
+        ps->__state = 0;
+    }
+    wchar_t value = 0;
+    size_t used = decode_utf8_char(s, n, &value);
+    if (used == (size_t)-1) {
+        return used;
+    }
+    if (used == (size_t)-2) {
+        return used;
+    }
+    if (value == 0) {
         if (pwc) {
             *pwc = 0;
         }
         return 0;
     }
-    if (c >= 0x80) {
-        errno = EILSEQ;
-        return (size_t)-1;
-    }
     if (pwc) {
-        *pwc = c;
+        *pwc = value;
     }
-    return 1;
+    return used;
 }
 
 /* Encode one wide character as UTF-8. TigerOS uses a Unicode-wide wchar_t,
@@ -277,14 +334,18 @@ size_t mbsrtowcs(wchar_t *dst, const char **src, size_t len, mbstate_t *ps)
         if (dst && n == len) {
             break;
         }
-        if ((unsigned char)*s >= 0x80) {
-            errno = EILSEQ;
+        wchar_t value = 0;
+        size_t used = decode_utf8_char(s, strlen(s), &value);
+        if (used == (size_t)-1 || used == (size_t)-2) {
+            if (used == (size_t)-2) {
+                errno = EILSEQ;
+            }
             return (size_t)-1;
         }
         if (dst) {
-            dst[n] = (wchar_t)(unsigned char)*s;
+            dst[n] = value;
         }
-        s++;
+        s += used;
         n++;
     }
     if (dst && n < len) {
@@ -424,15 +485,19 @@ size_t mbsnrtowcs(wchar_t *dst, const char **src, size_t nms, size_t len, mbstat
     const char *s = *src;
     size_t n = 0;
     while (nms != 0 && *s != 0 && (!dst || n < len)) {
-        if ((unsigned char)*s >= 0x80) {
-            errno = EILSEQ;
-            return (size_t)-1;
+        wchar_t value = 0;
+        size_t used = decode_utf8_char(s, nms, &value);
+        if (used == (size_t)-1) {
+            return used;
+        }
+        if (used == (size_t)-2) {
+            break;
         }
         if (dst) {
-            dst[n] = (wchar_t)(unsigned char)*s;
+            dst[n] = value;
         }
-        s++;
-        nms--;
+        s += used;
+        nms -= used;
         n++;
     }
     if (dst) {
