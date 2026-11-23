@@ -152,5 +152,44 @@ supplies the contract `nsDebug.h` uses for standalone builds (`MOZ_CRASH`), and
 the capability docs state that nsDebugImpl is absent.
 
 Evidence: `build/xpcom-string/{serial.log,result.txt,logs/}`; 21/21 guest
-checks, no kernel fault. This is a string/array layer only — no component
-manager, `nsISupports` lifecycle, XPCOM threads, widget or Gecko runtime.
+checks, no kernel fault. At the time of Phase 41 this was a string/array layer
+only — no component manager, `nsISupports` lifecycle, XPCOM threads, widget or
+Gecko runtime. Phase 42 adds the object foundation below.
+
+
+## XPCOM object foundation (23 November 2026)
+
+`cargo xtask xpcom-core --tcg --mem 512` builds and guest-tests Mozilla's
+object foundation: **43/43 checks, 0 failures, `done=true`, totals matched, no
+kernel fault**. It requires the pinned checkout, the documented `js/src`
+configure that produces `build/ext/gecko-build/dist/include`, and Mozilla's
+build virtualenv (for `ply`); it fails with instructions if they are absent. It reuses the string closure above and adds
+`xpcom/base/nsISupportsImpl.cpp` (the real `NS_TableDrivenQI`) and
+`xpcom/base/nsCOMPtr.cpp`, compiled with `-ffunction-sections` so
+`--gc-sections` can discard the unused `ProxyDeleteVoid` runnable rather than
+pulling in the absent XPCOM threads layer.
+
+The gate generates the XPIDL headers that `nsThreadUtils.h` requires: every
+one of the 15 `xpcom/threads` interfaces, the base interfaces, and the test
+interfaces in `userland/ports/xpcomcore/nsITigerProbe.idl`. The implementation
+uses `NS_DECL_ISUPPORTS`, `NS_IMPL_ISUPPORTS`, `NS_DECL_ISUPPORTS_INHERITED`,
+`NS_IMPL_ISUPPORTS_INHERITED`, `nsCOMPtr`, `RefPtr`, `already_AddRefed`,
+`do_AddRef` and `CallQueryInterface`, then executes the checks in Ring 3.
+
+`mfbt/DbgMacro.h` needed a patch correction. Its TigerOS branch hid every
+stream-based `mozilla::DebugValue` because libc++ once had no iostreams; Phase
+23 has since provided them, and `nsCOMPtr.h` needs `DebugValue` to compile.
+The branch is removed in
+`0002-spidermonkey-configure-and-ostream.patch`; `MOZ_DBG` stays
+expression-only, so no new runtime dependency is linked.
+
+The cross-thread checks use real NSPR threads and
+`mozilla::ThreadSafeAutoRefCnt`: an `NS_DECL_THREADSAFE_ISUPPORTS` object is
+destroyed by the worker's final `Release`, and four workers perform 4 000
+AddRef/Release pairs. This is not `nsThread` or an event target.
+
+Still absent: `nsID.cpp` (`Parse`/`ToString`), `nsThread`, event targets,
+timers, the component manager and registry, the cycle collector, `nsDebugImpl`,
+xpcomglue and `NS_InitXPCOM`/`NS_InitMinimalXPCOM`. Evidence:
+`build/xpcom-core/{serial.log,result.txt,logs/}`; the ELF is 781 680 bytes and
+reports 6 656 live heap bytes in one 65 536-byte arena at exit.

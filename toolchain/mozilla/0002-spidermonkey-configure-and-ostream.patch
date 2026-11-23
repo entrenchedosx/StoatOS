@@ -471,24 +471,15 @@ index abdcf67fb5..462f3450e0 100644
  } /* namespace mozilla */
  
 diff --git a/mfbt/DbgMacro.h b/mfbt/DbgMacro.h
-index 3247b993c0..fa5eb63906 100644
+index 3247b993c0..d1eb82f98c 100644
 --- a/mfbt/DbgMacro.h
 +++ b/mfbt/DbgMacro.h
-@@ -13,7 +13,21 @@
+@@ -13,7 +13,12 @@
  #include "mozilla/Span.h"
  
  #include <stdio.h>
 -#include <sstream>
 +
-+#if defined(__TigerOS__)
-+// TigerOS libc++ omits the localization/iostram layer, so stream-based
-+// debug formatting is not available yet. Keep the expression semantics.
-+#  ifndef MOZILLA_OFFICIAL
-+#    define MOZ_DBG(...) (__VA_ARGS__)
-+#  endif
-+#  define MOZ_DBG_FIELD(name_)
-+#  define MOZ_DEFINE_DBG(...)
-+#else
 +#if defined(__TigerOS__)
 +#  include <ostream>
 +#else
@@ -497,7 +488,7 @@ index 3247b993c0..fa5eb63906 100644
  
  template <typename T>
  class nsTSubstring;
-@@ -86,6 +100,7 @@ auto DebugValue(std::ostream& aOut, const T& aValue)
+@@ -86,6 +91,7 @@ auto DebugValue(std::ostream& aOut, const T& aValue)
    return aOut << aValue;
  }
  
@@ -505,15 +496,16 @@ index 3247b993c0..fa5eb63906 100644
  namespace detail {
  
  // Helper function template for MOZ_DBG.
-@@ -105,6 +120,7 @@ auto&& MozDbg(const char* aFile, int aLine, const char* aExpression,
- }
+@@ -106,6 +112,8 @@ auto&& MozDbg(const char* aFile, int aLine, const char* aExpression,
  
  }  // namespace detail
-+#endif  // !__TigerOS__
  
++#endif  // !__TigerOS__
++
  }  // namespace mozilla
  
-@@ -172,8 +188,14 @@ std::ostream& operator<<(std::ostream& aOut, const T (&aArray)[N]) {
+ template <class ElementType, size_t Extent>
+@@ -172,8 +180,14 @@ std::ostream& operator<<(std::ostream& aOut, const T (&aArray)[N]) {
  //                         // MOZ_DBG as an rvalue reference and so wants to
  //                         // invoke B's move constructor to initialize b2
  #ifndef MOZILLA_OFFICIAL
@@ -530,13 +522,6 @@ index 3247b993c0..fa5eb63906 100644
  #endif
  
  // Helper macro for MOZ_DEFINE_DBG.
-@@ -203,4 +225,6 @@ std::ostream& operator<<(std::ostream& aOut, const T (&aArray)[N]) {
-                 << (MOZ_ARG_COUNT(__VA_ARGS__) == 0 ? "" : " }");            \
-   }
- 
-+#endif  // !__TigerOS__
-+
- #endif  // mozilla_DbgMacro_h
 diff --git a/mfbt/Maybe.h b/mfbt/Maybe.h
 index c2c2b5df60..e6d62fa62a 100644
 --- a/mfbt/Maybe.h

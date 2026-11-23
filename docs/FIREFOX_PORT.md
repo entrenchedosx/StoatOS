@@ -143,15 +143,66 @@ them into a static test ELF, and runs 21 checks in the guest with no failures.
 The conversion checks enter the Rust bridge through `NS_ConvertUTF8toUTF16` and
 `NS_ConvertASCIItoUTF16`, so the crate is executed, not merely linked.
 
-This closes the "nothing built" state of MOZ-004 and adds a second
-guest-verified Mozilla Rust component to MOZ-006. It does not create a browser
-or libxul: the XPCOM component manager, registry, `nsISupports` lifecycle,
-threads layer, widget backend and Gecko runtime are all still absent, so
-phase 6 and 7 rows remain unticked. The honest next steps are the XPCOM
-base/threads layer (`nsISupports` implementation, `nsThread`, timers over
+This closed the "nothing built" state of MOZ-004 and added a second
+guest-verified Mozilla Rust component to MOZ-006. It did not create a browser
+or libxul, and it did not yet include `nsISupports`; Phase 42 adds that object
+foundation. The component manager, registry, threads layer, widget backend and
+Gecko runtime remain absent, so phase 6 and 7 rows remain unticked. The honest
+next steps are the XPCOM threads layer (`nsThread`, event targets, timers over
 NSPR), then the component manager, before any widget or Necko integration.
 
 One libc gap was closed while doing this because real Mozilla code needed it:
 `memalign` (mozalloc's `moz_xmemalign`). The harness also gained a tracked XPIDL header
 generator that uses Mozilla's own emitter instead of hand-written
 declarations.
+
+
+## Phase 42 update (23 November 2026): the XPCOM object foundation runs
+
+`cargo xtask xpcom-core --tcg --mem 512` builds and executes the genuine
+Mozilla object foundation: **43/43 guest checks, 0 failures, `done=true`,
+totals matched, no kernel fault**. The new upstream units are
+`xpcom/base/nsISupportsImpl.cpp` (the real `NS_TableDrivenQI`),
+`xpcom/base/nsCOMPtr.cpp`, and the headers `nsISupportsImpl.h`,
+`nsISupportsUtils.h`, `nsCOMPtr.h` and `nsID.h`, linked with the Phase 41
+`xpcom/string` closure and Rust `nsstring` bridge. Mozilla's `print_header`
+generates the XPIDL headers, including every `xpcom/threads` interface that
+`nsThreadUtils.h` includes and the test-only `nsITigerProbe` interfaces.
+
+The guest verifies the zero-based XPCOM refcount contract, balanced
+`AddRef`/`Release`, destruction exactly on the last release, `nsCOMPtr`
+scope/forget/swap and null-QI, `RefPtr` raw/copy/forget ownership, table-driven
+`QueryInterface` for two interfaces with pointer adjustment to the second base,
+the canonical `nsISupports`, `NS_ERROR_NO_INTERFACE` with a cleared
+out-parameter, `CallQueryInterface`, inherited `NS_IMPL_ISUPPORTS_INHERITED`,
+interface methods over `nsString` and UTF-8 (including an astral character),
+and `NS_DECL_THREADSAFE_ISUPPORTS` across a real NSPR worker: the worker's last
+`Release` destroys the object on the worker, and four workers perform 4 000
+AddRef/Release pairs without leaking or corrupting the atomic count.
+
+One platform defect was fixed rather than worked around. The TigerOS patch in
+`mfbt/DbgMacro.h` still hid every stream-based `mozilla::DebugValue` because
+libc++ once lacked iostreams; Phase 23 has since provided them, and
+`nsCOMPtr.h` needs `DebugValue` to compile. The branch is removed in
+`toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch`. `MOZ_DBG`
+remains expression-only on TigerOS, so no new runtime dependency is linked.
+
+This is still not XPCOM. There is no `nsThread`, event-target or timer
+implementation, component manager, registry, cycle collector, `nsDebugImpl`,
+xpcomglue or Gecko runtime, and `NS_InitXPCOM`/`NS_InitMinimalXPCOM` are not
+called. Gecko 142 has no `NS_InitXPCOM2`; `NS_InitMinimalXPCOM` alone requires
+`nsThreadManager::Init`, `nsTimerImpl::Startup`, the component manager, the
+cycle collector, shared thread pools, telemetry and the background hang
+monitor, while `NS_InitXPCOM` additionally needs the Chromium `MessageLoop` and
+IPC IO thread, the directory service and NSS. The next achievable upstream
+execution milestone is the threads layer, not a fake initializer.
+
+Both XPCOM gates require the pinned `build/ext/gecko-dev` checkout, the
+documented `js/src` configure (`build/gecko-configure.sh`) that produces
+`build/ext/gecko-build/dist/include`, and Mozilla's build virtualenv for
+`ply`. They fail with instructions instead of silently using a cached object
+directory.
+
+The test image is 781 680 bytes (`sha256 c4e0bf97...`), boots with 512 MiB, and
+reports 6 656 bytes live in a single 65 536-byte arena at exit. It is a
+dedicated large-payload image, not the 128 MiB product boot.

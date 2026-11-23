@@ -2202,8 +2202,53 @@ Platform addition made because a real Mozilla unit required it: `memalign` in
 surface and is link-required by `mozalloc.cpp`; no separate guest check calls
 `moz_xmemalign`, so this is a compile/link proof, not a behaviour claim.
 
-Not claimed: XPCOM's component manager, registry, `nsISupports` refcounting,
-threads layer, xpcomglue or any Gecko/browser runtime. `NS_ABORT_OOM` is the
+At the time of Phase 41, not claimed: XPCOM's component manager, registry,
+`nsISupports` refcounting, threads layer, xpcomglue or any Gecko/browser
+runtime. Phase 42 adds the object foundation below. `NS_ABORT_OOM` is the
 documented `MOZ_CRASH` contract from `nsDebug.h`, because `nsDebugImpl.cpp`
 requires the full application runtime. The test image is a dedicated
 large-payload image, not the 128 MiB product boot.
+
+
+## Phase 42 XPCOM object foundation (23 November 2026)
+
+Baseline: HEAD `aab098f` (the Phase 41 commit). Gecko checkout pinned at
+`5836a062726f715fda621338a17b51aff30d0a8c` (2025-07-08).
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask xpcom-core --tcg --mem 512` | **43/43 guest checks, 0 failures**, `done=true`, totals matched, no kernel exception | `build/xpcom-core/serial.log`, `build/xpcom-core/result.txt` |
+| `cargo xtask xpcom-string --tcg --mem 512` | 21/21 after moving the shared compile closure into `xpcom_build.rs` | `build/xpcom-string/serial.log` |
+| `cargo xtask ctest --tcg --mem 512` | 67/67, two boots, persistence intact | `build/phase42-ctest-final.log` |
+| `cargo clippy -p xtask` | exit 0; only the pre-existing `tigerdev.rs` `vec_init_then_push` warning | terminal output |
+| Source compile | 30 C++ objects: 26-unit string closure, `nsISupportsImpl.cpp`, `nsCOMPtr.cpp`, the test and the OOM hook | `build/xpcom-core/logs/` |
+| Header generation | 22 root headers: `ErrorList.h`, 15 `xpcom/threads` interfaces, `nsISupports`, `nsrootidl`, `nsIInputStream`, `nsIOutputStream`, `nsITigerProbe` and `nsRegionFwd.h`, all from Mozilla's emitters | `build/xpcom-core/logs/xpidl.log`, `logs/error-list.log` |
+| Rust `nsstring` bridge | `libtiger_nsstring.a`, 4 575 762 bytes (`sha256 3f74ae625fcd4f0aa8c556e9863ebfd3e2862e39516b5a9988a5d0b83216370b`), deterministically rebuilt | `build/xpcom-core/logs/nsstring.log` |
+| Link | static x86-64 ELF, 781 680 bytes (`sha256 c4e0bf970add152c7220270747ebcb38d72ee50e15439aed0d98ba44e7c7a67b`), base `0x400000`, page-aligned LOAD segments, `--gc-sections` drops the unused `ProxyDeleteVoid` runnable | `build/xpcom-core/logs/link.log` |
+| Guest memory | `XPCOM-CORE-MEM live=6656 arena=65536 arenas=1` at exit | `build/xpcom-core/serial.log` |
+
+The 43 checks cover: XPIDL-generated IID bytes and distinctness; the zero-based
+refcount contract; balanced AddRef/Release; destruction on the final release
+and on the main thread; `nsCOMPtr` scope release, `forget`, `swap` and
+null-QI; `RefPtr` raw/copy/forget ownership; `qi-primary-interface`,
+`qi-second-interface` (adjusted pointer), canonical `nsISupports`,
+`NS_ERROR_NO_INTERFACE` with a cleared out-parameter, QI back from the adjusted
+pointer, and `CallQueryInterface` success/failure; interface methods (`add`,
+`AString` attribute, astral UTF-8 echo, `nsresult` propagation); inherited
+`NS_IMPL_ISUPPORTS_INHERITED` with base/derived destruction; and the NSPR
+cross-thread and 4 000-pair stress checks.
+
+Platform correction: `mfbt/DbgMacro.h` no longer hides `mozilla::DebugValue`
+on TigerOS. The old branch assumed libc++ had no streams, which Phase 23
+invalidated; `nsCOMPtr.h` does not compile without `DebugValue`. The change is
+recorded in `toolchain/mozilla/0002-spidermonkey-configure-and-ostream.patch`,
+and the gate fails with an actionable message if a checkout still has the stale
+branch. `MOZ_DBG` stays expression-only, so no new runtime dependency was
+added.
+
+Limitations, not claimed: `nsID.cpp` (`Parse`/`ToString`) is not built because
+it needs NSS and `NS_IsMainThread`; there is no `nsThread`, event target or
+timer implementation; no component manager, registry, cycle collector,
+`nsDebugImpl`, xpcomglue or Gecko runtime; `NS_InitXPCOM` and
+`NS_InitMinimalXPCOM` are not called. The test is a dedicated large-payload
+image, not the 128 MiB product boot.
