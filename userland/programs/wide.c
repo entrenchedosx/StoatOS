@@ -30,6 +30,30 @@ int main(void)
         return 1;
     }
 
+    check(fwide(file, 0) == 0, "fwide-initially-unset");
+    check(fwide(file, 1) == 1, "fwide-set-wide");
+    check(fwide(file, -1) == 1, "fwide-wide-is-sticky");
+
+    FILE *reopened = fopen("/tmp/wide-reopen.txt", "w+b");
+    check(reopened != NULL, "open-reopen");
+    if (reopened) {
+        check(fwide(reopened, 1) == 1, "reopen-initially-wide");
+        check(freopen("/tmp/wide-reopen.txt", "w+b", reopened) == reopened, "freopen");
+        check(fwide(reopened, 0) == 0, "freopen-resets-orientation");
+        fclose(reopened);
+        unlink("/tmp/wide-reopen.txt");
+    }
+
+    FILE *byte_file = fopen("/tmp/wide-byte.txt", "w+b");
+    check(byte_file != NULL, "open-byte");
+    if (byte_file) {
+        check(fwide(byte_file, 0) == 0, "fwide-byte-initially-unset");
+        check(fputc('x', byte_file) == 'x', "byte-write");
+        check(fwide(byte_file, 0) == -1, "fwide-byte-is-sticky");
+        fclose(byte_file);
+        unlink("/tmp/wide-byte.txt");
+    }
+
     check(fputws(L"wide\n", file) != WEOF, "fputws-ascii");
     check(fputwc(L'X', file) != WEOF, "fputwc-ascii");
     check(fputwc(L'\u00e9', file) != WEOF, "fputwc-utf8");
