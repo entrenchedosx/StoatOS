@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::util::{self, Result, err};
 
@@ -148,13 +148,39 @@ struct ExtraDevices<'a> {
     host_forward: Option<u16>,
 }
 
+/// QEMU option strings use commas as separators. A path containing one could
+/// silently inject another option, so reject such paths before building the
+/// command line. Quotes and newlines are harmless as a standalone argument but
+/// are rejected here too, to keep every path unambiguous.
+fn ensure_safe_qemu_path(path: &Path, label: &str) -> Result<()> {
+    let text = path.to_str().ok_or_else(|| format!("{label} path is not valid UTF-8: {}", path.display()))?;
+    if text.chars().any(|ch| matches!(ch, ',' | '\n' | '\r' | '"')) {
+        return err(format!("{label} path contains a QEMU delimiter: {}", path.display()));
+    }
+    Ok(())
+}
+
 fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra: ExtraDevices<'_>) -> Result<Command> {
     let qemu = find_qemu()?;
     let fw = find_firmware(&qemu)?;
+    ensure_safe_qemu_path(&fw.code, "UEFI code")?;
+    ensure_safe_qemu_path(&fw.vars_template, "UEFI variables template")?;
+    ensure_safe_qemu_path(&config.image, "boot image")?;
+    ensure_safe_qemu_path(&config.data_image, "data image")?;
+    if let Some(path) = extra.sata_image {
+        ensure_safe_qemu_path(path, "SATA image")?;
+    }
+    if let Some(path) = extra.nvme_image {
+        ensure_safe_qemu_path(path, "NVMe image")?;
+    }
+    if let Serial::File(path) = &config.serial {
+        ensure_safe_qemu_path(path, "serial log")?;
+    }
     let build = util::build_dir();
     std::fs::create_dir_all(&build)?;
     // The variable store is writable guest state: use a private copy.
     let vars = build.join("ovmf-vars.fd");
+    ensure_safe_qemu_path(&vars, "UEFI variable store")?;
     std::fs::copy(&fw.vars_template, &vars)?;
 
     let mut cmd = Command::new(qemu);
@@ -193,6 +219,7 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
     // exact device set; the audiodev must be defined before the device.
     if let Some(path) = std::env::var_os("TIGEROS_AUDIO_WAV") {
         let path = PathBuf::from(path);
+        ensure_safe_qemu_path(&path, "audio recording")?;
         // The recording runs at the rate the guest drives, so the WAV header
         // describes the guest's own format instead of a resampled 44.1 kHz.
         cmd.arg("-audiodev").arg(format!("wav,id=tigeraudio,path={},out.frequency=48000,out.channels=2,out.format=s16", path.display()));
@@ -506,8 +533,10 @@ impl Qmp {
 
     /// Writes a screenshot of the guest display (`format`: `ppm` or `png`).
     pub fn screendump(&mut self, path: &Path, format: &str) -> Result<()> {
-        let file = path.display().to_string().replace('\\', "/");
-        self.execute(&format!(r#"{{"execute":"screendump","arguments":{{"filename":"{file}","format":"{format}"}}}}"#))?;
+        let text = path.to_str().ok_or_else(|| format!("screenshot path is not valid UTF-8: {}", path.display()))?;
+        let file = json_string(&text.replace('\\', "/"))?;
+        let format = json_string(format)?;
+        self.execute(&format!(r#"{{"execute":"screendump","arguments":{{"filename":{file},"format":{format}}}}}"#))?;
         Ok(())
     }
 
@@ -516,6 +545,46 @@ impl Qmp {
         let _ = writeln!(self.writer, r#"{{"execute":"quit"}}"#);
         let _ = self.writer.flush();
     }
+}
+
+/// Ask QEMU to quit, then enforce a bounded wait. A broken QMP pipe or a
+/// wedged guest must not leave the gate blocked forever or leave a zombie.
+pub fn shutdown(qmp: &mut Qmp, child: &mut Child, timeout: Duration) -> Result<()> {
+    qmp.quit();
+    let started = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        if started.elapsed() >= timeout {
+            // It may have exited between try_wait and kill; either way, reap
+            // whatever remains and never report a false shutdown failure.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Quote a string for a QMP JSON command. Control characters are rejected
+/// rather than guessed at, so a path cannot break out of the command object.
+fn json_string(value: &str) -> Result<String> {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => return err(format!("control character in QMP string: {ch:?}")),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    Ok(out)
 }
 
 /// Maps a character to a QEMU key code and whether Shift is needed (US layout).
@@ -586,6 +655,15 @@ mod tests {
         }
         assert_eq!(abs_axis(-5, 100), abs_axis(0, 100), "off-screen requests are clamped");
         assert_eq!(abs_axis(500, 100), abs_axis(99, 100));
+    }
+
+    #[test]
+    fn qmp_strings_are_escaped_and_paths_reject_delimiters() {
+        assert_eq!(json_string("a\"b\\c").unwrap(), "\"a\\\"b\\\\c\"");
+        assert_eq!(json_string("a\nb").unwrap(), "\"a\\nb\"");
+        assert!(json_string("a\u{1}b").is_err());
+        assert!(ensure_safe_qemu_path(Path::new("a,b.img"), "image").is_err());
+        assert!(ensure_safe_qemu_path(Path::new("a b.img"), "image").is_ok());
     }
 
     #[test]

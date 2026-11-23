@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "prcvar.h"
+#include "prlock.h"
 #include "prthread.h"
 #include "tiger/tiger.h"
 
@@ -192,17 +194,40 @@ static already_AddRefed<nsITigerProbe> NewProbe()
 }
 
 static uint32_t g_worker_sum = 0;
+static PRLock *g_thread_lock = nullptr;
+static PRCondVar *g_thread_cv = nullptr;
+static bool g_worker_ready = false;
+static bool g_worker_go = false;
+static bool g_worker_released = false;
 
 static void ThreadWorker(void *arg)
 {
     /* The worker owns one reference, transferred into an nsCOMPtr without an
-     * extra AddRef. Its release must destroy the object on this thread. */
-    nsCOMPtr<nsITigerProbe> probe =
-        already_AddRefed<nsITigerProbe>(static_cast<nsITigerProbe *>(arg));
-    uint32_t sum = 0;
-    if (NS_SUCCEEDED(probe->Add(1, 2, &sum))) {
-        g_worker_sum = sum;
+     * extra AddRef. It must not release until the main thread has dropped its
+     * own reference, otherwise the destructor could run on either thread. */
+    {
+        nsCOMPtr<nsITigerProbe> probe =
+            already_AddRefed<nsITigerProbe>(static_cast<nsITigerProbe *>(arg));
+        PR_Lock(g_thread_lock);
+        g_worker_ready = true;
+        PR_NotifyAllCondVar(g_thread_cv);
+        while (!g_worker_go) {
+            PR_WaitCondVar(g_thread_cv, PR_INTERVAL_NO_TIMEOUT);
+        }
+        PR_Unlock(g_thread_lock);
+
+        uint32_t sum = 0;
+        if (NS_SUCCEEDED(probe->Add(1, 2, &sum))) {
+            g_worker_sum = sum;
+        }
     }
+    /* The scope above destroyed the object on this worker. Signal only after
+     * destruction, so the main thread can inspect the recorded thread while
+     * this PRThread is still joinable. */
+    PR_Lock(g_thread_lock);
+    g_worker_released = true;
+    PR_NotifyAllCondVar(g_thread_cv);
+    PR_Unlock(g_thread_lock);
 }
 
 struct StressArg {
@@ -460,17 +485,72 @@ int main(void)
         TigerThreadSafe *probe = new TigerThreadSafe();
         probe->AddRef();
         probe->AddRef();
-        PRThread *worker = PR_CreateThread(
-            PR_USER_THREAD, ThreadWorker, probe, PR_PRIORITY_NORMAL,
-            PR_LOCAL_THREAD, PR_JOINABLE_THREAD, 0);
+        g_thread_lock = PR_NewLock();
+        g_thread_cv = g_thread_lock ? PR_NewCondVar(g_thread_lock) : nullptr;
+        g_worker_ready = false;
+        g_worker_go = false;
+        g_worker_released = false;
+        g_worker_sum = 0;
+        PRThread *worker = nullptr;
+        if (g_thread_lock && g_thread_cv) {
+            worker = PR_CreateThread(
+                PR_USER_THREAD, ThreadWorker,
+                static_cast<nsITigerProbe *>(probe), PR_PRIORITY_NORMAL,
+                PR_LOCAL_THREAD, PR_JOINABLE_THREAD, 0);
+        }
         check("threadsafe-worker-created", worker != nullptr);
+
+        bool ready = false;
+        if (worker) {
+            PR_Lock(g_thread_lock);
+            PRIntervalTime deadline =
+                PR_IntervalNow() + PR_MillisecondsToInterval(10000);
+            while (!g_worker_ready && PR_IntervalNow() < deadline) {
+                PR_WaitCondVar(g_thread_cv, PR_MillisecondsToInterval(100));
+            }
+            ready = g_worker_ready;
+            PR_Unlock(g_thread_lock);
+        }
         check("threadsafe-main-release", probe->Release() == 1);
-        PR_JoinThread(worker);
-        check("threadsafe-worker-method", g_worker_sum == 3);
-        check("threadsafe-destroyed-on-worker",
-              g_threadsafe.destroyed == 1 &&
-                  g_threadsafe.destroyed_on == worker &&
-                  g_threadsafe.destroyed_on != mainThread);
+
+        bool released = false;
+        bool joined = false;
+        if (worker) {
+            PR_Lock(g_thread_lock);
+            g_worker_go = true;
+            PR_NotifyAllCondVar(g_thread_cv);
+            PRIntervalTime deadline =
+                PR_IntervalNow() + PR_MillisecondsToInterval(10000);
+            while (!g_worker_released && PR_IntervalNow() < deadline) {
+                PR_WaitCondVar(g_thread_cv, PR_MillisecondsToInterval(100));
+            }
+            released = g_worker_released;
+            PR_Unlock(g_thread_lock);
+
+            /* This thread is still alive here: PR_JoinThread has not run, so
+             * comparing the recorded PRThread pointer is valid. */
+            check("threadsafe-worker-method", released && ready && g_worker_sum == 3);
+            check("threadsafe-destroyed-on-worker",
+                  released && g_threadsafe.destroyed == 1 &&
+                      g_threadsafe.destroyed_on == worker &&
+                      g_threadsafe.destroyed_on != mainThread);
+            joined = PR_JoinThread(worker) == PR_SUCCESS;
+        } else {
+            check("threadsafe-worker-method", false);
+            check("threadsafe-destroyed-on-worker", false);
+        }
+        /* If a join failed, the worker may still touch the lock, so leak it
+         * rather than destroying synchronization the worker still uses. */
+        if (joined || !worker) {
+            if (g_thread_cv) {
+                PR_DestroyCondVar(g_thread_cv);
+            }
+            if (g_thread_lock) {
+                PR_DestroyLock(g_thread_lock);
+            }
+        }
+        g_thread_cv = nullptr;
+        g_thread_lock = nullptr;
     }
 
     /* Concurrent AddRef/Release stress. The main thread holds the only stable
@@ -479,24 +559,40 @@ int main(void)
         int destroyed = g_threadsafe.destroyed;
         TigerThreadSafe *shared = new TigerThreadSafe();
         shared->AddRef();
-        StressArg args[4];
-        PRThread *workers[4];
+        /* Heap-allocated so a failed join cannot leave a worker reading a
+         * dead stack frame. Leaked together with the stable reference when a
+         * join fails. */
+        StressArg *args = new StressArg[4];
+        PRThread *workers[4] = {nullptr, nullptr, nullptr, nullptr};
+        bool all_created = true;
         for (int i = 0; i < 4; ++i) {
-            args[i].probe = shared;
+            args[i].probe = static_cast<nsITigerProbe *>(shared);
             workers[i] = PR_CreateThread(
                 PR_USER_THREAD, StressWorker, &args[i], PR_PRIORITY_NORMAL,
                 PR_LOCAL_THREAD, PR_JOINABLE_THREAD, 0);
+            if (!workers[i]) {
+                all_created = false;
+            }
         }
+        bool all_joined = all_created;
         for (int i = 0; i < 4; ++i) {
-            PR_JoinThread(workers[i]);
+            if (workers[i] && PR_JoinThread(workers[i]) != PR_SUCCESS) {
+                all_joined = false;
+            }
         }
+        /* If any join failed, a worker may still hold or use the object.
+         * Leak the stable reference and report failure instead of racing a
+         * use-after-free. */
         check("threadsafe-stress-survives",
-              g_threadsafe.destroyed == destroyed);
+              all_joined && g_threadsafe.destroyed == destroyed);
         check("threadsafe-stress-refcount-restored",
-              shared->AddRef() == 2 && shared->Release() == 1);
+              all_joined && shared->AddRef() == 2 && shared->Release() == 1);
         check("threadsafe-stress-final-release",
-              shared->Release() == 0 &&
+              all_joined && shared->Release() == 0 &&
                   g_threadsafe.destroyed == destroyed + 1);
+        if (all_joined) {
+            delete[] args;
+        }
     }
 
     struct tiger_heap_stats heap = {0, 0, 0};
