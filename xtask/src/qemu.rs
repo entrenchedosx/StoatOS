@@ -181,6 +181,9 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
     // The variable store is writable guest state: use a private copy.
     let vars = build.join("ovmf-vars.fd");
     ensure_safe_qemu_path(&vars, "UEFI variable store")?;
+    // A stale file or symlink here would make the firmware write through an
+    // unexpected path. Remove it fail-closed before installing a fresh copy.
+    util::reset_file(&vars, "UEFI variable store")?;
     std::fs::copy(&fw.vars_template, &vars)?;
 
     let mut cmd = Command::new(qemu);
@@ -547,6 +550,20 @@ impl Qmp {
     }
 }
 
+/// Initialize QMP for a gate. If setup fails, kill and reap the emulator
+/// before returning the original error so a broken pipe cannot leak QEMU.
+pub fn qmp_for_gate(child: &mut Child) -> Result<Qmp> {
+    match Qmp::from_child(child) {
+        Ok(qmp) => Ok(qmp),
+        Err(error) => match terminate(child, Duration::from_secs(10)) {
+            Ok(()) => Err(error),
+            Err(cleanup) => err(format!(
+                "QMP initialization failed: {error}; QEMU cleanup also failed: {cleanup}"
+            )),
+        },
+    }
+}
+
 /// Ask QEMU to quit, then enforce a bounded wait. A broken QMP pipe or a
 /// wedged guest must not leave the gate blocked forever or leave a zombie.
 pub fn shutdown(qmp: &mut Qmp, child: &mut Child, timeout: Duration) -> Result<()> {
@@ -557,11 +574,30 @@ pub fn shutdown(qmp: &mut Qmp, child: &mut Child, timeout: Duration) -> Result<(
             return Ok(());
         }
         if started.elapsed() >= timeout {
-            // It may have exited between try_wait and kill; either way, reap
-            // whatever remains and never report a false shutdown failure.
-            let _ = child.kill();
-            let _ = child.wait();
+            return terminate(child, timeout);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Kill a child that did not honor `quit`, then reap it with a bounded wait.
+/// A kill failure is tolerated only if the child is nevertheless observed to
+/// have exited; otherwise the caller must fail rather than claim success.
+pub fn terminate(child: &mut Child, timeout: Duration) -> Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    let kill_error = child.kill().err();
+    let started = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
             return Ok(());
+        }
+        if started.elapsed() >= timeout {
+            let detail = kill_error
+                .map(|error| format!("; kill failed: {error}"))
+                .unwrap_or_default();
+            return err(format!("QEMU did not exit after termination{detail}"));
         }
         std::thread::sleep(Duration::from_millis(25));
     }

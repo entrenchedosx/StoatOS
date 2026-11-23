@@ -105,6 +105,9 @@ pub fn run(opts: &Options) -> Result<()> {
     // Evidence must describe this run, not a previous source list.
     let logs = stage.join("logs");
     xpcom_build::reset_dir(&logs, "XPCOM logs")?;
+    util::reset_file(&stage.join("result.txt"), "XPCOM result")?;
+    util::reset_file(&stage.join("serial.log"), "XPCOM serial log")?;
+    util::reset_file(&stage.join("xpcom-string-test.elf"), "XPCOM test ELF")?;
 
     println!("gate 1/5: pinned Mozilla source and configured headers");
     let actual = revision(&gecko)?;
@@ -112,6 +115,7 @@ pub fn run(opts: &Options) -> Result<()> {
         return err(format!("Mozilla is at {actual}, expected pinned {MOZILLA_REVISION}"));
     }
     // Host-executed Python and Cargo sources must not be silently modified.
+    xpcom_build::clear_python_caches(&gecko)?;
     xpcom_build::verify_gecko_integrity(&root, &gecko)?;
     let dist_include = root.join("build/ext/gecko-build/dist/include");
     if !dist_include.join("mozilla/Assertions.h").is_file() {
@@ -177,7 +181,6 @@ pub fn run(opts: &Options) -> Result<()> {
     let rust_archive = xpcom_build::build_rust_nsstring(&gecko, &stage, &root.join(NATIVE_TARGET), &cxx_wrapper, &cc_wrapper)?;
     println!("Rust nsstring archive: {} ({} bytes)", rust_archive.display(), std::fs::metadata(&rust_archive)?.len());
     let elf = stage.join("xpcom-string-test.elf");
-    let _ = std::fs::remove_file(&elf);
     let mut link = Command::new(xpcom_build::llvm_tool("ld.lld")?);
     link.args(["--image-base=0x400000", "-e", "_start"])
         .args(["-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
@@ -201,10 +204,10 @@ pub fn run(opts: &Options) -> Result<()> {
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let image = crate::build_image_with_resources(opts.release, &[], None, &extra_apps, &startup, Some("tigeros-xpcom.img"), &[])?;
     let data = stage.join("data.img");
-    let _ = std::fs::remove_file(&data);
+    util::reset_file(&data, "XPCOM data image")?;
     crate::image::ensure_data_image_mib(&data, opts.data_mib)?;
     let serial = stage.join("serial.log");
-    let _ = std::fs::remove_file(&serial);
+    util::reset_file(&serial, "XPCOM serial log")?;
     println!("booting the guest ({} MiB, {})...", opts.memory_mib, if opts.tcg { "TCG" } else { "auto accelerator" });
     let config = qemu::Config {
         network: false,
@@ -218,14 +221,14 @@ pub fn run(opts: &Options) -> Result<()> {
         absolute_pointer: true,
     };
     let mut child = qemu::command(&config)?.spawn().map_err(|e| format!("cannot start QEMU: {e}"))?;
-    let mut qmp = qemu::Qmp::from_child(&mut child)?;
+    let mut qmp = qemu::qmp_for_gate(&mut child)?;
     let done_wait = wait_for(&mut child, &serial, "XPCOM-DONE", "xpcom-string-test", Duration::from_secs(900));
     let exit_wait: Result<()> = if done_wait.is_ok() {
         wait_for_app_exit(&mut child, &serial, "xpcom-string-test", Duration::from_secs(30))
     } else {
         Err("the suite did not reach its DONE marker".into())
     };
-    let _ = qemu::shutdown(&mut qmp, &mut child, Duration::from_secs(10));
+    let shutdown = qemu::shutdown(&mut qmp, &mut child, Duration::from_secs(10));
     let log = std::fs::read(&serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
     let report = gatelog::parse(
         &log,
@@ -255,7 +258,7 @@ pub fn run(opts: &Options) -> Result<()> {
         report.unexpected.len(),
         report.app_exit_ok
     );
-    let result = done_wait.is_ok() && exit_wait.is_ok() && report.accepted();
+    let result = done_wait.is_ok() && exit_wait.is_ok() && shutdown.is_ok() && report.accepted();
     let verdict = format!(
         "TigerOS XPCOM string layer: {}\nchecks={}/{} failures={}\nserial={}\n",
         if result { "GUEST-VERIFIED" } else { "FAILED" },
@@ -272,6 +275,9 @@ pub fn run(opts: &Options) -> Result<()> {
         }
         if let Err(error) = exit_wait {
             println!("  exit error: {error}");
+        }
+        if let Err(error) = shutdown {
+            println!("  shutdown error: {error}");
         }
         if !report.missing.is_empty() {
             println!("  missing checks: {:?}", report.missing);
@@ -292,12 +298,12 @@ pub fn run(opts: &Options) -> Result<()> {
 
 fn wait_for_app_exit(child: &mut std::process::Child, serial: &Path, app: &str, timeout: Duration) -> Result<()> {
     let started = Instant::now();
-    let marker = format!("{app} status=");
     loop {
         let log = std::fs::read(serial).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-        if let Some(at) = log.find(&marker) {
-            let status = log[at + marker.len()..].split_whitespace().next().unwrap_or("");
-            if status == "0" {
+        // Only the kernel's process-exit record counts; a test banner that
+        // happens to contain the app name and status must not end the wait.
+        if let Some(status) = gatelog::app_status(&log, app) {
+            if status == 0 {
                 return Ok(());
             }
             return err(format!("{app} exited with status {status}"));

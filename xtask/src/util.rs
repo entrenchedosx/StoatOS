@@ -29,6 +29,72 @@ pub fn cargo() -> std::ffi::OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
 }
 
+/// A Git command with ambient repository and configuration redirection
+/// removed. `GIT_DIR`, `GIT_WORK_TREE`, alternate object stores, a custom
+/// index, config injection and trace destinations must not be able to make a
+/// check inspect a different repository than the one named by `-C`.
+pub fn git_command() -> Command {
+    let mut command = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        let remove = matches!(
+            name.as_ref(),
+            "GIT_DIR"
+                | "GIT_WORK_TREE"
+                | "GIT_INDEX_FILE"
+                | "GIT_OBJECT_DIRECTORY"
+                | "GIT_ALTERNATE_OBJECT_DIRECTORIES"
+                | "GIT_COMMON_DIR"
+                | "GIT_NAMESPACE"
+                | "GIT_PREFIX"
+                | "GIT_QUARANTINE_PATH"
+                | "GIT_CONFIG"
+                | "GIT_CONFIG_GLOBAL"
+                | "GIT_CONFIG_SYSTEM"
+                | "GIT_CONFIG_COUNT"
+                | "GIT_CONFIG_PARAMETERS"
+                | "GIT_CONFIG_NOSYSTEM"
+                | "GIT_CEILING_DIRECTORIES"
+                | "GIT_DISCOVERY_ACROSS_FILESYSTEM"
+                | "GIT_REPLACE_REF_BASE"
+                | "GIT_NO_REPLACE_OBJECTS"
+                | "GIT_GRAFT_FILE"
+                | "GIT_SHALLOW_FILE"
+                | "GIT_ATTR_NOSYSTEM"
+                | "GIT_EXTERNAL_DIFF"
+                | "GIT_DIFF_OPTS"
+                | "GIT_PAGER"
+                | "PAGER"
+        ) || name.starts_with("GIT_CONFIG_KEY_")
+            || name.starts_with("GIT_CONFIG_VALUE_")
+            || name.starts_with("GIT_TRACE");
+        if remove {
+            command.env_remove(&key);
+        }
+    }
+    // Ignore machine/user Git configuration and attributes, and never run a
+    // lazy fetch or optional index lock during verification.
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_CONFIG_SYSTEM", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1");
+    command
+}
+
+/// Remove a file if it exists, failing on any error other than absence. This
+/// removes symlinks themselves and never follows them.
+pub fn reset_file(path: &Path, label: &str) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => err(format!("cannot clear {label} {}: {error}", path.display())),
+    }
+}
+
 /// A process-wide validation lock shared by QEMU scenarios and pruning.
 ///
 /// The file is deliberately fail-closed: a stale lock after a host crash must

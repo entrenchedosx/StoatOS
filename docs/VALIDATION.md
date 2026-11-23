@@ -2266,27 +2266,37 @@ vulnerability-free; the residual trust boundaries are listed below.
   the 43 object and 21 string check names exactly once, exactly one DONE with
   matching totals, one valid `XPCOM-CORE-MEM` record, no PASS/FAIL/MEM after
   DONE, no malformed marker, a kernel-reported `xpcom-*-test status=0`, and no
-  kernel exception/panic. Six unit tests cover the accept, missing, duplicate,
-  missing-memory, non-zero-exit, prose and post-DONE cases.
+  kernel exception/panic. Seven unit tests cover the accept, missing,
+  duplicate, missing-memory, non-zero-exit, prose, post-DONE and
+  kernel-only-exit cases.
 - **Dirty Gecko checkout.** The gates executed Python from the checkout and
   built Rust crates from it, but checked only `HEAD`. `verify_gecko_integrity`
-  now rejects unrecorded changes under Python/IDL files and the **whole**
-  `xpcom` tree (headers, sources, IDL, parser and Rust), plus `mfbt`,
+  now compares raw worktree bytes with the **pinned tree object** for the whole
+  `xpcom` tree (headers, sources, IDL, parser and Rust), `mfbt`,
   `mozglue/misc`, `memory/mozalloc`, `gfx/src` and the two pinned Rust
-  dependencies. Checking only selected `.cpp` files would have missed a
-  modified `nsCOMPtr.h` or an untracked IDL. Git runs with
-  `--no-replace-objects` and `core.fsmonitor=false`. Python runs with `-I` and
-  `-B`, with `-X pycache_prefix` outside the checkout, and `ErrorList.py` is
+  dependencies. It walks those roots and rejects extras, symlinks and special
+  files, so ignore rules, skip-worktree, assume-unchanged, clean filters and a
+  modified index cannot hide a source. Checking only selected `.cpp` files
+  would have missed a modified `nsCOMPtr.h` or an untracked/ignored IDL. Git
+  commands run with ambient `GIT_DIR`/`GIT_WORK_TREE`/index/config/object-store
+  redirection removed, replacement objects disabled, machine/user config and
+  attributes disabled, and lazy fetches off. Python runs with `-I` and `-B`,
+  with `-X pycache_prefix` outside the checkout, and `ErrorList.py` is
   launched from `toolchain/mozilla/error_list_driver.py` rather than `-c` with
   the checkout as cwd, so a checkout-local `sitecustomize.py` and source-tree
-  bytecode caches are not used. The Mozilla virtualenv is chosen
+  bytecode caches are not used. Generated `__pycache__` directories are removed
+  fail-closed before the walk. The Mozilla virtualenv is chosen
   deterministically.
-- **Stale build state.** The generated include, object, log and Python
-  bytecode directories were reused; a stale or tampered header could shadow a
-  freshly generated one. They are now recreated fail-closed before each build,
-  and a deliberate `#error` header planted in `build/xpcom-core/include` is
-  absent after the gate and never compiled. Directory-removal errors are
-  fatal rather than silently ignored.
+- **Stale build state and evidence.** Generated include, object, log and
+  Python bytecode directories were reused; a stale or tampered header could
+  shadow a freshly generated one. They are now recreated fail-closed before
+  each build, and a deliberate `#error` header planted in
+  `build/xpcom-core/include` is absent after the gate and never compiled. The
+  previous run's serial log, result, test ELF and writable data image are
+  removed fail-closed too, so a stale DONE/exit line cannot be mistaken for
+  this run. QEMU's writable UEFI variable store is also reset instead of
+  following a stale symlink. The Rust compiler wrapper is rebuilt in a fresh
+  directory on every run instead of trusting a cached executable.
 - **QEMU path injection.** Image, firmware, serial and audio paths are checked
   for comma/quote/newline delimiters before being interpolated into QEMU
   option strings, and screendump paths are JSON-escaped for QMP.
@@ -2303,8 +2313,11 @@ vulnerability-free; the residual trust boundaries are listed below.
   `0002` was removed, and the four previously unrecorded JS shell/runtime edits
   are now `0003-tigeros-js-shell-runtime.patch`. All three patches apply to a
   pristine pinned tree, and the five audited files match byte-for-byte.
-- **Shutdown.** QEMU shutdown now has a bounded wait and reaps or kills a
-  wedged emulator instead of blocking forever.
+- **Shutdown and QMP.** QEMU shutdown has a bounded wait, and a failure to
+  reap it now fails the gate instead of being ignored. QMP setup failure kills
+  and reaps the emulator before returning, so a broken pipe cannot leak a QEMU
+  process. The app-exit wait accepts only the kernel's `process: exit` record,
+  not a test banner containing the app name and `status=0`.
 
 Final gates on this code: `cargo xtask xpcom-core --tcg --mem 512` **43/43**,
 `cargo xtask xpcom-string --tcg --mem 512` **21/21**, and
@@ -2312,6 +2325,11 @@ Final gates on this code: `cargo xtask xpcom-core --tcg --mem 512` **43/43**,
 pass. These are test images, not the product boot.
 
 Residual trust boundaries: the pinned checkout itself, the local Python/Cargo/
-LLVM/QEMU toolchains, `build/ext/gecko-build/dist/include`, and the
-patch-listed C++ files are trusted inputs. The gates do not run a sanitizer or
-fuzzer, and the test-only XPIDL component accepts no untrusted network input.
+LLVM/QEMU toolchains, `build/ext/gecko-build/dist/include`,
+`build/ext/nspr-4.35` headers/archive, cached Cargo target artifacts, and the
+patch-listed C++ files are trusted inputs. A local attacker who can rewrite the
+build directory between the raw hash and compilation can still race the gate;
+the build directory is not an atomic snapshot, and the harness does not use
+`openat`/`O_NOFOLLOW` for the final compile reads. The gates do not run a
+sanitizer or fuzzer, and the test-only XPIDL component accepts no untrusted
+network input. No audit can prove the absence of every vulnerability.

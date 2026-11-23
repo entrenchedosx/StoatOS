@@ -250,4 +250,13 @@ mod tests {
         assert_eq!(report.post_done, 1);
         assert!(report.kernel_fault);
     }
+
+    #[test]
+    fn only_a_kernel_process_exit_counts_as_the_app_exit() {
+        assert_eq!(app_status("suite xpcom-test status=0\n", "xpcom-test"), None);
+        assert_eq!(
+            app_status("INFO process: exit pid=7 xpcom-test status=0\n", "xpcom-test"),
+            Some(0)
+        );
+    }
 }
