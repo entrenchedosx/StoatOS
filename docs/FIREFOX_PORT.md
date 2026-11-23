@@ -127,3 +127,31 @@ was defined to bypass a platform check, and no Mozilla test was reported as pass
 See docs/RUNTIME_PHASE2.md for the status of every runtime area. In short: dynamic linking, a real libm, advisory file
 locks and the POSIX gaps are guest-verified by `cargo xtask firefox-runtime`; C++ exceptions/unwinding and Rust `std`
 are **not implemented** and their exact blockers are listed there; no Mozilla source was compiled in this phase.
+
+## Phase 41 update (23 November 2026): the XPCOM string layer runs
+
+The Phase 1 capability and classification tables above are historical; this
+section records the current XPCOM string status. The reset tree at GitHub
+`d16b3b3` was audited first. The pinned Gecko checkout
+is still `5836a062` (2025-07-08), the SpiderMonkey objdir and configure are
+intact, and the full `xpcom/` tree is present. The first authentic XPCOM
+milestone is now real rather than source-only: `cargo xtask xpcom-string
+--tcg --mem 512` compiles `xpcom/string` (including its Rust bridge C++ unit),
+`nsTArray.cpp`, `nsCRTGlue.cpp`, the mfbt/mozalloc/mozglue units the layer
+references and the Rust `nsstring` crate for `x86_64-unknown-tigeros`, links
+them into a static test ELF, and runs 21 checks in the guest with no failures.
+The conversion checks enter the Rust bridge through `NS_ConvertUTF8toUTF16` and
+`NS_ConvertASCIItoUTF16`, so the crate is executed, not merely linked.
+
+This closes the "nothing built" state of MOZ-004 and adds a second
+guest-verified Mozilla Rust component to MOZ-006. It does not create a browser
+or libxul: the XPCOM component manager, registry, `nsISupports` lifecycle,
+threads layer, widget backend and Gecko runtime are all still absent, so
+phase 6 and 7 rows remain unticked. The honest next steps are the XPCOM
+base/threads layer (`nsISupports` implementation, `nsThread`, timers over
+NSPR), then the component manager, before any widget or Necko integration.
+
+One libc gap was closed while doing this because real Mozilla code needed it:
+`memalign` (mozalloc's `moz_xmemalign`). The harness also gained a tracked XPIDL header
+generator that uses Mozilla's own emitter instead of hand-written
+declarations.

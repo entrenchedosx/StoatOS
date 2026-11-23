@@ -469,6 +469,20 @@ int posix_memalign(void **result, size_t alignment, size_t size)
     return 0;
 }
 
+/* Obsolete but widely used by portable allocators (Mozilla's mozalloc calls
+ * it). Unlike C11 aligned_alloc, the size does not have to be a multiple of
+ * the alignment, so this goes through posix_memalign. */
+void *memalign(size_t alignment, size_t size)
+{
+    void *p = NULL;
+    int error = posix_memalign(&p, alignment, size);
+    if (error != 0) {
+        errno = error;
+        return NULL;
+    }
+    return p;
+}
+
 void tiger_heap_stats(struct tiger_heap_stats *result)
 {
     __lock(&heap_lock);
