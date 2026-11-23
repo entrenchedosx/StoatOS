@@ -2270,14 +2270,23 @@ vulnerability-free; the residual trust boundaries are listed below.
   missing-memory, non-zero-exit, prose and post-DONE cases.
 - **Dirty Gecko checkout.** The gates executed Python from the checkout and
   built Rust crates from it, but checked only `HEAD`. `verify_gecko_integrity`
-  now rejects unrecorded changes under Python files, `xpcom/idl-parser`,
-  `xpcom/rust`, the two pinned Rust dependencies, the compiled XPCOM/mfbt/
-  mozalloc closure and the IDL parser; git runs with `--no-replace-objects`
-  and `core.fsmonitor=false`. Python runs with `-I`, and `ErrorList.py` is
+  now rejects unrecorded changes under Python/IDL files and the **whole**
+  `xpcom` tree (headers, sources, IDL, parser and Rust), plus `mfbt`,
+  `mozglue/misc`, `memory/mozalloc`, `gfx/src` and the two pinned Rust
+  dependencies. Checking only selected `.cpp` files would have missed a
+  modified `nsCOMPtr.h` or an untracked IDL. Git runs with
+  `--no-replace-objects` and `core.fsmonitor=false`. Python runs with `-I` and
+  `-B`, with `-X pycache_prefix` outside the checkout, and `ErrorList.py` is
   launched from `toolchain/mozilla/error_list_driver.py` rather than `-c` with
-  the checkout as cwd, so a checkout-local `sitecustomize.py` is not on
-  `sys.path` at startup on any supported Python. The Mozilla virtualenv is
-  chosen deterministically.
+  the checkout as cwd, so a checkout-local `sitecustomize.py` and source-tree
+  bytecode caches are not used. The Mozilla virtualenv is chosen
+  deterministically.
+- **Stale build state.** The generated include, object, log and Python
+  bytecode directories were reused; a stale or tampered header could shadow a
+  freshly generated one. They are now recreated fail-closed before each build,
+  and a deliberate `#error` header planted in `build/xpcom-core/include` is
+  absent after the gate and never compiled. Directory-removal errors are
+  fatal rather than silently ignored.
 - **QEMU path injection.** Image, firmware, serial and audio paths are checked
   for comma/quote/newline delimiters before being interpolated into QEMU
   option strings, and screendump paths are JSON-escaped for QMP.

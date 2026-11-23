@@ -151,8 +151,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let gecko = root.join("build/ext/gecko-dev");
     let stage = stage_dir();
     let logs = stage.join("logs");
-    let _ = std::fs::remove_dir_all(&logs);
-    std::fs::create_dir_all(&logs)?;
+    xpcom_build::reset_dir(&logs, "XPCOM logs")?;
 
     println!("gate 1/6: pinned Mozilla source and configured headers");
     let actual = revision(&gecko)?;
@@ -171,6 +170,9 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     let python = xpcom_build::moz_python()?;
     let include = stage.join("include");
+    // A previous or interrupted run must not contribute headers. Recreate the
+    // directory so only this run's generated and exported files are visible.
+    xpcom_build::reset_dir(&include, "XPCOM headers")?;
     ensure_headers(&gecko, &include, &python, &stage, &root)?;
     println!("Mozilla revision: {actual}");
 
@@ -209,8 +211,7 @@ pub fn run(opts: &Options) -> Result<()> {
         stage: stage.clone(),
     };
     let objects = stage.join("obj");
-    let _ = std::fs::remove_dir_all(&objects);
-    std::fs::create_dir_all(&objects)?;
+    xpcom_build::reset_dir(&objects, "XPCOM objects")?;
     let defines = ["MOZILLA_CLIENT", "MOZILLA_INTERNAL_API", "XP_UNIX=1", "HAVE_64BIT_BUILD=1", "NDEBUG=1"];
     // XPCOM base includes the threads headers but not their implementation.
     // Per-function sections let `--gc-sections` drop the unused proxy-delete
