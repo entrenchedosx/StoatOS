@@ -237,6 +237,32 @@ mod tests {
     }
 
     #[test]
+    fn rejects_duplicate_done_and_malformed_markers() {
+        let duplicate = format!("{}\nXPCOM-TEST-DONE pass=2 fail=0", complete());
+        let report = parse(&duplicate, &expectation());
+        assert!(!report.accepted());
+        assert_eq!(report.done_count, 2);
+
+        let malformed_done = complete().replace("XPCOM-TEST-DONE pass=2 fail=0", "XPCOM-TEST-DONE pass=2");
+        let report = parse(&malformed_done, &expectation());
+        assert!(!report.accepted());
+        assert_eq!(report.done_totals, None);
+
+        let malformed_mem = complete().replace("XPCOM-TEST-MEM live=16 arena=64 arenas=1", "XPCOM-TEST-MEM live=16 arena=0 arenas=1");
+        let report = parse(&malformed_mem, &expectation());
+        assert!(!report.accepted());
+        assert!(!report.unknown.is_empty());
+    }
+
+    #[test]
+    fn rejects_multiple_app_exit_records() {
+        let log = format!("{}\n[ 2.0] INFO  process: exit pid=8 suite status=0", complete());
+        let report = parse(&log, &expectation());
+        assert!(!report.accepted());
+        assert_eq!(report.app_exit_count, 2);
+    }
+
+    #[test]
     fn ignores_prose_that_contains_the_prefix() {
         let log = complete().replace(
             "XPCOM-TEST-PASS alpha",

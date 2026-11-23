@@ -177,10 +177,17 @@ pub fn run(opts: &Options) -> Result<()> {
     built.push(oom_object);
 
     println!("gate 4/5: build the Rust nsstring bridge and link");
-    let rust_archive = xpcom_build::build_rust_nsstring(&gecko, &stage, &root.join(NATIVE_TARGET), &cxx_wrapper, &cc_wrapper)?;
+    let rust_archive = xpcom_build::build_rust_nsstring(
+        &gecko,
+        &stage,
+        &root.join(NATIVE_TARGET),
+        &cxx_wrapper,
+        &cc_wrapper,
+        toolchain.ar(),
+    )?;
     println!("Rust nsstring archive: {} ({} bytes)", rust_archive.display(), std::fs::metadata(&rust_archive)?.len());
     let elf = stage.join("xpcom-string-test.elf");
-    let mut link = Command::new(xpcom_build::llvm_tool("ld.lld")?);
+    let mut link = Command::new(toolchain.lld());
     link.args(["--image-base=0x400000", "-e", "_start"])
         .args(["-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
         .args(["--no-dynamic-linker", "--build-id=none", "--gc-sections", "-static", "--eh-frame-hdr"])

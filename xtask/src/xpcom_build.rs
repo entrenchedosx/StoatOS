@@ -155,21 +155,6 @@ pub(crate) fn moz_python() -> Result<PathBuf> {
     ))
 }
 
-pub(crate) fn llvm_tool(name: &str) -> Result<PathBuf> {
-    let candidates = [
-        util::build_dir().join("llvm-build/bin").join(format!("{name}.exe")),
-        util::build_dir().join("llvm-build/bin").join(name),
-        PathBuf::from(format!("C:/Program Files/LLVM/bin/{name}.exe")),
-        PathBuf::from(format!("/usr/bin/{name}")),
-    ];
-    for path in candidates {
-        if path.is_file() {
-            return Ok(path);
-        }
-    }
-    util::which(name).ok_or_else(|| format!("cannot find {name}; install LLVM").into())
-}
-
 /// Recreate a gate-owned directory, failing rather than silently retaining
 /// stale files when it cannot be removed.
 pub(crate) fn reset_dir(path: &Path, label: &str) -> Result<()> {
@@ -309,10 +294,7 @@ fn clear_cache_dirs(dir: &Path) -> Result<()> {
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path)?;
         if is_redirect(&metadata) {
-            if name == "__pycache__" {
-                return err(format!("generated Python cache is a symlink: {}", path.display()));
-            }
-            continue;
+            return err(format!("generated Python cache is a redirect: {}", path.display()));
         }
         if metadata.is_dir() {
             if name == "__pycache__" {
@@ -457,12 +439,12 @@ fn walk_source_dir(
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path)?;
         if is_redirect(&metadata) {
-            if !allowed.contains(&relative_child) {
-                return err(format!(
-                    "symlink in the compiled Mozilla slice is not recorded in a patch: {relative_child}"
-                ));
-            }
-            continue;
+            // A patch may replace a tracked file, but it must never turn one
+            // into a redirect. Following an allowed redirect would read bytes
+            // outside the verified checkout.
+            return err(format!(
+                "redirect in the compiled Mozilla slice: {relative_child}"
+            ));
         }
         if metadata.is_dir() {
             if tree.contains_key(&relative_child) && !allowed.contains(&relative_child) {
@@ -594,6 +576,26 @@ mod tests {
         assert!(parse_tree(&tree_record("100644", "blob", "xpcom/base/a\nb.h")).is_err());
         assert!(parse_tree(&tree_record("100644", "blob", "xpcom/../escape.h")).is_err());
         assert!(parse_tree(&tree_record("100644", "blob", "\"quoted.h")).is_err());
+    }
+
+    #[test]
+    fn integrity_paths_reject_escapes_and_control_characters() {
+        for path in ["", "a\\b", "a\nb", "\"quoted", "xpcom/../escape.h", "xpcom//base.h", "xpcom/./base.h"] {
+            assert!(validate_integrity_path(path).is_err(), "accepted {path:?}");
+        }
+        assert!(validate_integrity_path("xpcom/base/nsCOMPtr.h").is_ok());
+    }
+
+    #[test]
+    fn regular_files_are_not_redirects() {
+        let base = util::build_dir().join(format!("redirect-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("plain.h");
+        std::fs::write(&file, b"plain").unwrap();
+        let metadata = std::fs::symlink_metadata(&file).unwrap();
+        assert!(!is_redirect(&metadata));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -808,7 +810,14 @@ pub(crate) fn compile_string_layer(
 
 /// Build the real `nsstring` crate as a static library for the native target,
 /// with Cargo wrapping it in a `staticlib` (Mozilla builds it as an rlib).
-pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx: &Path, cc: &Path) -> Result<PathBuf> {
+pub(crate) fn build_rust_nsstring(
+    gecko: &Path,
+    stage: &Path,
+    target: &Path,
+    cxx: &Path,
+    cc: &Path,
+    ar: &Path,
+) -> Result<PathBuf> {
     let (sysroot, libc_source, _) = rust_native::prepare_native_sources()?;
     // This is a host-executed wrapper. Rebuild it in a fresh directory every
     // run with the pinned rustc, rather than trusting an ambient `rustc` on
@@ -887,7 +896,7 @@ pub(crate) fn build_rust_nsstring(gecko: &Path, stage: &Path, target: &Path, cxx
         .env("CARGO_TARGET_DIR", &target_dir)
         .env("CC", cc)
         .env("CXX", cxx)
-        .env("AR", llvm_tool("llvm-ar")?);
+        .env("AR", ar);
     command
         .args(["build", "--release", "--offline"])
         .args(["-Z", "build-std=std,panic_abort", "-Z", "json-target-spec"])
