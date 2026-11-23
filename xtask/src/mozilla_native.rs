@@ -22,8 +22,8 @@ pub struct Options {
     pub data_mib: u32,
 }
 
-const MOZILLA_REVISION: &str = "5836a062726f715fda621338a17b51aff30d0a8c";
-const NATIVE_TARGET: &str = "userland/rust/x86_64-unknown-tigeros-native.json";
+pub(crate) const MOZILLA_REVISION: &str = "5836a062726f715fda621338a17b51aff30d0a8c";
+pub(crate) const NATIVE_TARGET: &str = "userland/rust/x86_64-unknown-tigeros-native.json";
 
 fn evidence_dir() -> PathBuf {
     util::build_dir().join("mozilla-native")
@@ -34,7 +34,7 @@ fn tail(text: &str) -> String {
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
-fn run_logged(mut command: Command, log: &Path, label: &str) -> Result<()> {
+pub(crate) fn run_logged(mut command: Command, log: &Path, label: &str) -> Result<()> {
     if let Some(parent) = log.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -48,7 +48,7 @@ fn run_logged(mut command: Command, log: &Path, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn revision(path: &Path) -> Result<String> {
+pub(crate) fn revision(path: &Path) -> Result<String> {
     let output = Command::new("git")
         .args(["-C", &path.to_string_lossy()])
         .args(["rev-parse", "HEAD"])

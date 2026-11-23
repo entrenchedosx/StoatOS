@@ -2173,3 +2173,37 @@ socket layer and the Mozilla port, which `nettest`, `dnstest`, `listentest`,
 `nspr` and `smoke02` exercise, and no interrupt, scheduler or packaging path
 was modified. The committed kernel change was also compiled on its own (without
 the pre-existing uncommitted socket-allocation hunks) before commit.
+
+## Phase 41 XPCOM string layer (23 November 2026)
+
+Reset baseline: GitHub `origin/main` at `d16b3b3`. Gecko checkout pinned at
+`5836a062726f715fda621338a17b51aff30d0a8c` (2025-07-08).
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| `cargo xtask xpcom-string --tcg --mem 512` | **21/21 guest checks, 0 failures**, `done=true`, totals matched, no kernel exception | `build/xpcom-string/serial.log`, `build/xpcom-string/result.txt` |
+| Source compile | 28 C++ objects: 13 `xpcom/string` units (including `RustStringAPI.cpp`), `nsTArray.cpp`, `nsCRTGlue.cpp`, `mfbt/Assertions.cpp`, six double-conversion formatting units, three mozalloc units, `mozglue/misc/Printf.cpp`, the test and the OOM hook | `build/xpcom-string/logs/` |
+| Rust `nsstring` bridge | `libtiger_nsstring.a`, 4 575 762 bytes (`sha256 3f74ae625fcd4f0aa8c556e9863ebfd3e2862e39516b5a9988a5d0b83216370b`); the linked test resolves `nsstring_fallible_append_utf8_impl` and `nsstring_fallible_append_latin1_impl` from it through `NS_ConvertUTF8toUTF16`/`NS_ConvertASCIItoUTF16`; built with `target_os=tigeros` std and vendored `encoding_rs 0.8.35`/`bitflags 2.9.0` | `build/xpcom-string/logs/nsstring.log`, `build/xpcom-string/serial.log` |
+| `cargo xtask ctest --tcg --mem 512` | 67/67, two boots, persistence intact after the libc `memalign` addition | `build/phase41-ctest-review.log`, `build/ctest/boot1-serial.log`, `build/ctest/boot2-serial.log` |
+| Link | static x86-64 ELF, 863 208 bytes (`sha256 129a007a8e49680fd3ce4131930e753cde683a3b700efc4e9a92b4aa8c6299d7`), base `0x400000`, page-aligned LOAD segments | `build/xpcom-string/logs/link.log`, `build/xpcom-string/xpcom-string-test.elf` |
+
+The guest checks cover: literal assign/append/truncate, `AppendInt` decimal and
+hex, UTF-8→UTF-16 BMP and astral (surrogate pair), UTF-16→UTF-8 astral and
+mixed, UTF-8 round trip, U+FFFD replacement for invalid and truncated UTF-8,
+`AppendUTF16toUTF8`, `nsTextFormatter` (`%s`/`%d`/`%.2f`, `%04x`'s
+space-padded leading-zero quirk and `%+04x` zero-padding, `%S`, 64-bit `%llu`),
+copy-on-write isolation, `ReplaceLiteral`, `CompressWhitespace`,
+`nsDependentCString::Find`/`RFind`, the case-insensitive comparator, and
+`nsTArray` append/insert/sort/remove. The conversion checks enter the Rust
+`nsstring` bridge through `NS_ConvertUTF8toUTF16` and `NS_ConvertASCIItoUTF16`.
+
+Platform addition made because a real Mozilla unit required it: `memalign` in
+`userland/libc/src/malloc.c` (mozalloc's `moz_xmemalign`). It is additive libc
+surface and is link-required by `mozalloc.cpp`; no separate guest check calls
+`moz_xmemalign`, so this is a compile/link proof, not a behaviour claim.
+
+Not claimed: XPCOM's component manager, registry, `nsISupports` refcounting,
+threads layer, xpcomglue or any Gecko/browser runtime. `NS_ABORT_OOM` is the
+documented `MOZ_CRASH` contract from `nsDebug.h`, because `nsDebugImpl.cpp`
+requires the full application runtime. The test image is a dedicated
+large-payload image, not the 128 MiB product boot.

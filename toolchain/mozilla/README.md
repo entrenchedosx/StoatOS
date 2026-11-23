@@ -108,3 +108,49 @@ promises/microtasks, a hot loop, and a real WebAssembly module/export call.
 The shell creates its JIT runtime; no per-function optimization-status probe is
 exposed, so the JIT claim is JIT-enabled execution, not introspection. Gecko,
 NSS and a browser are still absent.
+
+## XPCOM string slice (23 November 2026)
+
+`cargo xtask xpcom-string --tcg --mem 512` builds and guest-tests the first
+genuine XPCOM component. It uses the same configured object directory
+(`build/ext/gecko-build/dist/include`) as the SpiderMonkey probe, plus the
+patched clang/libc++ wrappers from `cargo xtask cbuild`.
+
+The compile list is the real `xpcom/string` library list, plus the dependency
+closure the link needs:
+
+* `xpcom/string`'s `UNIFIED_SOURCES` (13 units, including `RustStringAPI.cpp`),
+  `xpcom/ds/nsTArray.cpp`, `xpcom/base/nsCRTGlue.cpp`;
+* the mfbt unit (`Assertions.cpp`), the six double-conversion formatting units,
+  `memory/mozalloc`'s three units, and `mozglue/misc/Printf.cpp` that the layer
+  references;
+* the Rust `nsstring` crate, built with the native `target_os=tigeros` std and
+  the vendored `encoding_rs`/`bitflags` sources, producing
+  `libtiger_nsstring.a`. The archive is linked into the C++ test, whose
+  `NS_ConvertUTF8toUTF16` and `NS_ConvertASCIItoUTF16` calls resolve to its
+  bridge symbols.
+
+Headers are generated exactly as Mozilla's build generates them:
+`ErrorList.h` by `xpcom/base/ErrorList.py`, and the XPIDL headers
+(`nsISupports.h`, `nsrootidl.h`, `nsIInputStream.h`, `nsIOutputStream.h`) by
+`print_header` in `xpcom/idl-parser/xpidl/header.py` through the tracked driver
+
+    python toolchain/mozilla/gen_xpidl_header.py \
+      --srcdir build/ext/gecko-dev --outdir build/xpcom-string/include \
+      -I build/ext/gecko-dev/xpcom/base -I build/ext/gecko-dev/xpcom/io \
+      build/ext/gecko-dev/xpcom/base/nsISupports.idl ...
+
+The driver needs Mozilla's build virtualenv (it provides `ply`). Headers that a
+full gecko-dev checkout exports into `dist/include/mozilla` but this slice does
+not build (`Logging.h`, `StaticString.h`, `ArrayIterator.h`) are copied from the
+pinned tree; `dom/quota/RemoveParen.h` and `gfx/src/nsRegionFwd.h` come from the
+pinned blob because the sparse checkout omits them.
+
+`NS_ABORT_OOM` is the one symbol the slice cannot obtain from Mozilla:
+`nsDebugImpl.cpp` links the XPCOM application runtime. `userland/ports/xpcomstring/oom_abort.cpp`
+supplies the contract `nsDebug.h` uses for standalone builds (`MOZ_CRASH`), and
+the capability docs state that nsDebugImpl is absent.
+
+Evidence: `build/xpcom-string/{serial.log,result.txt,logs/}`; 21/21 guest
+checks, no kernel fault. This is a string/array layer only — no component
+manager, `nsISupports` lifecycle, XPCOM threads, widget or Gecko runtime.

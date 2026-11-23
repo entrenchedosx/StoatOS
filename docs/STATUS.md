@@ -415,11 +415,16 @@ has a documented limitation and exec clears pending signals.
 
 No Firefox/Gecko browser exists. NSPR 4.35 is guest-verified; the modern
 SpiderMonkey shell links and executes JavaScript under its recorded test
-configuration (26/26 guest checks, including WebAssembly memory and traps); NSS
-freebl cryptography, softoken/PKCS#11, the SQLite certificate database, X.509
-validation and a controlled NSS TLS 1.2 handshake run in the guest. Gecko/XPCOM
-and Necko remain absent, and the NSS release is a legacy compatibility target,
-not a production security claim. The separate Tiger Browser is not Firefox. See
+configuration (26/26 guest checks, including WebAssembly memory and traps); the
+genuine XPCOM string layer (`nsString`/`nsAutoString`, UTF-8↔UTF-16 conversion,
+`nsTextFormatter`, `nsTArray` and the Rust `nsstring` bridge) builds for
+`x86_64-unknown-tigeros` and passes 21/21 guest checks; NSS freebl
+cryptography, softoken/PKCS#11, the SQLite certificate database, X.509
+validation and a controlled NSS TLS 1.2 handshake run in the guest. The XPCOM
+runtime (component manager, registry, `nsISupports` lifecycle, threads) and
+Gecko/Necko remain absent, and the NSS release is a legacy compatibility
+target, not a production security claim. The separate Tiger Browser is not
+Firefox. See
 [FIREFOX_PORT.md](FIREFOX_PORT.md), [NSS.md](NSS.md) and
 [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
 
@@ -583,3 +588,13 @@ defects and were fixed rather than skipped: `ctest` could not compile the text g
 (`tiger_text_test.c` needs the port include path), and the C runner still asserted ABI 1.18 and a
 28-check NSPR summary. `interactions`, `ux`, `audiotest`, `hardware`, `smp` and `disk-fault` were
 not rerun: this phase changes sockets and a packaged application, which those suites do not cover.
+
+## Phase 41 XPCOM string layer (23 November 2026)
+
+| Milestone | Status | Evidence |
+| --- | --- | --- |
+| Genuine XPCOM string layer | GUEST-VERIFIED | `cargo xtask xpcom-string --tcg --mem 512`: 21/21 checks, 0 failures, `done=true`, totals matched, no kernel fault. `xpcom/string`, `nsTArray`, `nsCRTGlue`, the mfbt/mozalloc/mozglue units the layer references and the Rust `nsstring` bridge are built for `x86_64-unknown-tigeros`; the static test ELF is 863 208 bytes. |
+| XPCOM runtime and component manager | MISSING | No `nsISupports` lifecycle, registry, component manager, XPCOM threads, xpcomglue or Gecko runtime; `NS_ABORT_OOM` is the documented `nsDebug.h` `MOZ_CRASH` contract. |
+
+The NSS/XPCOM row in the Phase 30 table records the state before this milestone.
+Final-tree gates: `cargo xtask xpcom-string --tcg --mem 512` **21/21**; `cargo xtask ctest --tcg --mem 512` **67/67** over two boots.
