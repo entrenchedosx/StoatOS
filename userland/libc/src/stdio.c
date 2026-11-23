@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
+#include <wchar.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -33,6 +34,7 @@
 
 struct _tiger_file {
     int fd;
+    int orientation; /* 0 = unset, 1 = wide, -1 = byte */
     unsigned flags;
     unsigned char *buffer;
     size_t size;
@@ -55,6 +57,21 @@ FILE *stdout = &stdout_file;
 FILE *stderr = &stderr_file;
 static FILE *open_streams;
 static __lock_t streams_lock; /* guards open_streams */
+
+int fwide(FILE *stream, int mode)
+{
+    if (!stream) {
+        return 0;
+    }
+    if (stream->orientation == 0) {
+        if (mode > 0) {
+            stream->orientation = 1;
+        } else if (mode < 0) {
+            stream->orientation = -1;
+        }
+    }
+    return stream->orientation;
+}
 
 void flockfile(FILE *f)
 {
@@ -190,8 +207,16 @@ static int fill_read(FILE *f)
     return 0;
 }
 
+static void mark_byte_oriented(FILE *f)
+{
+    if (f->orientation == 0) {
+        f->orientation = -1;
+    }
+}
+
 int getc_unlocked(FILE *f)
 {
+    mark_byte_oriented(f);
     if (f->unget_len) {
         return f->unget[--f->unget_len];
     }
@@ -351,6 +376,7 @@ static size_t fread_nolock(void *buffer, size_t size, size_t count, FILE *f)
 
 size_t fread(void *buffer, size_t size, size_t count, FILE *f)
 {
+    mark_byte_oriented(f);
     __rlock(&f->lock);
     size_t result = fread_nolock(buffer, size, count, f);
     __runlock(&f->lock);
@@ -359,6 +385,7 @@ size_t fread(void *buffer, size_t size, size_t count, FILE *f)
 
 int putc_unlocked(int c, FILE *f)
 {
+    mark_byte_oriented(f);
     if (prepare_write(f) == EOF) {
         return EOF;
     }
@@ -447,6 +474,7 @@ static size_t fwrite_nolock(const void *buffer, size_t size, size_t count, FILE 
 
 size_t fwrite(const void *buffer, size_t size, size_t count, FILE *f)
 {
+    mark_byte_oriented(f);
     __rlock(&f->lock);
     size_t result = fwrite_nolock(buffer, size, count, f);
     __runlock(&f->lock);
@@ -613,6 +641,7 @@ FILE *freopen(const char *path, const char *mode, FILE *f)
     f->flags = (f->flags & (FL_STATIC | FL_OWNBUF)) | stream_flags | (f->flags & FL_UNBUF) | FL_BUFSET;
     f->rpos = f->rlen = f->wlen = 0;
     f->unget_len = 0;
+    f->orientation = 0;
     __runlock(&f->lock);
     return f;
 }

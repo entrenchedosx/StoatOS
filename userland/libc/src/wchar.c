@@ -405,6 +405,7 @@ static wint_t decode_utf8(FILE *stream)
 
 wint_t fgetwc(FILE *stream)
 {
+    fwide(stream, 1);
     return decode_utf8(stream);
 }
 
@@ -423,6 +424,7 @@ wint_t ungetwc(wint_t character, FILE *stream)
 
 wint_t fputwc(wchar_t character, FILE *stream)
 {
+    fwide(stream, 1);
     char encoded[4];
     size_t width = wcrtomb(encoded, character, NULL);
     if (width == (size_t)-1 || fwrite(encoded, 1, width, stream) != width) {
@@ -441,18 +443,12 @@ wint_t fputws(const wchar_t *s, FILE *stream)
     if (!s) {
         return WEOF;
     }
+    fwide(stream, 1);
     while (*s) {
         if (fputwc(*s++, stream) == WEOF) {
             return WEOF;
         }
     }
-    return 0;
-}
-
-int fwide(FILE *stream, int mode)
-{
-    (void)stream;
-    (void)mode;
     return 0;
 }
 
