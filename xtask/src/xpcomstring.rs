@@ -104,8 +104,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let stage = stage_dir();
     // Evidence must describe this run, not a previous source list.
     let logs = stage.join("logs");
-    let _ = std::fs::remove_dir_all(&logs);
-    std::fs::create_dir_all(&logs)?;
+    xpcom_build::reset_dir(&logs, "XPCOM logs")?;
 
     println!("gate 1/5: pinned Mozilla source and configured headers");
     let actual = revision(&gecko)?;
@@ -122,6 +121,9 @@ pub fn run(opts: &Options) -> Result<()> {
     }
     let python = xpcom_build::moz_python()?;
     let include = stage.join("include");
+    // Recreate the header tree so a stale generated header cannot shadow a
+    // current one.
+    xpcom_build::reset_dir(&include, "XPCOM headers")?;
     ensure_headers(&gecko, &include, &python, &stage)?;
     println!("Mozilla revision: {actual}");
 
@@ -158,8 +160,7 @@ pub fn run(opts: &Options) -> Result<()> {
         stage: stage.clone(),
     };
     let objects = stage.join("obj");
-    let _ = std::fs::remove_dir_all(&objects);
-    std::fs::create_dir_all(&objects)?;
+    xpcom_build::reset_dir(&objects, "XPCOM objects")?;
     let defines = ["MOZILLA_CLIENT", "MOZILLA_INTERNAL_API", "XP_UNIX=1", "HAVE_64BIT_BUILD=1", "NDEBUG=1"];
 
     println!("gate 3/5: compile the genuine XPCOM string layer and its dependencies");

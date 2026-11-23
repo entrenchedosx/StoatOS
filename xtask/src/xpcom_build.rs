@@ -153,6 +153,20 @@ pub(crate) fn llvm_tool(name: &str) -> Result<PathBuf> {
     util::which(name).ok_or_else(|| format!("cannot find {name}; install LLVM").into())
 }
 
+/// Recreate a gate-owned directory, failing rather than silently retaining
+/// stale files when it cannot be removed.
+pub(crate) fn reset_dir(path: &Path, label: &str) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return err(format!("cannot clear {label} {}: {error}", path.display()));
+        }
+    }
+    std::fs::create_dir_all(path)?;
+    Ok(())
+}
+
 pub(crate) struct Compiler {
     pub cxx: PathBuf,
     pub includes: Vec<PathBuf>,
@@ -258,19 +272,16 @@ pub(crate) fn verify_gecko_integrity(root: &Path, gecko: &Path) -> Result<()> {
         .args(["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--"])
         .args([
             "*.py",
-            "xpcom/idl-parser",
-            "xpcom/base/ErrorList.py",
-            "xpcom/rust",
+            "*.idl",
+            // Every header, source, IDL and Rust crate in the XPCOM slice,
+            // not only the .cpp files named in the build lists.
+            "xpcom",
+            "mfbt",
+            "mozglue/misc",
+            "memory/mozalloc",
+            "gfx/src",
             "third_party/rust/bitflags",
             "third_party/rust/encoding_rs",
-            "xpcom/string",
-            "xpcom/base/nsISupportsImpl.cpp",
-            "xpcom/base/nsCOMPtr.cpp",
-            "xpcom/ds/nsTArray.cpp",
-            "xpcom/base/nsCRTGlue.cpp",
-            "mfbt",
-            "mozglue/misc/Printf.cpp",
-            "memory/mozalloc",
         ])
         .output()
         .map_err(|e| format!("cannot inspect the Mozilla checkout: {e}"))?;
@@ -280,7 +291,12 @@ pub(crate) fn verify_gecko_integrity(root: &Path, gecko: &Path) -> Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    for record in String::from_utf8_lossy(&output.stdout).split('\0') {
+    check_status_records(&String::from_utf8_lossy(&output.stdout), &allowed)
+}
+
+/// Reject every dirty path that is not recorded in a tracked patch.
+fn check_status_records(output: &str, allowed: &BTreeSet<String>) -> Result<()> {
+    for record in output.split('\0') {
         if record.is_empty() {
             continue;
         }
@@ -300,6 +316,21 @@ pub(crate) fn verify_gecko_integrity(root: &Path, gecko: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integrity_rejects_headers_idls_and_renames() {
+        let none = BTreeSet::new();
+        assert!(check_status_records(" M xpcom/base/nsCOMPtr.h\0", &none).is_err());
+        assert!(check_status_records("?? xpcom/threads/evil.idl\0", &none).is_err());
+        assert!(check_status_records("R  xpcom/base/a.h\0xpcom/base/b.h\0", &none).is_err());
+        let allowed = BTreeSet::from(["mfbt/DbgMacro.h".to_string()]);
+        assert!(check_status_records(" M mfbt/DbgMacro.h\0", &allowed).is_ok());
+    }
 }
 
 /// Quote a path as a TOML basic string for Cargo manifests and `--config`.
@@ -325,12 +356,17 @@ fn toml_path(path: &Path) -> Result<String> {
 pub(crate) fn generate_error_list(gecko: &Path, include: &Path, python: &Path, stage: &Path) -> Result<()> {
     std::fs::create_dir_all(include)?;
     let error_list = include.join("ErrorList.h");
+    reset_dir(&stage.join("pycache"), "Python bytecode cache")?;
     // Run a trusted repo driver rather than `-c` with the checkout as cwd, so
     // a checkout-local `sitecustomize.py` is never on sys.path at startup.
-    // `-I` also excludes user site-packages and PYTHON* environment overrides.
+    // `-I` excludes user site-packages and PYTHON* overrides; `-B` and the
+    // pycache prefix keep Python from reading or writing bytecode caches in
+    // the pinned checkout.
     let mut command = Command::new(python);
     command
-        .arg("-I")
+        .args(["-I", "-B"])
+        .arg("-X")
+        .arg(format!("pycache_prefix={}", stage.join("pycache").display()))
         .arg(util::repo_root().join("toolchain/mozilla/error_list_driver.py"))
         .arg(gecko.join("xpcom/base"))
         .arg(&error_list);
@@ -348,9 +384,12 @@ pub(crate) fn generate_idl_headers(
     log_name: &str,
 ) -> Result<()> {
     let root = util::repo_root();
+    reset_dir(&stage.join("pycache"), "Python bytecode cache")?;
     let mut command = Command::new(python);
     command
-        .arg("-I")
+        .args(["-I", "-B"])
+        .arg("-X")
+        .arg(format!("pycache_prefix={}", stage.join("pycache").display()))
         .arg(root.join("toolchain/mozilla/gen_xpidl_header.py"))
         .args(["--srcdir", &gecko.to_string_lossy()])
         .args(["--outdir", &include.to_string_lossy()]);
