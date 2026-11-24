@@ -1305,6 +1305,20 @@ impl AddressSpace {
                 addr = vma.end.min(end);
             }
         }
+        if prot.execute {
+            // `mmap` refuses PROT_EXEC for shared-memory objects; allowing a
+            // later mprotect to add it would let a peer-writable page become
+            // executable and bypass that mapping policy.
+            let mut addr = start;
+            while addr < end {
+                let Some(index) = self.vma_index(addr) else { return Err("range is not mapped") };
+                let vma = self.vmas[index];
+                if matches!(vma.kind, VmaKind::Shared { .. }) {
+                    return Err("shared memory cannot be executable");
+                }
+                addr = vma.end.min(end);
+            }
+        }
         // Split before touching any PTE. A refused split must leave both the
         // page tables and the VMA list exactly as they were.
         self.split_at(start)?;

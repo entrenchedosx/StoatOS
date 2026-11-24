@@ -2513,8 +2513,8 @@ fn memory_call(s: &mut Scheduler, leader: usize, number: u64, addr: u64, len: u6
         }
         let Some(prot) = Prot::from_bits(prot) else { return Err(-22) };
         return space.protect(addr, pages, prot).map(|()| 0).map_err(|error| {
-            if error.contains("read-only") {
-                -13 // EACCES: the descriptor's access mode caps this mapping
+            if error.contains("read-only") || error.contains("executable") {
+                -13 // EACCES: the mapping kind or descriptor access mode refuses it
             } else {
                 -22
             }
