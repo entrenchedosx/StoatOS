@@ -100,10 +100,12 @@ pub struct Executable<'a> {
     /// Requested interpreter, without its terminator. Always one of the
     /// `SYSTEM_INTERP` paths.
     pub interp: Option<&'a [u8]>,
-    /// `R_X86_64_RELATIVE` destinations (offsets from the load bias) of a PIE
-    /// image without an interpreter. The kernel writes `bias + addend` at each;
-    /// the addend is read from the image itself at load time.
-    pub relative: Vec<u64>,
+    /// `(destination, addend)` pairs for the `R_X86_64_RELATIVE` entries of a
+    /// PIE image without an interpreter. Both are offsets from the load bias:
+    /// the kernel writes `bias + addend` at `bias + destination`. A RELA entry
+    /// carries its addend explicitly; the destination word in the file is not
+    /// an addend and is normally zero.
+    pub relative: Vec<(u64, u64)>,
     /// Address of the program header table relative to the image base, for the
     /// initial `AT_PHDR`.
     pub phdr: u64,
@@ -389,7 +391,7 @@ fn file_backed<'a>(segments: &[Segment<'a>], vaddr: u64, len: u64) -> Result<&'a
 /// Every destination must be an 8-byte-aligned address inside a writable LOAD
 /// segment, every entry must be `RELATIVE` with symbol index zero, and any
 /// other relocation form is refused by name: a static PIE never needs them.
-fn relative_relocations(dynamic: (u64, u64), segments: &[Segment<'_>]) -> Result<Vec<u64>, Error> {
+fn relative_relocations(dynamic: (u64, u64), segments: &[Segment<'_>]) -> Result<Vec<(u64, u64)>, Error> {
     const DT_NULL: u64 = 0;
     const DT_PLTRELSZ: u64 = 2;
     const DT_RELA: u64 = 7;
@@ -441,7 +443,7 @@ fn relative_relocations(dynamic: (u64, u64), segments: &[Segment<'_>]) -> Result
         return Err(Error::TooLarge);
     }
     let rela_bytes = file_backed(segments, rela_address, relasz)?;
-    let mut offsets = Vec::with_capacity((relasz / 24) as usize);
+    let mut entries = Vec::with_capacity((relasz / 24) as usize);
     for i in 0..(relasz / 24) as usize {
         let at = i * 24;
         let offset = u64_at(rela_bytes, at)?;
@@ -460,9 +462,13 @@ fn relative_relocations(dynamic: (u64, u64), segments: &[Segment<'_>]) -> Result
         if !writable {
             return Err(Error::Address);
         }
-        offsets.push(offset);
+        // `Elf64_Rela` is offset(8), info(8), addend(8). For RELATIVE the
+        // addend is the value added to the load bias; the bytes at the
+        // destination are not consulted.
+        let addend = u64_at(rela_bytes, at + 16)?;
+        entries.push((offset, addend));
     }
-    Ok(offsets)
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -762,7 +768,10 @@ mod tests {
         b[0x3110..0x3118].copy_from_slice(&0x40u64.to_le_bytes());
         let e = parse(&b).unwrap();
         assert_eq!(e.kind, Kind::Pie);
-        assert_eq!(e.relative, vec![0x2000]);
+        // The destination word at 0x2000 is zero; the addend must come from
+        // the RELA entry at 0x3110, not from the image.
+        assert_eq!(u64_at(&b, 0x2000), Ok(0));
+        assert_eq!(e.relative, vec![(0x2000, 0x40)]);
         // A different relocation type is refused.
         b[0x3108..0x3110].copy_from_slice(&1u64.to_le_bytes());
         assert_eq!(parse(&b).unwrap_err(), Error::Unsupported);
@@ -820,7 +829,7 @@ mod tests {
         b[0x3208..0x3210].copy_from_slice(&8u64.to_le_bytes());
         b[0x3210..0x3218].copy_from_slice(&0x40u64.to_le_bytes());
         let e = parse(&b).unwrap();
-        assert_eq!(e.relative, vec![0x2000]);
+        assert_eq!(e.relative, vec![(0x2000, 0x40)]);
         // A table that starts in the segment's BSS has no file bytes.
         b[0x3108..0x3110].copy_from_slice(&0x2900u64.to_le_bytes());
         assert_eq!(parse(&b).unwrap_err(), Error::Address);

@@ -103,6 +103,20 @@ static void test_pie(void)
           "pie-randomized-bias", detail);
 }
 
+/* A static PIE without libc: __tiger_start normally relocates the image again
+ * using the RELA addends, which would hide a kernel that reads the addend from
+ * the destination word. This image has no startup code, so the kernel's own
+ * relocation is the only one. */
+static void test_kernel_pie_relocations(void)
+{
+    char *argv[] = {(char *)"/bin/c-piereloc.elf", NULL};
+    Result result;
+    run("/bin/c-piereloc.elf", argv, environment, 0, &result);
+    char detail[256];
+    snprintf(detail, sizeof detail, "status=%d output=[%s]", result.status, result.text);
+    check(result.status == 0, "kernel-pie-relocations", detail);
+}
+
 /* ---------------------------------------------------- PT_INTERP execution */
 
 static void test_dynamic(void)
@@ -279,6 +293,7 @@ int main(int argc, char **argv)
 {
     (void)argc;
     test_pie();
+    test_kernel_pie_relocations();
     test_dynamic();
     test_scripts();
     test_child_lifecycle();

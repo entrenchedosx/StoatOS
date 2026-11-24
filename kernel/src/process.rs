@@ -540,20 +540,6 @@ fn choose_pie_bias(image_end: u64) -> u64 {
     PIE_BIAS_MIN + value % slots * PIE_BIAS_ALIGN
 }
 
-/// The relocation addend stored in the image itself. Reading it from the file
-/// segments rather than from mapped memory makes the result independent of the
-/// order relocations are applied in.
-fn image_word(elf: &tiger_elf::Executable<'_>, offset: u64) -> u64 {
-    for segment in &elf.segments {
-        let end = segment.vaddr.saturating_add(segment.memory_size);
-        if offset >= segment.vaddr && offset.saturating_add(8) <= end {
-            let at = (offset - segment.vaddr) as usize;
-            return segment.data.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).unwrap_or(0);
-        }
-    }
-    0
-}
-
 /// A program read by the filesystem worker: the executable bytes, the
 /// interpreter image when the executable names one, and the argument vector
 /// after a shebang substitution.
@@ -750,9 +736,12 @@ impl Scheduler {
         // `R_X86_64_RELATIVE`, validated by `tiger_elf::parse`. A dynamic
         // executable's relocations are the interpreter's job.
         if interpreter.is_none() {
-            for &offset in &elf.relative {
+            for &(offset, addend) in &elf.relative {
                 let at = bias.checked_add(offset).ok_or(ENOEXEC)?;
-                let value = bias.wrapping_add(image_word(&elf, offset));
+                // RELA carries the addend in the relocation entry; the word at
+                // the destination is not an addend. Wrapping addition keeps a
+                // legitimate negative addend working.
+                let value = bias.wrapping_add(addend);
                 if !space.patch_image(at, &value.to_le_bytes()) {
                     return Err(ENOEXEC);
                 }
