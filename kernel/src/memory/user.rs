@@ -759,7 +759,11 @@ impl AddressSpace {
         let active = Cr3::read().0.start_address().as_u64() == self.root;
         let mut moved = 0u64;
         let mut failed = false;
-        for offset in 0..old_pages {
+        // A fixed move may also shrink. Only the pages that fit in the new
+        // length belong at the destination; moving the old tail would install
+        // PTEs past the destination VMA and leave hidden user pages behind.
+        let move_pages = old_pages.min(new_pages);
+        for offset in 0..move_pages {
             let from = start + offset * PAGE;
             let to = destination + offset * PAGE;
             let Some(source) = Self::existing_leaf(self.root, from) else { continue };
@@ -813,6 +817,11 @@ impl AddressSpace {
             }
             self.vmas.retain(|other| !(other.start == destination && other.end == destination + new_bytes));
             return Err(RemapError::NoSpace);
+        }
+        // The unmoved source tail is still covered by the source VMA, so
+        // free_pages can classify it before that VMA is removed.
+        if new_pages < old_pages {
+            self.free_pages(new_end, old_pages - new_pages);
         }
         // The range was split to exactly [start, old_end) above.
         self.vmas.retain(|other| !(other.start == start && other.end == old_end));
