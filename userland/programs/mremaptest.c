@@ -4,15 +4,18 @@
 // tiger-stack: 128
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "check.h"
 
 #define PAGE 4096UL
 /* A free address inside the mmap arena, above anything this program maps. */
 #define FIXED_DEST ((void *)0x0000300000000000UL)
+#define FIXED_DEST2 ((void *)0x0000300100000000UL)
 
 /* mremap reports failure as MAP_FAILED, not NULL. */
 #define CHECK_MREMAP_FAILS(call, code)                                                             \
@@ -108,7 +111,25 @@ int main(void)
     CHECK(smaller == (void *)s);
     CHECK(intact(s, 2 * PAGE, 53));
 
-    /* 6. Refusals: malformed arguments, shared memory, and memory the process
+    /* 6. A fixed move that shrinks must move only the retained pages and
+     * unmap the tail. A stale tail PTE would stay accessible outside any VMA. */
+    unsigned char *shrink = anonymous(4);
+    fill(shrink, 4 * PAGE, 101);
+    void *shrunk = mremap(shrink, 4 * PAGE, 2 * PAGE, MREMAP_MAYMOVE | MREMAP_FIXED, FIXED_DEST2);
+    CHECK(shrunk == FIXED_DEST2);
+    CHECK(intact((unsigned char *)shrunk, 2 * PAGE, 101));
+    pid_t probe = fork();
+    CHECK(probe >= 0);
+    if (probe == 0) {
+        volatile unsigned char value = *((volatile unsigned char *)shrunk + 2 * PAGE);
+        (void)value;
+        _exit(0); /* the tail page is still mapped: the kernel bug */
+    }
+    int status = 0;
+    CHECK(waitpid(probe, &status, 0) == probe);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+
+    /* 7. Refusals: malformed arguments, shared memory, and memory the process
      * does not own through mmap. */
     unsigned char *bad = anonymous(2);
     CHECK_MREMAP_FAILS(mremap((char *)bad + 1, 2 * PAGE, 2 * PAGE, MREMAP_MAYMOVE), EINVAL);
