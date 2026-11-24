@@ -64,14 +64,21 @@ int fwide(FILE *stream, int mode)
     if (!stream) {
         return 0;
     }
-    if (stream->orientation == 0) {
+    /* The orientation is read and written by fgetwc/fputwc under the stream
+     * lock; an unlocked read-modify-write here would race with them. The lock
+     * is recursive, so fgetwc's own call takes it again harmlessly. */
+    __rlock(&stream->lock);
+    int orientation = stream->orientation;
+    if (orientation == 0) {
         if (mode > 0) {
-            stream->orientation = 1;
+            orientation = 1;
         } else if (mode < 0) {
-            stream->orientation = -1;
+            orientation = -1;
         }
+        stream->orientation = orientation;
     }
-    return stream->orientation;
+    __runlock(&stream->lock);
+    return orientation;
 }
 
 void flockfile(FILE *f)

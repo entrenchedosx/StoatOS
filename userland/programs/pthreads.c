@@ -20,6 +20,7 @@
 #include <tiger/tiger.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
 
 #define DIR_PATH "/home/tiger/ctest"
 #define WATCHDOG_SECONDS 240
@@ -999,6 +1000,45 @@ static void test_stdio_shared_file(void)
     printf("pthreads: stdio: %d lines from 4 threads into one stream, all whole, in order, flockfile groups intact\n", lines);
 }
 
+/* fwide changes the same orientation field that fgetwc/fputwc read under the
+ * stream lock. It must take that lock itself: an unlocked read-modify-write
+ * races with a thread doing wide I/O. Holding the stream proves it blocks. */
+struct fwide_probe {
+    FILE *stream;
+    int started;
+    int done;
+    int result;
+};
+
+static void *fwide_worker(void *argument)
+{
+    struct fwide_probe *probe = argument;
+    __atomic_store_n(&probe->started, 1, __ATOMIC_RELEASE);
+    probe->result = fwide(probe->stream, -1);
+    __atomic_store_n(&probe->done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void test_fwide_lock(void)
+{
+    FILE *stream = fopen(DIR_PATH "/pthreads-fwide.txt", "w+");
+    CHECK(stream != NULL);
+    flockfile(stream);
+    struct fwide_probe probe = {.stream = stream};
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, fwide_worker, &probe) == 0);
+    WAIT_UNTIL(__atomic_load_n(&probe.started, __ATOMIC_ACQUIRE) == 1);
+    usleep(50000);
+    CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0); /* still waiting for the stream lock */
+    funlockfile(stream);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 1 && probe.result == -1);
+    CHECK(fwide(stream, 0) == -1); /* the worker's orientation is now visible */
+    CHECK(fclose(stream) == 0);
+    CHECK(unlink(DIR_PATH "/pthreads-fwide.txt") == 0);
+    printf("pthreads: fwide waits for the stream lock and its orientation is visible\n");
+}
+
 static int pipe_fds[2];
 static char pipe_text[40000];
 static size_t pipe_length;
@@ -1240,6 +1280,7 @@ int main(void)
     RUN(test_semaphores);
     RUN(test_malloc);
     RUN(test_stdio_shared_file);
+    RUN(test_fwide_lock);
     RUN(test_stdio_through_a_pipe);
     RUN(test_thread_local_library_state);
     RUN(test_stacks);
