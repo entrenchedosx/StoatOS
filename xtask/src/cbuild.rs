@@ -1188,6 +1188,26 @@ pub fn link_pie(toolchain: &Toolchain, pie: &PieLibc, spec: &LinkSpec<'_>) -> Re
     Ok(output)
 }
 
+/// Links a static PIE that provides its own `_start` and uses no C library.
+/// Nobody else can repair its relocations: only the kernel applies them, so a
+/// kernel that reads the addend from the destination word fails visibly.
+pub fn link_pie_freestanding(toolchain: &Toolchain, spec: &LinkSpec<'_>) -> Result<PathBuf> {
+    let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
+    std::fs::create_dir_all(output.parent().expect("output directory"))?;
+    let mut cmd = Command::new(&toolchain.lld);
+    cmd.args(["-pie", "-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
+        .args(["--no-dynamic-linker", "--build-id=none", "--hash-style=sysv", "-e", "_start", "-s", "--eh-frame-hdr"])
+        .args(["--gc-sections"])
+        .arg("-z")
+        .arg(format!("stack-size={}", spec.stack_kib * 1024))
+        .arg("-o")
+        .arg(&output)
+        .args(spec.objects);
+    util::run(&mut cmd)?;
+    verify_image(&output, true, false)?;
+    Ok(output)
+}
+
 /// Links an executable that the system interpreter starts: ET_DYN with
 /// `PT_INTERP=/lib/ld-tigeros.so`, real `DT_NEEDED` libraries, and the whole C
 /// library exported so those libraries resolve their libc references against
@@ -1364,6 +1384,16 @@ pub fn build_interp(toolchain: &Toolchain, libc: &Libc) -> Result<InterpBuild> {
     let object = output_dir().join("pie-obj").join("piehello.o");
     compile_pie(toolchain, &Compile { source: &source, object: &object, include_dirs: &[], defines: &[], strict: true })?;
     programs.push((image_name("piehello"), link_pie(toolchain, &pie, &LinkSpec { name: "piehello", objects: &[object], stack_kib: 64 })?));
+    let freestanding_source = root.join("userland/pie/piereloc.c");
+    let freestanding_object = output_dir().join("pie-obj").join("piereloc.o");
+    compile_pie(
+        toolchain,
+        &Compile { source: &freestanding_source, object: &freestanding_object, include_dirs: &[], defines: &[], strict: true },
+    )?;
+    programs.push((
+        image_name("piereloc"),
+        link_pie_freestanding(toolchain, &LinkSpec { name: "piereloc", objects: &[freestanding_object], stack_kib: 64 })?,
+    ));
     for source in files_with_extension(&root.join("userland/interpprograms"), &["c"])? {
         let name = source.file_stem().and_then(|s| s.to_str()).ok_or("non-UTF-8 program name")?.to_string();
         let wanted = annotation(&std::fs::read_to_string(&source)?, "// tiger-link:");
