@@ -337,6 +337,10 @@ fn elf_path() -> PathBuf {
 }
 
 pub fn run(opts: &Options) -> Result<()> {
+    // This fixture adds the 299 KiB native Rust std acceptance binary and is
+    // booted at 1 GiB. The 128 MiB product module budget is measured by
+    // `bootlimit`; without this declaration the gate refuses its own image.
+    crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let elf = if std::env::var_os("TIGEROS_RUST_NATIVE_SKIP_BUILD").is_some() { elf_path() } else { build_native_elf()? };
     if !elf.is_file() {
         return err(format!("native Rust ELF missing: {}; run the Phase 3B native std build first", elf.display()));
