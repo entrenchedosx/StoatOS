@@ -225,9 +225,12 @@ int main(void)
     check(written_wide == 18 && wcscmp(text, L"[     abc][xy    ]") == 0, "swprintf-width-precision");
 
     wchar_t small[4];
+    errno = 0;
     written_wide = swprintf(small, 4, L"%d", 12345);
-    check(written_wide == 5 && wcscmp(small, L"123") == 0, "swprintf-truncation");
-    check(swprintf(NULL, 0, L"%ls", L"abc") == 3, "swprintf-sizing");
+    check(written_wide == -1 && errno == E2BIG && wcscmp(small, L"123") == 0,
+          "swprintf-truncation");
+    errno = 0;
+    check(swprintf(NULL, 0, L"%ls", L"abc") == -1 && errno == E2BIG, "swprintf-zero-buffer");
 
     written_wide = swprintf(text, 64, L"abc%n", &count_arg);
     check(written_wide == 3 && count_arg == 3 && wcscmp(text, L"abc") == 0, "swprintf-count");
