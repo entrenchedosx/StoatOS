@@ -409,8 +409,11 @@ static size_t fread_nolock(void *buffer, size_t size, size_t count, FILE *f)
 
 size_t fread(void *buffer, size_t size, size_t count, FILE *f)
 {
-    mark_byte_oriented(f);
+    /* Orientation is part of the stream state. Setting it before taking the
+     * lock raced a concurrent fwide/fgetwc and could turn a wide stream into a
+     * byte stream while another thread was decoding a character. */
     __rlock(&f->lock);
+    mark_byte_oriented(f);
     size_t result = fread_nolock(buffer, size, count, f);
     __runlock(&f->lock);
     return result;
@@ -507,8 +510,8 @@ static size_t fwrite_nolock(const void *buffer, size_t size, size_t count, FILE 
 
 size_t fwrite(const void *buffer, size_t size, size_t count, FILE *f)
 {
-    mark_byte_oriented(f);
     __rlock(&f->lock);
+    mark_byte_oriented(f);
     size_t result = fwrite_nolock(buffer, size, count, f);
     __runlock(&f->lock);
     return result;

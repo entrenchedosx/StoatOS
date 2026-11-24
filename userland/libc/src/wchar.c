@@ -713,9 +713,17 @@ static void wide_write_narrow(struct wide_buffer *out, const char *text, size_t 
 
 static void wide_pad(struct wide_buffer *out, size_t padding)
 {
-    while (padding-- != 0) {
-        wide_put(out, L' ');
+    /* Only the part that fits in the destination is written. Counting the rest
+     * directly keeps a hostile "%*s" width from turning into a multi-billion
+     * iteration loop just to compute the required length. */
+    if (out->capacity != 0 && out->length + 1 < out->capacity) {
+        size_t room = out->capacity - 1 - out->length;
+        size_t count = padding < room ? padding : room;
+        for (size_t i = 0; i < count; i++) {
+            out->data[out->length + i] = L' ';
+        }
     }
+    out->length += padding;
 }
 
 static void wide_append_number(char *buffer, size_t *at, int value)
@@ -1122,8 +1130,13 @@ static int wide_vformat(wchar_t *s, size_t n, const wchar_t *format, va_list ap)
             if (!text) {
                 text = "(null)";
             }
-            size_t bytes = strlen(text);
-            size_t limit = precision >= 0 && (size_t)precision < bytes ? (size_t)precision : bytes;
+            /* A precision makes the array need not be null-terminated. Using
+             * strlen here would read past the caller's precision limit. */
+            size_t limit = precision >= 0 ? strnlen(text, (size_t)precision) : strlen(text);
+            if (limit > SIZE_MAX / sizeof(wchar_t) - 1) {
+                errno = EOVERFLOW;
+                return -1;
+            }
             wchar_t *converted = malloc((limit + 1) * sizeof(wchar_t));
             if (!converted) {
                 errno = ENOMEM;
@@ -1178,6 +1191,9 @@ static int wide_vformat(wchar_t *s, size_t n, const wchar_t *format, va_list ap)
                 break;
             case 6:
                 *va_arg(ap, ptrdiff_t *) = (ptrdiff_t)out.length;
+                break;
+            case 5:
+                *va_arg(ap, intmax_t *) = (intmax_t)out.length;
                 break;
             case 0:
                 *va_arg(ap, int *) = (int)out.length;
@@ -1409,7 +1425,8 @@ size_t wcsnrtombs(char *dst, const wchar_t **src, size_t nwc, size_t len, mbstat
     }
     const wchar_t *s = *src;
     size_t n = 0;
-    while (nwc != 0 && *s != 0) {
+    size_t remaining = nwc;
+    while (remaining != 0 && *s != 0) {
         char encoded[4];
         size_t width = encode_utf8(*s, encoded);
         if (width == (size_t)-1) {
@@ -1425,11 +1442,14 @@ size_t wcsnrtombs(char *dst, const wchar_t **src, size_t nwc, size_t len, mbstat
             memcpy(dst + n, encoded, width);
         }
         s++;
-        nwc--;
+        remaining--;
         n += width;
     }
     if (dst) {
-        if (*s == 0) {
+        /* The terminating NUL is consumed only when it was actually reached
+         * inside the nwc limit. Stopping because nwc reached zero leaves src
+         * at the NUL and must not add a byte the caller did not ask for. */
+        if (*s == 0 && remaining != 0) {
             if (n < len) {
                 dst[n] = 0;
                 *src = NULL;
