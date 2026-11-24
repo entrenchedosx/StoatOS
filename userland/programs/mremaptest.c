@@ -150,6 +150,10 @@ int main(void)
     unsigned char *shared = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, shm, 0);
     CHECK(shared != MAP_FAILED);
     CHECK_MREMAP_FAILS(mremap(shared, PAGE, 2 * PAGE, MREMAP_MAYMOVE), EINVAL);
+    /* mmap refuses PROT_EXEC on a shared-memory object; mprotect must not
+     * reopen that path after the mapping exists. */
+    errno = 0;
+    CHECK(mprotect(shared, PAGE, PROT_READ | PROT_EXEC) == -1 && errno == EACCES);
     CHECK(munmap(shared, PAGE) == 0);
     CHECK(close(shm) == 0);
     CHECK(shm_unlink("/mremaptest") == 0);
