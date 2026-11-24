@@ -77,6 +77,10 @@ const EXPECTED_CHECKS: &[&str] = &[
     "threadsafe-stress-survives",
     "threadsafe-stress-refcount-restored",
     "threadsafe-stress-final-release",
+    "mozilla-mutex-mutual-exclusion",
+    "mozilla-mutex-trylock",
+    "mozilla-condvar-wake",
+    "mozilla-condvar-timeout",
 ];
 
 fn stage_dir() -> PathBuf {
@@ -136,6 +140,14 @@ fn ensure_headers(gecko: &Path, include: &Path, python: &Path, stage: &Path, roo
         );
     }
     xpcom_build::export_header(gecko, include, "mfbt/DbgMacro.h", "mozilla/DbgMacro.h")?;
+    // CondVar.h includes this unconditionally; with MOZ_GECKO_PROFILER unset
+    // upstream supplies the no-op AUTO_PROFILER_THREAD_SLEEP macro.
+    xpcom_build::export_header(
+        gecko,
+        include,
+        "tools/profiler/public/ProfilerThreadSleep.h",
+        "mozilla/ProfilerThreadSleep.h",
+    )?;
 
     let remove_paren = include.join("mozilla/dom/quota/RemoveParen.h");
     std::fs::create_dir_all(remove_paren.parent().expect("header directory"))?;
@@ -207,6 +219,7 @@ pub fn run(opts: &Options) -> Result<()> {
             gecko.join("xpcom/build"),
             gecko.join("xpcom/ds"),
             gecko.join("xpcom/threads"),
+            gecko.join("mozglue/misc"),
             gecko.join("gfx/src"),
             root.join("userland/libc/include"),
             root.join("build/ext/nspr-4.35/nspr/pr/include"),
@@ -217,7 +230,16 @@ pub fn run(opts: &Options) -> Result<()> {
     };
     let objects = stage.join("obj");
     xpcom_build::reset_dir(&objects, "XPCOM objects")?;
-    let defines = ["MOZILLA_CLIENT", "MOZILLA_INTERNAL_API", "XP_UNIX=1", "HAVE_64BIT_BUILD=1", "NDEBUG=1"];
+    // TigerOS has CLOCK_MONOTONIC. Gecko's configure normally supplies this;
+    // without it, mozglue's POSIX condvar selects the macOS-only relative wait.
+    let defines = [
+        "MOZILLA_CLIENT",
+        "MOZILLA_INTERNAL_API",
+        "XP_UNIX=1",
+        "HAVE_64BIT_BUILD=1",
+        "HAVE_CLOCK_MONOTONIC=1",
+        "NDEBUG=1",
+    ];
     // XPCOM base includes the threads headers but not their implementation.
     // Per-function sections let `--gc-sections` drop the unused proxy-delete
     // runnable instead of pulling in the absent XPCOM threads layer.
@@ -228,6 +250,9 @@ pub fn run(opts: &Options) -> Result<()> {
     for (source, name) in [
         ("xpcom/base/nsISupportsImpl.cpp", "xpcom-ISupportsImpl"),
         ("xpcom/base/nsCOMPtr.cpp", "xpcom-COMPtr"),
+        ("mozglue/misc/Mutex_posix.cpp", "mozglue-Mutex-posix"),
+        ("mozglue/misc/ConditionVariable_posix.cpp", "mozglue-CondVar-posix"),
+        ("mozglue/misc/TimeStamp_posix.cpp", "mozglue-TimeStamp-posix"),
     ] {
         let object = objects.join(format!("{name}.o"));
         compiler.compile_with(&gecko.join(source), &object, &defines, &sections, name)?;

@@ -605,13 +605,23 @@ Final-tree gates: `cargo xtask xpcom-string --tcg --mem 512` **21/21**; `cargo x
 
 | Milestone | Status | Evidence |
 | --- | --- | --- |
-| Genuine `nsISupports` object foundation | GUEST-VERIFIED | `cargo xtask xpcom-core --tcg --mem 512`: 43/43 checks, 0 failures, `done=true`, totals matched, no kernel fault. `NS_TableDrivenQI`, `AddRef`/`Release`, `nsCOMPtr`, `RefPtr`, `CallQueryInterface` and inherited refcounting run in Ring 3. |
+| Genuine `nsISupports` object foundation | GUEST-VERIFIED | `cargo xtask xpcom-core --tcg --mem 512`: 43/43 checks before Phase 45, 0 failures, `done=true`, totals matched, no kernel fault. `NS_TableDrivenQI`, `AddRef`/`Release`, `nsCOMPtr`, `RefPtr`, `CallQueryInterface` and inherited refcounting run in Ring 3. |
 | XPIDL interfaces and IIDs | GUEST-VERIFIED | Mozilla's `print_header` generates `nsISupports` plus all 15 `xpcom/threads` headers and the test interfaces; the guest checks the generated IID bytes, canonical `nsISupports`, pointer adjustment to a second interface and `NS_ERROR_NO_INTERFACE`. |
 | Thread-safe reference counting | PARTIAL, GUEST-VERIFIED | `NS_DECL_THREADSAFE_ISUPPORTS` object shared with a real NSPR worker: the worker's final `Release` destroys it on that worker; four workers perform 4 000 AddRef/Release pairs. This is not `nsThread` or an event target. |
 | Component manager and XPCOM initialization | MISSING | No registry, component manager, cycle collector, `nsThreadManager`, timers, `NS_InitXPCOM` or `NS_InitMinimalXPCOM`. |
 
-Final-tree gates: `cargo xtask xpcom-core --tcg --mem 512` **43/43**;
-`cargo xtask xpcom-string --tcg --mem 512` **21/21** after the shared-build
-refactor; `cargo xtask ctest --tcg --mem 512` **67/67** over two boots. The test
-ELF is 781 680 bytes and reports 6 656 live heap bytes in one 65 536-byte arena
-at exit. It is a dedicated test image, not the 128 MiB product boot.
+Final-tree gates: `cargo xtask xpcom-core --tcg --mem 512` **47/47** after
+Phase 45 (43/43 before it); `cargo xtask xpcom-string --tcg --mem 512`
+**21/21** after the shared-build refactor; `cargo xtask ctest --tcg --mem 512`
+**67/67** over two boots. The test ELF is 787 856 bytes after Phase 45 and
+reports live heap bytes in one 65 536-byte arena at exit. It is a dedicated
+test image, not the 128 MiB product boot.
+
+
+## Phase 45 Gecko synchronization layer (24 November 2026)
+
+| Milestone | Status | Evidence |
+| --- | --- | --- |
+| Upstream `mozilla::Mutex`/`CondVar` | GUEST-VERIFIED | Four new checks in `cargo xtask xpcom-core --tcg --mem 512`: **47/47**, 0 failures. Mutual exclusion across two NSPR threads, TryLock contention, predicate wake, and a 5 ms timed wait returning Timeout. Compiled units: `mozglue/misc/Mutex_posix.cpp`, `ConditionVariable_posix.cpp`, `TimeStamp_posix.cpp`. |
+| XPCOM threads/events/component manager | MISSING | No `nsThread`, event queue/target, timers, registry, component manager, `NS_InitXPCOM` or Gecko runtime. |
+| Gecko DOM/layout/graphics/media | MISSING | Sparse Gecko checkout contains only `moz.build` under `dom/`, `layout/`, `gfx/` and `browser/`; objdir is `MOZ_BUILD_APP=js`. The custom browser has no JavaScript, images, media or audio. YouTube is unsupported. |

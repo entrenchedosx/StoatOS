@@ -2333,3 +2333,18 @@ the build directory is not an atomic snapshot, and the harness does not use
 `openat`/`O_NOFOLLOW` for the final compile reads. The gates do not run a
 sanitizer or fuzzer, and the test-only XPIDL component accepts no untrusted
 network input. No audit can prove the absence of every vulnerability.
+
+
+## Phase 45 Gecko synchronization layer (24 November 2026)
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| XPCOM core plus Gecko sync | **47/47** guest checks, 0 failures, `done=true`, totals matched, no kernel fault | `build/audit-xpcom-sync6.log`, `build/xpcom-core/serial.log` |
+| New upstream units | `mozglue/misc/Mutex_posix.cpp`, `ConditionVariable_posix.cpp`, `TimeStamp_posix.cpp`; headers `mozilla/Mutex.h`, `CondVar.h`, `TimeStamp.h` | `build/xpcom-core/logs/` |
+| New guest checks | `mozilla-mutex-mutual-exclusion`, `mozilla-mutex-trylock`, `mozilla-condvar-wake`, `mozilla-condvar-timeout` | guest PASS lines |
+| Configuration | `HAVE_CLOCK_MONOTONIC=1`; exported upstream `ProfilerThreadSleep.h`; no Mozilla source edited for the milestone | `xtask/src/xpcomcore.rs` |
+| Host unit tests | `cargo test -p xtask`: **45/45** | `build/audit-xtask-sync.log` |
+
+This is a Level 1 Mozilla-runtime foundation, not Gecko DOM or rendering. The
+sparse checkout still has no `dom/`, `layout/` or `gfx/` sources, and the objdir
+is `MOZ_BUILD_APP=js`; YouTube remains unsupported.

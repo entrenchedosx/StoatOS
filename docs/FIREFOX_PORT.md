@@ -206,3 +206,73 @@ directory.
 The test image is 781 680 bytes (`sha256 c4e0bf97...`), boots with 512 MiB, and
 reports 6 656 bytes live in a single 65 536-byte arena at exit. It is a
 dedicated large-payload image, not the 128 MiB product boot.
+
+
+## Phase 45 update (24 November 2026): Gecko's synchronization layer runs
+
+`cargo xtask xpcom-core --tcg --mem 512` now executes **47/47 guest checks, 0
+failures**. The four new checks exercise Mozilla's own synchronization code, not
+a TigerOS approximation:
+
+| Check | Upstream behaviour exercised |
+| --- | --- |
+| `mozilla-mutex-mutual-exclusion` | Two NSPR workers take `mozilla::Mutex` 2 000 times each; the final counter is exactly 4 000. |
+| `mozilla-mutex-trylock` | `TryLock` fails while the current thread owns the mutex and succeeds after `Unlock`. |
+| `mozilla-condvar-wake` | A worker sets a predicate under the mutex and `CondVar::Notify`; the main thread waits with `CondVar::Wait` and rechecks the predicate. |
+| `mozilla-condvar-timeout` | A 5 ms `CondVar::Wait(TimeDuration)` returns `CVStatus::Timeout` rather than hanging. |
+
+New compiled upstream units are `mozglue/misc/Mutex_posix.cpp`,
+`mozglue/misc/ConditionVariable_posix.cpp` and
+`mozglue/misc/TimeStamp_posix.cpp`, used through the real
+`mozilla/Mutex.h`, `mozilla/CondVar.h` and `mozilla/TimeStamp.h` headers. Two
+configure details were required: `HAVE_CLOCK_MONOTONIC=1` (otherwise Gecko
+selects the macOS-only `pthread_cond_timedwait_relative_np`), and exporting
+`tools/profiler/public/ProfilerThreadSleep.h`, whose disabled-profiler no-op
+macro `CondVar.h` includes unconditionally. The exported header comes from the
+pinned revision; no Mozilla source file was edited for this milestone.
+
+This is **not** the XPCOM threads layer. There is still no `nsThread`, event
+queue, event target, timer implementation, component manager or
+`NS_InitMinimalXPCOM`, and no Gecko DOM, HTML parser, layout or graphics. The
+next authentic step remains the threading/event layer over this synchronization
+foundation, followed by the component manager. A Gecko page still cannot be
+loaded or rendered by TigerOS.
+
+### Why Gecko rendering is not possible from this checkout
+
+The pinned tree (`5836a062`, 2025-07-08) is a **sparse** checkout. `js/`,
+`xpcom/`, `mfbt/`, `mozglue/`, `intl/`, `memory/`, `config/`, `build/`,
+`python/`, `third_party/`, `testing/`, `modules/` and `tools/` have source;
+outside those, directories such as `dom/`, `layout/`, `gfx/` and `browser/`
+contain only `moz.build` files. The existing objdir
+(`build/ext/gecko-build`) was configured with `MOZ_BUILD_APP=js` and contains a
+working SpiderMonkey shell, not a Gecko build. A full Gecko build needs those
+missing source trees plus widget, networking, font, media and platform
+adapters, and far more than the currently free disk. Nothing in this phase
+changed that: the custom Tiger Browser remains the only browser, with no
+JavaScript or media stack, so YouTube cannot work. See
+[BROWSER.md](BROWSER.md) for its exact limits.
+
+### Live YouTube failure, 24 November 2026
+
+A temporary run of the real browser harness navigated the shipped Tiger Browser
+to `https://www.youtube.com/` through QEMU user networking. The harness was
+restored afterwards; the evidence is retained under `build/validation/`.
+
+| Stage | Observed |
+| --- | --- |
+| DNS | `net: DNS www.youtube.com -> 142.251.150.4` at 55.354 s |
+| TCP/TLS | The browser advanced past the connect/handshake path and wrote the HTTP request; no TLS or certificate error was reported. |
+| HTTP response | No response bytes arrived. At 85.280 s the browser reported `browser: failed https://www.youtube.com/: The server took too long to answer` (its 30 s response limit). |
+| Error page | The browser then logged `title="This page could not be loaded" nodes=15 items=7`; this is Tiger Browser's own error page, not YouTube. |
+| Host control | `curl --resolve www.youtube.com:443:142.251.150.4 https://www.youtube.com/` returned `HTTP/1.1 200 OK`, so the host could reach the same address. |
+
+No YouTube HTML was parsed, no script was executed and no image or media
+request was made. The failure is before the JavaScript and media stages. The
+screenshot is `build/phase45/youtube-failure.png` (SHA-256
+`4cc86869cd147f61d769f4c0e0f3e21e9b4cce3fc46b7dc68754bf3777d68eef`); the
+three extracted serial lines are in `build/phase45/youtube-probe.log`.
+This evidence does not identify the exact TCP/TLS/HTTP cause of the missing
+response; it does establish that the custom browser cannot currently reach the
+YouTube document at all, so no custom-engine JavaScript or CSS work could make
+YouTube function.

@@ -26,6 +26,8 @@
 #include "prthread.h"
 #include "tiger/tiger.h"
 
+#include "mozilla/CondVar.h"
+#include "mozilla/Mutex.h"
 #include "nsCOMPtr.h"
 #include "nsIInputStream.h"
 #include "nsITigerProbe.h"
@@ -241,6 +243,29 @@ static void StressWorker(void *arg)
         stress->probe->AddRef();
         stress->probe->Release();
     }
+}
+
+/* Gecko's real synchronization layer. mozilla::Mutex and mozilla::CondVar are
+ * implemented by the mozglue POSIX units and BlockingResourceBase from the
+ * pinned tree; these workers only drive that code. */
+static mozilla::Mutex *g_mozilla_mutex = nullptr;
+static mozilla::CondVar *g_mozilla_cv = nullptr;
+static unsigned g_mutex_count = 0;
+static bool g_cond_ready = false;
+
+static void MozillaMutexWorker(void *)
+{
+    for (int i = 0; i < 2000; ++i) {
+        mozilla::MutexAutoLock lock(*g_mozilla_mutex);
+        ++g_mutex_count;
+    }
+}
+
+static void MozillaCondVarWorker(void *)
+{
+    mozilla::MutexAutoLock lock(*g_mozilla_mutex);
+    g_cond_ready = true;
+    g_mozilla_cv->Notify();
 }
 
 int main(void)
@@ -594,6 +619,69 @@ int main(void)
         if (all_joined) {
             delete[] args;
         }
+    }
+
+    /* Mozilla's own mutex/condition-variable implementation. The two workers
+     * contend on the same mozilla::Mutex; a lost update would make the total
+     * smaller than 4000. */
+    {
+        g_mozilla_mutex = new mozilla::Mutex("xpcom-sync");
+        g_mozilla_cv = new mozilla::CondVar(*g_mozilla_mutex, "xpcom-sync-cv");
+        g_mutex_count = 0;
+        g_cond_ready = false;
+        PRThread *first = PR_CreateThread(
+            PR_USER_THREAD, MozillaMutexWorker, nullptr, PR_PRIORITY_NORMAL,
+            PR_LOCAL_THREAD, PR_JOINABLE_THREAD, 0);
+        PRThread *second = PR_CreateThread(
+            PR_USER_THREAD, MozillaMutexWorker, nullptr, PR_PRIORITY_NORMAL,
+            PR_LOCAL_THREAD, PR_JOINABLE_THREAD, 0);
+        bool joined = first && second && PR_JoinThread(first) == PR_SUCCESS &&
+                      PR_JoinThread(second) == PR_SUCCESS;
+        check("mozilla-mutex-mutual-exclusion", joined && g_mutex_count == 4000);
+
+        /* TryLock must fail while this thread owns the lock and succeed after
+         * it is released. */
+        bool try_failed = false;
+        bool try_succeeded = false;
+        {
+            mozilla::MutexAutoLock lock(*g_mozilla_mutex);
+            try_failed = !g_mozilla_mutex->TryLock();
+        }
+        try_succeeded = g_mozilla_mutex->TryLock();
+        if (try_succeeded) {
+            g_mozilla_mutex->Unlock();
+        }
+        check("mozilla-mutex-trylock", try_failed && try_succeeded);
+
+        /* A worker that sets the predicate and notifies must wake a waiter.
+         * The waiter checks the predicate under the lock, so a notification
+         * that arrives before Wait() is not lost. */
+        PRThread *notifier = PR_CreateThread(
+            PR_USER_THREAD, MozillaCondVarWorker, nullptr, PR_PRIORITY_NORMAL,
+            PR_LOCAL_THREAD, PR_JOINABLE_THREAD, 0);
+        bool woke = false;
+        if (notifier) {
+            mozilla::MutexAutoLock lock(*g_mozilla_mutex);
+            while (!g_cond_ready) {
+                g_mozilla_cv->Wait();
+            }
+            woke = true;
+        }
+        bool notifier_joined = notifier && PR_JoinThread(notifier) == PR_SUCCESS;
+        check("mozilla-condvar-wake", woke && notifier_joined && g_cond_ready);
+
+        /* A timed wait with no notifier must report Timeout, not hang. */
+        mozilla::CVStatus status = mozilla::CVStatus::NoTimeout;
+        {
+            mozilla::MutexAutoLock lock(*g_mozilla_mutex);
+            status = g_mozilla_cv->Wait(mozilla::TimeDuration::FromMilliseconds(5));
+        }
+        check("mozilla-condvar-timeout", status == mozilla::CVStatus::Timeout);
+
+        delete g_mozilla_cv;
+        delete g_mozilla_mutex;
+        g_mozilla_cv = nullptr;
+        g_mozilla_mutex = nullptr;
     }
 
     struct tiger_heap_stats heap = {0, 0, 0};
