@@ -2348,3 +2348,21 @@ network input. No audit can prove the absence of every vulnerability.
 This is a Level 1 Mozilla-runtime foundation, not Gecko DOM or rendering. The
 sparse checkout still has no `dom/`, `layout/` or `gfx/` sources, and the objdir
 is `MOZ_BUILD_APP=js`; YouTube remains unsupported.
+
+
+## Phase 46 TigerBrowser Turbo (24 November 2026)
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Host engine and HTTP tests | **93/93**, 0 failed | `cargo test -p tiger-client-apps --lib --offline`; includes gzip/deflate round trip, corruption and decompression-bound tests, cache policy, keep-alive and the synthetic 13,506-node engine benchmark |
+| Kernel builds without warnings | PASS | `cargo check -p tiger-kernel` and `cargo check -p tiger-kernel --features legacy-desktop`; the product kernel omits the `legacy-desktop` browser, and the Ring 3 build keeps `http-compression` by default |
+| Browser acceptance | **59/59**, 0 failed, two boots | `cargo xtask browser --tcg --mem 1024`; `build/final-acceptance3.log` |
+| Performance fixture and live sites | **24/24** in each of 3 runs | `TIGER_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024`; `build/turbo-visible.log`, `build/turbo-visible1.log`, `build/turbo-visible2.log` |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/final-bootlimit5.log`. The 7600 KiB image fails at 128 MiB and boots at 512 MiB; the 2704 KiB budget and damaged product image boot at 128 MiB |
+| Boot-memory regression | FOUND AND FIXED | The first final build failed a padded 2768 KiB module at 128 MiB (payload 6070 KiB); the 2704 KiB module (payload 6007 KiB) booted. `MODULE_BUDGET_KIB` lowered to 2704; zero headroom remains. Detail in `docs/BOOT_MEMORY.md` |
+| Performance evidence | RETAINED | Wikipedia/GitHub wall medians 4.983 s/5.063 s from three samples; fetch medians 3.871 s/4.854 s; local cold/warm medians 2.151 s/1.437 s; warm cache 7 hits and 0 new requests. The 20.72 s/7.44 s baseline is the supplied Phase 46 figure, not a same-session control |
+
+Not measured or not supported: CPU/RSS sampling, p95 (three samples are too
+few for a meaningful p95), JavaScript, images, HTTP/2, Brotli and a persistent
+disk cache. YouTube still fails before HTML, and that failure is not counted as
+a speedup.

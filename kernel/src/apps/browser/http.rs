@@ -1,5 +1,6 @@
 //! HTTP/1.1 messages: request building and response parsing (content length,
-//! chunked transfer, redirects, cookies). No I/O happens here.
+//! chunked transfer, redirects, cookies, content coding and the caching rules
+//! the browser implements). No I/O happens here.
 
 use alloc::format;
 use alloc::string::String;
@@ -7,13 +8,20 @@ use alloc::vec::Vec;
 
 use super::url::Url;
 
-/// Largest response the browser accepts.
+/// Largest response the browser accepts, before and after decompression.
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 /// Header block and count bounds: a hostile server must not be able to turn a
 /// small response into millions of allocated header strings.
 const MAX_HEAD: usize = 64 * 1024;
 const MAX_HEADERS: usize = 256;
 const USER_AGENT: &str = "Mozilla/5.0 (TigerOS; x86_64) TigerBrowser/1.0";
+
+/// Request-side cache validators for a conditional GET.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Validators<'a> {
+    pub etag: Option<&'a str>,
+    pub last_modified: Option<&'a str>,
+}
 
 /// Header values may contain visible text and horizontal tabs, but never a
 /// line break: cookies are later pasted into request headers verbatim.
@@ -37,6 +45,8 @@ pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// HTTP version as (major, minor). Keep-alive defaults differ by version.
+    pub version: (u8, u8),
 }
 
 impl Response {
@@ -51,18 +61,46 @@ impl Response {
     pub fn is_redirect(&self) -> bool {
         matches!(self.status, 301 | 302 | 303 | 307 | 308) && self.header("location").is_some()
     }
+
+    /// Whether the connection can carry another request after this response.
+    ///
+    /// A body without a length or chunked framing ends at connection close, so
+    /// that response can never be followed by another on the same socket.
+    pub fn keep_alive(&self) -> bool {
+        let connection = self.header("connection").map(|value| value.to_ascii_lowercase());
+        if connection.as_deref().is_some_and(|value| value.split(',').any(|token| token.trim() == "close")) {
+            return false;
+        }
+        let framed = self.status / 100 == 1
+            || self.status == 204
+            || self.status == 304
+            || self.header("content-length").is_some()
+            || self.header("transfer-encoding").is_some();
+        framed
+            && (self.version >= (1, 1)
+                || connection.as_deref().is_some_and(|value| value.split(',').any(|token| token.trim() == "keep-alive")))
+    }
 }
 
 /// Builds a request. `body` is `Some((content_type, bytes))` for POST.
-pub fn build_request(url: &Url, cookies: &str, body: Option<(&str, &[u8])>) -> Vec<u8> {
+/// Conditional headers are only sent for GET requests.
+pub fn build_request(url: &Url, cookies: &str, body: Option<(&str, &[u8])>, validators: Validators<'_>) -> Vec<u8> {
     let method = if body.is_some() { "POST" } else { "GET" };
     let mut text = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: text/html,text/plain,*/*;q=0.8\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: text/html,text/plain,*/*;q=0.8\r\nAccept-Encoding: {ACCEPT_ENCODING}\r\nConnection: keep-alive\r\n",
         url.path,
         url.host_header()
     );
     if !cookies.is_empty() {
         text.push_str(&format!("Cookie: {cookies}\r\n"));
+    }
+    if body.is_none() {
+        if let Some(etag) = validators.etag.filter(|v| header_value_ok(v)) {
+            text.push_str(&format!("If-None-Match: {etag}\r\n"));
+        }
+        if let Some(modified) = validators.last_modified.filter(|v| header_value_ok(v)) {
+            text.push_str(&format!("If-Modified-Since: {modified}\r\n"));
+        }
     }
     if let Some((content_type, bytes)) = body {
         text.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n", bytes.len()));
@@ -82,13 +120,13 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     (from..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
 }
 
-fn parse_head(head: &str) -> Option<(u16, Vec<(String, String)>)> {
+fn parse_head(head: &str) -> Option<(u16, (u8, u8), Vec<(String, String)>)> {
     let mut lines = head.split("\r\n");
     let status_line = lines.next()?;
     let mut parts = status_line.split(' ');
-    if !parts.next()?.starts_with("HTTP/") {
-        return None;
-    }
+    let version = parts.next()?.strip_prefix("HTTP/")?;
+    let (major, minor) = version.split_once('.')?;
+    let version = (major.parse().ok()?, minor.parse().ok()?);
     let status: u16 = parts.next()?.parse().ok()?;
     let mut headers = Vec::new();
     for line in lines {
@@ -105,14 +143,54 @@ fn parse_head(head: &str) -> Option<(u16, Vec<(String, String)>)> {
         }
         headers.push((String::from(key), String::from(value)));
     }
-    Some((status, headers))
+    Some((status, version, headers))
 }
 
 fn header_of<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
 }
 
-/// Decodes a chunked body. `None` means the body is not complete yet or is malformed.
+/// Walks chunked framing without copying the body. `Ok(Some(end))` is the byte
+/// offset just past the terminal chunk and its trailers; `Ok(None)` means more
+/// bytes are needed; `Err` means the framing can never become valid.
+///
+/// The old decoder rebuilt the whole body on every network read, so an 8 MiB
+/// chunked response was decoded thousands of times (quadratic work). Only the
+/// final decode now allocates.
+fn chunked_end(body: &[u8]) -> Result<Option<usize>, ()> {
+    let mut at = 0usize;
+    loop {
+        let Some(line_end) = find(body, b"\r\n", at) else { return Ok(None) };
+        let Ok(size_text) = core::str::from_utf8(&body[at..line_end]) else { return Err(()) };
+        let Some(size_text) = size_text.split(';').next() else { return Err(()) };
+        let Ok(size) = usize::from_str_radix(size_text.trim(), 16) else { return Err(()) };
+        at = line_end + 2;
+        if size == 0 {
+            // Trailers, terminated by an empty line.
+            loop {
+                let Some(end) = find(body, b"\r\n", at) else { return Ok(None) };
+                let empty = end == at;
+                at = end + 2;
+                if empty {
+                    return Ok(Some(at));
+                }
+            }
+        }
+        let Some(end) = at.checked_add(size).and_then(|end| end.checked_add(2)) else { return Err(()) };
+        if end > body.len() {
+            return Ok(None);
+        }
+        if &body[end - 2..end] != b"\r\n" {
+            return Err(());
+        }
+        if end > MAX_RESPONSE + MAX_HEAD {
+            return Err(());
+        }
+        at = end;
+    }
+}
+
+/// Decodes a chunked body that [`chunked_end`] has proved complete.
 fn decode_chunked(body: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -122,11 +200,8 @@ fn decode_chunked(body: &[u8]) -> Option<Vec<u8>> {
         let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
         at = line_end + 2;
         if size == 0 {
-            // Trailers end with a blank line.
-            return if find(body, b"\r\n", at).is_some() { Some(out) } else { None };
+            return Some(out);
         }
-        // Both additions are attacker-controlled: a chunk size of usize::MAX
-        // must be rejected, not wrapped into a smaller (apparently valid) end.
         let end = at.checked_add(size).and_then(|end| end.checked_add(2))?;
         let total = out.len().checked_add(size)?;
         if end > body.len() || total > MAX_RESPONSE {
@@ -150,17 +225,18 @@ pub fn parse_response(raw: &[u8], closed: bool) -> Result<Option<Response>, &'st
         return Err("the response headers are too large");
     }
     let head = core::str::from_utf8(&raw[..head_end]).map_err(|_| "the response headers are not text")?;
-    let (status, headers) = parse_head(head).ok_or("the server did not answer with HTTP")?;
+    let (status, version, headers) = parse_head(head).ok_or("the server did not answer with HTTP")?;
     let body = &raw[head_end + 4..];
     let no_body = status / 100 == 1 || status == 204 || status == 304;
     let chunked = header_of(&headers, "transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
     let decoded = if no_body {
         Some(Vec::new())
     } else if chunked {
-        match decode_chunked(body) {
-            Some(bytes) => Some(bytes),
-            None if closed => return Err("the response ended in the middle of a chunk"),
-            None => None,
+        match chunked_end(body) {
+            Ok(Some(end)) => decode_chunked(&body[..end]),
+            Ok(None) if closed => return Err("the response ended in the middle of a chunk"),
+            Ok(None) => None,
+            Err(()) => return Err("the response chunking is malformed"),
         }
     } else if let Some(length) = header_of(&headers, "content-length").and_then(|v| v.parse::<usize>().ok()) {
         if length > MAX_RESPONSE {
@@ -181,7 +257,192 @@ pub fn parse_response(raw: &[u8], closed: bool) -> Result<Option<Response>, &'st
     } else {
         None
     };
-    Ok(decoded.map(|body| Response { status, headers, body }))
+    Ok(decoded.map(|body| Response { status, headers, body, version }))
+}
+
+// ------------------------------------------------------------ content coding
+
+#[cfg(any(feature = "http-compression", test))]
+const fn crc32_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            bit += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+}
+
+/// Only advertise what this build can decode. The Ring 3 browser enables
+/// `http-compression`; the kernel's legacy browser does not, so it requests
+/// identity rather than risking an unreadable compressed body.
+#[cfg(any(feature = "http-compression", test))]
+const ACCEPT_ENCODING: &str = "gzip, deflate";
+#[cfg(not(any(feature = "http-compression", test)))]
+const ACCEPT_ENCODING: &str = "identity";
+
+#[cfg(any(feature = "http-compression", test))]
+static CRC32_TABLE: [u32; 256] = crc32_table();
+
+#[cfg(any(feature = "http-compression", test))]
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &byte in data {
+        c = CRC32_TABLE[((c ^ u32::from(byte)) & 0xff) as usize] ^ (c >> 8);
+    }
+    !c
+}
+
+#[cfg(any(feature = "http-compression", test))]
+fn gunzip(data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if data.len() < 18 || data[0] != 0x1f || data[1] != 0x8b || data[2] != 8 {
+        return Err("the gzip body is malformed");
+    }
+    let flags = data[3];
+    let mut at = 10usize;
+    if flags & 0x04 != 0 {
+        let extra = data.get(at..at + 2).ok_or("the gzip body is malformed")?;
+        at += 2 + usize::from(u16::from_le_bytes([extra[0], extra[1]]));
+    }
+    if flags & 0x08 != 0 {
+        at = data[at..].iter().position(|&b| b == 0).map(|p| at + p + 1).ok_or("the gzip body is malformed")?;
+    }
+    if flags & 0x10 != 0 {
+        at = data[at..].iter().position(|&b| b == 0).map(|p| at + p + 1).ok_or("the gzip body is malformed")?;
+    }
+    if flags & 0x02 != 0 {
+        at += 2;
+    }
+    if at > data.len() - 8 {
+        return Err("the gzip body is malformed");
+    }
+    let trailer = &data[data.len() - 8..];
+    let expected_crc = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+    let expected_size = u32::from_le_bytes([trailer[4], trailer[5], trailer[6], trailer[7]]);
+    let out = miniz_oxide::inflate::decompress_to_vec_with_limit(&data[at..data.len() - 8], MAX_RESPONSE)
+        .map_err(|_| "the gzip body could not be decompressed")?;
+    if out.len() as u32 != expected_size || crc32(&out) != expected_crc {
+        return Err("the gzip body failed its checksum");
+    }
+    Ok(out)
+}
+
+#[cfg(any(feature = "http-compression", test))]
+fn inflate(data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    // HTTP's `deflate` is officially zlib-wrapped but many servers send a raw
+    // deflate stream; accept both, choosing by the zlib header check bits.
+    let zlib = data.len() >= 2
+        && data[0] & 0x0f == 8
+        && (u16::from(data[0]) << 8 | u16::from(data[1])) % 31 == 0;
+    let result = if zlib {
+        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, MAX_RESPONSE)
+    } else {
+        miniz_oxide::inflate::decompress_to_vec_with_limit(data, MAX_RESPONSE)
+    };
+    result.map_err(|_| "the deflate body could not be decompressed")
+}
+
+/// Applies a response's `Content-Encoding` to its body. Unknown codings are an
+/// error rather than being displayed as binary garbage. The decompressed size
+/// is bounded by [`MAX_RESPONSE`], so a compression bomb is rejected.
+pub fn decode_body(headers: &[(String, String)], body: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    let Some(encoding) = header_of(headers, "content-encoding") else { return Ok(body) };
+    #[cfg(any(feature = "http-compression", test))]
+    let mut data = body;
+    #[cfg(not(any(feature = "http-compression", test)))]
+    let data = body;
+    if encoding.trim().eq_ignore_ascii_case("identity") || encoding.trim().is_empty() {
+        return Ok(data);
+    }
+    let codings: Vec<&str> = encoding.split(',').map(str::trim).filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity")).collect();
+    for coding in codings.iter().rev() {
+        if data.is_empty() {
+            return Ok(data);
+        }
+        #[cfg(any(feature = "http-compression", test))]
+        {
+            if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+                data = gunzip(&data)?;
+                continue;
+            }
+            if coding.eq_ignore_ascii_case("deflate") {
+                data = inflate(&data)?;
+                continue;
+            }
+            return Err("the response uses an unsupported content encoding");
+        }
+        #[cfg(not(any(feature = "http-compression", test)))]
+        {
+            let _ = coding;
+            return Err("this build cannot decode a compressed response");
+        }
+    }
+    Ok(data)
+}
+
+// ------------------------------------------------------------------- caching
+
+/// What may be stored for a response, and for how long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CachePolicy {
+    pub store: bool,
+    /// Freshness lifetime in seconds. Zero means every use must revalidate.
+    pub max_age_s: u64,
+    pub has_validator: bool,
+}
+
+/// Applies the browser's conservative caching rules. Shared caches, `Vary`
+/// beyond the request headers this browser controls, authenticated responses,
+/// cookie-bearing requests and `Set-Cookie` responses are not stored.
+pub fn cache_policy(response: &Response, request_had_cookies: bool) -> CachePolicy {
+    let no_store = CachePolicy { store: false, max_age_s: 0, has_validator: false };
+    if response.status != 200 || request_had_cookies {
+        return no_store;
+    }
+    if response.header("set-cookie").is_some() {
+        return no_store;
+    }
+    if let Some(vary) = response.header("vary") {
+        if vary.split(',').map(str::trim).any(|name| !name.is_empty() && !name.eq_ignore_ascii_case("accept-encoding")) {
+            return no_store;
+        }
+    }
+    let etag = response.header("etag").is_some();
+    let last_modified = response.header("last-modified").is_some();
+    let has_validator = etag || last_modified;
+    let mut max_age = 0u64;
+    let mut explicit_ttl = false;
+    if let Some(control) = response.header("cache-control") {
+        for directive in control.split(',') {
+            let directive = directive.trim();
+            let lower = directive.to_ascii_lowercase();
+            if lower == "no-store" || lower == "private" {
+                return no_store;
+            }
+            if lower == "no-cache" {
+                return CachePolicy { store: has_validator, max_age_s: 0, has_validator };
+            }
+            if let Some(value) = lower.strip_prefix("max-age=") {
+                max_age = value.trim().trim_matches('"').parse().unwrap_or(0);
+                explicit_ttl = true;
+            } else if lower == "immutable" && !explicit_ttl {
+                max_age = 365 * 24 * 60 * 60;
+                explicit_ttl = true;
+            }
+        }
+    }
+    if !explicit_ttl && !has_validator {
+        // Without freshness information the entry could never be used, so do
+        // not spend memory on it.
+        return no_store;
+    }
+    CachePolicy { store: true, max_age_s: max_age, has_validator }
 }
 
 /// A cookie jar scoped by host (no path or expiry logic beyond deletion).
@@ -256,6 +517,7 @@ mod tests {
         let response = parse_response(raw, false).expect("parse").expect("complete");
         assert_eq!((response.status, response.body.as_slice()), (200, &b"hello"[..]));
         assert_eq!(response.set_cookies().collect::<Vec<_>>(), ["a=b"]);
+        assert!(response.keep_alive());
     }
 
     #[test]
@@ -265,12 +527,18 @@ mod tests {
         assert_eq!(response.body, b"Wikipedia");
         assert_eq!(parse_response(&raw[..raw.len() - 4], false), Ok(None));
         assert!(parse_response(&raw[..raw.len() - 4], true).is_err());
+        // Chunk data that looks like a terminator must not complete early.
+        let tricky = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n0\r\n\r\n\r\n0\r\n\r\n";
+        let response = parse_response(tricky, false).expect("parse").expect("complete");
+        assert_eq!(response.body, b"0\r\n\r\n");
     }
 
     #[test]
     fn oversized_chunk_length_is_rejected_without_overflow() {
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nx";
-        assert_eq!(parse_response(raw, false), Ok(None));
+        // A chunk larger than the accepted response can never become valid, so
+        // it is rejected as soon as its size line is complete.
+        assert!(parse_response(raw, false).is_err());
         assert!(parse_response(raw, true).is_err());
     }
 
@@ -285,16 +553,22 @@ mod tests {
         assert!(parse_response(short, true).is_err());
         let redirect = parse_response(b"HTTP/1.1 302 Found\r\nLocation: /x\r\nContent-Length: 0\r\n\r\n", false).expect("p").expect("c");
         assert!(redirect.is_redirect());
+        // A close-delimited body can never be reused.
+        assert!(!parse_response(raw, true).expect("p").expect("c").keep_alive());
     }
 
     #[test]
     fn request_shape() {
         let url = Url::parse("http://h:81/p?q=1").expect("url");
-        let get = String::from_utf8(build_request(&url, "a=b", None)).expect("text");
+        let get = String::from_utf8(build_request(&url, "a=b", None, Validators::default())).expect("text");
         assert!(get.starts_with("GET /p?q=1 HTTP/1.1\r\nHost: h:81\r\n"));
         assert!(get.contains("Cookie: a=b\r\n") && get.ends_with("\r\n\r\n"));
-        let post = build_request(&url, "", Some(("application/x-www-form-urlencoded", b"x=1")));
+        assert!(get.contains("Connection: keep-alive") && get.contains("Accept-Encoding: gzip, deflate"));
+        let post = build_request(&url, "", Some(("application/x-www-form-urlencoded", b"x=1")), Validators::default());
         assert!(post.starts_with(b"POST /p?q=1") && post.ends_with(b"\r\n\r\nx=1"));
+        let conditional = String::from_utf8(build_request(&url, "", None, Validators { etag: Some("\"v1\""), last_modified: None }))
+            .expect("text");
+        assert!(conditional.contains("If-None-Match: \"v1\""));
     }
 
     #[test]
@@ -346,5 +620,62 @@ mod tests {
         assert_eq!(jar.header_for("evil.com"), "x=1");
         jar.store("www.example.com", "id=; Domain=example.com; Max-Age=0");
         assert_eq!(jar.header_for("www.example.com"), "theme=dark");
+    }
+
+    fn gzip_of(text: &[u8]) -> Vec<u8> {
+        let deflated = miniz_oxide::deflate::compress_to_vec(text, 6);
+        let mut out = alloc::vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+        out.extend_from_slice(&deflated);
+        out.extend_from_slice(&crc32(text).to_le_bytes());
+        out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn gzip_and_deflate_round_trip_and_reject_corruption() {
+        let text = b"<html><body>compressed page</body></html>";
+        let gz = gzip_of(text);
+        let headers = alloc::vec![(String::from("content-encoding"), String::from("gzip"))];
+        assert_eq!(decode_body(&headers, gz.clone()).expect("gzip"), text);
+        let mut corrupt = gz.clone();
+        let at = corrupt.len() - 3;
+        corrupt[at] ^= 0xff;
+        assert!(decode_body(&headers, corrupt).is_err());
+        let deflated = miniz_oxide::deflate::compress_to_vec(text, 6);
+        let headers = alloc::vec![(String::from("content-encoding"), String::from("deflate"))];
+        assert_eq!(decode_body(&headers, deflated).expect("deflate"), text);
+        let unknown = alloc::vec![(String::from("content-encoding"), String::from("br"))];
+        assert!(decode_body(&unknown, text.to_vec()).is_err());
+        // A compression bomb is bounded by MAX_RESPONSE.
+        let zeros = alloc::vec![0u8; MAX_RESPONSE + 1];
+        let bomb = gzip_of(&zeros);
+        assert!(decode_body(&deflate_headers("gzip"), bomb).is_err());
+    }
+
+    fn deflate_headers(coding: &str) -> Vec<(String, String)> {
+        alloc::vec![(String::from("content-encoding"), String::from(coding))]
+    }
+
+    #[test]
+    fn cache_policy_is_conservative() {
+        let response = |status: u16, headers: &[(&str, &str)]| Response {
+            status,
+            headers: headers.iter().map(|(k, v)| (String::from(*k), String::from(*v))).collect(),
+            body: Vec::new(),
+            version: (1, 1),
+        };
+        assert_eq!(cache_policy(&response(200, &[("cache-control", "max-age=60")]), false), CachePolicy { store: true, max_age_s: 60, has_validator: false });
+        assert_eq!(cache_policy(&response(200, &[("cache-control", "no-store")]), false).store, false);
+        assert_eq!(cache_policy(&response(200, &[("cache-control", "private, max-age=60")]), false).store, false);
+        assert_eq!(cache_policy(&response(200, &[("cache-control", "max-age=60")]), true).store, false);
+        assert_eq!(cache_policy(&response(200, &[("set-cookie", "a=b")]), false).store, false);
+        assert_eq!(cache_policy(&response(200, &[("vary", "Cookie")]), false).store, false);
+        // A validator alone is useful: every use revalidates.
+        let policy = cache_policy(&response(200, &[("etag", "\"x\""), ("cache-control", "no-cache")]), false);
+        assert_eq!(policy, CachePolicy { store: true, max_age_s: 0, has_validator: true });
+        // No freshness and no validator is not storable.
+        assert_eq!(cache_policy(&response(200, &[]), false).store, false);
+        assert_eq!(cache_policy(&response(404, &[("cache-control", "max-age=60")]), false).store, false);
+        assert_eq!(cache_policy(&response(200, &[("cache-control", "immutable, max-age=31536000")]), false).max_age_s, 31_536_000);
     }
 }

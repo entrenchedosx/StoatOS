@@ -175,25 +175,37 @@ pub struct Connection {
     tls: Option<Tls>,
 }
 
+/// Resolves `host` to an IPv4 address through the kernel resolver, or parses
+/// a literal address. The caller can cache the result: the system call blocks
+/// for as long as the resolver's own retry schedule allows.
+pub fn resolve(host: &str) -> Result<[u8; 4], String> {
+    if let Some(address) = parse_ipv4(host) {
+        return Ok(address);
+    }
+    let mut out = [0u8; 4];
+    let result = sys(RESOLVE, host.as_ptr() as usize, host.len(), out.as_mut_ptr() as usize, 0);
+    if result < 0 {
+        Err(if result == -2 || result == -22 {
+            format!("the address {host} could not be found")
+        } else {
+            format!("name lookup for {host} failed: {}", describe(result))
+        })
+    } else {
+        Ok(out)
+    }
+}
+
 impl Connection {
     /// Resolves `host` and starts a non-blocking connection. `secure` selects TLS,
     /// which needs `context`.
     pub fn begin(host: &str, port: u16, secure: Option<&TlsContext>) -> Result<Connection, String> {
-        let address = match parse_ipv4(host) {
-            Some(address) => address,
-            None => {
-                let mut out = [0u8; 4];
-                let result = sys(RESOLVE, host.as_ptr() as usize, host.len(), out.as_mut_ptr() as usize, 0);
-                if result < 0 {
-                    return Err(if result == -2 || result == -22 {
-                        format!("the address {host} could not be found")
-                    } else {
-                        format!("name lookup for {host} failed: {}", describe(result))
-                    });
-                }
-                out
-            }
-        };
+        let address = resolve(host)?;
+        Connection::begin_resolved(host, port, secure, address)
+    }
+
+    /// Starts a non-blocking connection to an address that is already known.
+    /// `host` is still the TLS server name, so verification is unchanged.
+    pub fn begin_resolved(host: &str, port: u16, secure: Option<&TlsContext>, address: [u8; 4]) -> Result<Connection, String> {
         let tls = match secure {
             Some(context) => Some(Tls::new(context.config.clone(), host)?),
             None => None,

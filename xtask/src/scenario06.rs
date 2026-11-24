@@ -15,7 +15,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,11 @@ use crate::smoke::{Guest, Report};
 use crate::util::Result;
 
 const PORT: u16 = 8081;
+/// Keep-alive benchmark origin. Started only for the `TIGER_BROWSER_PERF` run so
+/// the acceptance scenario's single-request fixture is unchanged.
+const PERF_PORT: u16 = 8082;
+const PERF_SHEETS: usize = 6;
+const PERF_SHEET_DELAY_MS: u64 = 200;
 /// The Browser is the seventh desktop icon: column x = 18, first cell at y = 42, pitch 94.
 const ICON: (i32, i32) = (66, 42 + 6 * 94 + 30);
 
@@ -272,8 +277,12 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let seen = serve(stop.clone())?;
     serve_tls(&stop, &seen)?;
+    let perf = if std::env::var_os("TIGER_BROWSER_PERF").is_some() { Some(serve_perf(stop.clone())?) } else { None };
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
-    let result = scenario(&mut d, &seen);
+    let result = match perf {
+        Some(perf) => perf_scenario(&mut d, &seen, &perf),
+        None => scenario(&mut d, &seen),
+    };
     stop.store(true, Ordering::Relaxed);
     result
 }
@@ -499,6 +508,261 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------- performance run
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    (haystack.len() >= needle.len()).then(|| haystack.windows(needle.len()).position(|window| window == needle)).flatten()
+}
+
+fn perf_sheet(index: usize) -> String {
+    let mut css = String::new();
+    for rule in 0..80 {
+        let class = (index * 80 + rule) % 240;
+        css.push_str(&format!(".c{class}{{color:#{:06x};margin:{}px 1px;padding:1px 2px}}\n", (class * 7919) % 0xffffff, class % 5));
+    }
+    css.push_str(&format!("section h2{{border-bottom:{}px solid #cccccc}}p{{line-height:1.4}}\n", index % 3 + 1));
+    css
+}
+
+fn perf_page() -> String {
+    let mut page = String::from(
+        "<html><head><title>Turbo Fixture</title><link rel=stylesheet href=/s1.css><link rel=stylesheet href=/s2.css>\
+         <link rel=stylesheet href=/s3.css><link rel=stylesheet href=/s4.css><link rel=stylesheet href=/s5.css>\
+         <link rel=stylesheet href=/s6.css><style>body{margin:0;background:#fff;font-family:sans-serif}section{padding:2px 10px}</style>\
+         </head><body><h1>Parallel fixture</h1>",
+    );
+    for i in 0..120 {
+        page.push_str(&format!(
+            "<section class=\"c{}\"><h2>Section {i}</h2><p>Paragraph {i} with <a href=\"/next\">a link</a> and <b>bold</b> text.</p></section>",
+            i % 240
+        ));
+    }
+    page.push_str("</body></html>");
+    page
+}
+
+fn perf_route(path: &str) -> (u16, &'static str, String, Option<&'static str>) {
+    if path == "/perf.html" {
+        return (200, "text/html", perf_page(), Some("Cache-Control: public, max-age=30\r\nETag: \"perf-page-1\"\r\n"));
+    }
+    if let Some(number) = path.strip_prefix("/s").and_then(|rest| rest.strip_suffix(".css")) {
+        if let Ok(index) = number.parse::<usize>() {
+            if (1..=PERF_SHEETS).contains(&index) {
+                return (
+                    200,
+                    "text/css",
+                    perf_sheet(index - 1),
+                    Some("Cache-Control: public, max-age=60\r\nETag: \"perf-css-1\"\r\n"),
+                );
+            }
+        }
+    }
+    (404, "text/html", String::from("<html><body>missing</body></html>"), None)
+}
+
+/// A keep-alive origin with deliberately delayed stylesheets. It logs every
+/// request with connection id and arrival time, so the harness can prove that
+/// the six stylesheets were fetched at once and that a socket was reused.
+fn serve_perf(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
+    let listener = TcpListener::bind(("127.0.0.1", PERF_PORT)).map_err(|e| format!("cannot bind 127.0.0.1:{PERF_PORT}: {e}"))?;
+    listener.set_nonblocking(true)?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let id = connections.fetch_add(1, Ordering::Relaxed) + 1;
+                    let log = log.clone();
+                    std::thread::spawn(move || {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut buffer: Vec<u8> = Vec::new();
+                        loop {
+                            let mut chunk = [0u8; 2048];
+                            match stream.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                                Err(_) => break,
+                            }
+                            let Some(head_end) = find_bytes(&buffer, b"\r\n\r\n") else { continue };
+                            let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+                            buffer.drain(..head_end + 4);
+                            let path = head.lines().next().and_then(|line| line.split(' ').nth(1)).unwrap_or("/").to_string();
+                            let close = head.to_ascii_lowercase().contains("connection: close");
+                            log.lock().expect("perf log").push(format!(
+                                "conn{id} t={} {path}",
+                                started.elapsed().as_millis()
+                            ));
+                            if path.starts_with("/s") && path.ends_with(".css") {
+                                std::thread::sleep(Duration::from_millis(PERF_SHEET_DELAY_MS));
+                            }
+                            let (status, kind, body, cache) = perf_route(&path);
+                            let mut response = format!(
+                                "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: {}\r\n",
+                                body.len(),
+                                if close { "close" } else { "keep-alive" }
+                            );
+                            if let Some(cache) = cache {
+                                response.push_str(cache);
+                            }
+                            response.push_str("\r\n");
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.write_all(body.as_bytes());
+                            let _ = stream.flush();
+                            if close {
+                                break;
+                            }
+                        }
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(seen)
+}
+
+fn wait_for_any(d: &mut Driver<'_>, from: usize, needles: &[&str], timeout: Duration) -> Option<String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let log = d.guest.log();
+        if from <= log.len() {
+            if let Some(hit) = needles.iter().find(|needle| log[from..].contains(**needle)) {
+                return Some((*hit).to_string());
+            }
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Reproducible speed benchmark: six render-blocking stylesheets behind one
+/// keep-alive origin, a warm navigation from the cache, then real websites.
+/// Run with `TIGER_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024`.
+fn perf_scenario(d: &mut Driver<'_>, _seen: &Arc<Mutex<Vec<String>>>, perf: &Arc<Mutex<Vec<String>>>) -> Result<()> {
+    std::thread::sleep(Duration::from_millis(1500));
+    let mark = d.mark();
+    d.double_click_at(ICON)?;
+    d.expect("performance: the browser launches from its icon", mark, "Browser running in Ring 3");
+    d.expect("performance: the start page is ready", mark, "browser: loaded about:home");
+    let window = browser_window(d);
+    d.report.check("performance: the browser has a window", window.is_some(), "");
+    if window.is_none() {
+        return Ok(());
+    }
+    std::thread::sleep(Duration::from_millis(800));
+
+    let url = format!("10.0.2.2:{PERF_PORT}/perf.html");
+    let mark = d.mark();
+    let started = Instant::now();
+    chord(d, "ctrl", "l")?;
+    d.type_line(&url)?;
+    let settled = d.guest.wait_after(mark, "browser: settle", Duration::from_secs(60)).is_ok()
+        && d.guest.wait_after(mark, "pending=0", Duration::from_secs(60)).is_ok();
+    let cold_ms = started.elapsed().as_millis();
+    d.report.check("performance: page and six stylesheets reach a final layout", settled, format!("{cold_ms} ms"));
+
+    let requests = perf.lock().expect("perf log").clone();
+    let starts: Vec<u128> = requests
+        .iter()
+        .filter(|entry| entry.contains(".css"))
+        .filter_map(|entry| entry.split("t=").nth(1)?.split(' ').next()?.parse().ok())
+        .collect();
+    let spread = starts.iter().max().zip(starts.iter().min()).map_or(u128::MAX, |(max, min)| max - min);
+    let mut per_connection: Vec<(String, usize)> = Vec::new();
+    for entry in &requests {
+        let id = entry.split(' ').next().unwrap_or("").to_string();
+        match per_connection.iter_mut().find(|(key, _)| *key == id) {
+            Some((_, count)) => *count += 1,
+            None => per_connection.push((id, 1)),
+        }
+    }
+    let most_requests = per_connection.iter().map(|(_, count)| *count).max().unwrap_or(0);
+    println!(
+        "PERF cold_ms={cold_ms} stylesheet_requests={} start_spread_ms={spread} connections={} max_requests_on_one_connection={most_requests}",
+        starts.len(),
+        per_connection.len()
+    );
+    d.report.check(
+        "performance: all six stylesheets are fetched concurrently",
+        starts.len() == PERF_SHEETS && spread <= u128::from(PERF_SHEET_DELAY_MS + 100),
+        format!("{} requests spread over {spread} ms", starts.len()),
+    );
+    d.report.check(
+        "performance: an HTTP connection is reused for a second request",
+        most_requests >= 2,
+        format!("at most {most_requests} requests on one connection"),
+    );
+
+    let requests_before = requests.len();
+    let mark = d.mark();
+    let started = Instant::now();
+    chord(d, "ctrl", "l")?;
+    d.type_line(&url)?;
+    let warm_settled = d.guest.wait_after(mark, "pending=0", Duration::from_secs(60)).is_ok();
+    let warm_ms = started.elapsed().as_millis();
+    let log = d.guest.log();
+    let cache_hits = log[mark..].matches("browser: cache hit").count();
+    let requests_after = perf.lock().expect("perf log").len();
+    println!("PERF warm_ms={warm_ms} cache_hits={cache_hits} new_requests={}", requests_after - requests_before);
+    d.report.check(
+        "performance: a warm navigation is served from the cache",
+        warm_settled && cache_hits >= 1 + PERF_SHEETS && requests_after == requests_before,
+        format!("{warm_ms} ms, {cache_hits} cache hits, {} new requests", requests_after - requests_before),
+    );
+
+    for (name, url) in [
+        ("wikipedia", "https://en.wikipedia.org/wiki/Web_browser"),
+        ("github", "https://github.com/"),
+    ] {
+        let mark = d.mark();
+        let started = Instant::now();
+        chord(d, "ctrl", "l")?;
+        d.type_line(url)?;
+        let hit = wait_for_any(d, mark, &["browser: timing https://", "browser: failed https://"], Duration::from_secs(180));
+        let fetch_ms = started.elapsed().as_millis();
+        // Fetch completion is not first visible content: the parser, cascade
+        // and layout still run. Wait for the render or settle line that follows
+        // the timing line, so the reported number is a page-load time rather
+        // than a network-only time.
+        let log = d.guest.log();
+        let timing_at = log[mark..].find("browser: timing").map(|at| mark + at);
+        let visible = timing_at.is_some_and(|at| {
+            wait_for_any(d, at, &["browser: render", "browser: settle"], Duration::from_secs(30)).is_some()
+        });
+        let elapsed = started.elapsed().as_millis();
+        // Let the rest of the timing line reach the serial log before the run
+        // ends; otherwise the evidence is cut at the point the harness noticed
+        // the first bytes of the line.
+        std::thread::sleep(Duration::from_millis(800));
+        let log = d.guest.log();
+        let detail = log[mark..]
+            .lines()
+            .find(|line| line.contains("browser: timing https://") || line.contains("browser: failed https://"))
+            .unwrap_or("no result")
+            .trim()
+            .to_string();
+        println!("PERF {name}_ms={elapsed} fetch_ms={fetch_ms} visible={} {detail}", u8::from(visible));
+        d.report.check(
+            &format!("performance: {name} finishes inside the 180 s cap"),
+            hit.is_some(),
+            format!("fetch {fetch_ms} ms"),
+        );
+        d.report.check(
+            &format!("performance: {name} reaches a first render"),
+            visible,
+            format!("{elapsed} ms from navigation start"),
+        );
+    }
+    Ok(())
+}
+
 /// After a full power cycle the profile written to the persistent disk is read back.
 pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
@@ -511,6 +775,10 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let mark = d.mark();
     d.double_click_at(ICON)?;
     d.expect("after a reboot the browser still launches from its icon", mark, "Browser running in Ring 3");
+    if std::env::var_os("TIGER_BROWSER_PERF").is_some() {
+        d.expect("the profile was read after the power cycle", mark, "browser: profile:");
+        return Ok(());
+    }
     d.expect("the bookmark and history survived the power cycle", mark, "browser: profile: 1 bookmark");
     std::thread::sleep(Duration::from_millis(1200));
     d.shot("b14-after-reboot")?;

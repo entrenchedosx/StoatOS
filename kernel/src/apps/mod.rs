@@ -6,6 +6,11 @@
 //! trusted secondary applications awaiting migration.
 
 pub mod about;
+/// The in-kernel browser exists only for the `legacy-desktop` fallback. The
+/// product desktop always launches the Ring 3 `tiger-browser`, so compiling
+/// this engine into the product kernel wasted boot-ELF space and pushed the
+/// 128 MiB Limine payload over its budget.
+#[cfg(feature = "legacy-desktop")]
 pub mod browser;
 pub mod calculator;
 pub mod code_host;
@@ -271,7 +276,18 @@ impl AppKind {
             Self::Settings => Box::new(settings::SettingsApp::new()),
             Self::About => Box::new(about::About::new()),
             Self::Status => Box::new(status::Status::new()),
-            Self::Browser => Box::new(browser::Browser::new(arg)),
+            Self::Browser => {
+                #[cfg(feature = "legacy-desktop")]
+                {
+                    Box::new(browser::Browser::new(arg))
+                }
+                #[cfg(not(feature = "legacy-desktop"))]
+                {
+                    // `Wm::open` launches the Ring 3 executable instead of
+                    // calling this fallback in a product build.
+                    unreachable!("the product launches tiger-browser in Ring 3")
+                }
+            }
             Self::Installer => Box::new(installer::Installer::new(arg)),
             Self::Calculator => Box::new(calculator::Calculator::new(arg)),
             Self::Help => Box::new(help::Help::new(arg)),

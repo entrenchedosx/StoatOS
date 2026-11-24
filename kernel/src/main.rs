@@ -16,6 +16,9 @@ mod apps;
 mod arch;
 mod audio;
 mod boot;
+/// Network shim for the shared browser engine; only the legacy in-kernel
+/// browser compiles it. Ring 3 has its own implementation.
+#[cfg(feature = "legacy-desktop")]
 mod browser_net;
 mod clipboard;
 fn clip_set(text: &str) {

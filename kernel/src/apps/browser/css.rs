@@ -1,6 +1,7 @@
 //! CSS: stylesheet parsing, selector matching, the cascade and computed styles
 //! for the properties the layout engine understands.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -324,7 +325,7 @@ fn parse_selector(text: &str) -> Option<Selector> {
     if parts.is_empty() { None } else { Some(Selector { parts, specificity }) }
 }
 
-fn matches_compound(doc: &Document, node: usize, c: &Compound) -> bool {
+fn matches_compound(doc: &Document, node: usize, c: &Compound, cached_classes: Option<&[&str]>) -> bool {
     let Some(tag) = doc.tag(node) else { return false };
     if c.tag.as_deref().is_some_and(|t| t != tag) {
         return false;
@@ -333,8 +334,13 @@ fn matches_compound(doc: &Document, node: usize, c: &Compound) -> bool {
         return false;
     }
     if !c.classes.is_empty() {
-        let list = doc.attr(node, "class").unwrap_or("");
-        if !c.classes.iter().all(|class| list.split_whitespace().any(|have| have == class)) {
+        let matches = if let Some(list) = cached_classes {
+            c.classes.iter().all(|class| list.contains(&class.as_str()))
+        } else {
+            let list = doc.attr(node, "class").unwrap_or("");
+            c.classes.iter().all(|class| list.split_whitespace().any(|have| have == class))
+        };
+        if !matches {
             return false;
         }
     }
@@ -357,11 +363,11 @@ fn matches_compound(doc: &Document, node: usize, c: &Compound) -> bool {
     let parent = doc.nodes[node].parent;
     if c.first_child || c.last_child {
         let Some(p) = parent else { return false };
-        let siblings: Vec<usize> = doc.nodes[p].children.iter().copied().filter(|&s| doc.tag(s).is_some()).collect();
-        if c.first_child && siblings.first() != Some(&node) {
+        let children = &doc.nodes[p].children;
+        if c.first_child && !children.iter().copied().find(|&s| doc.tag(s).is_some()).is_some_and(|s| s == node) {
             return false;
         }
-        if c.last_child && siblings.last() != Some(&node) {
+        if c.last_child && !children.iter().rev().copied().find(|&s| doc.tag(s).is_some()).is_some_and(|s| s == node) {
             return false;
         }
     }
@@ -378,26 +384,32 @@ fn previous_element(doc: &Document, node: usize) -> Option<usize> {
     siblings[..at].iter().rev().copied().find(|&s| doc.tag(s).is_some())
 }
 
-fn matches_selector(doc: &Document, node: usize, selector: &Selector, budget: &mut u64) -> bool {
-    fn go(doc: &Document, node: usize, parts: &[(Combinator, Compound)], budget: &mut u64) -> bool {
+fn matches_selector(doc: &Document, node: usize, selector: &Selector, budget: &mut u64, node_classes: &[&str]) -> bool {
+    fn go(
+        doc: &Document,
+        node: usize,
+        parts: &[(Combinator, Compound)],
+        budget: &mut u64,
+        cached_classes: Option<&[&str]>,
+    ) -> bool {
         if *budget == 0 {
             return false;
         }
         *budget -= 1;
         let Some(((combinator, compound), before)) = parts.split_last() else { return true };
-        if !matches_compound(doc, node, compound) {
+        if !matches_compound(doc, node, compound, cached_classes) {
             return false;
         }
         if before.is_empty() {
             return true;
         }
         match combinator {
-            Combinator::Child => doc.nodes[node].parent.is_some_and(|p| go(doc, p, before, budget)),
-            Combinator::Adjacent => previous_element(doc, node).is_some_and(|p| go(doc, p, before, budget)),
+            Combinator::Child => doc.nodes[node].parent.is_some_and(|p| go(doc, p, before, budget, None)),
+            Combinator::Adjacent => previous_element(doc, node).is_some_and(|p| go(doc, p, before, budget, None)),
             Combinator::Descendant => {
                 let mut ancestor = doc.nodes[node].parent;
                 while let Some(a) = ancestor {
-                    if go(doc, a, before, budget) {
+                    if go(doc, a, before, budget, None) {
                         return true;
                     }
                     ancestor = doc.nodes[a].parent;
@@ -406,7 +418,7 @@ fn matches_selector(doc: &Document, node: usize, selector: &Selector, budget: &m
             }
         }
     }
-    go(doc, node, &selector.parts, budget)
+    go(doc, node, &selector.parts, budget, Some(node_classes))
 }
 
 // ----------------------------------------------------------- stylesheet text
@@ -1048,44 +1060,137 @@ button, input, select, textarea { display: inline-block }
 center { text-align: center }
 ";
 
-/// Computes the style of every node. Text nodes take their parent's style.
-pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> Vec<Style> {
-    let ua = parse_stylesheet(USER_AGENT_SHEET, viewport_w);
-    // (specificity, order, declarations) per matching rule, per element.
-    let mut styles: Vec<Style> = Vec::with_capacity(doc.nodes.len());
-    let mut match_budget = MAX_MATCH_STEPS;
-    for index in 0..doc.nodes.len() {
-        let parent_style = doc.nodes[index].parent.map(|p| styles[p].clone());
-        let base = parent_style.as_ref().map_or_else(Style::root, Style::inherit);
-        if matches!(doc.nodes[index].kind, NodeKind::Text(_)) {
-            styles.push(Style { display: Display::Inline, ..base });
-            continue;
-        }
-        let mut style = base;
-        if index == 0 {
-            style.display = Display::Block;
-        }
-        let parent_font = parent_style.as_ref().map_or(16.0, |p| p.font_px);
-        let mut matched: Vec<(u32, usize, usize, &Rule)> = Vec::new();
-        if match_budget > 0 {
-            'sheets: for (sheet_index, rules) in core::iter::once(&ua).chain(author.iter()).enumerate() {
-                for rule in rules {
-                    let mut best: Option<u32> = None;
-                    for selector in &rule.selectors {
-                        if match_budget == 0 {
-                            break 'sheets;
-                        }
-                        if matches_selector(doc, index, selector, &mut match_budget) {
-                            best = Some(best.map_or(selector.specificity, |value: u32| value.max(selector.specificity)));
-                        }
-                    }
-                    if let Some(specificity) = best {
-                        matched.push((specificity, sheet_index * 100_000 + rule.order, sheet_index, rule));
+/// A selector together with the rule and sheet it came from.
+#[derive(Clone, Copy)]
+struct SelectorRef<'a> {
+    selector: &'a Selector,
+    rule: &'a Rule,
+    sheet: usize,
+    order: usize,
+    uid: usize,
+}
+
+/// Selectors bucketed by the most selective part of their rightmost compound.
+/// A node only has to be tested against selectors that could match it, instead
+/// of every rule in every stylesheet (a quadratic cost on real pages).
+struct SelectorIndex<'a> {
+    ids: BTreeMap<&'a str, Vec<SelectorRef<'a>>>,
+    classes: BTreeMap<&'a str, Vec<SelectorRef<'a>>>,
+    tags: BTreeMap<&'a str, Vec<SelectorRef<'a>>>,
+    universal: Vec<SelectorRef<'a>>,
+}
+
+impl<'a> SelectorIndex<'a> {
+    fn build(sheets: impl Iterator<Item = &'a Vec<Rule>>) -> SelectorIndex<'a> {
+        let mut index = SelectorIndex { ids: BTreeMap::new(), classes: BTreeMap::new(), tags: BTreeMap::new(), universal: Vec::new() };
+        let mut uid = 0usize;
+        for (sheet, rules) in sheets.enumerate() {
+            for rule in rules {
+                for selector in &rule.selectors {
+                    let entry = SelectorRef { selector, rule, sheet, order: rule.order, uid };
+                    uid += 1;
+                    let Some((_, compound)) = selector.parts.last() else {
+                        index.universal.push(entry);
+                        continue;
+                    };
+                    // One key is enough: a selector whose rightmost compound has
+                    // an id can only match an element with that id, and so on.
+                    if let Some(id) = compound.id.as_deref() {
+                        index.ids.entry(id).or_default().push(entry);
+                    } else if let Some(class) = compound.classes.first() {
+                        index.classes.entry(class.as_str()).or_default().push(entry);
+                    } else if let Some(tag) = compound.tag.as_deref() {
+                        index.tags.entry(tag).or_default().push(entry);
+                    } else {
+                        index.universal.push(entry);
                     }
                 }
             }
         }
-        matched.sort_by_key(|(specificity, order, _, _)| (*specificity, *order));
+        index
+    }
+
+    fn candidates(&self, doc: &Document, node: usize, out: &mut Vec<SelectorRef<'a>>) {
+        out.clear();
+        out.extend_from_slice(&self.universal);
+        if let Some(tag) = doc.tag(node) {
+            if let Some(list) = self.tags.get(tag) {
+                out.extend_from_slice(list);
+            }
+        }
+        if let Some(id) = doc.attr(node, "id") {
+            if let Some(list) = self.ids.get(id) {
+                out.extend_from_slice(list);
+            }
+        }
+        if let Some(classes) = doc.attr(node, "class") {
+            for class in classes.split_whitespace() {
+                if let Some(list) = self.classes.get(class) {
+                    out.extend_from_slice(list);
+                }
+            }
+        }
+    }
+}
+
+/// Computes the style of every node. Text nodes take their parent's style.
+pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> Vec<Style> {
+    let ua = parse_stylesheet(USER_AGENT_SHEET, viewport_w);
+    let selector_index = SelectorIndex::build(core::iter::once(&ua).chain(author.iter()));
+    let mut candidates: Vec<SelectorRef> = Vec::new();
+    let mut node_classes: Vec<&str> = Vec::new();
+    // (specificity, order, declarations) per matching rule, per element.
+    let mut styles: Vec<Style> = Vec::with_capacity(doc.nodes.len());
+    let mut match_budget = MAX_MATCH_STEPS;
+    for index_node in 0..doc.nodes.len() {
+        let parent_style = doc.nodes[index_node].parent.map(|p| styles[p].clone());
+        let base = parent_style.as_ref().map_or_else(Style::root, Style::inherit);
+        if matches!(doc.nodes[index_node].kind, NodeKind::Text(_)) {
+            styles.push(Style { display: Display::Inline, ..base });
+            continue;
+        }
+        let mut style = base;
+        if index_node == 0 {
+            style.display = Display::Block;
+        }
+        let parent_font = parent_style.as_ref().map_or(16.0, |p| p.font_px);
+        let mut matched: Vec<(u32, usize, &Rule)> = Vec::new();
+        if match_budget > 0 {
+            selector_index.candidates(doc, index_node, &mut candidates);
+            // Splitting the class attribute once per node, rather than once per
+            // candidate rule, removes the hottest allocation-free string scan
+            // in the cascade on class-heavy pages such as Wikipedia.
+            node_classes.clear();
+            if let Some(list) = doc.attr(index_node, "class") {
+                node_classes.extend(list.split_whitespace());
+            }
+            // Candidates are grouped by rule in sheet/order order, so the best
+            // specificity among a rule's matching selectors is applied once.
+            // One sort by the final key also makes duplicate selector uids
+            // adjacent, so dedup still handles a repeated class token.
+            candidates.sort_unstable_by_key(|candidate| (candidate.sheet, candidate.order, candidate.uid));
+            candidates.dedup_by_key(|candidate| candidate.uid);
+            let mut at = 0;
+            while at < candidates.len() && match_budget > 0 {
+                let (sheet, order) = (candidates[at].sheet, candidates[at].order);
+                let rule = candidates[at].rule;
+                let mut best: Option<u32> = None;
+                while at < candidates.len() && candidates[at].sheet == sheet && candidates[at].order == order {
+                    if match_budget == 0 {
+                        break;
+                    }
+                    let candidate = candidates[at];
+                    if matches_selector(doc, index_node, candidate.selector, &mut match_budget, &node_classes) {
+                        best = Some(best.map_or(candidate.selector.specificity, |value: u32| value.max(candidate.selector.specificity)));
+                    }
+                    at += 1;
+                }
+                if let Some(specificity) = best {
+                    matched.push((specificity, sheet * 100_000 + order, rule));
+                }
+            }
+        }
+        matched.sort_by_key(|(specificity, order, _)| (*specificity, *order));
         // font-size first so that `em` in the same rule resolves against it.
         let font_pass = |style: &mut Style, declarations: &[(String, String)]| {
             for (name, value) in declarations.iter().filter(|(n, _)| n == "font-size") {
@@ -1093,14 +1198,14 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
             }
         };
         let mut inline: Vec<(String, String)> = Vec::new();
-        if let Some(text) = doc.attr(index, "style") {
+        if let Some(text) = doc.attr(index_node, "style") {
             inline = parse_declarations(text);
         }
-        for (_, _, _, rule) in &matched {
+        for (_, _, rule) in &matched {
             font_pass(&mut style, &rule.declarations);
         }
         font_pass(&mut style, &inline);
-        for (_, _, _, rule) in &matched {
+        for (_, _, rule) in &matched {
             for (name, value) in rule.declarations.iter().filter(|(n, _)| n != "font-size") {
                 apply(&mut style, name, value, parent_font, viewport_w);
             }
@@ -1109,31 +1214,35 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
             apply(&mut style, name, value, parent_font, viewport_w);
         }
         // Presentational attributes.
-        if doc.tag(index) == Some("font") {
-            if let Some(Some(color)) = doc.attr(index, "color").map(parse_color) {
+        if doc.tag(index_node) == Some("font") {
+            if let Some(Some(color)) = doc.attr(index_node, "color").map(parse_color) {
                 style.color = color.unwrap_or(style.color);
             }
         }
-        if let Some(Some(Some(color))) = doc.attr(index, "bgcolor").map(parse_color) {
+        if let Some(Some(Some(color))) = doc.attr(index_node, "bgcolor").map(parse_color) {
             style.background = Some(color);
         }
-        if let Some(align) = doc.attr(index, "align") {
+        if let Some(align) = doc.attr(index_node, "align") {
             style.align = match align {
                 "center" => TextAlign::Center,
                 "right" => TextAlign::Right,
                 _ => style.align,
             };
         }
-        if doc.tag(index) == Some("table") {
-            if let Some(border) = doc.attr(index, "border").and_then(|b| b.parse::<f32>().ok()) {
+        if doc.tag(index_node) == Some("table") {
+            if let Some(border) = doc.attr(index_node, "border").and_then(|b| b.parse::<f32>().ok()) {
                 style.border_w = [border.min(4.0); 4];
                 style.border_color = Color::hex(0x888888);
             }
         }
-        if doc.attr(index, "hidden").is_some() {
+        if doc.attr(index_node, "hidden").is_some() {
             style.display = Display::None;
         }
         styles.push(style);
+    }
+    let used = MAX_MATCH_STEPS - match_budget;
+    if used > 10_000_000 || match_budget == 0 {
+        crate::log::info!("browser", "css: selector match steps={used} exhausted={}", u8::from(match_budget == 0));
     }
     styles
 }
@@ -1148,6 +1257,27 @@ mod tests {
         let sheet = parse_stylesheet(css, 800.0);
         let styles = compute_styles(&doc, &[sheet], 800.0);
         styles[doc.find_tag(tag).expect("tag")].clone()
+    }
+
+    #[test]
+    fn selector_index_preserves_the_cascade() {
+        let doc = parse(
+            "<html><body><div id=x class='a b'><p class=b data-k=v>one</p><p>two</p></div></body></html>",
+        );
+        let sheet = parse_stylesheet(
+            "div { color:#111111 } .a { color:#222222 } .b { color:#333333 } #x { color:#444444 } \
+             div p:first-child { color:#555555 } [data-k=v] { color:#666666 } p { color:#777777 }",
+            800.0,
+        );
+        let styles = compute_styles(&doc, &[sheet], 800.0);
+        let first_p = doc.find_tag("p").expect("p");
+        let div = doc.find_tag("div").expect("div");
+        // The id rule beats the class rules on the div; the first-child rule
+        // beats the attribute and type rules on the first paragraph.
+        assert_eq!(styles[div].color, Color::hex(0x444444));
+        assert_eq!(styles[first_p].color, Color::hex(0x555555));
+        let all_p: Vec<usize> = (0..doc.nodes.len()).filter(|&i| doc.tag(i) == Some("p")).collect();
+        assert_eq!(styles[all_p[1]].color, Color::hex(0x777777));
     }
 
     #[test]

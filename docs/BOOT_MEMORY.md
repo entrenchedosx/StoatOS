@@ -203,3 +203,26 @@ longer calls `miniz_oxide` itself; the decoder lives in `tiger-vfs`, where it is
   module budget the largest accepted total is about 6038 KiB, so `MODULE_BUDGET_KIB` always binds first.
   The 9285/9345 measurement predates the kernel growth. It was left at 9216: lowering it would need a
   fresh 128 MiB boundary measurement, and the current value cannot admit a non-booting image.
+
+## Phase 46 (TigerBrowser Turbo): 2704 KiB budget, no headroom
+
+Phase 46 re-measured the boundary because the browser and loader changes grew
+both the boot ELF and the initramfs. The final build is a 3302 KiB boot ELF and
+a 2703 KiB product initramfs (payload 6006 KiB). A padded 2768 KiB module
+(payload 6070 KiB) stopped in Limine with `High memory allocator: Out of
+memory` at 128 MiB; the 2704 KiB damaged-member product image (payload 6007 KiB)
+booted. `MODULE_BUDGET_KIB` was therefore **lowered** from 2768 to 2704, and
+`cargo xtask bootlimit --tcg` passed **7/7**: the budget image starts the kernel,
+the 7600 KiB image still fails at 128 MiB and boots at 512 MiB, and the damaged
+product image reaches the desktop.
+
+There is now **zero headroom** in the module budget. Any further initramfs
+growth must be paid for by shrinking the kernel or an application; raising this
+constant would admit an image that does not boot at 128 MiB. The unused
+in-kernel browser is compiled only with the `legacy-desktop` feature; the
+product desktop always launches the Ring 3 `tiger-browser`, so that engine is no
+longer duplicated in the product kernel.
+
+The Phase 22 note about device-dependent NIC/disk fixture margins still applies:
+the 128 MiB product path is the bootlimit image, and a legacy-desktop smoke
+fixture with different devices can be tighter than the budget test.

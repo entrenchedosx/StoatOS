@@ -1,0 +1,162 @@
+# Tiger Browser performance (Phase 46)
+
+Phase 46 measured Tiger Browser end to end and removed the largest avoidable
+costs in the loader, the network path, the cascade and the paint loop. This page
+keeps the method, the raw evidence and the limits of the measurements. It does
+not claim to be a comparison with Firefox, Chromium or Gecko.
+
+## Environment and method
+
+* QEMU TCG, debug profile (the product profile), 1024 MiB guest memory, 128 MiB
+  writable disk, 1280x800 display.
+* Local fixtures are deterministic servers on `10.0.2.2`: six stylesheets each
+  delayed by 200 ms, plus a warm-cache navigation of the same page.
+* Real-site samples use the network at the time of the run. Wall times are from
+  the harness starting to type the URL until the browser logs its first render
+  after the fetch, so they include QMP typing time (roughly 1.2-2 s), the fetch
+  and the first style/layout pass. They are page-load times, not network-only
+  times. The `browser: timing` line reports the guest's own DNS, connect, TLS,
+  TTFB, total and byte counts separately.
+* Three runs were retained. Variance is dominated by outside network
+  throughput, not by parsing or layout; the phase does not hide slow samples.
+* The old 20.72 s GitHub / 7.44 s Wikipedia numbers are the baseline supplied
+  with the Phase 46 request. The old binary was not rebuilt as a control because
+  the timing instrumentation and the perf fixture are part of this change; the
+  before/after table labels that limitation instead of presenting the two sides
+  as a same-session experiment.
+
+## What was actually slow
+
+| Cause | Evidence | Fix |
+| --- | --- | --- |
+| Stylesheets were fetched one at a time | The six-sheet fixture took one 200 ms delay after another; the old loop waited for each sheet before starting the next | Bounded scheduler: up to six sockets in flight, queued remainder, dedup by URL, cancellation on navigation; the page fetch has priority |
+| Every request opened a new TCP connection and sent `Connection: close` | `reused=0` on every resource; a cold TLS handshake costs 250-460 ms under TCG | HTTP/1.1 keep-alive plus an idle pool keyed by scheme/host/port (at most 6 idle, 30 s) and one retry on a fresh socket after a stale pooled write |
+| Repeated DNS lookups | `dns_ms` was paid per navigation/resource | 32-entry DNS cache with a 120 s TTL |
+| HTML was downloaded uncompressed | Requests asked for identity; real pages are highly compressible | `Accept-Encoding: gzip, deflate`; `miniz_oxide` inflate with CRC32/size verification and an 8 MiB decoded cap |
+| No HTTP cache; revisiting downloaded everything again | Warm navigation made a request per resource | In-memory 16 MiB cache (4 MiB/entry), `max-age` freshness, `ETag`/`Last-Modified` conditional requests, 304 reuse, conservative exclusions (cookies, `Set-Cookie`, `private`, `no-store`, unsupported `Vary`), eviction |
+| One full layout per stylesheet | A six-sheet page relaid out repeatedly as each sheet arrived | One initial layout after HTML, then one final layout after the stylesheet batch (or one early layout at a 600 ms deadline) |
+| CSS matched every rule against every node | Wikipedia's 7,670-node page spent 0.7-1.3 s in style calculation | Selectors bucketed by the most selective rightmost compound (id > class > tag > universal); class tokens cached once per node; duplicate candidates removed |
+| Profile written after every response | Disk writes while a page streamed | Dirty flag, 1 s debounce, one forced write per completed page |
+| Full repaint after every network read | The UI thread painted far more often than the display needed | 100 ms progress repaint throttle; a global 256 KiB per-tick receive budget keeps input work bounded |
+| Small TCP receive buffer | 8 KiB socket buffer capped in-flight data | 32 KiB kernel TCP buffer |
+
+## Results
+
+### Real sites, three final samples (wall, including typing)
+
+Wall time from navigation typing to first render:
+
+| Site | Sample 1 | Sample 2 | Sample 3 | Median | Supplied baseline | Median change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Wikipedia (`/wiki/Web_browser`) | 5.436 s | 4.983 s | 4.539 s | **4.983 s** | 7.44 s | **-33.0%** |
+| GitHub (`/`) | 8.579 s | 5.063 s | 4.763 s | **5.063 s** | 20.72 s | **-75.6%** |
+
+Guest fetch time from the same samples (`browser: timing ... total_ms`):
+
+| Site | Sample 1 | Sample 2 | Sample 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| Wikipedia | 4,208 ms | 3,871 ms | 3,522 ms | **3,871 ms** |
+| GitHub | 8,159 ms | 4,854 ms | 4,448 ms | **4,854 ms** |
+
+The fetch lines also show why the wall times vary: GitHub's TTFB was 81-334 ms
+but its 101 KB encoded body took between 1.9 s and 8.2 s to arrive, while DNS
+and the TLS handshake stayed in the same range. That spread is outside network
+throughput through the emulated NIC, not a browser parse regression. The
+largest sample is retained in the table instead of being discarded.
+
+### Compression on real pages
+
+| Page | Wire bytes | Decoded bytes | Ratio |
+| --- | ---: | ---: | ---: |
+| Wikipedia | 77,276 | 417,007 | 5.4x |
+| GitHub | 100,791-101,071 | 537,220-537,697 | 5.3x |
+
+### Local deterministic fixture
+
+The fixture's six stylesheets each answer after 200 ms and the server keeps the
+connection open between requests.
+
+| Measurement | Result |
+| --- | --- |
+| Six stylesheet requests | 6 |
+| Start spread (first to last request) | 31-42 ms |
+| Connections | 6, with at most 2 requests on one connection |
+| Warm navigation | 7 cache hits, **0 new requests** |
+| Warm wall time, median of 3 (includes typing) | 1.437 s |
+| Cold wall time, median of 3 (includes typing) | 2.151 s |
+
+### Engine phases in the guest
+
+The render log separates parse, CSS parse, style and layout. On Wikipedia
+(7,670 nodes, 2,799 layout items) the samples measured:
+
+| Phase | Range |
+| --- | ---: |
+| HTML parse | 56-157 ms |
+| CSS parse | 3-39 ms |
+| Style calculation | 700-1,255 ms |
+| Layout | 121-273 ms |
+
+GitHub's 2,792-node render was 24-52 ms of style and 38-93 ms of layout. The
+class-token cache and single sort in this phase did not produce a
+statistically distinguishable change in Wikipedia's style phase; they are kept
+for their bounded work, not presented as a measured win. The host benchmark
+(`cargo test ... synthetic_document_engine_benchmark -- --nocapture`) parses a
+13,506-node synthetic page with parse 2 ms, CSS 0 ms, style 4 ms and layout
+5 ms natively, which shows how much of the guest cost is TCG and how much is
+selector complexity.
+
+## Boot-memory regression found and fixed
+
+The first final build failed the 128 MiB limit: a padded 2768 KiB module
+(payload 6070 KiB) stopped in Limine with `High memory allocator: Out of
+memory`, while the 2704 KiB product image (payload 6007 KiB) booted. The product
+kernel no longer compiles the legacy in-kernel browser at all; it is behind the
+`legacy-desktop` feature because the product always launches the Ring 3
+`tiger-browser`. `MODULE_BUDGET_KIB` was re-measured down from 2768 to 2704 KiB
+and `cargo xtask bootlimit --tcg` passed **7/7**. There is zero headroom left:
+any initramfs growth must be paid for by shrinking the kernel or an application.
+
+## What is still slow or unimplemented
+
+* **Cold TLS** is 220-482 ms under TCG with the portable RustCrypto provider.
+  It is paid once per host thanks to keep-alive, not once per resource.
+* **CSS on very class-heavy pages** remains the largest CPU phase and is why
+  Wikipedia is 33% faster rather than 50%. There is no incremental style
+  invalidation, ancestor-indexed matching or parallel cascade yet.
+* **No JavaScript and no image decoding**, so a JavaScript-heavy application,
+  an image-heavy page, MDN and YouTube cannot be benchmarked as page loads.
+  YouTube still fails before HTML; a faster failure is not reported as a win.
+* **No HTTP/2, HTTP/3 or Brotli.** HTTP/1.1 keep-alive and gzip/deflate are the
+  supported optimizations.
+* **No persistent disk cache.** The cache is lost when the browser exits.
+* **DNS is still blocking** on a cache miss, and the final request write can
+  sleep while a full socket drains. The rest of the fetch path is non-blocking.
+* CPU and RSS were not sampled by the harness; phase timings and bounded cache
+  sizes are the available resource evidence. No speed claim here relies on an
+  unmeasured CPU number.
+* The browser still loads only the active tab; there is no background tab
+  scheduler.
+
+## Reproducing
+
+```sh
+# Deterministic parallel/reuse/cache checks plus live samples
+TIGER_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024
+
+# Full browser acceptance (59 checks, two boots)
+cargo xtask browser --tcg --mem 1024
+
+# Host engine and HTTP tests (93 tests, including gzip and cache policy)
+cargo test -p tiger-client-apps --lib --offline
+
+# Raw evidence from this phase
+build/turbo-visible.log
+build/turbo-visible1.log
+build/turbo-visible2.log
+build/final-bootlimit5.log
+build/validation/debug-tcg-1024m-browser-disk128m-run*/serial.log
+```
+
+The perf mode is opt-in (`TIGER_BROWSER_PERF=1`); the normal acceptance run
+keeps its original fixtures and checks.

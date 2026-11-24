@@ -13,8 +13,17 @@ pub enum Recv {
 
 pub struct Connection;
 
+pub fn resolve(_host: &str) -> Result<[u8; 4], String> {
+    Err(String::from("networking is only available to the isolated Browser process"))
+}
+
 impl Connection {
+    #[allow(dead_code)] // kept in step with the Ring 3 networking API
     pub fn begin(_host: &str, _port: u16, _secure: Option<&TlsContext>) -> Result<Connection, String> {
+        Err(String::from("networking is only available to the isolated Browser process"))
+    }
+
+    pub fn begin_resolved(_host: &str, _port: u16, _secure: Option<&TlsContext>, _address: [u8; 4]) -> Result<Connection, String> {
         Err(String::from("networking is only available to the isolated Browser process"))
     }
 

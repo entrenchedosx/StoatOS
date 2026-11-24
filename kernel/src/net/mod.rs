@@ -31,7 +31,12 @@ use crate::sync::Once;
 use tiger_protocol::abi::errno::*;
 
 const MAX_SOCKETS: usize = 32;
-const TCP_BUFFER: usize = 8 * 1024;
+// Per-direction TCP socket buffer, and therefore the advertised receive
+// window. 8 KiB capped a single stream at roughly 8 KiB per round trip, which
+// made a real page's HTML crawl even when the link was fast. 32 KiB is a 4x
+// larger window at a modest per-socket cost; sockets are allocated only when
+// an application creates one.
+const TCP_BUFFER: usize = 32 * 1024;
 /// Listening sockets owned by one listener, and therefore the number of
 /// connections that can finish their handshake before the application calls
 /// `accept`. smoltcp completes one handshake per listening socket, so the
