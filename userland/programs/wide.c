@@ -164,6 +164,11 @@ int main(void)
     one_char = 1;
     check(mbrtowc(&one_char, "", 1, &nul_state) == 0 && one_char == 0, "mbrtowc-nul");
 
+    check(btowc('A') == L'A' && btowc(0x7f) == 0x7f, "btowc-ascii");
+    check(btowc(0x80) == WEOF && btowc(0xff) == WEOF, "btowc-incomplete-sequence");
+    check(btowc(EOF) == WEOF, "btowc-eof");
+    check(wctob(L'A') == 'A' && wctob(0xe9) == EOF && wctob(WEOF) == EOF, "wctob");
+
     mbstate_t length_state = {0};
     check(mbrlen("\xf0", 1, &length_state) == -2, "mbrlen-incomplete");
     mbstate_t complete_state = {0};

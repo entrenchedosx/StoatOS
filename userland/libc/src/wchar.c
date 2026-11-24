@@ -228,12 +228,15 @@ int wcswidth(const wchar_t *s, size_t n)
 
 wint_t btowc(int c)
 {
-    return c == EOF ? WEOF : (wint_t)(unsigned char)c;
+    /* In UTF-8 only the ASCII range is a complete single-byte character.
+     * A lone continuation or lead byte is an incomplete sequence, not
+     * U+0080..U+00FF. */
+    return c == EOF || c < 0 || c > 0x7f ? WEOF : (wint_t)c;
 }
 
 int wctob(wint_t c)
 {
-    return c < 0x80 ? (int)c : EOF;
+    return c == WEOF || c > 0x7f ? EOF : (int)c;
 }
 
 int mbsinit(const mbstate_t *ps)
