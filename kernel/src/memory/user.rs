@@ -1306,15 +1306,15 @@ impl AddressSpace {
             }
         }
         if prot.execute {
-            // `mmap` refuses PROT_EXEC for shared-memory objects; allowing a
-            // later mprotect to add it would let a peer-writable page become
-            // executable and bypass that mapping policy.
+            // `mmap` refuses PROT_EXEC for shared-memory objects and for shared
+            // regular-file mappings; allowing a later mprotect to add it would
+            // let a peer-writable page become executable and bypass W^X.
             let mut addr = start;
             while addr < end {
                 let Some(index) = self.vma_index(addr) else { return Err("range is not mapped") };
                 let vma = self.vmas[index];
-                if matches!(vma.kind, VmaKind::Shared { .. }) {
-                    return Err("shared memory cannot be executable");
+                if matches!(vma.kind, VmaKind::Shared { .. } | VmaKind::SharedFile { .. }) {
+                    return Err("shared mapping cannot be executable");
                 }
                 addr = vma.end.min(end);
             }

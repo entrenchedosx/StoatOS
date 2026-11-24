@@ -2654,6 +2654,14 @@ fn mmap_call(s: &mut Scheduler, task: usize, leader: usize, args: [u64; 6]) -> R
         // A writable shared mapping needs a writable description; a read-only
         // shared mapping is valid. Regular-file MAP_SHARED is coherent with
         // read/write through the page cache and persistent after MSYNC/FSYNC.
+        //
+        // Executable shared-file mappings are refused for the same reason as
+        // executable shared-memory objects: another mapping can write the same
+        // page-cache frame, so the page would be writable and executable at
+        // once even though this VMA alone is read-execute.
+        if prot.execute {
+            return Err(EACCES);
+        }
         if prot.write && !description.writable() {
             return Err(EACCES);
         }

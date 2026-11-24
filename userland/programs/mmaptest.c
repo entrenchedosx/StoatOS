@@ -101,6 +101,22 @@ int main(void)
     shared[0] = 0x5A;
     CHECK(shared[0] == 0x5A);
     CHECK(munmap(shared, PAGE) == 0);
+
+    /* A shared file mapping is backed by page-cache frames that any other
+     * mapping can write. It must not become executable, either directly or by
+     * mprotect, or the same physical page would be writable and executable. */
+    int shared_file_fd = open("/tmp/mmaptest-shared", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(shared_file_fd >= 0);
+    char file_page[PAGE] = {0};
+    CHECK(write(shared_file_fd, file_page, sizeof file_page) == (ssize_t)sizeof file_page);
+    unsigned char *shared_file = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, shared_file_fd, 0);
+    CHECK(shared_file != MAP_FAILED && shared_file[0] == 0);
+    CHECK(mprotect(shared_file, PAGE, PROT_READ | PROT_EXEC) == -1 && errno == EACCES);
+    CHECK(mprotect(shared_file, PAGE, PROT_READ | PROT_WRITE) == 0);
+    CHECK(mmap(NULL, PAGE, PROT_READ | PROT_EXEC, MAP_SHARED, shared_file_fd, 0) == MAP_FAILED && errno == EACCES);
+    CHECK(munmap(shared_file, PAGE) == 0 && close(shared_file_fd) == 0);
+    CHECK(unlink("/tmp/mmaptest-shared") == 0);
+
     CHECK(mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, 99, 0) == MAP_FAILED && errno == EBADF);
     CHECK(mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, pipe_fds[0], 0) == MAP_FAILED && errno == EINVAL);
     CHECK(mmap(NULL, 0, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == EINVAL);
