@@ -1039,6 +1039,49 @@ static void test_fwide_lock(void)
     printf("pthreads: fwide waits for the stream lock and its orientation is visible\n");
 }
 
+/* A byte read must not change stream orientation until it owns the stream
+ * lock. Otherwise a thread blocked on a locked wide stream can still flip it
+ * to byte-oriented and corrupt another thread's character decode. */
+struct fread_probe {
+    FILE *stream;
+    unsigned char byte;
+    size_t result;
+    int started;
+    int done;
+};
+
+static void *fread_worker(void *argument)
+{
+    struct fread_probe *probe = argument;
+    __atomic_store_n(&probe->started, 1, __ATOMIC_RELEASE);
+    probe->result = fread(&probe->byte, 1, 1, probe->stream);
+    __atomic_store_n(&probe->done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void test_fread_orientation_lock(void)
+{
+    FILE *writer = fopen(DIR_PATH "/pthreads-fread.txt", "wb");
+    CHECK(writer != NULL && fputc('Q', writer) == 'Q' && fclose(writer) == 0);
+    FILE *stream = fopen(DIR_PATH "/pthreads-fread.txt", "rb");
+    CHECK(stream != NULL);
+    flockfile(stream);
+    struct fread_probe probe = {.stream = stream};
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, fread_worker, &probe) == 0);
+    WAIT_UNTIL(__atomic_load_n(&probe.started, __ATOMIC_ACQUIRE) == 1);
+    usleep(50000);
+    CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
+    CHECK(fwide(stream, 0) == 0); /* still byte-unset while fread waits for the lock */
+    funlockfile(stream);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 1 && probe.result == 1 && probe.byte == 'Q');
+    CHECK(fwide(stream, 0) == -1);
+    CHECK(fclose(stream) == 0);
+    CHECK(unlink(DIR_PATH "/pthreads-fread.txt") == 0);
+    printf("pthreads: fread sets orientation only after taking the stream lock\n");
+}
+
 static int pipe_fds[2];
 static char pipe_text[40000];
 static size_t pipe_length;
@@ -1281,6 +1324,7 @@ int main(void)
     RUN(test_malloc);
     RUN(test_stdio_shared_file);
     RUN(test_fwide_lock);
+    RUN(test_fread_orientation_lock);
     RUN(test_stdio_through_a_pipe);
     RUN(test_thread_local_library_state);
     RUN(test_stacks);

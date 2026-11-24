@@ -6,8 +6,10 @@
  * assertion failure or crash is contained by the normal ctest runner.
  */
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <wchar.h>
 
@@ -89,9 +91,23 @@ int main(void)
 
     const wchar_t *source = L"A\u00e9";
     const wchar_t *next = source;
-    char encoded[8] = {0};
+    char encoded[8];
+    memset(encoded, 0x5a, sizeof encoded);
     size_t encoded_count = wcsnrtombs(encoded, &next, 2, sizeof encoded, NULL);
-    check(encoded_count == 3 && next == NULL && memcmp(encoded, "A\xc3\xa9", 3) == 0, "wcsnrtombs");
+    /* The nwc limit was reached at the same time as the source's NUL. The NUL
+     * was not converted, so src must still point at it and no NUL byte may be
+     * appended to the output. */
+    check(encoded_count == 3 && next == source + 2 && encoded[3] == 0x5a, "wcsnrtombs-nwc-limit");
+    next = source;
+    encoded_count = wcsnrtombs(encoded, &next, 3, sizeof encoded, NULL);
+    check(encoded_count == 3 && next == NULL && encoded[3] == 0 && memcmp(encoded, "A\xc3\xa9", 3) == 0,
+          "wcsnrtombs");
+    static const wchar_t empty_source[] = L"";
+    const wchar_t *empty = empty_source;
+    char empty_bytes[2] = {'X', 'Y'};
+    check(wcsnrtombs(empty_bytes, &empty, 0, sizeof empty_bytes, NULL) == 0 && empty == empty_source &&
+              empty_bytes[0] == 'X' && empty_bytes[1] == 'Y',
+          "wcsnrtombs-zero-limit-does-not-consume-nul");
 
     const wchar_t *whole = source;
     char whole_bytes[8] = {0};
@@ -185,6 +201,23 @@ int main(void)
     wchar_t cut_out[4];
     check(mbsnrtowcs(cut_out, &cut, 2, 4, NULL) == 0 && cut == emoji, "mbsnrtowcs-incomplete");
 
+    /* Stopping at nms must not consume the following NUL, and taking nms past
+     * it must consume it exactly once. */
+    const char *exact_nms_start = "A";
+    const char *exact_nms = exact_nms_start;
+    wchar_t exact_nms_out[2] = {0x5a, 0x5a};
+    size_t exact_nms_count = mbsnrtowcs(exact_nms_out, &exact_nms, 1, 2, NULL);
+    check(exact_nms_count == 1 && exact_nms_out[0] == L'A' && exact_nms_out[1] == 0x5a &&
+              exact_nms == exact_nms_start + 1,
+          "mbsnrtowcs-nms-does-not-consume-nul");
+    const char *exact_nul_start = "A";
+    const char *exact_nul = exact_nul_start;
+    exact_nms_out[0] = 0x5a;
+    exact_nms_out[1] = 0x5a;
+    exact_nms_count = mbsnrtowcs(exact_nms_out, &exact_nul, 2, 2, NULL);
+    check(exact_nms_count == 1 && exact_nms_out[0] == L'A' && exact_nms_out[1] == 0 && exact_nul == NULL,
+          "mbsnrtowcs-consumes-nul-within-nms");
+
     /* A partially decoded character can be completed through mbsnrtowcs: the
      * state carries the first two bytes and the remaining two arrive here. */
     mbstate_t resume_state = {0};
@@ -244,6 +277,26 @@ int main(void)
     check(swprintf(text, 16, L"%c", 0xe9) == -1 && errno == EILSEQ, "swprintf-narrow-char");
     written_wide = swprintf(text, 16, L"%.1s", "\xc3\xa9");
     check(written_wide == 0 && wcscmp(text, L"") == 0, "swprintf-precision-split");
+
+    /* A precision makes the narrow argument need not be null-terminated. Put
+     * the bytes immediately before a PROT_NONE page so a strlen-style overread
+     * faults instead of silently passing on adjacent stack data. */
+    char *guard = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(guard != MAP_FAILED, "swprintf-guard-mmap");
+    if (guard != MAP_FAILED) {
+        check(mprotect(guard + 4096, 4096, PROT_NONE) == 0, "swprintf-guard-mprotect");
+        char *edge = guard + 4096 - 3;
+        edge[0] = 'A';
+        edge[1] = 'B';
+        edge[2] = 'C';
+        written_wide = swprintf(text, 16, L"%.2s", edge);
+        check(written_wide == 2 && wcscmp(text, L"AB") == 0, "swprintf-precision-no-overread");
+        munmap(guard, 8192);
+    }
+
+    intmax_t wide_count = -1;
+    written_wide = swprintf(text, 16, L"abc%jn", &wide_count);
+    check(written_wide == 3 && wide_count == 3, "swprintf-count-j");
 
     /* Width tables come from Unicode 15.1.0 data, not a hand approximation. */
     check(wcwidth(L'A') == 1, "wcwidth-ascii");
