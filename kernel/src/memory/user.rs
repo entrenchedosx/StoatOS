@@ -84,7 +84,14 @@ impl Prot {
     }
 
     pub fn from_bits(bits: u64) -> Option<Self> {
-        let prot = Self { read: bits & 1 != 0, write: bits & 2 != 0, execute: bits & 4 != 0 };
+        // x86-64 has no user-accessible write-only page. Treating PROT_WRITE
+        // as write-only would build a supervisor PTE that user code faults on
+        // forever, so a writable mapping is always readable as well.
+        if bits & !7 != 0 {
+            return None;
+        }
+        let read = bits & 1 != 0 || bits & 2 != 0;
+        let prot = Self { read, write: bits & 2 != 0, execute: bits & 4 != 0 };
         prot.valid().then_some(prot)
     }
 }
@@ -237,7 +244,10 @@ pub struct AddressSpace {
 fn page_pte(phys: u64, prot: Prot) -> u64 {
     // `PROT_NONE` is present but supervisor-only: the frame and its contents
     // survive an `mprotect`, and any user access still faults.
-    phys | PRESENT | if prot.read { USER } else { 0 } | if prot.write { WRITE } else { 0 } | if prot.execute { 0 } else { NX }
+    phys | PRESENT
+        | if prot.read || prot.write { USER } else { 0 }
+        | if prot.write { WRITE } else { 0 }
+        | if prot.execute { 0 } else { NX }
 }
 
 impl AddressSpace {
@@ -655,8 +665,8 @@ impl AddressSpace {
             }
             addr = vma.end.min(end);
         }
-        self.split_at(start);
-        self.split_at(end);
+        self.split_at(start)?;
+        self.split_at(end)?;
         // Request the barrier before any frame can be returned to the
         // allocator. A timer can otherwise drain the just-freed frame with a
         // stale translation still present on another CPU.
@@ -695,8 +705,8 @@ impl AddressSpace {
         // The range must be exactly one mapping: a run of differently protected
         // VMAs is not one object, and resizing it would silently pick a
         // protection for the new pages.
-        self.split_at(start);
-        self.split_at(old_end);
+        self.split_at(start).map_err(|_| RemapError::NoSpace)?;
+        self.split_at(old_end).map_err(|_| RemapError::NoSpace)?;
         let Some(index) = self.vma_index(start) else { return Err(RemapError::Invalid) };
         let vma = self.vmas[index];
         if vma.end != old_end {
@@ -1286,6 +1296,10 @@ impl AddressSpace {
                 addr = vma.end.min(end);
             }
         }
+        // Split before touching any PTE. A refused split must leave both the
+        // page tables and the VMA list exactly as they were.
+        self.split_at(start)?;
+        self.split_at(end)?;
         let root = self.root;
         let active = Cr3::read().0.start_address().as_u64() == root;
         for index in 0..pages {
@@ -1308,8 +1322,6 @@ impl AddressSpace {
                 }
             }
         }
-        self.split_at(start);
-        self.split_at(end);
         for vma in &mut self.vmas {
             if vma.start >= start && vma.end <= end {
                 vma.prot = prot;
@@ -1369,8 +1381,8 @@ impl AddressSpace {
         }
         // Split first, so a VMA that only partly covers the range contributes
         // exactly the pieces that are removed.
-        self.split_at(start);
-        self.split_at(end);
+        self.split_at(start)?;
+        self.split_at(end)?;
         let mut released: Vec<ShmId> = Vec::new();
         let mut released_files: Vec<CacheId> = Vec::new();
         for vma in &self.vmas {
@@ -1410,8 +1422,14 @@ impl AddressSpace {
         true
     }
 
-    fn split_at(&mut self, addr: u64) {
-        let Some(index) = self.vmas.iter().position(|vma| vma.start < addr && addr < vma.end) else { return };
+    fn split_at(&mut self, addr: u64) -> Result<(), &'static str> {
+        let Some(index) = self.vmas.iter().position(|vma| vma.start < addr && addr < vma.end) else { return Ok(()) };
+        // Every split adds one record. Without this check a process could
+        // grow the kernel's per-process VMA vector without bound by calling
+        // mprotect at a new address each time.
+        if self.vmas.len() >= MAX_VMAS {
+            return Err("too many memory mappings");
+        }
         let vma = self.vmas[index];
         let mut right = vma;
         right.start = addr;
@@ -1429,6 +1447,7 @@ impl AddressSpace {
         }
         self.vmas[index].end = addr;
         self.vmas.insert(index + 1, right);
+        Ok(())
     }
 
     fn merge_adjacent(&mut self) {

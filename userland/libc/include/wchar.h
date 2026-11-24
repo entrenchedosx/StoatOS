@@ -7,6 +7,7 @@
  * yet.
  */
 #include <tiger/cdefs.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -47,6 +48,7 @@ wchar_t *wmemset(wchar_t *dst, wchar_t c, size_t n);
 int wmemcmp(const wchar_t *a, const wchar_t *b, size_t n);
 wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n);
 int wcwidth(wchar_t c);
+int wcswidth(const wchar_t *s, size_t n);
 wint_t btowc(int c);
 int wctob(wint_t c);
 int mbsinit(const mbstate_t *ps);
@@ -65,6 +67,7 @@ wint_t putwc(wchar_t character, FILE *stream);
 wint_t fputws(const wchar_t *s, FILE *stream);
 int fwide(FILE *stream, int mode);
 int swprintf(wchar_t *s, size_t n, const wchar_t *format, ...);
+int vswprintf(wchar_t *s, size_t n, const wchar_t *format, va_list ap);
 long wcstol(const wchar_t *s, wchar_t **end, int base);
 unsigned long wcstoul(const wchar_t *s, wchar_t **end, int base);
 long long wcstoll(const wchar_t *s, wchar_t **end, int base);

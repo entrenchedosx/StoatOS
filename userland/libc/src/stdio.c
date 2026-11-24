@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <wchar.h>
 
 #define FL_READ 1u
 #define FL_WRITE 2u
@@ -265,6 +266,31 @@ int ungetc(int c, FILE *f)
     int result = ungetc_nolock(c, f);
     __runlock(&f->lock);
     return result;
+}
+
+wint_t ungetwc(wint_t character, FILE *stream)
+{
+    if (!stream || character == WEOF) {
+        return WEOF;
+    }
+    char encoded[4];
+    size_t width = wcrtomb(encoded, (wchar_t)character, NULL);
+    if (width == (size_t)-1) {
+        return WEOF;
+    }
+    __rlock(&stream->lock);
+    if (fwide(stream, 1) < 0 || width > sizeof stream->unget - stream->unget_len) {
+        __runlock(&stream->lock);
+        return WEOF;
+    }
+    /* The pushback stack is LIFO, so store the continuation bytes first and
+     * the lead byte last: the next byte read is the start of the character. */
+    for (size_t i = width; i != 0; i--) {
+        stream->unget[stream->unget_len++] = (unsigned char)encoded[i - 1];
+    }
+    stream->flags &= ~FL_EOF;
+    __runlock(&stream->lock);
+    return character;
 }
 
 char *fgets(char *buffer, int size, FILE *f)
