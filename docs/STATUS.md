@@ -625,3 +625,17 @@ test image, not the 128 MiB product boot.
 | Upstream `mozilla::Mutex`/`CondVar` | GUEST-VERIFIED | Four new checks in `cargo xtask xpcom-core --tcg --mem 512`: **47/47**, 0 failures. Mutual exclusion across two NSPR threads, TryLock contention, predicate wake, and a 5 ms timed wait returning Timeout. Compiled units: `mozglue/misc/Mutex_posix.cpp`, `ConditionVariable_posix.cpp`, `TimeStamp_posix.cpp`. |
 | XPCOM threads/events/component manager | MISSING | No `nsThread`, event queue/target, timers, registry, component manager, `NS_InitXPCOM` or Gecko runtime. |
 | Gecko DOM/layout/graphics/media | MISSING | Sparse Gecko checkout contains only `moz.build` under `dom/`, `layout/`, `gfx/` and `browser/`; objdir is `MOZ_BUILD_APP=js`. The custom browser has no JavaScript, images, media or audio. YouTube is unsupported. |
+
+## Phase 46 TigerBrowser Turbo (24 November 2026)
+
+| Milestone | Status | Evidence |
+| --- | --- | --- |
+| Concurrent stylesheet loading, keep-alive pool, DNS cache | GUEST-VERIFIED | Six delayed sheets all start within 31-42 ms, use six connections with at most two requests on one, and a warm page reuses cached bytes with **0 new requests** (`build/turbo-visible*.log`) |
+| gzip/deflate, conditional cache, coalesced layout | GUEST-VERIFIED | Real pages compress 5.3-5.4x on the wire; warm navigation records 7 cache hits and no requests; the six-sheet page reaches one final layout instead of one layout per sheet |
+| Page-load wall time, navigation typing to first render | MEASURED, 3 TCG samples | GitHub median **5.063 s** vs the supplied 20.72 s baseline (**-75.6%**); Wikipedia median **4.983 s** vs 7.44 s (**-33.0%**). The old binary was not rebuilt as a same-session control; the baseline is the number supplied with the Phase 46 request |
+| Remaining browser bottleneck | OPEN | Wikipedia's 7,670-node cascade still takes 0.7-1.3 s under TCG; there is no JavaScript, image decoding, HTTP/2, Brotli or persistent disk cache. MDN, image-heavy and JavaScript-heavy pages cannot be measured as successful loads |
+| 128 MiB product boot contract | GUEST-VERIFIED | `cargo xtask bootlimit --tcg` **7/7**. The in-kernel browser is `legacy-desktop`-only; the product kernel omits it. `MODULE_BUDGET_KIB` was re-measured from 2768 to **2704 KiB**, with zero headroom left |
+| Host and guest regression | PASS | 93/93 host tests; `cargo xtask browser --tcg --mem 1024` **59/59** over two boots; final perf mode **24/24** in each of three runs |
+
+Details and raw samples: [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md),
+[BOOT_MEMORY.md](BOOT_MEMORY.md). No push was performed.

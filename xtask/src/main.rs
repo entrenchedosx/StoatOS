@@ -1089,7 +1089,15 @@ pub fn build_installer_images_full(
 /// **lowered** to 2768 KiB (tested 2767 KiB budget payload 6038 KiB), not
 /// raised; `cargo xtask bootlimit --tcg` boot-checks both the budget and the
 /// damaged-member product image at 128 MiB.
-pub const MODULE_BUDGET_KIB: usize = 2768;
+///
+/// Phase 46 re-measured the same boundary after kernel growth: the boot ELF is
+/// 3302 KiB, the product initramfs 2703 KiB, and a padded 2768 KiB budget
+/// (payload 6070 KiB) now stops in Limine at 128 MiB while the 2704 KiB
+/// damaged-member product image (payload 6007 KiB) still boots. The budget is
+/// lowered to 2704 KiB, the largest module that actually booted. There is no
+/// headroom left: growing the initramfs from here requires shrinking the kernel
+/// or an application first, not raising this constant.
+pub const MODULE_BUDGET_KIB: usize = 2704;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;

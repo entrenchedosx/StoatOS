@@ -17,7 +17,10 @@ bench = false
 [features]
 default = ["desktop-wallpaper"]
 desktop-wallpaper = []
-legacy-desktop = []
+# gzip/deflate for the legacy in-kernel browser. The product desktop does not
+# compile that browser at all; the Ring 3 browser has its own compressed build.
+http-compression = ["dep:miniz_oxide"]
+legacy-desktop = ["http-compression"]
 # Deliberately trigger a kernel page fault after boot (fault-handler smoke test).
 fault-test-pagefault = []
 # Deliberately overflow the kernel stack (guard page + double-fault smoke test).
@@ -81,8 +84,14 @@ tiger-pkg = { path = "../crates/tiger-pkg" }
 tiger-util = { path = "../crates/tiger-util" }
 x86_64 = { version = "0.15.5", default-features = false, features = ["instructions"] }
 linked_list_allocator = { version = "0.10.6", default-features = false }
+# The browser decodes gzip/deflate response bodies in place.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"], optional = true }
 smoltcp = { version = "0.12", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp", "socket-dhcpv4"] }
 # Decompresses the executables inside the initramfs (docs/BOOT_MEMORY.md); no_std, no unsafe SIMD.
+
+[dev-dependencies]
+# Kernel unit tests compile the gzip path even though the product build does not.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [lints]
 workspace = true

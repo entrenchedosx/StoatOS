@@ -7,6 +7,11 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+default = ["http-compression"]
+# gzip/deflate response bodies. On by default for the Ring 3 browser; the
+# kernel's legacy in-kernel browser does not enable it, which keeps miniz_oxide
+# out of the Limine-loaded kernel ELF and preserves the 128 MiB boot budget.
+http-compression = ["dep:miniz_oxide"]
 # Draw Tiger Notes' editor text with the native FreeType/HarfBuzz bridge.
 # Off for the product build (which keeps the compact bitmap path); enabled by
 # `cargo xtask notes-text` for the larger typography fixture.
@@ -28,6 +33,8 @@ rustls = { version = "0.23", default-features = false, features = ["tls12"] }
 rustls-rustcrypto = { version = "0.0.2-alpha", default-features = false, features = ["alloc", "tls12", "zeroize"] }
 webpki-roots = "1"
 getrandom = { version = "0.2", features = ["custom"] }
+# gzip/deflate bodies. Already in the tree through tiger-vfs; no_std + alloc.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"], optional = true }
 # Not used directly: enables the portable (no SIMD) SHA-2 for the whole dependency tree.
 sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
 

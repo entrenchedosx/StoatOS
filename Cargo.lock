@@ -1457,6 +1457,7 @@ name = "tiger-client-apps"
 version = "0.4.0"
 dependencies = [
  "getrandom",
+ "miniz_oxide",
  "rustls",
  "rustls-rustcrypto",
  "sha2 0.10.9",
@@ -1510,6 +1511,7 @@ name = "tiger-kernel"
 version = "0.4.0"
 dependencies = [
  "linked_list_allocator",
+ "miniz_oxide",
  "smoltcp",
  "tiger-elf",
  "tiger-fd",

@@ -46,6 +46,28 @@ const MAX_REDIRECTS: u8 = 8;
 const PROFILE_PATH: &str = "/home/.tiger-browser";
 const LOAD_TIMEOUT_MS: u64 = 30_000;
 const CONNECT_TIMEOUT_MS: u64 = 12_000;
+/// Stylesheets fetched at once. Six matches the per-origin connection budget
+/// and covers the usual "HTML plus a handful of CSS files" page shape.
+const MAX_SHEET_CONNECTIONS: usize = 6;
+const MAX_IDLE_CONNECTIONS: usize = 6;
+const DNS_TTL_MS: u64 = 120_000;
+const POOL_IDLE_MS: u64 = 30_000;
+/// In-memory cache bounds. Bounded so repeated navigation cannot grow memory.
+const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CACHE_ENTRY: usize = 4 * 1024 * 1024;
+/// Repaint at most this often while a response streams in: a full window paint
+/// costs more than the network progress it would show.
+const PROGRESS_PAINT_MS: u64 = 100;
+/// Wait at most this long for render-blocking styles before laying out anyway.
+const CSS_SETTLE_MS: u64 = 600;
+/// Total socket bytes drained per tick across every fetch. This bounds the
+/// time spent in receive loops so typing and scrolling stay responsive while
+/// six resources stream in; the page fetch gets the budget first.
+const READ_BUDGET_PER_TICK: usize = 256 * 1024;
+/// Per-stylesheet and total author CSS bounds, so six hostile 8 MiB sheets
+/// cannot exhaust a small guest's memory.
+const MAX_SHEET_TEXT: usize = 2 * 1024 * 1024;
+const MAX_SHEET_TOTAL: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 struct FieldState {
@@ -54,9 +76,77 @@ struct FieldState {
     selected: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
 enum Purpose {
     Page { push_history: bool },
     Sheet,
+}
+
+/// One response body kept for reuse. Fresh entries are served without a
+/// request; stale entries with a validator are revalidated conditionally.
+#[derive(Clone, Debug)]
+struct CacheEntry {
+    url: String,
+    content_type: String,
+    body: Vec<u8>,
+    stored_ms: u64,
+    max_age_ms: u64,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    used_ms: u64,
+}
+
+impl CacheEntry {
+    fn fresh(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.stored_ms) < self.max_age_ms
+    }
+}
+
+#[derive(Default)]
+struct Cache {
+    entries: Vec<CacheEntry>,
+    bytes: usize,
+}
+
+impl Cache {
+    fn take(&mut self, url: &str) -> Option<CacheEntry> {
+        let at = self.entries.iter().position(|entry| entry.url == url)?;
+        self.bytes -= self.entries[at].body.len();
+        Some(self.entries.remove(at))
+    }
+
+    fn put(&mut self, mut entry: CacheEntry, now_ms: u64) {
+        if entry.body.len() > MAX_CACHE_ENTRY {
+            return;
+        }
+        entry.used_ms = now_ms;
+        if let Some(at) = self.entries.iter().position(|old| old.url == entry.url) {
+            self.bytes -= self.entries[at].body.len();
+            self.entries.remove(at);
+        }
+        self.bytes += entry.body.len();
+        self.entries.push(entry);
+        while self.bytes > MAX_CACHE_BYTES || self.entries.len() > 64 {
+            let oldest = self.entries.iter().enumerate().min_by_key(|(_, entry)| entry.used_ms).map(|(at, _)| at);
+            let Some(at) = oldest else { break };
+            self.bytes -= self.entries[at].body.len();
+            self.entries.remove(at);
+        }
+    }
+
+}
+
+#[derive(Clone, Debug)]
+struct DnsEntry {
+    host: String,
+    address: [u8; 4],
+    expires_ms: u64,
+}
+
+struct PooledConnection {
+    key: String,
+    conn: Connection,
+    idle_since_ms: u64,
 }
 
 struct Fetch {
@@ -69,6 +159,47 @@ struct Fetch {
     sent: bool,
     raw: Vec<u8>,
     started_ms: u64,
+    /// A pooled connection was reused, so a failed write may be retried once
+    /// on a fresh socket before the page is reported as failed.
+    reused: bool,
+    retried: bool,
+    /// A stale cache entry this request is revalidating.
+    cached: Option<CacheEntry>,
+    request_had_cookies: bool,
+    /// Phase timings, all in milliseconds from the monotonic clock.
+    dns_ms: u64,
+    connect_started_ms: u64,
+    handshake_ms: u64,
+    sent_ms: u64,
+    first_byte_ms: u64,
+}
+
+impl Fetch {
+    fn new(url: Url, purpose: Purpose, body: Option<(String, Vec<u8>)>, redirects: u8, started_ms: u64) -> Fetch {
+        Fetch {
+            url,
+            body,
+            purpose,
+            redirects,
+            conn: None,
+            sent: false,
+            raw: Vec::new(),
+            started_ms,
+            reused: false,
+            retried: false,
+            cached: None,
+            request_had_cookies: false,
+            dns_ms: 0,
+            connect_started_ms: 0,
+            handshake_ms: 0,
+            sent_ms: 0,
+            first_byte_ms: 0,
+        }
+    }
+
+    fn key(&self) -> String {
+        format!("{}:{}:{}", self.url.scheme, self.url.host, self.url.port)
+    }
 }
 
 struct Tab {
@@ -76,14 +207,25 @@ struct Tab {
     title: String,
     doc: Option<Document>,
     layout: Layout,
-    styles: Vec<css::Style>,
-    sheets: Vec<String>,
+    /// Parsed author rules: inline `<style>` sheets first, then external sheets
+    /// in arrival order. Parsed once per stylesheet, not once per relayout.
+    rules: Vec<Vec<css::Rule>>,
+    inline_css: Vec<String>,
+    sheet_css: Vec<String>,
+    css_width: i32,
+    layout_dirty: bool,
+    /// One deadline-triggered layout has already run; later styles wait for the
+    /// whole batch instead of forcing a layout each time one arrives.
+    early_settled: bool,
+    css_deadline_ms: u64,
     scroll: i32,
     layout_width: i32,
     history: Vec<(String, i32)>,
     position: usize,
-    fetch: Option<Fetch>,
+    page_fetch: Option<Fetch>,
+    sheet_fetches: Vec<Fetch>,
     queued_sheets: Vec<Url>,
+    seen_sheets: Vec<String>,
     fields: BTreeMap<usize, FieldState>,
     focus: Option<usize>,
     status: String,
@@ -99,14 +241,21 @@ impl Tab {
             title: String::from("New Tab"),
             doc: None,
             layout: Layout::default(),
-            styles: Vec::new(),
-            sheets: Vec::new(),
+            rules: Vec::new(),
+            inline_css: Vec::new(),
+            sheet_css: Vec::new(),
+            css_width: 0,
+            layout_dirty: false,
+            early_settled: false,
+            css_deadline_ms: 0,
             scroll: 0,
             layout_width: 0,
             history: Vec::new(),
             position: 0,
-            fetch: None,
+            page_fetch: None,
+            sheet_fetches: Vec::new(),
             queued_sheets: Vec::new(),
+            seen_sheets: Vec::new(),
             fields: BTreeMap::new(),
             focus: None,
             status: String::new(),
@@ -115,13 +264,58 @@ impl Tab {
         }
     }
 
+    fn is_loading(&self) -> bool {
+        self.page_fetch.is_some() || !self.sheet_fetches.is_empty() || !self.queued_sheets.is_empty()
+    }
+
+    fn cancel_loading(&mut self) {
+        self.page_fetch = None;
+        self.sheet_fetches.clear();
+        self.queued_sheets.clear();
+    }
+
     fn relayout(&mut self, width: i32) {
-        let Some(doc) = &self.doc else { return };
-        let mut author: Vec<Vec<css::Rule>> = doc.style_sheets().iter().map(|s| css::parse_stylesheet(s, width as f32)).collect();
-        author.extend(self.sheets.iter().map(|s| css::parse_stylesheet(s, width as f32)));
-        self.styles = css::compute_styles(doc, &author, width as f32);
-        self.layout = layout::layout(doc, &self.styles, width);
+        let _ = self.relayout_timed(width);
+    }
+
+    /// Recomputes styles and layout, returning (css parse, style, layout) in ms.
+    fn relayout_timed(&mut self, width: i32) -> (u64, u64, u64) {
+        let Some(doc) = &self.doc else { return (0, 0, 0) };
+        let started = clock_ms();
+        if self.css_width != width {
+            self.rules = self
+                .inline_css
+                .iter()
+                .chain(self.sheet_css.iter())
+                .map(|text| css::parse_stylesheet(text, width as f32))
+                .collect();
+            self.css_width = width;
+        }
+        let css_ms = clock_ms().saturating_sub(started);
+        let style_started = clock_ms();
+        let styles = css::compute_styles(doc, &self.rules, width as f32);
+        let style_ms = clock_ms().saturating_sub(style_started);
+        let layout_started = clock_ms();
+        self.layout = layout::layout(doc, &styles, width);
+        let layout_ms = clock_ms().saturating_sub(layout_started);
         self.layout_width = width;
+        self.layout_dirty = false;
+        (css_ms, style_ms, layout_ms)
+    }
+
+    /// Adds one external stylesheet. It is parsed once; layout happens after
+    /// the batch of stylesheets settles, not once per stylesheet.
+    fn add_sheet(&mut self, text: String, width: i32) {
+        let used: usize = self.sheet_css.iter().map(String::len).sum();
+        if text.len() > MAX_SHEET_TEXT || used.saturating_add(text.len()) > MAX_SHEET_TOTAL {
+            crate::log::info!("browser", "stylesheet ignored: {} bytes would exceed the page CSS limit", text.len());
+            self.layout_dirty = true;
+            return;
+        }
+        let rules = css::parse_stylesheet(&text, width as f32);
+        self.sheet_css.push(text);
+        self.rules.push(rules);
+        self.layout_dirty = true;
     }
 
     fn max_scroll(&self, page_h: i32) -> i32 {
@@ -147,6 +341,12 @@ pub struct Browser {
     chrome_hover: Option<usize>,
     /// TLS configuration, built on the first https load.
     tls: Option<TlsContext>,
+    cache: Cache,
+    dns: Vec<DnsEntry>,
+    pool: Vec<PooledConnection>,
+    profile_dirty: bool,
+    last_profile_save_ms: u64,
+    last_progress_paint_ms: u64,
 }
 
 // -------------------------------------------------------------- built-in pages
@@ -204,6 +404,16 @@ impl Default for Browser {
     }
 }
 
+enum Poll {
+    Pending,
+    Complete(Response),
+    Failed(String),
+}
+
+fn clock_ms() -> u64 {
+    crate::time::uptime_ms()
+}
+
 impl Browser {
     pub fn new(arg: Option<&str>) -> Browser {
         let mut browser = Browser {
@@ -222,6 +432,12 @@ impl Browser {
             pointer: Point::new(0, 0),
             chrome_hover: None,
             tls: None,
+            cache: Cache::default(),
+            dns: Vec::new(),
+            pool: Vec::new(),
+            profile_dirty: false,
+            last_profile_save_ms: 0,
+            last_progress_paint_ms: 0,
         };
         browser.load_profile();
         let start = arg.filter(|a| !a.is_empty()).map_or_else(|| String::from("about:home"), String::from);
@@ -309,28 +525,42 @@ impl Browser {
     }
 
     fn start_page(&mut self, url: Url, body: Option<(String, Vec<u8>)>, push_history: bool, redirects: u8) {
-        let now = 0;
+        let now = clock_ms();
         let tab = self.tab();
-        tab.queued_sheets.clear();
-        tab.fetch = None;
+        tab.cancel_loading();
         tab.failed = false;
+        tab.seen_sheets.clear();
         match url.scheme.as_str() {
             "about" | "file" => {
+                tab.layout_dirty = false;
                 self.finish_local(url, push_history);
             }
             _ => {
+                // A fresh cache entry is served without touching the network;
+                // a stale one with a validator is revalidated conditionally.
+                let mut stale = None;
+                if body.is_none() && self.cookies.header_for(&url.host).is_empty() {
+                    if let Some(entry) = self.cache.take(&url.without_fragment()) {
+                        if entry.fresh(now) {
+                            let cached_body = entry.body.clone();
+                            let content_type = entry.content_type.clone();
+                            self.cache.put(entry, now);
+                            crate::log::info!("browser", "cache hit {}", url.without_fragment());
+                            self.display_body(url, &content_type, &cached_body, push_history);
+                            return;
+                        }
+                        if entry.etag.is_some() || entry.last_modified.is_some() {
+                            stale = Some(entry);
+                        }
+                    }
+                }
+                let mut fetch = Fetch::new(url.clone(), Purpose::Page { push_history }, body, redirects, now);
+                fetch.cached = stale;
                 let tab = self.tab();
                 tab.status = format!("Connecting to {}...", url.host);
-                tab.fetch = Some(Fetch {
-                    url: url.clone(),
-                    body,
-                    purpose: Purpose::Page { push_history },
-                    redirects,
-                    conn: None,
-                    sent: false,
-                    raw: Vec::new(),
-                    started_ms: now,
-                });
+                tab.css_deadline_ms = 0;
+                tab.early_settled = false;
+                tab.page_fetch = Some(fetch);
                 if self.active_is_current() {
                     self.address = url.to_text();
                     self.caret = self.address.len();
@@ -368,28 +598,56 @@ impl Browser {
         self.show_html(url, &html, push_history);
     }
 
+    /// Displays a decoded response body as the current page.
+    fn display_body(&mut self, url: Url, kind: &str, body: &[u8], push_history: bool) {
+        let text = String::from_utf8_lossy(body).into_owned();
+        let html = if kind.contains("html") || kind.contains("xml") && text.contains("<html") {
+            text
+        } else if kind.starts_with("text/") || kind.contains("json") || kind.contains("javascript") || kind.contains("xml") {
+            plain_text_page(&text)
+        } else {
+            message_page(
+                "This file type cannot be displayed",
+                &format!("{url} is {kind} ({} bytes).", body.len(), url = url.to_text(), kind = kind.split(';').next().unwrap_or(kind)),
+                "Images, downloads and other media are not supported yet.",
+            )
+        };
+        self.show_html(url, &html, push_history);
+    }
+
     /// Displays `html` as the current page of the active tab.
     fn show_html(&mut self, url: Url, html: &str, push_history: bool) {
         let width = self.page_width();
+        let parse_started = clock_ms();
         let doc = html::parse(html);
+        let parse_ms = clock_ms().saturating_sub(parse_started);
         let title = doc.title();
         let fragment = url.fragment.clone();
         let text = url.to_text();
+        let inline_css = doc.style_sheets();
         let (host_title, queued) = {
             let mut sheets: Vec<Url> = Vec::new();
+            let mut seen: Vec<String> = Vec::new();
             for i in 0..doc.nodes.len() {
                 if doc.tag(i) == Some("link")
                     && doc.attr(i, "rel").is_some_and(|r| r.to_ascii_lowercase().split_whitespace().any(|t| t == "stylesheet"))
                 {
                     if let Some(href) = doc.attr(i, "href").and_then(|h| url.join(h)) {
-                        if matches!(href.scheme.as_str(), "http" | "https" | "file") && Self::may_open(&url, &href) && sheets.len() < 6 {
+                        let key = href.without_fragment();
+                        if matches!(href.scheme.as_str(), "http" | "https" | "file")
+                            && Self::may_open(&url, &href)
+                            && sheets.len() < 6
+                            && !seen.iter().any(|have| have == &key)
+                        {
+                            seen.push(key);
                             sheets.push(href);
                         }
                     }
                 }
             }
-            (if title.is_empty() { text.clone() } else { title.clone() }, sheets)
+            (if title.is_empty() { text.clone() } else { title.clone() }, (sheets, seen))
         };
+        let (queued, seen_sheets) = queued;
         let mut fields = BTreeMap::new();
         for i in 0..doc.nodes.len() {
             match doc.tag(i) {
@@ -432,10 +690,18 @@ impl Browser {
             0
         };
         let _ = old_scroll;
-        {
+        let (css_ms, style_ms, layout_ms) = {
             let tab = &mut self.tabs[at_tab];
             tab.doc = Some(doc);
-            tab.sheets.clear();
+            tab.inline_css = inline_css;
+            tab.sheet_css.clear();
+            let inline_started = clock_ms();
+            tab.rules = tab.inline_css.iter().map(|text| css::parse_stylesheet(text, width as f32)).collect();
+            let inline_ms = clock_ms().saturating_sub(inline_started);
+            tab.css_width = width;
+            tab.layout_dirty = false;
+            tab.early_settled = false;
+            tab.css_deadline_ms = 0;
             tab.fields = fields;
             tab.focus = None;
             tab.title = host_title.clone();
@@ -443,6 +709,7 @@ impl Browser {
             tab.url = Some(url.clone());
             tab.scroll = 0;
             tab.queued_sheets = queued;
+            tab.seen_sheets = seen_sheets;
             tab.status = String::new();
             if push_history {
                 tab.history.truncate(tab.position + usize::from(!tab.history.is_empty()));
@@ -451,8 +718,9 @@ impl Browser {
             } else if let Some(entry) = tab.history.get_mut(tab.position) {
                 entry.0 = text.clone();
             }
-            tab.relayout(width);
-        }
+            let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width);
+            (css_ms.saturating_add(inline_ms), style_ms, layout_ms)
+        };
         {
             let tab = &self.tabs[at_tab];
             crate::log::info!(
@@ -462,6 +730,12 @@ impl Browser {
                 tab.layout.items.len(),
                 tab.layout.links.len(),
                 tab.layout.height
+            );
+            crate::log::info!(
+                "browser",
+                "render parse_ms={parse_ms} css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} nodes={} items={}",
+                tab.doc.as_ref().map_or(0, |d| d.nodes.len()),
+                tab.layout.items.len()
             );
             for (i, link) in tab.layout.links.iter().take(8).enumerate() {
                 crate::log::info!(
@@ -491,7 +765,7 @@ impl Browser {
             if self.visited.len() > 200 {
                 self.visited.remove(0);
             }
-            self.save_profile();
+            self.profile_dirty = true;
         }
         self.pump_sheets();
     }
@@ -504,25 +778,51 @@ impl Browser {
         }
     }
 
-    /// Starts fetching the next queued stylesheet if the tab is idle.
+    /// Starts queued stylesheet fetches up to the per-page connection budget.
+    /// Cached sheets are applied without a request; file sheets are read here.
     fn pump_sheets(&mut self) {
-        let tab = self.tab();
-        if tab.fetch.is_some() || tab.queued_sheets.is_empty() {
+        let at = self.active.min(self.tabs.len() - 1);
+        if self.tabs[at].page_fetch.is_some() {
             return;
         }
-        let url = tab.queued_sheets.remove(0);
-        if url.scheme == "file" {
-            if let Ok(bytes) = crate::fs::with(|fs| fs.read_file(url.path_only())) {
-                let width = self.page_width();
-                let tab = self.tab();
-                tab.sheets.push(String::from_utf8_lossy(&bytes).into_owned());
-                tab.relayout(width);
+        let width = self.page_width();
+        let now = clock_ms();
+        loop {
+            if self.tabs[at].sheet_fetches.len() >= MAX_SHEET_CONNECTIONS {
+                break;
             }
-            self.pump_sheets();
-            return;
+            let Some(url) = self.tabs[at].queued_sheets.first().cloned() else { break };
+            self.tabs[at].queued_sheets.remove(0);
+            if url.scheme == "file" {
+                let text = crate::fs::with(|fs| fs.read_file(url.path_only())).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                if let Some(text) = text {
+                    self.tabs[at].add_sheet(text, width);
+                }
+                continue;
+            }
+            let key = url.without_fragment();
+            let mut stale = None;
+            if self.cookies.header_for(&url.host).is_empty() {
+                if let Some(entry) = self.cache.take(&key) {
+                    if entry.fresh(now) {
+                        let text = String::from_utf8_lossy(&entry.body).into_owned();
+                        self.cache.put(entry, now);
+                        crate::log::info!("browser", "cache hit {key}");
+                        self.tabs[at].add_sheet(text, width);
+                        continue;
+                    }
+                    if entry.etag.is_some() || entry.last_modified.is_some() {
+                        stale = Some(entry);
+                    }
+                }
+            }
+            let mut fetch = Fetch::new(url.clone(), Purpose::Sheet, None, 0, now);
+            fetch.cached = stale;
+            if self.tabs[at].css_deadline_ms == 0 {
+                self.tabs[at].css_deadline_ms = now.saturating_add(CSS_SETTLE_MS);
+            }
+            self.tabs[at].sheet_fetches.push(fetch);
         }
-        tab.fetch =
-            Some(Fetch { url, body: None, purpose: Purpose::Sheet, redirects: 0, conn: None, sent: false, raw: Vec::new(), started_ms: 0 });
     }
 
     fn go_back(&mut self) {
@@ -605,16 +905,95 @@ impl Browser {
 
     // ---------------------------------------------------------------- loading
 
+/// Drives the page fetch and every stylesheet fetch. Returns whether the
+    /// window needs repainting; progress repaints are rate-limited separately.
     fn drive_fetch(&mut self, now_ms: u64) -> bool {
         let at = self.active.min(self.tabs.len() - 1);
-        // Take the fetch out so the rest of `self` stays usable.
-        let Some(mut fetch) = self.tabs[at].fetch.take() else { return false };
-        if fetch.started_ms == 0 {
-            fetch.started_ms = now_ms.max(1);
+        let mut redraw = false;
+        let mut progress = false;
+
+        let mut budget = READ_BUDGET_PER_TICK;
+        if let Some(mut fetch) = self.tabs[at].page_fetch.take() {
+            let before = fetch.raw.len();
+            match self.poll_fetch(&mut fetch, now_ms, &mut budget) {
+                Poll::Pending => {
+                    progress |= fetch.raw.len() != before;
+                    self.tabs[at].page_fetch = Some(fetch);
+                }
+                Poll::Complete(response) => {
+                    self.complete(at, fetch, response, now_ms);
+                    redraw = true;
+                }
+                Poll::Failed(error) => {
+                    self.fail(at, fetch, &error);
+                    redraw = true;
+                }
+            }
         }
-        let mut changed = false;
+
+        // Stylesheets are polled independently, so one slow sheet does not
+        // hold up the others.
+        let mut pending = core::mem::take(&mut self.tabs[at].sheet_fetches);
+        let mut keep = Vec::with_capacity(pending.len());
+        while !pending.is_empty() {
+            let mut fetch = pending.remove(0);
+            let before = fetch.raw.len();
+            match self.poll_fetch(&mut fetch, now_ms, &mut budget) {
+                Poll::Pending => {
+                    progress |= fetch.raw.len() != before;
+                    keep.push(fetch);
+                }
+                Poll::Complete(response) => {
+                    self.complete(at, fetch, response, now_ms);
+                    redraw = true;
+                }
+                Poll::Failed(error) => {
+                    self.fail(at, fetch, &error);
+                    redraw = true;
+                }
+            }
+        }
+        self.tabs[at].sheet_fetches = keep;
+
+        if self.tabs[at].page_fetch.is_none() {
+            self.pump_sheets();
+            let width = self.page_width();
+            let tab = &mut self.tabs[at];
+            if tab.layout_dirty {
+                let all_done = tab.sheet_fetches.is_empty() && tab.queued_sheets.is_empty();
+                let early = !tab.early_settled
+                    && !tab.sheet_fetches.is_empty()
+                    && tab.css_deadline_ms != 0
+                    && now_ms >= tab.css_deadline_ms;
+                if all_done || early {
+                    let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width);
+                    tab.early_settled |= early;
+                    crate::log::info!(
+                        "browser",
+                        "settle css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} items={} pending={}",
+                        tab.layout.items.len(),
+                        tab.sheet_fetches.len() + tab.queued_sheets.len()
+                    );
+                    redraw = true;
+                }
+            }
+        }
+
+        // A full-window paint is expensive; while a body streams in, repaint at
+        // most ten times a second so the UI thread keeps draining the socket.
+        if !redraw && progress && now_ms.saturating_sub(self.last_progress_paint_ms) >= PROGRESS_PAINT_MS {
+            redraw = true;
+        }
+        if redraw {
+            self.last_progress_paint_ms = now_ms;
+        }
+        redraw
+    }
+
+    /// Advances one non-blocking fetch. All sockets are polled, never waited on.
+    fn poll_fetch(&mut self, fetch: &mut Fetch, now_ms: u64, budget: &mut usize) -> Poll {
+        let secure = fetch.url.scheme == "https";
         if fetch.conn.is_none() {
-            let secure = fetch.url.scheme == "https";
             if secure && self.tls.is_none() {
                 match TlsContext::load() {
                     Ok(context) => {
@@ -625,21 +1004,28 @@ impl Browser {
                         );
                         self.tls = Some(context);
                     }
-                    Err(error) => {
-                        self.fail(at, fetch, &error);
-                        return true;
-                    }
+                    Err(error) => return Poll::Failed(error),
                 }
             }
-            match Connection::begin(&fetch.url.host, fetch.url.port, if secure { self.tls.as_ref() } else { None }) {
-                Ok(conn) => {
-                    fetch.conn = Some(conn);
-                    self.tabs[at].status = format!("Connecting to {}...", fetch.url.host);
-                    changed = true;
-                }
-                Err(error) => {
-                    self.fail(at, fetch, &error);
-                    return true;
+            if let Some(conn) = self.take_connection(&fetch.key(), now_ms) {
+                fetch.conn = Some(conn);
+                fetch.reused = true;
+            } else {
+                let dns_started = clock_ms();
+                let address = match self.resolve_host(&fetch.url.host, now_ms) {
+                    Ok(address) => address,
+                    Err(error) => return Poll::Failed(error),
+                };
+                fetch.dns_ms = clock_ms().saturating_sub(dns_started);
+                fetch.connect_started_ms = now_ms.max(1);
+                match Connection::begin_resolved(
+                    &fetch.url.host,
+                    fetch.url.port,
+                    if secure { self.tls.as_ref() } else { None },
+                    address,
+                ) {
+                    Ok(conn) => fetch.conn = Some(conn),
+                    Err(error) => return Poll::Failed(error),
                 }
             }
         }
@@ -647,42 +1033,67 @@ impl Browser {
             let ready = fetch.conn.as_mut().map_or(Ok(false), Connection::connected);
             match ready {
                 Ok(true) => {
+                    fetch.handshake_ms = if fetch.reused { 0 } else { now_ms.saturating_sub(fetch.connect_started_ms) };
                     let cookies = self.cookies.header_for(&fetch.url.host);
-                    let request = http::build_request(&fetch.url, &cookies, fetch.body.as_ref().map(|(t, b)| (t.as_str(), b.as_slice())));
+                    fetch.request_had_cookies = !cookies.is_empty();
+                    let validators = http::Validators {
+                        etag: fetch.cached.as_ref().and_then(|entry| entry.etag.as_deref()),
+                        last_modified: fetch.cached.as_ref().and_then(|entry| entry.last_modified.as_deref()),
+                    };
+                    let request = http::build_request(
+                        &fetch.url,
+                        &cookies,
+                        fetch.body.as_ref().map(|(kind, body)| (kind.as_str(), body.as_slice())),
+                        validators,
+                    );
                     let sent = fetch.conn.as_mut().map_or(Err(String::from("not connected")), |conn| conn.send_all(&request));
                     if let Err(error) = sent {
-                        self.fail(at, fetch, &error);
-                        return true;
+                        // A pooled connection may have been closed by the
+                        // server while idle: retry once on a fresh socket.
+                        if fetch.reused && !fetch.retried {
+                            fetch.conn = None;
+                            fetch.reused = false;
+                            fetch.retried = true;
+                            fetch.sent = false;
+                            return Poll::Pending;
+                        }
+                        return Poll::Failed(error);
                     }
                     fetch.sent = true;
-                    self.tabs[at].status = format!("Waiting for {}...", fetch.url.host);
-                    changed = true;
+                    fetch.sent_ms = now_ms.max(1);
                 }
                 Ok(false) => {
                     if now_ms.saturating_sub(fetch.started_ms) > CONNECT_TIMEOUT_MS {
-                        self.fail(at, fetch, "The server did not accept the connection in time");
-                        return true;
+                        return Poll::Failed(String::from("The server did not accept the connection in time"));
                     }
-                    self.tabs[at].fetch = Some(fetch);
-                    return changed;
+                    return Poll::Pending;
                 }
                 Err(error) => {
-                    self.fail(at, fetch, &error);
-                    return true;
+                    if fetch.reused && !fetch.retried {
+                        fetch.conn = None;
+                        fetch.reused = false;
+                        fetch.retried = true;
+                        return Poll::Pending;
+                    }
+                    return Poll::Failed(error);
                 }
             }
         }
         let mut closed = false;
         if let Some(conn) = fetch.conn.as_mut() {
-            let mut buffer = [0u8; 4096];
-            for _ in 0..64 {
+            let mut buffer = [0u8; 16 * 1024];
+            let mut reads = 0;
+            while reads < 16 && *budget > 0 {
+                reads += 1;
                 match conn.recv(&mut buffer) {
                     Ok(Recv::Data(n)) => {
+                        *budget = budget.saturating_sub(n);
+                        if fetch.first_byte_ms == 0 {
+                            fetch.first_byte_ms = now_ms.max(1);
+                        }
                         fetch.raw.extend_from_slice(&buffer[..n]);
-                        changed = true;
-                        if fetch.raw.len() > http::MAX_RESPONSE {
-                            self.fail(at, fetch, "The response is larger than the browser accepts");
-                            return true;
+                        if fetch.raw.len() > http::MAX_RESPONSE + 64 * 1024 {
+                            return Poll::Failed(String::from("The response is larger than the browser accepts"));
                         }
                     }
                     Ok(Recv::Pending) => break,
@@ -690,33 +1101,103 @@ impl Browser {
                         closed = true;
                         break;
                     }
-                    Err(error) => {
-                        self.fail(at, fetch, &error);
-                        return true;
-                    }
+                    Err(error) => return Poll::Failed(error),
                 }
             }
         }
         match http::parse_response(&fetch.raw, closed) {
-            Ok(Some(response)) => {
-                self.complete(at, fetch, response);
-                return true;
+            Ok(Some(mut response)) => {
+                if response.status == 304 {
+                    let Some(mut cached) = fetch.cached.take() else {
+                        return Poll::Failed(String::from("the server answered 304 without a cached response"));
+                    };
+                    cached.stored_ms = now_ms.max(1);
+                    cached.used_ms = now_ms.max(1);
+                    let body = cached.body.clone();
+                    let content_type = cached.content_type.clone();
+                    self.cache.put(cached, now_ms);
+                    response.status = 200;
+                    response.headers = alloc::vec![
+                        (String::from("content-type"), content_type),
+                        (String::from("content-length"), body.len().to_string()),
+                    ];
+                    response.body = body;
+                }
+                if response.status == 304 || response.status / 100 == 1 || response.status == 204 {
+                    return Poll::Complete(response);
+                }
+                let encoded = core::mem::replace(&mut response.body, Vec::new());
+                match http::decode_body(&response.headers, encoded) {
+                    Ok(body) => {
+                        response.body = body;
+                        response.headers.retain(|(key, _)| !key.eq_ignore_ascii_case("content-encoding"));
+                        Poll::Complete(response)
+                    }
+                    Err(error) => Poll::Failed(String::from(error)),
+                }
             }
-            Ok(None) => {}
-            Err(error) => {
-                self.fail(at, fetch, error);
-                return true;
+            Ok(None) => {
+                if now_ms.saturating_sub(fetch.started_ms) > LOAD_TIMEOUT_MS {
+                    return Poll::Failed(String::from("The server took too long to answer"));
+                }
+                Poll::Pending
             }
+            Err(error) => Poll::Failed(String::from(error)),
         }
-        if now_ms.saturating_sub(fetch.started_ms) > LOAD_TIMEOUT_MS {
-            self.fail(at, fetch, "The server took too long to answer");
-            return true;
+    }
+
+    fn resolve_host(&mut self, host: &str, now_ms: u64) -> Result<[u8; 4], String> {
+        if let Some(entry) = self.dns.iter().find(|entry| entry.host == host && entry.expires_ms > now_ms) {
+            return Ok(entry.address);
         }
-        if !fetch.raw.is_empty() {
-            self.tabs[at].status = format!("Loading {}... {} KiB", fetch.url.host, fetch.raw.len() / 1024);
+        let address = crate::browser_net::resolve(host)?;
+        self.dns.retain(|entry| entry.host != host && entry.expires_ms > now_ms);
+        if self.dns.len() >= 32 {
+            self.dns.remove(0);
         }
-        self.tabs[at].fetch = Some(fetch);
-        changed
+        self.dns.push(DnsEntry { host: String::from(host), address, expires_ms: now_ms.saturating_add(DNS_TTL_MS) });
+        Ok(address)
+    }
+
+    fn take_connection(&mut self, key: &str, now_ms: u64) -> Option<Connection> {
+        self.pool.retain(|entry| now_ms.saturating_sub(entry.idle_since_ms) <= POOL_IDLE_MS);
+        let at = self.pool.iter().position(|entry| entry.key == key)?;
+        Some(self.pool.remove(at).conn)
+    }
+
+    fn store_response(&mut self, fetch: &Fetch, response: &Response, now_ms: u64) {
+        let policy = http::cache_policy(response, fetch.request_had_cookies);
+        if !policy.store
+            || response.status != 200
+            || response.body.is_empty()
+            || response.body.len() > MAX_CACHE_ENTRY
+            || matches!(fetch.purpose, Purpose::Page { .. }) && fetch.body.is_some()
+        {
+            return;
+        }
+        let entry = CacheEntry {
+            url: fetch.url.without_fragment(),
+            content_type: String::from(response.header("content-type").unwrap_or("text/html")),
+            body: response.body.clone(),
+            stored_ms: now_ms.max(1),
+            max_age_ms: policy.max_age_s.saturating_mul(1000),
+            etag: response.header("etag").map(String::from),
+            last_modified: response.header("last-modified").map(String::from),
+            used_ms: now_ms.max(1),
+        };
+        self.cache.put(entry, now_ms);
+    }
+
+    fn flush_profile(&mut self, now_ms: u64, force: bool) {
+        if !self.profile_dirty {
+            return;
+        }
+        if !force && now_ms.saturating_sub(self.last_profile_save_ms) < 1_000 {
+            return;
+        }
+        self.last_profile_save_ms = now_ms;
+        self.profile_dirty = false;
+        self.save_profile();
     }
 
     fn fail(&mut self, at: usize, fetch: Fetch, error: &str) {
@@ -748,24 +1229,30 @@ impl Browser {
                 self.active = saved;
             }
             Purpose::Sheet => {
+                crate::log::info!("browser", "stylesheet failed {}: {error}", fetch.url.to_text());
                 self.tabs[at].status = format!("A stylesheet could not be loaded: {error}");
-                let saved = self.active;
-                self.active = at;
-                self.pump_sheets();
-                self.active = saved;
             }
         }
     }
 
-    fn complete(&mut self, at: usize, fetch: Fetch, response: Response) {
-        for cookie in response.set_cookies() {
-            self.cookies.store(&fetch.url.host, cookie);
-        }
-        if !self.cookies.entries().is_empty() {
-            self.save_profile();
-        }
+    fn complete(&mut self, at: usize, mut fetch: Fetch, response: Response, now_ms: u64) {
         let saved = self.active;
         self.active = at;
+        // Return the socket to the pool before any navigation/redirect starts,
+        // so the next request to the same origin can reuse it.
+        if response.keep_alive() {
+            if let Some(conn) = fetch.conn.take() {
+                self.pool.push(PooledConnection { key: fetch.key(), conn, idle_since_ms: now_ms });
+                while self.pool.len() > MAX_IDLE_CONNECTIONS {
+                    self.pool.remove(0);
+                }
+            }
+        }
+        for cookie in response.set_cookies() {
+            self.cookies.store(&fetch.url.host, cookie);
+            self.profile_dirty = true;
+        }
+        self.store_response(&fetch, &response, now_ms);
         if response.is_redirect() && fetch.redirects < MAX_REDIRECTS {
             if let Some(next) = response.header("location").and_then(|l| fetch.url.join(l)) {
                 if !Self::may_open(&fetch.url, &next) {
@@ -780,9 +1267,7 @@ impl Browser {
                         self.start_page(next, body, push_history, fetch.redirects + 1);
                     }
                     Purpose::Sheet => {
-                        let tab = self.tab();
-                        tab.queued_sheets.insert(0, next);
-                        self.pump_sheets();
+                        self.tabs[at].queued_sheets.insert(0, next);
                     }
                 }
                 self.active = saved;
@@ -794,36 +1279,42 @@ impl Browser {
                 if response.status == 200 {
                     let width = self.page_width();
                     let text = String::from_utf8_lossy(&response.body).into_owned();
-                    let tab = self.tab();
-                    tab.sheets.push(text);
-                    tab.relayout(width);
+                    self.tabs[at].add_sheet(text, width);
+                } else {
+                    self.tabs[at].status = format!("A stylesheet answered with status {}", response.status);
                 }
-                self.pump_sheets();
             }
             Purpose::Page { push_history } => {
-                let kind = response.header("content-type").unwrap_or("text/html").to_ascii_lowercase();
-                let text = String::from_utf8_lossy(&response.body).into_owned();
-                let html = if response.status >= 400 && response.body.is_empty() {
-                    message_page(
+                let total_ms = now_ms.saturating_sub(fetch.started_ms);
+                let ttfb_ms = fetch.first_byte_ms.saturating_sub(fetch.sent_ms);
+                crate::log::info!(
+                    "browser",
+                    "timing {} dns_ms={} handshake_ms={} ttfb_ms={} total_ms={} wire_bytes={} bytes={} reused={}",
+                    fetch.url.to_text(),
+                    fetch.dns_ms,
+                    fetch.handshake_ms,
+                    ttfb_ms,
+                    total_ms,
+                    fetch.raw.len(),
+                    response.body.len(),
+                    u8::from(fetch.reused)
+                );
+                if response.status >= 400 && response.body.is_empty() {
+                    let html = message_page(
                         &format!("Error {}", response.status),
                         &format!("{} answered with status {}.", fetch.url.to_text(), response.status),
                         "The page may have moved or may not exist.",
-                    )
-                } else if kind.contains("html") || kind.contains("xml") && text.contains("<html") {
-                    text
-                } else if kind.starts_with("text/") || kind.contains("json") || kind.contains("javascript") || kind.contains("xml") {
-                    plain_text_page(&text)
+                    );
+                    self.show_html(fetch.url, &html, push_history);
                 } else {
-                    message_page(
-                        "This file type cannot be displayed",
-                        &format!("{} is {} ({} bytes).", fetch.url.to_text(), kind.split(';').next().unwrap_or(&kind), response.body.len()),
-                        "Images, downloads and other media are not supported yet.",
-                    )
-                };
-                self.show_html(fetch.url, &html, push_history);
+                    let kind = String::from(response.header("content-type").unwrap_or("text/html")).to_ascii_lowercase();
+                    let url = fetch.url.clone();
+                    self.display_body(url, &kind, &response.body, push_history);
+                }
             }
         }
         self.active = saved;
+        self.flush_profile(now_ms, matches!(fetch.purpose, Purpose::Page { .. }));
     }
 
     // ------------------------------------------------------------------ input
@@ -1187,9 +1678,9 @@ impl Browser {
             return;
         }
         if key.key == Key::Escape {
-            let was_loading = self.tab().fetch.is_some();
+            let was_loading = self.tab().is_loading();
             if was_loading {
-                self.tab().fetch = None;
+                self.tab().cancel_loading();
                 self.tab().status = String::from("Stopped");
             }
             self.address_focus = false;
@@ -1409,7 +1900,7 @@ impl Browser {
             if active {
                 canvas.fill_rect(Rect::new(rect.x + 6, rect.y, rect.w - 12, 2), theme.accent);
             }
-            let title = if self.tabs[index].fetch.is_some() {
+            let title = if self.tabs[index].is_loading() {
                 format!("Loading {}", self.tabs[index].title)
             } else {
                 self.tabs[index].title.clone()
@@ -1635,7 +2126,12 @@ impl App for Browser {
                 ctx.invalidate();
             }
             // The active tab is driven here; others continue when brought to the front.
-            AppEvent::Tick if self.drive_fetch(ctx.now_ms) => ctx.invalidate(),
+            AppEvent::Tick => {
+                self.flush_profile(ctx.now_ms, false);
+                if self.drive_fetch(ctx.now_ms) {
+                    ctx.invalidate();
+                }
+            }
             _ => {}
         }
     }
@@ -1645,6 +2141,9 @@ impl App for Browser {
     }
 
     fn tick_interval_ms(&self) -> Option<u64> {
+        // 30 ms is deliberate. A 10 ms loading poll was measured and made both
+        // the local fixture and real sites slower under TCG: the extra wakeups
+        // and syscalls cost more than the connection latency they hide.
         Some(30)
     }
 
@@ -1821,5 +2320,48 @@ mod hostile_input_tests {
             let _ = http::parse_response(&raw, rng.below(2) == 0);
             let _ = url::from_address_bar(&random_text(&mut rng, 300));
         }
+    }
+
+    /// A host-side profile of the engine's CPU work on a page shaped like a
+    /// real document (many elements, many class rules). Printed rather than
+    /// asserted: guest timing under QEMU TCG is the end-to-end authority, but
+    /// this separates parse, style and layout costs from the network.
+    #[test]
+    fn synthetic_document_engine_benchmark() {
+        let mut page = String::from("<html><head><style>");
+        for i in 0..400 {
+            page.push_str(&format!(".c{i}{{color:#{:06x};margin:{}px 2px;padding:1px}}\n", (i * 7919) % 0xffffff, i % 7));
+        }
+        page.push_str("p{margin:4px 0}a{color:#0366d6}div{display:block}</style></head><body>");
+        for i in 0..1500 {
+            page.push_str(&format!(
+                "<div class=\"c{}\"><p>Paragraph {i} with <a href=\"/x{i}\">a link to somewhere</a> and <b>bold</b> text.</p></div>",
+                i % 400
+            ));
+        }
+        page.push_str("</body></html>");
+        let parse_started = std::time::Instant::now();
+        let doc = html::parse(&page);
+        let parse = parse_started.elapsed();
+        let style_started = std::time::Instant::now();
+        let sheets: Vec<Vec<css::Rule>> = doc.style_sheets().iter().map(|text| css::parse_stylesheet(text, 900.0)).collect();
+        let css_parse = style_started.elapsed();
+        let compute_started = std::time::Instant::now();
+        let styles = css::compute_styles(&doc, &sheets, 900.0);
+        let compute = compute_started.elapsed();
+        let layout_started = std::time::Instant::now();
+        let laid_out = layout::layout(&doc, &styles, 900);
+        let layout_time = layout_started.elapsed();
+        std::println!(
+            "browser engine benchmark: bytes={} nodes={} items={} parse_ms={} css_parse_ms={} style_ms={} layout_ms={} total_ms={}",
+            page.len(),
+            doc.nodes.len(),
+            laid_out.items.len(),
+            parse.as_millis(),
+            css_parse.as_millis(),
+            compute.as_millis(),
+            layout_time.as_millis(),
+            (parse + css_parse + compute + layout_time).as_millis()
+        );
     }
 }

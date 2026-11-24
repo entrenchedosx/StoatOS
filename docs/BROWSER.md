@@ -21,6 +21,9 @@ web browser: there is no JavaScript and no image decoding, so most of today's in
 | --- | --- |
 | Launch from the desktop icon by double click, window, close, relaunch | WORKING AND GUEST-VERIFIED |
 | HTTP/1.1 over the guest TCP stack: DNS, connect, request, `Content-Length`, chunked bodies, close-delimited bodies, redirects (301/302/303/307/308, at most 8) | WORKING AND GUEST-VERIFIED (against a local server through virtio-net) |
+| HTTP/1.1 keep-alive and a bounded idle socket pool (at most 6 idle sockets, keyed by scheme/host/port, 30 s), DNS cache (32 hosts, 120 s), six concurrent stylesheet fetches with deduplication and cancellation | WORKING AND GUEST-VERIFIED: six sheets start within one poll window and a second request reuses the first connection; a warm page makes zero requests |
+| `gzip`/`deflate` response decoding with CRC/size verification and an 8 MiB decoded cap | WORKING AND GUEST-VERIFIED in the Ring 3 browser, with host tests for round trip, corruption and decompression bounds. The in-kernel browser is compiled only for the `legacy-desktop` feature; the product kernel does not include it |
+| In-memory HTTP cache (16 MiB, 4 MiB per entry): `Cache-Control: max-age` freshness, `ETag`/`Last-Modified` conditional revalidation, 304 handling, eviction; responses with cookies, `Set-Cookie`, `private`, `no-store` or a non-`Accept-Encoding` `Vary` are never cached | WORKING AND GUEST-VERIFIED: a warm navigation served seven hits with zero new requests |
 | HTML: tokenizer and tree builder for headings, paragraphs, lists, tables, links, forms, `<pre>`, entities, implied end tags | WORKING AND GUEST-VERIFIED |
 | CSS: external and inline stylesheets, selectors (type, class, id, attribute, `>`, `+`, descendant, `:first-child`), cascade by specificity and order, inheritance, `em`/`rem`/`%`/`vw`, shorthands, `@media (min/max-width)` | WORKING AND GUEST-VERIFIED |
 | Layout: block flow, margin collapsing between siblings, inline wrapping, alignment, `display: flex` (row/column, grow, gap, justify, align), `display: grid` (fixed, `fr`, `repeat`, `auto-fit` columns), tables, lists, inline-block | WORKING AND GUEST-VERIFIED for the fixtures in the scenario; not a complete CSS implementation |
@@ -33,6 +36,18 @@ web browser: there is no JavaScript and no image decoding, so most of today's in
 | **HTTPS**: TLS 1.2 and 1.3 (rustls with the pure-Rust RustCrypto provider), certificates verified against the Mozilla root list plus DER roots in `/etc/ssl/certs`, hostname and IP checks, expiry checked against the system clock; failures give a "Secure connection failed" page with the reason and **no way to continue** | WORKING AND GUEST-VERIFIED: a valid chain, a link and an http-to-https redirect over TLS, a real internet site (example.com, verified against the built-in roots), and refusal of an expired, a wrong-name and an unknown-issuer certificate (with no request sent to those servers) |
 | Secure random numbers for TLS from the kernel (`GETRANDOM`, ABI 1.12) | WORKING AND GUEST-VERIFIED (`randtest`); see the entropy caveat below |
 | `file://` and built-in `about:home` / `about:blank` pages | `about:home` verified; `file://` IMPLEMENTED BUT UNTESTED |
+
+## Performance
+
+Phase 46 removed the largest measured costs: stylesheets now load concurrently
+over reused keep-alive sockets, DNS results and HTTP responses are cached,
+`gzip`/`deflate` cut real page transfers by about 5.3x, and layout runs once after
+the stylesheet batch instead of once per sheet. On the final three TCG samples,
+from navigation typing to first render, GitHub's median wall time was 5.06 s
+against the supplied 20.72 s baseline, and Wikipedia's was 4.98 s against
+7.44 s. The full method, per-phase guest timings,
+raw samples and remaining bottlenecks are in
+[BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md).
 
 ## What does not work
 
@@ -47,8 +62,14 @@ web browser: there is no JavaScript and no image decoding, so most of today's in
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
 * No `position: absolute/fixed`, floats, `flex-wrap`, transforms, transitions, animations, gradients, background
   images, `:hover`/`:focus` styling, pseudo-elements, `overflow` clipping, `<iframe>`, media, canvas or SVG.
-* No downloads, no printing, no history page UI, no settings page, no HTTP cache, no proxies, no HTTP/2 or HTTP/3,
-  no authentication prompts, no content-encoding (requests send `Accept-Encoding: identity`).
+* No downloads, no printing, no history page UI, no settings page, no **persistent disk** cache, no proxies, no
+  HTTP/2 or HTTP/3, no Brotli, no authentication prompts. The HTTP cache is in-memory only and is lost when the
+  browser exits; it is not a substitute for a disk cache.
+* No JavaScript, so script execution, DOM events and a JavaScript-heavy page cannot be benchmarked or displayed.
+  No image decoding, so image-heavy pages show labelled placeholders rather than pixels.
+* DNS is still a blocking kernel `RESOLVE` on a cache miss, and `send_all` can sleep while a full socket drains; the
+  rest of the fetch path is non-blocking. TLS uses the portable RustCrypto provider, so a cold handshake costs
+  hundreds of milliseconds under TCG.
 * Name resolution and the initial request write block for as long as the kernel's own timeouts allow; the TCP
   handshake and the response are non-blocking, so the window keeps painting while a page arrives.
 * Only the active tab loads; a background tab resumes when it is brought to the front.
