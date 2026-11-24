@@ -37,7 +37,11 @@ web browser: there is no JavaScript and no image decoding, so most of today's in
 ## What does not work
 
 * **JavaScript: NOT IMPLEMENTED.** Scripts are ignored. Pages that need JavaScript to show content will be empty
-  or broken. DOM events, `<noscript>` fallbacks, timers and `fetch` do not exist.
+  or broken. DOM events, `<noscript>` fallbacks, timers and `fetch` do not exist. A live probe on 24 November 2026
+  navigated to `https://www.youtube.com/`: DNS resolved to `142.251.150.4`, but the browser received no HTTP
+  response and showed its own "The server took too long to answer" error after 30 s. It never reached HTML parsing,
+  JavaScript or media. YouTube, GitHub's interactive features, Discord and ChatGPT therefore cannot be claimed to
+  work; the custom engine is not a Gecko replacement.
 * **Images: NOT IMPLEMENTED.** `<img>` draws a labelled placeholder box. There is no PNG/JPEG/GIF/SVG decoder.
 * **Fonts:** only the bundled Inter (several sizes, regular and semibold) and JetBrains Mono faces, at the sizes
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
