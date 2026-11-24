@@ -471,8 +471,14 @@ int posix_memalign(void **result, size_t alignment, size_t size)
 
 /* Obsolete but widely used by portable allocators (Mozilla's mozalloc calls
  * it). Unlike C11 aligned_alloc, the size does not have to be a multiple of
- * the alignment, so this goes through posix_memalign. */
-void *memalign(size_t alignment, size_t size)
+ * the alignment, so this goes through posix_memalign.
+ *
+ * Weak: a static runtime may carry its own strong memalign when its feature
+ * probe did not see this symbol (Mozilla's memory/build/Fallback.cpp does when
+ * HAVE_MEMALIGN is absent). Both implementations call posix_memalign, so
+ * letting the strong definition win cannot change behaviour, and it avoids a
+ * duplicate-symbol link failure. */
+__attribute__((weak)) void *memalign(size_t alignment, size_t size)
 {
     void *p = NULL;
     int error = posix_memalign(&p, alignment, size);
