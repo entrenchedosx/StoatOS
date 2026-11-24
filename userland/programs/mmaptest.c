@@ -93,6 +93,7 @@ int main(void)
     CHECK(page != MAP_FAILED);
     CHECK(mprotect(page, PAGE, PROT_READ | PROT_WRITE | PROT_EXEC) == -1 && errno == EACCES);
     CHECK(mprotect((void *)main, PAGE, PROT_READ | PROT_WRITE) == -1 && errno == EINVAL);
+    CHECK(mprotect(page, PAGE, PROT_READ | 0x8) == -1 && errno == EINVAL);
     CHECK(munmap((void *)main, PAGE) == -1 && errno == EINVAL);
     /* ABI 1.6 implements shared anonymous mappings as real shared objects. */
     unsigned char *shared = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -112,6 +113,38 @@ int main(void)
     int (*generated)(void) = (int (*)(void))page;
     CHECK(generated() == 4242);
     CHECK(munmap(page, PAGE) == 0);
+
+    /* PROT_WRITE alone must still be user-accessible. x86 has no write-only
+     * page; a supervisor-only PTE would fault forever instead of writing. */
+    unsigned char *write_only = mmap(NULL, PAGE, PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(write_only != MAP_FAILED);
+    write_only[0] = 0x7E;
+    CHECK(write_only[0] == 0x7E);
+    CHECK(munmap(write_only, PAGE) == 0);
+
+    /* Unknown protection bits must be rejected, not silently ignored. */
+    CHECK(mmap(NULL, PAGE, PROT_READ | 0x8, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == EINVAL);
+
+    /* The VMA table is bounded. Repeatedly splitting one mapping must fail
+     * cleanly instead of growing kernel memory without limit. */
+    unsigned char *split = mmap(NULL, 512 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(split != MAP_FAILED);
+    split[0] = 0x11;
+    int split_refused = 0;
+    int split_error = 0;
+    for (int i = 1; i < 512; i++) {
+        /* Alternate protections so adjacent pieces never merge; otherwise the
+         * VMA count would stay constant and the limit would never be reached. */
+        int protection = (i & 1) ? PROT_READ : PROT_NONE;
+        if (mprotect(split + i * PAGE, PAGE, protection) != 0) {
+            split_refused = 1;
+            split_error = errno;
+            break;
+        }
+    }
+    CHECK(split_refused && split_error == EINVAL);
+    CHECK(split[0] == 0x11);
+    CHECK(munmap(split, 512 * PAGE) == 0);
 
     /* Releasing really returns memory: 100 cycles of 8 MiB would exhaust a 64 MiB
      * window several times over if munmap leaked. */

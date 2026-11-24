@@ -1,9 +1,14 @@
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 #include <wchar.h>
+
+#include "wcwidth_table.h"
 
 size_t wcslen(const wchar_t *s)
 {
@@ -164,15 +169,61 @@ size_t wcscspn(const wchar_t *s, const wchar_t *reject)
     return n;
 }
 
+/* Display width for the C locale, derived from Unicode 15.1.0 data by
+ * scripts/gen_wcwidth.py. Ambiguous-width characters are one column (the
+ * generator includes only East_Asian_Width W and F in the wide table). */
+static int interval_contains(const struct __wcwidth_interval *table, size_t count, unsigned int value)
+{
+    size_t low = 0;
+    size_t high = count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (value < table[middle].first) {
+            high = middle;
+        } else if (value > table[middle].last) {
+            low = middle + 1;
+        } else {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int wcwidth(wchar_t c)
 {
-    if (c == 0) {
-        return 0;
-    }
-    if (c < 0x20 || (c >= 0x7f && c < 0xa0)) {
+    unsigned int value = (unsigned int)c;
+    if (value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
         return -1;
     }
+    if (value == 0) {
+        return 0;
+    }
+    if (value < 0x20 || (value >= 0x7f && value < 0xa0)) {
+        return -1;
+    }
+    if (interval_contains(__wcwidth_zero, sizeof __wcwidth_zero / sizeof __wcwidth_zero[0], value)) {
+        return 0;
+    }
+    if (interval_contains(__wcwidth_wide, sizeof __wcwidth_wide / sizeof __wcwidth_wide[0], value)) {
+        return 2;
+    }
     return 1;
+}
+
+int wcswidth(const wchar_t *s, size_t n)
+{
+    if (!s) {
+        return 0;
+    }
+    int total = 0;
+    for (size_t i = 0; i < n && s[i]; i++) {
+        int width = wcwidth(s[i]);
+        if (width < 0 || total > INT_MAX - width) {
+            return -1;
+        }
+        total += width;
+    }
+    return total;
 }
 
 wint_t btowc(int c)
@@ -190,87 +241,107 @@ int mbsinit(const mbstate_t *ps)
     return !ps || ps->__state == 0;
 }
 
-/* Decode one complete UTF-8 sequence from at most n bytes. Returns the number
- * of bytes used, (size_t)-2 when the sequence is incomplete, or (size_t)-1
- * with errno=EILSEQ for an invalid or overlong sequence. */
-static size_t decode_utf8_char(const char *s, size_t n, wchar_t *out)
+/* UTF-8 decoding with the partial-sequence state required by mbrtowc and the
+ * restartable conversion functions. TigerOS supports exactly one encoding:
+ * Unicode UTF-8 with a Unicode-wide wchar_t. `__state` packs the pending
+ * continuation count (two bits), the total sequence length minus one (two
+ * bits) and the partially accumulated scalar (the remaining bits). Zero is the
+ * initial state, so callers may still zero-initialise an mbstate_t. */
+#define MB_PENDING_MASK 3u
+#define MB_TOTAL_MASK 3u
+#define MB_ENCODE(value, total, pending) ((int)(((value) << 6) | (((total) - 1u) << 2) | (pending)))
+
+static __thread mbstate_t internal_mbstate;
+
+static mbstate_t *mb_state(mbstate_t *ps)
 {
-    if (!n) {
-        return (size_t)-2;
-    }
-    unsigned char first = (unsigned char)s[0];
-    if (first < 0x80) {
-        if (out) {
-            *out = (wchar_t)first;
+    return ps ? ps : &internal_mbstate;
+}
+
+static size_t mb_decode(mbstate_t *state, const char *s, size_t n, wchar_t *out)
+{
+    unsigned int packed = (unsigned int)state->__state;
+    unsigned int pending = packed & MB_PENDING_MASK;
+    unsigned int total = ((packed >> 2) & MB_TOTAL_MASK) + 1u;
+    unsigned long value = (unsigned long)packed >> 6;
+    size_t used = 0;
+
+    if (pending == 0) {
+        if (n == 0) {
+            return (size_t)-2;
         }
-        return 1;
+        unsigned char first = (unsigned char)s[0];
+        if (first < 0x80) {
+            state->__state = 0;
+            if (out) {
+                *out = (wchar_t)first;
+            }
+            /* The null wide character is reported as zero bytes consumed,
+             * not as an ordinary one-byte character. */
+            return first == 0 ? 0 : 1;
+        }
+        unsigned int extra;
+        if ((first & 0xe0) == 0xc0) {
+            extra = 1;
+            value = first & 0x1f;
+            if (value < 2) { /* C0 and C1 only encode overlong values */
+                goto invalid;
+            }
+        } else if ((first & 0xf0) == 0xe0) {
+            extra = 2;
+            value = first & 0x0f;
+        } else if ((first & 0xf8) == 0xf0) {
+            extra = 3;
+            value = first & 0x07;
+            if (value > 4) { /* F5..F7 start above U+10FFFF */
+                goto invalid;
+            }
+        } else {
+            goto invalid;
+        }
+        total = extra + 1;
+        pending = extra;
+        used = 1;
     }
-    int continuation;
-    unsigned long value;
-    if ((first & 0xe0) == 0xc0) {
-        value = (unsigned long)(first & 0x1f);
-        continuation = 1;
-    } else if ((first & 0xf0) == 0xe0) {
-        value = (unsigned long)(first & 0x0f);
-        continuation = 2;
-    } else if ((first & 0xf8) == 0xf0) {
-        value = (unsigned long)(first & 0x07);
-        continuation = 3;
-    } else {
-        errno = EILSEQ;
-        return (size_t)-1;
-    }
-    if (n < (size_t)continuation + 1) {
-        return (size_t)-2;
-    }
-    for (int i = 0; i < continuation; i++) {
-        unsigned char next = (unsigned char)s[1 + i];
+
+    while (pending != 0) {
+        if (used == n) {
+            state->__state = MB_ENCODE(value, total, pending);
+            return (size_t)-2;
+        }
+        unsigned char next = (unsigned char)s[used];
         if ((next & 0xc0) != 0x80) {
-            errno = EILSEQ;
-            return (size_t)-1;
+            goto invalid;
         }
         value = (value << 6) | (unsigned long)(next & 0x3f);
+        used++;
+        pending--;
     }
-    if ((continuation == 1 && value < 0x80) || (continuation == 2 && value < 0x800) ||
-        (continuation == 3 && value < 0x10000) || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
-        errno = EILSEQ;
-        return (size_t)-1;
+
+    state->__state = 0;
+    if ((total == 2 && value < 0x80) || (total == 3 && value < 0x800) || (total == 4 && value < 0x10000) ||
+        value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+        goto invalid;
     }
     if (out) {
         *out = (wchar_t)value;
     }
-    return (size_t)continuation + 1;
+    return value == 0 ? 0 : used;
+
+invalid:
+    state->__state = 0;
+    errno = EILSEQ;
+    return (size_t)-1;
 }
 
 size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps)
 {
+    mbstate_t *state = mb_state(ps);
     if (!s) {
-        if (ps) {
-            ps->__state = 0;
-        }
+        state->__state = 0;
         return 0;
     }
-    if (ps) {
-        ps->__state = 0;
-    }
-    wchar_t value = 0;
-    size_t used = decode_utf8_char(s, n, &value);
-    if (used == (size_t)-1) {
-        return used;
-    }
-    if (used == (size_t)-2) {
-        return used;
-    }
-    if (value == 0) {
-        if (pwc) {
-            *pwc = 0;
-        }
-        return 0;
-    }
-    if (pwc) {
-        *pwc = value;
-    }
-    return used;
+    return mb_decode(state, s, n, pwc);
 }
 
 /* Encode one wide character as UTF-8. TigerOS uses a Unicode-wide wchar_t,
@@ -313,48 +384,79 @@ static size_t encode_utf8(wchar_t wc, char encoded[4])
 
 size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps)
 {
-    (void)ps;
+    mb_state(ps)->__state = 0;
+    if (!s) {
+        /* The standard defines a null destination as a request to convert
+         * L'\0' into the initial shift state, not as a request to encode wc. */
+        return 1;
+    }
     char encoded[4];
     size_t width = encode_utf8(wc, encoded);
     if (width == (size_t)-1) {
         return width;
     }
-    if (s) {
-        memcpy(s, encoded, width);
-    }
+    memcpy(s, encoded, width);
     return width;
 }
 
 size_t mbsrtowcs(wchar_t *dst, const char **src, size_t len, mbstate_t *ps)
 {
-    (void)ps;
+    if (!src || !*src) {
+        errno = EINVAL;
+        return (size_t)-1;
+    }
+    mbstate_t *state = mb_state(ps);
     const char *s = *src;
-    size_t n = 0;
-    while (*s) {
-        if (dst && n == len) {
-            break;
+    size_t remaining = strlen(s);
+    size_t count = 0;
+
+    for (;;) {
+        if (*s == 0) {
+            if (state->__state != 0) {
+                state->__state = 0;
+                errno = EILSEQ;
+                if (dst) {
+                    *src = s;
+                }
+                return (size_t)-1;
+            }
+            if (dst) {
+                if (count < len) {
+                    dst[count] = 0;
+                    *src = NULL;
+                } else {
+                    *src = s;
+                }
+            }
+            return count;
+        }
+        if (dst && count == len) {
+            *src = s;
+            return count;
         }
         wchar_t value = 0;
-        size_t used = decode_utf8_char(s, strlen(s), &value);
-        if (used == (size_t)-1 || used == (size_t)-2) {
-            if (used == (size_t)-2) {
-                errno = EILSEQ;
+        size_t used = mbrtowc(&value, s, remaining, state);
+        if (used == (size_t)-1) {
+            if (dst) {
+                *src = s;
+            }
+            return used;
+        }
+        if (used == (size_t)-2) {
+            state->__state = 0;
+            errno = EILSEQ;
+            if (dst) {
+                *src = s;
             }
             return (size_t)-1;
         }
         if (dst) {
-            dst[n] = value;
+            dst[count] = value;
         }
+        count++;
         s += used;
-        n++;
+        remaining -= used;
     }
-    if (dst && n < len) {
-        dst[n] = 0;
-        *src = NULL;
-    } else {
-        *src = s;
-    }
-    return n;
 }
 
 static wint_t decode_utf8(FILE *stream)
@@ -405,8 +507,16 @@ static wint_t decode_utf8(FILE *stream)
 
 wint_t fgetwc(FILE *stream)
 {
-    fwide(stream, 1);
-    return decode_utf8(stream);
+    if (!stream) {
+        return WEOF;
+    }
+    /* Hold the stream across the whole multibyte sequence so two threads
+     * cannot interleave bytes from different characters. The lock is
+     * recursive: the byte reads below take it again. */
+    flockfile(stream);
+    wint_t result = fwide(stream, 1) > 0 ? decode_utf8(stream) : WEOF;
+    funlockfile(stream);
+    return result;
 }
 
 wint_t getwc(FILE *stream)
@@ -414,23 +524,22 @@ wint_t getwc(FILE *stream)
     return fgetwc(stream);
 }
 
-wint_t ungetwc(wint_t character, FILE *stream)
-{
-    if (character == WEOF) {
-        return WEOF;
-    }
-    return ungetc((int)character, stream) == EOF ? WEOF : character;
-}
-
 wint_t fputwc(wchar_t character, FILE *stream)
 {
-    fwide(stream, 1);
-    char encoded[4];
-    size_t width = wcrtomb(encoded, character, NULL);
-    if (width == (size_t)-1 || fwrite(encoded, 1, width, stream) != width) {
+    if (!stream) {
         return WEOF;
     }
-    return (wint_t)character;
+    flockfile(stream);
+    wint_t result = WEOF;
+    if (fwide(stream, 1) > 0) {
+        char encoded[4];
+        size_t width = wcrtomb(encoded, character, NULL);
+        if (width != (size_t)-1 && fwrite(encoded, 1, width, stream) == width) {
+            result = (wint_t)character;
+        }
+    }
+    funlockfile(stream);
+    return result;
 }
 
 wint_t putwc(wchar_t character, FILE *stream)
@@ -440,34 +549,47 @@ wint_t putwc(wchar_t character, FILE *stream)
 
 wint_t fputws(const wchar_t *s, FILE *stream)
 {
-    if (!s) {
+    if (!s || !stream) {
         return WEOF;
     }
-    fwide(stream, 1);
+    flockfile(stream);
+    if (fwide(stream, 1) < 0) {
+        funlockfile(stream);
+        return WEOF;
+    }
     while (*s) {
         if (fputwc(*s++, stream) == WEOF) {
+            funlockfile(stream);
             return WEOF;
         }
     }
+    funlockfile(stream);
     return 0;
 }
 
 int mbtowc(wchar_t *character, const char *s, size_t n)
 {
+    static __thread mbstate_t state;
     if (!s) {
+        state.__state = 0;
         return 0;
     }
     if (n == 0) {
         return -1;
     }
-    if ((unsigned char)*s >= 0x80) {
-        errno = EILSEQ;
+    state.__state = 0;
+    wchar_t value = 0;
+    size_t used = mb_decode(&state, s, n, &value);
+    if (used == (size_t)-1 || used == (size_t)-2) {
+        if (used == (size_t)-2) {
+            errno = EILSEQ;
+        }
         return -1;
     }
     if (character) {
-        *character = (wchar_t)(unsigned char)*s;
+        *character = value;
     }
-    return *s ? 1 : 0;
+    return (int)used;
 }
 
 int mbrlen(const char *s, size_t n, mbstate_t *ps)
@@ -477,61 +599,648 @@ int mbrlen(const char *s, size_t n, mbstate_t *ps)
 
 size_t mbsnrtowcs(wchar_t *dst, const char **src, size_t nms, size_t len, mbstate_t *ps)
 {
-    (void)ps;
+    if (!src || !*src) {
+        errno = EINVAL;
+        return (size_t)-1;
+    }
+    mbstate_t *state = mb_state(ps);
     const char *s = *src;
-    size_t n = 0;
-    while (nms != 0 && *s != 0 && (!dst || n < len)) {
+    size_t count = 0;
+
+    for (;;) {
+        if (nms == 0) {
+            if (dst) {
+                *src = s;
+            }
+            return count;
+        }
+        if (*s == 0) {
+            if (state->__state != 0) {
+                state->__state = 0;
+                errno = EILSEQ;
+                if (dst) {
+                    *src = s;
+                }
+                return (size_t)-1;
+            }
+            if (dst) {
+                if (count < len) {
+                    dst[count] = 0;
+                    *src = NULL;
+                } else {
+                    *src = s;
+                }
+            }
+            return count;
+        }
+        if (dst && count == len) {
+            *src = s;
+            return count;
+        }
+        /* Convert on a copy of the state. A character that does not fit in
+         * nms must not leave its partial bytes in the real state: *src still
+         * points at them, so committing them would consume the same bytes
+         * twice on the next call. Only a complete character is committed. */
+        mbstate_t scratch = *state;
         wchar_t value = 0;
-        size_t used = decode_utf8_char(s, nms, &value);
+        size_t used = mbrtowc(&value, s, nms, &scratch);
         if (used == (size_t)-1) {
+            state->__state = 0;
+            if (dst) {
+                *src = s;
+            }
             return used;
         }
         if (used == (size_t)-2) {
-            break;
+            if (dst) {
+                *src = s;
+            }
+            return count;
         }
+        *state = scratch;
         if (dst) {
-            dst[n] = value;
+            dst[count] = value;
         }
+        count++;
         s += used;
         nms -= used;
-        n++;
     }
-    if (dst) {
-        if (*s == 0) {
-            if (n < len) {
-                dst[n] = 0;
-            }
-            *src = NULL;
-        } else {
-            *src = s;
-        }
-    }
-    return n;
 }
 
-static size_t wide_to_ascii(const wchar_t *s, char *buf, size_t cap);
+/* Wide formatting. Numeric conversions are delegated to the narrow
+ * formatter with an explicit `ll`/`L` length so the argument type is fixed by
+ * this parser rather than by the caller's format string. %ls, %lc, %s and %c
+ * are handled here because they convert between character widths. The return
+ * value is the number of wide characters the complete output needs, matching
+ * snprintf's truncation contract. %a/%A are not implemented and fail with
+ * EINVAL instead of printing an incorrect value. */
+#define SW_MINUS 1
+#define SW_PLUS 2
+#define SW_SPACE 4
+#define SW_ALT 8
+#define SW_ZERO 16
+
+struct wide_buffer {
+    wchar_t *data;
+    size_t capacity;
+    size_t length;
+};
+
+static void wide_put(struct wide_buffer *out, wchar_t character)
+{
+    if (out->capacity != 0 && out->length + 1 < out->capacity) {
+        out->data[out->length] = character;
+    }
+    out->length++;
+}
+
+static void wide_write(struct wide_buffer *out, const wchar_t *text, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        wide_put(out, text[i]);
+    }
+}
+
+static void wide_write_narrow(struct wide_buffer *out, const char *text, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        wide_put(out, (wchar_t)(unsigned char)text[i]);
+    }
+}
+
+static void wide_pad(struct wide_buffer *out, size_t padding)
+{
+    while (padding-- != 0) {
+        wide_put(out, L' ');
+    }
+}
+
+static void wide_append_number(char *buffer, size_t *at, int value)
+{
+    char digits[16];
+    int count = 0;
+    unsigned int remaining = (unsigned int)value;
+    do {
+        digits[count++] = (char)('0' + remaining % 10);
+        remaining /= 10;
+    } while (remaining != 0);
+    while (count != 0) {
+        buffer[(*at)++] = digits[--count];
+    }
+}
+
+static int wide_build_spec(char *buffer, size_t capacity, int flags, int width, int precision, const char *length, char conversion)
+{
+    if (capacity < 32) {
+        return -1;
+    }
+    size_t at = 0;
+    buffer[at++] = '%';
+    if (flags & SW_MINUS) {
+        buffer[at++] = '-';
+    }
+    if (flags & SW_PLUS) {
+        buffer[at++] = '+';
+    }
+    if (flags & SW_SPACE) {
+        buffer[at++] = ' ';
+    }
+    if (flags & SW_ALT) {
+        buffer[at++] = '#';
+    }
+    if (flags & SW_ZERO) {
+        buffer[at++] = '0';
+    }
+    if (width > 0) {
+        wide_append_number(buffer, &at, width);
+    }
+    if (precision >= 0) {
+        buffer[at++] = '.';
+        wide_append_number(buffer, &at, precision);
+    }
+    while (*length) {
+        buffer[at++] = *length++;
+    }
+    buffer[at++] = conversion;
+    buffer[at] = 0;
+    return (int)at;
+}
+
+static int wide_emit_integer(struct wide_buffer *out, const char *spec, long long value, unsigned long long unsigned_value, int is_signed)
+{
+    char stack[256];
+    int needed = is_signed ? snprintf(stack, sizeof stack, spec, value) : snprintf(stack, sizeof stack, spec, unsigned_value);
+    if (needed < 0) {
+        return -1;
+    }
+    if ((size_t)needed < sizeof stack) {
+        wide_write_narrow(out, stack, (size_t)needed);
+        return 0;
+    }
+    char *heap = malloc((size_t)needed + 1);
+    if (!heap) {
+        errno = ENOMEM;
+        return -1;
+    }
+    int written = is_signed ? snprintf(heap, (size_t)needed + 1, spec, value)
+                            : snprintf(heap, (size_t)needed + 1, spec, unsigned_value);
+    if (written != needed) {
+        free(heap);
+        errno = EINVAL;
+        return -1;
+    }
+    wide_write_narrow(out, heap, (size_t)needed);
+    free(heap);
+    return 0;
+}
+
+static int wide_emit_pointer(struct wide_buffer *out, const char *spec, void *pointer)
+{
+    char stack[256];
+    int needed = snprintf(stack, sizeof stack, spec, pointer);
+    if (needed < 0) {
+        return -1;
+    }
+    if ((size_t)needed < sizeof stack) {
+        wide_write_narrow(out, stack, (size_t)needed);
+        return 0;
+    }
+    char *heap = malloc((size_t)needed + 1);
+    if (!heap) {
+        errno = ENOMEM;
+        return -1;
+    }
+    int written = snprintf(heap, (size_t)needed + 1, spec, pointer);
+    if (written != needed) {
+        free(heap);
+        errno = EINVAL;
+        return -1;
+    }
+    wide_write_narrow(out, heap, (size_t)needed);
+    free(heap);
+    return 0;
+}
+
+static int wide_emit_float(struct wide_buffer *out, const char *spec, long double value, int is_long_double)
+{
+    char stack[256];
+    int needed = is_long_double ? snprintf(stack, sizeof stack, spec, value) : snprintf(stack, sizeof stack, spec, (double)value);
+    if (needed < 0) {
+        return -1;
+    }
+    if ((size_t)needed < sizeof stack) {
+        wide_write_narrow(out, stack, (size_t)needed);
+        return 0;
+    }
+    char *heap = malloc((size_t)needed + 1);
+    if (!heap) {
+        errno = ENOMEM;
+        return -1;
+    }
+    int written = is_long_double ? snprintf(heap, (size_t)needed + 1, spec, value)
+                                 : snprintf(heap, (size_t)needed + 1, spec, (double)value);
+    if (written != needed) {
+        free(heap);
+        errno = EINVAL;
+        return -1;
+    }
+    wide_write_narrow(out, heap, (size_t)needed);
+    free(heap);
+    return 0;
+}
+
+static void wide_emit_text(struct wide_buffer *out, const wchar_t *text, size_t count, int width, int left)
+{
+    size_t padding = width > 0 && (size_t)width > count ? (size_t)width - count : 0;
+    if (!left) {
+        wide_pad(out, padding);
+    }
+    wide_write(out, text, count);
+    if (left) {
+        wide_pad(out, padding);
+    }
+}
+
+static int wide_vformat(wchar_t *s, size_t n, const wchar_t *format, va_list ap)
+{
+    if (!format || (n != 0 && !s)) {
+        errno = EINVAL;
+        return -1;
+    }
+    struct wide_buffer out = {s, n, 0};
+    const wchar_t *p = format;
+
+    while (*p) {
+        if (*p != L'%') {
+            wide_put(&out, *p++);
+            continue;
+        }
+        p++;
+        if (*p == L'%') {
+            wide_put(&out, L'%');
+            p++;
+            continue;
+        }
+
+        int flags = 0;
+        for (;;) {
+            if (*p == L'-') {
+                flags |= SW_MINUS;
+            } else if (*p == L'+') {
+                flags |= SW_PLUS;
+            } else if (*p == L' ') {
+                flags |= SW_SPACE;
+            } else if (*p == L'#') {
+                flags |= SW_ALT;
+            } else if (*p == L'0') {
+                flags |= SW_ZERO;
+            } else {
+                break;
+            }
+            p++;
+        }
+
+        int width = 0;
+        if (*p == L'*') {
+            width = va_arg(ap, int);
+            p++;
+            if (width < 0) {
+                if (width == INT_MIN) {
+                    errno = EOVERFLOW;
+                    return -1;
+                }
+                flags |= SW_MINUS;
+                width = -width;
+            }
+        } else {
+            while (*p >= L'0' && *p <= L'9') {
+                int digit = (int)(*p - L'0');
+                if (width > (INT_MAX - digit) / 10) {
+                    errno = EOVERFLOW;
+                    return -1;
+                }
+                width = width * 10 + digit;
+                p++;
+            }
+        }
+
+        int precision = -1;
+        if (*p == L'.') {
+            p++;
+            precision = 0;
+            if (*p == L'*') {
+                precision = va_arg(ap, int);
+                p++;
+                if (precision < 0) {
+                    precision = -1;
+                }
+            } else {
+                while (*p >= L'0' && *p <= L'9') {
+                    int digit = (int)(*p - L'0');
+                    if (precision > (INT_MAX - digit) / 10) {
+                        errno = EOVERFLOW;
+                        return -1;
+                    }
+                    precision = precision * 10 + digit;
+                    p++;
+                }
+            }
+        }
+
+        int length = 0;
+        if (*p == L'h') {
+            p++;
+            if (*p == L'h') {
+                p++;
+                length = -2;
+            } else {
+                length = -1;
+            }
+        } else if (*p == L'l') {
+            p++;
+            if (*p == L'l') {
+                p++;
+                length = 2;
+            } else {
+                length = 1;
+            }
+        } else if (*p == L'z') {
+            p++;
+            length = 3;
+        } else if (*p == L'j') {
+            p++;
+            length = 5;
+        } else if (*p == L't') {
+            p++;
+            length = 6;
+        } else if (*p == L'L') {
+            p++;
+            length = 4;
+        }
+
+        wchar_t conversion = *p;
+        if (conversion == 0) {
+            errno = EINVAL;
+            return -1;
+        }
+        p++;
+        char spec[64];
+
+        switch (conversion) {
+        case L'd':
+        case L'i': {
+            long long value;
+            switch (length) {
+            case -2:
+                value = (signed char)va_arg(ap, int);
+                break;
+            case -1:
+                value = (short)va_arg(ap, int);
+                break;
+            case 0:
+                value = va_arg(ap, int);
+                break;
+            case 1:
+                value = va_arg(ap, long);
+                break;
+            case 2:
+                value = va_arg(ap, long long);
+                break;
+            case 3:
+                value = va_arg(ap, ssize_t);
+                break;
+            case 5:
+                value = va_arg(ap, intmax_t);
+                break;
+            case 6:
+                value = va_arg(ap, ptrdiff_t);
+                break;
+            default:
+                errno = EINVAL;
+                return -1;
+            }
+            if (wide_build_spec(spec, sizeof spec, flags, width, precision, "ll", 'd') < 0 ||
+                wide_emit_integer(&out, spec, value, 0, 1) < 0) {
+                return -1;
+            }
+            break;
+        }
+        case L'u':
+        case L'o':
+        case L'x':
+        case L'X': {
+            unsigned long long value;
+            switch (length) {
+            case -2:
+                value = (unsigned char)va_arg(ap, unsigned int);
+                break;
+            case -1:
+                value = (unsigned short)va_arg(ap, unsigned int);
+                break;
+            case 0:
+                value = va_arg(ap, unsigned int);
+                break;
+            case 1:
+                value = va_arg(ap, unsigned long);
+                break;
+            case 2:
+                value = va_arg(ap, unsigned long long);
+                break;
+            case 3:
+                value = va_arg(ap, size_t);
+                break;
+            case 5:
+                value = va_arg(ap, uintmax_t);
+                break;
+            case 6:
+                value = va_arg(ap, size_t);
+                break;
+            default:
+                errno = EINVAL;
+                return -1;
+            }
+            if (wide_build_spec(spec, sizeof spec, flags, width, precision, "ll", (char)conversion) < 0 ||
+                wide_emit_integer(&out, spec, 0, value, 0) < 0) {
+                return -1;
+            }
+            break;
+        }
+        case L'p': {
+            void *pointer = va_arg(ap, void *);
+            if (wide_build_spec(spec, sizeof spec, flags, width, precision, "", 'p') < 0 ||
+                wide_emit_pointer(&out, spec, pointer) < 0) {
+                return -1;
+            }
+            break;
+        }
+        case L'c': {
+            wchar_t character;
+            if (length == 1) {
+                character = (wchar_t)va_arg(ap, wint_t);
+            } else if (length == 0) {
+                int value = va_arg(ap, int);
+                if ((unsigned int)value > 0x7f) {
+                    errno = EILSEQ;
+                    return -1;
+                }
+                character = (wchar_t)(unsigned char)value;
+            } else {
+                errno = EINVAL;
+                return -1;
+            }
+            char encoded[4];
+            if (wcrtomb(encoded, character, NULL) == (size_t)-1) {
+                return -1;
+            }
+            wide_emit_text(&out, &character, 1, width, flags & SW_MINUS);
+            break;
+        }
+        case L's': {
+            if (length == 1) {
+                const wchar_t *wide_text = va_arg(ap, const wchar_t *);
+                if (!wide_text) {
+                    wide_text = L"(null)";
+                }
+                size_t count = precision >= 0 ? wcsnlen(wide_text, (size_t)precision) : wcslen(wide_text);
+                for (size_t i = 0; i < count; i++) {
+                    char encoded[4];
+                    if (wcrtomb(encoded, wide_text[i], NULL) == (size_t)-1) {
+                        return -1;
+                    }
+                }
+                wide_emit_text(&out, wide_text, count, width, flags & SW_MINUS);
+                break;
+            }
+            if (length != 0) {
+                errno = EINVAL;
+                return -1;
+            }
+            const char *text = va_arg(ap, const char *);
+            if (!text) {
+                text = "(null)";
+            }
+            size_t bytes = strlen(text);
+            size_t limit = precision >= 0 && (size_t)precision < bytes ? (size_t)precision : bytes;
+            wchar_t *converted = malloc((limit + 1) * sizeof(wchar_t));
+            if (!converted) {
+                errno = ENOMEM;
+                return -1;
+            }
+            mbstate_t state = {0};
+            size_t offset = 0;
+            size_t count = 0;
+            while (offset < limit) {
+                wchar_t character = 0;
+                size_t used = mbrtowc(&character, text + offset, limit - offset, &state);
+                if (used == (size_t)-1) {
+                    free(converted);
+                    errno = EILSEQ;
+                    return -1;
+                }
+                if (used == (size_t)-2) {
+                    if (precision < 0) {
+                        free(converted);
+                        errno = EILSEQ;
+                        return -1;
+                    }
+                    break; /* the precision ended in the middle of a character */
+                }
+                converted[count++] = character;
+                offset += used;
+            }
+            wide_emit_text(&out, converted, count, width, flags & SW_MINUS);
+            free(converted);
+            break;
+        }
+        case L'S':
+            /* Legacy %S is not part of the wide printf contract. */
+            errno = EINVAL;
+            return -1;
+        case L'n': {
+            switch (length) {
+            case -2:
+                *va_arg(ap, signed char *) = (signed char)out.length;
+                break;
+            case -1:
+                *va_arg(ap, short *) = (short)out.length;
+                break;
+            case 1:
+                *va_arg(ap, long *) = (long)out.length;
+                break;
+            case 2:
+                *va_arg(ap, long long *) = (long long)out.length;
+                break;
+            case 3:
+                *va_arg(ap, ssize_t *) = (ssize_t)out.length;
+                break;
+            case 6:
+                *va_arg(ap, ptrdiff_t *) = (ptrdiff_t)out.length;
+                break;
+            case 0:
+                *va_arg(ap, int *) = (int)out.length;
+                break;
+            default:
+                errno = EINVAL;
+                return -1;
+            }
+            break;
+        }
+        case L'f':
+        case L'F':
+        case L'e':
+        case L'E':
+        case L'g':
+        case L'G': {
+            if (length == 4) {
+                long double value = va_arg(ap, long double);
+                if (wide_build_spec(spec, sizeof spec, flags, width, precision, "L", (char)conversion) < 0 ||
+                    wide_emit_float(&out, spec, value, 1) < 0) {
+                    return -1;
+                }
+            } else if (length == 0) {
+                double value = va_arg(ap, double);
+                if (wide_build_spec(spec, sizeof spec, flags, width, precision, "", (char)conversion) < 0 ||
+                    wide_emit_float(&out, spec, (long double)value, 0) < 0) {
+                    return -1;
+                }
+            } else {
+                errno = EINVAL;
+                return -1;
+            }
+            break;
+        }
+        default:
+            errno = EINVAL;
+            return -1;
+        }
+    }
+
+    if (out.length > (size_t)INT_MAX) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    if (n != 0) {
+        s[out.length < n ? out.length : n - 1] = 0;
+    }
+    return (int)out.length;
+}
+
+int vswprintf(wchar_t *s, size_t n, const wchar_t *format, va_list ap)
+{
+    int result = wide_vformat(s, n, format, ap);
+    if (result < 0 && s && n != 0) {
+        s[0] = 0;
+    }
+    return result;
+}
 
 int swprintf(wchar_t *s, size_t n, const wchar_t *format, ...)
 {
-    char fmt[128];
-    char out[512];
     va_list ap;
-    wide_to_ascii(format, fmt, sizeof(fmt));
     va_start(ap, format);
-    int len = vsnprintf(out, sizeof(out), fmt, ap);
+    int result = vswprintf(s, n, format, ap);
     va_end(ap);
-    if (len < 0) {
-        return -1;
-    }
-    size_t produced = (size_t)len < sizeof(out) ? (size_t)len : sizeof(out) - 1;
-    size_t i = 0;
-    for (; i < produced && i + 1 < n; i++) {
-        s[i] = (unsigned char)out[i];
-    }
-    if (n) {
-        s[i] = 0;
-    }
-    return (int)i;
+    return result;
 }
 
 /* The numeric conversions below accept ASCII digits only (the C locale). */
@@ -633,15 +1342,22 @@ long double wcstold(const wchar_t *s, wchar_t **end)
 size_t wcsrtombs(char *dst, const wchar_t **src, size_t len, mbstate_t *ps)
 {
     (void)ps;
+    if (!src || !*src) {
+        errno = EINVAL;
+        return (size_t)-1;
+    }
     const wchar_t *s = *src;
     size_t n = 0;
     while (*s) {
         char encoded[4];
         size_t width = encode_utf8(*s, encoded);
         if (width == (size_t)-1) {
+            if (dst) {
+                *src = s;
+            }
             return width;
         }
-        if (dst && n + width > len) {
+        if (dst && width > len - n) {
             break;
         }
         if (dst) {
@@ -650,13 +1366,17 @@ size_t wcsrtombs(char *dst, const wchar_t **src, size_t len, mbstate_t *ps)
         s++;
         n += width;
     }
-    if (dst && *s == 0) {
-        if (n < len) {
-            dst[n] = 0;
-            *src = NULL;
+    if (dst) {
+        if (*s == 0) {
+            if (n < len) {
+                dst[n] = 0;
+                *src = NULL;
+            } else {
+                *src = s;
+            }
+        } else {
+            *src = s;
         }
-    } else if (dst) {
-        *src = s;
     }
     /* With dst == NULL this is the sizing call: leave *src untouched so the
      * caller can pass the same wide string to the writing call. */
@@ -666,15 +1386,22 @@ size_t wcsrtombs(char *dst, const wchar_t **src, size_t len, mbstate_t *ps)
 size_t wcsnrtombs(char *dst, const wchar_t **src, size_t nwc, size_t len, mbstate_t *ps)
 {
     (void)ps;
+    if (!src || !*src) {
+        errno = EINVAL;
+        return (size_t)-1;
+    }
     const wchar_t *s = *src;
     size_t n = 0;
     while (nwc != 0 && *s != 0) {
         char encoded[4];
         size_t width = encode_utf8(*s, encoded);
         if (width == (size_t)-1) {
+            if (dst) {
+                *src = s;
+            }
             return width;
         }
-        if (dst && n + width > len) {
+        if (dst && width > len - n) {
             break;
         }
         if (dst) {
@@ -688,8 +1415,10 @@ size_t wcsnrtombs(char *dst, const wchar_t **src, size_t nwc, size_t len, mbstat
         if (*s == 0) {
             if (n < len) {
                 dst[n] = 0;
+                *src = NULL;
+            } else {
+                *src = s;
             }
-            *src = NULL;
         } else {
             *src = s;
         }
