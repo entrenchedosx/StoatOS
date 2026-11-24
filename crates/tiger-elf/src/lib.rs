@@ -359,7 +359,7 @@ fn parse_with(data: &[u8], window: (u64, u64), allow_interp: bool) -> Result<Exe
     }
     let relative = match (kind, interp) {
         (Kind::Pie, None) => match dynamic {
-            Some((vaddr, size)) => relative_relocations(data, (vaddr, size), &segments)?,
+            Some((vaddr, size)) => relative_relocations((vaddr, size), &segments)?,
             None => Vec::new(),
         },
         _ => Vec::new(),
@@ -367,11 +367,29 @@ fn parse_with(data: &[u8], window: (u64, u64), allow_interp: bool) -> Result<Exe
     Ok(Executable { kind, entry, segments, tls, stack_bytes, interp, relative, phdr, phnum, image_end })
 }
 
+/// Returns the file bytes backing `vaddr..vaddr + len` in a readable LOAD
+/// segment. A virtual address is not a file offset: the bytes start at the
+/// segment's own file offset, which `data` already encodes. A range that runs
+/// into BSS has no file bytes and is refused.
+fn file_backed<'a>(segments: &[Segment<'a>], vaddr: u64, len: u64) -> Result<&'a [u8], Error> {
+    let segment = segments
+        .iter()
+        .find(|s| {
+            s.readable()
+                && vaddr >= s.vaddr
+                && s.vaddr.checked_add(s.memory_size).is_some_and(|end| vaddr.checked_add(len).is_some_and(|range_end| range_end <= end))
+        })
+        .ok_or(Error::Address)?;
+    let at = usize::try_from(vaddr - segment.vaddr).map_err(|_| Error::Truncated)?;
+    let size = usize::try_from(len).map_err(|_| Error::Truncated)?;
+    segment.data.get(at..at.checked_add(size).ok_or(Error::Truncated)?).ok_or(Error::Address)
+}
+
 /// Collects the `R_X86_64_RELATIVE` entries of a static PIE's `PT_DYNAMIC`.
 /// Every destination must be an 8-byte-aligned address inside a writable LOAD
 /// segment, every entry must be `RELATIVE` with symbol index zero, and any
 /// other relocation form is refused by name: a static PIE never needs them.
-fn relative_relocations(data: &[u8], dynamic: (u64, u64), segments: &[Segment<'_>]) -> Result<Vec<u64>, Error> {
+fn relative_relocations(dynamic: (u64, u64), segments: &[Segment<'_>]) -> Result<Vec<u64>, Error> {
     const DT_NULL: u64 = 0;
     const DT_PLTRELSZ: u64 = 2;
     const DT_RELA: u64 = 7;
@@ -384,19 +402,14 @@ fn relative_relocations(data: &[u8], dynamic: (u64, u64), segments: &[Segment<'_
     if dynamic.1 == 0 || !dynamic.1.is_multiple_of(16) || dynamic.1 > 4096 {
         return Err(Error::Unsupported);
     }
-    let dynamic_in_image = segments.iter().any(|s| {
-        s.readable() && dynamic.0 >= s.vaddr && dynamic.0.checked_add(dynamic.1).is_some_and(|end| end <= s.vaddr + s.memory_size)
-    });
-    if !dynamic_in_image {
-        return Err(Error::Address);
-    }
+    let dynamic_bytes = file_backed(segments, dynamic.0, dynamic.1)?;
     let mut rela = None;
     let mut relasz = 0u64;
     let mut count = 0usize;
     for i in 0..(dynamic.1 / 16) as usize {
-        let at = usize::try_from(dynamic.0).map_err(|_| Error::Truncated)? + i * 16;
-        let tag = u64_at(data, at)?;
-        let value = u64_at(data, at + 8)?;
+        let at = i * 16;
+        let tag = u64_at(dynamic_bytes, at)?;
+        let value = u64_at(dynamic_bytes, at + 8)?;
         if tag == DT_NULL {
             break;
         }
@@ -427,18 +440,12 @@ fn relative_relocations(data: &[u8], dynamic: (u64, u64), segments: &[Segment<'_
     if !relasz.is_multiple_of(24) || relasz > MAX_RELA_BYTES {
         return Err(Error::TooLarge);
     }
-    let in_image = segments.iter().any(|s| {
-        s.readable() && rela_address >= s.vaddr && rela_address.checked_add(relasz).is_some_and(|end| end <= s.vaddr + s.memory_size)
-    });
-    if !in_image {
-        return Err(Error::Address);
-    }
-    let base = usize::try_from(rela_address).map_err(|_| Error::Truncated)?;
+    let rela_bytes = file_backed(segments, rela_address, relasz)?;
     let mut offsets = Vec::with_capacity((relasz / 24) as usize);
     for i in 0..(relasz / 24) as usize {
-        let at = base + i * 24;
-        let offset = u64_at(data, at)?;
-        let info = u64_at(data, at + 8)?;
+        let at = i * 24;
+        let offset = u64_at(rela_bytes, at)?;
+        let info = u64_at(rela_bytes, at + 8)?;
         let kind = info as u32;
         let symbol = info >> 32;
         if kind != 8 || symbol != 0 {
@@ -502,7 +509,9 @@ mod tests {
         b[data + 4..data + 8].copy_from_slice(&6u32.to_le_bytes());
         b[data + 8..data + 16].copy_from_slice(&0x1000u64.to_le_bytes());
         b[data + 16..data + 24].copy_from_slice(&0x1000u64.to_le_bytes());
-        b[data + 32..data + 40].copy_from_slice(&0u64.to_le_bytes());
+        // The dynamic table below lives in this segment's file image, not in
+        // BSS, so the whole page is file-backed.
+        b[data + 32..data + 40].copy_from_slice(&4096u64.to_le_bytes());
         b[data + 40..data + 48].copy_from_slice(&0x1000u64.to_le_bytes());
         b[data + 48..data + 56].copy_from_slice(&4096u64.to_le_bytes());
         // Program header 2: PT_DYNAMIC over that data segment, holding one
@@ -760,6 +769,60 @@ mod tests {
         // A relocation outside a writable segment is refused.
         b[0x3108..0x3110].copy_from_slice(&8u64.to_le_bytes());
         b[0x3100..0x3108].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(parse(&b).unwrap_err(), Error::Address);
+    }
+
+    #[test]
+    fn relocation_tables_use_file_offsets_not_virtual_addresses() {
+        // The writable LOAD has virtual address 0x2000 but file offset 0x3000.
+        // Its PT_DYNAMIC and RELA table therefore live at file 0x3100/0x3200,
+        // not at their virtual addresses. Reading either at the virtual address
+        // would find zeros and silently lose the relocation.
+        let mut b = vec![0u8; 0x4000];
+        b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        b[16..18].copy_from_slice(&3u16.to_le_bytes());
+        b[18..20].copy_from_slice(&62u16.to_le_bytes());
+        b[20..24].copy_from_slice(&1u32.to_le_bytes());
+        b[24..32].copy_from_slice(&0x800u64.to_le_bytes());
+        b[32..40].copy_from_slice(&64u64.to_le_bytes());
+        b[52..54].copy_from_slice(&64u16.to_le_bytes());
+        b[54..56].copy_from_slice(&56u16.to_le_bytes());
+        b[56..58].copy_from_slice(&3u16.to_le_bytes());
+        let mut load = |index: usize, vaddr: u64, offset: u64, memsz: u64, flags: u32| {
+            let ph = 64 + index * 56;
+            b[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes());
+            b[ph + 4..ph + 8].copy_from_slice(&flags.to_le_bytes());
+            b[ph + 8..ph + 16].copy_from_slice(&offset.to_le_bytes());
+            b[ph + 16..ph + 24].copy_from_slice(&vaddr.to_le_bytes());
+            b[ph + 32..ph + 40].copy_from_slice(&(memsz.min(0x1000)).to_le_bytes());
+            b[ph + 40..ph + 48].copy_from_slice(&memsz.to_le_bytes());
+            b[ph + 48..ph + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+        };
+        load(0, 0, 0, 0x1000, 5);
+        load(1, 0x2000, 0x3000, 0x1000, 6);
+        // Only the first 0x800 bytes of the data segment are file-backed; the
+        // rest is BSS.
+        b[64 + 56 + 32..64 + 56 + 40].copy_from_slice(&0x800u64.to_le_bytes());
+        // PT_DYNAMIC at vaddr 0x2100 (file 0x3100).
+        let ph = 64 + 2 * 56;
+        b[ph..ph + 4].copy_from_slice(&2u32.to_le_bytes());
+        b[ph + 8..ph + 16].copy_from_slice(&0x3100u64.to_le_bytes());
+        b[ph + 16..ph + 24].copy_from_slice(&0x2100u64.to_le_bytes());
+        b[ph + 32..ph + 40].copy_from_slice(&48u64.to_le_bytes());
+        b[ph + 40..ph + 48].copy_from_slice(&48u64.to_le_bytes());
+        // DT_RELA 0x2200 (file 0x3200), DT_RELASZ 24, DT_NULL.
+        b[0x3100..0x3108].copy_from_slice(&7u64.to_le_bytes());
+        b[0x3108..0x3110].copy_from_slice(&0x2200u64.to_le_bytes());
+        b[0x3110..0x3118].copy_from_slice(&8u64.to_le_bytes());
+        b[0x3118..0x3120].copy_from_slice(&24u64.to_le_bytes());
+        // One RELATIVE entry targeting 0x2000.
+        b[0x3200..0x3208].copy_from_slice(&0x2000u64.to_le_bytes());
+        b[0x3208..0x3210].copy_from_slice(&8u64.to_le_bytes());
+        b[0x3210..0x3218].copy_from_slice(&0x40u64.to_le_bytes());
+        let e = parse(&b).unwrap();
+        assert_eq!(e.relative, vec![0x2000]);
+        // A table that starts in the segment's BSS has no file bytes.
+        b[0x3108..0x3110].copy_from_slice(&0x2900u64.to_le_bytes());
         assert_eq!(parse(&b).unwrap_err(), Error::Address);
     }
 
