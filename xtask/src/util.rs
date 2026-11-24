@@ -163,10 +163,25 @@ pub fn remove_disposable_images(dir: &Path) {
 }
 
 impl ValidationLock {
+    /// Acquires the lock for a validation run, which needs room to write.
     pub fn acquire() -> Result<Self> {
+        Self::acquire_inner(true)
+    }
+
+    /// Acquires the lock for pruning. Pruning is the documented way to reclaim
+    /// space, so the free-space guard that protects validation runs must not
+    /// refuse it: at 1.48 GiB free, `prune` was itself blocked by the 1.5 GiB
+    /// requirement it exists to fix.
+    pub fn acquire_prune() -> Result<Self> {
+        Self::acquire_inner(false)
+    }
+
+    fn acquire_inner(require_space: bool) -> Result<Self> {
         let build = build_dir();
         fs::create_dir_all(&build)?;
-        require_free_space()?;
+        if require_space {
+            require_free_space()?;
+        }
         let path = build.join(".validation-running");
         let token = format!(
             "{}:{}",

@@ -504,7 +504,8 @@ pub fn run(apply: bool, build_caches: bool) -> Result<()> {
         return err("a QEMU process is running; refusing to prune validation artifacts");
     }
     // The harness holds this same lock for the complete first and second boot.
-    let _lock = util::ValidationLock::acquire()?;
+    // Pruning must run when space is low, so it skips the validation space guard.
+    let _lock = util::ValidationLock::acquire_prune()?;
     compact(apply, true)?;
     if build_caches {
         compact_build_caches(apply)?;
