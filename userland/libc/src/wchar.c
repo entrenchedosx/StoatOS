@@ -1222,8 +1222,16 @@ static int wide_vformat(wchar_t *s, size_t n, const wchar_t *format, va_list ap)
         errno = EOVERFLOW;
         return -1;
     }
-    if (n != 0) {
-        s[out.length < n ? out.length : n - 1] = 0;
+    if (n == 0) {
+        /* C requires a negative result when the output does not fit; n == 0
+         * can never fit even an empty string. */
+        errno = E2BIG;
+        return -2;
+    }
+    s[out.length < n ? out.length : n - 1] = 0;
+    if (out.length >= n) {
+        errno = E2BIG;
+        return -2;
     }
     return (int)out.length;
 }
@@ -1231,6 +1239,12 @@ static int wide_vformat(wchar_t *s, size_t n, const wchar_t *format, va_list ap)
 int vswprintf(wchar_t *s, size_t n, const wchar_t *format, va_list ap)
 {
     int result = wide_vformat(s, n, format, ap);
+    /* -2 is truncation: the buffer is still null-terminated and must keep its
+     * truncated contents, unlike a format or encoding error. */
+    if (result == -2) {
+        errno = E2BIG;
+        return -1;
+    }
     if (result < 0 && s && n != 0) {
         s[0] = 0;
     }
