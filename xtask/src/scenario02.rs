@@ -536,6 +536,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         mark,
         "desktop: notice: Processes stopped: The program stopped unexpectedly (code 134).",
     );
+    // The card slides in over 260 ms of guest time, so a screenshot taken the
+    // instant the notice is logged can catch it still below the taskbar.
+    std::thread::sleep(Duration::from_millis(500));
     let toast = d.shot("02-07-crash-notice")?;
     let (card_right, card_bottom) = (d.layout.screen_w - 14, d.layout.taskbar_y - 14);
     d.report.check(
@@ -738,6 +741,41 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("changed settings are stored on the persistent disk", mark, "desktop: settings stored in /home/tiger/tiger-desktop.conf");
     d.shot("02-09-settings")?;
 
+    // The accent is one control; wallpaper, clock format and pointer speed are
+    // separate ones and each has to reach the live desktop by itself.
+    let (_, _, frame_w, _) = d.frame(settings)?;
+    let client_w = frame_w - 2;
+    let card_w = ((client_w - 2 * 28 - 24) / 3).clamp(100, 170);
+    let client = (frame_x + 1, frame_y + d.layout.title_h);
+    // The third wallpaper card is "Midnight" (the app's own layout constant).
+    let wallpaper = (client.0 + 28 + 2 * (card_w + 12) + card_w / 2, client.1 + 142 + 38);
+    let mark = d.mark();
+    d.click_at(wallpaper)?;
+    d.expect("choosing a wallpaper re-renders the desktop backdrop", mark, "desktop: appearance changed: accent Sky, wallpaper Midnight");
+
+    // The clock-format switch on the right of the Desktop section. Clicking a
+    // control also sets the app's keyboard focus, so the mouse is used here
+    // rather than counting Tab stops from whatever was clicked last.
+    let clock = (client.0 + client_w - 28 - 44 + 22, client.1 + 408 + 12);
+    let mark = d.mark();
+    d.click_at(clock)?;
+    d.expect("the clock-format switch changes the taskbar clock", mark, "desktop: clock format 12-hour");
+
+    // The pointer-speed slider: its midpoint is 24/16 for the default range.
+    let slider_w = client_w - 2 * 28 - 70;
+    let slider = (client.0 + 28 + slider_w / 2, client.1 + 512 + 10);
+    let mark = d.mark();
+    d.click_at(slider)?;
+    d.expect("the pointer-speed slider changes the live pointer speed", mark, "desktop: pointer speed set to 24/16");
+    // The changed speed scales every relative PS/2 report, so the harness's
+    // absolute pointer aiming no longer lands where it asks. The slider keeps
+    // keyboard focus after the click; eight Left presses put it back to 16/16.
+    let mark = d.mark();
+    for _ in 0..8 {
+        d.qmp.send_key(&["left"], 40)?;
+    }
+    d.expect("the pointer-speed slider is adjustable from the keyboard", mark, "desktop: pointer speed set to 16/16");
+
     focus(&mut d, terminal)?;
     let mark = d.mark();
     d.type_line("open processes")?;
@@ -794,8 +832,8 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     guest.wait_for("gui: attached", Duration::from_secs(60))?;
     let log = guest.log();
     report.check(
-        "the accent chosen in the isolated Settings app survives a complete reboot",
-        log.contains("desktop: settings in force: accent Sky"),
+        "the appearance settings chosen in the isolated Settings app survive a complete reboot",
+        log.contains("desktop: settings in force: accent Sky, wallpaper Midnight, pointer speed 16/16, clock 12-hour"),
         "",
     );
     let terminal = find_window(&log, "Terminal").ok_or("second boot Terminal missing")?;

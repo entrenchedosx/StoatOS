@@ -690,3 +690,40 @@ isolation escapes (paths, sockets, deliberate broker grants, forged ids) and the
 16-object table as a cross-principal availability bound. Details:
 [SECURITY_AUDIT.md](SECURITY_AUDIT.md#tig-sec-058--a-foreign-create-displaced-another-principals-named-object),
 [FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).
+
+## Desktop settings controls (25 November 2026)
+
+Every appearance control in the Settings app now has a guest assertion that
+traces it from the isolated Ring 3 process to the live desktop and through a
+reboot. The accent was already covered; `smoke02` now also clicks the third
+wallpaper card, the clock-format switch and the pointer-speed slider, and then
+checks the desktop's own log lines and the values it re-applies at boot:
+
+| Control | Live | After reboot |
+| --- | --- | --- |
+| Accent | `desktop: appearance changed: accent Sky` | `accent Sky` |
+| Wallpaper | `desktop: appearance changed: accent Sky, wallpaper Midnight` | `wallpaper Midnight` |
+| Clock format | `desktop: clock format 12-hour` | `clock 12-hour` |
+| Pointer speed | `desktop: pointer speed set to 24/16`, then `16/16` from the keyboard | `pointer speed 16/16` |
+
+Two pieces of the path were only observable in the log after this change: the
+desktop now logs the clock format it applies, and its boot-time
+`settings in force` line repeats the wallpaper, pointer speed and clock format.
+The desktop-icon toggle and the glass tier are still not asserted.
+
+Two harness problems surfaced while adding the gate, both fixed in
+`xtask/src/scenario02.rs`:
+
+* Changing the pointer speed rescales every relative PS/2 report, so the
+  harness's absolute pointer aiming afterwards is off by that factor (a taskbar
+  click aimed at x=611 landed at x=916, exactly 24/16). The click missed the
+  Terminal's taskbar button, the next command was typed into Settings and the
+  Processes window never opened. The gate restores 16/16 with eight Left
+  presses, which also proves the slider adjusts from the keyboard.
+* The crash-notification screenshot could be taken while the toast was still
+  sliding in (260 ms of guest time), so the accent-bar pixel probe intermittently
+  failed. It now settles 500 ms before the shot.
+
+Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 154 checks, 0 failed, exit 0.
+Not proven: real hardware, GPU rendering, or the icon/glass settings. Details:
+[FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).

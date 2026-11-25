@@ -164,10 +164,11 @@ impl Desktop {
         crate::drivers::xhci::set_pointer_speed(settings.pointer_speed);
         crate::log::info!(
             "desktop",
-            "settings in force: accent {}, wallpaper {}, pointer speed {}/16",
+            "settings in force: accent {}, wallpaper {}, pointer speed {}/16, clock {}",
             crate::ui::theme::ACCENT_PRESETS[settings.accent].0,
             settings.wallpaper.name(),
-            settings.pointer_speed
+            settings.pointer_speed,
+            if settings.clock_24h { "24-hour" } else { "12-hour" }
         );
         let tigermc_installed = crate::fs::with(|vfs| vfs.metadata("/bin/tigermc.elf")).is_ok();
         let mut desktop = Self {
@@ -1433,6 +1434,7 @@ impl Desktop {
         if new.clock_24h != old.clock_24h {
             let tray = self.taskbar.tray();
             self.damage(tray);
+            crate::log::info!("desktop", "clock format {}", if new.clock_24h { "24-hour" } else { "12-hour" });
         }
         // Storing is deferred: a slider drag changes settings every frame, and
         // each store is a synchronous disk transaction.

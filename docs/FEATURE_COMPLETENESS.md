@@ -101,7 +101,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | Tiger Terminal: shell, pipes, redirection, variables, history, completion | VERIFIED | no `;`/`&&`/globbing/job control, no output selection or copy, programs see pipes not a tty | P2 | `ux` guest steps, `smoke02` |
 | Tiger Files: browse/create/rename/delete/copy/paste/sort/launch | VERIFIED | no breadcrumb bar; desktop-shortcut drops unsupported | P3 | `interactions`, `ux` |
 | Tiger Notes: edit, selection, undo by word, save/reopen, unsaved-edit guards | VERIFIED | no word wrap; drag auto-scroll implemented but **unverified** | P3 | `smoke02`, `ux`, VALIDATION.md |
-| Tiger Settings: accent colour applied and persisted across reboot | VERIFIED | wallpaper, shortcuts, clock format and pointer speed share the path but have no end-to-end check | P1 | `smoke02` |
+| Tiger Settings: accent, wallpaper, clock format and pointer speed applied live (mouse and keyboard) and persisted across reboot | VERIFIED | the desktop-icon toggle and the glass tier are not asserted in the guest; the gate restores pointer speed to 16/16 before continuing | P1 | `smoke02` (154/154) |
 | Tiger About / Tiger Processes | VERIFIED | Processes' pointer clicks covered only by host tests of the control models | P3 | `smoke02` |
 | Calculator, Help | FUNCTIONAL | no dedicated guest gate; covered only by the `legacy-desktop` smoke run | P3 | `cargo xtask smoke` |
 | Tiger Code (editor, Ring 3 `/bin/tiger-code.elf`) | FUNCTIONAL | not exercised by a gate that asserts editing; the kernel-hosted compatibility page intentionally only redirects | P2 | APPS.md, `apps` |
@@ -223,14 +223,43 @@ The boundary listed as UNVERIFIED above was probed in the guest by the new
   separate boundaries and are not claimed by this gate. The 16-object table
   remains a cross-principal availability bound.
 
+### Desktop settings controls verified end-to-end (25 November 2026)
+
+The Settings app was already wired to the desktop, but only the accent had a
+guest assertion. `smoke02` now drives each appearance control in the isolated
+Ring 3 Settings process, asserts the desktop's own answer, and then reboots:
+
+| Control | Guest observation | After the reboot |
+| --- | --- | --- |
+| Accent (sixth swatch) | `desktop: appearance changed: accent Sky` (existing step) | `settings in force: accent Sky` |
+| Wallpaper (third card) | `desktop: appearance changed: accent Sky, wallpaper Midnight` | `wallpaper Midnight` |
+| Clock format (switch) | `desktop: clock format 12-hour` | `clock 12-hour` |
+| Pointer speed (slider) | `desktop: pointer speed set to 24/16`, then `16/16` from eight Left presses with the slider focused | `pointer speed 16/16` |
+
+The desktop now logs the applied clock format and repeats the wallpaper, pointer
+speed and clock format in its boot-time `settings in force` line, so every value
+is observed rather than inferred. Not asserted: the desktop-icon toggle and the
+glass tier. Two harness determinism problems the gate exposed:
+
+* A pointer-speed change rescales every relative PS/2 report, so afterwards the
+  harness's absolute aiming is wrong — a taskbar click aimed at x=611 landed at
+  x=916 (exactly 24/16), the Terminal never took focus and the next command went
+  to Settings. The gate restores 16/16 from the keyboard before continuing; any
+  future step that changes the speed and then clicks must do the same.
+* The notification-card screenshot was taken while the toast was still sliding
+  in (260 ms of guest time), so the accent bar could still be below the taskbar.
+  It settles 500 ms first; this check had failed intermittently before.
+
+Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 154 checks, 0 failed, exit 0.
+
 ## 11. Open work queue (priority order)
 
 1. ~~Shared-memory isolation probe across a sandbox boundary~~ — done: `shmiso`
    (TIG-SEC-058). The residual question is availability: a restricted process
    can fill the 16-object table and make creation fail for everyone.
-2. **Settings end-to-end**: wallpaper, shortcuts, clock format and pointer speed
-   share the accent path but have no guest assertion; make each observable after a
-   reboot (`smoke02`).
+2. ~~Settings end-to-end~~ — done: accent, wallpaper, clock format and pointer
+   speed are asserted live and after a reboot in `smoke02`. Residual: the
+   desktop-icon toggle and the glass tier still have no guest assertion.
 3. **Terminal shell completion**: `;` and `&&` sequencing, then globbing, with a
    guest step in `ux`/`smoke02`.
 4. **Terminal output selection and copy** (a visible control that does not exist).
