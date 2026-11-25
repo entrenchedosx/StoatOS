@@ -212,6 +212,39 @@ fn path_arms_apply_the_policy_before_touching_filesystem_state() {
 }
 
 #[test]
+fn descriptor_and_open_arms_gate_before_filesystem_state() {
+    // The path-addressed batch call (34/35) must resolve and police the name
+    // before it queues any filesystem work.
+    let batch = PROCESS.split("34 | 35 =>").nth(1).expect("the read_at/write_at arm was not found");
+    let policy = batch.find("user_path").expect("read_at/write_at has no path resolver");
+    let work = batch.find("defer_fs").expect("read_at/write_at no longer queues work");
+    assert!(policy < work, "read_at/write_at queues filesystem work before applying the path policy");
+
+    // OPEN must police the path before it can produce a descriptor, and CHDIR
+    // before it can return a directory.
+    let open = function_body(POSIX, "fn open(").expect("open() was not found");
+    let policy = open.find("user_path").expect("open() has no path resolver");
+    let queue = open.find("defer_fs").expect("open() no longer opens anything");
+    assert!(policy < queue, "open() opens a path before applying the policy");
+    if let Some(metadata) = open.find("metadata") {
+        assert!(policy < metadata, "open() reads filesystem metadata before applying the path policy");
+    }
+    let chdir = POSIX.split("sys::CHDIR =>").nth(1).expect("the CHDIR arm was not found");
+    let policy = chdir.find("user_path").expect("CHDIR has no path resolver");
+    let meta = chdir.find("metadata").expect("CHDIR no longer reads metadata");
+    assert!(policy < meta, "CHDIR reads metadata before applying the path policy");
+
+    // Every descriptor-consuming arm must resolve the number through lookup(),
+    // which is the single place a stale or out-of-table descriptor is refused.
+    for name in ["fn fstat(", "fn readdir(", "fn read(", "fn write(", "fn lseek("] {
+        let body = function_body(POSIX, name).unwrap_or_else(|| panic!("{name} was not found"));
+        assert!(body.contains("lookup("), "{name} consumes a descriptor without lookup()");
+    }
+    let fstat = function_body(POSIX, "fn fstat(").expect("fstat() was not found");
+    assert!(fstat.find("lookup(").unwrap() < fstat.find("metadata").unwrap(), "fstat() reads metadata before resolving the descriptor");
+}
+
+#[test]
 fn process_info_arm_scopes_the_table_to_the_caller() {
     let body = numeric_arm(PROCESS, "27").expect("syscall 27 (process information) was not found");
     assert!(

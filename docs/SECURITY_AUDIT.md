@@ -71,6 +71,7 @@ actually reproduced against the defective code.
 | TIG-SEC-053 | MEDIUM | Restricted-process `SYSINFO` (33) framebuffer report | CONFIRMED HARDWARE/DISPLAY DISCLOSURE, FIXED; in-guest fails-first regression, trusted report preserved |
 | TIG-SEC-054 | MEDIUM | `STAT`/`FSTAT` mount capacity for restricted processes | CONFIRMED FILESYSTEM-STATE OVER-DISCLOSURE, FIXED; in-guest fails-first `STAT` regression, `FSTAT` shares the composer (guard-only) |
 | TIG-SEC-055 | INFO | Denied-path versus nonexistent-path oracle across path syscalls | AUDITED, NO DIVERGENCE REPRODUCED; ordering already uniform, seven-arm in-guest probe and structural guard added |
+| TIG-SEC-056 | MEDIUM | Implicit stdio descriptor crossing `SANDBOX_SPAWN` | CONFIRMED DESCRIPTOR-BOUNDARY ESCAPE, FIXED; in-guest fails-first (outside file size 14 via inherited fd 0), out-of-root stdio replaced with a console |
 
 TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
 they are not duplicated in this index.
@@ -707,6 +708,7 @@ named in this section are generated under `build/validation/`.
 | Page tables / COW / shared memory | PARTIAL | TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota; TIG-SEC-024/027/029 close a TLB publication race, a fixed-surface remap hole and several free-before-barrier windows. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open, and no live cross-CPU stale-translation fixture exists. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003/020/026/028; slot reuse, join and fork-reference rollback paths stress-tested. Multiple concurrent joiners and detached-thread matrices remain incomplete. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested; TIG-SEC-024 serialises TLB publishers and TIG-SEC-029 orders frame release behind the barrier. Exact pre-existing corruption attribution blocked. |
+| Sandbox / descriptor boundary | REVIEWED, fixed | TIG-SEC-056: a `File`/`Dir` on the spawner's stdio was inherited implicitly by `SANDBOX_SPAWN` and survived `apply_sandbox`; out-of-root stdio is now replaced with a console. Explicit spawn-map descriptors remain capability grants by design, and descriptor consumers gate on table membership via `lookup()`. `SCM_RIGHTS` passing not audited. |
 | Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets; TIG-SEC-054 scopes mount capacity out of `STAT`/`FSTAT` for restricted callers; TIG-SEC-055 verifies that a denied path and a nonexistent path are indistinguishable across arms 6/7/8/24/25/26/34–37/58/68 and guards the ordering. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
@@ -2044,8 +2046,39 @@ vulnerability; the probe demonstrates detection, not that a bug shipped. The
 timing channel is out of scope, and a broker passing an unauthorized descriptor
 remains a separate authorization question.
 
-**Next actionable task.** Audit descriptor ownership: confirm that a restricted
-process cannot use an inherited or brokered descriptor for a path outside its
-root after the sandbox tightens (for example a descriptor opened before
-`SANDBOX`), and that `FSTAT`/`READDIR`/`read_at` re-check ownership rather than
-trusting the descriptor number.
+### TIG-SEC-056 — implicit stdio crossed the sandbox boundary
+
+**Classification: CONFIRMED DESCRIPTOR-BOUNDARY ESCAPE, MEDIUM, FIXED.**
+`parse_spawn_request` adds descriptors 0-2 from the spawning process whenever
+the spawn map omits them, so a redirect the spawner had on stdin/stdout/stderr
+became a descriptor inside the restricted child. `apply_sandbox` installed the
+policy without inspecting that table, and no descriptor consumer re-checks the
+path, so `FSTAT`/`read`/`READDIR` served the outside file's metadata and bytes.
+
+**Evidence.** The supervisor redirected its stdin to `/tmp/ff-outside.txt`
+(outside the child root) just before `SANDBOX_SPAWN`, with a map naming only
+fds 3-5. Pre-fix the child's `FSTAT(0)` returned `size=14`
+(`child FAIL implicit-stdio-not-outside result=0 size=14`, `probe checks=44`,
+`pass=11 fail=1`). Post-fix `apply_sandbox` replaces an out-of-root `File`/`Dir`
+on 0-2 with a console and releases the old description:
+`PASS ff-sandbox`, `probe checks=45`, `pass=12 fail=0`, exit 0. The same probe
+confirms that a closed descriptor and a never-used number both give `EBADF`.
+Transcripts: [evidence/descriptor-boundary.md](evidence/descriptor-boundary.md).
+
+**Guard.** `descriptor_and_open_arms_gate_before_filesystem_state` covers arms
+34/35, `open()`, `CHDIR`, and `lookup()` in `fstat`/`readdir`/`read`/`write`/
+`lseek`; inserting a metadata read before `user_path` in `open()` fails it with
+`open() reads filesystem metadata before applying the path policy`.
+
+**Limitation.** The leak requires the trusted spawner to hold a file on stdio;
+a compromised restricted process cannot cause it. Pipes and sockets on stdio
+are still inherited. Descriptors named by the spawn map remain grants, so
+consumers intentionally do not re-apply the path policy at use time.
+`SCM_RIGHTS` was not exercised.
+
+**Next actionable task.** Audit descriptor passing over `AF_UNIX`
+(`SCM_RIGHTS` in `kernel/src/process/local.rs`): confirm a restricted receiver
+cannot acquire a descriptor for a path outside its root from a peer it can
+name, that the receive path reports the same error for an oversized or denied
+batch, and add an in-guest probe where one restricted process sends its
+brokered outside descriptor to a sibling.

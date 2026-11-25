@@ -55,15 +55,20 @@ static void ok(const char *name)
 /* A denied-but-existing path and a denied-but-nonexistent path must produce the
  * same answer: EACCES, no descriptor, no attributes. Anything else is an
  * existence oracle for paths the caller is not allowed to name. */
-static void expect_indistinguishable(const char *name, int denied_errno, int missing_errno)
+static void expect_errno_pair(const char *name, int first, int second, int wanted)
 {
     checks++;
-    if (denied_errno == EACCES && missing_errno == EACCES) {
+    if (first == wanted && second == wanted) {
         ok(name);
     } else {
-        printf("FAIL %s denied-errno=%d missing-errno=%d\n", name, denied_errno, missing_errno);
+        printf("FAIL %s first=%d second=%d wanted=%d\n", name, first, second, wanted);
         failures++;
     }
+}
+
+static void expect_indistinguishable(const char *name, int denied_errno, int missing_errno)
+{
+    expect_errno_pair(name, denied_errno, missing_errno, EACCES);
 }
 
 static int raw_errno(long result)
@@ -528,6 +533,52 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         failures++;
     }
 
+    /* Standard input is inherited implicitly from the spawner, not through the
+     * descriptor map. If the spawner had a file outside this root on stdin,
+     * that descriptor must not survive the sandbox: it is authority the map
+     * never granted. The supervisor redirects stdin to the outside file just
+     * before spawning this process. */
+    {
+        unsigned char stdio_record[40];
+        memset(stdio_record, 0, sizeof stdio_record);
+        long stdio = tiger_syscall(63, 0, (long)stdio_record, 40, 0);
+        unsigned long long stdio_size = 0;
+        for (int n = 7; n >= 0; n--) {
+            stdio_size = (stdio_size << 8) | stdio_record[n];
+        }
+        if (stdio == 0 && stdio_size == 0) {
+            ok("implicit-stdio-not-outside");
+        } else {
+            printf("FAIL implicit-stdio-not-outside result=%ld size=%llu\n", stdio, stdio_size);
+            failures++;
+        }
+    }
+
+    /* A descriptor number that is not open must be indistinguishable from one
+     * that was closed, and must not expose the file it used to name. */
+    {
+        unsigned char stale_record[40];
+        char byte = 0;
+        static char stale_listing[272];
+        close(outside_handle);
+        memset(stale_record, 0, sizeof stale_record);
+        long stale_stat = tiger_syscall(63, outside_handle, (long)stale_record, 40, 0);
+        long never_stat = tiger_syscall(63, 42, (long)stale_record, 40, 0);
+        expect_errno_pair("descriptor-closed-fstat", raw_errno(stale_stat), raw_errno(never_stat), EBADF);
+        errno = 0;
+        long stale_read = read(outside_handle, &byte, 1);
+        int stale_read_errno = errno;
+        errno = 0;
+        long never_read = read(42, &byte, 1);
+        int never_read_errno = errno;
+        expect_errno_pair("descriptor-closed-read", stale_read_errno, never_read_errno, EBADF);
+        long stale_dir = tiger_syscall(66, outside_handle, (long)stale_listing, (long)sizeof stale_listing, 0);
+        long never_dir = tiger_syscall(66, 42, (long)stale_listing, (long)sizeof stale_listing, 0);
+        expect_errno_pair("descriptor-closed-readdir", raw_errno(stale_dir), raw_errno(never_dir), EBADF);
+        (void)stale_read;
+        (void)never_read;
+    }
+
     /* fork inherits the policy: the child of a content process is confined too,
      * so forking cannot be used to launder authority. */
     pid_t forked = fork();
@@ -830,7 +881,15 @@ int main(int argc, char **argv)
     errno = 0;
     require(tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, NULL, 0, "tmp/x") == -1 && errno == EINVAL, "relative root refused");
 
+    /* Give the child an implicit out-of-root descriptor: stdin is redirected to
+     * the outside file and the spawn map does not mention fd 0. */
+    int saved_stdin = dup(0);
+    require(saved_stdin >= 0 && dup2(brokered_outside, 0) == 0, "stdin redirected to outside file");
     pid_t probe = tiger_spawn_sandbox(CHILD, probe_argv, env, NULL, map, 3, ROOT);
+    require(saved_stdin < 0 || dup2(saved_stdin, 0) == 0, "stdin restored");
+    if (saved_stdin >= 0) {
+        close(saved_stdin);
+    }
     require(probe > 0, "restricted probe started");
     if (probe <= 0) {
         printf("ff-sandbox: FAIL restricted spawn errno=%d\n", errno);

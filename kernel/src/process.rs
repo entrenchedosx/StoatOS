@@ -1194,6 +1194,52 @@ impl Scheduler {
         self.tasks[index].caps = 0;
         self.tasks[index].app_kind = None;
         self.tasks[index].cwd = root;
+        // `parse_spawn_request` fills descriptors 0-2 from the caller even when
+        // the spawn map does not mention them. A file or directory the caller
+        // had on stdio is authority the map never granted, so it must not cross
+        // the sandbox boundary: replace it with a console rather than trusting
+        // a descriptor created under the caller's policy.
+        {
+            use tiger_fd::Object;
+            use tiger_protocol::abi::open::{O_RDONLY, O_WRONLY};
+            let confined = self.tasks[index].cwd.clone();
+            let mut escaped = [false; 3];
+            if let Some(table) = self.tasks[index].fds.as_deref() {
+                for (fd, flag) in escaped.iter_mut().enumerate() {
+                    if let Ok(entry) = table.get(fd as u64)
+                        && let Some(description) = self.files.get(entry.desc)
+                        && let Object::File { path } | Object::Dir { path } = &description.object
+                        && !sandbox::is_within(&confined, path)
+                    {
+                        *flag = true;
+                    }
+                }
+            }
+            for fd in 0..3 {
+                if !escaped[fd] {
+                    continue;
+                }
+                let old = self.tasks[index]
+                    .fds
+                    .as_deref()
+                    .ok_or("child has no descriptor table")?
+                    .get(fd as u64)
+                    .map_err(|_| "child lost stdio")?;
+                let object = match fd {
+                    0 => Object::ConsoleIn,
+                    1 => Object::ConsoleOut { error: false },
+                    _ => Object::ConsoleOut { error: true },
+                };
+                let flags = if fd == 0 { O_RDONLY } else { O_WRONLY };
+                let desc = self.files.create(object, flags).map_err(|_| "cannot replace inherited stdio")?;
+                self.tasks[index]
+                    .fds
+                    .as_deref_mut()
+                    .ok_or("child has no descriptor table")?
+                    .set(fd, tiger_fd::FdEntry { desc, cloexec: false });
+                self.files.release(old.desc);
+            }
+        }
         crate::log::info!("sandbox", "pid={pid} restricted root={} frame_limit={limit}", self.tasks[index].cwd);
         Ok(())
     }
