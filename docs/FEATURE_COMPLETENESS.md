@@ -45,7 +45,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | --- | --- | --- | --- | --- |
 | 128 TiB userspace layout, VMA table, demand-paged anonymous memory | VERIFIED | 256 VMAs, 16 GiB reservation cap | — | `vmtest`, `mmaptest`, `lowmem` |
 | Regular-file page cache and shared file mappings | VERIFIED | 64 MiB cache; path-keyed (no inode identity), so mapped paths refuse rename/unlink/truncate | P2 | `cachetest`, `mmaptest` |
-| Named shared memory (`shm_open`/`shm_unlink`/`ftruncate`) | PARTIAL | 16 objects × 32 MiB; **isolation across sandbox roots is not verified** (see §11) | P1 | `shmtest` |
+| Named shared memory (`shm_open`/`shm_unlink`/`ftruncate`) | VERIFIED | 16 objects × 32 MiB (a fixed bound, so a restricted process can still exhaust it); cross-root isolation, creator-exit survival, name reuse, fork inheritance and attach/detach accounting proven by `shmiso` (TIG-SEC-058, §9) | — | `shmtest`, `shmiso` |
 | `mmap`/`munmap`/`mprotect`/`msync`/`mremap` | VERIFIED | no `MREMAP_DONTUNMAP`, no shared remap | — | `mremaptest`, `vmtest` |
 | `madvise` (`DONTNEED` releases pages) | PARTIAL | `MADV_FREE` refused rather than faked; no `MADV_HUGEPAGE`/`WILLNEED` | P3 | `firefox-foundation` |
 | Shared-memory window surfaces | VERIFIED (single CPU) | refcount/flip protocol not re-validated with compositor and client on different CPUs; no cross-process surfaces | P2 | `surface-probe` in `smoke02` |
@@ -143,7 +143,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | Path oracle (denied vs nonexistent) | VERIFIED | no divergence shipped; guarded by `path_arms_apply_the_policy_before_touching_filesystem_state` |
 | Implicit stdio (fds 0–2) at spawn | VERIFIED | out-of-root stdio replaced with consoles (TIG-SEC-056) |
 | System report / mount capacity scoping | VERIFIED | TIG-SEC-053/054 |
-| **Shared-memory isolation across sandbox roots** | **UNVERIFIED — retained as open** | `SHM_OPEN`/`SHM_UNLINK` name policy, `ShmId`/owner confusion and mapping of a supervisor-created object by a restricted sibling have **not** been probed in the guest. Not claimed safe; kept on the open list per mission. |
+| Shared-memory isolation across sandbox roots | VERIFIED by `shmiso` (TIG-SEC-058) | Proven in the guest: a restricted process in root B cannot open, unlink or re-create an object owned by the supervisor or by root A (`EACCES`), cannot map a descriptor number it does not hold (`EBADF`), cannot detach an address it never mapped (`EINVAL`), and a `MAP_PRIVATE` copy of a shm descriptor is refused. The supervisor's bytes are unchanged and `/sys/files` returns to its starting object/byte counts. Name policy, `ShmId` generation checks and mapping entitlement therefore hold for these attacks. **Not proven:** absence of other escapes (paths, sockets, deliberate descriptor grants, forged ids), and the 16-object table is still a cross-principal availability bound (a restricted process can fill it). |
 | TIG-SEC-002 (revocation completeness) | PARTIAL | COW/file-backed/concurrent-exit revocation not fully covered |
 | ASLR / stack canaries / RELRO / signed packages / Secure Boot | MISSING | see §2 and STATUS.md Phase 33 |
 
@@ -192,10 +192,42 @@ the stack (about 12 KiB), so a thread needs a stack larger than that; epoll and
 shared-memory descriptors are not selectable because the kernel's readiness rule
 reports `POLLNVAL` for them (the same answer `poll` gives).
 
+### Shared-memory isolation across sandbox roots (TIG-SEC-058)
+
+The boundary listed as UNVERIFIED above was probed in the guest by the new
+`shmiso` gate. It found one real defect and now pins the denial rules:
+
+* **Defect (fixed).** `create_owned`/`create_anonymous` treated any slot with
+  `refs == 0` as free, even when the object was still *named*. A named object
+  whose creator had exited therefore kept its name only until somebody created
+  any other object: the name vanished (`ENOENT` instead of `EACCES`) and the
+  displaced object's committed frames and `LIVE_BYTES` were dropped without
+  being returned — a permanent frame leak reachable from a restricted process.
+  Pre-fix guest evidence: `iso FAIL crossroot-name-survives-foreign-create
+  errno=2`. Slot reuse now requires `refs == 0 && unlinked`, and a defensive
+  `free_frames` runs on any reused slot that still holds pages.
+* **Proven.** Two restricted roots, a supervisor object and a sibling root's
+  object: open, unlink and re-create are denied with `EACCES`; the supervisor's
+  bytes are never modified; a named object survives its creator's exit; name
+  reuse after unlink yields a fresh zeroed object; a `fork` inside a root
+  inherits and shares the mapping; `MAP_PRIVATE` on a shm descriptor and an
+  unheld descriptor number are refused; detaching an unmapped address is
+  refused; 64 attach/detach cycles per root change neither bytes nor object
+  count, and the trusted supervisor can still reach both objects and clean up.
+  The count check waits (bounded, 2 s) for the kernel's deferred descriptor
+  sweep: a closed shared-memory description is released by the same sweep that
+  collects closed sockets, events and timers, so `/sys/files` can lag a child's
+  exit by a scheduling point. A real leak still fails the gate.
+* **Not proven.** That no other isolation escape exists (paths, sockets,
+  deliberate descriptor grants by a broker, a forged `ShmId`). Those are
+  separate boundaries and are not claimed by this gate. The 16-object table
+  remains a cross-principal availability bound.
+
 ## 11. Open work queue (priority order)
 
-1. **Shared-memory isolation probe** across a sandbox boundary (`SHM_OPEN` name
-   policy, unlink, mapping a supervisor object) — unverified boundary, §9.
+1. ~~Shared-memory isolation probe across a sandbox boundary~~ — done: `shmiso`
+   (TIG-SEC-058). The residual question is availability: a restricted process
+   can fill the 16-object table and make creation fail for everyone.
 2. **Settings end-to-end**: wallpaper, shortcuts, clock format and pointer speed
    share the accent path but have no guest assertion; make each observable after a
    reboot (`smoke02`).

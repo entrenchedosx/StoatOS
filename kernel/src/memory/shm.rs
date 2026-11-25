@@ -138,7 +138,12 @@ pub fn create_owned(name: &str, size: u64, owner: Option<&str>) -> Result<ShmId,
         return Err(-17); // EEXIST
     }
     let pages = page_table(page_count(size)).ok_or(-12i64)?; // ENOMEM
-    let slot = match table.iter().position(|object| object.refs == 0) {
+    // Only an object that is both unlinked and unreferenced is a free slot. A
+    // *named* object with no holders is still a live POSIX name: reusing its
+    // slot used to destroy the name another principal could still open, and
+    // dropped its frame table without returning the frames. Reuse therefore
+    // skips named objects, which stay reachable until `SHM_UNLINK`.
+    let slot = match table.iter().position(|object| object.refs == 0 && object.unlinked) {
         Some(slot) => slot,
         None if table.len() < MAX_OBJECTS => {
             table.try_reserve(1).map_err(|_| -12i64)?;
@@ -150,6 +155,13 @@ pub fn create_owned(name: &str, size: u64, owner: Option<&str>) -> Result<ShmId,
         Some(old) => old.generation.wrapping_add(1).max(1),
         None => 1,
     };
+    if let Some(previous) = table.get_mut(slot)
+        && !previous.pages.is_empty()
+    {
+        // Defensive: a reusable slot should already have no frames, so a slot
+        // can never be the place a segment's memory is silently lost.
+        free_frames(previous);
+    }
     let object = Object {
         name: name.to_string(),
         owner: owner.map(ToString::to_string),
@@ -181,7 +193,9 @@ pub fn create_anonymous(size: u64) -> Result<ShmId, i64> {
     }
     let mut table = TABLE.lock();
     let pages = page_table(page_count(size)).ok_or(-12i64)?;
-    let slot = match table.iter().position(|object| object.refs == 0) {
+    // Same rule as `create_owned`: a named object is never displaced, so an
+    // anonymous mapping cannot destroy a name another principal still owns.
+    let slot = match table.iter().position(|object| object.refs == 0 && object.unlinked) {
         Some(slot) => slot,
         None if table.len() < MAX_OBJECTS => {
             table.try_reserve(1).map_err(|_| -12i64)?;
@@ -193,6 +207,11 @@ pub fn create_anonymous(size: u64) -> Result<ShmId, i64> {
         Some(old) => old.generation.wrapping_add(1).max(1),
         None => 1,
     };
+    if let Some(previous) = table.get_mut(slot)
+        && !previous.pages.is_empty()
+    {
+        free_frames(previous);
+    }
     let object = Object { name: String::new(), owner: None, pages, size, refs: 1, mappings: 0, unlinked: true, generation };
     if slot == table.len() {
         table.push(object);

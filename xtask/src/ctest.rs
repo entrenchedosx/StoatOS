@@ -50,6 +50,7 @@ const FIRST_BOOT: &[&str] = &[
     "sigtest",
     "sigtest-unhandled",
     "shmtest",
+    "shmiso",
     "cxxrt",
     "cxxrt-static-destructor-at-exit",
     "pthreads",

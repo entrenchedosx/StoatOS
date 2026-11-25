@@ -73,6 +73,7 @@ actually reproduced against the defective code.
 | TIG-SEC-055 | INFO | Denied-path versus nonexistent-path oracle across path syscalls | AUDITED, NO DIVERGENCE REPRODUCED; ordering already uniform, seven-arm in-guest probe and structural guard added |
 | TIG-SEC-056 | MEDIUM | Implicit stdio descriptor crossing `SANDBOX_SPAWN` | CONFIRMED DESCRIPTOR-BOUNDARY ESCAPE, FIXED; in-guest fails-first (outside file size 14 via inherited fd 0), out-of-root stdio replaced with a console |
 | TIG-SEC-057 | MEDIUM | `SCM_RIGHTS` installed out-of-root descriptors into a restricted receiver | CONFIRMED IPC DESCRIPTOR-LAUNDERING, FIXED; in-guest fails-first (fd 5, size 14), denial reuses the truncated-rights path |
+| TIG-SEC-058 | MEDIUM | A foreign create displaced another principal's named shared-memory object | CONFIRMED CROSS-PRINCIPAL NAME DESTRUCTION AND FRAME LEAK, FIXED; in-guest fails-first (ENOENT instead of EACCES in `shmiso`), slot reuse now requires an unlinked object |
 
 TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
 they are not duplicated in this index.
@@ -710,7 +711,8 @@ named in this section are generated under `build/validation/`.
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003/020/026/028; slot reuse, join and fork-reference rollback paths stress-tested. Multiple concurrent joiners and detached-thread matrices remain incomplete. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested; TIG-SEC-024 serialises TLB publishers and TIG-SEC-029 orders frame release behind the barrier. Exact pre-existing corruption attribution blocked. |
 | IPC / `SCM_RIGHTS` | REVIEWED, fixed | TIG-SEC-057: `recvmsg` now checks each received descriptor against the receiver's current sandbox and drops an out-of-root `File`/`Dir` through the same `MSG_CTRUNC` path as an over-capacity batch; pipes/sockets/console/shared memory are unaffected. Sender-side parse keeps `EOPNOTSUPP`/`EINVAL`/`EBADF`. The legitimate in-root transfer and the out-of-root drop are both confirmed in-guest by the same sibling pair in one run. Malformed-control fuzzing not extended. |
-| Sandbox / descriptor boundary | REVIEWED, fixed | TIG-SEC-056: a `File`/`Dir` on the spawner's stdio was inherited implicitly by `SANDBOX_SPAWN` and survived `apply_sandbox`; out-of-root stdio is now replaced with a console. Explicit spawn-map descriptors remain capability grants by design, and descriptor consumers gate on table membership via `lookup()`. `SCM_RIGHTS` passing not audited. |
+| Shared memory / named objects | REVIEWED, fixed | TIG-SEC-058: `create_owned`/`create_anonymous` reused a still-named object's slot, so a foreign create destroyed another principal's name and leaked its frames; reuse now requires an unlinked object. `shmiso` proves cross-root `SHM_OPEN`/`SHM_UNLINK`/`O_CREAT` denial, creator-exit survival, name reuse, fork inheritance, attach/detach accounting and that a restricted process cannot map a descriptor it does not hold. Not proven: other escapes (paths, sockets, broker grants, forged ids) and the 16-object table as an availability bound. |
+| Sandbox / descriptor boundary | REVIEWED, fixed | TIG-SEC-056: a `File`/`Dir` on the spawner's stdio was inherited implicitly by `SANDBOX_SPAWN` and survived `apply_sandbox`; out-of-root stdio is now replaced with a console. Explicit spawn-map descriptors remain capability grants by design, and descriptor consumers gate on table membership via `lookup()`. `SCM_RIGHTS` passing is covered by TIG-SEC-057 and shared-memory descriptors by TIG-SEC-058. |
 | Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets; TIG-SEC-054 scopes mount capacity out of `STAT`/`FSTAT` for restricted callers; TIG-SEC-055 verifies that a denied path and a nonexistent path are indistinguishable across arms 6/7/8/24/25/26/34–37/58/68 and guards the ordering. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
@@ -2113,4 +2115,66 @@ boundary: confirm `SHM_OPEN`/`SHM_UNLINK` name policy cannot be used by a
 restricted process to attach an object created under a different root, that the
 `ShmId` in an fd description cannot be confused with another owner's object,
 and add an in-guest probe where a restricted sibling maps a supervisor-created
-object it was not granted.
+object it was not granted. **Done as TIG-SEC-058 below.**
+
+### TIG-SEC-058 — a foreign create displaced another principal's named object
+
+**Classification: CONFIRMED CROSS-PRINCIPAL NAME DESTRUCTION AND FRAME LEAK,
+MEDIUM, FIXED.**
+`shm::create_owned` and `create_anonymous` chose the first slot whose `refs`
+was zero as free, without checking `unlinked`. A *named* object whose last
+descriptor and mapping had gone away (creator exit, or `close` plus `munmap`)
+correctly keeps its name and stays in the table with `refs == 0`; the next
+create anywhere in the system then overwrote that slot. Three effects:
+
+1. the name disappeared, so a later `SHM_OPEN` returned `ENOENT` instead of
+   `EACCES` and the object looked as if it had never existed;
+2. the displaced object's page table was dropped without `frames::free`, so
+   every committed frame and its `LIVE_BYTES` accounting were lost for the rest
+   of the boot;
+3. any principal could destroy another principal's named object — a restricted
+   process only needs to create an object of its own.
+
+**Evidence.** The new `shmiso` gate in `cargo xtask ctest` runs a trusted
+supervisor and two restricted children in different roots (`/tmp/shmiso-a`,
+`/tmp/shmiso-b`). The supervisor creates `/shmiso-sup`; sandbox A creates
+`/shmiso-a` and exits without unlinking it; sandbox B probes it, sees `EACCES`,
+then creates its own object and probes again. Pre-fix the second probe returned
+`ENOENT`:
+
+```
+shmiso: root=/tmp/shmiso-b read=223 passed=7 status=1
+iso FAIL crossroot-name-survives-foreign-create errno=2
+```
+
+(`ctest: FAIL shmiso`, exit 1). Post-fix the same probe is `EACCES`, the
+trusted supervisor can still open `/shmiso-a` and read `A`, and `/sys/files`
+reports the same `shm_objects`/`shm_bytes` as before the test ran.
+
+**Fix.** Slot reuse now requires `refs == 0 && unlinked`; a named object stays
+in the table until `SHM_UNLINK`. A defensive `free_frames` runs on any slot
+about to be reused that still holds pages, so a slot can never be the place a
+segment's memory is silently lost.
+
+**Guard.** `shmiso` (`crossroot-name-survives-foreign-create`, plus the closing
+`shm_objects`/`shm_bytes` equality). Reverting the reuse rule fails the gate with
+`errno=2` at that check.
+
+**What the gate proves.** Cross-root `SHM_OPEN`/`SHM_UNLINK`/`O_CREAT` denial for
+both a supervisor-owned and another root's object; a named object surviving its
+creator's exit; name reuse after unlink producing a fresh zeroed object; a
+`fork` inside a root inheriting the mapping; `MAP_PRIVATE` of a shm descriptor
+and a descriptor number the process does not hold being refused; detaching an
+unmapped address being refused; 64 attach/detach cycles per root without
+leaking objects or bytes; and the trusted supervisor still reaching both
+objects.
+
+**Not proven / tracked.** That no other escape exists (paths, sockets,
+descriptor grants, a forged `ShmId`); a broker deliberately passing a
+descriptor is the supported grant and is not a denial. The 16-object table is a
+fixed bound: a restricted process can still create objects and make creation
+fail for others, which is a documented availability limit and not claimed safe
+against denial of service here.
+
+**Next actionable task.** Settings end-to-end (wallpaper, shortcuts, clock
+format, pointer speed share the accent path but have no guest assertion).

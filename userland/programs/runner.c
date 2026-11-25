@@ -1100,6 +1100,7 @@ int main(void)
         test_program("sigtest", "sigtest PASS");
         test_signal_termination();
         test_program("shmtest", "shmtest PASS");
+        test_program("shmiso", "shmiso PASS");
         test_cxx();
         test_program("pthreads", "pthreads PASS");
         test_pthread_process_endings();
