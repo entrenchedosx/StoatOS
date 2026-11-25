@@ -66,6 +66,7 @@ actually reproduced against the defective code.
 | TIG-SEC-048 | MEDIUM | Sandbox frame-quota fork amplification | FIXED; shared four-process tree budget and hostile fourth-fork regression |
 | TIG-SEC-049 | HIGH | Restricted-process raw network sockets | CONFIRMED AMBIENT-AUTHORITY DEFECT, FIXED; fails-first guest regression, broker descriptors retained |
 | TIG-SEC-050 | HIGH | Restricted-process system clipboard | CONFIRMED CROSS-APPLICATION DATA-ACCESS DEFECT, FIXED; fails-first clipboard probe, trusted apps unchanged |
+| TIG-SEC-051 | HIGH | Restricted-process `RESOLVE` / DNS | CONFIRMED AMBIENT-AUTHORITY BYPASS, FIXED; compiler-verified, guest fails-first regression still pending |
 
 TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
 they are not duplicated in this index.
@@ -1866,3 +1867,38 @@ Remaining high-priority gaps are ASLR/KASLR, compiler stack canaries and RELRO,
 package signatures, Secure Boot/measured boot, a syscall allowlist, a shared
 tree byte quota, and complete TIG-SEC-002 cross-CPU revocation coverage. The
 unfinished NSS certificate/TLS work is **not** claimed as a Phase 33 result.
+
+### TIG-SEC-051 — restricted processes could resolve names without network authority
+
+**Classification: CONFIRMED AMBIENT-AUTHORITY BYPASS, HIGH.** TIG-SEC-049
+gated non-`AF_UNIX` socket creation on `Policy::may_use_network`, but the
+`RESOLVE` syscall (`kernel/src/process/sockets.rs`) reaches the network without
+a descriptor: it builds a UDP DNS query in kernel state and sends it to the
+configured resolver. A restricted content process holds
+`may_use_network = false` yet could call `RESOLVE` directly, so it retained an
+ambient egress channel (data exfiltration through chosen query names, and
+network probing) and could also use the resolver to block or time out. This
+was a second entry point to the authority TIG-SEC-049 intended to remove, not
+a new privilege boundary.
+
+**Fix.** `Policy::permits_network()` is now the single predicate for ambient
+network authority. `SOCKET` and `RESOLVE` both consult it through
+`network_permitted()` in `sockets.rs`; a restricted process receives `EACCES`
+before any name buffer is read or any packet is built. Trusted processes are
+unchanged, and descriptors a broker passes with `SCM_RIGHTS` remain the
+supported, explicit way for a content process to use the network.
+
+**Verification and limits.** `cargo check -p tiger-kernel --target
+x86_64-unknown-none` passes and both changed files are rustfmt-clean. This is
+source-level and compile-level evidence only: no fails-first guest probe has
+been added yet, so the bypass was not demonstrated against a pre-fix kernel.
+The repository-wide `cargo fmt --all -- --check` gate already failed on
+untouched files before this change and was not used as evidence.
+
+**Next actionable task.** Add a restricted-process regression to the C suite
+that calls `RESOLVE` directly and requires `EACCES` (and, with the check
+temporarily removed, succeeds and produces traffic), plus an equivalent probe
+for any future syscall that can emit packets without a socket. Then continue
+the same entry-point review for `/sys` information exposure (`NET_INFO`) to
+restricted processes, which currently reveals interface/address configuration
+without a policy predicate.

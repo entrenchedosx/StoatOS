@@ -199,6 +199,13 @@ fn io_timeouts(id: u32) -> (u64, u64) {
     crate::net::timeout(id).unwrap_or((0, 0))
 }
 
+/// Ambient network authority for the calling process. Every entry point that
+/// can reach the network without a descriptor a broker explicitly handed over
+/// goes through this predicate, so the restricted default stays default-deny.
+fn network_permitted(s: &Scheduler, leader: usize) -> bool {
+    s.tasks[leader].sandbox.as_ref().is_none_or(|policy| policy.permits_network())
+}
+
 pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [u64; 4], flow: &mut Flow) -> Result<i64, i64> {
     match number {
         sys::SOCKET => {
@@ -206,7 +213,7 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             // AF_UNIX remains available for local IPC and for descriptors a
             // broker explicitly passes with SCM_RIGHTS; raw AF_INET sockets
             // must be granted as a descriptor, not created by the renderer.
-            if a[0] != u64::from(AF_UNIX) && s.tasks[leader].sandbox.as_ref().is_some_and(|policy| !policy.may_use_network) {
+            if a[0] != u64::from(AF_UNIX) && !network_permitted(s, leader) {
                 return Err(EACCES);
             }
             let id = if a[0] == u64::from(AF_UNIX) { local::socket(a[0], a[1], a[2])? } else { crate::net::socket(a[0], a[1], a[2])? };
@@ -478,6 +485,13 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
         sys::SENDMSG => sendmsg(s, i, leader, flow, a),
         sys::RECVMSG => recvmsg(s, i, leader, flow, a),
         sys::RESOLVE => {
+            // Name resolution sends a UDP query from kernel state; it is network
+            // authority in its own right. Without this check a restricted content
+            // process could exfiltrate data or probe the network by resolving
+            // names even though it holds no socket and no broker-granted handle.
+            if !network_permitted(s, leader) {
+                return Err(EACCES);
+            }
             let name = user_bytes(s, a[0], a[1])?;
             let name = core::str::from_utf8(&name).map_err(|_| EINVAL)?;
             if a[1] == 0 || a[1] > 253 {

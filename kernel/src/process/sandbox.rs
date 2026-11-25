@@ -189,6 +189,14 @@ impl Policy {
     pub fn permits_write(&self, path: &str) -> bool {
         self.contains(path)
     }
+
+    /// Whether this policy grants ambient network authority. Every kernel path
+    /// that can put bytes on the network without a broker-provided descriptor
+    /// (raw socket creation and name resolution) must consult this, so the
+    /// default-deny policy cannot be bypassed by a different entry point.
+    pub fn permits_network(&self) -> bool {
+        self.may_use_network
+    }
 }
 
 /// True when `path` is `root` or a descendant of it. `/home/tiger` is not
@@ -270,6 +278,7 @@ mod tests {
         assert!(!policy.permits_write("/tmp/x"));
         assert!(!policy.may_spawn);
         assert!(!policy.may_use_network);
+        assert!(!policy.permits_network());
         assert!(!policy.may_use_clipboard);
     }
 
