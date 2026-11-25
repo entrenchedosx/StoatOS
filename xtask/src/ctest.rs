@@ -44,6 +44,7 @@ const FIRST_BOOT: &[&str] = &[
     "proc-lifecycle",
     "fdpass",
     "iowait",
+    "selecttest",
     "randtest",
     "unixsockettest",
     "sigtest",

@@ -431,8 +431,15 @@ pub fn deliver(s: &mut Scheduler, task: usize, frame: &mut TrapFrame) -> Deliver
 
         // A syscall that blocked is interrupted: it reports EINTR and does not
         // silently restart. A restarted trap is moved past its `int 0x80`.
+        //
+        // `restart_syscall` matters here: `send_to` wakes an interrupted waiter
+        // by setting it Runnable before this delivery runs, so the blocking
+        // state it was in is already gone. Without this arm the woken
+        // `poll`/`epoll_wait`/socket/pipe wait simply re-armed its timeout and
+        // the handler ran after the full timeout expired instead of the call
+        // returning EINTR.
         let old_state = s.tasks[task].state;
-        let interrupted = interruptible(&old_state);
+        let interrupted = interruptible(&old_state) || s.tasks[task].restart_syscall;
         let mut saved = *frame;
         if interrupted {
             saved.rax = EINTR as u64;

@@ -59,8 +59,8 @@ pthreads code paths:
   `st_atim`/`st_mtim`/`st_ctim`), `_PR_HAVE_O_APPEND`, `HAVE_FCNTL_FILE_LOCKING`,
   `HAVE_SOCKLEN_T`.
 * `_PR_POLL_AVAILABLE` and `_PR_USE_POLL`: `poll()` is the readiness primitive.
-  TigerOS has the `fd_set` type but no `select()` wrapper, so NSPR must not use
-  the select path.
+  A `select()` wrapper now exists in the libc (over `poll`), but this port still
+  keeps NSPR on the poll path, which is the scalable one.
 * `_PR_HAVE_CLOCK_MONOTONIC`: the kernel provides `clock_gettime(CLOCK_MONOTONIC)`.
 * `_PR_HAVE_INET_NTOP`: IPv4 `inet_ntop`/`inet_pton` live in the libc.
 * `HAVE_DLL`/`USE_DLFCN` are **undefined**: there is no `dlopen` path for NSPR's

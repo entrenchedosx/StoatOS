@@ -1094,6 +1094,7 @@ int main(void)
         test_proc_lifecycle();
         test_program("fdpass", "fdpass: PASS");
         test_program("iowait", "iowait: PASS");
+        test_program("selecttest", "selecttest: PASS");
         test_program("randtest", "randtest PASS");
         test_program("unixsockettest", "unixsockettest PASS");
         test_program("sigtest", "sigtest PASS");

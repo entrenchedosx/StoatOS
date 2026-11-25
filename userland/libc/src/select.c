@@ -69,17 +69,28 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struc
         short revents = descriptors[index].revents;
         int fd = fd_map[index];
         int any = 0;
+        /* A member of any of the caller's sets that names no open description
+         * is an error, not a descriptor that is merely not ready. `poll` has
+         * already told us with POLLNVAL; POSIX requires select to fail. */
+        if (revents & POLLNVAL) {
+            errno = EBADF;
+            return -1;
+        }
+        /* An error or hangup condition satisfies both kinds of interest: a
+         * caller waiting only for write readiness on a pipe with no readers
+         * must be told, not handed a count with an empty set. `any` counts a
+         * descriptor only when the set the caller passed was actually marked. */
         if (revents & (POLLIN | POLLHUP | POLLERR)) {
             if (readfds) {
                 FD_SET(fd, readfds);
+                any = 1;
             }
-            any = 1;
         }
-        if (revents & POLLOUT) {
+        if (revents & (POLLOUT | POLLHUP | POLLERR)) {
             if (writefds) {
                 FD_SET(fd, writefds);
+                any = 1;
             }
-            any = 1;
         }
         if (revents & POLLPRI) {
             if (exceptfds) {

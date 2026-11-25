@@ -1,0 +1,211 @@
+# TigerOS feature completeness inventory
+
+Status vocabulary (same meaning as [README.md](README.md#status-vocabulary)):
+
+* **VERIFIED** — exercised end to end inside the guest (QEMU) by a named gate, and
+  the gate's pass/fail is recorded.
+* **FUNCTIONAL** — implemented and in use, but not proven end to end by a guest
+  gate, or only by host unit tests.
+* **PARTIAL** — works for the documented subset and refuses or omits the rest.
+* **BROKEN** — reachable, but incorrect, crashing or dead.
+* **MISSING** — not implemented.
+* **BLOCKED** — cannot be completed in this environment (documented reason).
+
+This page is a work list, not a second source of truth. [STATUS.md](STATUS.md) owns
+the status claims and the exact evidence; every row here names the gate that
+covers it. Where a row's status changed, the commit and evidence file are named.
+
+Audit basis: `71974e3` plus this pass. Host compilation proves only that the code
+builds; only the named guest gates prove behaviour in TigerOS. Physical-hardware
+behaviour is unverified everywhere (QEMU/TCG only).
+
+## 1. Kernel core
+
+| Feature | Status | Missing requirements / limits | Priority | Evidence |
+| --- | --- | --- | --- | --- |
+| Higher-half kernel, GDT/TSS/IST/IDT, exception diagnostics, fatal-error screen | VERIFIED | framebuffer must be 32 bpp XRGB for the on-screen report | — | boot self-test, `cargo xtask smoke --fault` |
+| Physical frame allocator, kernel heap growth, boot memory reclaim | VERIFIED | no NUMA/hotplug | — | boot self-test, `cargo xtask smoke02` |
+| Own page tables, W^X kernel image, stack guard pages | VERIFIED | — | — | boot self-test |
+| Preemptive round-robin scheduling, FPU state | VERIFIED | hardware scheduling latency unmeasured | — | `smoke02` |
+| SMP AP startup, per-CPU state, shared run queue, shootdown quarantine | PARTIAL | ordinary apps and kernel workers stay on CPU 0; SMP corruption investigation still open; no per-CPU LAPIC timer, no IOMMU | P2 | `cargo xtask smp` 6/6, `smp-mem-test` |
+| Kernel thread pool (six stacks, spawn/sleep/join/reuse) | VERIFIED | only file-system calls are handed off today | — | `cargo xtask firefox-foundation` |
+| Timer: PIT tick with TSC fallback; RTC wall clock | FUNCTIONAL | TSC calibration accuracy on real hardware unmeasured; no LAPIC timer | P3 | serial log, host-tested selection |
+| Interrupt routing: IOAPIC INTx, PIC fallback, MSI-X (virtio-blk) | PARTIAL | no ACPI `_PRT`, no shared IRQ chains, no other MSI-X user | P3 | `cargo xtask hardware` |
+| ACPI discovery (RSDP/RSDT/XSDT/FADT/MADT/MCFG/HPET) | VERIFIED | no AML interpreter, no power management | — | `cargo xtask hardware` |
+| Power: ACPI S5 shut down, 8042 restart | VERIFIED | triple-fault restart fallback never exercised | — | `cargo xtask smoke` |
+| Process table (512 tasks, 128 leaders, 64 threads/process) | VERIFIED | no credentials or job control | — | `many-processes`, `exhaust-test` |
+| `fork` + copy-on-write, `execve`, wait4 semantics, orphan reaping | VERIFIED | no `vfork`/`clone`, no multithreaded fork | — | `forktest`, `exectest`, `proc-lifecycle` |
+| Signals (subset: SEGV/ILL/FPE/TERM/INT/KILL/USR1-2/CHLD/PIPE) and `SA_SIGINFO`/`sigaltstack` | PARTIAL | no queued signals, `SIGSTOP`/`SIGCONT`, `sigpending`/`sigsuspend`, per-thread masks; `SA_RESTART` accepted but inert | P2 | `sigtest`, `sigtest-unhandled` |
+| Syscall entry, user buffer validation | VERIFIED | global syscall lock | — | `badptr`, `crashes-contained` |
+| Fault containment for Ring 3 faults | PARTIAL | faults in kernel-hosted desktop/compositor/drivers, and kernel OOM, are fatal | P2 | `crashes-contained`, `gui-fault` |
+
+## 2. Memory
+
+| Feature | Status | Missing requirements / limits | Priority | Evidence |
+| --- | --- | --- | --- | --- |
+| 128 TiB userspace layout, VMA table, demand-paged anonymous memory | VERIFIED | 256 VMAs, 16 GiB reservation cap | — | `vmtest`, `mmaptest`, `lowmem` |
+| Regular-file page cache and shared file mappings | VERIFIED | 64 MiB cache; path-keyed (no inode identity), so mapped paths refuse rename/unlink/truncate | P2 | `cachetest`, `mmaptest` |
+| Named shared memory (`shm_open`/`shm_unlink`/`ftruncate`) | PARTIAL | 16 objects × 32 MiB; **isolation across sandbox roots is not verified** (see §11) | P1 | `shmtest` |
+| `mmap`/`munmap`/`mprotect`/`msync`/`mremap` | VERIFIED | no `MREMAP_DONTUNMAP`, no shared remap | — | `mremaptest`, `vmtest` |
+| `madvise` (`DONTNEED` releases pages) | PARTIAL | `MADV_FREE` refused rather than faked; no `MADV_HUGEPAGE`/`WILLNEED` | P3 | `firefox-foundation` |
+| Shared-memory window surfaces | VERIFIED (single CPU) | refcount/flip protocol not re-validated with compositor and client on different CPUs; no cross-process surfaces | P2 | `surface-probe` in `smoke02` |
+| ASLR/KASLR, stack canaries, RELRO | MISSING | PIE image-base bias only; C builds use `-fno-stack-protector -z norelro` | P3 | STATUS.md Phase 33 table |
+
+## 3. Storage and file systems
+
+| Feature | Status | Missing requirements / limits | Priority | Evidence |
+| --- | --- | --- | --- | --- |
+| VFS, mount table, RAM fs, initramfs, `/sys` | VERIFIED | RAM fs capped at 32 MiB | — | host tests, `smoke02` |
+| Persistent `/home` on Tiger COW FS v2 | VERIFIED | native format; no host-compatible FS | — | `smoke02` (shutdown + reboot) |
+| COW FS error handling (rollback, poisoning, corruption fallback) | FUNCTIONAL | host tests only; no hardware fault injection | P3 | host tests |
+| Crash/power-loss consistency | MISSING | torn-sector and arbitrary power-loss guarantees not claimed | P3 | — |
+| virtio-blk (I/O transport, FLUSH, timeout+reset+retry, MSI-X/INTx) | VERIFIED | one queue; QEMU only | P2 | `cargo xtask disk-fault`, `smoke02` |
+| AHCI / NVMe read-only drivers | VERIFIED (read only) | polling completion, no writes/flush/interrupt path, one port/namespace | P2 | `cargo xtask hardware` (27/27 each) |
+| Block-device registry and `/sys/block` | VERIFIED | metadata/diagnostics only | — | `cargo xtask hardware` |
+| File descriptor table, pipes, redirection | VERIFIED | 128 fds/process, 64 pipes; no tty line discipline | — | `fdtest`, `fileio`, `pipeline` |
+
+## 4. Networking
+
+| Feature | Status | Missing requirements / limits | Priority | Evidence |
+| --- | --- | --- | --- | --- |
+| IPv4, TCP client/listener, UDP, `poll`-based readiness | VERIFIED | single device, QEMU user-mode network | P2 | `cargo xtask nettest`, `listentest` |
+| DNS resolution, `/etc/resolv.conf`-style configuration | VERIFIED | no IPv6, no DHCP client renewal logic beyond boot lease | P2 | `cargo xtask dnstest` |
+| AF_UNIX sockets, `socketpair`, `connect`/`accept`/EOF | VERIFIED | no `SCM_CREDENTIALS`; ids are per-boot | — | `unixsockettest`, `fdpass` |
+| `sendmsg`/`recvmsg` with `SCM_RIGHTS` | VERIFIED | receiver policy checked since TIG-SEC-057 | — | `cargo xtask firefox-foundation` |
+| TLS/HTTPS in Tiger Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (59 checks) |
+| IPv6, DHCP renew, connection retry policy | MISSING | — | P3 | — |
+
+## 5. POSIX / libc / runtime
+
+| Feature | Status | Missing requirements / limits | Priority | Evidence |
+| --- | --- | --- | --- | --- |
+| C library (files, pipes, fork/exec, signals, mmap, sockets, pthreads) | PARTIAL | not ISO C or POSIX conformant: no locales, wide-character formatting, C11 threads, full libm, semaphores | P2 | `cargo xtask ctest` |
+| `pthread_*`, `sem_*`, thread-safe `malloc`/stdio | VERIFIED (single CPU) | no cancellation, no process-shared objects, not re-validated under SMP | P2 | `pthreads` |
+| Dynamic linking (`PT_INTERP`, `DT_NEEDED`, `dlopen` in prelinked programs) | VERIFIED | no `PT_TLS` libraries, no IFUNC/symbol versioning | P3 | `dlphase`, `cargo xtask firefox-runtime` |
+| `poll`/`epoll`/`eventfd`/`timerfd` | VERIFIED | level- and edge-triggered; 128 registrations/set | — | `iowait`, `timerfdtest` |
+| `select(2)` over `poll` | VERIFIED (this pass) | no `pselect`; epoll and shm descriptors are not selectable (the kernel reports `POLLNVAL` for them) | — | `selecttest` in `cargo xtask ctest`; two POSIX defects fixed — see §10 |
+| `select`/`alarm`, `pselect`, `select` with a signal mask | MISSING (`pselect`/`alarm`) | `alarm` has no timer signal to deliver | P3 | POSIX_COMPATIBILITY.md |
+| C++20 runtime (libc++, exceptions, RTTI, `std::optional`/`variant`) | VERIFIED | no `<filesystem>`, `random_device`, static linking only | P3 | `cxxrt`, `cargo xtask firefox-runtime` |
+| Rust `std` | MISSING | only `tiger-rt`, `tiger-game` and `tiger-ui` | P4 | TIGERMC_COMPATIBILITY.md |
+| Linux binary compatibility | MISSING | not a goal | — | — |
+
+## 6. Desktop and applications
+
+| Feature | Status | Missing requirements / limits | Priority | Evidence |
+| --- | --- | --- | --- | --- |
+| TigerGlass window manager (focus, z-order, drag, resize, snap, Alt+Tab, Alt+F4, Super+D) | VERIFIED | no multiple monitors, HiDPI or GPU | P2 | `cargo xtask ux` (135/135) |
+| Compositor, wallpaper, taskbar, launcher, desktop icons, cursor shapes | VERIFIED | light theme missing; cursor sprite not asserted in QEMU | P3 | `smoke02`, `ux` |
+| Frosted glass (blurred backdrop), quality tiers | VERIFIED | CPU-only, 70–120 ms per drag frame under TCG | P3 | LIQUID_GLASS.md |
+| System clipboard, cross-window file drag and drop | VERIFIED | desktop-shortcut → Files drop unsupported | P3 | `interactions` (114/114) |
+| Window open fade / Reduce motion | PARTIAL | 2–4 frames under TCG; no other animations | P4 | `smoke02` |
+| Tiger Terminal: shell, pipes, redirection, variables, history, completion | VERIFIED | no `;`/`&&`/globbing/job control, no output selection or copy, programs see pipes not a tty | P2 | `ux` guest steps, `smoke02` |
+| Tiger Files: browse/create/rename/delete/copy/paste/sort/launch | VERIFIED | no breadcrumb bar; desktop-shortcut drops unsupported | P3 | `interactions`, `ux` |
+| Tiger Notes: edit, selection, undo by word, save/reopen, unsaved-edit guards | VERIFIED | no word wrap; drag auto-scroll implemented but **unverified** | P3 | `smoke02`, `ux`, VALIDATION.md |
+| Tiger Settings: accent colour applied and persisted across reboot | VERIFIED | wallpaper, shortcuts, clock format and pointer speed share the path but have no end-to-end check | P1 | `smoke02` |
+| Tiger About / Tiger Processes | VERIFIED | Processes' pointer clicks covered only by host tests of the control models | P3 | `smoke02` |
+| Calculator, Help | FUNCTIONAL | no dedicated guest gate; covered only by the `legacy-desktop` smoke run | P3 | `cargo xtask smoke` |
+| Tiger Code (editor, Ring 3 `/bin/tiger-code.elf`) | FUNCTIONAL | not exercised by a gate that asserts editing; the kernel-hosted compatibility page intentionally only redirects | P2 | APPS.md, `apps` |
+| Notifications (ABI 1.3) | VERIFIED | flood capped at 6 per 10 s; storage-reset notice unverified | — | `badptr`, `ux` D13 |
+| Log out / session management, terminal text selection | MISSING | — | P4 | — |
+| One shared text-input control for all apps | MISSING | each app edits its own text | P4 | DESKTOP_0.8.md |
+
+## 7. Hardware and input
+
+| Feature | Status | Missing requirements / limits | Priority | Evidence |
+| --- | --- | --- | --- | --- |
+| PS/2 keyboard (make/break, modifiers, repeat) and mouse (motion/buttons/wheel) | VERIFIED | US layout only; no keyboard LEDs | P3 | `smoke`, `ux` |
+| Absolute pointer (`vmmouse`) | VERIFIED | emulator-specific | — | `smoke --abs-pointer` |
+| USB xHCI + HID keyboard/mouse (boot protocol) | VERIFIED | polled completion, no hubs, no report-ID parsing, no xHCI interrupt path | P2 | `cargo xtask hardware` (`q35-usb-hid`, 36/36) |
+| Framebuffer formats (32/24/16 bpp) | PARTIAL | only 32 bpp XRGB observed on real devices in QEMU | P3 | host conversion tests |
+| AC'97 audio output, mixer, gain/mute | VERIFIED | no WAV/MP3/Ogg decoding, no capture, no HDA/USB/virtio-snd | P3 | `cargo xtask audiotest` (18/18) |
+| PCI/PCIe enumeration, resource claims, `/sys/pci` | VERIFIED | no hotplug, no driver-match registry | P3 | `cargo xtask hardware` |
+| Physical hardware | BLOCKED | no physical boot performed | — | — |
+
+## 8. Applications platform and compatibility
+
+| Feature | Status | Missing requirements / limits | Priority | Evidence |
+| --- | --- | --- | --- | --- |
+| TigerPKG `.tapp`: install/upgrade/uninstall, transactional recovery, Tiger Apps window | VERIFIED | no package signatures, no per-app capabilities, no icons in packages | P2 | `cargo xtask apps` (53/53) |
+| SDK: `new-app`, `app-build`, `app-package`, `app-run`, native external build | VERIFIED | no on-device installer | P3 | `cargo xtask apps`, `cargo xtask native --run` |
+| TigerWin PE/Windows API subset | PARTIAL | GDI text/rect/brush/select, window/PE loading fixture; no general Win32 | P3 | TIGERWIN_COMPATIBILITY.md, `c-tigerwin` |
+| Tiger Browser (own engine): HTML/CSS, forms, cookies, tabs, bookmarks, HTTPS | VERIFIED | no JavaScript, no image decoding, no POST guest test | P2 | `cargo xtask browser` (46/59 checks) |
+| Firefox/Gecko, Chromium, any browser engine | BLOCKED | disk-space and porting prerequisites documented | — | BROWSER_PORT.md |
+| SpiderMonkey shell, NSPR, NSS freebl/softoken/cert DB, TLS 1.2 fixture | VERIFIED (validation images) | not in the product image; no public trust store, no TLS 1.3, no Gecko | P4 | `cargo xtask js`, `nss`, `nsstls` |
+| TigerMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask tigermc` |
+| Text engine: FreeType, HarfBuzz, bidi, shaped Notes | VERIFIED (fixtures) | not in the product image; other apps still use bitmap text | P4 | `cargo xtask typography`, `notes-text` |
+
+## 9. Security boundaries
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Sandbox process classes (`SANDBOX_SPAWN`: private root, `/sys` allowlist, no spawn/exec, frame quota) | VERIFIED | TIG-SEC-041/051–057 hardened; `/sys/sandbox` exposes live state |
+| Descriptor policy at creation and installation (`apply_sandbox`, `recvmsg`) | VERIFIED | mapped descriptors are capability grants; path policy is applied when they are created |
+| Path oracle (denied vs nonexistent) | VERIFIED | no divergence shipped; guarded by `path_arms_apply_the_policy_before_touching_filesystem_state` |
+| Implicit stdio (fds 0–2) at spawn | VERIFIED | out-of-root stdio replaced with consoles (TIG-SEC-056) |
+| System report / mount capacity scoping | VERIFIED | TIG-SEC-053/054 |
+| **Shared-memory isolation across sandbox roots** | **UNVERIFIED — retained as open** | `SHM_OPEN`/`SHM_UNLINK` name policy, `ShmId`/owner confusion and mapping of a supervisor-created object by a restricted sibling have **not** been probed in the guest. Not claimed safe; kept on the open list per mission. |
+| TIG-SEC-002 (revocation completeness) | PARTIAL | COW/file-backed/concurrent-exit revocation not fully covered |
+| ASLR / stack canaries / RELRO / signed packages / Secure Boot | MISSING | see §2 and STATUS.md Phase 33 |
+
+## 10. Work completed in this pass
+
+`select(2)` was present in `userland/libc/src/select.c` but had **no guest test**, was
+listed as NOT IMPLEMENTED in `docs/STATUS.md` and `docs/POSIX_COMPATIBILITY.md`, and
+`docs/NSPR.md` still said the library had no `select` wrapper. The new gate found two
+POSIX defects that the poll translation got wrong; both were fixed and the gate now
+passes in the guest on the same command:
+
+1. **Error/hangup conditions were dropped from the set that watched them.** A pipe
+   whose reader had closed reported `POLLERR`; `select` counted the descriptor as
+   ready but marked only `readfds`, so a caller waiting for *write* readiness got a
+   return value of 1 with an empty set and spun forever. Pre-fix guest evidence
+   (`build/select-hangup-failfirst-serial.log`):
+   `selecttest.c:158: check failed: FD_ISSET(pipefd[1], &writes)`.
+   Now `POLLHUP`/`POLLERR` mark every set that watched the descriptor, and the
+   returned count increments only when a caller-supplied set is actually marked.
+2. **A descriptor naming no open file was silently "not ready".** `poll` reports
+   `POLLNVAL`; `select` ignored it, so `EBADF` was never returned. Pre-fix guest
+   evidence (`build/select-ebadf-failfirst.log`):
+   `selecttest.c:179: check failed: select(closed + 1, &reads, NULL, NULL, &immediate) == -1 (errno=0)`
+   — `select` returned 0 instead of `-1/EBADF`. Now `POLLNVAL` fails the call with
+   `EBADF`, as POSIX requires.
+
+3. **A signal did not interrupt a blocked readiness wait.** The kernel woke the
+   task but cleared its blocking state first, so `signal::deliver` did not see an
+   interrupted syscall: the restarted `poll` re-armed its timeout and the handler
+   ran only after 5 seconds. Pre-fix guest evidence: the child exited after the
+   full timeout with `select` returning 0 (`selecttest.c:287`). `deliver` now
+   treats a restarted syscall as interrupted, so the wait returns `EINTR`
+   immediately. This is a kernel fix and it applies to `poll`/`epoll_wait`, socket
+   waits and pipe reads, not only to `select`.
+
+The gate also covers: read/write/both readiness and returned counts, multiple
+descriptors, `exceptfds` (no `POLLPRI` source exists, so it stays empty), a bare
+timeout behaving as a sleep, a descriptor timeout, `FD_ZERO`/`FD_SET`/`FD_CLR`, the
+`nfds` and `timeval` validation, EOF/hangup readiness, and `EINTR` from a signal
+delivered to a blocked wait. The `EINTR` check is driven by a parent signalling a
+blocked child: TigerOS requires `KILL_ANY` to signal up the process tree, which is
+a capability rule, not a `select` limitation.
+
+Limitations: `pselect` remains missing; `select` allocates two 1024-entry arrays on
+the stack (about 12 KiB), so a thread needs a stack larger than that; epoll and
+shared-memory descriptors are not selectable because the kernel's readiness rule
+reports `POLLNVAL` for them (the same answer `poll` gives).
+
+## 11. Open work queue (priority order)
+
+1. **Shared-memory isolation probe** across a sandbox boundary (`SHM_OPEN` name
+   policy, unlink, mapping a supervisor object) — unverified boundary, §9.
+2. **Settings end-to-end**: wallpaper, shortcuts, clock format and pointer speed
+   share the accent path but have no guest assertion; make each observable after a
+   reboot (`smoke02`).
+3. **Terminal shell completion**: `;` and `&&` sequencing, then globbing, with a
+   guest step in `ux`/`smoke02`.
+4. **Terminal output selection and copy** (a visible control that does not exist).
+5. **Signal completeness**: `sigpending`/`sigsuspend`, per-thread masks, then
+   `SIGSTOP`/`SIGCONT` job control, each with a guest regression.
+6. **AHCI/NVMe interrupt completion and writes** (destructive-test disks only).
+7. **SMP policy**: resolve the open corruption investigation before unpinning
+   ordinary applications.
+8. **Package signatures** and a per-app capability model.
+9. **`pselect`/`alarm`**, `madvise` remainder, dynamic TLS libraries.

@@ -8,9 +8,11 @@ __BEGIN_DECLS
 #include <sys/types.h>
 
 /* The fd_set type is needed by portable source that includes <sys/select.h>.
- * TigerOS's readiness primitive is poll(); select() itself is not implemented
- * by the kernel or this library, so a program that needs readiness must use
- * poll()/epoll() rather than pretending select() works. */
+ * TigerOS's readiness primitive is poll(); select() is implemented over it in
+ * src/select.c and refuses what poll refuses: a descriptor that names no open
+ * description makes the call fail with EBADF, and an epoll or shared-memory
+ * descriptor (which the kernel's readiness rule reports as POLLNVAL) is not
+ * selectable. There is no pselect() with a signal mask. */
 #ifndef FD_SETSIZE
 #define FD_SETSIZE 1024
 #endif

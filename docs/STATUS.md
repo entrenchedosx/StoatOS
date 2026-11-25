@@ -242,7 +242,7 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | File descriptor table (open, close, read, write, lseek, fstat, dup, dup2, fcntl, readdir) | WORKING | 128 per process, 1024 shared descriptions, 64 pipes, shared positions across `dup`/inheritance, lowest-number reuse, `EBADF` on stale or out-of-range numbers (host tests in `tiger-fd`; `fdtest`, `fileio`, `badptr` in the guest). Files are identified by path (no inode handle) |
 | Concurrent use of one descriptor from several threads | WORKING | `threads`: shared read position and `O_APPEND` writes from two threads, no block read twice or lost, no record torn |
 | Descriptor cleanup on exit, crash and kill | WORKING | `descriptor-cleanup-exit/-crash/-kill`: `/sys/files` counts return to the starting values |
-| Pipes (blocking, non-blocking, EOF, `EPIPE`) | WORKING | 4 KiB buffer, 64 per system; 20,000 bytes between two processes, a 50,000-byte file through a pipe, redirection to a file. No `select`/`poll` |
+| Pipes (blocking, non-blocking, EOF, `EPIPE`) | WORKING | 4 KiB buffer, 64 per system; 20,000 bytes between two processes, a 50,000-byte file through a pipe, redirection to a file. Readiness through `poll`/`epoll`, and through libc `select` since the POSIX `select` completion below |
 | `SPAWNV` with argv, environment, working directory and descriptor map | WORKING | `arguments-environment-cwd`, `cwd-inherited`, `spawn-failures`, `badptr` (malformed requests) |
 | System V initial stack, `PT_GNU_STACK` size, `fs:0` thread pointer | WORKING | `args`, `misc` (`&errno` needs `fs:0`), host tests of the layout builder and the ELF parser |
 | Per-process working directory | WORKING | `fileio`, `args` |
@@ -260,7 +260,7 @@ and the smoke02 Terminal steps. Details and limits: [C_PROGRAMS.md](C_PROGRAMS.m
 | Third-party C software (zlib 1.4 library, `example`, `minigzip`) | WORKING | unmodified source, SHA-256 verified; `zlib-example`, `minigzip-files`, `minigzip-streams` |
 | Terminal: run programs with arguments, wait, exit status, `|`, `<`, `>`, `>>`, builtin as first pipeline stage | WORKING | smoke02 steps drive the real Terminal with emulated keys. At most 10 s per command; no job control, `&&`, `;`, variables or globbing |
 | Terminal in the kernel-hosted `--legacy` desktop | NOT IMPLEMENTED | reports that external programs need the isolated desktop |
-| `pthread_cancel`, C11 `<threads.h>`, per-thread signal masks, dynamic linking, `select`, alternate signal stacks, `SIGSTOP`/`SIGCONT` job control, `sigpending`/`sigsuspend` | NOT IMPLEMENTED | sockets arrived in ABI 1.2, anonymous `mmap` in ABI 1.4, demand paging/file mappings in ABI 1.5, signals/shared memory in ABI 1.6, page cache/shared file mappings in ABI 1.7, `fork` in ABI 1.8, AF_UNIX in ABI 1.9, `execve`/`SCM_RIGHTS` in ABI 1.10 and `eventfd`/`epoll` in ABI 1.11 |
+| `pthread_cancel`, C11 `<threads.h>`, per-thread signal masks, dynamic linking, alternate signal stacks, `SIGSTOP`/`SIGCONT` job control, `sigpending`/`sigsuspend` | NOT IMPLEMENTED | sockets arrived in ABI 1.2, anonymous `mmap` in ABI 1.4, demand paging/file mappings in ABI 1.5, signals/shared memory in ABI 1.6, page cache/shared file mappings in ABI 1.7, `fork` in ABI 1.8, AF_UNIX in ABI 1.9, `execve`/`SCM_RIGHTS` in ABI 1.10 and `eventfd`/`epoll` in ABI 1.11 |
 | Linux binary compatibility | NOT IMPLEMENTED | not a goal of this release |
 
 ## Native runtime for a browser port (0.9)
@@ -398,7 +398,7 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 
 SMP, ACPI beyond power-off, hardware graphics drivers,
 a general kernel-thread API (only the filesystem worker can block), IOAPIC routing,
-some POSIX signals (and so `pthread_cancel`), job control (`SIGSTOP`/`SIGCONT`), per-thread signal masks, `sigpending`/`sigsuspend`, `select`,
+some POSIX signals (and so `pthread_cancel`), job control (`SIGSTOP`/`SIGCONT`), per-thread signal masks, `sigpending`/`sigsuspend`, `pselect`,
 `pthread_kill`, `waitpid(-1)`, `exec` from a multithreaded process, process-shared synchronization, shared
 surfaces between processes, desktop-shortcut-initiated file drags, modification-time sorting, per-user
 permissions, a host-compatible data filesystem and crash-consistency guarantees.
@@ -639,3 +639,25 @@ test image, not the 128 MiB product boot.
 
 Details and raw samples: [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md),
 [BOOT_MEMORY.md](BOOT_MEMORY.md). No push was performed.
+
+
+## POSIX `select` completion (25 November 2026)
+
+`select(2)` existed in `userland/libc/src/select.c` but had never been executed
+by a guest test, and three documents still called it unimplemented. The new
+`selecttest` gate in `cargo xtask ctest` executes it and found two POSIX defects
+in the poll translation, both fixed in the same commit:
+
+| Defect | Pre-fix guest observation | Fix |
+| --- | --- | --- |
+| `POLLHUP`/`POLLERR` were dropped from the set that watched the descriptor, so a caller waiting only for write readiness on a pipe with no readers got a count of 1 with an empty set | `selecttest.c:158: check failed: FD_ISSET(pipefd[1], &writes)` | error and hangup mark every caller set that watched the descriptor, and the count increments only for a set that was actually marked |
+| `POLLNVAL` was ignored, so a descriptor naming no open file reported "not ready" instead of `EBADF` | `selecttest.c:179: check failed: select(closed + 1, &reads, NULL, NULL, &immediate) == -1 (errno=0)` | `POLLNVAL` fails the call with `EBADF` |
+| A signal sent to a process blocked in `poll` did **not** interrupt the call: the wake-up cleared the blocking state before delivery, so the restarted syscall re-armed its timeout and the handler only ran when the timeout expired | `selecttest.c:287: check failed: result == -1 (errno=0)` with the child asleep for the full 5 s timeout | `signal::deliver` treats a restarted syscall (`restart_syscall`) as interrupted, so the wait returns `EINTR` and the handler runs at once — this covers `poll`/`epoll_wait`, socket and pipe waits |
+
+The gate also covers read/write/except readiness and counts, multiple
+descriptors, a bare timeout as a sleep, a descriptor timeout, `FD_ZERO`/`FD_SET`/
+`FD_CLR`, `nfds`/`timeval` validation, EOF readiness and `EINTR`. Both pre-fix
+runs and the post-fix run are kept in `build/ff-select-*.log` and
+`build/ctest/`. Limits: no `pselect`; epoll and shared-memory descriptors are not
+selectable; about 12 KiB of caller stack per call. The per-feature work list is
+[FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).
