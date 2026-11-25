@@ -179,6 +179,39 @@ fn filesystem_report_arms_honor_the_path_and_sandbox_policy() {
 }
 
 #[test]
+fn path_arms_apply_the_policy_before_touching_filesystem_state() {
+    // Every dispatch arm that turns a caller-supplied name into a VFS call must
+    // go through the shared resolver, which applies the sandbox predicate on the
+    // normalised path before any metadata or directory read.
+    for arm in ["6", "7", "8", "24", "25", "26", "36", "37"] {
+        let body = numeric_arm(PROCESS, arm).unwrap_or_else(|| panic!("syscall {arm} was not found"));
+        assert!(
+            body.contains("user_path") || body.contains("user_mutable_path"),
+            "arm {arm} resolves a caller-supplied path without the shared policy resolver"
+        );
+    }
+
+    let user_path = function_body(PROCESS, "fn user_path(").expect("user_path() was not found");
+    assert!(
+        user_path.contains("current_sandbox") && user_path.contains("permits_read"),
+        "user_path() no longer applies the sandbox read policy before returning a path"
+    );
+    let mutable = function_body(PROCESS, "fn user_mutable_path(").expect("user_mutable_path() was not found");
+    assert!(mutable.contains("permits_write"), "user_mutable_path() no longer applies the write policy");
+
+    // Ordering matters: a denied path must be rejected before its attributes are
+    // read, so an existing denied path and a nonexistent one look identical.
+    let stat = numeric_arm(PROCESS, "25").expect("syscall 25 (stat) was not found");
+    let policy_at = stat.find("user_path").expect("STAT has no path resolver");
+    let metadata_at = stat.find("metadata").expect("STAT no longer reads metadata");
+    assert!(policy_at < metadata_at, "STAT reads filesystem metadata before applying the path policy");
+    let listing = numeric_arm(PROCESS, "24").expect("syscall 24 (read directory) was not found");
+    let policy_at = listing.find("user_path").expect("READ_DIR has no path resolver");
+    let read_dir_at = listing.find("read_dir").expect("READ_DIR no longer lists a directory");
+    assert!(policy_at < read_dir_at, "READ_DIR lists a directory before applying the path policy");
+}
+
+#[test]
 fn process_info_arm_scopes_the_table_to_the_caller() {
     let body = numeric_arm(PROCESS, "27").expect("syscall 27 (process information) was not found");
     assert!(

@@ -36,6 +36,7 @@
 #define CHILD "/bin/c-ff-sandbox.elf"
 #define INSIDE ROOT "/inside.txt"
 #define OUTSIDE "/tmp/ff-outside.txt"
+#define OUTSIDE_MISSING "/tmp/ff-outside-missing.txt"
 #define SECRET "/home/tiger/ff-secret.txt"
 #define OUTSIDE_SOCK "/tmp/ff-outside.sock"
 #define CLAIMED_SOCK "/tmp/ff-child-claimed.sock"
@@ -49,6 +50,25 @@ static void ok(const char *name)
 {
     checks++;
     printf("OK %s\n", name);
+}
+
+/* A denied-but-existing path and a denied-but-nonexistent path must produce the
+ * same answer: EACCES, no descriptor, no attributes. Anything else is an
+ * existence oracle for paths the caller is not allowed to name. */
+static void expect_indistinguishable(const char *name, int denied_errno, int missing_errno)
+{
+    checks++;
+    if (denied_errno == EACCES && missing_errno == EACCES) {
+        ok(name);
+    } else {
+        printf("FAIL %s denied-errno=%d missing-errno=%d\n", name, denied_errno, missing_errno);
+        failures++;
+    }
+}
+
+static int raw_errno(long result)
+{
+    return result < 0 ? (int)(-result) : 0;
 }
 
 static void expect_failure(const char *name, long result, int wanted)
@@ -316,6 +336,80 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     } else {
         printf("FAIL stat result=%ld\n", stat_result);
         failures++;
+    }
+
+    /* (b) exists but is outside this root, versus (c) does not exist at all.
+     * The supervisor creates OUTSIDE and never creates OUTSIDE_MISSING. Every
+     * path-taking arm must answer both with the same denial. */
+    {
+        int denied_errno;
+        int missing_errno;
+        long denied;
+        long missing;
+
+        errno = 0;
+        denied = open(OUTSIDE, O_RDONLY);
+        denied_errno = errno;
+        if (denied >= 0) {
+            close(denied);
+        }
+        errno = 0;
+        missing = open(OUTSIDE_MISSING, O_RDONLY);
+        missing_errno = errno;
+        if (missing >= 0) {
+            close(missing);
+        }
+        expect_indistinguishable("oracle-open-read", denied_errno, missing_errno);
+
+        errno = 0;
+        denied = open(OUTSIDE, O_WRONLY);
+        denied_errno = errno;
+        if (denied >= 0) {
+            close(denied);
+        }
+        errno = 0;
+        missing = open(OUTSIDE_MISSING, O_WRONLY);
+        missing_errno = errno;
+        if (missing >= 0) {
+            close(missing);
+        }
+        expect_indistinguishable("oracle-open-write", denied_errno, missing_errno);
+
+        static unsigned char oracle_record[40];
+        memset(oracle_record, 0xaa, sizeof oracle_record);
+        denied = tiger_syscall(25, (long)OUTSIDE, (long)strlen(OUTSIDE), (long)oracle_record, 40);
+        denied_errno = raw_errno(denied);
+        memset(oracle_record, 0xaa, sizeof oracle_record);
+        missing = tiger_syscall(25, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), (long)oracle_record, 40);
+        missing_errno = raw_errno(missing);
+        expect_indistinguishable("oracle-stat", denied_errno, missing_errno);
+
+        errno = 0;
+        denied = chdir(OUTSIDE);
+        denied_errno = errno;
+        errno = 0;
+        missing = chdir(OUTSIDE_MISSING);
+        missing_errno = errno;
+        expect_indistinguishable("oracle-chdir", denied_errno, missing_errno);
+
+        static char oracle_listing[4096];
+        denied = tiger_syscall(24, (long)OUTSIDE, (long)strlen(OUTSIDE), (long)oracle_listing, (long)sizeof oracle_listing);
+        denied_errno = raw_errno(denied);
+        missing = tiger_syscall(24, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), (long)oracle_listing, (long)sizeof oracle_listing);
+        missing_errno = raw_errno(missing);
+        expect_indistinguishable("oracle-read-dir", denied_errno, missing_errno);
+
+        denied = tiger_syscall(26, (long)OUTSIDE, (long)strlen(OUTSIDE), 0, 0);
+        denied_errno = raw_errno(denied);
+        missing = tiger_syscall(26, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), 0, 0);
+        missing_errno = raw_errno(missing);
+        expect_indistinguishable("oracle-create-dir", denied_errno, missing_errno);
+
+        denied = tiger_syscall(8, (long)OUTSIDE, (long)strlen(OUTSIDE), 0, 0);
+        denied_errno = raw_errno(denied);
+        missing = tiger_syscall(8, (long)OUTSIDE_MISSING, (long)strlen(OUTSIDE_MISSING), 0, 0);
+        missing_errno = raw_errno(missing);
+        expect_indistinguishable("oracle-remove", denied_errno, missing_errno);
     }
 
     /* AF_UNIX names are another flat namespace. A content process may name
@@ -635,6 +729,14 @@ int main(int argc, char **argv)
     require(inside >= 0, "create inside file");
     require(write(inside, "inside-data", 11) == 11, "seed inside file");
     close(inside);
+    /* The path-oracle probe relies on OUTSIDE existing and OUTSIDE_MISSING
+     * never existing. */
+    unlink(OUTSIDE_MISSING);
+    int missing_absent = open(OUTSIDE_MISSING, O_RDONLY);
+    require(missing_absent < 0, "denied nonexistent path is absent");
+    if (missing_absent >= 0) {
+        close(missing_absent);
+    }
     int outside = open(OUTSIDE, O_RDWR | O_CREAT | O_TRUNC);
     require(outside >= 0, "create outside file");
     require(write(outside, "outside-data", 12) == 12, "seed outside file");

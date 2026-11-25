@@ -70,6 +70,7 @@ actually reproduced against the defective code.
 | TIG-SEC-052 | MEDIUM | Restricted-process `NET_INFO` | CONFIRMED NETWORK-CONFIGURATION DISCLOSURE, FIXED; in-guest fails-first regression, trusted path still works |
 | TIG-SEC-053 | MEDIUM | Restricted-process `SYSINFO` (33) framebuffer report | CONFIRMED HARDWARE/DISPLAY DISCLOSURE, FIXED; in-guest fails-first regression, trusted report preserved |
 | TIG-SEC-054 | MEDIUM | `STAT`/`FSTAT` mount capacity for restricted processes | CONFIRMED FILESYSTEM-STATE OVER-DISCLOSURE, FIXED; in-guest fails-first `STAT` regression, `FSTAT` shares the composer (guard-only) |
+| TIG-SEC-055 | INFO | Denied-path versus nonexistent-path oracle across path syscalls | AUDITED, NO DIVERGENCE REPRODUCED; ordering already uniform, seven-arm in-guest probe and structural guard added |
 
 TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
 they are not duplicated in this index.
@@ -706,7 +707,7 @@ named in this section are generated under `build/validation/`.
 | Page tables / COW / shared memory | PARTIAL | TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota; TIG-SEC-024/027/029 close a TLB publication race, a fixed-surface remap hole and several free-before-barrier windows. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open, and no live cross-CPU stale-translation fixture exists. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003/020/026/028; slot reuse, join and fork-reference rollback paths stress-tested. Multiple concurrent joiners and detached-thread matrices remain incomplete. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested; TIG-SEC-024 serialises TLB publishers and TIG-SEC-029 orders frame release behind the barrier. Exact pre-existing corruption attribution blocked. |
-| Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets; TIG-SEC-054 scopes mount capacity out of `STAT`/`FSTAT` for restricted callers (`user_path`/descriptor and read/write policy already gate the path-taking calls). Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
+| Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets; TIG-SEC-054 scopes mount capacity out of `STAT`/`FSTAT` for restricted callers; TIG-SEC-055 verifies that a denied path and a nonexistent path are indistinguishable across arms 6/7/8/24/25/26/34–37/58/68 and guards the ordering. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
 | PCI / IOMMU / DMA | PARTIAL / BLOCKED | BAR/IRQ claims and read-only probes exist; TIG-SEC-016/018 bound virtio DMA PFNs and MSI-X table programming; no IOMMU isolation. Do not claim DMA isolation against malicious devices. |
@@ -2014,8 +2015,37 @@ one implementation for both calls.
 same composer and is enforced by the structural guard, but no separate pre-fix
 `FSTAT` probe was executed.
 
-**Next actionable task.** Scope `NET_INFO`, `SYSINFO` and the capacity record by
-field behind a reviewed ABI for any future broker, then audit path-existence
-side channels: confirm that a denied path and a non-existent path are
-indistinguishable to a restricted caller across `OPEN`, `STAT`, `CHDIR` and
-`READ_DIR`, and add that indistinguishability to the in-guest probe.
+### TIG-SEC-055 — denied-path vs nonexistent-path oracle (audit, no divergence)
+
+**Classification: AUDITED, NO DIVERGENCE REPRODUCED (informational).** Every
+path arm resolves through `user_path`/`user_mutable_path`, which normalise
+first and then evaluate the sandbox predicate on the string; no VFS call can
+happen before that. For a restricted caller an existing-but-unauthorized path
+and a nonexistent path therefore both return `EACCES`, produce no descriptor,
+write no attribute record and return no listing. Arms 6, 7, 8, 24, 25, 26,
+34–37, 58 (read and write) and 68 were enumerated; 63/66 are
+descriptor-based and 69 returns only the caller's own cwd.
+
+**Evidence.** The in-guest probe adds seven `oracle-*` checks covering read
+`open`, write `open`, `STAT`, `CHDIR`, `READ_DIR`, `CREATE_DIR` and `remove`,
+comparing a supervisor-created file outside the root with a name that never
+exists. Because no shipped bug exists, the fails-first transcript was produced
+by deliberately removing the predicate from `user_path`: the probe then
+reported `oracle-open-read denied-errno=0 missing-errno=2`,
+`oracle-stat 0/2`, `oracle-chdir 20/2`, `oracle-read-dir 20/2` and failed the
+suite (`probe checks=30`, `pass=11 fail=1`). With the predicate restored the
+same checks pass (`probe checks=41`, `pass=12 fail=0`, exit 0). The structural
+guard fails with `user_path() no longer applies the sandbox read policy before
+returning a path` when the predicate is removed and passes (`5 passed`)
+otherwise. Transcripts: [evidence/path-existence-oracle.md](evidence/path-existence-oracle.md).
+
+**Limitation.** The regression transcript is intentional, not a past
+vulnerability; the probe demonstrates detection, not that a bug shipped. The
+timing channel is out of scope, and a broker passing an unauthorized descriptor
+remains a separate authorization question.
+
+**Next actionable task.** Audit descriptor ownership: confirm that a restricted
+process cannot use an inherited or brokered descriptor for a path outside its
+root after the sandbox tightens (for example a descriptor opened before
+`SANDBOX`), and that `FSTAT`/`READDIR`/`read_at` re-check ownership rather than
+trusting the descriptor number.
