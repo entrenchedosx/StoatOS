@@ -3362,13 +3362,17 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 shell_request(request)
             }
             33 => {
-                let text = format!(
-                    "{}\n{}{}{}",
-                    crate::sysinfo::version_line(),
-                    crate::sysinfo::uptime_text(),
-                    crate::sysinfo::meminfo_text(),
-                    crate::sysinfo::display_text()
-                );
+                // The aggregate report is not a broader authority than the
+                // filesystem allowlist: version, uptime and memory already have
+                // read-only `/sys` entries a restricted process may open, while
+                // framebuffer geometry, channel layout and its memory size do
+                // not. A content process therefore receives only the allowlisted
+                // part; a trusted tool keeps the complete report.
+                let mut text =
+                    format!("{}\n{}{}", crate::sysinfo::version_line(), crate::sysinfo::uptime_text(), crate::sysinfo::meminfo_text());
+                if current_sandbox(&s).is_none() {
+                    text += &crate::sysinfo::display_text();
+                }
                 user_output(&s, a, b, text.as_bytes())
             }
             34 | 35 => {

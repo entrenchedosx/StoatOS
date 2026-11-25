@@ -265,6 +265,27 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         failures++;
     }
 
+    /* The system report may carry only what the restricted read allowlist
+     * already grants (version, uptime, memory). Framebuffer geometry, channel
+     * layout and its memory size have no /sys entry a content process may read,
+     * so they must not arrive through this aggregate call. */
+    checks++;
+    static char sysinfo[2048];
+    long sysinfo_length = tiger_syscall(33, (long)sysinfo, sizeof sysinfo - 1, 0, 0);
+    if (sysinfo_length > 0 && sysinfo_length < (long)sizeof sysinfo) {
+        sysinfo[sysinfo_length] = 0;
+        if (strstr(sysinfo, "Framebuffer:") != NULL || strstr(sysinfo, "Channels:") != NULL
+            || strstr(sysinfo, "write-combined") != NULL) {
+            printf("FAIL sysinfo-display-leak\n");
+            failures++;
+        } else {
+            ok("sysinfo-scoped");
+        }
+    } else {
+        printf("FAIL sysinfo result=%ld\n", sysinfo_length);
+        failures++;
+    }
+
     /* AF_UNIX names are another flat namespace. A content process may name
      * endpoints inside its own tree, but it may not reach a broker service
      * outside it or claim a name a trusted client would connect to. */
@@ -706,6 +727,13 @@ int main(int argc, char **argv)
     uint32_t trusted_address = 0;
     long trusted_resolve = tiger_syscall(TIGER_SYS_RESOLVE, (long)"example.com", 11, (long)&trusted_address, 0);
     require(trusted_resolve != -13, "trusted RESOLVE is not policy-denied");
+    /* Scoping the restricted report must not remove the trusted tool's data. */
+    static char trusted_sysinfo[2048];
+    long trusted_sysinfo_length = tiger_syscall(33, (long)trusted_sysinfo, sizeof trusted_sysinfo - 1, 0, 0);
+    if (trusted_sysinfo_length > 0 && trusted_sysinfo_length < (long)sizeof trusted_sysinfo) {
+        trusted_sysinfo[trusted_sysinfo_length] = 0;
+    }
+    require(trusted_sysinfo_length > 0 && strstr(trusted_sysinfo, "Framebuffer:") != NULL, "trusted SYSINFO keeps the display report");
 
     /* Let the child attempt everything. */
     require(send(sv[0], "go\n", 3, 0) == 3, "release probe");

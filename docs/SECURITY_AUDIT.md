@@ -68,6 +68,7 @@ actually reproduced against the defective code.
 | TIG-SEC-050 | HIGH | Restricted-process system clipboard | CONFIRMED CROSS-APPLICATION DATA-ACCESS DEFECT, FIXED; fails-first clipboard probe, trusted apps unchanged |
 | TIG-SEC-051 | HIGH | Restricted-process `RESOLVE` / DNS | CONFIRMED AMBIENT-AUTHORITY BYPASS, FIXED; in-guest fails-first regression (30→32 probe checks) |
 | TIG-SEC-052 | MEDIUM | Restricted-process `NET_INFO` | CONFIRMED NETWORK-CONFIGURATION DISCLOSURE, FIXED; in-guest fails-first regression, trusted path still works |
+| TIG-SEC-053 | MEDIUM | Restricted-process `SYSINFO` (33) framebuffer report | CONFIRMED HARDWARE/DISPLAY DISCLOSURE, FIXED; in-guest fails-first regression, trusted report preserved |
 
 TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
 they are not duplicated in this index.
@@ -1925,10 +1926,53 @@ descriptor; all three now consult `network_permitted()`. `SENDTO`, `CONNECT`,
 `RECVFROM2` require a descriptor from `socket_id()`, so a restricted process
 reaches them only through an explicitly brokered handle.
 
-**Next actionable task.** Add a table-driven assertion (or a startup self-test)
-that fails when a future `sockets::call` arm reaches the network or composes
-network configuration without either an fd or `network_permitted()`, then
-review the non-network system-information calls (`PROCESS_INFO`, `RANDOM_INFO`,
-`SANDBOX_INFO`, `cpu_index`) for the same ambient-disclosure class. `NET_INFO`
-remains all-or-nothing; a scoped field ABI is the correct way to give a broker
-one datum.
+### TIG-SEC-053 — restricted processes could read the framebuffer report
+
+**Classification: CONFIRMED HARDWARE/DISPLAY DISCLOSURE, MEDIUM.** `SYSINFO`
+(33, `kernel/src/process.rs`) concatenated the version line, uptime, memory
+report and `sysinfo::display_text()`. The first three correspond to `/sys`
+entries the restricted read allowlist deliberately grants (`/sys/version`,
+`/sys/uptime`, `/sys/meminfo`), but the display report contains framebuffer
+width, height, bit depth, pitch, colour-channel shifts and the mapped
+framebuffer size. No `/sys/display` entry is on that allowlist, so the aggregate
+call was a wider authority than the documented confinement model: a content
+process could fingerprint the host display and memory layout without opening a
+file.
+
+**Fix.** The arm now composes only the allowlisted part for a restricted
+caller and appends `display_text()` only when `current_sandbox()` is `None`. The
+in-guest supervisor asserts the trusted caller still receives `Framebuffer:`.
+This scopes the return to the fields each caller needs rather than relaxing the
+policy or adding a parallel flag.
+
+**Evidence.** Pre-fix the restricted child reported
+`FAIL sysinfo-display-leak` (`probe checks=32`, `ff: SUMMARY pass=11 fail=1`).
+Post-fix the same suite reports `ff: PASS ff-sandbox`, `probe checks=33`,
+`pass=12 fail=0`, `exit=0`. Transcripts:
+[evidence/ambient-disclosure-and-dispatch-guard.md](evidence/ambient-disclosure-and-dispatch-guard.md).
+
+**Related calls classified safe (with evidence).** `PROCESS_INFO` (27) filters
+the table to the caller's own row for restricted processes; `RANDOM_INFO` (114)
+reports only the same generator status that `/sys/random` deliberately exposes
+to restricted readers; `SANDBOX_INFO` (113) reports only the caller's own policy
+and accounting; `cpu_index` (118) returns the caller's own logical CPU;
+`GETRANDOM` (110) is the CSPRNG every renderer needs. None returns another
+process's state, a secret, or configuration outside the allowlist.
+
+### Structural dispatch guard
+
+`xtask/tests/dispatch_guard.rs` reads the real `sockets.rs`/`process.rs` sources
+with `include_str!` and fails when a `sockets::call` arm contains neither
+`socket_id(` nor `network_permitted(`, except a justified list (`SOCKETPAIR` is
+AF_UNIX-only; `SENDMSG`/`RECVMSG`/`POLL` resolve descriptors in their helpers).
+It also asserts the SYSINFO and PROCESS_INFO arms keep their scoping. The guard
+was shown to trigger: with the `NET_INFO` predicate call temporarily removed it
+reported `["NET_INFO"]` and failed `2 passed; 1 failed`; restored it passes
+`3 passed; 0 failed`. It runs on the host (`cargo test -p xtask --test
+dispatch_guard`), so it is part of the normal test surface.
+
+**Next actionable task.** Scope `NET_INFO` and `SYSINFO` by field behind a
+reviewed ABI for any future broker, then apply the same classification method to
+the filesystem information calls (`STATFS`, directory metadata) and to `/sys`
+generator text, checking that every aggregate report is no wider than the
+file-level policy it mirrors.
