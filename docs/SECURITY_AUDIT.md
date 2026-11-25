@@ -66,7 +66,8 @@ actually reproduced against the defective code.
 | TIG-SEC-048 | MEDIUM | Sandbox frame-quota fork amplification | FIXED; shared four-process tree budget and hostile fourth-fork regression |
 | TIG-SEC-049 | HIGH | Restricted-process raw network sockets | CONFIRMED AMBIENT-AUTHORITY DEFECT, FIXED; fails-first guest regression, broker descriptors retained |
 | TIG-SEC-050 | HIGH | Restricted-process system clipboard | CONFIRMED CROSS-APPLICATION DATA-ACCESS DEFECT, FIXED; fails-first clipboard probe, trusted apps unchanged |
-| TIG-SEC-051 | HIGH | Restricted-process `RESOLVE` / DNS | CONFIRMED AMBIENT-AUTHORITY BYPASS, FIXED; compiler-verified, guest fails-first regression still pending |
+| TIG-SEC-051 | HIGH | Restricted-process `RESOLVE` / DNS | CONFIRMED AMBIENT-AUTHORITY BYPASS, FIXED; in-guest fails-first regression (30→32 probe checks) |
+| TIG-SEC-052 | MEDIUM | Restricted-process `NET_INFO` | CONFIRMED NETWORK-CONFIGURATION DISCLOSURE, FIXED; in-guest fails-first regression, trusted path still works |
 
 TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
 they are not duplicated in this index.
@@ -1888,17 +1889,46 @@ before any name buffer is read or any packet is built. Trusted processes are
 unchanged, and descriptors a broker passes with `SCM_RIGHTS` remain the
 supported, explicit way for a content process to use the network.
 
-**Verification and limits.** `cargo check -p tiger-kernel --target
-x86_64-unknown-none` passes and both changed files are rustfmt-clean. This is
-source-level and compile-level evidence only: no fails-first guest probe has
-been added yet, so the bypass was not demonstrated against a pre-fix kernel.
+**Verification.** The in-guest Firefox foundation suite (`ff-sandbox.c`) now
+contains the restricted probe and the trusted-path control. With the guard
+removed the restricted child completed a resolution (`net-resolve result=0`)
+and the suite failed (`ff: SUMMARY pass=11 fail=1`); with the guard present the
+same suite passes (`probe checks=32 denials=all`, `pass=12 fail=0`). The full
+transcript is in [evidence/restricted-network-entrypoints.md](evidence/restricted-network-entrypoints.md).
 The repository-wide `cargo fmt --all -- --check` gate already failed on
-untouched files before this change and was not used as evidence.
+untouched files and was not used as evidence.
 
-**Next actionable task.** Add a restricted-process regression to the C suite
-that calls `RESOLVE` directly and requires `EACCES` (and, with the check
-temporarily removed, succeeds and produces traffic), plus an equivalent probe
-for any future syscall that can emit packets without a socket. Then continue
-the same entry-point review for `/sys` information exposure (`NET_INFO`) to
-restricted processes, which currently reveals interface/address configuration
-without a policy predicate.
+**Limitation.** The fails-first run shows the syscall reached the resolver from
+restricted context; it did not exfiltrate to a real off-host resolver.
+
+### TIG-SEC-052 — restricted processes could read the interface configuration
+
+**Classification: CONFIRMED NETWORK-CONFIGURATION DISCLOSURE, MEDIUM.**
+`NET_INFO` (`kernel/src/process/sockets.rs`) returns `net::config_text()`: the
+interface state, MAC address, IPv4 address and prefix, netmask, gateway,
+resolver and counters. It needs no descriptor and, unlike `SOCKET` and
+`RESOLVE`, it consulted no sandbox policy. A restricted content process could
+therefore map the host network and use stable identifiers (MAC, addresses) for
+fingerprinting and targeting, despite holding no network authority.
+
+**Fix.** `NET_INFO` now returns `EACCES` through the same `network_permitted()`
+predicate before composing any text. Trusted processes are unchanged, and the
+trusted supervisor in the regression suite asserts that `NET_INFO` still
+returns `state=...` and that `RESOLVE` is not policy-denied for a trusted
+caller.
+
+**Coverage check.** Every dispatch entry that can reach the network was
+enumerated from `process.rs`: sockets dispatch `73..=88`, plus
+`102/104/105/119/127`. Only `SOCKET`, `RESOLVE` and `NET_INFO` act without a
+descriptor; all three now consult `network_permitted()`. `SENDTO`, `CONNECT`,
+`ACCEPT`, `POLL`, `GETSOCKNAME`, `GETPEERNAME`, `SENDMSG`, `RECVMSG` and
+`RECVFROM2` require a descriptor from `socket_id()`, so a restricted process
+reaches them only through an explicitly brokered handle.
+
+**Next actionable task.** Add a table-driven assertion (or a startup self-test)
+that fails when a future `sockets::call` arm reaches the network or composes
+network configuration without either an fd or `network_permitted()`, then
+review the non-network system-information calls (`PROCESS_INFO`, `RANDOM_INFO`,
+`SANDBOX_INFO`, `cpu_index`) for the same ambient-disclosure class. `NET_INFO`
+remains all-or-nothing; a scoped field ABI is the correct way to give a broker
+one datum.

@@ -99,6 +99,11 @@ pub fn run(opts: &Options) -> Result<()> {
     let libc = cbuild::build_libc(&toolchain)?;
     let programs = cbuild::build_named(&toolchain, &libc, &["ff-runner", "ff-jit", "ff-ipc", "ff-sandbox", "ff-stress"])?;
     println!("Firefox foundation suite: {} MiB guest, {} test programs", opts.memory_mib, programs.len());
+    // This suite boots a deliberately larger guest than the 128 MiB product
+    // image, so the host-side 128 MiB payload budget does not apply. Other
+    // large-guest gates declare the same allowance; it changes no runtime
+    // protection.
+    crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let image = crate::build_image_with_apps(
         opts.release,
         &[],

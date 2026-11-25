@@ -510,6 +510,14 @@ pub(super) fn call(s: &mut Scheduler, i: usize, leader: usize, number: u64, a: [
             }
         }
         sys::NET_INFO => {
+            // The interface report names the MAC address, IPv4 address, gateway
+            // and resolver. That is network configuration, not a local resource:
+            // a restricted content process must not enumerate it without the
+            // same authority a socket would require. Refuse before composing
+            // any response.
+            if !network_permitted(s, leader) {
+                return Err(EACCES);
+            }
             let text = crate::net::config_text();
             if text.len() as u64 > a[1] {
                 return Err(-34); // ERANGE

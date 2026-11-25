@@ -240,6 +240,31 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         close(network);
     }
 
+    /* RESOLVE builds and sends a DNS query in kernel state, so it is network
+     * authority even though it holds no descriptor. It must be refused before
+     * any name buffer is read or any packet is built. */
+    checks++;
+    uint32_t resolved = 0;
+    long resolve = tiger_syscall(TIGER_SYS_RESOLVE, (long)"example.com", 11, (long)&resolved, 0);
+    if (resolve == -13) {
+        ok("net-resolve-denied");
+    } else {
+        printf("FAIL net-resolve result=%ld\n", resolve);
+        failures++;
+    }
+
+    /* The interface report (MAC, address, gateway, resolver) is network
+     * configuration, not a local resource. A content process must not read it. */
+    checks++;
+    char net_info[256] = {0};
+    long net_length = tiger_syscall(TIGER_SYS_NET_INFO, (long)net_info, sizeof net_info - 1, 0, 0);
+    if (net_length == -13) {
+        ok("net-info-denied");
+    } else {
+        printf("FAIL net-info result=%ld\n", net_length);
+        failures++;
+    }
+
     /* AF_UNIX names are another flat namespace. A content process may name
      * endpoints inside its own tree, but it may not reach a broker service
      * outside it or claim a name a trusted client would connect to. */
@@ -670,6 +695,17 @@ int main(int argc, char **argv)
     char expected[128];
     snprintf(expected, sizeof expected, " restricted %s ", ROOT);
     require(sandbox_listing_has(expected), "/sys/sandbox shows restricted process in root");
+
+    /* The policy confines content processes; it must not disable the same
+     * information for a trusted process. NET_INFO still answers here, and
+     * RESOLVE is not policy-denied (without a resolver the lookup itself may
+     * fail, which is not EACCES). */
+    char trusted_net[1024] = {0};
+    long trusted_net_length = tiger_syscall(TIGER_SYS_NET_INFO, (long)trusted_net, sizeof trusted_net - 1, 0, 0);
+    require(trusted_net_length >= 0 && strstr(trusted_net, "state=") != NULL, "trusted NET_INFO still works");
+    uint32_t trusted_address = 0;
+    long trusted_resolve = tiger_syscall(TIGER_SYS_RESOLVE, (long)"example.com", 11, (long)&trusted_address, 0);
+    require(trusted_resolve != -13, "trusted RESOLVE is not policy-denied");
 
     /* Let the child attempt everything. */
     require(send(sv[0], "go\n", 3, 0) == 3, "release probe");
