@@ -8,6 +8,7 @@
 
 const SOCKETS: &str = include_str!("../../kernel/src/process/sockets.rs");
 const PROCESS: &str = include_str!("../../kernel/src/process.rs");
+const POSIX: &str = include_str!("../../kernel/src/process/posix.rs");
 
 /// Arms that legitimately act without `socket_id()` in their own body.
 ///
@@ -22,12 +23,12 @@ const WITHOUT_FD_OK: &[(&str, &str)] = &[
     ("POLL", "poll() resolves every descriptor with socket_id()"),
 ];
 
-/// Every `sys::NAME =>` arm of `sockets::call`, with its body text.
-fn socket_arms() -> Vec<(String, String)> {
+/// Every `sys::NAME =>` arm of a `call()` dispatch, with its body text.
+fn sys_arms(source: &'static str) -> Vec<(String, String)> {
     let mut arms = Vec::new();
     let mut current: Option<(String, String)> = None;
     let mut inside = false;
-    for line in SOCKETS.lines() {
+    for line in source.lines() {
         if !inside {
             if line.starts_with("pub(super) fn call(") {
                 inside = true;
@@ -65,7 +66,7 @@ fn socket_arms() -> Vec<(String, String)> {
 
 #[test]
 fn every_socket_arm_requires_a_descriptor_or_network_authority() {
-    let arms = socket_arms();
+    let arms = sys_arms(SOCKETS);
     let names: Vec<&str> = arms.iter().map(|(name, _)| name.as_str()).collect();
     assert!(arms.len() >= 16, "parsed only {} socket arms ({names:?}); the extractor is stale", arms.len());
     for required in ["SOCKET", "RESOLVE", "NET_INFO", "SENDTO", "CONNECT"] {
@@ -124,6 +125,56 @@ fn sysinfo_arm_scopes_the_display_report_to_trusted_callers() {
         body.contains("current_sandbox"),
         "the SYSINFO arm composes the framebuffer report without consulting the sandbox policy; restricted \
          processes may read only the /sys allowlist"
+    );
+}
+
+/// Body of a top-level `fn name(` item, for handlers the dispatch calls.
+fn function_body(source: &str, marker: &str) -> Option<String> {
+    let mut body = String::new();
+    let mut inside = false;
+    for line in source.lines() {
+        if !inside {
+            if line.starts_with(marker) {
+                inside = true;
+                body.push_str(line);
+                body.push('\n');
+            }
+            continue;
+        }
+        body.push_str(line);
+        body.push('\n');
+        if line == "}" {
+            break;
+        }
+    }
+    (!body.is_empty()).then_some(body)
+}
+
+#[test]
+fn filesystem_report_arms_honor_the_path_and_sandbox_policy() {
+    // Directory listing and STAT take a path, so the read policy must apply;
+    // STAT may report capacity only when the caller is not restricted.
+    let listing = numeric_arm(PROCESS, "24").expect("syscall 24 (read directory) was not found");
+    assert!(listing.contains("user_path"), "READ_DIR composes a listing without the path policy");
+    let stat = numeric_arm(PROCESS, "25").expect("syscall 25 (stat) was not found");
+    assert!(stat.contains("user_path"), "STAT composes file metadata without the path policy");
+    assert!(
+        stat.contains("current_sandbox") && stat.contains("file_info"),
+        "STAT composes filesystem capacity without the sandbox scoping used by file_info()"
+    );
+    let mkdir = numeric_arm(PROCESS, "26").expect("syscall 26 (create directory) was not found");
+    assert!(mkdir.contains("user_mutable_path"), "CREATE_DIR does not apply the write policy");
+
+    // OPEN and CHDIR are path-taking operations; FSTAT must scope capacity.
+    let open = function_body(POSIX, "fn open(").expect("open() was not found");
+    assert!(open.contains("user_path"), "open() does not apply the path policy");
+    let arms = sys_arms(POSIX);
+    let chdir = arms.iter().find(|(name, _)| name == "CHDIR").map(|(_, body)| body).expect("CHDIR arm was not found");
+    assert!(chdir.contains("user_path"), "CHDIR does not apply the read policy to its target");
+    let fstat = function_body(POSIX, "fn fstat(").expect("fstat() was not found");
+    assert!(
+        fstat.contains("sandbox.is_none()") && fstat.contains("file_info(meta, space, report_capacity)"),
+        "FSTAT composes filesystem capacity without sandbox scoping"
     );
 }
 

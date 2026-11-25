@@ -591,15 +591,22 @@ fn lseek(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64; 4
     }
 }
 
-fn file_info(meta: tiger_vfs::Metadata, space: tiger_vfs::SpaceInfo) -> [u8; 40] {
+/// The 40-byte STAT/FSTAT record. `report_capacity` is false for a restricted
+/// process: the file's size, kind and read-only bit follow from the path or
+/// descriptor it already holds, while the mount's total/used bytes and its
+/// persistent-vs-memory backing class are whole-filesystem state that no
+/// file-level grant covers. Those fields stay zero for such a caller.
+pub(super) fn file_info(meta: tiger_vfs::Metadata, space: tiger_vfs::SpaceInfo, report_capacity: bool) -> [u8; 40] {
     let mut out = [0u8; 40];
     out[..8].copy_from_slice(&meta.size.to_le_bytes());
     let kind = if meta.kind == NodeKind::File { abi::kind::FILE } else { abi::kind::DIRECTORY };
     out[8..12].copy_from_slice(&kind.to_le_bytes());
     out[12..16].copy_from_slice(&u32::from(meta.read_only).to_le_bytes());
-    out[16..20].copy_from_slice(&u32::from(space.persistent).to_le_bytes());
-    out[24..32].copy_from_slice(&space.total_bytes.to_le_bytes());
-    out[32..40].copy_from_slice(&space.used_bytes.to_le_bytes());
+    if report_capacity {
+        out[16..20].copy_from_slice(&u32::from(space.persistent).to_le_bytes());
+        out[24..32].copy_from_slice(&space.total_bytes.to_le_bytes());
+        out[32..40].copy_from_slice(&space.used_bytes.to_le_bytes());
+    }
     out
 }
 
@@ -609,6 +616,7 @@ fn fstat(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64,
         return Err(EINVAL);
     }
     writable_range(s, leader, a[1], 40)?;
+    let report_capacity = s.tasks[leader].sandbox.is_none();
     match desc.object {
         Object::File { path } | Object::Dir { path } => {
             let destination = a[1];
@@ -622,7 +630,9 @@ fn fstat(s: &mut Scheduler, i: usize, leader: usize, a: [u64; 4]) -> Result<i64,
                     })()
                     .map_err(fs_error);
                     match info {
-                        Ok((meta, space)) => FsOutcome::Output { addr: destination, bytes: file_info(meta, space).to_vec(), value: 0 },
+                        Ok((meta, space)) => {
+                            FsOutcome::Output { addr: destination, bytes: file_info(meta, space, report_capacity).to_vec(), value: 0 }
+                        }
                         Err(code) => FsOutcome::Done(Err(code)),
                     }
                 }),

@@ -286,6 +286,38 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         failures++;
     }
 
+    /* STAT (25) reports the file's own size and kind, which the path policy
+     * already grants by allowing the path. The mount's total/used capacity and
+     * whether it is a persistent disk are whole-filesystem state, not properties
+     * of this file, and must not reach a restricted process. */
+    checks++;
+    unsigned char stat_out[40];
+    memset(stat_out, 0xff, sizeof stat_out);
+    long stat_result = tiger_syscall(25, (long)INSIDE, (long)strlen(INSIDE), (long)stat_out, 40);
+    if (stat_result == 40) {
+        uint64_t file_size = 0;
+        uint64_t total = 0;
+        uint64_t used = 0;
+        uint32_t persistent = 0;
+        memcpy(&file_size, stat_out, 8);
+        memcpy(&persistent, stat_out + 16, 4);
+        memcpy(&total, stat_out + 24, 8);
+        memcpy(&used, stat_out + 32, 8);
+        if (total != 0 || used != 0 || persistent != 0) {
+            printf("FAIL stat-space-leak total=%llu used=%llu persistent=%u\n", (unsigned long long)total,
+                   (unsigned long long)used, persistent);
+            failures++;
+        } else if (file_size == 0) {
+            printf("FAIL stat-size-missing\n");
+            failures++;
+        } else {
+            ok("stat-scoped");
+        }
+    } else {
+        printf("FAIL stat result=%ld\n", stat_result);
+        failures++;
+    }
+
     /* AF_UNIX names are another flat namespace. A content process may name
      * endpoints inside its own tree, but it may not reach a broker service
      * outside it or claim a name a trusted client would connect to. */
@@ -734,6 +766,14 @@ int main(int argc, char **argv)
         trusted_sysinfo[trusted_sysinfo_length] = 0;
     }
     require(trusted_sysinfo_length > 0 && strstr(trusted_sysinfo, "Framebuffer:") != NULL, "trusted SYSINFO keeps the display report");
+    /* Scoping the restricted report must not remove capacity from trusted tools. */
+    unsigned char trusted_stat[40];
+    long trusted_stat_result = tiger_syscall(25, (long)INSIDE, (long)strlen(INSIDE), (long)trusted_stat, 40);
+    uint64_t trusted_total = 0;
+    if (trusted_stat_result == 40) {
+        memcpy(&trusted_total, trusted_stat + 24, 8);
+    }
+    require(trusted_stat_result == 40 && trusted_total != 0, "trusted STAT keeps filesystem capacity");
 
     /* Let the child attempt everything. */
     require(send(sv[0], "go\n", 3, 0) == 3, "release probe");

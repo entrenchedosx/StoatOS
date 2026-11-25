@@ -69,6 +69,7 @@ actually reproduced against the defective code.
 | TIG-SEC-051 | HIGH | Restricted-process `RESOLVE` / DNS | CONFIRMED AMBIENT-AUTHORITY BYPASS, FIXED; in-guest fails-first regression (30→32 probe checks) |
 | TIG-SEC-052 | MEDIUM | Restricted-process `NET_INFO` | CONFIRMED NETWORK-CONFIGURATION DISCLOSURE, FIXED; in-guest fails-first regression, trusted path still works |
 | TIG-SEC-053 | MEDIUM | Restricted-process `SYSINFO` (33) framebuffer report | CONFIRMED HARDWARE/DISPLAY DISCLOSURE, FIXED; in-guest fails-first regression, trusted report preserved |
+| TIG-SEC-054 | MEDIUM | `STAT`/`FSTAT` mount capacity for restricted processes | CONFIRMED FILESYSTEM-STATE OVER-DISCLOSURE, FIXED; in-guest fails-first `STAT` regression, `FSTAT` shares the composer (guard-only) |
 
 TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
 they are not duplicated in this index.
@@ -705,7 +706,7 @@ named in this section are generated under `build/validation/`.
 | Page tables / COW / shared memory | PARTIAL | TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota; TIG-SEC-024/027/029 close a TLB publication race, a fixed-surface remap hole and several free-before-barrier windows. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open, and no live cross-CPU stale-translation fixture exists. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003/020/026/028; slot reuse, join and fork-reference rollback paths stress-tested. Multiple concurrent joiners and detached-thread matrices remain incomplete. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested; TIG-SEC-024 serialises TLB publishers and TIG-SEC-029 orders frame release behind the barrier. Exact pre-existing corruption attribution blocked. |
-| Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
+| Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets; TIG-SEC-054 scopes mount capacity out of `STAT`/`FSTAT` for restricted callers (`user_path`/descriptor and read/write policy already gate the path-taking calls). Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
 | USB / xHCI | PARTIAL | Descriptor and report lengths are bounded; stale short-IN bytes are zeroed. No malicious physical device or full event-ring lifetime test. |
 | PCI / IOMMU / DMA | PARTIAL / BLOCKED | BAR/IRQ claims and read-only probes exist; TIG-SEC-016/018 bound virtio DMA PFNs and MSI-X table programming; no IOMMU isolation. Do not claim DMA isolation against malicious devices. |
@@ -1971,8 +1972,50 @@ reported `["NET_INFO"]` and failed `2 passed; 1 failed`; restored it passes
 `3 passed; 0 failed`. It runs on the host (`cargo test -p xtask --test
 dispatch_guard`), so it is part of the normal test surface.
 
-**Next actionable task.** Scope `NET_INFO` and `SYSINFO` by field behind a
-reviewed ABI for any future broker, then apply the same classification method to
-the filesystem information calls (`STATFS`, directory metadata) and to `/sys`
-generator text, checking that every aggregate report is no wider than the
-file-level policy it mirrors.
+### TIG-SEC-054 — `STAT`/`FSTAT` reported the mount to a restricted process
+
+**Classification: CONFIRMED FILESYSTEM-STATE OVER-DISCLOSURE, MEDIUM.** The
+40-byte record returned by `STAT` (25) and `FSTAT` (63) contains the file's
+size, kind and read-only bit — all derivable from a path or descriptor the
+caller already holds — and also `space.total_bytes`, `space.used_bytes` and
+`space.persistent` from `Vfs::space(path)`, which selects the **mount** and
+reports its whole capacity, used bytes and whether it is a persistent disk.
+Path mediation correctly decided which paths a restricted content process could
+name, but the filesystem-wide figures were never part of that grant. A renderer
+could therefore measure host storage size, free space and backing-store class
+from a file inside its own root.
+
+**Coverage.** Every filesystem/path-reporting syscall reachable in this tree was
+enumerated from `process.rs`/`posix.rs`: `READ_DIR` (24), `STAT` (25),
+`CREATE_DIR` (26), `READ_AT` (34), `WRITE_AT` (35), `OPEN` (58), `FSTAT` (63),
+`READDIR` (66), `CHDIR` (68), `GETCWD` (69), `LSEEK`/`DUP`/`DUP2` (62/64/65).
+All path-taking calls already apply `user_path` (read policy) or
+`user_mutable_path` (write policy); descriptor-taking calls require a handle.
+`Metadata` carries no owner, group, inode or symlink target, and the tree has no
+symbolic links, so those surfaces do not exist. `GETCWD` returns only the
+caller's own cwd, which can only be set through the path-mediated `CHDIR`.
+`/sys` text is read through the same path policy, and the sensitive generators
+are outside the restricted allowlist.
+
+**Fix.** `posix::file_info` takes `report_capacity`; `STAT` passes
+`current_sandbox().is_none()` and `FSTAT` passes `sandbox.is_none()`. Restricted
+callers receive size/kind/read-only with capacity fields zeroed; trusted
+callers and normal filesystem use are unchanged, and the shared composer keeps
+one implementation for both calls.
+
+**Evidence.** Pre-fix the restricted child got
+`FAIL stat-space-leak total=33554432 used=6664907` (`probe checks=33`,
+`ff: SUMMARY pass=11 fail=1`). Post-fix: `ff: PASS ff-sandbox`,
+`probe checks=34`, `pass=12 fail=0`, `exit=0`. The trusted supervisor check
+`trusted STAT keeps filesystem capacity` passed. Transcripts:
+[evidence/filesystem-report-scoping.md](evidence/filesystem-report-scoping.md).
+
+**Limitation.** The runtime fails-first proof covers `STAT`; `FSTAT` shares the
+same composer and is enforced by the structural guard, but no separate pre-fix
+`FSTAT` probe was executed.
+
+**Next actionable task.** Scope `NET_INFO`, `SYSINFO` and the capacity record by
+field behind a reviewed ABI for any future broker, then audit path-existence
+side channels: confirm that a denied path and a non-existent path are
+indistinguishable to a restricted caller across `OPEN`, `STAT`, `CHDIR` and
+`READ_DIR`, and add that indistinguishability to the in-guest probe.

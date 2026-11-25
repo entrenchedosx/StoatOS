@@ -3243,6 +3243,11 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     return Err(-14);
                 }
                 let destination = c;
+                // Size, kind and read-only follow from a path the caller may
+                // already read. The mount's capacity and backing class do not,
+                // so a restricted caller gets those fields zeroed rather than
+                // a wider report than its file-level policy grants.
+                let report_capacity = current_sandbox(&s).is_none();
                 s.defer_fs(
                     i,
                     Box::new(move || {
@@ -3254,14 +3259,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                         .map_err(fs_error);
                         match info {
                             Ok((meta, space)) => {
-                                let mut out = alloc::vec![0u8; 40];
-                                out[..8].copy_from_slice(&meta.size.to_le_bytes());
-                                out[8..12]
-                                    .copy_from_slice(&(if meta.kind == tiger_vfs::NodeKind::File { 0u32 } else { 1u32 }).to_le_bytes());
-                                out[12..16].copy_from_slice(&u32::from(meta.read_only).to_le_bytes());
-                                out[16..20].copy_from_slice(&u32::from(space.persistent).to_le_bytes());
-                                out[24..32].copy_from_slice(&space.total_bytes.to_le_bytes());
-                                out[32..40].copy_from_slice(&space.used_bytes.to_le_bytes());
+                                let out = posix::file_info(meta, space, report_capacity).to_vec();
                                 FsOutcome::Output { addr: destination, bytes: out, value: 40 }
                             }
                             Err(code) => FsOutcome::Done(Err(code)),
