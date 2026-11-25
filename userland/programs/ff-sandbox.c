@@ -710,6 +710,78 @@ static int child_threads(void)
     return 0;
 }
 
+/* A restricted sender that holds an authorised outside descriptor offers it to
+ * a restricted sibling. The sibling was never granted it, so the kernel must
+ * not install it. */
+static int rights_sender(int socket_fd, int outside_fd)
+{
+    char byte = 'R';
+    char control[CMSG_SPACE(sizeof(int))];
+    memset(control, 0, sizeof control);
+    struct iovec iov = {.iov_base = &byte, .iov_len = 1};
+    struct msghdr message = {0};
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof control;
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    memcpy(CMSG_DATA(header), &outside_fd, sizeof outside_fd);
+    ssize_t sent = sendmsg(socket_fd, &message, 0);
+    printf("rights-send: n=%ld errno=%d\n", (long)sent, errno);
+    return sent == 1 ? 0 : 1;
+}
+
+static int rights_receiver(int socket_fd, int report_fd)
+{
+    char byte = 0;
+    char control[CMSG_SPACE(sizeof(int))];
+    memset(control, 0, sizeof control);
+    struct iovec iov = {.iov_base = &byte, .iov_len = 1};
+    struct msghdr message = {0};
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof control;
+    errno = 0;
+    ssize_t received = recvmsg(socket_fd, &message, 0);
+    int received_errno = errno;
+    int descriptor = -1;
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    if (header != NULL && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS) {
+        memcpy(&descriptor, CMSG_DATA(header), sizeof descriptor);
+    }
+    unsigned char record[40];
+    memset(record, 0, sizeof record);
+    long stat_result = tiger_syscall(63, descriptor, (long)record, 40, 0);
+    unsigned long long size = 0;
+    for (int n = 7; n >= 0; n--) {
+        size = (size << 8) | record[n];
+    }
+    char line[192];
+    int length = snprintf(line,
+                          sizeof line,
+                          "rights-recv: n=%ld errno=%d fd=%d fstat=%ld size=%llu ctrunc=%d\n",
+                          (long)received,
+                          received_errno,
+                          descriptor,
+                          stat_result,
+                          size,
+                          (message.msg_flags & MSG_CTRUNC) != 0);
+    if (length > 0) {
+        ssize_t ignored = write(report_fd, line, (size_t)length);
+        (void)ignored;
+    }
+    if (received >= 0 && descriptor >= 0 && stat_result == 0 && size > 0) {
+        ssize_t ignored = write(report_fd, "FAIL installed outside descriptor\n", 34);
+        (void)ignored;
+        return 1;
+    }
+    return 0;
+}
+
 /* ---------------------------------------------------------------- supervisor */
 
 static int failed_checks;
@@ -771,6 +843,12 @@ int main(int argc, char **argv)
     }
     if (argc >= 2 && strcmp(argv[1], "threads") == 0) {
         return child_threads();
+    }
+    if (argc >= 4 && strcmp(argv[1], "rights-send") == 0) {
+        return rights_sender(atoi(argv[2]), atoi(argv[3]));
+    }
+    if (argc >= 4 && strcmp(argv[1], "rights-recv") == 0) {
+        return rights_receiver(atoi(argv[2]), atoi(argv[3]));
     }
 
     mkdir("/tmp", 0755);
@@ -955,6 +1033,50 @@ int main(int argc, char **argv)
     require(WIFEXITED(probe_status) && WEXITSTATUS(probe_status) == 0, "probe exited 0");
     require(probe_failures == 0 && probe_checks >= 24, "every escape attempt was denied");
     close(sv[0]);
+
+    /* SCM_RIGHTS must not launder the broker grant into a second restricted
+     * process that never received it. The sender is confined to the same root
+     * and holds the supervisor-opened outside descriptor as fd 5. */
+    {
+        int rights_sv[2];
+        int report[2];
+        require(socketpair(AF_UNIX, SOCK_STREAM, 0, rights_sv) == 0, "rights socketpair");
+        require(pipe(report) == 0, "rights report pipe");
+        struct tiger_fd_map sender_map[] = {
+            {.child = 3, .parent = rights_sv[0]},
+            {.child = 5, .parent = brokered_outside},
+        };
+        struct tiger_fd_map receiver_map[] = {
+            {.child = 3, .parent = rights_sv[1]},
+            {.child = 4, .parent = report[1]},
+        };
+        char *sender_argv[] = {(char *)CHILD, "rights-send", "3", "5", NULL};
+        char *receiver_argv[] = {(char *)CHILD, "rights-recv", "3", "4", NULL};
+        pid_t sender = tiger_spawn_sandbox(CHILD, sender_argv, env, NULL, sender_map, 2, ROOT);
+        require(sender > 0, "rights sender started");
+        pid_t receiver = tiger_spawn_sandbox(CHILD, receiver_argv, env, NULL, receiver_map, 2, ROOT);
+        require(receiver > 0, "rights receiver started");
+        close(report[1]);
+        if (sender > 0) {
+            int sender_status = 0;
+            require(waitpid(sender, &sender_status, 0) == sender, "rights sender reaped");
+        }
+        if (receiver > 0) {
+            int receiver_status = 0;
+            require(waitpid(receiver, &receiver_status, 0) == receiver, "rights receiver reaped");
+            char rights_line[192];
+            ssize_t rights_length = read(report[0], rights_line, sizeof rights_line - 1);
+            if (rights_length > 0) {
+                rights_line[rights_length] = 0;
+                printf("ff-sandbox: %s", rights_line);
+            }
+            require(WIFEXITED(receiver_status) && WEXITSTATUS(receiver_status) == 0, "restricted receiver refused outside descriptor");
+        }
+        close(rights_sv[0]);
+        close(rights_sv[1]);
+        close(report[0]);
+    }
+
     close(brokered_inside);
     close(brokered_outside);
 

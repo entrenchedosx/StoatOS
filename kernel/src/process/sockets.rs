@@ -900,6 +900,24 @@ fn recvmsg(s: &mut Scheduler, i: usize, leader: usize, flow: &mut Flow, a: [u64;
                     lost = true;
                     continue;
                 }
+                // Passing a descriptor is not a way to widen the receiver's
+                // sandbox. A file or directory outside the receiver's policy is
+                // dropped exactly like an over-capacity right: no number is
+                // installed, the queue reference is released, and the caller
+                // only sees MSG_CTRUNC. Pipes, sockets, consoles and shared
+                // memory carry no path and are unaffected.
+                let outside_policy = match super::current_sandbox(s) {
+                    Some(policy) => matches!(
+                        s.files.get(desc).map(|description| &description.object),
+                        Some(Object::File { path } | Object::Dir { path }) if !policy.permits_read(path)
+                    ),
+                    None => false,
+                };
+                if outside_policy {
+                    s.files.release(desc);
+                    lost = true;
+                    continue;
+                }
                 let Scheduler { files, tasks, .. } = s;
                 let bound = match tasks[leader].fds.as_deref_mut() {
                     Some(table) => tiger_fd::bind(files, table, desc, false).ok(),

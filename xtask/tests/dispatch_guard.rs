@@ -245,6 +245,22 @@ fn descriptor_and_open_arms_gate_before_filesystem_state() {
 }
 
 #[test]
+fn received_descriptors_are_checked_against_the_receivers_policy() {
+    // A received SCM_RIGHTS descriptor enters the receiver's table in
+    // `recvmsg`; it must be checked against the receiver's current sandbox
+    // policy before `bind` can install it.
+    let recvmsg = function_body(SOCKETS, "fn recvmsg(").expect("recvmsg() was not found");
+    let install = recvmsg.find("tiger_fd::bind(").expect("recvmsg() no longer installs descriptors");
+    let policy =
+        recvmsg.find("current_sandbox").expect("recvmsg() installs received descriptors without consulting the receiver's sandbox policy");
+    assert!(policy < install, "recvmsg() installs a received descriptor before applying the receiver's policy");
+    assert!(recvmsg.contains("permits_read"), "recvmsg() does not apply the path policy to a received file descriptor");
+    // A denied descriptor must take the same path as an over-capacity one, so
+    // the receiver cannot tell "denied" from "too many".
+    assert!(recvmsg.contains("lost = true"), "a denied received descriptor is not reported through the shared truncation path");
+}
+
+#[test]
 fn process_info_arm_scopes_the_table_to_the_caller() {
     let body = numeric_arm(PROCESS, "27").expect("syscall 27 (process information) was not found");
     assert!(

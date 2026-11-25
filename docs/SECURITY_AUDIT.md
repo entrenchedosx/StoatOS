@@ -72,6 +72,7 @@ actually reproduced against the defective code.
 | TIG-SEC-054 | MEDIUM | `STAT`/`FSTAT` mount capacity for restricted processes | CONFIRMED FILESYSTEM-STATE OVER-DISCLOSURE, FIXED; in-guest fails-first `STAT` regression, `FSTAT` shares the composer (guard-only) |
 | TIG-SEC-055 | INFO | Denied-path versus nonexistent-path oracle across path syscalls | AUDITED, NO DIVERGENCE REPRODUCED; ordering already uniform, seven-arm in-guest probe and structural guard added |
 | TIG-SEC-056 | MEDIUM | Implicit stdio descriptor crossing `SANDBOX_SPAWN` | CONFIRMED DESCRIPTOR-BOUNDARY ESCAPE, FIXED; in-guest fails-first (outside file size 14 via inherited fd 0), out-of-root stdio replaced with a console |
+| TIG-SEC-057 | MEDIUM | `SCM_RIGHTS` installed out-of-root descriptors into a restricted receiver | CONFIRMED IPC DESCRIPTOR-LAUNDERING, FIXED; in-guest fails-first (fd 5, size 14), denial reuses the truncated-rights path |
 
 TIG-SEC-030 through TIG-SEC-043 are recorded in their respective phase sections;
 they are not duplicated in this index.
@@ -708,6 +709,7 @@ named in this section are generated under `build/validation/`.
 | Page tables / COW / shared memory | PARTIAL | TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota; TIG-SEC-024/027/029 close a TLB publication race, a fixed-surface remap hole and several free-before-barrier windows. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open, and no live cross-CPU stale-translation fixture exists. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003/020/026/028; slot reuse, join and fork-reference rollback paths stress-tested. Multiple concurrent joiners and detached-thread matrices remain incomplete. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested; TIG-SEC-024 serialises TLB publishers and TIG-SEC-029 orders frame release behind the barrier. Exact pre-existing corruption attribution blocked. |
+| IPC / `SCM_RIGHTS` | REVIEWED, fixed | TIG-SEC-057: `recvmsg` now checks each received descriptor against the receiver's current sandbox and drops an out-of-root `File`/`Dir` through the same `MSG_CTRUNC` path as an over-capacity batch; pipes/sockets/console/shared memory are unaffected. Sender-side parse keeps `EOPNOTSUPP`/`EINVAL`/`EBADF`. Malformed-control fuzzing not extended. |
 | Sandbox / descriptor boundary | REVIEWED, fixed | TIG-SEC-056: a `File`/`Dir` on the spawner's stdio was inherited implicitly by `SANDBOX_SPAWN` and survived `apply_sandbox`; out-of-root stdio is now replaced with a console. Explicit spawn-map descriptors remain capability grants by design, and descriptor consumers gate on table membership via `lookup()`. `SCM_RIGHTS` passing not audited. |
 | Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets; TIG-SEC-054 scopes mount capacity out of `STAT`/`FSTAT` for restricted callers; TIG-SEC-055 verifies that a denied path and a nonexistent path are indistinguishable across arms 6/7/8/24/25/26/34–37/58/68 and guards the ordering. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
@@ -2076,9 +2078,37 @@ are still inherited. Descriptors named by the spawn map remain grants, so
 consumers intentionally do not re-apply the path policy at use time.
 `SCM_RIGHTS` was not exercised.
 
-**Next actionable task.** Audit descriptor passing over `AF_UNIX`
-(`SCM_RIGHTS` in `kernel/src/process/local.rs`): confirm a restricted receiver
-cannot acquire a descriptor for a path outside its root from a peer it can
-name, that the receive path reports the same error for an oversized or denied
-batch, and add an in-guest probe where one restricted process sends its
-brokered outside descriptor to a sibling.
+### TIG-SEC-057 — SCM_RIGHTS laundered a broker grant into a restricted sibling
+
+**Classification: CONFIRMED IPC DESCRIPTOR-LAUNDERING, MEDIUM, FIXED.**
+`sockets.rs::recvmsg` installed every `SCM_RIGHTS` descriptor with
+`tiger_fd::bind` without consulting the receiver's sandbox policy. A restricted
+process holding an authorised outside descriptor (the ordinary spawn-map
+broker grant) could send it to a second restricted process confined to the same
+root; the receiver then `FSTAT`ed and read a file it had no path grant for.
+
+**Evidence.** Sender and receiver are both restricted to `/tmp/ffbox`; only the
+sender holds `/tmp/ff-outside.txt` as fd 5. Pre-fix, with the check disabled:
+`rights-recv: n=1 errno=0 fd=5 fstat=0 size=14 ctrunc=0`
+(`ff: SUMMARY pass=11 fail=1`, exit 1). Post-fix:
+`rights-recv: n=1 errno=0 fd=-1 fstat=-9 size=0 ctrunc=1`,
+`PASS ff-sandbox`, `pass=12 fail=0`, exit 0 — no descriptor, `EBADF` as for an
+invalid number, and the same `MSG_CTRUNC` an over-capacity batch produces.
+Transcripts: [evidence/scm-rights-boundary.md](evidence/scm-rights-boundary.md).
+
+**Guard.** `received_descriptors_are_checked_against_the_receivers_policy`
+requires `current_sandbox` + `permits_read` before `tiger_fd::bind` and the
+`lost` truncation path; removing the check fails it with
+`recvmsg() installs received descriptors without consulting the receiver's sandbox policy`.
+
+**Limitation.** The in-root case (a) is established from code and the guard, not
+by a separate in-guest run; denial and overflow are deliberately
+indistinguishable; sender-side parsing was re-read and relies on the existing
+`fdpass` coverage rather than new fuzzing.
+
+**Next actionable task.** Audit named shared memory across the sandbox
+boundary: confirm `SHM_OPEN`/`SHM_UNLINK` name policy cannot be used by a
+restricted process to attach an object created under a different root, that the
+`ShmId` in an fd description cannot be confused with another owner's object,
+and add an in-guest probe where a restricted sibling maps a supervisor-created
+object it was not granted.
