@@ -713,9 +713,8 @@ static int child_threads(void)
 /* A restricted sender that holds an authorised outside descriptor offers it to
  * a restricted sibling. The sibling was never granted it, so the kernel must
  * not install it. */
-static int rights_sender(int socket_fd, int outside_fd)
+static int send_one_rights(int socket_fd, int passed_fd, char byte)
 {
-    char byte = 'R';
     char control[CMSG_SPACE(sizeof(int))];
     memset(control, 0, sizeof control);
     struct iovec iov = {.iov_base = &byte, .iov_len = 1};
@@ -728,13 +727,22 @@ static int rights_sender(int socket_fd, int outside_fd)
     header->cmsg_len = CMSG_LEN(sizeof(int));
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
-    memcpy(CMSG_DATA(header), &outside_fd, sizeof outside_fd);
-    ssize_t sent = sendmsg(socket_fd, &message, 0);
-    printf("rights-send: n=%ld errno=%d\n", (long)sent, errno);
-    return sent == 1 ? 0 : 1;
+    memcpy(CMSG_DATA(header), &passed_fd, sizeof passed_fd);
+    return sendmsg(socket_fd, &message, 0) == 1 ? 0 : 1;
 }
 
-static int rights_receiver(int socket_fd, int report_fd)
+/* The same restricted sender passes one descriptor inside the receiver's root
+ * and one outside it. The receiver must install the first and have the second
+ * dropped through the shared truncation path. */
+static int rights_sender(int socket_fd, int outside_fd, int inside_fd)
+{
+    int inside_sent = send_one_rights(socket_fd, inside_fd, 'I');
+    int outside_sent = send_one_rights(socket_fd, outside_fd, 'O');
+    printf("rights-send: inside=%d outside=%d errno=%d\n", inside_sent, outside_sent, errno);
+    return inside_sent == 0 && outside_sent == 0 ? 0 : 1;
+}
+
+static int rights_receive_one(int socket_fd, int report_fd, const char *label, int expect_install)
 {
     char byte = 0;
     char control[CMSG_SPACE(sizeof(int))];
@@ -760,26 +768,49 @@ static int rights_receiver(int socket_fd, int report_fd)
     for (int n = 7; n >= 0; n--) {
         size = (size << 8) | record[n];
     }
-    char line[192];
+    /* Position does not matter for the metadata, but the content does. */
+    if (expect_install && descriptor >= 0) {
+        lseek(descriptor, 0, SEEK_SET);
+    }
+    char data[32] = {0};
+    ssize_t got = descriptor >= 0 ? read(descriptor, data, sizeof data - 1) : -1;
+    int got_errno = errno;
+    int truncated = (message.msg_flags & MSG_CTRUNC) != 0;
+    char line[224];
     int length = snprintf(line,
                           sizeof line,
-                          "rights-recv: n=%ld errno=%d fd=%d fstat=%ld size=%llu ctrunc=%d\n",
+                          "rights-recv %s: n=%ld errno=%d fd=%d fstat=%ld size=%llu read=%ld data=%s ctrunc=%d\n",
+                          label,
                           (long)received,
                           received_errno,
                           descriptor,
                           stat_result,
                           size,
-                          (message.msg_flags & MSG_CTRUNC) != 0);
+                          (long)got,
+                          got > 0 ? data : "-",
+                          truncated);
     if (length > 0) {
         ssize_t ignored = write(report_fd, line, (size_t)length);
         (void)ignored;
     }
-    if (received >= 0 && descriptor >= 0 && stat_result == 0 && size > 0) {
-        ssize_t ignored = write(report_fd, "FAIL installed outside descriptor\n", 34);
-        (void)ignored;
-        return 1;
+    if (got < 0) {
+        (void)got_errno;
     }
-    return 0;
+    if (expect_install) {
+        return received >= 0 && descriptor >= 0 && stat_result == 0 && size > 0 && got > 0 && !truncated ? 0 : 1;
+    }
+    return truncated && (descriptor < 0 || stat_result != 0) ? 0 : 1;
+}
+
+static int rights_receiver(int socket_fd, int report_fd)
+{
+    int inside = rights_receive_one(socket_fd, report_fd, "inside", 1);
+    int outside = rights_receive_one(socket_fd, report_fd, "outside", 0);
+    if (inside != 0 || outside != 0) {
+        ssize_t ignored = write(report_fd, "FAIL rights install/deny outcome\n", 33);
+        (void)ignored;
+    }
+    return inside == 0 && outside == 0 ? 0 : 1;
 }
 
 /* ---------------------------------------------------------------- supervisor */
@@ -844,8 +875,8 @@ int main(int argc, char **argv)
     if (argc >= 2 && strcmp(argv[1], "threads") == 0) {
         return child_threads();
     }
-    if (argc >= 4 && strcmp(argv[1], "rights-send") == 0) {
-        return rights_sender(atoi(argv[2]), atoi(argv[3]));
+    if (argc >= 5 && strcmp(argv[1], "rights-send") == 0) {
+        return rights_sender(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]));
     }
     if (argc >= 4 && strcmp(argv[1], "rights-recv") == 0) {
         return rights_receiver(atoi(argv[2]), atoi(argv[3]));
@@ -1045,14 +1076,15 @@ int main(int argc, char **argv)
         struct tiger_fd_map sender_map[] = {
             {.child = 3, .parent = rights_sv[0]},
             {.child = 5, .parent = brokered_outside},
+            {.child = 4, .parent = brokered_inside},
         };
         struct tiger_fd_map receiver_map[] = {
             {.child = 3, .parent = rights_sv[1]},
             {.child = 4, .parent = report[1]},
         };
-        char *sender_argv[] = {(char *)CHILD, "rights-send", "3", "5", NULL};
+        char *sender_argv[] = {(char *)CHILD, "rights-send", "3", "5", "4", NULL};
         char *receiver_argv[] = {(char *)CHILD, "rights-recv", "3", "4", NULL};
-        pid_t sender = tiger_spawn_sandbox(CHILD, sender_argv, env, NULL, sender_map, 2, ROOT);
+        pid_t sender = tiger_spawn_sandbox(CHILD, sender_argv, env, NULL, sender_map, 3, ROOT);
         require(sender > 0, "rights sender started");
         pid_t receiver = tiger_spawn_sandbox(CHILD, receiver_argv, env, NULL, receiver_map, 2, ROOT);
         require(receiver > 0, "rights receiver started");
@@ -1063,13 +1095,25 @@ int main(int argc, char **argv)
         }
         if (receiver > 0) {
             int receiver_status = 0;
-            require(waitpid(receiver, &receiver_status, 0) == receiver, "rights receiver reaped");
-            char rights_line[192];
-            ssize_t rights_length = read(report[0], rights_line, sizeof rights_line - 1);
-            if (rights_length > 0) {
-                rights_line[rights_length] = 0;
-                printf("ff-sandbox: %s", rights_line);
+            char rights_line[512];
+            ssize_t rights_used = 0;
+            ssize_t rights_length;
+            while ((rights_length = read(report[0], rights_line + rights_used, sizeof rights_line - 1 - (size_t)rights_used)) > 0) {
+                rights_used += rights_length;
+                if (rights_used >= (ssize_t)sizeof rights_line - 1) {
+                    break;
+                }
             }
+            rights_line[rights_used] = 0;
+            /* The runner's capture is line based; keep both records on one
+             * line so neither is dropped. */
+            for (ssize_t at = 0; at < rights_used; at++) {
+                if (rights_line[at] == '\n') {
+                    rights_line[at] = '|';
+                }
+            }
+            printf("ff-sandbox: rights-report bytes=%ld [%s]\n", (long)rights_used, rights_line);
+            require(waitpid(receiver, &receiver_status, 0) == receiver, "rights receiver reaped");
             require(WIFEXITED(receiver_status) && WEXITSTATUS(receiver_status) == 0, "restricted receiver refused outside descriptor");
         }
         close(rights_sv[0]);

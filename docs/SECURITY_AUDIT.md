@@ -709,7 +709,7 @@ named in this section are generated under `build/validation/`.
 | Page tables / COW / shared memory | PARTIAL | TIG-SEC-009/010 return last COW frames and enforce the private-file frame quota; TIG-SEC-024/027/029 close a TLB publication race, a fixed-surface remap hole and several free-before-barrier windows. Page-table and frame lifetime invariants exercised by SMP memory stress; full walk/overflow audit remains open, and no live cross-CPU stale-translation fixture exists. |
 | Process/thread lifetime | REVIEWED, fixed | TIG-SEC-001/003/020/026/028; slot reuse, join and fork-reference rollback paths stress-tested. Multiple concurrent joiners and detached-thread matrices remain incomplete. |
 | Scheduler / SMP | PARTIAL | Global scheduler lock, owner checks, teardown barrier tested; TIG-SEC-024 serialises TLB publishers and TIG-SEC-029 orders frame release behind the barrier. Exact pre-existing corruption attribution blocked. |
-| IPC / `SCM_RIGHTS` | REVIEWED, fixed | TIG-SEC-057: `recvmsg` now checks each received descriptor against the receiver's current sandbox and drops an out-of-root `File`/`Dir` through the same `MSG_CTRUNC` path as an over-capacity batch; pipes/sockets/console/shared memory are unaffected. Sender-side parse keeps `EOPNOTSUPP`/`EINVAL`/`EBADF`. Malformed-control fuzzing not extended. |
+| IPC / `SCM_RIGHTS` | REVIEWED, fixed | TIG-SEC-057: `recvmsg` now checks each received descriptor against the receiver's current sandbox and drops an out-of-root `File`/`Dir` through the same `MSG_CTRUNC` path as an over-capacity batch; pipes/sockets/console/shared memory are unaffected. Sender-side parse keeps `EOPNOTSUPP`/`EINVAL`/`EBADF`. The legitimate in-root transfer and the out-of-root drop are both confirmed in-guest by the same sibling pair in one run. Malformed-control fuzzing not extended. |
 | Sandbox / descriptor boundary | REVIEWED, fixed | TIG-SEC-056: a `File`/`Dir` on the spawner's stdio was inherited implicitly by `SANDBOX_SPAWN` and survived `apply_sandbox`; out-of-root stdio is now replaced with a console. Explicit spawn-map descriptors remain capability grants by design, and descriptor consumers gate on table membership via `lookup()`. `SCM_RIGHTS` passing not audited. |
 | Filesystem / page cache | PARTIAL | Truncate/mmap claim and TIG-SEC-005 hardening; TIG-SEC-011 fixes deferred-read offset delivery; TIG-SEC-013 bounds snapshot capacity; TIG-SEC-015 bounds small decompression budgets; TIG-SEC-054 scopes mount capacity out of `STAT`/`FSTAT` for restricted callers; TIG-SEC-055 verifies that a denied path and a nonexistent path are indistinguishable across arms 6/7/8/24/25/26/34–37/58/68 and guards the ordering. Journal/recovery, rename atomicity and crash consistency not exhaustively audited. |
 | AHCI / NVMe | PARTIAL | Read-only capability probes only; TIG-SEC-012 widens `CAP.MQES` arithmetic. DMA buffer and PRP/list lifetime audit remains. |
@@ -2101,10 +2101,12 @@ requires `current_sandbox` + `permits_read` before `tiger_fd::bind` and the
 `lost` truncation path; removing the check fails it with
 `recvmsg() installs received descriptors without consulting the receiver's sandbox policy`.
 
-**Limitation.** The in-root case (a) is established from code and the guard, not
-by a separate in-guest run; denial and overflow are deliberately
-indistinguishable; sender-side parsing was re-read and relies on the existing
-`fdpass` coverage rather than new fuzzing.
+**Limitation.** Case (a) is now evidenced in-guest: the same sender/receiver
+pair passes an in-root handle (`fd=5`, `fstat=0`, `read=31`, `ctrunc=0`) and has
+its out-of-root handle dropped (`fd=-1`, `fstat=-9`, `ctrunc=1`) in one run.
+Denial and overflow remain deliberately indistinguishable; sender-side parsing
+was re-read and relies on the existing `fdpass` coverage rather than new
+fuzzing.
 
 **Next actionable task.** Audit named shared memory across the sandbox
 boundary: confirm `SHM_OPEN`/`SHM_UNLINK` name policy cannot be used by a

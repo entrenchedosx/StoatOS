@@ -75,6 +75,25 @@ same answer an invalid number gives — and `ctrunc=1` is the shared truncation
 signal. All 45 pre-existing ff-sandbox checks (including the 41 path-oracle
 checks) still pass.
 
+## 4a. Positive case in the same invocation
+
+The same sender now sends two descriptors to the same restricted sibling:
+`brokered_inside` (`/tmp/ffbox/inside.txt`, inside the receiver's root) and
+`brokered_outside`. One xtask run, `probe checks=45`, exit 0:
+
+```
+ff-sandbox: rights-report bytes=168 [rights-recv inside: n=1 errno=0 fd=5 fstat=0 size=69 read=31 data=broker-inside ctrunc=0|rights-recv outside: n=1 errno=0 fd=-1 fstat=-9 size=0 read=-1 data=- ctrunc=1|]
+ff: PASS ff-sandbox
+ff: SUMMARY pass=12 fail=0
+```
+
+The in-root descriptor is installed at fd 5, `FSTAT` succeeds, `read` returns
+31 bytes beginning `broker-inside`, and `MSG_CTRUNC` is clear. The out-of-root
+descriptor from the identical sender/receiver pair is dropped (`fd=-1`,
+`fstat=-9`), with only the truncation flag set. The report is flattened to one
+line because the runner's output capture is line based and would drop the
+second record after an embedded newline.
+
 ## 5. Guard
 
 `received_descriptors_are_checked_against_the_receivers_policy` requires
@@ -94,8 +113,10 @@ Restored: `kernel/src/process/sockets.rs` matches the fixed file's SHA-256
 
 ## 6. Limitations
 
-* Case (a) is established from the code path and the guard, not by a separate
-  in-guest run; the sibling probe exercises case (b).
+* Case (a) and case (b) are now both exercised in-guest by the same
+  sender/receiver pair in one run; the in-root descriptor is the supervisor's
+  broker handle for `/tmp/ffbox/inside.txt`, so its size includes earlier probe
+  writes (69 bytes), and the receiver reads only the first 31 bytes.
 * A denied descriptor and an over-capacity batch are indistinguishable by
   design; a receiver can still tell "nothing arrived" from "something was
   dropped" through the data byte, which is normal socket semantics.
