@@ -128,7 +128,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | TigerPKG `.tapp`: install/upgrade/uninstall, transactional recovery, Tiger Apps window | VERIFIED | no package signatures, no per-app capabilities, no icons in packages | P2 | `cargo xtask apps` (53/53) |
 | SDK: `new-app`, `app-build`, `app-package`, `app-run`, native external build | VERIFIED | no on-device installer | P3 | `cargo xtask apps`, `cargo xtask native --run` |
 | TigerWin PE/Windows API subset | PARTIAL | GDI text/rect/brush/select, window/PE loading fixture; no general Win32 | P3 | TIGERWIN_COMPATIBILITY.md, `c-tigerwin` |
-| Tiger Browser (own engine): HTML/CSS, forms, cookies, tabs, bookmarks, HTTPS | VERIFIED | no JavaScript, no image decoding, no POST guest test | P2 | `cargo xtask browser` (46/59 checks) |
+| Tiger Browser (own engine): HTML/CSS, forms, cookies, tabs, bookmarks, HTTPS, PNG images | VERIFIED | no JavaScript; PNG only (no JPEG/GIF/WebP/SVG/CSS backgrounds); no POST guest test | P2 | `cargo xtask browser` (65/65, including two live kerncode.art probes) |
 | Firefox/Gecko, Chromium, any browser engine | BLOCKED | disk-space and porting prerequisites documented | — | BROWSER_PORT.md |
 | SpiderMonkey shell, NSPR, NSS freebl/softoken/cert DB, TLS 1.2 fixture | VERIFIED (validation images) | not in the product image; no public trust store, no TLS 1.3, no Gecko | P4 | `cargo xtask js`, `nss`, `nsstls` |
 | TigerMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask tigermc` |
@@ -278,6 +278,40 @@ because the `exec:` log prints the unexpanded text), and a malformed list runs
 nothing. Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 166 checks, 0
 failed, exit 0.
 
+### Tiger Browser PNG images (26 November 2026)
+
+`<img src>` was the visible placeholder on every real site. The Ring 3 browser
+now fetches image subresources with the page's cookies and cache, decodes them
+with a new bounded PNG decoder (`kernel/src/apps/browser/image.rs`), writes the
+intrinsic size back into the element, and paints the pixels with nearest-neighbour
+scaling and per-pixel alpha. Supported input is 8-bit non-interlaced PNG:
+greyscale, RGB, palette, greyscale+alpha and RGBA, all five filters and `tRNS`.
+The decoder verifies every chunk CRC, bounds chunks, dimensions (4096 per edge),
+pixels (2,000,000) and inflated bytes, and refuses corrupt or unsupported data
+instead of guessing. A page queues at most 32 images, fetches 2 at a time and
+holds at most 16 MiB decoded. CSS width/height still override the intrinsic
+size; with one CSS dimension the intrinsic ratio is preserved.
+
+The guest gate serves a 64x48 PNG with four coloured quadrants. It checks that
+the browser requested it, that the log says `image ... 64x48 decoded`, and that
+all four colours are present in the screenshot, so a placeholder cannot pass.
+Two live probes were added for the mission's reference site: over HTTPS the
+guest reports `failed https://kerncode.art/: the site's certificate is not valid
+for this address` and refuses it; over HTTP it loads the 54 KiB document into
+2,174 nodes and 711 display items, which is a parse/layout result, not a correct
+modern render. The verdict is **65 checks, 0 failed, exit 0**. The added code
+grew the packed product module from 2706.5 to 2720 KiB; `cargo xtask bootlimit
+--tcg` re-measured the 128 MiB boundary and passed **7/7**, and
+`MODULE_BUDGET_KIB` is now 2720 (no headroom).
+
+The same pass found and recorded the first objective's real blocker rather than
+claiming a render: the reference site needs JavaScript (one external
+`script.js`), web fonts and CSS that this engine does not implement (37
+`position`, 34 `transform`, 27 `animation`, 9 `flex-wrap`, gradients and
+shadows), and its HTTPS name is invalid. None of that is bypassed.
+[BROWSER.md](BROWSER.md) tracks the remaining image formats and the
+JavaScript/DOM work.
+
 ## 11. Open work queue (priority order)
 
 1. ~~Shared-memory isolation probe across a sandbox boundary~~ — done: `shmiso`
@@ -296,3 +330,6 @@ failed, exit 0.
    ordinary applications.
 8. **Package signatures** and a per-app capability model.
 9. **`pselect`/`alarm`**, `madvise` remainder, dynamic TLS libraries.
+10. **Tiger Browser JavaScript and DOM**: embed the genuine guest-verified
+    SpiderMonkey (`cargo xtask js`) behind a real DOM binding; then JPEG/WebP,
+    CSS positioning/transforms and the rest of the modern web surface.

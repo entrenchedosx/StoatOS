@@ -248,3 +248,22 @@ longer duplicated in the product kernel.
 The Phase 22 note about device-dependent NIC/disk fixture margins still applies:
 the 128 MiB product path is the bootlimit image, and a legacy-desktop smoke
 fixture with different devices can be tighter than the budget test.
+
+## Phase 48: 2720 KiB budget after browser PNG decoding
+
+Bounded PNG image loading in the Ring 3 `tiger-browser` (fetch, decode, scaled
+paint and intrinsic sizing) grew the packed product module from 2706.5 to
+2720 KiB. The image build refused it before QEMU started.
+
+The boundary was re-measured, not assumed. `cargo xtask bootlimit --tcg` at a
+2720 KiB budget passes **7/7** (`build/bootlimit-2720.log`):
+
+* the padded 2720 KiB module starts the kernel at 128 MiB;
+* the damaged-member product image, carrying the real 2720 KiB module, reaches
+  the desktop at 128 MiB;
+* the 7600 KiB control still fails in Limine's high-memory allocator at 128 MiB
+  and boots at 512 MiB.
+
+`MODULE_BUDGET_KIB` is therefore **2720 KiB**, the packed product module's own
+size. The zero-headroom rule is unchanged: the next initramfs growth needs the
+same measurement or a matching shrink.

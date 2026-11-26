@@ -47,6 +47,9 @@ fn page(title: &str, body: &str) -> String {
 }
 
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
+    if path == "/quadrants.png" {
+        return (200, "image/png", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.png").to_vec());
+    }
     let (status, kind, extra, text): (u16, &'static str, Vec<(String, String)>, String) = match path.split('?').next().unwrap_or("/") {
         "/" => (
             200,
@@ -57,7 +60,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
                 "<h1>Tiger fixture</h1><p>First paragraph with a <a href=\"/page2.html\">link to page two</a> and <b>bold</b> text.</p>\
                  <ul><li>one</li><li>two</li></ul><table border=1><tr><td>r1c1</td><td>r1c2</td></tr></table>\
                  <form action=\"/search\" method=\"get\"><input type=\"text\" name=\"q\"> <input type=\"submit\" value=\"Go\"></form>\
-                 <p><a href=\"/css.html\">css page</a></p>",
+                 <p><a href=\"/css.html\">css page</a> <a href=\"/image.html\">image page</a></p>",
             ),
         ),
         "/page2.html" => (200, "text/html", vec![], page("Page Two", "<h1>Page two</h1><p><a href=\"/\">back home</a></p>")),
@@ -71,6 +74,12 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
                 .to_string(),
         ),
         "/style.css" => (200, "text/css", vec![], STYLE.to_string()),
+        "/image.html" => (
+            200,
+            "text/html",
+            vec![],
+            page("Image Page", "<h1>Image</h1><p>Below is a 64 by 48 PNG with four coloured quadrants.</p><img src=\"/quadrants.png\" alt=\"four quadrants\">"),
+        ),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
             (200, "text/html", vec![], page("Search results", &format!("<h1>Results</h1><p>You searched for: {query}</p>")))
@@ -358,6 +367,29 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     );
     d.report.check("grid: purple cells are painted", css.contains_color(0, 0, w, h, [0x8e, 0x24, 0xaa], 12), "");
 
+    // 4b. A PNG subresource is fetched, decoded and painted at its intrinsic size.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/image.html"), "title=\"Image Page\"", "a page with an image loads")?;
+    d.expect(
+        "the PNG image is decoded at its intrinsic size",
+        mark,
+        &format!("browser: image http://10.0.2.2:{PORT}/quadrants.png 64x48 decoded"),
+    );
+    d.report.check(
+        "the host server saw the image request",
+        seen.lock().expect("log").iter().any(|r| r.starts_with("GET /quadrants.png")),
+        "",
+    );
+    std::thread::sleep(Duration::from_millis(1200));
+    let image_shot = d.shot("b04b-image-page")?;
+    let (iw, ih) = (image_shot.width, image_shot.height);
+    let quadrants = [[0x12, 0x34, 0x56], [0xab, 0xcd, 0xef], [0xfe, 0xdc, 0xba], [0x11, 0xee, 0x22]];
+    d.report.check(
+        "the decoded image's four quadrants are painted, not a placeholder",
+        quadrants.iter().all(|colour| image_shot.contains_color(0, 0, iw, ih, *colour, 8)),
+        "",
+    );
+
     // 5. Form submission from the keyboard.
     let mark = d.mark();
     go(d, &format!("10.0.2.2:{PORT}/"), "title=\"Fixture Home\"", "the home page loads again")?;
@@ -478,6 +510,39 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         detail,
     );
     d.shot("b12-https-internet")?;
+
+    // The mission's reference site, probed live. Its HTTPS certificate is not
+    // valid for the name at the time of writing (GitHub Pages), so a verifying
+    // browser must refuse it; plain HTTP shows the document without CSS
+    // animations or JavaScript. Neither outcome is asserted to be a successful
+    // render because outside network access and the site's certificate are not
+    // controlled by this repository.
+    for (slug, address) in [("kerncode-https", "https://kerncode.art/"), ("kerncode-http", "http://kerncode.art/")] {
+        let mark = d.mark();
+        chord(d, "ctrl", "l")?;
+        d.type_line(address)?;
+        let failed = format!("browser: failed {address}");
+        let loaded = format!("browser: loaded {address}");
+        // A failed HTTPS load still renders the browser's own error page, which
+        // logs `loaded`; waiting for `loaded` first therefore returns promptly
+        // for both outcomes, and the detail below picks the failure line.
+        let outcome = [loaded.as_str(), failed.as_str()]
+            .iter()
+            .find_map(|needle| d.guest.wait_after(mark, needle, Duration::from_secs(150)).ok().map(|_| *needle));
+        let log = d.guest.log();
+        let detail = log[mark..]
+            .lines()
+            .find(|line| line.contains("kerncode.art") && (line.contains("browser: failed") || line.contains("browser: loaded") || line.contains("title=")))
+            .unwrap_or("no reply")
+            .trim()
+            .to_string();
+        d.report.check(
+            &format!("kerncode.art over {} finishes loading or fails cleanly", if slug.ends_with("https") { "HTTPS" } else { "HTTP" }),
+            outcome.is_some(),
+            detail,
+        );
+        d.shot(&format!("b12b-{slug}"))?;
+    }
 
     // 10. A bad host reports an error instead of hanging.
     let mark = d.mark();

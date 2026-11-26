@@ -421,6 +421,31 @@ impl<'a> Canvas<'a> {
         self.blit_impl(src, src_rect, dst, true);
     }
 
+    /// Draws all of `src` into `dst`, scaling with nearest-neighbour sampling.
+    /// Pixels are composited, so transparent images keep the background. Used
+    /// by the browser for an image whose CSS box differs from its pixel size.
+    pub fn blit_image_scaled(&mut self, src: &Surface, dst: Rect) {
+        if dst.w <= 0 || dst.h <= 0 || src.width() <= 0 || src.height() <= 0 {
+            return;
+        }
+        let vis = self.visible(dst);
+        if vis.is_empty() {
+            return;
+        }
+        let left = dst.x + self.origin.x;
+        let top = dst.y + self.origin.y;
+        for by in vis.y..vis.bottom() {
+            let sy = ((by - top) as i64 * i64::from(src.height()) / i64::from(dst.h)) as i32;
+            for bx in vis.x..vis.right() {
+                let sx = ((bx - left) as i64 * i64::from(src.width()) / i64::from(dst.w)) as i32;
+                if let Some(pixel) = src.get(sx, sy) {
+                    let at = self.index(bx, by);
+                    self.pixels[at] = blend_over(self.pixels[at], pixel);
+                }
+            }
+        }
+    }
+
     /// Copies a rectangle of raw pixels (`src` holds `src_height` rows of
     /// `src_width` pixels) to `dst`, forcing every copied pixel opaque. For
     /// pixels that come from outside the compositor, whose alpha must not be

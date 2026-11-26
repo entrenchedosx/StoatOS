@@ -1106,7 +1106,14 @@ pub fn build_installer_images_full(
 /// reaches the desktop. The budget is raised to 2706 KiB — the packed product
 /// module's own size. The three kilobytes are the entire margin again, so any
 /// further growth needs the same measurement, not a guess.
-pub const MODULE_BUDGET_KIB: usize = 2706;
+///
+/// Phase 48 re-measured it after the browser gained bounded PNG image loading:
+/// the packed module is 2720 KiB (browser ELF 1000 KiB packed). `bootlimit` at
+/// a 2720 KiB budget passes 7/7: the padded 2720 KiB module starts the kernel
+/// at 128 MiB, the damaged-member product image reaches the desktop, and the
+/// 7600 KiB control still fails in Limine at 128 MiB. The budget is raised to
+/// the packed module's own size, again with no headroom.
+pub const MODULE_BUDGET_KIB: usize = 2720;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;

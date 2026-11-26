@@ -77,6 +77,17 @@ impl Document {
         }
     }
 
+    /// Sets an attribute, adding it when absent. The browser uses this to write
+    /// a resolved image URL and its intrinsic size back into the document.
+    pub fn set_attr(&mut self, index: usize, name: &str, value: &str) {
+        let Some(Node { kind: NodeKind::Element { attrs, .. }, .. }) = self.nodes.get_mut(index) else { return };
+        if let Some((_, current)) = attrs.iter_mut().find(|(key, _)| key == name) {
+            *current = String::from(value);
+        } else {
+            attrs.push((String::from(name), String::from(value)));
+        }
+    }
+
     /// All text below `index`, in document order.
     pub fn text_content(&self, index: usize) -> String {
         let mut out = String::new();

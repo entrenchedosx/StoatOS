@@ -41,9 +41,10 @@ pub enum Item {
         color: Color,
         underline: bool,
     },
-    /// A replaced image that could not be drawn: its box and alternative text.
+    /// A replaced image: its box, resolved source URL and alternative text.
     Image {
         rect: Rect,
+        src: String,
         alt: String,
     },
     /// A form control; the painter draws it from the node and its state.
@@ -489,16 +490,31 @@ impl<'a> Ctx<'a> {
         let css = |len: Len| if let Len::Px(p) = len { Some(round(p)) } else { None };
         match doc.tag(node) {
             Some("img") => {
-                let w = css(style.width).or_else(|| attr_px("width"));
-                let h = css(style.height).or_else(|| attr_px("height"));
-                match (w, h) {
+                // A decoded image leaves its intrinsic size in the width and
+                // height attributes; CSS still overrides it. When only one CSS
+                // dimension is given, the intrinsic ratio is preserved.
+                let (attr_w, attr_h) = (attr_px("width"), attr_px("height"));
+                let height_for = |w: i32| match (attr_w, attr_h) {
+                    (Some(aw), Some(ah)) if aw > 0 && ah > 0 => (w * ah / aw).max(1),
+                    _ => (w * 3 / 4).max(1),
+                };
+                let width_for = |h: i32| match (attr_w, attr_h) {
+                    (Some(aw), Some(ah)) if aw > 0 && ah > 0 => (h * aw / ah).max(1),
+                    _ => (h * 4 / 3).max(1),
+                };
+                match (css(style.width), css(style.height)) {
                     (Some(w), Some(h)) => (w.max(1), h.max(1)),
-                    (Some(w), None) => (w.max(1), (w * 3 / 4).max(1)),
-                    (None, Some(h)) => ((h * 4 / 3).max(1), h.max(1)),
-                    (None, None) => {
-                        let alt = doc.attr(node, "alt").unwrap_or("");
-                        if alt.is_empty() { (24, 24) } else { (face_for(style).text_width(alt) + 12, 22) }
-                    }
+                    (Some(w), None) => (w.max(1), height_for(w.max(1))),
+                    (None, Some(h)) => (width_for(h.max(1)), h.max(1)),
+                    (None, None) => match (attr_w, attr_h) {
+                        (Some(w), Some(h)) => (w.max(1), h.max(1)),
+                        (Some(w), None) => (w.max(1), height_for(w.max(1))),
+                        (None, Some(h)) => (width_for(h.max(1)), h.max(1)),
+                        (None, None) => {
+                            let alt = doc.attr(node, "alt").unwrap_or("");
+                            if alt.is_empty() { (24, 24) } else { (face_for(style).text_width(alt) + 12, 22) }
+                        }
+                    },
                 }
             }
             Some("input") => {
@@ -663,7 +679,8 @@ impl<'a> Ctx<'a> {
                             let _ = mark;
                         } else if cx_ctx.doc.tag(node) == Some("img") {
                             let alt = String::from(cx_ctx.doc.attr(node, "alt").unwrap_or(""));
-                            cx_ctx.push(Item::Image { rect: Rect::new(px, top, aw, ah), alt });
+                            let src = String::from(cx_ctx.doc.attr(node, "src").unwrap_or(""));
+                            cx_ctx.push(Item::Image { rect: Rect::new(px, top, aw, ah), src, alt });
                         } else {
                             cx_ctx.push(Item::Field { rect: Rect::new(px, top, aw, ah), node });
                         }

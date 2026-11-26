@@ -124,8 +124,9 @@ any initramfs growth must be paid for by shrinking the kernel or an application.
 * **CSS on very class-heavy pages** remains the largest CPU phase and is why
   Wikipedia is 33% faster rather than 50%. There is no incremental style
   invalidation, ancestor-indexed matching or parallel cascade yet.
-* **No JavaScript and no image decoding**, so a JavaScript-heavy application,
-  an image-heavy page, MDN and YouTube cannot be benchmarked as page loads.
+* **No JavaScript, and PNG-only image decoding**, so a JavaScript-heavy
+  application, a JPEG/WebP image-heavy page, MDN and YouTube cannot be
+  benchmarked as successful page loads.
   YouTube still fails before HTML; a faster failure is not reported as a win.
 * **No HTTP/2, HTTP/3 or Brotli.** HTTP/1.1 keep-alive and gzip/deflate are the
   supported optimizations.
@@ -144,7 +145,7 @@ any initramfs growth must be paid for by shrinking the kernel or an application.
 # Deterministic parallel/reuse/cache checks plus live samples
 TIGER_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024
 
-# Full browser acceptance (59 checks, two boots)
+# Full browser acceptance (65 checks, two boots)
 cargo xtask browser --tcg --mem 1024
 
 # Host engine and HTTP tests (93 tests, including gzip and cache policy)

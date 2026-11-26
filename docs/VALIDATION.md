@@ -2366,3 +2366,17 @@ Not measured or not supported: CPU/RSS sampling, p95 (three samples are too
 few for a meaningful p95), JavaScript, images, HTTP/2, Brotli and a persistent
 disk cache. YouTube still fails before HTML, and that failure is not counted as
 a speedup.
+
+## Phase 48 Tiger Browser PNG images (26 November 2026)
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Host engine tests | **97/97** | `cargo test -p tiger-client-apps --lib --offline`; new PNG tests cover exact RGBA pixels, palette `tRNS`, all five filters, and truncated/corrupt/oversized rejection |
+| Browser acceptance | **65/65**, 0 failed, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-image6.log`, run 18 |
+| PNG subresource | PASS | Guest requested `/quadrants.png`, logged `image ... 64x48 decoded`, and all four quadrant colours are in the screenshot |
+| `kerncode.art` live probe | RECORDED, NOT ASSERTED TO RENDER | HTTPS refused with `the site's certificate is not valid for this address`; HTTP loaded 2,174 nodes / 711 items / 15 links. JavaScript, web fonts and most modern CSS remain unsupported |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit-2720.log`. Padded 2720 KiB and damaged product images boot at 128 MiB; the 7600 KiB control still fails |
+
+Not supported or not measured: JavaScript, JPEG/GIF/WebP/SVG/APNG, CSS
+background images, cross-page image cache beyond the HTTP cache, CPU/RSS
+sampling, real hardware.

@@ -432,13 +432,13 @@ security claim. The separate Tiger Browser is not Firefox. See
 ## Tiger Browser (own engine, no JavaScript)
 
 WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
-tables, media queries), forms, cookies, tabs, bookmarks and profile persistence
-across reboot (`cargo xtask browser`, 46 checks). **NOT IMPLEMENTED:** JavaScript
-and image decoding. See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium,
-Gecko or WebKit.
+tables, media queries), forms, cookies, tabs, bookmarks, profile persistence
+across reboot and PNG image loading (`cargo xtask browser`, 65 checks).
+**NOT IMPLEMENTED:** JavaScript; JPEG/GIF/WebP/SVG and CSS background images.
+See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium, Gecko or WebKit.
 
 HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
-WORKING AND GUEST-VERIFIED (`cargo xtask browser`, 59 checks including a real
+WORKING AND GUEST-VERIFIED (`cargo xtask browser`, 65 checks including a real
 internet site and refusal of three bad certificates). `GETRANDOM` (ABI 1.12) is
 WORKING AND GUEST-VERIFIED; on QEMU default CPUs it is timing-jitter seeded.
 Firefox/Gecko remains NOT IMPLEMENTED and the Chromium port is BLOCKED; see
@@ -633,7 +633,7 @@ test image, not the 128 MiB product boot.
 | Concurrent stylesheet loading, keep-alive pool, DNS cache | GUEST-VERIFIED | Six delayed sheets all start within 31-42 ms, use six connections with at most two requests on one, and a warm page reuses cached bytes with **0 new requests** (`build/turbo-visible*.log`) |
 | gzip/deflate, conditional cache, coalesced layout | GUEST-VERIFIED | Real pages compress 5.3-5.4x on the wire; warm navigation records 7 cache hits and no requests; the six-sheet page reaches one final layout instead of one layout per sheet |
 | Page-load wall time, navigation typing to first render | MEASURED, 3 TCG samples | GitHub median **5.063 s** vs the supplied 20.72 s baseline (**-75.6%**); Wikipedia median **4.983 s** vs 7.44 s (**-33.0%**). The old binary was not rebuilt as a same-session control; the baseline is the number supplied with the Phase 46 request |
-| Remaining browser bottleneck | OPEN | Wikipedia's 7,670-node cascade still takes 0.7-1.3 s under TCG; there is no JavaScript, image decoding, HTTP/2, Brotli or persistent disk cache. MDN, image-heavy and JavaScript-heavy pages cannot be measured as successful loads |
+| Remaining browser bottleneck | OPEN (PNG images added in Phase 48) | Wikipedia's 7,670-node cascade still takes 0.7-1.3 s under TCG; there is no JavaScript, HTTP/2, Brotli or persistent disk cache. MDN, image-heavy and JavaScript-heavy pages cannot be measured as successful loads |
 | 128 MiB product boot contract | GUEST-VERIFIED | `cargo xtask bootlimit --tcg` **7/7**. The in-kernel browser is `legacy-desktop`-only; the product kernel omits it. `MODULE_BUDGET_KIB` was re-measured from 2768 to **2704 KiB**, with zero headroom left |
 | Host and guest regression | PASS | 93/93 host tests; `cargo xtask browser --tcg --mem 1024` **59/59** over two boots; final perf mode **24/24** in each of three runs |
 
@@ -749,3 +749,33 @@ Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 166 checks, 0 failed, exit
 0. Not proven: real hardware, or the globbing and job-control parts of a shell,
 which remain open. Details:
 [FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).
+
+## Tiger Browser PNG images (26 November 2026)
+
+The Ring 3 browser previously drew a labelled placeholder for every `<img>`.
+It now fetches image subresources with the page's cookies and HTTP cache,
+decodes bounded PNGs, writes the intrinsic size back into the element and paints
+the pixels with nearest-neighbour scaling and per-pixel alpha. The decoder
+accepts 8-bit non-interlaced greyscale, RGB, palette, greyscale+alpha and RGBA
+PNG with all five filters and `tRNS`; it verifies every chunk CRC and bounds
+chunks, dimensions (4096 per edge), pixels (2,000,000) and inflated bytes.
+Unsupported input (JPEG/GIF/WebP/SVG, interlaced or 16-bit PNG) keeps the
+placeholder. A page queues at most 32 images, fetches 2 at a time and holds at
+most 16 MiB decoded.
+
+| Item | Result |
+| --- | --- |
+| PNG decode host tests | **97/97** `cargo test -p tiger-client-apps --lib --offline`, including exact RGBA pixels, palette `tRNS`, all five filters, and truncated/corrupt/oversized rejection |
+| Guest browser acceptance | **65 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-image6.log`, run 18) |
+| Image evidence | The guest requested `GET /quadrants.png`, logged `browser: image http://10.0.2.2:8081/quadrants.png 64x48 decoded`, and the screenshot contains all four quadrant colours, so a placeholder cannot pass |
+| `kerncode.art` HTTPS | Refused in the guest: `browser: failed https://kerncode.art/: the site's certificate is not valid for this address`. The GitHub Pages certificate does not cover the name; bypassing verification is not an option |
+| `kerncode.art` HTTP | Document loads: `title="Kern Programming Language" nodes=2174 items=711 links=15 height=8527`. This is a parse/layout result, not a correct modern render: the site needs JavaScript, web fonts and CSS positioning/transforms/animations/flex-wrap/gradients that remain unimplemented |
+| 128 MiB product boot contract | Re-measured because the packed module grew from 2706.5 to 2720 KiB: `cargo xtask bootlimit --tcg` **7/7**, `MODULE_BUDGET_KIB` = 2720 (zero headroom) |
+| Not implemented | JavaScript/DOM; JPEG/GIF/WebP/SVG/APNG; CSS `background-image`/`url()`; cross-page image cache beyond the HTTP cache |
+
+No browser engine was replaced by this work; Tiger Browser is still the custom
+engine, not Firefox or Gecko. The genuine SpiderMonkey shell remains
+guest-verified separately (`cargo xtask js`) and is not yet embedded here.
+Details and residual limits: [BROWSER.md](BROWSER.md),
+[FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md),
+[BOOT_MEMORY.md](BOOT_MEMORY.md).

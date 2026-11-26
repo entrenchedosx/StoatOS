@@ -3,7 +3,7 @@
 //! It fetches pages over the system's TCP stack (HTTP/1.1), parses HTML and CSS,
 //! lays pages out with its own engine and paints them into a TigerGlass window.
 //! The engine is Tiger's own, not Gecko or any other: see `docs/BROWSER.md` for
-//! what it does and does not support (no JavaScript, no TLS, no images yet).
+//! what it does and does not support (no JavaScript; PNG images only).
 
 // Nested `if let` blocks read better than let-chains in the event handlers here.
 #![allow(clippy::collapsible_if)]
@@ -11,6 +11,7 @@
 pub mod css;
 pub mod html;
 pub mod http;
+pub mod image;
 pub mod layout;
 pub mod url;
 
@@ -68,6 +69,11 @@ const READ_BUDGET_PER_TICK: usize = 256 * 1024;
 /// cannot exhaust a small guest's memory.
 const MAX_SHEET_TEXT: usize = 2 * 1024 * 1024;
 const MAX_SHEET_TOTAL: usize = 8 * 1024 * 1024;
+/// Image subresources fetched at once, and the most a page may queue.
+const MAX_IMAGE_CONNECTIONS: usize = 2;
+const MAX_IMAGES: usize = 32;
+/// Decoded image bytes held by one tab. The guest can boot with 128 MiB.
+const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 struct FieldState {
@@ -80,6 +86,7 @@ struct FieldState {
 enum Purpose {
     Page { push_history: bool },
     Sheet,
+    Image,
 }
 
 /// One response body kept for reuse. Fresh entries are served without a
@@ -226,6 +233,10 @@ struct Tab {
     sheet_fetches: Vec<Fetch>,
     queued_sheets: Vec<Url>,
     seen_sheets: Vec<String>,
+    image_fetches: Vec<Fetch>,
+    queued_images: Vec<Url>,
+    images: BTreeMap<String, image::DecodedImage>,
+    image_bytes: usize,
     fields: BTreeMap<usize, FieldState>,
     focus: Option<usize>,
     status: String,
@@ -256,6 +267,10 @@ impl Tab {
             sheet_fetches: Vec::new(),
             queued_sheets: Vec::new(),
             seen_sheets: Vec::new(),
+            image_fetches: Vec::new(),
+            queued_images: Vec::new(),
+            images: BTreeMap::new(),
+            image_bytes: 0,
             fields: BTreeMap::new(),
             focus: None,
             status: String::new(),
@@ -265,13 +280,19 @@ impl Tab {
     }
 
     fn is_loading(&self) -> bool {
-        self.page_fetch.is_some() || !self.sheet_fetches.is_empty() || !self.queued_sheets.is_empty()
+        self.page_fetch.is_some()
+            || !self.sheet_fetches.is_empty()
+            || !self.queued_sheets.is_empty()
+            || !self.image_fetches.is_empty()
+            || !self.queued_images.is_empty()
     }
 
     fn cancel_loading(&mut self) {
         self.page_fetch = None;
         self.sheet_fetches.clear();
         self.queued_sheets.clear();
+        self.image_fetches.clear();
+        self.queued_images.clear();
     }
 
     fn relayout(&mut self, width: i32) {
@@ -648,6 +669,23 @@ impl Browser {
             (if title.is_empty() { text.clone() } else { title.clone() }, (sheets, seen))
         };
         let (queued, seen_sheets) = queued;
+        let mut queued_images: Vec<Url> = Vec::new();
+        let mut seen_images: Vec<String> = Vec::new();
+        for i in 0..doc.nodes.len() {
+            if doc.tag(i) != Some("img") {
+                continue;
+            }
+            let Some(src) = doc.attr(i, "src").and_then(|src| url.join(src)) else { continue };
+            let key = src.without_fragment();
+            if matches!(src.scheme.as_str(), "http" | "https" | "file")
+                && Self::may_open(&url, &src)
+                && queued_images.len() < MAX_IMAGES
+                && !seen_images.iter().any(|have| have == &key)
+            {
+                seen_images.push(key);
+                queued_images.push(src);
+            }
+        }
         let mut fields = BTreeMap::new();
         for i in 0..doc.nodes.len() {
             match doc.tag(i) {
@@ -710,6 +748,10 @@ impl Browser {
             tab.scroll = 0;
             tab.queued_sheets = queued;
             tab.seen_sheets = seen_sheets;
+            tab.queued_images = queued_images;
+            tab.image_fetches.clear();
+            tab.images.clear();
+            tab.image_bytes = 0;
             tab.status = String::new();
             if push_history {
                 tab.history.truncate(tab.position + usize::from(!tab.history.is_empty()));
@@ -768,6 +810,7 @@ impl Browser {
             self.profile_dirty = true;
         }
         self.pump_sheets();
+        self.pump_images();
     }
 
     fn scroll_to_anchor(&mut self, fragment: &str) {
@@ -823,6 +866,99 @@ impl Browser {
             }
             self.tabs[at].sheet_fetches.push(fetch);
         }
+    }
+
+    /// Starts queued image fetches up to the per-page connection budget.
+    /// Cached images are decoded without a request; file images are read here.
+    fn pump_images(&mut self) {
+        let at = self.active.min(self.tabs.len() - 1);
+        if self.tabs[at].page_fetch.is_some() {
+            return;
+        }
+        let now = clock_ms();
+        loop {
+            if self.tabs[at].image_fetches.len() >= MAX_IMAGE_CONNECTIONS {
+                break;
+            }
+            let Some(url) = self.tabs[at].queued_images.first().cloned() else { break };
+            self.tabs[at].queued_images.remove(0);
+            if url.scheme == "file" {
+                if let Ok(bytes) = crate::fs::with(|fs| fs.read_file(url.path_only())) {
+                    self.install_image(at, &url, &bytes);
+                }
+                continue;
+            }
+            let key = url.without_fragment();
+            let mut stale = None;
+            if self.cookies.header_for(&url.host).is_empty() {
+                if let Some(entry) = self.cache.take(&key) {
+                    if entry.fresh(now) {
+                        let body = entry.body.clone();
+                        self.cache.put(entry, now);
+                        crate::log::info!("browser", "cache hit {key}");
+                        self.install_image(at, &url, &body);
+                        continue;
+                    }
+                    if entry.etag.is_some() || entry.last_modified.is_some() {
+                        stale = Some(entry);
+                    }
+                }
+            }
+            let mut fetch = Fetch::new(url, Purpose::Image, None, 0, now);
+            fetch.cached = stale;
+            self.tabs[at].image_fetches.push(fetch);
+        }
+    }
+
+    /// Decodes one image and binds it to every `<img>` node that resolved to
+    /// the same URL. The intrinsic size becomes the element's width/height
+    /// attributes (CSS still wins), and a relayout paints the pixels.
+    fn install_image(&mut self, at: usize, url: &Url, body: &[u8]) {
+        let key = url.without_fragment();
+        if self.tabs[at].images.contains_key(&key) || self.tabs[at].image_bytes >= MAX_IMAGE_BYTES {
+            return;
+        }
+        let decoded = match image::decode_png(body) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                crate::log::info!("browser", "image {key} rejected: {error}");
+                return;
+            }
+        };
+        let bytes = (decoded.width as usize).saturating_mul(decoded.height as usize).saturating_mul(4);
+        if self.tabs[at].image_bytes.saturating_add(bytes) > MAX_IMAGE_BYTES {
+            crate::log::info!("browser", "image {key} ignored: the page's image budget is full");
+            return;
+        }
+        let (width, height) = (decoded.width, decoded.height);
+        let base = self.tabs[at].url.clone();
+        let mut nodes: Vec<usize> = Vec::new();
+        if let (Some(doc), Some(base)) = (self.tabs[at].doc.as_ref(), base.as_ref()) {
+            for i in 0..doc.nodes.len() {
+                if doc.tag(i) != Some("img") {
+                    continue;
+                }
+                if doc.attr(i, "src").and_then(|src| base.join(src)).map(|src| src.without_fragment()) == Some(key.clone()) {
+                    nodes.push(i);
+                }
+            }
+        }
+        let tab = &mut self.tabs[at];
+        if let Some(doc) = tab.doc.as_mut() {
+            for node in nodes {
+                doc.set_attr(node, "src", &key);
+                if doc.attr(node, "width").is_none() {
+                    doc.set_attr(node, "width", &width.to_string());
+                }
+                if doc.attr(node, "height").is_none() {
+                    doc.set_attr(node, "height", &height.to_string());
+                }
+            }
+        }
+        tab.images.insert(key.clone(), decoded);
+        tab.image_bytes = tab.image_bytes.saturating_add(bytes);
+        tab.layout_dirty = true;
+        crate::log::info!("browser", "image {key} {width}x{height} decoded");
     }
 
     fn go_back(&mut self) {
@@ -955,12 +1091,40 @@ impl Browser {
         }
         self.tabs[at].sheet_fetches = keep;
 
+        // Images are polled independently too; a slow picture never holds up
+        // the page text that has already laid out.
+        let mut pending = core::mem::take(&mut self.tabs[at].image_fetches);
+        let mut keep = Vec::with_capacity(pending.len());
+        while !pending.is_empty() {
+            let mut fetch = pending.remove(0);
+            let before = fetch.raw.len();
+            match self.poll_fetch(&mut fetch, now_ms, &mut budget) {
+                Poll::Pending => {
+                    progress |= fetch.raw.len() != before;
+                    keep.push(fetch);
+                }
+                Poll::Complete(response) => {
+                    self.complete(at, fetch, response, now_ms);
+                    redraw = true;
+                }
+                Poll::Failed(error) => {
+                    self.fail(at, fetch, &error);
+                    redraw = true;
+                }
+            }
+        }
+        self.tabs[at].image_fetches = keep;
+
         if self.tabs[at].page_fetch.is_none() {
             self.pump_sheets();
+            self.pump_images();
             let width = self.page_width();
             let tab = &mut self.tabs[at];
             if tab.layout_dirty {
-                let all_done = tab.sheet_fetches.is_empty() && tab.queued_sheets.is_empty();
+                let all_done = tab.sheet_fetches.is_empty()
+                    && tab.queued_sheets.is_empty()
+                    && tab.image_fetches.is_empty()
+                    && tab.queued_images.is_empty();
                 let early = !tab.early_settled
                     && !tab.sheet_fetches.is_empty()
                     && tab.css_deadline_ms != 0
@@ -972,7 +1136,7 @@ impl Browser {
                         "browser",
                         "settle css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} items={} pending={}",
                         tab.layout.items.len(),
-                        tab.sheet_fetches.len() + tab.queued_sheets.len()
+                        tab.sheet_fetches.len() + tab.queued_sheets.len() + tab.image_fetches.len() + tab.queued_images.len()
                     );
                     redraw = true;
                 }
@@ -1232,6 +1396,9 @@ impl Browser {
                 crate::log::info!("browser", "stylesheet failed {}: {error}", fetch.url.to_text());
                 self.tabs[at].status = format!("A stylesheet could not be loaded: {error}");
             }
+            Purpose::Image => {
+                crate::log::info!("browser", "image failed {}: {error}", fetch.url.to_text());
+            }
         }
     }
 
@@ -1269,6 +1436,9 @@ impl Browser {
                     Purpose::Sheet => {
                         self.tabs[at].queued_sheets.insert(0, next);
                     }
+                    Purpose::Image => {
+                        self.tabs[at].queued_images.insert(0, next);
+                    }
                 }
                 self.active = saved;
                 return;
@@ -1282,6 +1452,13 @@ impl Browser {
                     self.tabs[at].add_sheet(text, width);
                 } else {
                     self.tabs[at].status = format!("A stylesheet answered with status {}", response.status);
+                }
+            }
+            Purpose::Image => {
+                if response.status == 200 {
+                    self.install_image(at, &fetch.url, &response.body);
+                } else {
+                    crate::log::info!("browser", "image {} answered with status {}", fetch.url.to_text(), response.status);
                 }
             }
             Purpose::Page { push_history } => {
@@ -1852,12 +2029,16 @@ impl Browser {
                         view.hline(*x, *y + oy + face.ascent + 2, end - *x, *color);
                     }
                 }
-                Item::Image { rect, alt } => {
+                Item::Image { rect, src, alt } => {
                     let r = rect.translate(0, oy);
-                    view.fill_rect(r, Color::hex(0xEEEEF2));
-                    view.stroke_rect(r, 1, Color::hex(0xBBBBC4));
-                    if !alt.is_empty() {
-                        view.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, Color::hex(0x666670));
+                    if let Some(image) = tab.images.get(src) {
+                        view.blit_image_scaled(&image.surface, r);
+                    } else {
+                        view.fill_rect(r, Color::hex(0xEEEEF2));
+                        view.stroke_rect(r, 1, Color::hex(0xBBBBC4));
+                        if !alt.is_empty() {
+                            view.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, Color::hex(0x666670));
+                        }
                     }
                 }
                 Item::Field { rect, node } => {

@@ -130,7 +130,7 @@ The names are easy to confuse, so keep these claims separate:
 
 | Claim | Owning document |
 | --- | --- |
-| Tiger Browser: TigerOS's own small HTML/CSS browser engine, no JavaScript or image decoding | [BROWSER.md](BROWSER.md) |
+| Tiger Browser: TigerOS's own small HTML/CSS browser engine, no JavaScript and PNG-only image decoding | [BROWSER.md](BROWSER.md) |
 | Tiger Browser performance: Phase 46 measurements, loader/network/cache fixes and remaining bottlenecks | [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md) |
 | Chromium/native browser port: **BLOCKED**; runtime prerequisites built, no browser runs | [BROWSER_PORT.md](BROWSER_PORT.md) |
 | Mozilla NSPR 4.35: guest-verified port | [NSPR.md](NSPR.md) and [FIREFOX_PORT.md](FIREFOX_PORT.md) |

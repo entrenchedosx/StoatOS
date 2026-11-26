@@ -6,8 +6,8 @@ this repository. It runs as an isolated Ring 3 program (`/bin/tiger-browser.elf`
 has a desktop icon and a dock entry like the other applications, and starts with a double click.
 
 It is a real browser for simple, mostly static websites, over HTTP and verified HTTPS. It is **not** a modern
-web browser: there is no JavaScript and no image decoding, so most of today's internet will not look right in it. The
-[Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
+web browser: there is no JavaScript, and only PNG images are decoded, so most of today's internet will not look right
+in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
 
 > **Related claims — keep these separate.** This page owns the Tiger Browser (own engine).
 > [BROWSER_PORT.md](BROWSER_PORT.md) owns the **BLOCKED** Chromium port and its runtime prerequisites. Mozilla work is
@@ -25,6 +25,7 @@ web browser: there is no JavaScript and no image decoding, so most of today's in
 | `gzip`/`deflate` response decoding with CRC/size verification and an 8 MiB decoded cap | WORKING AND GUEST-VERIFIED in the Ring 3 browser, with host tests for round trip, corruption and decompression bounds. The in-kernel browser is compiled only for the `legacy-desktop` feature; the product kernel does not include it |
 | In-memory HTTP cache (16 MiB, 4 MiB per entry): `Cache-Control: max-age` freshness, `ETag`/`Last-Modified` conditional revalidation, 304 handling, eviction; responses with cookies, `Set-Cookie`, `private`, `no-store` or a non-`Accept-Encoding` `Vary` are never cached | WORKING AND GUEST-VERIFIED: a warm navigation served seven hits with zero new requests |
 | HTML: tokenizer and tree builder for headings, paragraphs, lists, tables, links, forms, `<pre>`, entities, implied end tags | WORKING AND GUEST-VERIFIED |
+| Images: `<img src>` over HTTP, HTTPS and `file:`, fetched with the page's cookies and cache, bounded to 32 images, 2 at a time, 2,000,000 pixels and 16 MiB decoded per page; PNG 8-bit greyscale, RGB, palette, grey+alpha and RGBA with all five filters and `tRNS`; intrinsic size becomes the element's width/height, CSS size wins, nearest-neighbour scaling, per-pixel alpha | WORKING AND GUEST-VERIFIED: a 64x48 PNG loads through the guest network stack, decodes at 64x48 and all four coloured quadrants are visible in the screenshot |
 | CSS: external and inline stylesheets, selectors (type, class, id, attribute, `>`, `+`, descendant, `:first-child`), cascade by specificity and order, inheritance, `em`/`rem`/`%`/`vw`, shorthands, `@media (min/max-width)` | WORKING AND GUEST-VERIFIED |
 | Layout: block flow, margin collapsing between siblings, inline wrapping, alignment, `display: flex` (row/column, grow, gap, justify, align), `display: grid` (fixed, `fr`, `repeat`, `auto-fit` columns), tables, lists, inline-block | WORKING AND GUEST-VERIFIED for the fixtures in the scenario; not a complete CSS implementation |
 | Forms: text, password, checkbox, radio, select, textarea, buttons; GET and POST submission | GET WORKING AND GUEST-VERIFIED; POST IMPLEMENTED BUT UNTESTED in the guest |
@@ -57,7 +58,7 @@ raw samples and remaining bottlenecks are in
   response and showed its own "The server took too long to answer" error after 30 s. It never reached HTML parsing,
   JavaScript or media. YouTube, GitHub's interactive features, Discord and ChatGPT therefore cannot be claimed to
   work; the custom engine is not a Gecko replacement.
-* **Images: NOT IMPLEMENTED.** `<img>` draws a labelled placeholder box. There is no PNG/JPEG/GIF/SVG decoder.
+* **Images: PNG only.** JPEG, GIF, WebP, SVG, APNG animation, 16-bit samples and interlaced PNGs are not decoded; an unsupported image keeps its labelled placeholder box. CSS `background-image` and `url()` are not fetched, and images are not cached across pages beyond the HTTP cache.
 * **Fonts:** only the bundled Inter (several sizes, regular and semibold) and JetBrains Mono faces, at the sizes
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
 * No `position: absolute/fixed`, floats, `flex-wrap`, transforms, transitions, animations, gradients, background
@@ -66,7 +67,7 @@ raw samples and remaining bottlenecks are in
   HTTP/2 or HTTP/3, no Brotli, no authentication prompts. The HTTP cache is in-memory only and is lost when the
   browser exits; it is not a substitute for a disk cache.
 * No JavaScript, so script execution, DOM events and a JavaScript-heavy page cannot be benchmarked or displayed.
-  No image decoding, so image-heavy pages show labelled placeholders rather than pixels.
+  PNG images are painted, but JPEG/GIF/WebP/SVG images remain labelled placeholders.
 * DNS is still a blocking kernel `RESOLVE` on a cache miss, and `send_all` can sleep while a full socket drains; the
   rest of the fetch path is non-blocking. TLS uses the portable RustCrypto provider, so a cold handshake costs
   hundreds of milliseconds under TCG.
@@ -127,6 +128,7 @@ Middle-click on a link opens it in a new tab.
 | `kernel/src/apps/browser/css.rs` | stylesheet parser, selectors, cascade, computed style |
 | `kernel/src/apps/browser/layout.rs` | block, inline, flex, grid, table layout into a display list |
 | `kernel/src/apps/browser/http.rs` | HTTP request/response messages and the cookie jar (no I/O) |
+| `kernel/src/apps/browser/image.rs` | bounded PNG decoder (chunk CRC, filters, palette, `tRNS`) |
 | `kernel/src/apps/browser/url.rs` | URL parsing, resolution, form encoding |
 | `crates/tiger-client-apps/src/browser_net.rs` | TCP connections over TigerOS system calls (Ring 3) |
 | `kernel/src/browser_net.rs` | stub for the in-kernel compatibility desktop (no network) |
@@ -136,24 +138,39 @@ Middle-click on a link opens it in a new tab.
 The same module compiles for the kernel's compatibility desktop and for the isolated Ring 3 program, as the
 other applications do; its parsers and layout run in host unit tests under `cargo xtask test`.
 
+## Live-site evidence
+
+The browser gate probes the mission's reference site live (neither outcome is
+asserted to be a successful modern render). On 26 November 2026 inside the
+guest, `https://kerncode.art/` was refused with
+`the site's certificate is not valid for this address` (the GitHub Pages
+certificate does not cover the name), and `http://kerncode.art/` loaded the
+54 KiB document into 2,174 nodes, 711 display items and 15 links. The site
+needs JavaScript, web fonts and CSS features (positioning, transforms,
+animations, flex wrapping, gradients and shadows) that this engine does not
+implement, so loading its document is not a claim that it renders correctly.
+
 ## Tests
 
 * Host unit tests (`cargo test -p tiger-client-apps browser`, also part of `cargo xtask test`): URL resolution,
   HTTP parsing including chunked and truncated responses, cookies, the HTML builder on malformed input, CSS
-  parsing, cascade and media queries, and layout of paragraphs, flex, grid, tables and lists.
+  parsing, cascade and media queries, layout of paragraphs, flex, grid, tables and lists, and PNG decoding
+  (filters, palette transparency, corrupt/truncated/oversized rejection).
 * Guest acceptance, `cargo xtask browser --tcg`: boots TigerOS, double-clicks the desktop icon, drives the real
   keyboard and mouse, serves fixtures from the host through QEMU user networking, and checks the guest's own log,
   the requests the host server received and screenshots (kept under `build/validation/*browser*/screenshots`).
   It covers launch, an HTTP page, clicking a link and going back, an external stylesheet with flexbox and grid,
-  form submission, scrolling, a redirect, cookies, tabs, the HTTPS refusal, a connection failure, closing and
-  relaunching the browser, and bookmark persistence across a power cycle.
+  form submission, scrolling, a redirect, cookies, tabs, a fetched and painted PNG, the HTTPS refusal, a
+  connection failure, closing and relaunching the browser, bookmark persistence across a power cycle, and live
+  probes for `kerncode.art`.
 
 The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 
 ## Next steps, in order of value
 
 1. (done) TLS with certificate validation. Next: HSTS, revocation, session resumption.
-2. Image decoding (PNG and JPEG) and image fetching.
-3. A JavaScript engine (a small interpreter first) and a DOM binding, with the same-origin and sandbox rules.
+2. (PNG done) JPEG/GIF/WebP/SVG decoding, CSS background images and `@import`.
+3. A JavaScript engine and a DOM binding, with the same-origin and sandbox rules. A genuine SpiderMonkey shell
+   already runs in the guest (`cargo xtask js`); embedding it in this engine is the next major step.
 4. `flex-wrap`, floats, positioning, `:hover`, a text-selection and find-in-page UI.
 5. Loading background tabs, a connection pool and an HTTP cache.
