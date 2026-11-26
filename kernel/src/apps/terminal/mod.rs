@@ -1,6 +1,7 @@
 //! Tiger Terminal: an interactive command line over the kernel's services.
 
 mod commands;
+mod list;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -22,6 +23,7 @@ use crate::ui::cursor::CursorKind;
 use crate::ui::menu::{ContextMenu, MenuEvent, MenuItem};
 use crate::ui::theme::{Fonts, palette};
 use commands::{Flow, Out, Shell};
+use list::ListOp;
 
 /// Scrollback limit in logical lines.
 const MAX_LINES: usize = 600;
@@ -159,6 +161,9 @@ pub struct Terminal {
     vars: Vec<(String, String)>,
     /// Exit status of the last foreground command (`$?`).
     last_status: i64,
+    /// Commands of the submitted line that have not run yet, each with the
+    /// operator that guards it. Empty once the line has finished.
+    pending: Vec<(String, ListOp)>,
     job: Option<RunningJob>,
     /// Output of the running program since its last newline (a prompt).
     partial: String,
@@ -193,6 +198,7 @@ impl Terminal {
             cwd: String::from(HOME),
             vars: default_vars(),
             last_status: 0,
+            pending: Vec::new(),
             job: None,
             partial: String::new(),
             utf8_tail: Vec::new(),
@@ -553,16 +559,41 @@ impl Terminal {
         }
     }
 
+    /// Runs a submitted line: echoes it, splits it into the commands joined by
+    /// `;`, `&&` and `||`, and starts the first one. The rest wait in `pending`
+    /// and are expanded only when their turn comes, so an assignment or `$?`
+    /// earlier on the line is visible to the commands after it.
     fn execute(&mut self, text: String, ctx: &mut AppCtx) {
         let mut echo = self.prompt_spans();
         echo.push(Span::new(text.clone(), palette::TERM_TEXT));
         self.push(Line { spans: echo });
 
+        let mut list = match list::split_list(&text) {
+            Ok(list) => list.into_iter(),
+            Err(e) => {
+                self.pending.clear();
+                self.last_status = 2;
+                crate::log::info!("terminal", "error shown: parse error: {e}");
+                return self.push(Line::plain(alloc::format!("parse error: {e}"), palette::TERM_ERROR));
+            }
+        };
+        let Some((first, _)) = list.next() else { return };
+        self.pending = list.collect();
+        if !self.pending.is_empty() {
+            crate::log::info!("terminal", "list: {} command(s)", self.pending.len() + 1);
+        }
+        self.run_command(first, ctx);
+        self.advance_list(ctx);
+    }
+
+    /// Runs one command of a line.
+    fn run_command(&mut self, text: String, ctx: &mut AppCtx) {
         let parsed = cmdline::parse_with(&text, &|name| self.lookup(name));
         let command = match parsed {
             Ok(c) => c,
             Err(e) => {
                 self.last_status = 2;
+                crate::log::info!("terminal", "error shown: parse error: {e}");
                 return self.push(Line::plain(alloc::format!("parse error: {e}"), palette::TERM_ERROR));
             }
         };
@@ -646,6 +677,23 @@ impl Terminal {
                     self.push(line);
                 }
             }
+        }
+    }
+
+    /// Runs the commands left on the line until the list is empty or a program
+    /// starts. A command whose operator's condition does not hold for the
+    /// status of the command before it is skipped, as a shell does.
+    fn advance_list(&mut self, ctx: &mut AppCtx) {
+        while self.job.is_none() {
+            if self.pending.is_empty() {
+                return;
+            }
+            let (text, op) = self.pending.remove(0);
+            if !op.allows(self.last_status) {
+                crate::log::info!("terminal", "skipped: {text} (previous status {})", self.last_status);
+                continue;
+            }
+            self.run_command(text, ctx);
         }
     }
 
@@ -807,6 +855,9 @@ impl Terminal {
         if !ok || end.statuses.iter().any(|&s| s != 0) {
             self.push(Line::plain(line, palette::TERM_ERROR));
         }
+        // A `;`/`&&`/`||` line waits for the program to finish before deciding
+        // whether the next command runs.
+        self.advance_list(ctx);
     }
 
     /// Keys while a program runs: they feed the program, not the shell.
@@ -816,6 +867,11 @@ impl Terminal {
         match ev.key {
             Key::C if ctrl => {
                 crate::log::info!("terminal", "Ctrl+C ends the running program");
+                // Ctrl+C abandons the rest of the line, not just its program.
+                if !self.pending.is_empty() {
+                    crate::log::info!("terminal", "list: {} remaining command(s) cancelled", self.pending.len());
+                    self.pending.clear();
+                }
                 let mut echo = self.input_prefix();
                 echo.push(Span::new(self.editor.text(), palette::TERM_TEXT));
                 echo.push(Span::new("^C", palette::TERM_ERROR));
@@ -1066,6 +1122,7 @@ impl App for Terminal {
     }
 
     fn request_close(&mut self, _now_ms: u64) -> bool {
+        self.pending.clear();
         if let Some(running) = self.job.as_mut() {
             running.job.kill();
         }

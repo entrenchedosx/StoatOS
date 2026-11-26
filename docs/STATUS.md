@@ -727,3 +727,25 @@ Two harness problems surfaced while adding the gate, both fixed in
 Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 154 checks, 0 failed, exit 0.
 Not proven: real hardware, GPU rendering, or the icon/glass settings. Details:
 [FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).
+
+## Terminal shell lists (26 November 2026)
+
+The Terminal accepts `;`, `&&` and `||` between commands on one line. The
+splitter is quote- and escape-aware, and an empty command between separators is
+a parse error that runs nothing. Later commands are expanded only when their
+turn comes, so an assignment or `$?` from an earlier command reaches them;
+`&&`/`||` decide from the preceding status, and `Ctrl+C` cancels the rest of
+the line. The splitter sits in `kernel/src/apps/terminal/list.rs` rather than
+`tiger-util`, because that crate is linked into the Ring 3 apps and the
+initramfs had no headroom.
+
+The added kernel code required re-measuring the 128 MiB boot budget: `cargo
+xtask bootlimit --tcg` passed 7/7 and `MODULE_BUDGET_KIB` now records 2706 KiB.
+The two `$?`/assignment checks initially matched the `exec:` log line, which
+prints the unexpanded text; they now prove expansion through `c-exitcode`'s
+exit status instead.
+
+Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 166 checks, 0 failed, exit
+0. Not proven: real hardware, or the globbing and job-control parts of a shell,
+which remain open. Details:
+[FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md).

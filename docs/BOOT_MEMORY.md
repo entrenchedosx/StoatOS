@@ -216,6 +216,28 @@ booted. `MODULE_BUDGET_KIB` was therefore **lowered** from 2768 to 2704, and
 the 7600 KiB image still fails at 128 MiB and boots at 512 MiB, and the damaged
 product image reaches the desktop.
 
+## Phase 47: 2706 KiB budget after the Ring 3 terminal relink
+
+A routine rebuild moved the packed module from 2703.5 to 2706.5 KiB without a
+source change to the Ring 3 terminal: relinking its shared crates produced a
+3.3 KiB larger compressed `bin/tiger-terminal.elf.z` (278,720 -> 282,086
+bytes), and every other member was byte-identical. The image build refused it
+against the 2704 KiB Phase 46 budget, before QEMU started.
+
+The boundary was re-measured rather than raised by assertion. At a 2706 KiB
+budget, `cargo xtask bootlimit --tcg` passes **7/7**:
+
+* the padded budget image is **2707 KiB** and starts the kernel at 128 MiB;
+* the damaged-member product image, which carries the real 2707 KiB module
+  (2706.5 KiB packed plus the damaged test member), reaches the desktop at
+  128 MiB;
+* the 7600 KiB control still fails in Limine's high-memory allocator at 128 MiB
+  and boots at 512 MiB, and the damaged member is skipped and named.
+
+`MODULE_BUDGET_KIB` is therefore **2706 KiB**, the packed product module's own
+size. The three kilobytes are the whole margin again: any further growth needs
+the same measurement.
+
 There is now **zero headroom** in the module budget. Any further initramfs
 growth must be paid for by shrinking the kernel or an application; raising this
 constant would admit an image that does not boot at 128 MiB. The unused

@@ -98,7 +98,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | Frosted glass (blurred backdrop), quality tiers | VERIFIED | CPU-only, 70–120 ms per drag frame under TCG | P3 | LIQUID_GLASS.md |
 | System clipboard, cross-window file drag and drop | VERIFIED | desktop-shortcut → Files drop unsupported | P3 | `interactions` (114/114) |
 | Window open fade / Reduce motion | PARTIAL | 2–4 frames under TCG; no other animations | P4 | `smoke02` |
-| Tiger Terminal: shell, pipes, redirection, variables, history, completion | VERIFIED | no `;`/`&&`/globbing/job control, no output selection or copy, programs see pipes not a tty | P2 | `ux` guest steps, `smoke02` |
+| Tiger Terminal: shell, pipes, redirection, variables, history, completion | VERIFIED | no globbing/job control, no output selection or copy, programs see pipes not a tty | P2 | `ux` guest steps, `smoke02` |
 | Tiger Files: browse/create/rename/delete/copy/paste/sort/launch | VERIFIED | no breadcrumb bar; desktop-shortcut drops unsupported | P3 | `interactions`, `ux` |
 | Tiger Notes: edit, selection, undo by word, save/reopen, unsaved-edit guards | VERIFIED | no word wrap; drag auto-scroll implemented but **unverified** | P3 | `smoke02`, `ux`, VALIDATION.md |
 | Tiger Settings: accent, wallpaper, clock format and pointer speed applied live (mouse and keyboard) and persisted across reboot | VERIFIED | the desktop-icon toggle and the glass tier are not asserted in the guest; the gate restores pointer speed to 16/16 before continuing | P1 | `smoke02` (154/154) |
@@ -252,6 +252,32 @@ glass tier. Two harness determinism problems the gate exposed:
 
 Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 154 checks, 0 failed, exit 0.
 
+### Terminal shell lists: `;`, `&&` and `||` (26 November 2026)
+
+A submitted Terminal line may now join commands with `;`, `&&` and `||`. The
+splitter in `kernel/src/apps/terminal/list.rs` is quote- and escape-aware and
+rejects an empty command between separators (`echo a;; echo b` prints
+`parse error: missing command next to ;, && or ||` and runs nothing). Commands
+after the first are expanded only when their turn comes, so
+`SMOKE02=7; c-exitcode $SMOKE02` exits 7 and `cd /missing; c-exitcode $?`
+exits 1. `&&` and `||` use the preceding command's status; a skipped command is
+logged and does not run. `Ctrl+C` cancels the commands still pending on the
+line, and closing the Terminal drops them.
+
+The splitter lives in the kernel module rather than `tiger-util::cmdline`
+because that crate is linked into the Ring 3 GUI apps and the product initramfs
+had no size headroom. The kernel grew into the 2706 KiB budget; `cargo xtask
+bootlimit --tcg` re-verified the raised limit (7 checks, 0 failed) and the
+re-measurement is recorded in [BOOT_MEMORY.md](BOOT_MEMORY.md#phase-47-2706-kib-budget-after-the-ring-3-terminal-relink).
+
+`smoke02` gained twelve checks: both commands of a `;` list run in order, an
+`&&` list continues only after success, a failed `&&` command is skipped, `||`
+runs after failure, a successful `||` command is skipped, `$?` and an
+assignment reach a later command (observed through `c-exitcode`'s exit status,
+because the `exec:` log prints the unexpanded text), and a malformed list runs
+nothing. Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 166 checks, 0
+failed, exit 0.
+
 ## 11. Open work queue (priority order)
 
 1. ~~Shared-memory isolation probe across a sandbox boundary~~ — done: `shmiso`
@@ -260,8 +286,8 @@ Evidence: `cargo xtask smoke02 --tcg --mem 1024` → 154 checks, 0 failed, exit 
 2. ~~Settings end-to-end~~ — done: accent, wallpaper, clock format and pointer
    speed are asserted live and after a reboot in `smoke02`. Residual: the
    desktop-icon toggle and the glass tier still have no guest assertion.
-3. **Terminal shell completion**: `;` and `&&` sequencing, then globbing, with a
-   guest step in `ux`/`smoke02`.
+3. ~~Terminal `;`/`&&`/`||` sequencing~~ — done (12 guest checks in `smoke02`).
+   Residual: globbing, with a guest step in `ux`/`smoke02`.
 4. **Terminal output selection and copy** (a visible control that does not exist).
 5. **Signal completeness**: `sigpending`/`sigsuspend`, per-thread masks, then
    `SIGSTOP`/`SIGCONT` job control, each with a guest regression.

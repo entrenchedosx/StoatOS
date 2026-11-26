@@ -426,6 +426,55 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
         d.type_line(command)?;
         d.expect(label, mark, expected);
     }
+    // A line may join commands with `;`, `&&` and `||`. Commands after the
+    // first are expanded only when their turn comes, so an assignment or `$?`
+    // earlier on the line reaches them.
+    let mark = d.mark();
+    d.type_line("echo list-first; echo list-second")?;
+    d.expect("a `;` list runs its first command", mark, "terminal: exec: echo list-first");
+    d.expect("a `;` list runs its second command", mark, "terminal: exec: echo list-second");
+    let log = d.guest.log();
+    let tail = crate::smoke::tail_from(&log, mark);
+    let order = tail.find("terminal: exec: echo list-first").zip(tail.find("terminal: exec: echo list-second"));
+    d.report.check("a `;` list runs its commands in order", order.is_some_and(|(a, b)| a < b), "");
+
+    let mark = d.mark();
+    d.type_line("c-hello && echo and-ran")?;
+    d.expect("a successful program lets the rest of an `&&` list run", mark, "terminal: exec: echo and-ran");
+    let mark = d.mark();
+    d.type_line("c-exitcode 7 && echo and-skipped")?;
+    d.expect("a failed program skips the rest of an `&&` list", mark, "terminal: skipped: echo and-skipped");
+    let log = d.guest.log();
+    let tail = crate::smoke::tail_from(&log, mark);
+    d.report.check("a skipped command never runs", !tail.contains("terminal: exec: echo and-skipped"), "");
+
+    let mark = d.mark();
+    d.type_line("c-exitcode 7 || echo or-ran")?;
+    d.expect("a failed program lets the rest of an `||` list run", mark, "terminal: exec: echo or-ran");
+    let mark = d.mark();
+    d.type_line("echo fine || echo or-skipped")?;
+    d.expect("a successful command skips the rest of an `||` list", mark, "terminal: skipped: echo or-skipped");
+
+    // Expansion is observed through a program's exit status: a literal `$?` or
+    // `$SMOKE02` reaches `c-exitcode` as text, and `atoi` then exits 0.
+    let mark = d.mark();
+    d.type_line("cd /no-such-dir-smoke02; c-exitcode $?")?;
+    d.expect("`$?` on a list sees the command before it", mark, "terminal: ran 1 program(s): exit status 1");
+    let mark = d.mark();
+    d.type_line("SMOKE02=7; c-exitcode $SMOKE02")?;
+    d.expect("an assignment reaches a later command on the same line", mark, "terminal: ran 1 program(s): exit status 7");
+
+    let mark = d.mark();
+    d.type_line("echo broken;; echo never")?;
+    d.expect("a missing command between separators is reported", mark, "terminal: error shown: parse error: missing command next to");
+    let log = d.guest.log();
+    let tail = crate::smoke::tail_from(&log, mark);
+    d.report.check(
+        "a malformed list runs nothing",
+        !tail.contains("terminal: exec: echo broken") && !tail.contains("terminal: exec: echo never"),
+        "",
+    );
+
     let mark = d.mark();
     d.type_line("echo after-c-programs")?;
     d.expect("the Terminal keeps working after running C programs", mark, "terminal: exec: echo after-c-programs");

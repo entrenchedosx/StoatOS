@@ -1097,7 +1097,16 @@ pub fn build_installer_images_full(
 /// lowered to 2704 KiB, the largest module that actually booted. There is no
 /// headroom left: growing the initramfs from here requires shrinking the kernel
 /// or an application first, not raising this constant.
-pub const MODULE_BUDGET_KIB: usize = 2704;
+///
+/// Phase 47 re-measured it after a rebuild of the Ring 3 Terminal moved the
+/// packed module from 2703.5 to 2706.5 KiB (no source change to the terminal
+/// itself; its shared crates were relinked). `bootlimit` at a 2706 KiB budget
+/// passes 7/7: the padded 2707 KiB module starts the kernel at 128 MiB and the
+/// damaged-member product image, which carries the real 2707 KiB module,
+/// reaches the desktop. The budget is raised to 2706 KiB — the packed product
+/// module's own size. The three kilobytes are the entire margin again, so any
+/// further growth needs the same measurement, not a guess.
+pub const MODULE_BUDGET_KIB: usize = 2706;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;
