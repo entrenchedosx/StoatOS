@@ -291,3 +291,24 @@ KiB**, and `cargo xtask bootlimit --tcg` passes **7/7**
 `MODULE_BUDGET_KIB` is therefore **2762 KiB**, the packed product module's own
 size. There is still no initramfs headroom; further browser growth needs a
 measured shrink or another measured memory-layout improvement.
+
+## Phase 50: 2765 KiB budget after CSS custom properties
+
+CSS custom-property storage and `var()` resolution grew the packed product
+module from 2762 to **2765 KiB** (`tiger-browser.elf` 1045 KiB packed). The
+development boot ELF stayed at **3069 KiB**, so the payload is **5834 KiB**.
+The image builder refused the default 2762 KiB budget before QEMU started; the
+limit was re-measured rather than assumed.
+
+`cargo xtask bootlimit --tcg` at a **2765 KiB** budget passes **7/7**
+(`build/bootlimit-vars.log`):
+
+* the padded 2765 KiB module starts the kernel at 128 MiB;
+* the damaged-member product image, carrying the real 2765 KiB module, reaches
+  the desktop at 128 MiB;
+* the 7600 KiB control still fails in Limine's high-memory allocator at 128 MiB
+  and boots at 512 MiB.
+
+`MODULE_BUDGET_KIB` is therefore **2765 KiB**, the packed product module's own
+size. The zero-headroom rule is unchanged: the next initramfs growth needs the
+same measurement or a matching shrink.

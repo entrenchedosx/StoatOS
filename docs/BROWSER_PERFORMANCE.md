@@ -145,7 +145,7 @@ any initramfs growth must be paid for by shrinking the kernel or an application.
 # Deterministic parallel/reuse/cache checks plus live samples
 TIGER_BROWSER_PERF=1 cargo xtask browser --tcg --mem 1024
 
-# Full browser acceptance (65 checks, two boots)
+# Full browser acceptance (88 checks, two boots)
 cargo xtask browser --tcg --mem 1024
 
 # Host engine and HTTP tests (93 tests, including gzip and cache policy)
@@ -191,3 +191,33 @@ Still not benchmarked: long-page scroll with many transformed layers, animation
 frames, CSS-variable or filter-heavy pages, JavaScript execution, CPU/RSS
 sampling. The browser still loads only the active tab and has no persistent
 disk cache.
+
+## Phase 50: custom-property resolution cost (26 November 2026)
+
+Custom properties are stored as an immutable `Rc` list per computed style. A
+child shares the parent's list by reference unless it declares a custom
+property, so inheritance does not copy every value at every node. `var()` is
+resolved only for declarations that contain it, immediately before the existing
+declaration consumers; the resolver is bounded to 16 nested references and 64
+KiB of output per declaration. This keeps layout and paint unchanged: they see
+ordinary length, colour, gradient, shadow and radius strings.
+
+The measured cost on `kerncode.art` after its external stylesheet settles was
+**style 26 ms, layout 15 ms, 422 display items, height 10,088 px** under
+QEMU/TCG (run 23, `build/browser-vars.log`). The previous run without `var()`
+was style 19 ms, layout 13 ms and 319 items at the same height. The extra style
+time comes from resolving the site's many custom-property references; the extra
+103 display items are declarations that previously failed to parse and now
+paint backgrounds, borders and shadows. This is a settle-pass comparison, not a
+page-load speedup claim, and there is no before/after benchmark for a
+custom-property-heavy page other than this one.
+
+The packed module grew to 2,765 KiB. The measured 128 MiB boundary was rechecked
+from the built artifact: boot ELF 3,069 KiB, payload 5,834 KiB, and `cargo xtask
+bootlimit --tcg` passes **7/7** at a 2,765 KiB budget; the 7,600 KiB control still
+fails in Limine. `MODULE_BUDGET_KIB` is now 2,765, again with zero headroom.
+
+Still not benchmarked: long pages with thousands of custom properties, animation
+frames, JavaScript execution, and CPU/RSS sampling. The browser still loads only
+the active tab and has no persistent disk cache, JavaScript, animations or web
+fonts.

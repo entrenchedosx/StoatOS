@@ -432,13 +432,14 @@ security claim. The separate Tiger Browser is not Firefox. See
 ## Tiger Browser (own engine, no JavaScript)
 
 WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
-tables, media queries), forms, cookies, tabs, bookmarks, profile persistence
-across reboot and PNG image loading (`cargo xtask browser`, 65 checks).
+tables, media queries, custom properties and `var()`), forms, cookies, tabs,
+bookmarks, profile persistence across reboot and PNG image loading (`cargo
+xtask browser`, 88 checks).
 **NOT IMPLEMENTED:** JavaScript; JPEG/GIF/WebP/SVG and CSS background images.
 See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium, Gecko or WebKit.
 
 HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
-WORKING AND GUEST-VERIFIED (`cargo xtask browser`, 65 checks including a real
+WORKING AND GUEST-VERIFIED (`cargo xtask browser`, 88 checks including a real
 internet site and refusal of three bad certificates). `GETRANDOM` (ABI 1.12) is
 WORKING AND GUEST-VERIFIED; on QEMU default CPUs it is timing-jitter seeded.
 Firefox/Gecko remains NOT IMPLEMENTED and the Chromium port is BLOCKED; see
@@ -795,11 +796,30 @@ the Ring 3 guest, with framebuffer samples rather than a screenshot review.
 | Transforms | A 45-degree rotation paints all four quadrants (`#ff00aa`, `#00ffaa`, `#00aaff`, `#ffaa00`), and translate+scale moves the brown box to the asserted painted position |
 | Paint | Linear and radial gradient pixels, a clipped radius corner with a solid centre, shadow body and soft edge, 50% opacity over white, and z-order are all asserted |
 | `kerncode.art` HTTPS | Still refused: `the site's certificate is not valid for this address`; certificate validation is unchanged |
-| `kerncode.art` HTTP | Initial `loaded` layout remains 2,174 nodes / 711 items / height 8,527; after the external stylesheet settles it is **319 items / height 10,088** (`css_ms=0 style_ms=19 layout_ms=13`). The nav is fixed and geometry changes, but CSS variables, animations, web fonts and JavaScript reveals are missing, so the page remains visibly incomplete |
+| `kerncode.art` HTTP | Initial `loaded` layout remains 2,174 nodes / 711 items / height 8,527; after the external stylesheet settles it is **319 items / height 10,088** (`css_ms=0 style_ms=19 layout_ms=13`). The nav is fixed and geometry changes, but at this phase CSS custom properties, animations, web fonts and JavaScript reveals were missing, so the page remained visibly incomplete. Phase 50 below adds custom properties and raises the settled layout to 422 items |
 | 128 MiB product boot contract | `MODULE_BUDGET_KIB` = **2762** (packed module 2762 KiB). The development kernel now uses fat LTO (boot ELF 3,302 → 3,069 KiB, payload 5,831 KiB); `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-final.log`) |
-| Still missing | JavaScript/DOM, CSS custom properties and animations, web fonts, JPEG/GIF/WebP/SVG, media, canvas/WebGL, HTTP/2; `position:sticky`, floats, independent per-corner radii and multiple/inset shadows |
+| Still missing | JavaScript/DOM, animations, web fonts, JPEG/GIF/WebP/SVG, media, canvas/WebGL, HTTP/2; `position:sticky`, floats, independent per-corner radii and multiple/inset shadows (Phase 50 below adds custom properties) |
 
 This is still Tiger Browser's own engine, not Gecko. SpiderMonkey remains a
 separate guest-verified shell and is not embedded here. Details:
 [BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
 [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md).
+
+## Tiger Browser CSS custom properties and var() (26 November 2026)
+
+The custom engine now stores cascaded custom properties on each computed style,
+inherits them through the tree, and substitutes `var()` before the existing
+declaration consumers run. This is a real implementation, not string
+pass-through: values reach the same length, colour, gradient, radius, shadow and
+opacity paths as literals, and a host framebuffer test proves the var-driven page
+is pixel-identical to the literal one.
+
+| Item | Result |
+| --- | --- |
+| Host tests | `cargo test -p tiger-gfx --lib` **108/108**; `cargo test -p tiger-client-apps --lib` **111/111**. New tests cover `:root` inheritance through nested elements, specificity/order, recursive comma fallback, cycles, `initial`, invalid-at-computed-value-time drop, var-driven geometry, and exact framebuffer equality between literal and `var()` paint |
+| Guest browser acceptance | **88 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-vars.log`, run 23) |
+| Custom-property fixture | `:root` and nested inheritance, typed fallback, nested fallback, cycle with fallback, `initial`, var-driven gradient/radius/shadow, and var-resolved z-index all pass pixel and `data-probe` geometry assertions. A stubbed or no-op `var()` cannot pass |
+| `kerncode.art` HTTPS | Still refused: `the site's certificate is not valid for this address`; certificate validation is unchanged |
+| `kerncode.art` HTTP | Initial layout remains 2,174 nodes / 711 items / height 8,527. Settled layout is now **422 items / height 10,088** (`css_ms=0 style_ms=26 layout_ms=15`), up from 319 items before `var()`. In the content viewport, 98.6% of pixels changed; the `#0d1117` background covers 513,366 pixels and `#58a6ff`, `#8b949e`, `#f0f6fc` and `#30363d` now appear. The hero copy is still hidden by unsupported `opacity:0` + animation, and `background-clip:text`, JavaScript, SVG and web fonts remain missing |
+| 128 MiB product boot contract | Re-measured from the artifact: packed module **2765 KiB**, boot ELF **3,069 KiB**, payload **5,834 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-vars.log`). `MODULE_BUDGET_KIB` is 2765 with zero headroom; the 7600 KiB control still fails in Limine |
+| Still missing | JavaScript/DOM, transitions/animations, web fonts, `background-clip:text`, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2; `@property`, `position:sticky`, floats, independent per-corner radii and multiple/inset shadows |

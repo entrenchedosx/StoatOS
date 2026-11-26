@@ -2400,3 +2400,29 @@ Not supported or not measured: JavaScript/DOM, CSS custom properties, transition
 web fonts, JPEG/GIF/WebP/SVG, media, canvas/WebGL, HTTP/2, `position:sticky`, floats,
 independent per-corner radii, multiple/inset shadows, CPU/RSS sampling, real hardware.
 The live site's HTTPS failure is a certificate-name failure, not a render result.
+
+## Phase 50 CSS custom properties and var() (26 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable disk, 1280x800 display. The tree already
+contained Phase 49's modern layout and paint work. Commands below were run on this tree; no certificate validation
+was changed.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline` |
+| Engine host suite | **111/111** | `cargo test -p tiger-client-apps --lib --offline`. Five new CSS tests, one layout test and one browser framebuffer test. The framebuffer test compares every pixel of a var-driven gradient/radius/shadow/opacity/text page with its literal equivalent |
+| Custom-property host assertions | PASS | `:root` inheritance through a nested `span`, id/class/type specificity and equal-specificity source order, `var(--missing, var(--good, …))`, typed `rgba()` fallback, a two-property cycle, `initial`, an unresolved declaration leaving the earlier cascade winner, and var-directed gradient/radius/shadow/opacity values |
+| Guest browser acceptance | **88 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-vars.log`, run 23 (`build/validation/debug-tcg-1024m-browser-disk128m-run23`) |
+| Custom-property fixture | PASS, 5 checks | `/vars.html` probes: `vroot=(40,0,50,20)`, `vinherit=(40,20,60,20)`, `vgrad=(40,40,120,40)`, `vfallback=(40,80,60,20)`, `vnested=(40,100,70,20)`, `vshadow=(40,120,50,30)`, `vcycle=(40,150,40,20)`, `vinitial=(40,170,40,20)`, `vpink=(60,190,70,30)`. Framebuffer checks cover `:root`/nested inheritance, fallback, gradient endpoints, radius-clipped corner, shadow body/soft edge, cycle/`initial` fallback and z-order |
+| `kerncode.art` HTTPS | REFUSED, as required | `browser: failed https://kerncode.art/: the site's certificate is not valid for this address`; no bypass |
+| `kerncode.art` HTTP initial | UNCHANGED RECORD | `loaded http://kerncode.art/ title="Kern Programming Language" nodes=2174 items=711 links=15 height=8527` |
+| `kerncode.art` HTTP settled | **422 items / height 10,088**, up from 319 | `settle css_ms=0 style_ms=26 layout_ms=15 items=422 height=10088 pending=0`; Phase 49 comparison was 319 items at `style_ms=19 layout_ms=13` |
+| `kerncode.art` painted change | **528,385 / 535,992 content pixels changed (98.6%)** | Comparing `run22/screenshots/b12b-kerncode-http.png` with `run23/screenshots/b12b-kerncode-http.png` over the 971x552 page viewport. Background `#0d1117`: 513,366 pixels (95.78% of the viewport); `#58a6ff`: 308; `#8b949e`: 107; `#f0f6fc`: 121; `#30363d`: 188. All five exact colours were absent before (white background). Gradient logo and blue particles are visible |
+| Remaining kerncode gaps | RECORDED | `.fade-in` is `opacity:0` with a `forwards` animation, so hero copy stays invisible without animations; `background-clip:text`, external `script.js` typing/reveals, SVG icons and web fonts are also missing. The page is not claimed to render like Firefox |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit-vars.log`. Padded **2765 KiB** module boots at 128 MiB; the 7600 KiB control still fails in Limine and boots at 512 MiB; the damaged-member product image reaches the desktop |
+| Boot budget | **2765 KiB**, measured from the artifact | Boot ELF 3,069 KiB, initramfs 2,765 KiB, payload 5,834 KiB; `MODULE_BUDGET_KIB` set to 2765 with zero headroom |
+
+Not supported or not measured: JavaScript/DOM, transitions/animations, web fonts, `background-clip:text`,
+JPEG/GIF/WebP/SVG, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner
+radii, multiple/inset shadows, CPU/RSS sampling, real hardware. The live site's HTTPS failure is a certificate-name
+failure, not a render result.

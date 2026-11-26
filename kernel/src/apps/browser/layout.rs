@@ -1828,6 +1828,20 @@ mod tests {
     }
 
     #[test]
+    fn custom_properties_drive_lengths_into_geometry() {
+        let page = lay(
+            "<html><body style='margin:0; --w:120px; --ml:17px; --h:24px'>\
+             <div data-probe=box style='width:var(--w); margin-left:var(--ml); height:var(--h); background:#123456'></div>\
+             </body></html>",
+            320,
+        );
+        let rect = page.probes.iter().find(|(name, _)| name == "box").expect("probe").1;
+        assert_eq!(rect.x, 17, "inherited var() margin reaches block layout");
+        assert_eq!(rect.w, 120, "inherited var() width reaches block layout");
+        assert_eq!(rect.h, 24, "inherited var() height reaches block layout");
+    }
+
+    #[test]
     fn transforms_change_visual_geometry() {
         let page = lay(
             "<body style='margin:0'><div style='width:100px;height:50px;transform:translate(20px,10px) scale(2);transform-origin:50% 50%;background:#f00'></div></body>",

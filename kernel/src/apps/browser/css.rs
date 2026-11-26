@@ -3,6 +3,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -194,6 +195,9 @@ pub enum Track {
 
 #[derive(Clone, Debug)]
 pub struct Style {
+    /// Cascaded custom properties (`--name`). Cloned by reference so inherited
+    /// styles do not copy every root declaration for every node.
+    pub vars: Rc<Vec<(String, String)>>,
     pub display: Display,
     pub color: Color,
     pub background: Option<Color>,
@@ -247,6 +251,7 @@ pub struct Style {
 impl Style {
     fn root() -> Style {
         Style {
+            vars: Rc::new(Vec::new()),
             display: Display::Inline,
             color: Color::hex(0x000000),
             background: None,
@@ -325,6 +330,7 @@ impl Style {
     /// The style a child starts from: inherited properties kept, the rest reset.
     fn inherit(&self) -> Style {
         Style {
+            vars: self.vars.clone(),
             color: self.color,
             font_px: self.font_px,
             bold: self.bold,
@@ -751,13 +757,261 @@ pub fn parse_declarations(body: &str) -> Vec<(String, String)> {
         }
         if let Some((name, value)) = piece.split_once(':') {
             let value = value.trim().trim_end_matches("!important").trim();
-            let name = name.trim().to_ascii_lowercase();
+            // Custom property names are case-sensitive; ordinary property
+            // names are ASCII case-insensitive.
+            let raw_name = name.trim();
+            let name = if raw_name.starts_with("--") {
+                String::from(raw_name)
+            } else {
+                raw_name.to_ascii_lowercase()
+            };
             if !name.is_empty() && !value.is_empty() {
                 out.push((name, String::from(value)));
             }
         }
     }
     out
+}
+
+/// Maximum recursive `var()` substitutions for one declaration. This bounds
+/// hostile chains independently of the declaration and value-size limits.
+const MAX_VAR_DEPTH: usize = 16;
+/// Maximum expanded declaration size. `var()` can otherwise expand
+/// exponentially even with a small stylesheet.
+const MAX_VAR_BYTES: usize = 64 * 1024;
+
+fn lookup_var<'a>(vars: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    vars.iter().rev().find(|(have, _)| have == name).map(|(_, value)| value.as_str()).filter(|value| !value.trim().is_empty())
+}
+
+fn set_custom(vars: &mut Vec<(String, String)>, name: &str, raw: &str, parent: &[(String, String)]) {
+    let value = raw.trim();
+    let stored = if value.eq_ignore_ascii_case("initial") {
+        // A guaranteed-invalid custom property. Keeping an explicit empty
+        // entry also overrides an inherited value instead of reviving it.
+        String::new()
+    } else if value.eq_ignore_ascii_case("unset") || value.eq_ignore_ascii_case("inherit") {
+        parent.iter().rev().find(|(have, _)| have == name).map_or_else(String::new, |(_, value)| value.clone())
+    } else {
+        String::from(value)
+    };
+    if let Some((_, slot)) = vars.iter_mut().find(|(have, _)| have == name) {
+        *slot = stored;
+    } else {
+        vars.push((String::from(name), stored));
+    }
+}
+
+fn has_var_function(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut quote = 0u8;
+    let mut escaped = false;
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = b;
+            continue;
+        }
+        if (b == b'v' || b == b'V')
+            && i + 4 <= bytes.len()
+            && bytes[i + 1].eq_ignore_ascii_case(&b'a')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'r')
+            && bytes[i + 3] == b'('
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Finds the `)` matching the `(` at `open`, skipping quoted strings and
+/// parenthesised fallbacks.
+fn matching_paren(value: &str, open: usize) -> Option<usize> {
+    let bytes = value.as_bytes();
+    let mut depth = 0i32;
+    let mut quote = 0u8;
+    let mut escaped = false;
+    for i in open..bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = b;
+        } else if b == b'(' {
+            depth += 1;
+        } else if b == b')' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Splits `name, fallback` at the first top-level comma. Commas inside a
+/// nested `var()` fallback or another function belong to that value.
+fn split_var_args(args: &str) -> (&str, Option<&str>) {
+    let bytes = args.as_bytes();
+    let mut depth = 0i32;
+    let mut quote = 0u8;
+    let mut escaped = false;
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = b;
+        } else if b == b'(' {
+            depth += 1;
+        } else if b == b')' {
+            depth -= 1;
+        } else if b == b',' && depth == 0 {
+            return (&args[..i], Some(&args[i + 1..]));
+        }
+    }
+    (args, None)
+}
+
+fn resolve_var(name: &str, vars: &[(String, String)], stack: &mut Vec<String>, depth: usize) -> Option<String> {
+    if depth >= MAX_VAR_DEPTH || stack.iter().any(|entry| entry == name) {
+        return None;
+    }
+    let raw = lookup_var(vars, name)?;
+    stack.push(String::from(name));
+    let resolved = resolve_vars(raw, vars, stack, depth + 1);
+    stack.pop();
+    resolved
+}
+
+/// Substitutes every `var()` in `value` using the element's cascaded custom
+/// properties. `None` means invalid at computed-value time: the caller drops
+/// the declaration rather than passing a partially substituted string to a
+/// property parser. Fallbacks are resolved recursively and may contain commas
+/// or further `var()` references.
+fn resolve_vars(value: &str, vars: &[(String, String)], stack: &mut Vec<String>, depth: usize) -> Option<String> {
+    if depth > MAX_VAR_DEPTH || value.len() > MAX_VAR_BYTES {
+        return None;
+    }
+    if !has_var_function(value) {
+        return Some(String::from(value));
+    }
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut quote = 0u8;
+    let mut escaped = false;
+    let mut last = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = b;
+            i += 1;
+            continue;
+        }
+        if (b == b'v' || b == b'V')
+            && i + 4 <= bytes.len()
+            && bytes[i + 1].eq_ignore_ascii_case(&b'a')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'r')
+            && bytes[i + 3] == b'('
+        {
+            let close = matching_paren(value, i + 3)?;
+            let (name, fallback) = split_var_args(&value[i + 4..close]);
+            let name = name.trim();
+            if !name.starts_with("--") {
+                return None;
+            }
+            let replacement = resolve_var(name, vars, stack, depth).or_else(|| {
+                let fallback = fallback?;
+                resolve_vars(fallback, vars, stack, depth + 1)
+            })?;
+            out.push_str(&value[last..i]);
+            out.push_str(&replacement);
+            if out.len() > MAX_VAR_BYTES {
+                return None;
+            }
+            last = close + 1;
+            i = close + 1;
+            continue;
+        }
+        i += 1;
+    }
+    out.push_str(&value[last..]);
+    if out.len() > MAX_VAR_BYTES { None } else { Some(out) }
+}
+
+/// Applies one normal declaration after resolving `var()` against the element's
+/// already-cascaded custom properties. Custom declarations are handled by the
+/// cascade itself and never reach a property parser.
+fn apply_declaration(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) {
+    if name.starts_with("--") {
+        return;
+    }
+    if has_var_function(value) {
+        let mut stack = Vec::new();
+        let Some(resolved) = resolve_vars(value, &style.vars, &mut stack, 0) else { return };
+        if resolved.trim().is_empty() {
+            return;
+        }
+        apply(style, name, &resolved, parent_font, vw);
+    } else {
+        apply(style, name, value, parent_font, vw);
+    }
 }
 
 // -------------------------------------------------------------- value parsing
@@ -1698,12 +1952,30 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
         // font-size first so that `em` in the same rule resolves against it.
         let font_pass = |style: &mut Style, declarations: &[(String, String)]| {
             for (name, value) in declarations.iter().filter(|(n, _)| n == "font-size") {
-                apply(style, name, value, parent_font, viewport_w);
+                apply_declaration(style, name, value, parent_font, viewport_w);
             }
         };
         let mut inline: Vec<(String, String)> = Vec::new();
         if let Some(text) = doc.attr(index_node, "style") {
             inline = parse_declarations(text);
+        }
+        // Custom properties follow the same cascade as ordinary declarations
+        // and inherit from the parent. Copy-on-write keeps the common case (no
+        // custom declarations on this element) allocation-free.
+        let has_custom = matched.iter().any(|(_, _, rule)| rule.declarations.iter().any(|(n, _)| n.starts_with("--")))
+            || inline.iter().any(|(n, _)| n.starts_with("--"));
+        if has_custom {
+            let parent_vars = style.vars.clone();
+            let mut vars = (*parent_vars).clone();
+            for (_, _, rule) in &matched {
+                for (name, value) in rule.declarations.iter().filter(|(n, _)| n.starts_with("--")) {
+                    set_custom(&mut vars, name, value, parent_vars.as_slice());
+                }
+            }
+            for (name, value) in inline.iter().filter(|(n, _)| n.starts_with("--")) {
+                set_custom(&mut vars, name, value, parent_vars.as_slice());
+            }
+            style.vars = Rc::new(vars);
         }
         for (_, _, rule) in &matched {
             font_pass(&mut style, &rule.declarations);
@@ -1711,11 +1983,11 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
         font_pass(&mut style, &inline);
         for (_, _, rule) in &matched {
             for (name, value) in rule.declarations.iter().filter(|(n, _)| n != "font-size") {
-                apply(&mut style, name, value, parent_font, viewport_w);
+                apply_declaration(&mut style, name, value, parent_font, viewport_w);
             }
         }
         for (name, value) in inline.iter().filter(|(n, _)| n != "font-size") {
-            apply(&mut style, name, value, parent_font, viewport_w);
+            apply_declaration(&mut style, name, value, parent_font, viewport_w);
         }
         // Presentational attributes.
         if doc.tag(index_node) == Some("font") {
@@ -1873,6 +2145,123 @@ mod tests {
         assert_eq!(radial.gradient.expect("radial").kind, GradientKind::Radial);
         let shorthand = style_of("<div>x</div>", "div { flex:1 }", "div");
         assert_eq!((shorthand.grow, shorthand.shrink, shorthand.basis), (1.0, 1.0, Len::Px(0.0)));
+    }
+
+    fn style_named(source: &str, css: &str, id: &str) -> Style {
+        let doc = parse(source);
+        let sheet = parse_stylesheet(css, 800.0);
+        let styles = compute_styles(&doc, &[sheet], 800.0);
+        styles[(0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some(id)).expect("id")].clone()
+    }
+
+    #[test]
+    fn custom_properties_cascade_inherit_and_resolve() {
+        let css = ":root { --fg:#123456; --r:12px; --space:7px } \
+                   body { color:var(--fg); margin-left:var(--space) } \
+                   #p { --fg:#abcdef; --r:20px; color:var(--fg); border-radius:var(--r) } \
+                   #c { color:var(--fg); border-radius:var(--r); width:var(--w, 90px) }";
+        let source = "<html><body><div id=p><span id=c>x</span></div></body></html>";
+        let body = style_named(source, css, "p");
+        assert_eq!(body.color, Color::hex(0xabcdef));
+        assert_eq!(body.radius, [20.0; 4]);
+        let child = style_named(source, css, "c");
+        assert_eq!(child.color, Color::hex(0xabcdef), "custom property inherits through the parent");
+        assert_eq!(child.radius, [20.0; 4]);
+        assert_eq!(child.width, Len::Px(90.0));
+
+        let doc = parse("<html><body><p id=b>x</p></body></html>");
+        let sheet = parse_stylesheet(&css, 800.0);
+        let styles = compute_styles(&doc, &[sheet], 800.0);
+        let b = doc.find_tag("p").expect("p");
+        assert_eq!(styles[b].color, Color::hex(0x123456), ":root inherits to descendants");
+    }
+
+    #[test]
+    fn custom_property_cascade_obeys_specificity_and_order() {
+        let source = "<p id=i class=x>x</p>";
+        let s = style_named(
+            source,
+            "p { --c:#111111; color:var(--c) } .x { --c:#222222 } #i { --c:#333333 }",
+            "i",
+        );
+        assert_eq!(s.color, Color::hex(0x333333));
+        let later = style_named("<p id=y class=x>x</p>", "p { --c:#111111 } p { --c:#444444 } p { color:var(--c) }", "y");
+        assert_eq!(later.color, Color::hex(0x444444), "a later rule wins at equal specificity");
+    }
+
+    #[test]
+    fn custom_property_fallbacks_are_recursive_and_typed() {
+        let s = style_named(
+            "<html><body><div id=d>x</div></body></html>",
+            ":root { --good:#abcdef } div { color:var(--missing, var(--good, #000000)); width:var(--absent, 42px); border-radius:var(--r, 7px); background:var(--bg, #102030) }",
+            "d",
+        );
+        assert_eq!(s.color, Color::hex(0xabcdef));
+        assert_eq!(s.width, Len::Px(42.0));
+        assert_eq!(s.radius, [7.0; 4]);
+        assert_eq!(s.background, Some(Color::hex(0x102030)));
+        let comma = style_named(
+            "<html><body><div id=d>x</div></body></html>",
+            "div { background-color:var(--missing, rgba(1, 2, 3, 0.5)) }",
+            "d",
+        );
+        assert_eq!(comma.background, Some(Color::rgba(1, 2, 3, 127)));
+    }
+
+    #[test]
+    fn custom_property_cycles_and_invalid_values_drop_the_declaration() {
+        let s = style_named(
+            "<div id=d>x</div>",
+            "div { --a:var(--b); --b:var(--a); --x:initial; width:55px; width:var(--missing); color:var(--a); background:var(--a, #112233); border-radius:var(--x, 9px) }",
+            "d",
+        );
+        assert_eq!(s.width, Len::Px(55.0), "invalid var() leaves the earlier cascade winner");
+        assert_eq!(s.color, Color::hex(0x000000), "an unresolvable cycle drops color");
+        assert_eq!(s.background, Some(Color::hex(0x112233)), "a fallback breaks a cycle");
+        assert_eq!(s.radius, [9.0; 4], "initial is a guaranteed-invalid custom property");
+        let invalid = style_named(
+            "<div id=d>x</div>",
+            "div { color:red; color:var(--missing); width:44px; width:var(--missing, 12px) }",
+            "d",
+        );
+        assert_eq!(invalid.color, Color::hex(0xff0000));
+        assert_eq!(invalid.width, Len::Px(12.0));
+
+        let unset = style_named(
+            "<html><body style='--u:#00ff00'><div id=d style='--u:unset;color:var(--u)'>x</div></body></html>",
+            "",
+            "d",
+        );
+        assert_eq!(unset.color, Color::hex(0x00ff00), "unset restores the inherited custom property");
+        let inherit = style_named(
+            "<html><body style='--u:#00ff00'><div id=d style='--u:inherit;color:var(--u)'>x</div></body></html>",
+            "",
+            "d",
+        );
+        assert_eq!(inherit.color, Color::hex(0x00ff00), "inherit keeps the parent custom property");
+        let initial_override = style_named(
+            "<html><body style='--u:#00ff00'><div id=d style='--u:initial;color:var(--u,#123456)'>x</div></body></html>",
+            "",
+            "d",
+        );
+        assert_eq!(initial_override.color, Color::hex(0x123456), "initial overrides inheritance instead of reviving it");
+    }
+
+    #[test]
+    fn custom_properties_feed_gradient_radius_shadow_and_opacity() {
+        let s = style_named(
+            "<html><body><div id=d>x</div></body></html>",
+            ":root { --a:#ff0000; --b:#0000ff; --r:9px; --blur:3px; --shadow:#010203; --o:.4 } \
+             div { background:linear-gradient(90deg, var(--a), var(--b)); border-radius:var(--r); box-shadow:2px 3px var(--blur) var(--shadow); opacity:var(--o) }",
+            "d",
+        );
+        let gradient = s.gradient.expect("gradient");
+        assert_eq!(gradient.stops, alloc::vec![(0.0, Color::hex(0xff0000)), (1.0, Color::hex(0x0000ff))]);
+        assert_eq!(s.radius, [9.0; 4]);
+        let shadow = s.shadow.expect("shadow");
+        assert_eq!((shadow.dx, shadow.dy, shadow.blur), (2.0, 3.0, 3.0));
+        assert_eq!(shadow.color, Color::hex(0x010203));
+        assert!((s.opacity - 0.4).abs() < 0.001);
     }
 
     #[test]

@@ -2669,4 +2669,32 @@ mod hostile_input_tests {
         let pink = pixel(opacity.x + 30, opacity.y + 10);
         assert!(pink.r() > 240 && pink.g() > 100 && pink.g() < 160 && pink.b() > 100, "opacity blends to pink: {pink:?}");
     }
+
+    fn render_page(source: &str) -> Surface {
+        let doc = html::parse(source);
+        let sheets: Vec<Vec<css::Rule>> = doc.style_sheets().iter().map(|text| css::parse_stylesheet(text, 240.0)).collect();
+        let styles = css::compute_styles(&doc, &sheets, 240.0);
+        let page = layout::layout(&doc, &styles, 240, 160);
+        let mut surface = Surface::filled(240, 160, Color::WHITE);
+        let tab = Tab::new();
+        paint_items(&mut surface.canvas(), &page.items, &tab, &Theme::default(), 0, 0, 0);
+        surface
+    }
+
+    #[test]
+    fn var_driven_paint_is_pixel_identical_to_literal_values() {
+        let literal = "<html><body style='margin:0'>\
+            <div style='width:90px;height:50px;background:linear-gradient(90deg,#ff0000,#0000ff);border-radius:15px;box-shadow:12px 10px 6px #000000;opacity:.75;color:#123456'>\
+            <span style='color:#123456'>Var</span></div></body></html>";
+        let variables = "<html><body style='margin:0;--a:#ff0000;--b:#0000ff;--r:15px;--blur:6px;--shadow:#000000;--o:.75;--fg:#123456'>\
+            <div style='width:90px;height:50px;background:linear-gradient(90deg,var(--a),var(--b));border-radius:var(--r);box-shadow:12px 10px var(--blur) var(--shadow);opacity:var(--o);color:var(--fg)'>\
+            <span style='color:var(--fg)'>Var</span></div></body></html>";
+        let a = render_page(literal);
+        let b = render_page(variables);
+        for y in 0..160 {
+            for x in 0..240 {
+                assert_eq!(a.get(x, y), b.get(x, y), "var() pixel differs at {x},{y}");
+            }
+        }
+    }
 }

@@ -72,7 +72,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | DNS resolution, `/etc/resolv.conf`-style configuration | VERIFIED | no IPv6, no DHCP client renewal logic beyond boot lease | P2 | `cargo xtask dnstest` |
 | AF_UNIX sockets, `socketpair`, `connect`/`accept`/EOF | VERIFIED | no `SCM_CREDENTIALS`; ids are per-boot | — | `unixsockettest`, `fdpass` |
 | `sendmsg`/`recvmsg` with `SCM_RIGHTS` | VERIFIED | receiver policy checked since TIG-SEC-057 | — | `cargo xtask firefox-foundation` |
-| TLS/HTTPS in Tiger Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (82 checks) |
+| TLS/HTTPS in Tiger Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (88 checks) |
 | IPv6, DHCP renew, connection retry policy | MISSING | — | P3 | — |
 
 ## 5. POSIX / libc / runtime
@@ -128,7 +128,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | TigerPKG `.tapp`: install/upgrade/uninstall, transactional recovery, Tiger Apps window | VERIFIED | no package signatures, no per-app capabilities, no icons in packages | P2 | `cargo xtask apps` (53/53) |
 | SDK: `new-app`, `app-build`, `app-package`, `app-run`, native external build | VERIFIED | no on-device installer | P3 | `cargo xtask apps`, `cargo xtask native --run` |
 | TigerWin PE/Windows API subset | PARTIAL | GDI text/rect/brush/select, window/PE loading fixture; no general Win32 | P3 | TIGERWIN_COMPATIBILITY.md, `c-tigerwin` |
-| Tiger Browser (own engine): HTML/CSS, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, forms, cookies, tabs, bookmarks, HTTPS, PNG images | VERIFIED | no JavaScript, CSS variables/animations or web fonts; PNG only; no POST guest test; 2D transforms only; one radius per box and one outer shadow | P2 | `cargo xtask browser` (82/82, including the advanced framebuffer fixture and two live kerncode.art probes); host 104/104 |
+| Tiger Browser (own engine): HTML/CSS, custom properties and `var()`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, forms, cookies, tabs, bookmarks, HTTPS, PNG images | VERIFIED | no JavaScript, animations or web fonts; PNG only; no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property` or animation of custom properties | P2 | `cargo xtask browser` (88/88, including the advanced and custom-property framebuffer fixtures and two live kerncode.art probes); host 111/111 |
 | Firefox/Gecko, Chromium, any browser engine | BLOCKED | disk-space and porting prerequisites documented | — | BROWSER_PORT.md |
 | SpiderMonkey shell, NSPR, NSS freebl/softoken/cert DB, TLS 1.2 fixture | VERIFIED (validation images) | not in the product image; no public trust store, no TLS 1.3, no Gecko | P4 | `cargo xtask js`, `nss`, `nsstls` |
 | TigerMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask tigermc` |
@@ -307,11 +307,44 @@ product module grew to 2762 KiB; the development kernel now uses fat LTO
 passes **7/7**, and `MODULE_BUDGET_KIB` is 2762 (no headroom).
 
 The remaining blocker is recorded rather than claimed away: the reference site
-also needs JavaScript (one external `script.js`), web fonts, CSS custom
-properties and opacity/transform animations, and its HTTPS name is invalid.
-None of that is bypassed.
-[BROWSER.md](BROWSER.md) tracks the remaining image formats and the
-JavaScript/DOM work.
+also needs JavaScript (one external `script.js`), web fonts, opacity/transform
+animations and `background-clip:text`; custom properties were missing at this
+phase and were added in Phase 50 below. Its HTTPS name is invalid, and none of
+that is bypassed. [BROWSER.md](BROWSER.md) tracks the remaining image formats
+and the JavaScript/DOM work.
+
+### Tiger Browser CSS custom properties and var() (26 November 2026)
+
+`--name` declarations now participate in the real cascade on `:root`, elements
+and matching rules, inherit through nested elements, and are resolved with
+recursive `var()` substitution before the existing layout and paint consumers.
+The comma fallback is supported, including nested `var()` in the fallback;
+cycles, depth/size overruns and an `initial` value are guaranteed-invalid, so a
+declaration without a fallback is dropped at computed-value time instead of
+producing junk. Property lookup is ordinary specificity and source order, and
+values reach the same length, colour, gradient, radius, shadow and opacity paths
+as literal values.
+
+Host coverage: **111/111** browser tests and **108/108** gfx tests, including a
+framebuffer comparison that asserts every pixel of a var-driven gradient, radius,
+shadow, opacity and text page equals its literal equivalent, plus a layout test
+for inherited var-driven width, height and margin. Guest coverage: the new
+`/vars.html` fixture asserts `:root` inheritance, nested inheritance, fallback,
+cycle/`initial`, var-driven gradient endpoints and clipped corner, shadow body
+and soft edge, and var-resolved z-index paint order. The full gate is **88
+checks, 0 failed, exit 0** (`build/browser-vars.log`, run 23).
+
+`kerncode.art` over HTTP now settles at **422 display items / height 10,088 px**
+(`style_ms=26 layout_ms=15`) versus 319 items before `var()`, and 98.6% of the
+content viewport's pixels changed. The site's `#0d1117` background covers
+513,366 pixels; `#58a6ff` accents, `#8b949e` navigation text, `#f0f6fc` text and
+`#30363d` borders now appear where the old render was white. The hero remains
+invisible because `.fade-in` starts at `opacity:0` and needs an animation with
+`forwards` fill; `background-clip:text`, JavaScript reveals, SVG icons and web
+fonts are still absent. HTTPS remains refused for the site's wrong-name
+certificate. The packed module is 2,765 KiB (boot ELF 3,069 KiB, payload 5,834
+KiB); `cargo xtask bootlimit --tcg` passes **7/7** and `MODULE_BUDGET_KIB` is
+2,765 with zero headroom.
 
 ## 11. Open work queue (priority order)
 
@@ -332,5 +365,5 @@ JavaScript/DOM work.
 8. **Package signatures** and a per-app capability model.
 9. **`pselect`/`alarm`**, `madvise` remainder, dynamic TLS libraries.
 10. **Tiger Browser JavaScript and DOM**: embed the genuine guest-verified
-    SpiderMonkey (`cargo xtask js`) behind a real DOM binding; then JPEG/WebP,
-    CSS positioning/transforms and the rest of the modern web surface.
+    SpiderMonkey (`cargo xtask js`) behind a real DOM binding; then animations,
+    web fonts, JPEG/WebP/SVG and the rest of the modern web surface.

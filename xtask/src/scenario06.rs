@@ -87,6 +87,42 @@ fn advanced_page() -> String {
     )
 }
 
+/// Custom-property fixture. Every displayed value below comes through a
+/// `var()` reference; the assertions sample the resulting framebuffer pixels
+/// and the browser's own probe geometry, so stringly-ignored properties fail.
+fn vars_page() -> String {
+    String::from(
+        "<html><head><title>CSS Variables</title><style>\
+         :root{--root-bg:#123456;--grad-a:#ff0000;--grad-b:#0000ff;--radius:22px;--blur:8px;--shadow:#000000}\
+         body{margin:0;padding-left:40px;background:#ffffff;font-family:sans-serif}\
+         .outer{--tile:#00aa00;--cycle-a:var(--cycle-b);--cycle-b:var(--cycle-a)}\
+         #vroot{width:50px;height:20px;background:var(--root-bg)}\
+         #vinherit{width:60px;height:20px;background:var(--tile)}\
+         #vfallback{width:var(--absent-w,60px);height:20px;background:var(--absent-color,#ff8800)}\
+         #vnested{width:70px;height:20px;background:var(--absent,var(--tile,#000000))}\
+         #vgrad{width:120px;height:40px;background:linear-gradient(90deg,var(--grad-a),var(--grad-b));border-radius:var(--radius)}\
+         #vshadow{width:50px;height:30px;background:#00ff00;box-shadow:20px 15px var(--blur) var(--shadow)}\
+         #vcycle{width:40px;height:20px;background:var(--cycle-a,#44ccff)}\
+         #vinitial{width:40px;height:20px;--gone:initial;background:var(--gone,#abcdef)}\
+         .stack{position:relative;width:90px;height:30px}\
+         #vblue{position:absolute;left:0;top:0;width:90px;height:30px;background:var(--z-blue);z-index:1}\
+         #vpink{position:absolute;left:20px;top:0;width:70px;height:30px;background:var(--z-pink);z-index:2}\
+         </style></head><body>\
+         <div class=outer>\
+           <div id=vroot data-probe=vroot></div>\
+           <div id=vinherit data-probe=vinherit></div>\
+           <div id=vgrad data-probe=vgrad></div>\
+           <div id=vfallback data-probe=vfallback></div>\
+           <div id=vnested data-probe=vnested></div>\
+           <div id=vshadow data-probe=vshadow></div>\
+           <div id=vcycle data-probe=vcycle></div>\
+           <div id=vinitial data-probe=vinitial></div>\
+         </div>\
+         <div class=stack style='--z-blue:#0000ff;--z-pink:#ff00ff'><div id=vblue></div><div id=vpink data-probe=vpink></div></div>\
+         </body></html>",
+    )
+}
+
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
     if path == "/quadrants.png" {
         return (200, "image/png", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.png").to_vec());
@@ -122,6 +158,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
             page("Image Page", "<h1>Image</h1><p>Below is a 64 by 48 PNG with four coloured quadrants.</p><img src=\"/quadrants.png\" alt=\"four quadrants\">"),
         ),
         "/advanced.html" => (200, "text/html", vec![], advanced_page()),
+        "/vars.html" => (200, "text/html", vec![], vars_page()),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
             (200, "text/html", vec![], page("Search results", &format!("<h1>Results</h1><p>You searched for: {query}</p>")))
@@ -567,6 +604,62 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         "fixed green box is painted over the scrolled page",
         hit(fixed.0 + 12, fixed.1 + 12, [0x4c, 0xaf, 0x50], 12, 6),
         format!("fixed={fixed:?}"),
+    );
+
+    // 4d. CSS custom properties and var(): root/inherited values, fallback,
+    // cycles and initial must all reach real layout and paint.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/vars.html"), "title=\"CSS Variables\"", "the custom-property fixture loads")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let vars_shot = d.shot("b04d-css-variables")?;
+    let (vx, vy) = page_origin(d, window)?;
+    let vlog = d.guest.log();
+    let vgeo = |name: &str| probe_from_log(&vlog, mark, name).unwrap_or_else(|| panic!("missing vars probe {name}"));
+    let vhit = |x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+        let sx = (vx + x).max(0) as usize;
+        let sy = (vy + y).max(0) as usize;
+        let r = radius.max(1) as usize;
+        vars_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    let (vroot, vinherit, vfallback, vnested) = (vgeo("vroot"), vgeo("vinherit"), vgeo("vfallback"), vgeo("vnested"));
+    d.report.check(
+        "custom properties inherit from :root and nested elements, with typed fallback",
+        vfallback.2 == 60
+            && vhit(vroot.0 + 25, vroot.1 + 10, [0x12, 0x34, 0x56], 8, 4)
+            && vhit(vinherit.0 + 30, vinherit.1 + 10, [0x00, 0xaa, 0x00], 8, 4)
+            && vhit(vfallback.0 + 30, vfallback.1 + 10, [0xff, 0x88, 0x00], 8, 4)
+            && vhit(vnested.0 + 30, vnested.1 + 10, [0x00, 0xaa, 0x00], 8, 4),
+        format!("vroot={vroot:?} vinherit={vinherit:?} vfallback={vfallback:?} vnested={vnested:?}"),
+    );
+    let vgrad = vgeo("vgrad");
+    d.report.check(
+        "var() colors feed a real gradient and var() radius clips its corner",
+        vgrad.2 == 120
+            && vhit(vgrad.0 + 4, vgrad.1 + 20, [0xff, 0x00, 0x00], 14, 3)
+            && vhit(vgrad.0 + 116, vgrad.1 + 20, [0x00, 0x00, 0xff], 14, 3)
+            && !vhit(vgrad.0 + 1, vgrad.1 + 1, [0xff, 0x00, 0x00], 20, 2),
+        format!("vgrad={vgrad:?}"),
+    );
+    let vshadow = vgeo("vshadow");
+    d.report.check(
+        "var() blur and color produce the same soft shadow pixels",
+        vhit(vshadow.0 + 55, vshadow.1 + 20, [0x00, 0x00, 0x00], 12, 5)
+            && vhit(vshadow.0 + 72, vshadow.1 + 20, [0x5a, 0x5a, 0x5a], 50, 5),
+        format!("vshadow={vshadow:?}"),
+    );
+    let (vcycle, vinitial) = (vgeo("vcycle"), vgeo("vinitial"));
+    d.report.check(
+        "cycle and initial custom properties resolve through fallback, not garbage",
+        vhit(vcycle.0 + 20, vcycle.1 + 10, [0x44, 0xcc, 0xff], 8, 4)
+            && vhit(vinitial.0 + 20, vinitial.1 + 10, [0xab, 0xcd, 0xef], 8, 4),
+        format!("vcycle={vcycle:?} vinitial={vinitial:?}"),
+    );
+    let vpink = vgeo("vpink");
+    d.report.check(
+        "var()-resolved z-index keeps paint order",
+        vhit(vpink.0 + 5, vpink.1 + 15, [0xff, 0x00, 0xff], 10, 5)
+            && vhit(vpink.0 - 15, vpink.1 + 15, [0x00, 0x00, 0xff], 10, 5),
+        format!("vpink={vpink:?}"),
     );
 
     // 5. Form submission from the keyboard.
