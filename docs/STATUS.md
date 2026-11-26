@@ -779,3 +779,27 @@ guest-verified separately (`cargo xtask js`) and is not yet embedded here.
 Details and residual limits: [BROWSER.md](BROWSER.md),
 [FEATURE_COMPLETENESS.md](FEATURE_COMPLETENESS.md),
 [BOOT_MEMORY.md](BOOT_MEMORY.md).
+
+## Tiger Browser modern CSS layout and paint (26 November 2026)
+
+The custom engine now has real implementations of the layout and paint features
+that previously collapsed advanced pages. Each is exercised on the host and in
+the Ring 3 guest, with framebuffer samples rather than a screenshot review.
+
+| Item | Result |
+| --- | --- |
+| Host tests | `cargo test -p tiger-gfx --lib` **108/108**; `cargo test -p tiger-client-apps --lib` **104/104**, including new CSS/layout/browser-paint assertions |
+| Guest browser acceptance | **82 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-final.log`, run 22) |
+| Flex wrapping | Two wrapped lines are asserted at y=0/y=40 with 100 px items; `align-content:space-between` moves the second line; grow/shrink/basis are per line |
+| Position and stacking | The fixture asserts parent-relative absolute `(70,100)`, relative `(55,90)`, a fixed bottom-right box painted inside the viewport, and z-index paint order |
+| Transforms | A 45-degree rotation paints all four quadrants (`#ff00aa`, `#00ffaa`, `#00aaff`, `#ffaa00`), and translate+scale moves the brown box to the asserted painted position |
+| Paint | Linear and radial gradient pixels, a clipped radius corner with a solid centre, shadow body and soft edge, 50% opacity over white, and z-order are all asserted |
+| `kerncode.art` HTTPS | Still refused: `the site's certificate is not valid for this address`; certificate validation is unchanged |
+| `kerncode.art` HTTP | Initial `loaded` layout remains 2,174 nodes / 711 items / height 8,527; after the external stylesheet settles it is **319 items / height 10,088** (`css_ms=0 style_ms=19 layout_ms=13`). The nav is fixed and geometry changes, but CSS variables, animations, web fonts and JavaScript reveals are missing, so the page remains visibly incomplete |
+| 128 MiB product boot contract | `MODULE_BUDGET_KIB` = **2762** (packed module 2762 KiB). The development kernel now uses fat LTO (boot ELF 3,302 → 3,069 KiB, payload 5,831 KiB); `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-final.log`) |
+| Still missing | JavaScript/DOM, CSS custom properties and animations, web fonts, JPEG/GIF/WebP/SVG, media, canvas/WebGL, HTTP/2; `position:sticky`, floats, independent per-corner radii and multiple/inset shadows |
+
+This is still Tiger Browser's own engine, not Gecko. SpiderMonkey remains a
+separate guest-verified shell and is not embedded here. Details:
+[BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
+[BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md).

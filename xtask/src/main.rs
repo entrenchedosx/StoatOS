@@ -718,6 +718,14 @@ pub fn build_kernel(release: bool, features: &[&str]) -> Result<PathBuf> {
     if release {
         cmd.arg("--release");
     }
+    // The development profile builds an optimised kernel, and the product's
+    // 128 MiB boot budget is tight enough that the browser's modern CSS code
+    // no longer fits beside the un-LTO'd kernel image. Fat LTO reclaims that
+    // headroom (and improves the software-rendering path); it is the same
+    // optimisation the release profile already applies.
+    if !release {
+        cmd.env("CARGO_PROFILE_DEV_LTO", "fat");
+    }
     if !features.is_empty() {
         cmd.arg("--features").arg(features.join(","));
     }
@@ -1113,7 +1121,18 @@ pub fn build_installer_images_full(
 /// at 128 MiB, the damaged-member product image reaches the desktop, and the
 /// 7600 KiB control still fails in Limine at 128 MiB. The budget is raised to
 /// the packed module's own size, again with no headroom.
-pub const MODULE_BUDGET_KIB: usize = 2720;
+///
+/// Phase 49 re-measured it after modern CSS layout and paint grew the browser:
+/// the packed module is 2762 KiB (tiger-browser.elf 1042 KiB packed). The
+/// un-LTO'd development kernel no longer fit beside it at 128 MiB (a padded
+/// 2761 KiB module stopped in Limine), so the development kernel now uses the
+/// same fat LTO as the release profile. Its boot ELF fell from 3302 to 3069
+/// KiB, the product payload is 5831 KiB, and `bootlimit` at a 2762 KiB budget
+/// passes 7/7: the padded module starts the kernel at 128 MiB, the
+/// damaged-member product image reaches the desktop, and the 7599 KiB control
+/// still stops in Limine. The budget follows the measured packed module, with
+/// no headroom.
+pub const MODULE_BUDGET_KIB: usize = 2762;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;
@@ -1161,6 +1180,11 @@ fn userspace_flags() -> String {
         "relocation-model=static",
         "-C",
         "code-model=small",
+        // Ask the linker to discard sections that no reachable code uses.
+        // This is a size guard for every static userspace binary; the packed
+        // browser itself did not shrink measurably in this pass.
+        "-C",
+        "link-arg=--gc-sections",
         // RustCrypto 0.10-era spellings.
         "--cfg",
         "aes_force_soft",

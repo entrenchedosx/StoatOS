@@ -55,6 +55,135 @@ pub enum Cross {
     End,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrap {
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignContent {
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+    Stretch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+}
+
+/// One CSS transform function. Percentages in translations resolve against the
+/// element's own border box when layout builds the matrix.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransformOp {
+    Translate(Len, Len),
+    Scale(f32, f32),
+    Rotate(f32),
+    Matrix(Affine),
+}
+
+/// A 2D affine matrix in the same order as CSS `matrix(a, b, c, d, e, f)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+}
+
+impl Affine {
+    pub const IDENTITY: Affine = Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+
+    pub fn translate(x: f32, y: f32) -> Self {
+        Affine { e: x, f: y, ..Affine::IDENTITY }
+    }
+
+    pub fn scale(x: f32, y: f32) -> Self {
+        Affine { a: x, d: y, ..Affine::IDENTITY }
+    }
+
+    pub fn rotate_deg(deg: f32) -> Self {
+        let (sin, cos) = (sin_deg(deg), sin_deg(deg + 90.0));
+        Affine { a: cos, b: sin, c: -sin, d: cos, e: 0.0, f: 0.0 }
+    }
+
+    /// Composition: `self.then(other)` applies `other` first, then `self`.
+    pub fn then(self, other: Affine) -> Self {
+        Affine {
+            a: self.a * other.a + self.c * other.b,
+            b: self.b * other.a + self.d * other.b,
+            c: self.a * other.c + self.c * other.d,
+            d: self.b * other.c + self.d * other.d,
+            e: self.a * other.e + self.c * other.f + self.e,
+            f: self.b * other.e + self.d * other.f + self.f,
+        }
+    }
+
+    pub fn apply(self, x: f32, y: f32) -> (f32, f32) {
+        (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
+    }
+
+    pub fn is_identity(self) -> bool {
+        (self.a - 1.0).abs() < 0.0001
+            && self.b.abs() < 0.0001
+            && self.c.abs() < 0.0001
+            && (self.d - 1.0).abs() < 0.0001
+            && self.e.abs() < 0.0001
+            && self.f.abs() < 0.0001
+    }
+}
+
+/// libm-free sine for CSS angles, range-reduced Taylor series. The browser is
+/// freestanding and does not link a floating-point math library.
+fn sin_deg(mut deg: f32) -> f32 {
+    while deg > 180.0 {
+        deg -= 360.0;
+    }
+    while deg < -180.0 {
+        deg += 360.0;
+    }
+    if deg > 90.0 {
+        deg = 180.0 - deg;
+    } else if deg < -90.0 {
+        deg = -180.0 - deg;
+    }
+    let x = deg * core::f32::consts::PI / 180.0;
+    let x2 = x * x;
+    x * (1.0 - x2 / 6.0 + x2 * x2 / 120.0 - x2 * x2 * x2 / 5040.0 + x2 * x2 * x2 * x2 / 362880.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientKind {
+    Linear { angle_deg: f32 },
+    Radial,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    pub kind: GradientKind,
+    /// Sorted `(offset, colour)` stops with offsets in 0..1.
+    pub stops: Vec<(f32, Color)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub dx: f32,
+    pub dy: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Color,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Track {
     Px(f32),
@@ -89,6 +218,10 @@ pub struct Style {
     pub nowrap: bool,
     pub column: bool,
     pub grow: f32,
+    pub shrink: f32,
+    pub basis: Len,
+    pub wrap: Wrap,
+    pub align_content: AlignContent,
     pub justify: Justify,
     pub cross: Cross,
     pub gap: f32,
@@ -97,7 +230,18 @@ pub struct Style {
     pub auto_columns: Option<f32>,
     pub list_none: bool,
     pub hidden: bool,
-    pub radius: f32,
+    /// Top-left, top-right, bottom-right, bottom-left.
+    pub radius: [f32; 4],
+    pub position: Position,
+    /// top, right, bottom, left
+    pub inset: [Len; 4],
+    pub z_index: i32,
+    pub opacity: f32,
+    pub transform: Vec<TransformOp>,
+    /// Horizontal and vertical transform origin.
+    pub transform_origin: [Len; 2],
+    pub gradient: Option<Gradient>,
+    pub shadow: Option<Shadow>,
 }
 
 impl Style {
@@ -126,6 +270,10 @@ impl Style {
             nowrap: false,
             column: false,
             grow: 0.0,
+            shrink: 1.0,
+            basis: Len::Auto,
+            wrap: Wrap::NoWrap,
+            align_content: AlignContent::Start,
             justify: Justify::Start,
             cross: Cross::Stretch,
             gap: 0.0,
@@ -133,8 +281,45 @@ impl Style {
             auto_columns: None,
             list_none: false,
             hidden: false,
-            radius: 0.0,
+            radius: [0.0; 4],
+            position: Position::Static,
+            inset: [Len::Auto; 4],
+            z_index: 0,
+            opacity: 1.0,
+            transform: Vec::new(),
+            transform_origin: [Len::Percent(50.0), Len::Percent(50.0)],
+            gradient: None,
+            shadow: None,
         }
+    }
+
+    fn resolve_len(len: Len, extent: f32) -> f32 {
+        match len {
+            Len::Px(p) => p,
+            Len::Percent(p) => extent * p / 100.0,
+            Len::Auto => 0.0,
+        }
+    }
+
+    /// The resolved transform matrix for a border box of `w` x `h`.
+    pub fn transform_affine(&self, w: f32, h: f32) -> Affine {
+        let mut matrix = Affine::IDENTITY;
+        for op in &self.transform {
+            let next = match *op {
+                TransformOp::Translate(x, y) => {
+                    Affine::translate(Style::resolve_len(x, w), Style::resolve_len(y, h))
+                }
+                TransformOp::Scale(x, y) => Affine::scale(x, y),
+                TransformOp::Rotate(deg) => Affine::rotate_deg(deg),
+                TransformOp::Matrix(matrix) => matrix,
+            };
+            matrix = matrix.then(next);
+        }
+        matrix
+    }
+
+    pub fn transform_origin_point(&self, w: f32, h: f32) -> (f32, f32) {
+        (Style::resolve_len(self.transform_origin[0], w), Style::resolve_len(self.transform_origin[1], h))
     }
 
     /// The style a child starts from: inherited properties kept, the rest reset.
@@ -711,6 +896,231 @@ pub fn parse_color(value: &str) -> Option<Option<Color>> {
     NAMED.iter().find(|(name, _)| *name == value).map(|(_, rgb)| Some(Color::hex(*rgb)))
 }
 
+/// Split on `separator` only at parenthesis depth zero, so colour functions and
+/// `minmax()` arguments survive. Used by gradients and shadows.
+fn split_top_level(value: &str, separator: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            ch if ch == separator && depth == 0 => {
+                out.push(value[start..index].trim());
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(value[start..].trim());
+    out.retain(|part| !part.is_empty());
+    out
+}
+
+fn color_and_rest(part: &str) -> Option<(&str, &str)> {
+    let part = part.trim();
+    if part.starts_with("rgb(") || part.starts_with("rgba(") {
+        let close = part.find(')')?;
+        return Some((&part[..=close], part[close + 1..].trim()));
+    }
+    match part.split_once(char::is_whitespace) {
+        Some((color, rest)) => Some((color, rest.trim())),
+        None => Some((part, "")),
+    }
+}
+
+fn stop_offset(text: &str) -> Option<f32> {
+    let text = text.trim();
+    if let Some(percent) = text.strip_suffix('%') {
+        return Some((percent.parse::<f32>().ok()? / 100.0).clamp(0.0, 1.0));
+    }
+    if text == "0" {
+        return Some(0.0);
+    }
+    None
+}
+
+/// Parses `linear-gradient()` and `radial-gradient()` into two or more stops.
+/// Colours may be hex, functional or named. Unsupported image layers return
+/// `None` rather than producing a fake fill.
+pub fn parse_gradient(value: &str, em: f32, vw: f32) -> Option<Gradient> {
+    let value = value.trim();
+    let lower = value.to_ascii_lowercase();
+    let (kind, open) = if lower.starts_with("linear-gradient(") {
+        (GradientKind::Linear { angle_deg: 180.0 }, "linear-gradient(".len())
+    } else if lower.starts_with("radial-gradient(") {
+        (GradientKind::Radial, "radial-gradient(".len())
+    } else {
+        let at = lower.find("linear-gradient(")?;
+        let start = at + "linear-gradient(".len();
+        let close = value[start..].find(')')? + start;
+        return parse_gradient(&value[at..=close], em, vw);
+    };
+    let close = value.rfind(')').filter(|&end| end >= open)?;
+    let parts = split_top_level(&value[open..close], ',');
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut kind = kind;
+    let mut first_stop = 0usize;
+    let prelude = parts[0].trim();
+    if parse_color(prelude).is_none() {
+        first_stop = 1;
+        let prelude = prelude.to_ascii_lowercase();
+        if prelude.starts_with("to ") {
+            let angle = match prelude.as_str() {
+                "to top" => 0.0,
+                "to right" => 90.0,
+                "to bottom" => 180.0,
+                "to left" => 270.0,
+                "to top right" | "to right top" => 45.0,
+                "to bottom right" | "to right bottom" => 135.0,
+                "to bottom left" | "to left bottom" => 225.0,
+                "to top left" | "to left top" => 315.0,
+                _ => 180.0,
+            };
+            kind = GradientKind::Linear { angle_deg: angle };
+        } else if let Some(angle) = prelude.strip_suffix("deg") {
+            if let Ok(angle) = angle.trim().parse::<f32>() {
+                kind = GradientKind::Linear { angle_deg: angle };
+            }
+        } else if prelude.starts_with("circle") || prelude.starts_with("ellipse") || prelude.contains(" at ") {
+            kind = GradientKind::Radial;
+        } else if parse_color(parts[0].split_whitespace().next().unwrap_or("")).is_none() {
+            // A bare angle without a unit is invalid CSS; keep the default.
+            let _ = em;
+            let _ = vw;
+        }
+    }
+    let mut raw: Vec<(Option<f32>, Color)> = Vec::new();
+    for part in parts.iter().skip(first_stop) {
+        let (color_text, rest) = color_and_rest(part)?;
+        let color = parse_color(color_text)??;
+        raw.push((stop_offset(rest), color));
+    }
+    if raw.len() < 2 {
+        return None;
+    }
+    if raw[0].0.is_none() {
+        raw[0].0 = Some(0.0);
+    }
+    let last = raw.len() - 1;
+    if raw[last].0.is_none() {
+        raw[last].0 = Some(1.0);
+    }
+    let mut at = 0;
+    while at < raw.len() {
+        if raw[at].0.is_some() {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < raw.len() && raw[at].0.is_none() {
+            at += 1;
+        }
+        let left = raw[start.saturating_sub(1)].0.unwrap_or(0.0);
+        let right = raw[at.min(raw.len() - 1)].0.unwrap_or(1.0);
+        let span = (at - start + 1) as f32;
+        for (offset, entry) in raw[start..at].iter_mut().enumerate() {
+            entry.0 = Some(left + (right - left) * (offset + 1) as f32 / span);
+        }
+    }
+    let mut stops: Vec<(f32, Color)> = raw.into_iter().map(|(offset, color)| (offset.unwrap_or(0.0), color)).collect();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(Gradient { kind, stops })
+}
+
+fn parse_transform(value: &str, em: f32, vw: f32) -> Vec<TransformOp> {
+    let mut out = Vec::new();
+    let lower = value.to_ascii_lowercase();
+    let mut at = 0usize;
+    while let Some(open_rel) = lower[at..].find('(') {
+        let open = at + open_rel;
+        let name = lower[at..open].trim().trim_start_matches(|c| c == ';' || c == ' ');
+        let Some(close_rel) = lower[open..].find(')') else { break };
+        let close = open + close_rel;
+        let body = &value[open + 1..close];
+        let args: Vec<&str> = body.split([',', ' ']).filter(|part| !part.trim().is_empty()).collect();
+        let len = |text: &str| parse_length(text, em, 16.0, vw, 800.0).unwrap_or(Len::Auto);
+        match name {
+            "translate" => {
+                let x = len(args.first().copied().unwrap_or("0"));
+                let y = if args.len() > 1 { len(args[1]) } else { Len::Px(0.0) };
+                out.push(TransformOp::Translate(x, y));
+            }
+            "translatex" => out.push(TransformOp::Translate(len(args.first().copied().unwrap_or("0")), Len::Px(0.0))),
+            "translatey" => out.push(TransformOp::Translate(Len::Px(0.0), len(args.first().copied().unwrap_or("0")))),
+            "scale" => {
+                let x = args.first().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+                let y = args.get(1).and_then(|v| v.parse::<f32>().ok()).unwrap_or(x);
+                out.push(TransformOp::Scale(x, y));
+            }
+            "scalex" => out.push(TransformOp::Scale(args.first().and_then(|v| v.parse().ok()).unwrap_or(1.0), 1.0)),
+            "scaley" => out.push(TransformOp::Scale(1.0, args.first().and_then(|v| v.parse().ok()).unwrap_or(1.0))),
+            "rotate" => {
+                let angle = args.first().copied().unwrap_or("0").trim();
+                let deg = angle.strip_suffix("deg").and_then(|v| v.parse::<f32>().ok()).unwrap_or_else(|| {
+                    angle.strip_suffix("rad").and_then(|v| v.parse::<f32>().ok()).map(|r| r * 180.0 / core::f32::consts::PI).unwrap_or(0.0)
+                });
+                out.push(TransformOp::Rotate(deg));
+            }
+            "matrix" if args.len() >= 6 => {
+                let mut values = [0.0f32; 6];
+                for (slot, arg) in values.iter_mut().zip(args.iter()) {
+                    *slot = arg.parse().unwrap_or(0.0);
+                }
+                out.push(TransformOp::Matrix(Affine {
+                    a: values[0],
+                    b: values[1],
+                    c: values[2],
+                    d: values[3],
+                    e: values[4],
+                    f: values[5],
+                }));
+            }
+            _ => {}
+        }
+        at = close + 1;
+    }
+    out
+}
+
+fn parse_shadow(value: &str, em: f32, vw: f32) -> Option<Shadow> {
+    if value.trim() == "none" {
+        return None;
+    }
+    let first = split_top_level(value, ',').first().copied()?;
+    let lower = first.to_ascii_lowercase();
+    let color = if let Some(start) = lower.find("rgb") {
+        let close = first[start..].find(')')? + start;
+        parse_color(&first[start..=close])??
+    } else {
+        first
+            .split_whitespace()
+            .filter_map(parse_color)
+            .next_back()
+            .flatten()
+            .unwrap_or(Color::rgba(0, 0, 0, 85))
+    };
+    let mut lengths = Vec::new();
+    for token in first.split_whitespace() {
+        if let Some(Len::Px(px)) = parse_length(token, em, 16.0, vw, 800.0) {
+            lengths.push(px);
+        }
+    }
+    if lengths.len() < 2 {
+        return None;
+    }
+    Some(Shadow {
+        dx: lengths[0],
+        dy: lengths[1],
+        blur: lengths.get(2).copied().unwrap_or(0.0).max(0.0),
+        spread: lengths.get(3).copied().unwrap_or(0.0),
+        color,
+    })
+}
+
 fn parse_tracks(value: &str, em: f32, vw: f32, nesting: u32) -> (Vec<Track>, Option<f32>) {
     if nesting > MAX_TRACK_DEPTH {
         return (Vec::new(), None);
@@ -834,11 +1244,20 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             }
         }
         "background" => {
-            // Only a colour is drawn; gradients and images are skipped.
-            for token in value.split_whitespace() {
-                if let Some(color) = parse_color(token) {
-                    style.background = color;
+            if let Some(gradient) = parse_gradient(value, em, vw) {
+                style.background = gradient.stops.first().map(|(_, color)| *color);
+                style.gradient = Some(gradient);
+            } else {
+                for token in value.split_whitespace() {
+                    if let Some(color) = parse_color(token) {
+                        style.background = color;
+                    }
                 }
+            }
+        }
+        "background-image" => {
+            if let Some(gradient) = parse_gradient(value, em, vw) {
+                style.gradient = Some(gradient);
             }
         }
         "font-size" => {
@@ -938,9 +1357,15 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             }
         }
         "border-radius" => {
-            if let Some(p) = px(value.split_whitespace().next().unwrap_or("")) {
-                style.radius = p;
-            }
+            let horizontal = value.split('/').next().unwrap_or(value);
+            let values: Vec<f32> = horizontal.split_whitespace().filter_map(|v| px(v)).collect();
+            style.radius = match values.as_slice() {
+                [a] => [*a; 4],
+                [a, b] => [*a, *b, *a, *b],
+                [a, b, c] => [*a, *b, *c, *b],
+                [a, b, c, d, ..] => [*a, *b, *c, *d],
+                _ => style.radius,
+            };
         }
         "width" => style.width = len(value).unwrap_or(Len::Auto),
         "min-width" => style.min_width = len(value).unwrap_or(Len::Auto),
@@ -962,12 +1387,46 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
         }
         "flex-direction" => style.column = value.starts_with("column"),
         "flex-grow" => style.grow = value.parse().unwrap_or(0.0),
+        "flex-shrink" => style.shrink = value.parse().unwrap_or(1.0),
+        "flex-basis" => style.basis = len(value).unwrap_or(Len::Auto),
+        "flex-wrap" => {
+            style.wrap = match value {
+                "wrap" => Wrap::Wrap,
+                "wrap-reverse" => Wrap::WrapReverse,
+                _ => Wrap::NoWrap,
+            }
+        }
         "flex" => {
-            style.grow = match value.split_whitespace().next() {
-                Some("auto") => 1.0,
-                Some("none") => 0.0,
-                Some(first) => first.parse().unwrap_or(0.0),
-                None => 0.0,
+            let parts: Vec<&str> = value.split_whitespace().collect();
+            match parts.as_slice() {
+                ["auto"] => {
+                    style.grow = 1.0;
+                    style.shrink = 1.0;
+                    style.basis = Len::Auto;
+                }
+                ["none"] => {
+                    style.grow = 0.0;
+                    style.shrink = 0.0;
+                    style.basis = Len::Auto;
+                }
+                _ => {
+                    if let Some(first) = parts.first() {
+                        style.grow = first.parse().unwrap_or(0.0);
+                    }
+                    if let Some(second) = parts.get(1) {
+                        if let Ok(shrink) = second.parse::<f32>() {
+                            style.shrink = shrink;
+                        }
+                    }
+                    if let Some(basis) = parts.iter().skip(1).find(|part| part.parse::<f32>().is_err()) {
+                        style.basis = len(basis).unwrap_or(Len::Auto);
+                    } else if let Some(third) = parts.get(2) {
+                        style.basis = len(third).unwrap_or(Len::Auto);
+                    } else if parts.len() == 1 {
+                        // `flex: 1` is `1 1 0%`, not `1 1 auto`.
+                        style.basis = Len::Px(0.0);
+                    }
+                }
             }
         }
         "justify-content" => {
@@ -987,6 +1446,16 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
                 _ => Cross::Stretch,
             }
         }
+        "align-content" => {
+            style.align_content = match value {
+                "center" => AlignContent::Center,
+                "flex-end" | "end" => AlignContent::End,
+                "space-between" => AlignContent::SpaceBetween,
+                "space-around" | "space-evenly" => AlignContent::SpaceAround,
+                "stretch" => AlignContent::Stretch,
+                _ => AlignContent::Start,
+            }
+        }
         "gap" | "grid-gap" | "column-gap" => {
             if let Some(p) = px(value.split_whitespace().last().unwrap_or("")) {
                 style.gap = p;
@@ -999,6 +1468,41 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
         }
         "list-style" | "list-style-type" => style.list_none = value.starts_with("none"),
         "visibility" => style.hidden = value == "hidden" || value == "collapse",
+        "position" => {
+            style.position = match value {
+                "relative" => Position::Relative,
+                "absolute" => Position::Absolute,
+                "fixed" => Position::Fixed,
+                _ => Position::Static,
+            }
+        }
+        "top" | "right" | "bottom" | "left" => {
+            let index = ["top", "right", "bottom", "left"].iter().position(|n| *n == name).unwrap_or(0);
+            style.inset[index] = len(value).unwrap_or(Len::Auto);
+        }
+        "inset" => {
+            let values: Vec<Len> = value.split_whitespace().filter_map(|v| len(v)).collect();
+            style.inset = match values.as_slice() {
+                [a] => [*a; 4],
+                [a, b] => [*a, *b, *a, *b],
+                [a, b, c] => [*a, *b, *c, *b],
+                [a, b, c, d, ..] => [*a, *b, *c, *d],
+                _ => style.inset,
+            };
+        }
+        "z-index" => style.z_index = value.parse().unwrap_or(0),
+        "opacity" => style.opacity = value.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
+        "transform" => style.transform = parse_transform(value, em, vw),
+        "transform-origin" => {
+            let parts: Vec<Len> = value.split_whitespace().filter_map(|v| parse_length(v, em, 16.0, vw, 800.0)).collect();
+            if let Some(first) = parts.first() {
+                style.transform_origin[0] = *first;
+            }
+            if let Some(second) = parts.get(1) {
+                style.transform_origin[1] = *second;
+            }
+        }
+        "box-shadow" => style.shadow = parse_shadow(value, em, vw),
         _ => {}
     }
 }
@@ -1339,6 +1843,36 @@ mod tests {
         // part budget, so hostile specificity cannot overflow or bloat the heap.
         let many_ids = format!("{}{{}}", "#a".repeat(70_000));
         assert!(parse_stylesheet(&many_ids, 800.0).is_empty());
+    }
+
+    #[test]
+    fn modern_layout_and_paint_declarations_parse() {
+        let s = style_of(
+            "<div>x</div>",
+            "div { display:flex; flex-wrap:wrap; align-content:space-between; flex:1 1 100px; position:relative; left:12px; top:7px; z-index:3; opacity:.5; border-radius:12px; box-shadow:8px 9px 4px #000; transform:translate(20px,10px) scale(2) rotate(45deg); transform-origin:10% 20%; background:linear-gradient(90deg,#ff0000,#0000ff) }",
+            "div",
+        );
+        assert_eq!(s.wrap, Wrap::Wrap);
+        assert_eq!(s.align_content, AlignContent::SpaceBetween);
+        assert_eq!(s.basis, Len::Px(100.0));
+        assert_eq!(s.position, Position::Relative);
+        assert_eq!(s.inset[3], Len::Px(12.0));
+        assert_eq!(s.inset[0], Len::Px(7.0));
+        assert_eq!(s.z_index, 3);
+        assert!((s.opacity - 0.5).abs() < 0.001);
+        assert_eq!(s.radius, [12.0; 4]);
+        let shadow = s.shadow.expect("shadow");
+        assert_eq!((shadow.dx, shadow.dy, shadow.blur), (8.0, 9.0, 4.0));
+        assert_eq!(s.transform.len(), 3);
+        let matrix = s.transform_affine(100.0, 50.0);
+        assert!((matrix.a - 1.414).abs() < 0.02 && matrix.b > 0.0, "rotate+scale matrix {matrix:?}");
+        let gradient = s.gradient.expect("gradient");
+        assert_eq!(gradient.kind, GradientKind::Linear { angle_deg: 90.0 });
+        assert_eq!(gradient.stops, alloc::vec![(0.0, Color::hex(0xff0000)), (1.0, Color::hex(0x0000ff))]);
+        let radial = style_of("<div>x</div>", "div { background: radial-gradient(circle, #ffff00, #000000) }", "div");
+        assert_eq!(radial.gradient.expect("radial").kind, GradientKind::Radial);
+        let shorthand = style_of("<div>x</div>", "div { flex:1 }", "div");
+        assert_eq!((shorthand.grow, shorthand.shrink, shorthand.basis), (1.0, 1.0, Len::Px(0.0)));
     }
 
     #[test]

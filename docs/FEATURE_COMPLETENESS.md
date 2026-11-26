@@ -72,7 +72,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | DNS resolution, `/etc/resolv.conf`-style configuration | VERIFIED | no IPv6, no DHCP client renewal logic beyond boot lease | P2 | `cargo xtask dnstest` |
 | AF_UNIX sockets, `socketpair`, `connect`/`accept`/EOF | VERIFIED | no `SCM_CREDENTIALS`; ids are per-boot | — | `unixsockettest`, `fdpass` |
 | `sendmsg`/`recvmsg` with `SCM_RIGHTS` | VERIFIED | receiver policy checked since TIG-SEC-057 | — | `cargo xtask firefox-foundation` |
-| TLS/HTTPS in Tiger Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (59 checks) |
+| TLS/HTTPS in Tiger Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (82 checks) |
 | IPv6, DHCP renew, connection retry policy | MISSING | — | P3 | — |
 
 ## 5. POSIX / libc / runtime
@@ -128,7 +128,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | TigerPKG `.tapp`: install/upgrade/uninstall, transactional recovery, Tiger Apps window | VERIFIED | no package signatures, no per-app capabilities, no icons in packages | P2 | `cargo xtask apps` (53/53) |
 | SDK: `new-app`, `app-build`, `app-package`, `app-run`, native external build | VERIFIED | no on-device installer | P3 | `cargo xtask apps`, `cargo xtask native --run` |
 | TigerWin PE/Windows API subset | PARTIAL | GDI text/rect/brush/select, window/PE loading fixture; no general Win32 | P3 | TIGERWIN_COMPATIBILITY.md, `c-tigerwin` |
-| Tiger Browser (own engine): HTML/CSS, forms, cookies, tabs, bookmarks, HTTPS, PNG images | VERIFIED | no JavaScript; PNG only (no JPEG/GIF/WebP/SVG/CSS backgrounds); no POST guest test | P2 | `cargo xtask browser` (65/65, including two live kerncode.art probes) |
+| Tiger Browser (own engine): HTML/CSS, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, forms, cookies, tabs, bookmarks, HTTPS, PNG images | VERIFIED | no JavaScript, CSS variables/animations or web fonts; PNG only; no POST guest test; 2D transforms only; one radius per box and one outer shadow | P2 | `cargo xtask browser` (82/82, including the advanced framebuffer fixture and two live kerncode.art probes); host 104/104 |
 | Firefox/Gecko, Chromium, any browser engine | BLOCKED | disk-space and porting prerequisites documented | — | BROWSER_PORT.md |
 | SpiderMonkey shell, NSPR, NSS freebl/softoken/cert DB, TLS 1.2 fixture | VERIFIED (validation images) | not in the product image; no public trust store, no TLS 1.3, no Gecko | P4 | `cargo xtask js`, `nss`, `nsstls` |
 | TigerMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask tigermc` |
@@ -298,17 +298,18 @@ all four colours are present in the screenshot, so a placeholder cannot pass.
 Two live probes were added for the mission's reference site: over HTTPS the
 guest reports `failed https://kerncode.art/: the site's certificate is not valid
 for this address` and refuses it; over HTTP it loads the 54 KiB document into
-2,174 nodes and 711 display items, which is a parse/layout result, not a correct
-modern render. The verdict is **65 checks, 0 failed, exit 0**. The added code
-grew the packed product module from 2706.5 to 2720 KiB; `cargo xtask bootlimit
---tcg` re-measured the 128 MiB boundary and passed **7/7**, and
-`MODULE_BUDGET_KIB` is now 2720 (no headroom).
+2,174 nodes and an initial 711 display items. After the external stylesheet
+settles, the same page is 319 display items at height 10,088 px, so the new
+positioning/flex wrapping does change its layout; it is still not a correct
+modern render. The verdict is **82 checks, 0 failed, exit 0**. The packed
+product module grew to 2762 KiB; the development kernel now uses fat LTO
+(boot ELF 3,302 → 3,069 KiB, payload 5,831 KiB), `cargo xtask bootlimit --tcg`
+passes **7/7**, and `MODULE_BUDGET_KIB` is 2762 (no headroom).
 
-The same pass found and recorded the first objective's real blocker rather than
-claiming a render: the reference site needs JavaScript (one external
-`script.js`), web fonts and CSS that this engine does not implement (37
-`position`, 34 `transform`, 27 `animation`, 9 `flex-wrap`, gradients and
-shadows), and its HTTPS name is invalid. None of that is bypassed.
+The remaining blocker is recorded rather than claimed away: the reference site
+also needs JavaScript (one external `script.js`), web fonts, CSS custom
+properties and opacity/transform animations, and its HTTPS name is invalid.
+None of that is bypassed.
 [BROWSER.md](BROWSER.md) tracks the remaining image formats and the
 JavaScript/DOM work.
 

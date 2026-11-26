@@ -20,15 +20,16 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use tiger_gfx::canvas::Canvas;
+use tiger_gfx::canvas::{Canvas, Surface};
 use tiger_gfx::color::Color;
 use tiger_gfx::font::Align;
 use tiger_gfx::geom::{Point, Rect, Size};
+use tiger_gfx::shape::Gradient as GfxGradient;
 use tiger_input::{Button, Key, PointerEvent, PointerKind};
 
 use self::html::Document;
 use self::http::{Cookies, Response};
-use self::layout::{Item, Layout};
+use self::layout::{Fill, Item, Layout};
 use self::url::Url;
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
 use crate::browser_net::{Connection, Recv, TlsContext};
@@ -295,12 +296,12 @@ impl Tab {
         self.queued_images.clear();
     }
 
-    fn relayout(&mut self, width: i32) {
-        let _ = self.relayout_timed(width);
+    fn relayout(&mut self, width: i32, height: i32) {
+        let _ = self.relayout_timed(width, height);
     }
 
     /// Recomputes styles and layout, returning (css parse, style, layout) in ms.
-    fn relayout_timed(&mut self, width: i32) -> (u64, u64, u64) {
+    fn relayout_timed(&mut self, width: i32, height: i32) -> (u64, u64, u64) {
         let Some(doc) = &self.doc else { return (0, 0, 0) };
         let started = clock_ms();
         if self.css_width != width {
@@ -317,7 +318,7 @@ impl Tab {
         let styles = css::compute_styles(doc, &self.rules, width as f32);
         let style_ms = clock_ms().saturating_sub(style_started);
         let layout_started = clock_ms();
-        self.layout = layout::layout(doc, &styles, width);
+        self.layout = layout::layout(doc, &styles, width, height);
         let layout_ms = clock_ms().saturating_sub(layout_started);
         self.layout_width = width;
         self.layout_dirty = false;
@@ -639,6 +640,7 @@ impl Browser {
     /// Displays `html` as the current page of the active tab.
     fn show_html(&mut self, url: Url, html: &str, push_history: bool) {
         let width = self.page_width();
+        let height = self.page_height();
         let parse_started = clock_ms();
         let doc = html::parse(html);
         let parse_ms = clock_ms().saturating_sub(parse_started);
@@ -760,7 +762,7 @@ impl Browser {
             } else if let Some(entry) = tab.history.get_mut(tab.position) {
                 entry.0 = text.clone();
             }
-            let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width);
+            let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width, height);
             (css_ms.saturating_add(inline_ms), style_ms, layout_ms)
         };
         {
@@ -769,15 +771,26 @@ impl Browser {
                 "browser",
                 "loaded {text} title={host_title:?} nodes={} items={} links={} height={}",
                 tab.doc.as_ref().map_or(0, |d| d.nodes.len()),
-                tab.layout.items.len(),
+                tab.layout.painted_items(),
                 tab.layout.links.len(),
                 tab.layout.height
             );
             crate::log::info!(
                 "browser",
+                "layout groups={} items={} probes={} height={}",
+                tab.layout.groups(),
+                tab.layout.painted_items(),
+                tab.layout.probes.len(),
+                tab.layout.height
+            );
+            for (name, rect) in tab.layout.probes.iter().take(32) {
+                crate::log::info!("browser", "probe {name} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
+            }
+            crate::log::info!(
+                "browser",
                 "render parse_ms={parse_ms} css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} nodes={} items={}",
                 tab.doc.as_ref().map_or(0, |d| d.nodes.len()),
-                tab.layout.items.len()
+                tab.layout.painted_items()
             );
             for (i, link) in tab.layout.links.iter().take(8).enumerate() {
                 crate::log::info!(
@@ -1119,6 +1132,7 @@ impl Browser {
             self.pump_sheets();
             self.pump_images();
             let width = self.page_width();
+            let height = self.page_height();
             let tab = &mut self.tabs[at];
             if tab.layout_dirty {
                 let all_done = tab.sheet_fetches.is_empty()
@@ -1130,12 +1144,13 @@ impl Browser {
                     && tab.css_deadline_ms != 0
                     && now_ms >= tab.css_deadline_ms;
                 if all_done || early {
-                    let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width);
+                    let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width, height);
                     tab.early_settled |= early;
                     crate::log::info!(
                         "browser",
-                        "settle css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} items={} pending={}",
-                        tab.layout.items.len(),
+                        "settle css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} items={} height={} pending={}",
+                        tab.layout.painted_items(),
+                        tab.layout.height,
                         tab.sheet_fetches.len() + tab.queued_sheets.len() + tab.image_fetches.len() + tab.queued_images.len()
                     );
                     redraw = true;
@@ -2005,48 +2020,7 @@ impl Browser {
         canvas.fill_rect(page, background);
         let oy = page.y - tab.scroll;
         let mut view = canvas.clipped(page);
-        for item in &tab.layout.items {
-            let bounds = match item {
-                Item::Rect { rect, .. } | Item::Frame { rect, .. } | Item::Image { rect, .. } | Item::Field { rect, .. } => *rect,
-                Item::Text { x, y, face, .. } => Rect::new(*x, *y, 4000, face.line_height),
-            };
-            let top = bounds.y + oy;
-            if top > page.bottom() || top + bounds.h < page.y {
-                continue;
-            }
-            match item {
-                Item::Rect { rect, color } => view.fill_rect(rect.translate(0, oy), *color),
-                Item::Frame { rect, widths, color } => {
-                    let r = rect.translate(0, oy);
-                    view.fill_rect(Rect::new(r.x, r.y, r.w, widths[0]), *color);
-                    view.fill_rect(Rect::new(r.right() - widths[1], r.y, widths[1], r.h), *color);
-                    view.fill_rect(Rect::new(r.x, r.bottom() - widths[2], r.w, widths[2]), *color);
-                    view.fill_rect(Rect::new(r.x, r.y, widths[3], r.h), *color);
-                }
-                Item::Text { x, y, text, face, color, underline } => {
-                    let end = view.draw_text(face, Point::new(*x, *y + oy), text, *color);
-                    if *underline {
-                        view.hline(*x, *y + oy + face.ascent + 2, end - *x, *color);
-                    }
-                }
-                Item::Image { rect, src, alt } => {
-                    let r = rect.translate(0, oy);
-                    if let Some(image) = tab.images.get(src) {
-                        view.blit_image_scaled(&image.surface, r);
-                    } else {
-                        view.fill_rect(r, Color::hex(0xEEEEF2));
-                        view.stroke_rect(r, 1, Color::hex(0xBBBBC4));
-                        if !alt.is_empty() {
-                            view.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, Color::hex(0x666670));
-                        }
-                    }
-                }
-                Item::Field { rect, node } => {
-                    let r = rect.translate(0, oy);
-                    paint_field(&mut view, tab, *node, r, tab.focus == Some(*node), theme);
-                }
-            }
-        }
+        paint_items(&mut view, &tab.layout.items, tab, theme, 0, oy, page.y);
         // Scrollbar.
         let track = Rect::new(self.size.w - SCROLLBAR, page.y, SCROLLBAR, page.h);
         canvas.fill_rect(track, palette::SURFACE_SUNKEN);
@@ -2302,7 +2276,7 @@ impl App for Browser {
                 let width = self.page_width();
                 let page_h = self.page_height();
                 let tab = self.tab();
-                tab.relayout(width);
+                tab.relayout(width, page_h);
                 tab.scroll = tab.scroll.clamp(0, tab.max_scroll(page_h));
                 ctx.invalidate();
             }
@@ -2350,7 +2324,7 @@ impl App for Browser {
         {
             let tab = self.tab();
             if tab.doc.is_some() && tab.layout_width != width {
-                tab.relayout(width);
+                tab.relayout(width, page_h);
                 tab.scroll = tab.scroll.clamp(0, tab.max_scroll(page_h));
             }
         }
@@ -2360,6 +2334,120 @@ impl App for Browser {
         self.paint_status(canvas);
         let _ = icons::AppIcon::Browser;
     }
+
+}
+
+/// A transformed or translucent layer larger than this is clipped to the
+/// viewport before allocation, so a hostile huge transform cannot exhaust the
+/// kernel heap.
+const MAX_LAYER_PIXELS: i64 = 2_000_000;
+
+fn paint_item_bounds(item: &Item) -> Rect {
+    match item {
+        Item::Rect { rect, .. }
+        | Item::Frame { rect, .. }
+        | Item::Image { rect, .. }
+        | Item::Field { rect, .. }
+        | Item::Group { visual: rect, .. } => *rect,
+        Item::Shadow { rect, dx, dy, blur, spread, .. } => Rect::new(
+            rect.x + dx - spread - blur,
+            rect.y + dy - spread - blur,
+            rect.w + (spread + blur) * 2,
+            rect.h + (spread + blur) * 2,
+        ),
+        Item::Text { x, y, text, face, .. } => Rect::new(*x, *y, face.text_width(text), face.line_height),
+    }
+}
+
+fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox: i32, oy: i32, page_top: i32) {
+    for item in items {
+        let bounds = paint_item_bounds(item).translate(ox, oy);
+        if bounds.intersection(&canvas.visible_local()).is_empty() {
+            continue;
+        }
+        match item {
+            Item::Rect { rect, fill, radius } => {
+                let r = rect.translate(ox, oy);
+                let corner = radius.iter().copied().max().unwrap_or(0).clamp(0, r.w.min(r.h) / 2);
+                match fill {
+                    Fill::Solid(color) => canvas.fill_rounded_rect(r, corner, *color),
+                    Fill::Gradient(gradient) => {
+                        let kind = match gradient.kind {
+                            css::GradientKind::Linear { angle_deg } => GfxGradient::Linear { angle_deg },
+                            css::GradientKind::Radial => GfxGradient::Radial,
+                        };
+                        canvas.fill_gradient_rect(r, kind, &gradient.stops, corner);
+                    }
+                }
+            }
+            Item::Shadow { rect, radius, dx, dy, blur, spread, color } => {
+                let r = rect.translate(ox, oy);
+                let corner = radius.iter().copied().max().unwrap_or(0).clamp(0, r.w.min(r.h) / 2);
+                canvas.fill_box_shadow(r, corner, *dx, *dy, *blur, *spread, *color);
+            }
+            Item::Frame { rect, widths, color, radius } => {
+                let r = rect.translate(ox, oy);
+                let corner = radius.iter().copied().max().unwrap_or(0).clamp(0, r.w.min(r.h) / 2);
+                if corner > 0 {
+                    canvas.stroke_rounded_rect(r, corner, widths.iter().copied().max().unwrap_or(0), *color);
+                } else {
+                    canvas.fill_rect(Rect::new(r.x, r.y, r.w, widths[0]), *color);
+                    canvas.fill_rect(Rect::new(r.right() - widths[1], r.y, widths[1], r.h), *color);
+                    canvas.fill_rect(Rect::new(r.x, r.bottom() - widths[2], r.w, widths[2]), *color);
+                    canvas.fill_rect(Rect::new(r.x, r.y, widths[3], r.h), *color);
+                }
+            }
+            Item::Text { x, y, text, face, color, underline } => {
+                let end = canvas.draw_text(face, Point::new(*x + ox, *y + oy), text, *color);
+                if *underline {
+                    canvas.hline(*x + ox, *y + oy + face.ascent + 2, end - (*x + ox), *color);
+                }
+            }
+            Item::Image { rect, src, alt } => {
+                let r = rect.translate(ox, oy);
+                if let Some(image) = tab.images.get(src) {
+                    canvas.blit_image_scaled(&image.surface, r);
+                } else {
+                    canvas.fill_rect(r, Color::hex(0xEEEEF2));
+                    canvas.stroke_rect(r, 1, Color::hex(0xBBBBC4));
+                    if !alt.is_empty() {
+                        canvas.draw_text_in(Fonts::SMALL, r.inset_xy(4, 0), Align::Left, alt, Color::hex(0x666670));
+                    }
+                }
+            }
+            Item::Field { rect, node } => {
+                paint_field(canvas, tab, *node, rect.translate(ox, oy), tab.focus == Some(*node), theme);
+            }
+            Item::Group { bounds, transform, origin, opacity, fixed, children, .. } => {
+                let (gx, gy) = if *fixed { (0, page_top) } else { (ox, oy) };
+                if transform.is_identity() && *opacity >= 0.999 {
+                    paint_items(canvas, children, tab, theme, gx, gy, page_top);
+                    continue;
+                }
+                let visible = canvas.visible_local();
+                let visible_doc = Rect::new(visible.x - ox, visible.y - oy, visible.w, visible.h);
+                let pixels = bounds.w as i64 * bounds.h as i64;
+                let area = if pixels <= MAX_LAYER_PIXELS {
+                    *bounds
+                } else {
+                    bounds.intersection(&Rect::new(visible_doc.x - 64, visible_doc.y - 64, visible_doc.w + 128, visible_doc.h + 128))
+                };
+                if area.is_empty() || area.w <= 0 || area.h <= 0 {
+                    continue;
+                }
+                let Ok(mut layer) = Surface::try_new(area.w, area.h) else { continue };
+                {
+                    let mut layer_canvas = layer.canvas();
+                    paint_items(&mut layer_canvas, children, tab, theme, -area.x, -area.y, page_top);
+                }
+                let m = *transform;
+                let e = m.a * (area.x as f32 - origin.0) + m.c * (area.y as f32 - origin.1) + origin.0 + gx as f32;
+                let f = m.b * (area.x as f32 - origin.0) + m.d * (area.y as f32 - origin.1) + origin.1 + gy as f32;
+                let opacity = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                canvas.blit_transformed(&layer, [m.a, m.b, m.c, m.d, e, f], opacity);
+            }
+        }
+    }
 }
 
 /// Host-side hostile-input tests. This module is compiled by the userspace
@@ -2368,10 +2456,13 @@ impl App for Browser {
 /// `test = false`.
 #[cfg(test)]
 mod hostile_input_tests {
-    use super::{css, html, http, layout, url};
+    use super::{css, html, http, layout, paint_items, url, Tab};
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
+    use tiger_gfx::canvas::Surface;
+    use tiger_gfx::color::Color;
+    use crate::ui::theme::Theme;
 
     struct Rng(u64);
 
@@ -2429,7 +2520,7 @@ mod hostile_input_tests {
         let mut sheets: Vec<_> = doc.style_sheets().iter().map(|s| css::parse_stylesheet(s, 640.0)).collect();
         sheets.push(css::parse_stylesheet(css_in, 640.0));
         let styles = css::compute_styles(&doc, &sheets, 640.0);
-        let layout = layout::layout(&doc, &styles, 640);
+        let layout = layout::layout(&doc, &styles, 640, 600);
         assert!(layout.height >= 0);
         for i in 0..doc.nodes.len() {
             let _ = doc.attr(i, "href");
@@ -2531,7 +2622,7 @@ mod hostile_input_tests {
         let styles = css::compute_styles(&doc, &sheets, 900.0);
         let compute = compute_started.elapsed();
         let layout_started = std::time::Instant::now();
-        let laid_out = layout::layout(&doc, &styles, 900);
+        let laid_out = layout::layout(&doc, &styles, 900, 700);
         let layout_time = layout_started.elapsed();
         std::println!(
             "browser engine benchmark: bytes={} nodes={} items={} parse_ms={} css_parse_ms={} style_ms={} layout_ms={} total_ms={}",
@@ -2544,5 +2635,38 @@ mod hostile_input_tests {
             layout_time.as_millis(),
             (parse + css_parse + compute + layout_time).as_millis()
         );
+    }
+
+    #[test]
+    fn browser_paint_rasterizes_gradients_radii_shadows_and_opacity() {
+        let source = "<body style='margin:0'>\
+            <div data-probe=grad style='width:80px;height:40px;background:linear-gradient(90deg,#ff0000,#0000ff)'></div>\
+            <div data-probe=round style='width:44px;height:44px;border-radius:22px;background:#ff00ff'></div>\
+            <div data-probe=shadow style='width:40px;height:20px;background:#00ff00;box-shadow:12px 10px 4px #000000'></div>\
+            <div data-probe=opacity style='width:60px;height:20px;margin-top:40px;background:#ffffff;opacity:.5'><div style='width:60px;height:20px;background:#ff0000'></div></div>\
+            </body>";
+        let doc = html::parse(source);
+        let sheets: Vec<Vec<css::Rule>> = doc.style_sheets().iter().map(|text| css::parse_stylesheet(text, 240.0)).collect();
+        let styles = css::compute_styles(&doc, &sheets, 240.0);
+        let page = layout::layout(&doc, &styles, 240, 240);
+        let probe = |name: &str| page.probes.iter().find(|(n, _)| n == name).map(|(_, r)| *r).expect(name);
+        let mut surface = Surface::filled(240, 240, Color::WHITE);
+        let tab = Tab::new();
+        paint_items(&mut surface.canvas(), &page.items, &tab, &Theme::default(), 0, 0, 0);
+        let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
+        let grad = probe("grad");
+        let left = pixel(grad.x + 2, grad.y + 20);
+        let right = pixel(grad.right() - 2, grad.y + 20);
+        assert!(left.r() > 220 && left.b() < 30, "gradient start red: {left:?}");
+        assert!(right.b() > 220 && right.r() < 30, "gradient end blue: {right:?}");
+        let round = probe("round");
+        assert_eq!(pixel(round.x + 1, round.y + 1), Color::WHITE, "radius corner is clipped");
+        assert_eq!(pixel(round.x + 22, round.y + 22), Color::hex(0xff00ff), "radius centre");
+        let shadow = probe("shadow");
+        let shade = pixel(shadow.x + 50, shadow.y + 15);
+        assert!(shade.r() < 245, "shadow is visible: {shade:?}");
+        let opacity = probe("opacity");
+        let pink = pixel(opacity.x + 30, opacity.y + 10);
+        assert!(pink.r() > 240 && pink.g() > 100 && pink.g() < 160 && pink.b() > 100, "opacity blends to pink: {pink:?}");
     }
 }

@@ -46,6 +46,47 @@ fn page(title: &str, body: &str) -> String {
     format!("<html><head><title>{title}</title></head><body>{body}</body></html>")
 }
 
+/// The modern-layout fixture. Every `data-probe` is logged by the browser and
+/// every colour below is asserted in the framebuffer, so a no-op implementation
+/// cannot pass this page.
+fn advanced_page() -> String {
+    String::from(
+        "<html><head><title>Advanced Layout</title><style>\
+         body{margin:0;padding-left:40px;background:#ffffff;font-family:sans-serif}\
+         .flex{display:flex;flex-wrap:wrap;width:220px;height:80px;gap:10px;align-content:space-between}\
+         .flex div{flex:0 0 100px;height:30px}\
+         #f1{background:#e53935}#f2{background:#1e88e5}#f3{background:#43a047}#f4{background:#8e24aa}\
+         .pos{position:relative;width:220px;height:80px;background:#eeeeee}\
+         #abs{position:absolute;left:30px;top:20px;width:50px;height:30px;background:#ff9800}\
+         #rel{position:relative;left:15px;top:10px;width:40px;height:20px;background:#00bcd4}\
+         #fixed{position:fixed;right:12px;bottom:12px;width:24px;height:24px;background:#4caf50}\
+         #rot{position:relative;width:64px;height:64px;margin-left:10px;transform:rotate(45deg);transform-origin:50% 50%}\
+         #rot div{position:absolute;width:32px;height:32px}\
+         #q1{left:0;top:0;background:#ff00aa}#q2{left:32px;top:0;background:#00ffaa}\
+         #q3{left:0;top:32px;background:#00aaff}#q4{left:32px;top:32px;background:#ffaa00}\
+         #scaled{width:40px;height:20px;margin-left:140px;transform:translate(30px,0) scale(1.5);background:#795548}\
+         #lin{width:120px;height:30px;background:linear-gradient(90deg,#ff0000,#0000ff)}\
+         #rad{width:60px;height:60px;background:radial-gradient(circle,#ffff00,#000000)}\
+         #round{width:44px;height:44px;border-radius:22px;background:#ff00ff}\
+         #shadow{width:50px;height:30px;background:#00ff00;box-shadow:20px 15px 8px #000000}\
+         #opacity{width:80px;height:30px;margin-top:40px;background:#ffffff;opacity:.5}\
+         #opacity div{width:80px;height:30px;background:#ff0000}\
+         .stack{position:relative;width:80px;height:30px}\
+         #zblue{position:absolute;left:0;top:0;width:80px;height:30px;background:#0000ff;z-index:1}\
+         #zpink{position:absolute;left:20px;top:0;width:60px;height:30px;background:#ff00ff;z-index:2}\
+         </style></head><body>\
+         <div class=flex><div id=f1 data-probe=f1></div><div id=f2 data-probe=f2></div><div id=f3 data-probe=f3></div><div id=f4 data-probe=f4></div></div>\
+         <div class=pos data-probe=pos><div id=rel data-probe=rel></div><div id=abs data-probe=abs></div></div>\
+         <div id=rot data-probe=rot><div id=q1></div><div id=q2></div><div id=q3></div><div id=q4></div></div>\
+         <div id=scaled data-probe=scaled></div>\
+         <div id=lin data-probe=lin></div><div id=rad data-probe=rad></div>\
+         <div id=round data-probe=round></div><div id=shadow data-probe=shadow></div>\
+         <div id=opacity data-probe=opacity><div></div></div>\
+         <div class=stack><div id=zblue></div><div id=zpink data-probe=zpink></div></div>\
+         <div id=fixed data-probe=fixed></div></body></html>",
+    )
+}
+
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
     if path == "/quadrants.png" {
         return (200, "image/png", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.png").to_vec());
@@ -80,6 +121,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
             vec![],
             page("Image Page", "<h1>Image</h1><p>Below is a 64 by 48 PNG with four coloured quadrants.</p><img src=\"/quadrants.png\" alt=\"four quadrants\">"),
         ),
+        "/advanced.html" => (200, "text/html", vec![], advanced_page()),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
             (200, "text/html", vec![], page("Search results", &format!("<h1>Results</h1><p>You searched for: {query}</p>")))
@@ -260,6 +302,24 @@ fn logged_point(d: &Driver<'_>, window: u32, from: usize, prefix: &str) -> Resul
     Ok((fx + 1 + x.parse::<i32>()?, fy + d.layout.title_h + y.parse::<i32>()?))
 }
 
+/// Document probe geometry logged by the browser for `data-probe` elements.
+fn probe_from_log(log: &str, from: usize, name: &str) -> Option<(i32, i32, i32, i32)> {
+    let prefix = format!("browser: probe {name} x=");
+    let line = log[from.min(log.len())..].lines().find(|line| line.contains(&prefix))?;
+    let at = line.split("x=").nth(1)?;
+    let mut fields = at.split_whitespace();
+    let x = fields.next()?.parse().ok()?;
+    let y = fields.next()?.strip_prefix("y=")?.parse().ok()?;
+    let w = fields.next()?.strip_prefix("w=")?.parse().ok()?;
+    let h = fields.next()?.strip_prefix("h=")?.parse().ok()?;
+    Some((x, y, w, h))
+}
+
+fn page_origin(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
+    let (fx, fy, _, _) = d.frame(window)?;
+    Ok((fx + 1, fy + d.layout.title_h + 70))
+}
+
 /// The browser's window id. The app logs that it runs before the window manager logs its window, so
 /// this waits (bounded) for the window line instead of reading the log once.
 fn browser_window(d: &Driver<'_>) -> Option<u32> {
@@ -388,6 +448,125 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         "the decoded image's four quadrants are painted, not a placeholder",
         quadrants.iter().all(|colour| image_shot.contains_color(0, 0, iw, ih, *colour, 8)),
         "",
+    );
+
+    // 4c. Modern layout and paint: wrapping, positioning, transforms, gradients,
+    // rounded corners, shadows, opacity and stacking. Geometry comes from the
+    // browser's own `data-probe` log; pixels come from the framebuffer.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/advanced.html"),
+        "title=\"Advanced Layout\"",
+        "the advanced layout fixture loads",
+    )?;
+    std::thread::sleep(Duration::from_millis(1800));
+    let advanced = d.shot("b04c-advanced-layout")?;
+    let (px, py) = page_origin(d, window)?;
+    let probe_log = d.guest.log();
+    let geometry = |name: &str| probe_from_log(&probe_log, mark, name).unwrap_or_else(|| panic!("missing probe {name}"));
+    let (f1, f2, f3, f4) = (geometry("f1"), geometry("f2"), geometry("f3"), geometry("f4"));
+    d.report.check(
+        "flex-wrap creates two lines with the expected widths",
+        f1.2 >= 100 && f1.1 == f2.1 && f3.1 > f1.1 + 30 && f4.1 == f3.1 && f2.0 >= f1.0 + 100,
+        format!("f1={f1:?} f2={f2:?} f3={f3:?} f4={f4:?}"),
+    );
+    d.report.check(
+        "align-content moves the wrapped line to the container bottom",
+        f3.1 - f1.1 >= 40,
+        format!("line one y={} line two y={}", f1.1, f3.1),
+    );
+    let (pos, abs, rel, fixed) = (geometry("pos"), geometry("abs"), geometry("rel"), geometry("fixed"));
+    d.report.check(
+        "absolute and relative offsets place boxes where CSS says",
+        abs.0 == pos.0 + 30 && abs.1 == pos.1 + 20 && rel.0 == pos.0 + 15 && rel.1 == pos.1 + 10,
+        format!("pos={pos:?} abs={abs:?} rel={rel:?}"),
+    );
+    d.report.check(
+        "fixed positioning anchors to the bottom-right viewport corner",
+        fixed.0 > 500 && fixed.1 > 350,
+        format!("fixed={fixed:?}"),
+    );
+    let hit = |x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+        let sx = (px + x).max(0) as usize;
+        let sy = (py + y).max(0) as usize;
+        let r = radius.max(1) as usize;
+        advanced.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    d.report.check(
+        "flex items are painted on both wrapped lines",
+        hit(f1.0 + 50, f1.1 + 15, [0xe5, 0x39, 0x35], 10, 10)
+            && hit(f2.0 + 50, f2.1 + 15, [0x1e, 0x88, 0xe5], 10, 10)
+            && hit(f3.0 + 50, f3.1 + 15, [0x43, 0xa0, 0x47], 10, 10)
+            && hit(f4.0 + 50, f4.1 + 15, [0x8e, 0x24, 0xaa], 10, 10),
+        "",
+    );
+    d.report.check(
+        "absolute orange and relative cyan boxes are painted at their offsets",
+        hit(abs.0 + 25, abs.1 + 15, [0xff, 0x98, 0x00], 10, 8)
+            && hit(rel.0 + 3, rel.1 + 3, [0x00, 0xbc, 0xd4], 10, 5),
+        "",
+    );
+    let rot = geometry("rot");
+    let (cx, cy) = (rot.0 + rot.2 / 2, rot.1 + rot.3 / 2);
+    d.report.check(
+        "a 45-degree transform rotates all four painted quadrants",
+        hit(cx, cy - 23, [0xff, 0x00, 0xaa], 12, 7)
+            && hit(cx + 23, cy, [0x00, 0xff, 0xaa], 12, 7)
+            && hit(cx, cy + 23, [0xff, 0xaa, 0x00], 12, 7)
+            && hit(cx - 23, cy, [0x00, 0xaa, 0xff], 12, 7),
+        format!("rot={rot:?} centre=({cx},{cy})"),
+    );
+    let scaled = geometry("scaled");
+    d.report.check(
+        "translate and scale move the painted box",
+        hit(scaled.0 + 50, scaled.1 + 5, [0x79, 0x55, 0x48], 12, 8),
+        format!("scaled={scaled:?}"),
+    );
+    let lin = geometry("lin");
+    d.report.check(
+        "a linear gradient paints red at its start and blue at its end",
+        hit(lin.0 + 4, lin.1 + 15, [0xff, 0x00, 0x00], 18, 3)
+            && hit(lin.0 + lin.2 - 5, lin.1 + 15, [0x00, 0x00, 0xff], 18, 3),
+        format!("lin={lin:?}"),
+    );
+    let (rad, round, shadow) = (geometry("rad"), geometry("round"), geometry("shadow"));
+    d.report.check(
+        "a radial gradient is bright at the centre and dark at the corner",
+        hit(rad.0 + 30, rad.1 + 30, [0xff, 0xff, 0x00], 20, 4)
+            && hit(rad.0 + 3, rad.1 + 3, [0x00, 0x00, 0x00], 30, 2),
+        format!("rad={rad:?}"),
+    );
+    d.report.check(
+        "border-radius clips the corner while the centre stays solid",
+        hit(round.0 + 22, round.1 + 22, [0xff, 0x00, 0xff], 10, 5)
+            && !hit(round.0 + 1, round.1 + 1, [0xff, 0x00, 0xff], 20, 2),
+        format!("round={round:?}"),
+    );
+    d.report.check(
+        "box-shadow paints an offset copy with a dark body and a soft edge",
+        hit(shadow.0 + 55, shadow.1 + 20, [0x00, 0x00, 0x00], 12, 5)
+            && hit(shadow.0 + 72, shadow.1 + 20, [0x5a, 0x5a, 0x5a], 50, 5),
+        format!("shadow={shadow:?}"),
+    );
+    let opacity = geometry("opacity");
+    d.report.check(
+        "opacity composites the whole element against the page, not as pure red",
+        hit(opacity.0 + 40, opacity.1 + 15, [0xff, 0x80, 0x80], 24, 6)
+            && !hit(opacity.0 + 40, opacity.1 + 15, [0xff, 0x00, 0x00], 12, 3),
+        format!("opacity={opacity:?}"),
+    );
+    let pink = geometry("zpink");
+    d.report.check(
+        "z-index keeps the higher box on top where they overlap",
+        hit(pink.0 + 5, pink.1 + 15, [0xff, 0x00, 0xff], 10, 5)
+            && hit(pink.0 - 15, pink.1 + 15, [0x00, 0x00, 0xff], 10, 5),
+        format!("pink={pink:?}"),
+    );
+    d.report.check(
+        "fixed green box is painted over the scrolled page",
+        hit(fixed.0 + 12, fixed.1 + 12, [0x4c, 0xaf, 0x50], 12, 6),
+        format!("fixed={fixed:?}"),
     );
 
     // 5. Form submission from the keyboard.
@@ -541,6 +720,26 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             outcome.is_some(),
             detail,
         );
+        if slug == "kerncode-http" {
+            // The `loaded` line is logged before the external stylesheet can
+            // arrive, so it is not the final layout. Wait for the settle pass
+            // and record what the stylesheet actually changed.
+            let _ = d.guest.wait_after(mark, "browser: settle", Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(1500));
+            let log = d.guest.log();
+            let settled = log[mark..]
+                .lines()
+                .filter(|line| line.contains("browser: settle"))
+                .last()
+                .unwrap_or("no settle pass")
+                .trim();
+            std::println!("kerncode HTTP settled layout: {settled}");
+            d.report.check(
+                "kerncode.art applies its external stylesheet and reaches a settled layout",
+                settled.contains("items=") && settled.contains("pending=0"),
+                settled.to_string(),
+            );
+        }
         d.shot(&format!("b12b-{slug}"))?;
     }
 

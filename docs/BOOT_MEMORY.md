@@ -267,3 +267,27 @@ The boundary was re-measured, not assumed. `cargo xtask bootlimit --tcg` at a
 `MODULE_BUDGET_KIB` is therefore **2720 KiB**, the packed product module's own
 size. The zero-headroom rule is unchanged: the next initramfs growth needs the
 same measurement or a matching shrink.
+
+## Phase 49: 2762 KiB budget and fat-LTO kernel after modern CSS
+
+Modern CSS layout and paint grew the packed product module from 2720 to
+2762 KiB (`tiger-browser.elf` 1000 → 1042 KiB packed). The unchanged
+development kernel boot ELF was 3302 KiB, and the resulting 6064 KiB payload no
+longer booted at 128 MiB: `cargo xtask bootlimit --tcg` at a 2762 KiB budget
+stopped in Limine's high-memory allocator on both the padded 2761 KiB module
+and the damaged-member product image (`build/bootlimit-2762.log`). This was a
+memory-layout failure, not a damaged image.
+
+The development kernel now uses the release profile's fat LTO (set in
+`build_kernel`). Its boot ELF is **3069 KiB**, the product payload is **5831
+KiB**, and `cargo xtask bootlimit --tcg` passes **7/7**
+(`build/bootlimit-final.log`):
+
+* the padded 2761 KiB module starts the kernel at 128 MiB;
+* the damaged-member product image, carrying the real 2762 KiB module, reaches
+  the desktop at 128 MiB;
+* the 7599 KiB control still fails in Limine at 128 MiB and boots at 512 MiB.
+
+`MODULE_BUDGET_KIB` is therefore **2762 KiB**, the packed product module's own
+size. There is still no initramfs headroom; further browser growth needs a
+measured shrink or another measured memory-layout improvement.

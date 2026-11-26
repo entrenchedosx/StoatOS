@@ -161,3 +161,33 @@ build/validation/debug-tcg-1024m-browser-disk128m-run*/serial.log
 
 The perf mode is opt-in (`TIGER_BROWSER_PERF=1`); the normal acceptance run
 keeps its original fixtures and checks.
+
+## Phase 49: modern CSS cost and boot headroom (26 November 2026)
+
+The new layout and paint features were added without a speed claim: there is no
+before/after page-load benchmark for this pass. What is measured is the cost of
+settling `kerncode.art` after its external stylesheet arrives: **style 19 ms,
+layout 13 ms, 319 display items, height 10,088 px** under QEMU/TCG (from the
+`browser: settle` line in `build/browser-final.log`, run 22). The initial load is
+711 items at height 8,527 px before CSS; the settled layout is smaller because
+`position: fixed` removes the navigation from flow and the site's later content
+is laid out under the styled rules.
+
+Transforms and non-trivial opacity use an offscreen `Surface` and
+`Canvas::blit_transformed`; a layer is capped at `MAX_LAYER_PIXELS = 2,000,000`
+and clipped to the viewport when larger. That keeps a hostile transform from
+allocating unbounded memory, but it means every transformed/translucent group
+costs one extra layer allocation and a per-pixel inverse-transform sample.
+Plain groups, solid rectangles, text and images still paint directly, and the
+existing static-image path is unchanged.
+
+The boot budget was the limiting resource. The packed product module is 2,762
+KiB and no longer booted at 128 MiB beside the un-LTO'd development kernel. The
+development kernel now uses fat LTO: boot ELF 3,302 → 3,069 KiB and payload
+5,831 KiB. `cargo xtask bootlimit --tcg` passes 7/7; there is still zero spare
+boot-module headroom.
+
+Still not benchmarked: long-page scroll with many transformed layers, animation
+frames, CSS-variable or filter-heavy pages, JavaScript execution, CPU/RSS
+sampling. The browser still loads only the active tab and has no persistent
+disk cache.

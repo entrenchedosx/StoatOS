@@ -15,7 +15,7 @@ use tiger_gfx::fonts::{
 };
 use tiger_gfx::geom::Rect;
 
-use super::css::{Cross, Display, Justify, Len, Style, TextAlign, Track};
+use super::css::{Affine, AlignContent, Cross, Display, Gradient, Justify, Len, Position, Style, TextAlign, Track, Wrap};
 use super::html::{Document, NodeKind};
 
 const MAX_ITEMS: usize = 150_000;
@@ -25,6 +25,18 @@ const MAX_DEPTH: usize = 60;
 pub enum Item {
     Rect {
         rect: Rect,
+        fill: Fill,
+        /// Per-corner radius: top-left, top-right, bottom-right, bottom-left.
+        radius: [i32; 4],
+    },
+    /// A soft shadow painted behind its element.
+    Shadow {
+        rect: Rect,
+        radius: [i32; 4],
+        dx: i32,
+        dy: i32,
+        blur: i32,
+        spread: i32,
         color: Color,
     },
     /// Four borders around `rect`: top, right, bottom, left widths.
@@ -32,6 +44,7 @@ pub enum Item {
         rect: Rect,
         widths: [i32; 4],
         color: Color,
+        radius: [i32; 4],
     },
     Text {
         x: i32,
@@ -52,6 +65,27 @@ pub enum Item {
         rect: Rect,
         node: usize,
     },
+    /// An isolated stacking layer. Opacity applies to the composited layer,
+    /// not to each child separately, and `transform` moves every painted pixel.
+    Group {
+        /// Untransformed content bounds in document coordinates.
+        bounds: Rect,
+        /// Transformed axis-aligned bounds, used for culling and hit geometry.
+        visual: Rect,
+        transform: Affine,
+        /// Transform origin in document coordinates.
+        origin: (f32, f32),
+        opacity: f32,
+        fixed: bool,
+        z: i32,
+        children: Vec<Item>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fill {
+    Solid(Color),
+    Gradient(Gradient),
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +101,49 @@ pub struct Layout {
     pub anchors: Vec<(String, i32)>,
     pub height: i32,
     pub canvas_background: Option<Color>,
+    /// Elements carrying `data-probe`: their border box, for machine checks.
+    pub probes: Vec<(String, Rect)>,
+}
+
+impl Layout {
+    /// Leaf display items, excluding the grouping nodes themselves. This is the
+    /// count comparable with the flat display lists recorded before layers.
+    pub fn painted_items(&self) -> usize {
+        fn count(items: &[Item]) -> usize {
+            items
+                .iter()
+                .map(|item| match item {
+                    Item::Group { children, .. } => count(children),
+                    _ => 1,
+                })
+                .sum()
+        }
+        count(&self.items)
+    }
+
+    pub fn groups(&self) -> usize {
+        fn count(items: &[Item]) -> usize {
+            items
+                .iter()
+                .map(|item| match item {
+                    Item::Group { children, .. } => 1 + count(children),
+                    _ => 0,
+                })
+                .sum()
+        }
+        count(&self.items)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GroupRec {
+    start: usize,
+    end: usize,
+    opacity: f32,
+    transform: Affine,
+    origin: (f32, f32),
+    fixed: bool,
+    z: i32,
 }
 
 /// The font a style draws with: the nearest bundled size.
@@ -132,6 +209,16 @@ fn round(v: f32) -> i32 {
     if v >= 0.0 { (v + 0.5) as i32 } else { -((-v + 0.5) as i32) }
 }
 
+fn floor_i32(value: f32) -> i32 {
+    let truncated = value as i32;
+    if truncated as f32 > value { truncated - 1 } else { truncated }
+}
+
+fn ceil_i32(value: f32) -> i32 {
+    let truncated = value as i32;
+    if (truncated as f32) < value { truncated + 1 } else { truncated }
+}
+
 #[derive(Clone, Copy)]
 struct Mark {
     items: usize,
@@ -142,7 +229,10 @@ struct BoxInfo {
     height: i32,
     background: Option<usize>,
     frame: Option<usize>,
+    shadow: Option<usize>,
     mark: Mark,
+    end: usize,
+    link_end: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -164,11 +254,25 @@ struct Ctx<'a> {
     out: Layout,
     hrefs: Vec<String>,
     depth: usize,
+    viewport: Rect,
+    /// Nearest positioned ancestor's padding box, for absolute descendants.
+    containing: Rect,
+    groups: Vec<GroupRec>,
 }
 
 /// Lays out `doc` for a viewport of `width` pixels.
-pub fn layout(doc: &Document, styles: &[Style], width: i32) -> Layout {
-    let mut cx = Ctx { doc, styles, out: Layout::default(), hrefs: Vec::new(), depth: 0 };
+pub fn layout(doc: &Document, styles: &[Style], width: i32, height: i32) -> Layout {
+    let viewport = Rect::new(0, 0, width.max(50), height.max(50));
+    let mut cx = Ctx {
+        doc,
+        styles,
+        out: Layout::default(),
+        hrefs: Vec::new(),
+        depth: 0,
+        viewport,
+        containing: viewport,
+        groups: Vec::new(),
+    };
     let info = cx.layout_box(0, 0, 0, width.max(50), BoxOpts::default());
     cx.out.height = info.height;
     // The canvas takes the root element's background, else the body's.
@@ -180,6 +284,9 @@ pub fn layout(doc: &Document, styles: &[Style], width: i32) -> Layout {
             }
         }
     }
+    let flat = core::mem::take(&mut cx.out.items);
+    let groups = core::mem::take(&mut cx.groups);
+    cx.out.items = build_tree(flat, &groups);
     cx.out
 }
 
@@ -205,6 +312,19 @@ impl<'a> Ctx<'a> {
             shift_item(item, dx, dy);
         }
         for link in &mut self.out.links[mark.links..] {
+            link.rect = link.rect.translate(dx, dy);
+        }
+    }
+
+    /// Shifts exactly one box's own items and links, not later siblings.
+    fn shift_box(&mut self, info: &BoxInfo, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        for item in &mut self.out.items[info.mark.items..info.end] {
+            shift_item(item, dx, dy);
+        }
+        for link in &mut self.out.links[info.mark.links..info.link_end] {
             link.rect = link.rect.translate(dx, dy);
         }
     }
@@ -235,6 +355,7 @@ impl<'a> Ctx<'a> {
         let styles = self.styles;
         let style = &styles[node];
         let mark = self.mark();
+        let parent_containing = self.containing;
         let (ml, mr) = (round(style.margin[3]), round(style.margin[1]));
         let (pt, pr, pb, pl) = (round(style.padding[0]), round(style.padding[1]), round(style.padding[2]), round(style.padding[3]));
         let (bt, br, bb, bl) = (round(style.border_w[0]), round(style.border_w[1]), round(style.border_w[2]), round(style.border_w[3]));
@@ -268,20 +389,49 @@ impl<'a> Ctx<'a> {
         }
         let content_x = bx + bl + pl;
         let content_w = (border_w - extras).max(0);
-        let background = style.background.map(|color| self.push(Item::Rect { rect: Rect::new(bx, y, border_w, 0), color }));
+        let radius = style.radius.map(|value| round(value).max(0));
+        let radius = [radius[0], radius[1], radius[2], radius[3]];
+        let shadow = style.shadow.map(|shadow| {
+            self.push(Item::Shadow {
+                rect: Rect::new(bx, y, border_w, 0),
+                radius,
+                dx: round(shadow.dx),
+                dy: round(shadow.dy),
+                blur: round(shadow.blur),
+                spread: round(shadow.spread),
+                color: shadow.color,
+            })
+        });
+        let fill = match &style.gradient {
+            Some(gradient) => Some(Fill::Gradient(gradient.clone())),
+            None => style.background.map(Fill::Solid),
+        };
+        let background = fill.map(|fill| self.push(Item::Rect { rect: Rect::new(bx, y, border_w, 0), fill, radius }));
         let has_frame = bt + br + bb + bl > 0;
         let frame = has_frame
-            .then(|| self.push(Item::Frame { rect: Rect::new(bx, y, border_w, 0), widths: [bt, br, bb, bl], color: style.border_color }));
+            .then(|| self.push(Item::Frame { rect: Rect::new(bx, y, border_w, 0), widths: [bt, br, bb, bl], color: style.border_color, radius }));
         if let Some(id) = self.doc.attr(node, "id") {
             self.out.anchors.push((String::from(id), y));
         }
         let content_y = y + bt + pt;
+        // Absolute descendants resolve against this box's padding box. Its
+        // height is not final yet when those descendants are laid out, so a
+        // declared height wins and an auto height falls back to the viewport.
+        let containing_height = resolve_height(style.height)
+            .map(|h| h + bt + bb)
+            .unwrap_or(self.viewport.h)
+            .max(1);
+        self.containing = if style.position != Position::Static {
+            Rect::new(bx + bl, y + bt, (border_w - bl - br).max(1), containing_height)
+        } else {
+            parent_containing
+        };
         let content_h = if self.depth >= MAX_DEPTH || self.full() {
             0
         } else {
             self.depth += 1;
             let h = match style.display {
-                Display::Flex => self.layout_flex(node, content_x, content_y, content_w),
+                Display::Flex => self.layout_flex(node, content_x, content_y, content_w, resolve_height(style.height)),
                 Display::Grid => self.layout_grid(node, content_x, content_y, content_w),
                 Display::Table => self.layout_table(node, content_x, content_y, content_w),
                 Display::ListItem => self.layout_list_item(node, content_x, content_y, content_w),
@@ -290,14 +440,72 @@ impl<'a> Ctx<'a> {
             self.depth -= 1;
             h
         };
+        self.containing = parent_containing;
         let content_h = match resolve_height(style.height) {
             Some(h) => h,
             None => content_h,
         };
         let height = content_h + pt + pb + bt + bb;
-        let info = BoxInfo { height, background, frame, mark };
+        let info = BoxInfo { height, background, frame, shadow, mark, end: self.out.items.len(), link_end: self.out.links.len() };
         self.restretch(&info, bx, border_w, height);
+        let mut offset = (0, 0);
+        if style.position == Position::Relative {
+            let parent_w = parent_containing.w as f32;
+            let parent_h = parent_containing.h as f32;
+            let resolve_inset = |len: Len, extent: f32| -> Option<i32> {
+                match len {
+                    Len::Px(p) => Some(round(p)),
+                    Len::Percent(p) => Some(round(extent * p / 100.0)),
+                    Len::Auto => None,
+                }
+            };
+            let dx = resolve_inset(style.inset[3], parent_w).or_else(|| resolve_inset(style.inset[1], parent_w).map(|v| -v)).unwrap_or(0);
+            let dy = resolve_inset(style.inset[0], parent_h).or_else(|| resolve_inset(style.inset[2], parent_h).map(|v| -v)).unwrap_or(0);
+            offset = (dx, dy);
+            self.shift_since(mark, dx, dy);
+        }
+        let (bx, y) = (bx + offset.0, y + offset.1);
+        if let Some(name) = self.doc.attr(node, "data-probe") {
+            self.out.probes.push((String::from(name), Rect::new(bx, y, border_w, height)));
+        }
+        self.make_group(node, mark, bx, y, border_w, height);
         info
+    }
+
+    /// Records a stacking layer for a transformed, transparent or positioned
+    /// element. The flat items stay in place until the whole layout is complete,
+    /// so flex alignment can still adjust their geometry by index.
+    fn make_group(&mut self, node: usize, mark: Mark, bx: i32, y: i32, border_w: i32, height: i32) {
+        let style = &self.styles[node];
+        let matrix = style.transform_affine(border_w as f32, height as f32);
+        let positioned = style.position != Position::Static;
+        if !positioned && matrix.is_identity() && style.opacity >= 0.999 {
+            return;
+        }
+        let (ox, oy) = style.transform_origin_point(border_w as f32, height as f32);
+        let origin = (bx as f32 + ox, y as f32 + oy);
+        if !matrix.is_identity() {
+            for link in &mut self.out.links[mark.links..] {
+                let (x0, y0) = matrix.apply(link.rect.x as f32 - origin.0, link.rect.y as f32 - origin.1);
+                let (x1, y1) = matrix.apply(link.rect.right() as f32 - origin.0, link.rect.bottom() as f32 - origin.1);
+                let (x2, y2) = matrix.apply(link.rect.x as f32 - origin.0, link.rect.bottom() as f32 - origin.1);
+                let (x3, y3) = matrix.apply(link.rect.right() as f32 - origin.0, link.rect.y as f32 - origin.1);
+                let min_x = x0.min(x1).min(x2).min(x3) + origin.0;
+                let min_y = y0.min(y1).min(y2).min(y3) + origin.1;
+                let max_x = x0.max(x1).max(x2).max(x3) + origin.0;
+                let max_y = y0.max(y1).max(y2).max(y3) + origin.1;
+                link.rect = Rect::from_ltrb(floor_i32(min_x), floor_i32(min_y), ceil_i32(max_x), ceil_i32(max_y));
+            }
+        }
+        self.groups.push(GroupRec {
+            start: mark.items,
+            end: self.out.items.len(),
+            opacity: style.opacity.clamp(0.0, 1.0),
+            transform: matrix,
+            origin,
+            fixed: style.position == Position::Fixed,
+            z: if positioned { style.z_index } else { 0 },
+        });
     }
 
     fn restretch(&mut self, info: &BoxInfo, bx: i32, width: i32, height: i32) {
@@ -315,21 +523,99 @@ impl<'a> Ctx<'a> {
                 rect.h = height;
             }
         }
+        if let Some(i) = info.shadow {
+            if let Item::Shadow { rect, .. } = &mut self.out.items[i] {
+                rect.x = bx;
+                rect.w = width;
+                rect.h = height;
+            }
+        }
     }
 
     fn stretch(&mut self, info: &BoxInfo, height: i32) {
         if height <= info.height {
             return;
         }
-        for index in [info.background, info.frame].into_iter().flatten() {
+        for index in [info.background, info.frame, info.shadow].into_iter().flatten() {
             match &mut self.out.items[index] {
-                Item::Rect { rect, .. } | Item::Frame { rect, .. } => rect.h = height,
+                Item::Rect { rect, .. } | Item::Frame { rect, .. } | Item::Shadow { rect, .. } => rect.h = height,
                 _ => {}
             }
         }
     }
 
     // ------------------------------------------------------------- block flow
+
+    /// Lays out an absolutely positioned child against its nearest positioned
+    /// ancestor (or the viewport for `fixed`). It contributes no flow height.
+    fn layout_absolute(&mut self, node: usize, fixed: bool) {
+        let style = &self.styles[node];
+        let cb = if fixed { self.viewport } else { self.containing };
+        let resolve = |len: Len, extent: i32| -> Option<i32> {
+            match len {
+                Len::Px(p) => Some(round(p)),
+                Len::Percent(p) => Some(round(extent as f32 * p / 100.0)),
+                Len::Auto => None,
+            }
+        };
+        let (ml, mr) = (round(style.margin[3]), round(style.margin[1]));
+        let extras = round(style.padding[1] + style.padding[3] + style.border_w[1] + style.border_w[3]);
+        let left = resolve(style.inset[3], cb.w);
+        let right = resolve(style.inset[1], cb.w);
+        let top = resolve(style.inset[0], cb.h);
+        let bottom = resolve(style.inset[2], cb.h);
+        let border_w = match style.width {
+            Len::Px(p) => round(p) + extras,
+            Len::Percent(p) => round(cb.w as f32 * p / 100.0) + extras,
+            Len::Auto => match (left, right) {
+                (Some(l), Some(r)) => (cb.w - l - r - ml - mr).max(1),
+                _ => self.max_content(node).min(cb.w).max(1),
+            },
+        };
+        let x = match (left, right) {
+            (Some(l), _) => cb.x + l,
+            (None, Some(r)) => cb.right() - r - border_w,
+            _ => cb.x + ml,
+        };
+        let y = top.map_or(0, |t| cb.y + t);
+        let info = self.layout_box(node, x, y, cb.w, BoxOpts { border_width: Some(border_w) });
+        let dx = if left.is_none() {
+            right.map_or(0, |r| cb.right() - r - border_w - x - ml)
+        } else {
+            0
+        };
+        let dy = if top.is_none() {
+            bottom.map_or(0, |b| cb.bottom() - b - info.height - y)
+        } else {
+            0
+        };
+        if dx != 0 || dy != 0 {
+            self.shift_box(&info, dx, dy);
+            if let Some(name) = self.doc.attr(node, "data-probe") {
+                if let Some((_, rect)) = self.out.probes.iter_mut().rev().find(|(probe, _)| probe == name) {
+                    if let Some(r) = right {
+                        if left.is_none() {
+                            rect.x = cb.right() - r - border_w;
+                        }
+                    }
+                    if let Some(b) = bottom {
+                        if top.is_none() {
+                            rect.y = cb.bottom() - b - info.height;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn layout_positioned_children(&mut self, node: usize) {
+        let children = self.doc.nodes[node].children.clone();
+        for child in children {
+            if matches!(self.styles[child].position, Position::Absolute | Position::Fixed) {
+                self.layout_absolute(child, self.styles[child].position == Position::Fixed);
+            }
+        }
+    }
 
     /// Lays out the children of `parent`. Returns the content height.
     fn flow_children(&mut self, parent: usize, x: i32, y: i32, w: i32) -> i32 {
@@ -345,6 +631,10 @@ impl<'a> Ctx<'a> {
                 break;
             }
             if matches!(styles[child].display, Display::None) {
+                continue;
+            }
+            if matches!(styles[child].position, Position::Absolute | Position::Fixed) {
+                self.layout_absolute(child, styles[child].position == Position::Fixed);
                 continue;
             }
             let block_level = !self.is_inline_level(child);
@@ -622,7 +912,11 @@ impl<'a> Ctx<'a> {
                     let face = face_for(st);
                     let top = baseline - face.ascent;
                     if let Some(bg) = st.background.filter(|_| st.display == Display::Inline) {
-                        cx_ctx.push(Item::Rect { rect: Rect::new(rx, top, rw, face.line_height), color: bg });
+                        cx_ctx.push(Item::Rect {
+                            rect: Rect::new(rx, top, rw, face.line_height),
+                            fill: Fill::Solid(bg),
+                            radius: [0; 4],
+                        });
                     }
                     if !st.hidden {
                         cx_ctx.push(Item::Text { x: rx, y: top, text, face, color: st.color, underline: st.underline });
@@ -813,7 +1107,7 @@ impl<'a> Ctx<'a> {
 
     // ------------------------------------------------------------------ flex
 
-    fn layout_flex(&mut self, node: usize, x: i32, y: i32, w: i32) -> i32 {
+    fn layout_flex(&mut self, node: usize, x: i32, y: i32, w: i32, container_height: Option<i32>) -> i32 {
         let styles = self.styles;
         let style = &styles[node];
         let doc = self.doc;
@@ -821,7 +1115,11 @@ impl<'a> Ctx<'a> {
             .children
             .iter()
             .copied()
-            .filter(|&c| matches!(doc.nodes[c].kind, NodeKind::Element { .. }) && styles[c].display != Display::None)
+            .filter(|&c| {
+                matches!(doc.nodes[c].kind, NodeKind::Element { .. })
+                    && styles[c].display != Display::None
+                    && !matches!(styles[c].position, Position::Absolute | Position::Fixed)
+            })
             .collect();
         let gap = round(style.gap);
         if style.column {
@@ -834,74 +1132,161 @@ impl<'a> Ctx<'a> {
                 let info = self.layout_box(item, x, cy, w, BoxOpts::default());
                 cy += info.height + round(styles[item].margin[2]);
             }
+            self.layout_positioned_children(node);
             return cy - y;
         }
         let basis_of = |cx: &Self, item: usize| -> i32 {
             let st = &styles[item];
-            match st.width {
+            let basis = if st.basis == Len::Auto { st.width } else { st.basis };
+            match basis {
                 Len::Px(p) => round(p) + round(st.padding[1] + st.padding[3] + st.border_w[1] + st.border_w[3]),
                 Len::Percent(p) => round(w as f32 * p / 100.0),
                 Len::Auto => cx.max_content(item),
             }
         };
         let margin_x = |item: usize| round(styles[item].margin[1] + styles[item].margin[3]);
-        let mut sizes: Vec<i32> = items.iter().map(|&i| basis_of(self, i)).collect();
-        let total_margin: i32 = items.iter().map(|&i| margin_x(i)).sum();
-        let gaps = gap * items.len().saturating_sub(1) as i32;
-        let used: i32 = sizes.iter().sum::<i32>() + total_margin + gaps;
-        let free = w - used;
-        let grow_total: f32 = items.iter().map(|&i| styles[i].grow).sum();
-        let mut lead = 0;
-        let mut between = 0;
-        if free > 0 && grow_total > 0.0 {
-            for (size, &item) in sizes.iter_mut().zip(&items) {
-                *size += round(free as f32 * styles[item].grow / grow_total);
+        // Greedy line breaking uses each item's flex base size. A line is
+        // broken before an item that would overflow, except for the first item.
+        let bases: Vec<i32> = items.iter().map(|&i| basis_of(self, i)).collect();
+        let mut lines: Vec<Vec<usize>> = Vec::new();
+        let mut line: Vec<usize> = Vec::new();
+        let mut line_used = 0;
+        for (index, &item) in items.iter().enumerate() {
+            let outer = bases[index] + margin_x(item);
+            if style.wrap != Wrap::NoWrap && !line.is_empty() && line_used + gap + outer > w {
+                lines.push(core::mem::take(&mut line));
+                line_used = 0;
             }
-        } else if free < 0 {
-            let basis_total: i32 = sizes.iter().sum::<i32>().max(1);
-            for size in sizes.iter_mut() {
-                let cut = round((-free) as f32 * *size as f32 / basis_total as f32);
-                *size = (*size - cut).max(8);
-            }
-        } else if free > 0 {
-            match style.justify {
-                Justify::Start => {}
-                Justify::Center => lead = free / 2,
-                Justify::End => lead = free,
-                Justify::SpaceBetween => {
-                    if items.len() > 1 {
-                        between = free / (items.len() as i32 - 1);
+            line_used += outer + if line.is_empty() { 0 } else { gap };
+            line.push(item);
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+        let mut line_tops: Vec<i32> = Vec::new();
+        let mut line_heights: Vec<i32> = Vec::new();
+        let mut placed: Vec<(BoxInfo, i32, usize, usize)> = Vec::new();
+        let mut natural_y = y;
+        for (line_index, line) in lines.iter().enumerate() {
+            let mut sizes: Vec<i32> = line.iter().map(|&item| {
+                let st = &styles[item];
+                let basis = if st.basis == Len::Auto { st.width } else { st.basis };
+                match basis {
+                    Len::Px(p) => round(p) + round(st.padding[1] + st.padding[3] + st.border_w[1] + st.border_w[3]),
+                    Len::Percent(p) => round(w as f32 * p / 100.0),
+                    Len::Auto => self.max_content(item),
+                }
+            }).collect();
+            let margins: i32 = line.iter().map(|&item| margin_x(item)).sum();
+            let gaps = gap * line.len().saturating_sub(1) as i32;
+            let used = sizes.iter().sum::<i32>() + margins + gaps;
+            let free = w - used;
+            let grow_total: f32 = line.iter().map(|&item| styles[item].grow).sum();
+            if free > 0 && grow_total > 0.0 {
+                for (size, &item) in sizes.iter_mut().zip(line) {
+                    *size += round(free as f32 * styles[item].grow / grow_total);
+                }
+            } else if free < 0 {
+                let shrink_total: f32 = line
+                    .iter()
+                    .zip(&sizes)
+                    .map(|(&item, &size)| styles[item].shrink.max(0.0) * size as f32)
+                    .sum();
+                if shrink_total > 0.0 {
+                    for (size, &item) in sizes.iter_mut().zip(line) {
+                        let cut = round((-free) as f32 * styles[item].shrink.max(0.0) * *size as f32 / shrink_total);
+                        *size = (*size - cut).max(0);
                     }
                 }
-                Justify::SpaceAround => {
-                    between = free / items.len().max(1) as i32;
-                    lead = between / 2;
+            }
+            let line_free = (w - (sizes.iter().sum::<i32>() + margins + gaps)).max(0);
+            let (mut lead, mut between) = (0, 0);
+            if line_free > 0 && grow_total <= 0.0 {
+                match style.justify {
+                    Justify::Start => {}
+                    Justify::Center => lead = line_free / 2,
+                    Justify::End => lead = line_free,
+                    Justify::SpaceBetween if line.len() > 1 => between = line_free / (line.len() as i32 - 1),
+                    Justify::SpaceAround => {
+                        between = line_free / line.len().max(1) as i32;
+                        lead = between / 2;
+                    }
+                    _ => {}
+                }
+            }
+            let mut px = x + lead;
+            let mut row_h = 0;
+            for (size, &item) in sizes.iter().zip(line) {
+                let st = &styles[item];
+                let top = round(st.margin[0]);
+                let outer = *size + margin_x(item);
+                let info = self.layout_box(item, px, natural_y + top, outer, BoxOpts { border_width: Some(*size) });
+                row_h = row_h.max(info.height + top + round(st.margin[2]));
+                placed.push((info, top, item, line_index));
+                px += outer + gap + between;
+            }
+            line_tops.push(natural_y);
+            line_heights.push(row_h.max(1));
+            natural_y += row_h + gap;
+        }
+        let natural_total = (natural_y - gap - y).max(0);
+        let target_total = container_height.unwrap_or(natural_total).max(0);
+        let extra = (target_total - (line_heights.iter().sum::<i32>() + gap * line_heights.len().saturating_sub(1) as i32)).max(0);
+        let mut between_lines = gap;
+        let mut content_lead = 0;
+        if extra > 0 && !line_heights.is_empty() {
+            match style.align_content {
+                AlignContent::Start | AlignContent::Stretch => {
+                    if style.align_content == AlignContent::Stretch {
+                        let add = extra / line_heights.len() as i32;
+                        for height in &mut line_heights {
+                            *height += add;
+                        }
+                    }
+                }
+                AlignContent::Center => content_lead = extra / 2,
+                AlignContent::End => content_lead = extra,
+                AlignContent::SpaceBetween => {
+                    if line_heights.len() > 1 {
+                        between_lines += extra / (line_heights.len() as i32 - 1);
+                    }
+                }
+                AlignContent::SpaceAround => {
+                    between_lines += extra / line_heights.len().max(1) as i32;
+                    content_lead = (between_lines - gap) / 2;
                 }
             }
         }
-        let mut px = x + lead;
-        let mut row_h = 0;
-        let mut placed: Vec<(BoxInfo, i32, usize)> = Vec::new();
-        for (i, &item) in items.iter().enumerate() {
-            let st = &styles[item];
-            let top = round(st.margin[0]);
-            let outer = sizes[i] + margin_x(item);
-            let info = self.layout_box(item, px, y + top, outer, BoxOpts { border_width: Some(sizes[i]) });
-            row_h = row_h.max(info.height + top + round(st.margin[2]));
-            placed.push((info, top, item));
-            px += outer + gap + between;
+        let mut target_tops: Vec<i32> = Vec::new();
+        let mut cursor = y + content_lead;
+        for height in &line_heights {
+            target_tops.push(cursor);
+            cursor += *height + between_lines;
         }
-        for (info, top, item) in &placed {
+        if style.wrap == Wrap::WrapReverse && !target_tops.is_empty() {
+            let total = target_total.max(cursor - y - between_lines);
+            for (index, top) in target_tops.iter_mut().enumerate() {
+                *top = y + total - (*top - y) - line_heights[index];
+            }
+        }
+        for (info, top, item, line_index) in &placed {
+            let target_top = target_tops[*line_index];
+            let dy = target_top - line_tops[*line_index];
+            if dy != 0 {
+                self.shift_box(info, 0, dy);
+            }
             let st = &styles[*item];
-            let slack = row_h - info.height - top - round(st.margin[2]);
+            let line_h = line_heights[*line_index];
+            let slack = line_h - info.height - top - round(st.margin[2]);
             match style.cross {
-                Cross::Stretch => self.stretch(info, row_h - top - round(st.margin[2])),
-                Cross::Center => self.shift_since(info.mark, 0, slack / 2),
-                Cross::End => self.shift_since(info.mark, 0, slack),
+                Cross::Stretch => self.stretch(info, line_h - top - round(st.margin[2])),
+                Cross::Center => self.shift_box(info, 0, slack / 2),
+                Cross::End => self.shift_box(info, 0, slack),
                 Cross::Start => {}
             }
         }
-        row_h
+        self.layout_positioned_children(node);
+        target_total
     }
 
     // ------------------------------------------------------------------ grid
@@ -914,7 +1299,11 @@ impl<'a> Ctx<'a> {
             .children
             .iter()
             .copied()
-            .filter(|&c| matches!(doc.nodes[c].kind, NodeKind::Element { .. }) && styles[c].display != Display::None)
+            .filter(|&c| {
+                matches!(doc.nodes[c].kind, NodeKind::Element { .. })
+                    && styles[c].display != Display::None
+                    && !matches!(styles[c].position, Position::Absolute | Position::Fixed)
+            })
             .collect();
         let gap = round(style.gap);
         let mut tracks: Vec<Track> = style.columns.clone();
@@ -979,6 +1368,7 @@ impl<'a> Ctx<'a> {
             }
             cy += row_h + gap;
         }
+        self.layout_positioned_children(node);
         (cy - y - gap).max(0)
     }
 
@@ -1048,12 +1438,17 @@ impl<'a> Ctx<'a> {
             let mut px = x + spacing;
             let mut row_h = 0;
             let mut infos: Vec<BoxInfo> = Vec::new();
-            let row_bg = styles[row].background.map(|color| self.push(Item::Rect { rect: Rect::new(x, cy, w, 0), color }));
+            let row_bg = styles[row].background.map(|color| self.push(Item::Rect { rect: Rect::new(x, cy, w, 0), fill: Fill::Solid(color), radius: [0; 4] }));
             for (col, &cell) in cells.iter().enumerate() {
                 let cw = widths[col.min(columns - 1)];
                 let info = self.layout_box(cell, px, cy, cw, BoxOpts { border_width: Some(cw) });
                 if table_border {
-                    self.push(Item::Frame { rect: Rect::new(px, cy, cw, info.height), widths: [1; 4], color: Color::hex(0x888888) });
+                    self.push(Item::Frame {
+                        rect: Rect::new(px, cy, cw, info.height),
+                        widths: [1; 4],
+                        color: Color::hex(0x888888),
+                        radius: [0; 4],
+                    });
                 }
                 row_h = row_h.max(info.height);
                 infos.push(info);
@@ -1103,14 +1498,154 @@ fn resolve_height(len: Len) -> Option<i32> {
 
 fn shift_item(item: &mut Item, dx: i32, dy: i32) {
     match item {
-        Item::Rect { rect, .. } | Item::Frame { rect, .. } | Item::Image { rect, .. } | Item::Field { rect, .. } => {
+        Item::Rect { rect, .. } | Item::Frame { rect, .. } | Item::Shadow { rect, .. } | Item::Image { rect, .. } | Item::Field { rect, .. } => {
             *rect = rect.translate(dx, dy)
         }
         Item::Text { x, y, .. } => {
             *x += dx;
             *y += dy;
         }
+        Item::Group { bounds, visual, origin, children, .. } => {
+            *bounds = bounds.translate(dx, dy);
+            *visual = visual.translate(dx, dy);
+            origin.0 += dx as f32;
+            origin.1 += dy as f32;
+            for child in children {
+                shift_item(child, dx, dy);
+            }
+        }
     }
+}
+
+fn item_bounds(item: &Item) -> Rect {
+    match item {
+        Item::Rect { rect, .. }
+        | Item::Frame { rect, .. }
+        | Item::Image { rect, .. }
+        | Item::Field { rect, .. }
+        | Item::Group { visual: rect, .. } => *rect,
+        Item::Shadow { rect, dx, dy, blur, spread, .. } => Rect::new(
+            rect.x + dx - spread - blur,
+            rect.y + dy - spread - blur,
+            rect.w + (spread + blur) * 2,
+            rect.h + (spread + blur) * 2,
+        ),
+        Item::Text { x, y, text, face, .. } => Rect::new(*x, *y, face.text_width(text), face.line_height),
+    }
+}
+
+fn union_all(items: &[Item]) -> Rect {
+    let mut bounds = Rect::new(0, 0, 0, 0);
+    let mut first = true;
+    for item in items {
+        let next = item_bounds(item);
+        bounds = if first { next } else { bounds.union(&next) };
+        first = false;
+    }
+    bounds
+}
+
+fn transformed_bounds(rect: Rect, matrix: Affine, origin: (f32, f32)) -> Rect {
+    let points = [
+        matrix.apply(rect.x as f32 - origin.0, rect.y as f32 - origin.1),
+        matrix.apply(rect.right() as f32 - origin.0, rect.y as f32 - origin.1),
+        matrix.apply(rect.x as f32 - origin.0, rect.bottom() as f32 - origin.1),
+        matrix.apply(rect.right() as f32 - origin.0, rect.bottom() as f32 - origin.1),
+    ];
+    let min_x = points.iter().map(|p| p.0).fold(f32::MAX, f32::min) + origin.0;
+    let min_y = points.iter().map(|p| p.1).fold(f32::MAX, f32::min) + origin.1;
+    let max_x = points.iter().map(|p| p.0).fold(f32::MIN, f32::max) + origin.0;
+    let max_y = points.iter().map(|p| p.1).fold(f32::MIN, f32::max) + origin.1;
+    Rect::from_ltrb(floor_i32(min_x), floor_i32(min_y), ceil_i32(max_x), ceil_i32(max_y))
+}
+
+/// Turns the flat display list and its recorded range groups into a nested
+/// layer tree. Direct children are stably ordered by stacking level: negative
+/// z-index first, normal flow/auto next, positive z-index last.
+fn build_tree(flat: Vec<Item>, groups: &[GroupRec]) -> Vec<Item> {
+    if groups.is_empty() {
+        return flat;
+    }
+    let mut slots: Vec<Option<Item>> = flat.into_iter().map(Some).collect();
+    let mut order: Vec<usize> = (0..groups.len()).filter(|&i| groups[i].start < groups[i].end).collect();
+    order.sort_by_key(|&i| (groups[i].start, core::cmp::Reverse(groups[i].end)));
+    // Parent of each group is the innermost range that strictly contains it.
+    let mut stack: Vec<usize> = Vec::new();
+    let mut children: Vec<Vec<usize>> = alloc::vec![Vec::new(); groups.len()];
+    let mut roots: Vec<usize> = Vec::new();
+    for &index in &order {
+        while stack.last().is_some_and(|&parent| groups[parent].end <= groups[index].start) {
+            stack.pop();
+        }
+        match stack.last() {
+            Some(&parent) => children[parent].push(index),
+            None => roots.push(index),
+        }
+        stack.push(index);
+    }
+    let mut cursor = 0usize;
+    let total = slots.len();
+    let mut out = build_range(&mut slots, groups, &children, &roots, &mut cursor, total);
+    out.shrink_to_fit();
+    out
+}
+
+fn build_range(
+    slots: &mut [Option<Item>],
+    groups: &[GroupRec],
+    children: &[Vec<usize>],
+    direct: &[usize],
+    cursor: &mut usize,
+    end: usize,
+) -> Vec<Item> {
+    let mut units: Vec<(u8, i32, usize, Vec<Item>)> = Vec::new();
+    let mut sequence = 0usize;
+    let mut child_at = 0usize;
+    while *cursor < end {
+        if child_at < direct.len() && groups[direct[child_at]].start == *cursor {
+            let index = direct[child_at];
+            let rec = &groups[index];
+            let start = rec.start;
+            let stop = rec.end.min(end);
+            *cursor = start;
+            let mut kids = build_range(slots, groups, children, &children[index], cursor, stop);
+            let bounds = union_all(&kids);
+            let visual = transformed_bounds(bounds, rec.transform, rec.origin);
+            kids.shrink_to_fit();
+            let layer = Item::Group {
+                bounds,
+                visual,
+                transform: rec.transform,
+                origin: rec.origin,
+                opacity: rec.opacity,
+                fixed: rec.fixed,
+                z: rec.z,
+                children: kids,
+            };
+            units.push((if rec.z < 0 { 0 } else if rec.z > 0 { 2 } else { 1 }, rec.z, sequence, alloc::vec![layer]));
+            sequence += 1;
+            child_at += 1;
+            continue;
+        }
+        let stop = direct.get(child_at).map_or(end, |&index| groups[index].start.min(end)).max(*cursor + 1);
+        let mut run = Vec::new();
+        while *cursor < stop.min(end) {
+            if let Some(item) = slots.get_mut(*cursor).and_then(Option::take) {
+                run.push(item);
+            }
+            *cursor += 1;
+        }
+        if !run.is_empty() {
+            units.push((1, 0, sequence, run));
+            sequence += 1;
+        }
+    }
+    units.sort_by_key(|(class, z, seq, _)| (*class, *z, *seq));
+    let mut out = Vec::new();
+    for (_, _, _, items) in units {
+        out.extend(items);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1123,7 +1658,7 @@ mod tests {
         let doc = parse(source);
         let sheets: Vec<_> = doc.style_sheets().iter().map(|s| parse_stylesheet(s, width as f32)).collect();
         let styles = compute_styles(&doc, &sheets, width as f32);
-        layout(&doc, &styles, width)
+        layout(&doc, &styles, width, 800)
     }
 
     fn texts(layout: &Layout) -> Vec<(i32, i32, String)> {
@@ -1220,6 +1755,104 @@ mod tests {
         let narrow = lay(source, 400);
         let wide = lay(source, 900);
         assert!(narrow.height > wide.height + 30, "narrow {} wide {}", narrow.height, wide.height);
+    }
+
+    #[test]
+    fn flex_wrap_places_lines_and_alignment() {
+        let page = lay(
+            "<body style='margin:0'><div style='display:flex;flex-wrap:wrap;width:210px;height:200px;gap:10px;align-content:space-between;align-items:flex-start'>\
+             <div id=a style='flex:1 1 90px;height:30px;background:#f00'></div>\
+             <div id=b style='flex:1 1 90px;height:30px;background:#0f0'></div>\
+             <div id=c style='flex:1 1 90px;height:30px;background:#00f'></div>\
+             <div id=d style='flex:1 1 90px;height:30px;background:#ff0'></div></div></body>",
+            300,
+        );
+        let rects: Vec<Rect> = page.items.iter().filter_map(|item| if let Item::Rect { rect, .. } = item { Some(*rect) } else { None }).collect();
+        assert_eq!(rects.len(), 4, "four flex items: {rects:?}");
+        assert_eq!(rects[0].y, rects[1].y, "first line shares a top: {rects:?}");
+        assert!(rects[2].y > rects[0].y + 20, "third item wraps: {rects:?}");
+        assert_eq!(rects[0].x, 0);
+        assert!(rects[1].x >= 95, "second item follows the gap: {rects:?}");
+        assert_eq!(rects[2].x, 0);
+        assert!(rects[2].y >= 160, "space-between pushes the second line down: {rects:?}");
+        assert!(rects[3].x >= 95 && rects[3].y == rects[2].y, "fourth item stays on the second line: {rects:?}");
+        assert!(rects.iter().all(|r| (r.w - 100).abs() <= 3), "line grow shares free space: {rects:?}");
+    }
+
+    #[test]
+    fn flex_basis_and_shrink_apply_per_line() {
+        let page = lay(
+            "<body style='margin:0'><div style='display:flex;width:170px;gap:10px'>\
+             <div style='flex:1 1 100px;height:20px;background:#f00'></div>\
+             <div style='flex:1 1 100px;height:20px;background:#0f0'></div></div></body>",
+            300,
+        );
+        let rects: Vec<Rect> = page.items.iter().filter_map(|item| if let Item::Rect { rect, .. } = item { Some(*rect) } else { None }).collect();
+        assert_eq!(rects.len(), 2);
+        assert!(rects.iter().all(|r| (r.w - 80).abs() <= 2), "basis 100 shrinks to 80 each: {rects:?}");
+        assert!(rects[1].right() <= 170, "shrunk items fit the line: {rects:?}");
+    }
+
+    #[test]
+    fn positioned_boxes_use_offsets_and_stacking() {
+        let page = lay(
+            "<body style='margin:0'><div style='position:relative;width:200px;height:120px;background:#eee'>\
+             <div id=rel data-probe=rel style='position:relative;left:20px;top:10px;width:60px;height:20px;background:#00bcd4'></div>\
+             <div id=abs data-probe=abs style='position:absolute;left:40px;top:30px;width:50px;height:30px;background:#ff9800'></div>\
+             <div id=top style='position:absolute;left:55px;top:35px;width:20px;height:20px;background:#e91e63;z-index:2'></div>\
+             <div id=low style='position:absolute;left:50px;top:32px;width:30px;height:30px;background:#3f51b5;z-index:1'></div>\
+             </div><div id=fixed data-probe=fixed style='position:fixed;right:10px;bottom:10px;width:30px;height:30px;background:#4caf50'></div></body>",
+            300,
+        );
+        let probe = |name: &str| page.probes.iter().find(|(n, _)| n == name).map(|(_, r)| *r).expect(name);
+        assert_eq!(probe("rel").x, 20);
+        assert_eq!(probe("rel").y, 10);
+        assert_eq!(probe("abs").x, 40);
+        assert_eq!(probe("fixed").x, 260);
+        assert_eq!(probe("fixed").y, 760);
+        // z-index 2 must paint after z-index 1 even though it appears earlier.
+        let mut order = Vec::new();
+        fn walk(items: &[Item], order: &mut Vec<Color>) {
+            for item in items {
+                match item {
+                    Item::Group { children, .. } => walk(children, order),
+                    Item::Rect { fill: Fill::Solid(color), .. } => order.push(*color),
+                    _ => {}
+                }
+            }
+        }
+        walk(&page.items, &mut order);
+        let pink = order.iter().position(|c| *c == Color::hex(0xe91e63)).expect("pink");
+        let blue = order.iter().position(|c| *c == Color::hex(0x3f51b5)).expect("blue");
+        assert!(pink > blue, "higher z-index paints later: {order:?}");
+    }
+
+    #[test]
+    fn transforms_change_visual_geometry() {
+        let page = lay(
+            "<body style='margin:0'><div style='width:100px;height:50px;transform:translate(20px,10px) scale(2);transform-origin:50% 50%;background:#f00'></div></body>",
+            400,
+        );
+        let group = page.items.iter().find_map(|item| if let Item::Group { visual, .. } = item { Some(*visual) } else { None }).expect("transform layer");
+        assert_eq!(group.w, 200);
+        assert_eq!(group.h, 100);
+        assert_eq!(group.x, -30);
+        assert_eq!(group.y, -15);
+        let rotated = lay("<div style='width:100px;height:50px;transform:rotate(90deg);background:#00f'></div>", 400);
+        let visual = rotated.items.iter().find_map(|item| if let Item::Group { visual, .. } = item { Some(*visual) } else { None }).expect("rotation layer");
+        assert!(visual.w <= 52 && visual.h >= 98, "90 degree rotation swaps the box: {visual:?}");
+    }
+
+    #[test]
+    fn advanced_paint_items_are_emitted() {
+        let page = lay(
+            "<body style='margin:0'><div style='width:80px;height:40px;border-radius:12px;box-shadow:8px 8px 4px #000;background:linear-gradient(90deg,#f00,#00f)'></div>\
+             <div style='width:40px;height:40px;opacity:.5;background:#0f0'></div></body>",
+            300,
+        );
+        assert!(page.items.iter().any(|item| matches!(item, Item::Shadow { .. })));
+        assert!(page.items.iter().any(|item| matches!(item, Item::Rect { fill: Fill::Gradient(_), radius, .. } if radius[0] == 12)));
+        assert!(page.items.iter().any(|item| matches!(item, Item::Group { opacity, .. } if (*opacity - 0.5).abs() < 0.01)));
     }
 
     #[test]

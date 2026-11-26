@@ -11,6 +11,88 @@ use crate::canvas::{Canvas, Paint};
 use crate::color::{Color, isqrt};
 use crate::geom::{Point, Rect};
 
+/// A native gradient fill. Angles follow CSS: 0 degrees points up, 90 points
+/// right. Radial gradients are centred in their box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gradient {
+    Linear { angle_deg: f32 },
+    Radial,
+}
+
+#[inline]
+fn gradient_t(kind: Gradient, rect: Rect, x: i32, y: i32) -> f32 {
+    let (w, h) = (rect.w.max(1) as f32, rect.h.max(1) as f32);
+    match kind {
+        Gradient::Linear { angle_deg } => {
+            let radians = angle_deg * core::f32::consts::PI / 180.0;
+            let (dx, dy) = (sin_rad(radians), -sin_rad(radians + core::f32::consts::FRAC_PI_2));
+            let cx = rect.x as f32 + w / 2.0;
+            let cy = rect.y as f32 + h / 2.0;
+            let half = (w * dx.abs() + h * dy.abs()).max(1.0) / 2.0;
+            (((x as f32 + 0.5 - cx) * dx + (y as f32 + 0.5 - cy) * dy) / half * 0.5 + 0.5).clamp(0.0, 1.0)
+        }
+        Gradient::Radial => {
+            let cx = rect.x as f32 + w / 2.0;
+            let cy = rect.y as f32 + h / 2.0;
+            let nx = (x as f32 + 0.5 - cx) / (w / 2.0).max(0.5);
+            let ny = (y as f32 + 0.5 - cy) / (h / 2.0).max(0.5);
+            sqrt_approx(nx * nx + ny * ny).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// libm-free trigonometric approximation for gradient angles. The kernel's
+/// graphics crate deliberately links no floating-point math library, so this
+/// uses a range-reduced Taylor series accurate to well under one degree over
+/// the full turn.
+fn sin_rad(mut x: f32) -> f32 {
+    let tau = core::f32::consts::PI * 2.0;
+    while x > core::f32::consts::PI {
+        x -= tau;
+    }
+    while x < -core::f32::consts::PI {
+        x += tau;
+    }
+    if x > core::f32::consts::FRAC_PI_2 {
+        x = core::f32::consts::PI - x;
+    } else if x < -core::f32::consts::FRAC_PI_2 {
+        x = -core::f32::consts::PI - x;
+    }
+    let x2 = x * x;
+    x * (1.0 - x2 / 6.0 + x2 * x2 / 120.0 - x2 * x2 * x2 / 5040.0 + x2 * x2 * x2 * x2 / 362880.0)
+}
+
+fn sqrt_approx(value: f32) -> f32 {
+    if value <= 0.0 {
+        return 0.0;
+    }
+    let mut guess = value.max(1.0);
+    for _ in 0..10 {
+        guess = (guess + value / guess) * 0.5;
+    }
+    guess
+}
+
+/// Colour of a gradient at `t` (0..1) with sorted stops. Stops outside the
+/// supplied range are clamped, as CSS requires.
+pub fn gradient_color(stops: &[(f32, Color)], t: f32) -> Color {
+    if stops.is_empty() {
+        return Color::TRANSPARENT;
+    }
+    if t <= stops[0].0 {
+        return stops[0].1;
+    }
+    for pair in stops.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.0 {
+            let span = (b.0 - a.0).max(0.0001);
+            let f = ((t - a.0) / span).clamp(0.0, 1.0);
+            return a.1.lerp(b.1, (f * 255.0 + 0.5) as u8);
+        }
+    }
+    stops[stops.len() - 1].1
+}
+
 /// Fixed-point scale for shape coordinates: 1/16 pixel.
 const FX16: i32 = 16;
 /// Fixed-point scale for polygon vertices: 1/256 pixel.
@@ -69,6 +151,65 @@ pub(crate) fn rounded_coverage(rect: Rect, radius: i32, x: i32, y: i32) -> u32 {
 }
 
 impl Canvas<'_> {
+    /// Fills a rectangle with a CSS-style linear or radial gradient. A positive
+    /// `radius` clips every corner with the same anti-aliased coverage used by
+    /// [`fill_rounded_rect`](Self::fill_rounded_rect).
+    pub fn fill_gradient_rect(&mut self, rect: Rect, kind: Gradient, stops: &[(f32, Color)], radius: i32) {
+        if rect.is_empty() || stops.is_empty() {
+            return;
+        }
+        let r = radius.clamp(0, rect.w.min(rect.h) / 2);
+        let vis = self.visible_local_rect(rect);
+        for y in vis.y..vis.bottom() {
+            for x in vis.x..vis.right() {
+                let color = gradient_color(stops, gradient_t(kind, rect, x, y));
+                if color.a() == 0 {
+                    continue;
+                }
+                let cov = if r > 0 { rounded_coverage(rect, r, x, y) } else { 255 };
+                if cov == 255 {
+                    self.put(x, y, color);
+                } else if cov > 0 {
+                    self.put_coverage(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    /// Draws a CSS box shadow behind a rounded border box. `spread` expands the
+    /// shape, `blur` feathers its edge and the offset moves it. The shadow is
+    /// clipped to the canvas and never paints inside the element's own border
+    /// box because the browser draws it first, then the element over it.
+    pub fn fill_box_shadow(&mut self, rect: Rect, radius: i32, dx: i32, dy: i32, blur: i32, spread: i32, color: Color) {
+        if color.a() == 0 || rect.is_empty() {
+            return;
+        }
+        let shadow = Rect::new(rect.x + dx - spread, rect.y + dy - spread, rect.w + spread * 2, rect.h + spread * 2);
+        let r = radius.clamp(0, shadow.w.min(shadow.h) / 2);
+        let blur = blur.clamp(0, 64);
+        let grow = blur + 1;
+        let area = Rect::new(shadow.x - grow, shadow.y - grow, shadow.w + grow * 2, shadow.h + grow * 2);
+        let vis = self.visible_local_rect(area);
+        for y in vis.y..vis.bottom() {
+            for x in vis.x..vis.right() {
+                let inside = rounded_coverage(shadow, r, x, y);
+                let outside = if blur == 0 {
+                    0
+                } else {
+                    let ox = (shadow.x - x).max(x - (shadow.right() - 1)).max(0);
+                    let oy = (shadow.y - y).max(y - (shadow.bottom() - 1)).max(0);
+                    let distance = sqrt_approx((ox * ox + oy * oy) as f32);
+                    let alpha: f32 = (1.0 - distance / (blur as f32 + 0.5)).clamp(0.0, 1.0);
+                    (alpha * 255.0) as u32
+                };
+                let cov = inside.max(outside.min(255));
+                if cov > 0 {
+                    self.put_coverage(x, y, color, cov);
+                }
+            }
+        }
+    }
+
     /// Fills a rounded rectangle with anti-aliased corners.
     pub fn fill_rounded_rect(&mut self, rect: Rect, radius: i32, paint: impl Into<Paint>) {
         let paint = paint.into();
@@ -497,5 +638,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gradients_reach_both_endpoints_and_clip_rounded_corners() {
+        let mut s = Surface::filled(100, 20, Color::BLACK);
+        s.canvas().fill_gradient_rect(
+            Rect::new(0, 0, 100, 20),
+            Gradient::Linear { angle_deg: 90.0 },
+            &[(0.0, Color::hex(0xff0000)), (1.0, Color::hex(0x0000ff))],
+            0,
+        );
+        let left = Color(s.get(1, 10).unwrap());
+        let right = Color(s.get(98, 10).unwrap());
+        assert!(left.r() > 230 && left.b() < 20, "left is red: {left:?}");
+        assert!(right.b() > 230 && right.r() < 20, "right is blue: {right:?}");
+        let mut rounded = Surface::filled(20, 20, Color::BLACK);
+        rounded.canvas().fill_gradient_rect(
+            Rect::new(0, 0, 20, 20),
+            Gradient::Radial,
+            &[(0.0, Color::hex(0xffff00)), (1.0, Color::hex(0x000000))],
+            10,
+        );
+        assert_eq!(lum(&rounded, 0, 0), 0, "rounded corner is clipped");
+        assert!(lum(&rounded, 10, 10) > 100, "centre is painted");
+    }
+
+    #[test]
+    fn box_shadow_feathers_outside_the_shape() {
+        let mut s = Surface::filled(80, 60, Color::WHITE);
+        s.canvas().fill_box_shadow(Rect::new(10, 10, 20, 20), 6, 20, 15, 6, 0, Color::rgba(0, 0, 0, 160));
+        let shadow = lum(&s, 35, 30);
+        assert!(shadow < 245, "shadow tints the offset area: {shadow}");
+        assert_eq!(lum(&s, 2, 2), 255, "far background stays white");
+        assert_eq!(lum(&s, 15, 15), 255, "the element box is not painted by the shadow pass");
     }
 }

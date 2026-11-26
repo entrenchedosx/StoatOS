@@ -27,7 +27,10 @@ in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full
 | HTML: tokenizer and tree builder for headings, paragraphs, lists, tables, links, forms, `<pre>`, entities, implied end tags | WORKING AND GUEST-VERIFIED |
 | Images: `<img src>` over HTTP, HTTPS and `file:`, fetched with the page's cookies and cache, bounded to 32 images, 2 at a time, 2,000,000 pixels and 16 MiB decoded per page; PNG 8-bit greyscale, RGB, palette, grey+alpha and RGBA with all five filters and `tRNS`; intrinsic size becomes the element's width/height, CSS size wins, nearest-neighbour scaling, per-pixel alpha | WORKING AND GUEST-VERIFIED: a 64x48 PNG loads through the guest network stack, decodes at 64x48 and all four coloured quadrants are visible in the screenshot |
 | CSS: external and inline stylesheets, selectors (type, class, id, attribute, `>`, `+`, descendant, `:first-child`), cascade by specificity and order, inheritance, `em`/`rem`/`%`/`vw`, shorthands, `@media (min/max-width)` | WORKING AND GUEST-VERIFIED |
-| Layout: block flow, margin collapsing between siblings, inline wrapping, alignment, `display: flex` (row/column, grow, gap, justify, align), `display: grid` (fixed, `fr`, `repeat`, `auto-fit` columns), tables, lists, inline-block | WORKING AND GUEST-VERIFIED for the fixtures in the scenario; not a complete CSS implementation |
+| Layout: block flow, margin collapsing between siblings, inline wrapping, alignment, `display: flex` (row/column, grow/shrink/basis, gap, justify, align, multi-line `flex-wrap` with `align-content`), `display: grid` (fixed, `fr`, `repeat`, `auto-fit` columns), tables, lists, inline-block | WORKING AND GUEST-VERIFIED. The advanced fixture asserts wrapped-line geometry (two 100 px boxes per line, second line at y=40) and every painted box; this is not a complete CSS implementation |
+| Positioned layout and stacking: `position: relative/absolute/fixed`, `top/right/bottom/left`, `inset`, absolute containing blocks, viewport anchoring for fixed elements, `z-index` among positioned siblings | WORKING AND GUEST-VERIFIED: `pos=(40,80)`, `abs=(70,100)`, `rel=(55,90)`, the fixed box at the viewport's bottom-right, and the higher `z-index` box over its sibling. `position: sticky` is not implemented |
+| 2D transforms: `translate*`, `scale*`, `rotate`, `matrix`, `transform-origin`, composition order | WORKING AND GUEST-VERIFIED: a 45-degree rotation paints all four rotated quadrants, and translate plus scale moves and enlarges the painted box. No 3D transforms, `skew`, transitions or animations |
+| Paint: linear gradients (`deg`, `to <side>`), radial gradients, `border-radius` clipping, one outer `box-shadow`, element `opacity`, grouped/transformed offscreen compositing | WORKING AND GUEST-VERIFIED with framebuffer samples: gradient start/end, radial centre/corner, clipped corner, shadow body/soft edge, and a 50% opacity element over white. No multiple backgrounds, inset shadows, `filter`, `backdrop-filter`, CSS variables or animations |
 | Forms: text, password, checkbox, radio, select, textarea, buttons; GET and POST submission | GET WORKING AND GUEST-VERIFIED; POST IMPLEMENTED BUT UNTESTED in the guest |
 | Cookies: stored per host, sent back, deleted by `Max-Age=0`, saved to the profile | WORKING AND GUEST-VERIFIED |
 | Tabs: new, switch, close; each keeps its own page, history and scroll | WORKING AND GUEST-VERIFIED |
@@ -61,8 +64,12 @@ raw samples and remaining bottlenecks are in
 * **Images: PNG only.** JPEG, GIF, WebP, SVG, APNG animation, 16-bit samples and interlaced PNGs are not decoded; an unsupported image keeps its labelled placeholder box. CSS `background-image` and `url()` are not fetched, and images are not cached across pages beyond the HTTP cache.
 * **Fonts:** only the bundled Inter (several sizes, regular and semibold) and JetBrains Mono faces, at the sizes
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
-* No `position: absolute/fixed`, floats, `flex-wrap`, transforms, transitions, animations, gradients, background
-  images, `:hover`/`:focus` styling, pseudo-elements, `overflow` clipping, `<iframe>`, media, canvas or SVG.
+* CSS is still a subset. There are no transitions or animations, no CSS custom properties (`var()`), no
+  `background-image`, floats, `position: sticky`, `:hover`/`:focus` styling, pseudo-elements, `overflow` clipping,
+  `<iframe>`, media, canvas or SVG. Transforms are 2D affine only. A `border-radius` uses one radius per box (the
+  largest of the parsed corners), not four independently shaped corners; `box-shadow` supports one outer shadow.
+  These gaps, plus the missing JavaScript and web fonts, are why `kerncode.art` is still not rendered like Firefox
+  even though its stylesheet now changes the layout.
 * No downloads, no printing, no history page UI, no settings page, no **persistent disk** cache, no proxies, no
   HTTP/2 or HTTP/3, no Brotli, no authentication prompts. The HTTP cache is in-memory only and is lost when the
   browser exits; it is not a substitute for a disk cache.
@@ -144,11 +151,16 @@ The browser gate probes the mission's reference site live (neither outcome is
 asserted to be a successful modern render). On 26 November 2026 inside the
 guest, `https://kerncode.art/` was refused with
 `the site's certificate is not valid for this address` (the GitHub Pages
-certificate does not cover the name), and `http://kerncode.art/` loaded the
-54 KiB document into 2,174 nodes, 711 display items and 15 links. The site
-needs JavaScript, web fonts and CSS features (positioning, transforms,
-animations, flex wrapping, gradients and shadows) that this engine does not
-implement, so loading its document is not a claim that it renders correctly.
+certificate does not cover the name). `http://kerncode.art/` loaded the 54 KiB
+document into 2,174 nodes, 711 display items, 15 links and an initial height of
+8,527 px. That first layout is logged before the external stylesheet arrives;
+the gate now waits for the settle pass and records **319 display items at height
+10,088 px** (`css_ms=0 style_ms=19 layout_ms=13 pending=0`). The external rule
+set therefore changes the geometry, removes elements from the unstyled flow and
+fixes the navigation bar, but the page is still visibly incomplete: its CSS
+custom properties, opacity/transform animations, web fonts and JavaScript-driven
+reveals are not implemented, so most of the body remains blank. This is not a
+claim that `kerncode.art` renders correctly.
 
 ## Tests
 
@@ -161,8 +173,10 @@ implement, so loading its document is not a claim that it renders correctly.
   the requests the host server received and screenshots (kept under `build/validation/*browser*/screenshots`).
   It covers launch, an HTTP page, clicking a link and going back, an external stylesheet with flexbox and grid,
   form submission, scrolling, a redirect, cookies, tabs, a fetched and painted PNG, the HTTPS refusal, a
-  connection failure, closing and relaunching the browser, bookmark persistence across a power cycle, and live
-  probes for `kerncode.art`.
+  connection failure, closing and relaunching the browser, bookmark persistence across a power cycle, the
+  advanced layout/paint fixture (flex wrapping, positioned boxes, rotation, scale/translate, both gradients,
+  radius, shadow, opacity and z-index, each sampled in the framebuffer), and live probes for `kerncode.art`
+  including its settled layout.
 
 The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 
@@ -172,5 +186,7 @@ The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 2. (PNG done) JPEG/GIF/WebP/SVG decoding, CSS background images and `@import`.
 3. A JavaScript engine and a DOM binding, with the same-origin and sandbox rules. A genuine SpiderMonkey shell
    already runs in the guest (`cargo xtask js`); embedding it in this engine is the next major step.
-4. `flex-wrap`, floats, positioning, `:hover`, a text-selection and find-in-page UI.
-5. Loading background tabs, a connection pool and an HTTP cache.
+4. CSS custom properties, transitions/animations (`@keyframes`, `transition`), floats, `:hover`, and independent
+   per-corner radii; a text-selection and find-in-page UI. (Flex wrapping, positioning, transforms, gradients,
+   radius, shadow and opacity are done.)
+5. Loading background tabs and a persistent disk cache (the connection pool and in-memory HTTP cache are done).

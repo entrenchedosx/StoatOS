@@ -2380,3 +2380,23 @@ a speedup.
 Not supported or not measured: JavaScript, JPEG/GIF/WebP/SVG/APNG, CSS
 background images, cross-page image cache beyond the HTTP cache, CPU/RSS
 sampling, real hardware.
+
+## Phase 49 modern CSS layout and paint (26 November 2026)
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline`; `build/gfx-final.log` |
+| Engine host suite | **104/104** | `cargo test -p tiger-client-apps --lib --offline`; `build/browser-host-final.log`. New assertions cover wrapped flex geometry, absolute/relative/fixed offsets and stacking, transform-affected geometry, and browser-path pixels for gradient/radius/shadow/opacity |
+| Guest browser acceptance | **82 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-final.log`, run 22 |
+| Advanced fixture | PASS, every feature framebuffer-sampled | Probe geometry: `f1=(40,0,100,30)`, `f3=(40,40,…)`, `abs=(70,100)`, `rel=(55,90)`, `rot=(50,160,64,64)`, `scaled=(180,224,40,20)`, `lin=(40,244,120,30)`, `rad=(40,274)`, `round=(40,334)`, `shadow=(40,378)`, `opacity=(40,448)`, `pink=(60,478)`, `fixed=(932,512)` |
+| Transform paint | PASS | 45-degree rotate paints `#ff00aa` top, `#00ffaa` right, `#ffaa00` bottom, `#00aaff` left; translate+scale paints brown at the moved/enlarged box |
+| Paint pixels | PASS | Linear red→blue endpoints, radial yellow centre/black corner, radius corner clipped while centre is magenta, shadow black body plus grey blurred edge, 50% opacity composited to `#ff7f7f` over white, z-index pink over blue |
+| `kerncode.art` HTTPS | REFUSED, as required | `the site's certificate is not valid for this address`; no bypass |
+| `kerncode.art` HTTP | INITIAL vs SETTLED RECORDED | `loaded … nodes=2174 items=711 links=15 height=8527`; then `settle … items=319 height=10088 pending=0`. That is a measurable layout change, not a correct modern render: CSS variables, animations, web fonts and JavaScript remain missing |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit-final.log`. Padded 2761 KiB module boots at 128 MiB; the 7599 KiB control still fails in Limine; the damaged-member product image reaches the desktop |
+| Boot budget | **2762 KiB**, measured | Packed initramfs 2762 KiB; development kernel fat LTO drops boot ELF 3,302→3,069 KiB and payload to 5,831 KiB. `MODULE_BUDGET_KIB` follows the packed module with zero headroom |
+
+Not supported or not measured: JavaScript/DOM, CSS custom properties, transitions/animations,
+web fonts, JPEG/GIF/WebP/SVG, media, canvas/WebGL, HTTP/2, `position:sticky`, floats,
+independent per-corner radii, multiple/inset shadows, CPU/RSS sampling, real hardware.
+The live site's HTTPS failure is a certificate-name failure, not a render result.

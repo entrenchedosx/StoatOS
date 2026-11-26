@@ -446,6 +446,54 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Blits `src` through an affine transform. `matrix` maps source-local
+    /// pixel coordinates to this canvas's local coordinates as
+    /// `(a*x + c*y + e, b*x + d*y + f)`. Sampling is nearest-neighbour and
+    /// `opacity` multiplies every source pixel's alpha, which is how the
+    /// browser composites a transformed, semi-transparent stacking layer.
+    pub fn blit_transformed(&mut self, src: &Surface, matrix: [f32; 6], opacity: u8) {
+        let [a, b, c, d, e, f] = matrix;
+        let det = a * d - b * c;
+        if det.abs() < 1.0e-6 || opacity == 0 || src.width() <= 0 || src.height() <= 0 {
+            return;
+        }
+        let w = src.width() as f32;
+        let h = src.height() as f32;
+        let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (x, y) in corners {
+            let px = a * x + c * y + e;
+            let py = b * x + d * y + f;
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+        let area = Rect::from_ltrb(floor_i32(min_x) - 1, floor_i32(min_y) - 1, ceil_i32(max_x) + 1, ceil_i32(max_y) + 1);
+        let vis = self.visible(area);
+        if vis.is_empty() {
+            return;
+        }
+        let inv_det = 1.0 / det;
+        for by in vis.y..vis.bottom() {
+            let y = (by - self.origin.y) as f32 + 0.5;
+            for bx in vis.x..vis.right() {
+                let x = (bx - self.origin.x) as f32 + 0.5;
+                let dx = x - e;
+                let dy = y - f;
+                let sx = floor_i32((d * dx - c * dy) * inv_det);
+                let sy = floor_i32((-b * dx + a * dy) * inv_det);
+                let Some(pixel) = src.get(sx, sy) else { continue };
+                let color = Color(pixel).fade(opacity);
+                if color.a() == 0 {
+                    continue;
+                }
+                let at = self.index(bx, by);
+                self.pixels[at] = blend_over(self.pixels[at], color.0);
+            }
+        }
+    }
+
     /// Copies a rectangle of raw pixels (`src` holds `src_height` rows of
     /// `src_width` pixels) to `dst`, forcing every copied pixel opaque. For
     /// pixels that come from outside the compositor, whose alpha must not be
@@ -540,6 +588,18 @@ impl<'a> Canvas<'a> {
             }
         }
     }
+}
+
+#[inline]
+fn floor_i32(value: f32) -> i32 {
+    let truncated = value as i32;
+    if truncated as f32 > value { truncated - 1 } else { truncated }
+}
+
+#[inline]
+fn ceil_i32(value: f32) -> i32 {
+    let truncated = value as i32;
+    if (truncated as f32) < value { truncated + 1 } else { truncated }
 }
 
 /// A raw, feature-gated view of a canvas buffer.
@@ -833,5 +893,23 @@ mod tests {
         s.canvas().fade_rect(Rect::new(0, 0, 1, 2), 128);
         assert!((Color(s.get(0, 0).unwrap()).a() as i32 - 128).abs() <= 1);
         assert_eq!(Color(s.get(1, 0).unwrap()).a(), 255);
+    }
+
+    #[test]
+    fn transformed_blit_moves_and_rotates_pixels() {
+        let src = Surface::filled(4, 4, RED);
+        let mut dst = Surface::filled(16, 16, Color::BLACK);
+        dst.canvas().blit_transformed(&src, [1.0, 0.0, 0.0, 1.0, 4.0, 5.0], 255);
+        assert_eq!(dst.get(4, 5), Some(RED.0));
+        assert_eq!(dst.get(7, 8), Some(RED.0));
+        assert_eq!(dst.get(0, 0), Some(Color::BLACK.0));
+        let mut rotated = Surface::filled(16, 16, Color::BLACK);
+        rotated.canvas().blit_transformed(&src, [0.0, 1.0, -1.0, 0.0, 10.0, 2.0], 255);
+        assert_eq!(rotated.get(9, 2), Some(RED.0));
+        assert_eq!(rotated.get(2, 2), Some(Color::BLACK.0));
+        let mut faded = Surface::filled(8, 8, Color::BLACK);
+        faded.canvas().blit_transformed(&src, [1.0, 0.0, 0.0, 1.0, 2.0, 2.0], 128);
+        assert!(Color(faded.get(3, 3).unwrap()).r() > 50);
+        assert!(Color(faded.get(3, 3).unwrap()).r() < 230);
     }
 }
