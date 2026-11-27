@@ -128,7 +128,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | TigerPKG `.tapp`: install/upgrade/uninstall, transactional recovery, Tiger Apps window | VERIFIED | no package signatures, no per-app capabilities, no icons in packages | P2 | `cargo xtask apps` (53/53) |
 | SDK: `new-app`, `app-build`, `app-package`, `app-run`, native external build | VERIFIED | no on-device installer | P3 | `cargo xtask apps`, `cargo xtask native --run` |
 | TigerWin PE/Windows API subset | PARTIAL | GDI text/rect/brush/select, window/PE loading fixture; no general Win32 | P3 | TIGERWIN_COMPATIBILITY.md, `c-tigerwin` |
-| Tiger Browser (own engine): HTML/CSS, custom properties and `var()`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, forms, cookies, tabs, bookmarks, HTTPS, PNG images | VERIFIED | no JavaScript, animations or web fonts; PNG only; no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property` or animation of custom properties | P2 | `cargo xtask browser` (88/88, including the advanced and custom-property framebuffer fixtures and two live kerncode.art probes); host 111/111 |
+| Tiger Browser (own engine): HTML/CSS, custom properties and `var()`, CSS length math (`calc`/`min`/`max`/`clamp`), keyframe animations, transitions, `:hover`/`:focus`/`:active`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, forms, cookies, tabs, bookmarks, HTTPS, PNG images | VERIFIED | no JavaScript or web fonts; PNG only; no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property`; links navigate on pointer-down; mixed px/percent `min`/`max` compares at the viewport width | P2 | `cargo xtask browser` (110/110, including the advanced, custom-property, animation, motion and length-math fixtures and two live kerncode.art probes); host 130/130 |
 | Firefox/Gecko, Chromium, any browser engine | BLOCKED | disk-space and porting prerequisites documented | — | BROWSER_PORT.md |
 | SpiderMonkey shell, NSPR, NSS freebl/softoken/cert DB, TLS 1.2 fixture | VERIFIED (validation images) | not in the product image; no public trust store, no TLS 1.3, no Gecko | P4 | `cargo xtask js`, `nss`, `nsstls` |
 | TigerMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask tigermc` |
@@ -421,6 +421,39 @@ treats every focus as visible, `:active`, `clamp()`/`min()`/`max()`, JavaScript,
 web fonts and SVG remain missing; site results are in
 [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
 
+### Tiger Browser CSS length math and :active state (27 November 2026)
+
+`calc()`, `min()`, `max()` and `clamp()` now evaluate through a recursive
+parser with real units. `Len::Calc` carries an absolute and a percentage
+component so `calc(100% - 32px)` resolves at layout against the property's own
+basis, and the same path serves every length property plus unitless numbers for
+opacity, z-index and flex factors. Nested functions, `+`/`-`/`*`/`/`,
+parentheses, unary negatives and spec clamping order are handled; type mixing,
+division by zero and malformed functions reject the declaration. `:active` is
+now matched from a held left button on the hit element and its ancestors, and
+from Enter/Space held on a focused `tabindex` element; release, pointer-leave,
+navigation, tab switch and key release clear it, and transitions interpolate it
+like the other state pseudo-classes.
+
+Evidence: host tests **130/130** (browser engine, three new math/active tests)
+and **108/108** (gfx); guest acceptance **110 checks, 0 failed, exit 0** in run
+27. Kerncode's `clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px
+page width; the H1 box is `(32,207,800,64)` and contains **7,288 pixels within
+12 of the three gradient stops** (36 / 3,567 / 3,685) and 13,810 non-background
+pixels, so the 32 px fallback is gone and the gradient stays clipped to glyphs.
+The settled page is 421 items / 10,137 px (first `style_ms=97 layout_ms=16`, then
+4/12). The `/motion.html` `:active` fixture logs a held press at 100.0 px after
+200 ms of an 80 → 120 px transition, paints `#8e24aa`, returns to 80 px and
+`#ff9800` on release, repeats 120 px while Space is held on the focused
+element, clears to 80 px on key release, and leaves no frame requests in the
+following 600 ms windows. The packed module is **2831 KiB** (boot ELF 3,069 KiB,
+payload 5,900 KiB); `cargo xtask bootlimit --tcg` passes **7/7** and
+`MODULE_BUDGET_KIB` is 2831 with zero headroom. HTTPS is still correctly refused
+for kerncode's invalid certificate name. A mixed px/percentage argument list
+inside `min`/`max`/`clamp` is compared at the viewport width because the deferred
+comparison is not represented; `:focus-visible` still treats every focus as
+visible; JavaScript, web fonts, SVG, JPEG/WebP and media remain missing.
+
 ## 11. Open work queue (priority order)
 
 1. ~~Shared-memory isolation probe across a sandbox boundary~~ — done: `shmiso`
@@ -440,6 +473,7 @@ web fonts and SVG remain missing; site results are in
 8. **Package signatures** and a per-app capability model.
 9. **`pselect`/`alarm`**, `madvise` remainder, dynamic TLS libraries.
 10. **Tiger Browser JavaScript and DOM**: embed the genuine guest-verified
-    SpiderMonkey (`cargo xtask js`) behind a real DOM binding; then transitions,
-    hover states, web fonts, JPEG/WebP/SVG and the rest of the modern web
-    surface. (Keyframe animations and `:nth-child` landed in Phase 51.)
+    SpiderMonkey (`cargo xtask js`) behind a real DOM binding; then web fonts,
+    JPEG/WebP/SVG and the rest of the modern web surface. (Keyframe animations
+    and `:nth-child` landed in Phase 51; transitions, hover/focus/active state,
+    gradient text and CSS length math in Phases 52–53.)

@@ -169,10 +169,14 @@ fn motion_page() -> String {
                transition:width 500ms linear, background-color 500ms linear}\
          #fbox:focus{width:120px;background:#00aaff}\
          #fbox:focus-visible{height:40px}\
+         #abox{width:80px;height:30px;margin-top:20px;background:#ff9800;\
+               transition:width 400ms linear, background-color 400ms linear}\
+         #abox:active{width:120px;background:#8e24aa}\
          #notrans{width:40px;height:20px;background:#43a047}\
          </style></head><body>\
          <div id=tbox data-probe=tbox></div>\
          <div id=fbox data-probe=fbox tabindex=0>focus me</div>\
+         <div id=abox data-probe=abox tabindex=0>press me</div>\
          <div id=notrans data-probe=notrans></div>\
          </body></html>",
     )
@@ -445,6 +449,17 @@ fn last_probe_from_log(log: &str, from: usize, name: &str) -> Option<(i32, i32, 
     let w = fields.next()?.strip_prefix("w=")?.parse().ok()?;
     let h = fields.next()?.strip_prefix("h=")?.parse().ok()?;
     Some((x, y, w, h))
+}
+
+/// Last logged heading geometry plus the computed font size the browser
+/// resolved for it. Settle lines carry `font=`, so a length expression such as
+/// `clamp()` can be asserted from the cascade rather than inferred from pixels.
+fn last_heading_from_log(log: &str, from: usize, name: &str) -> Option<((i32, i32, i32, i32), f32)> {
+    let prefix = format!("browser: probe {name} x=");
+    let line = log[from.min(log.len())..].lines().filter(|line| line.contains(&prefix)).last()?;
+    let rect = last_probe_from_log(line, 0, "heading0")?;
+    let font = line.split("font=").nth(1)?.split_whitespace().next()?.parse().ok()?;
+    Some((rect, font))
 }
 
 fn page_origin(d: &Driver<'_>, window: u32) -> Result<(i32, i32)> {
@@ -901,6 +916,73 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         format!("fbox={fbox1:?}"),
     );
 
+    // `:active` is driven by a real held button, not a synthetic flag: the
+    // style must apply on press, interpolate, survive while held, and clear on
+    // release with the frame clock stopping afterwards.
+    let abox0 = last_probe_from_log(&flog, mark, "abox").unwrap_or_else(|| panic!("missing active probe"));
+    let acenter = (vx + abox0.0 + 20, vy + abox0.1 + 15);
+    let press_mark = d.mark();
+    d.press_at(acenter)?;
+    std::thread::sleep(Duration::from_millis(500));
+    let pressed_shot = d.shot("b04i-active-pressed")?;
+    let plog = d.guest.log();
+    let abox1 = last_probe_from_log(&plog, press_mark, "abox").unwrap_or(abox0);
+    let active_line = plog[press_mark..]
+        .lines()
+        .find(|line| line.contains("transition width from=80.0px to=120.0px"))
+        .unwrap_or("");
+    d.report.check(
+        ":active applies on a real pointer press and interpolates",
+        abox1.2 == 120
+            && !active_line.is_empty()
+            && mhit(&pressed_shot, (vx + abox1.0 + 100, vy + abox1.1 + 15), [0x8e, 0x24, 0xaa], 8),
+        format!("abox={abox1:?} line={active_line:?}"),
+    );
+    let release_mark = d.mark();
+    d.release_at()?;
+    std::thread::sleep(Duration::from_millis(700));
+    let released_shot = d.shot("b04j-active-released")?;
+    let rlog = d.guest.log();
+    let abox2 = last_probe_from_log(&rlog, release_mark, "abox").unwrap_or(abox1);
+    d.report.check(
+        "releasing the pointer clears :active and settles back",
+        abox2.2 == 80
+            && mhit(&released_shot, (vx + abox2.0 + 20, vy + abox2.1 + 15), [0xff, 0x98, 0x00], 8)
+            && rlog[release_mark..].contains("browser: transitions settled applied="),
+        format!("abox={abox2:?}"),
+    );
+    let active_idle_mark = d.mark();
+    std::thread::sleep(Duration::from_millis(600));
+    let active_idle = d.guest.log();
+    d.report.check(
+        "after :active clears the page returns to an idle no-frame state",
+        !active_idle[active_idle_mark.min(active_idle.len())..].contains("browser: transition")
+            && !active_idle[active_idle_mark.min(active_idle.len())..].contains("browser: render "),
+        "",
+    );
+    // Keyboard activation: a focused tabindex element is active while Space is held.
+    let kbd_mark = d.mark();
+    d.click_at(acenter)?;
+    std::thread::sleep(Duration::from_millis(150));
+    d.key_down("spc")?;
+    std::thread::sleep(Duration::from_millis(450));
+    let kbd_shot = d.shot("b04k-active-keyboard")?;
+    let klog = d.guest.log();
+    let abox3 = last_probe_from_log(&klog, kbd_mark, "abox").unwrap_or(abox2);
+    d.report.check(
+        ":active applies while Space is held on a focused tabindex element",
+        abox3.2 == 120 && mhit(&kbd_shot, (vx + abox3.0 + 100, vy + abox3.1 + 15), [0x8e, 0x24, 0xaa], 8),
+        format!("abox={abox3:?}"),
+    );
+    d.key_up("spc")?;
+    std::thread::sleep(Duration::from_millis(650));
+    let abox4 = last_probe_from_log(&d.guest.log(), kbd_mark, "abox").unwrap_or(abox3);
+    d.report.check(
+        "releasing Space clears the keyboard :active state",
+        abox4.2 == 80,
+        format!("abox={abox4:?}"),
+    );
+
     // 5. Form submission from the keyboard.
     let mark = d.mark();
     go(d, &format!("10.0.2.2:{PORT}/"), "title=\"Fixture Home\"", "the home page loads again")?;
@@ -1075,8 +1157,8 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         let shot = d.shot(&format!("b12b-{slug}"))?;
         if slug == "kerncode-http" {
             let log = d.guest.log();
-            let heading = last_probe_from_log(&log, mark, "heading0")
-                .unwrap_or_else(|| panic!("kerncode never logged its hero heading geometry"));
+            let (heading, font) = last_heading_from_log(&log, mark, "heading0")
+                .unwrap_or_else(|| panic!("kerncode never logged its hero heading geometry and font size"));
             let x0 = (vx + heading.0).max(0) as usize;
             let y0 = (vy + heading.1).max(0) as usize;
             let x1 = (vx + heading.0 + heading.2).max(0) as usize;
@@ -1089,9 +1171,14 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             let present = counts.iter().filter(|count| **count > 0).count();
             let stop_pixels: usize = counts.iter().sum();
             d.report.check(
-                "kerncode's hero H1 paints gradient-coloured glyph pixels",
-                present >= 2 && stop_pixels >= 40,
-                format!("heading={heading:?} gradient pixel counts={counts:?} stop-pixels={stop_pixels}"),
+                "kerncode's hero H1 uses its clamp() font size and paints gradient glyph pixels",
+                present >= 2
+                    && stop_pixels >= 40
+                    && (57.5..=59.0).contains(&font)
+                    && (62..=66).contains(&heading.3),
+                format!(
+                    "heading={heading:?} font={font:.2}px (32px fallback would be wrong) gradient pixel counts={counts:?} stop-pixels={stop_pixels}"
+                ),
             );
             // The site's logo/nav links are real `:hover` + `transition: all`
             // targets. Move onto the first logged link and require a transition

@@ -2484,3 +2484,34 @@ Not supported or not measured: JavaScript/DOM, web fonts, SVG, JPEG/GIF/WebP, me
 YouTube, ChatGPT, itch.io games and BrowserBench/WebGL samples were not run in the guest this phase; the engine
 has no JavaScript, media or
 canvas/WebGL, so they are not claimed. The live site's HTTPS failure is a certificate-name failure, not a render result.
+
+## Phase 53 CSS length math and :active state (27 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable disk, 1280x800 display. The tree already
+contained Phase 52's transitions, hover/focus state and gradient text. Commands below were run on this tree; no
+certificate validation was changed.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline`; `build/gfx53.log`, exit 0 |
+| Engine host suite | **130/130** | `cargo test -p tiger-client-apps --lib --offline`. Three new tests: nested `calc`/`min`/`max`/`clamp` with units and clamping order, math in opacity/flex numbers, and `:active` matching the pressed element and its ancestors |
+| Math assertions | PASS | `clamp(2.5rem, 6vw, 4rem)` = 48 px at an 800 px viewport; `calc(2 * 1.5rem + 4px)` = 52 px; `calc(100% - 32px)` = `Calc(-32, 100)`; `min(max(20px, 2vw), calc(3rem + 1em))` = 20 px; `calc(10px - 2 * 8px)` = -6 px; `min(20%, 50%)` stays `20%`; `clamp(100px, 10px, 50px)` = 100 px (minimum wins). `calc(10px + 2)`, `calc(10px * 2px)`, `calc(1px / 0)`, `clamp(1px)` and `min(1px, 2)` are rejected; `parse_number_expr` evaluates `calc(1 + 2 * 3)` = 7, `clamp(0, 1.5, 1)` = 1 and rejects `calc(1px)`/`NaN` |
+| Guest browser acceptance | **110 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser53.log`, run 27 (`build/validation/debug-tcg-1024m-browser-disk128m-run27`) |
+| kerncode H1 geometry | **PASS** | `probe heading0 x=32 y=207 w=800 h=64 font=58.08`; `clamp(2.5rem, 6vw, 4rem)` at the 968 px page width is 6vw = 58.08 px, so the 32 px fallback is gone |
+| kerncode H1 gradient | **PASS** | Framebuffer counts within 12 of `[#58a6ff, #79c0ff, #a5d6ff]` are `[36, 3567, 3685]`, total **7,288** in the 800x64 box; 13,810 of 51,200 box pixels are non-background, so the gradient is clipped to glyphs |
+| kerncode settled layout | **421 items / height 10,137** | `settle css_ms=0 style_ms=97 layout_ms=16 items=421 height=10137 pending=0`, then `style_ms=4 layout_ms=12`. The first settle evaluates the site's length math; the steady state stays at 4 ms |
+| `:active` pointer press | **PASS** | A held left button on the `tabindex` fixture logs `transition width from=80.0px to=120.0px value=100.0px at=200ms duration=400ms`, `probe abox x=40 y=100 w=120 h=30`, and paints `#8e24aa` |
+| `:active` release | **PASS** | Release logs `transition width from=120.0px to=80.0px value=98.3px at=217ms duration=400ms`, `probe abox x=40 y=100 w=80 h=30`, paints `#ff9800`, and logs `transitions settled`; the following 600 ms has no transition or render line |
+| `:active` keyboard | **PASS** | With the element focused, Space held logs `transition width ... to=120.0px value=105.8px at=246ms`, geometry 120 px and `#8e24aa`; release logs `from=120.0px to=80.0px value=95.2px at=248ms` and geometry 80 px |
+| Active/ancestor matching | PASS | Host fixture: pressing a child matches `p:active` on the child and `#p:active` on its ancestor; an unrelated sibling does not match |
+| `kerncode.art` HTTPS | REFUSED, as required | `browser: failed https://kerncode.art/: the site's certificate is not valid for this address`; no bypass |
+| `kerncode.art` nav hover | PASS | A real pointer move onto a logged nav link starts a 150 ms transition and logs `browser: transitions settled applied=5` |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit53.log`. The padded **2831 KiB** module starts the kernel at 128 MiB, the damaged-member image carrying the real **2831 KiB** module reaches the desktop, the 7600 KiB control still fails in Limine and boots at 512 MiB |
+| Boot budget | **2831 KiB**, measured from the artifact | Boot ELF 3,069 KiB, initramfs 2,831 KiB, payload 5,900 KiB; `MODULE_BUDGET_KIB` set to 2831 with zero headroom |
+
+Not supported or not measured: JavaScript/DOM, web fonts, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2,
+`@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, `color-mix()`, a real
+`:focus-visible` input-modality heuristic, deferred px/percentage comparison inside `min`/`max`/`clamp`, and
+`:active` on link activation (links navigate on pointer-down). YouTube, ChatGPT, itch.io games and
+BrowserBench/WebGL samples were not run in the guest this phase. CPU/RSS sampling and real hardware were not used.
+The live site's HTTPS failure is a certificate-name failure, not a render result.

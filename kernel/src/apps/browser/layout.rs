@@ -114,6 +114,9 @@ pub struct Layout {
     /// harness can assert glyph pixels inside the actual H1 rather than guessing
     /// a screen region.
     pub headings: Vec<Rect>,
+    /// Computed font size for each entry in `headings`, so a harness can see
+    /// what a length expression such as `clamp()` actually resolved to.
+    pub heading_fonts: Vec<f32>,
 }
 
 impl Layout {
@@ -375,6 +378,7 @@ impl<'a> Ctx<'a> {
             match len {
                 Len::Px(p) => Some(round(p)),
                 Len::Percent(p) => Some(round(avail as f32 * p / 100.0)),
+                Len::Calc(px, pct) => Some(round(px + avail as f32 * pct / 100.0)),
                 Len::Auto => None,
             }
         };
@@ -464,6 +468,7 @@ impl<'a> Ctx<'a> {
         }
         if matches!(self.doc.tag(node), Some("h1" | "h2")) {
             self.out.headings.push(Rect::new(bx, y, border_w, height));
+            self.out.heading_fonts.push(style.font_px);
         }
         let info = BoxInfo { height, background, frame, shadow, mark, end: self.out.items.len(), link_end: self.out.links.len() };
         self.restretch(&info, bx, border_w, height);
@@ -475,6 +480,7 @@ impl<'a> Ctx<'a> {
                 match len {
                     Len::Px(p) => Some(round(p)),
                     Len::Percent(p) => Some(round(extent * p / 100.0)),
+                    Len::Calc(px, pct) => Some(round(px + extent * pct / 100.0)),
                     Len::Auto => None,
                 }
             };
@@ -574,6 +580,7 @@ impl<'a> Ctx<'a> {
             match len {
                 Len::Px(p) => Some(round(p)),
                 Len::Percent(p) => Some(round(extent as f32 * p / 100.0)),
+                Len::Calc(px, pct) => Some(round(px + extent as f32 * pct / 100.0)),
                 Len::Auto => None,
             }
         };
@@ -586,6 +593,7 @@ impl<'a> Ctx<'a> {
         let border_w = match style.width {
             Len::Px(p) => round(p) + extras,
             Len::Percent(p) => round(cb.w as f32 * p / 100.0) + extras,
+            Len::Calc(px, pct) => round(px + cb.w as f32 * pct / 100.0) + extras,
             Len::Auto => match (left, right) {
                 (Some(l), Some(r)) => (cb.w - l - r - ml - mr).max(1),
                 _ => self.max_content(node).min(cb.w).max(1),
@@ -796,7 +804,11 @@ impl<'a> Ctx<'a> {
         let doc = self.doc;
         let style = &self.styles[node];
         let attr_px = |name: &str| doc.attr(node, name).and_then(|v| v.trim_end_matches("px").parse::<i32>().ok());
-        let css = |len: Len| if let Len::Px(p) = len { Some(round(p)) } else { None };
+        let css = |len: Len| match len {
+            Len::Px(p) => Some(round(p)),
+            Len::Calc(px, pct) if pct == 0.0 => Some(round(px)),
+            _ => None,
+        };
         match doc.tag(node) {
             Some("img") => {
                 // A decoded image leaves its intrinsic size in the width and
@@ -1105,8 +1117,10 @@ impl<'a> Ctx<'a> {
                     return self.atom_size(node).0;
                 }
                 let extras = round(style.padding[1] + style.padding[3] + style.border_w[1] + style.border_w[3]);
-                if let Len::Px(w) = style.width {
-                    return round(w) + extras;
+                match style.width {
+                    Len::Px(w) => return round(w) + extras,
+                    Len::Calc(px, pct) if pct == 0.0 => return round(px) + extras,
+                    _ => {}
                 }
                 let children = &doc.nodes[node].children;
                 let mut best = 0;
@@ -1179,6 +1193,7 @@ impl<'a> Ctx<'a> {
             match basis {
                 Len::Px(p) => round(p) + round(st.padding[1] + st.padding[3] + st.border_w[1] + st.border_w[3]),
                 Len::Percent(p) => round(w as f32 * p / 100.0),
+                Len::Calc(px, pct) => round(px + w as f32 * pct / 100.0),
                 Len::Auto => cx.max_content(item),
             }
         };
@@ -1212,6 +1227,7 @@ impl<'a> Ctx<'a> {
                 match basis {
                     Len::Px(p) => round(p) + round(st.padding[1] + st.padding[3] + st.border_w[1] + st.border_w[3]),
                     Len::Percent(p) => round(w as f32 * p / 100.0),
+                    Len::Calc(px, pct) => round(px + w as f32 * pct / 100.0),
                     Len::Auto => self.max_content(item),
                 }
             }).collect();
@@ -1455,6 +1471,7 @@ impl<'a> Ctx<'a> {
                 let pad = round(st.padding[1] + st.padding[3] + st.border_w[1] + st.border_w[3]) + if table_border { 2 } else { 0 };
                 let preferred = match st.width {
                     Len::Px(p) => round(p) + pad,
+                    Len::Calc(px, pct) => round(px + w as f32 * pct / 100.0) + pad,
                     _ => self.max_content(cell) + pad,
                 };
                 natural[col] = natural[col].max(preferred.max(12));
@@ -1531,7 +1548,11 @@ impl<'a> Ctx<'a> {
 }
 
 fn resolve_height(len: Len) -> Option<i32> {
-    if let Len::Px(p) = len { Some(round(p)) } else { None }
+    match len {
+        Len::Px(p) => Some(round(p)),
+        Len::Calc(px, pct) if pct == 0.0 => Some(round(px)),
+        _ => None,
+    }
 }
 
 fn shift_item(item: &mut Item, dx: i32, dy: i32) {

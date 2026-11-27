@@ -882,3 +882,37 @@ explicit non-claims are in
 [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md). Details:
 [BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
 [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md).
+
+## Tiger Browser CSS length math and :active state (27 November 2026)
+
+`calc()`, `min()`, `max()` and `clamp()` are now evaluated by a recursive
+parser with real unit arithmetic, instead of being dropped. Lengths keep an
+absolute and a percentage component through `Len::Calc`, so
+`calc(100% - 32px)` reaches layout and resolves against the property's own
+basis. The same evaluator serves widths, heights, insets, margins, padding,
+borders, gaps, transforms, shadows, font size and line height; unitless
+`calc()`/`min()`/`max()`/`clamp()` serves opacity, z-index and flex factors.
+Nested functions, parentheses, unary negatives, clamping order and invalid
+expressions (type mixing, division by zero) follow the spec, with invalid
+declarations rejected rather than producing garbage.
+
+`:active` is tracked from real input: a held left button applies it to the
+deepest hit box and its ancestors, and Enter/Space applies it to a focused
+`tabindex` element. Release, pointer-leave, navigation, tab switch and the
+key-release path clear it, with the same cascade and transition machinery as
+`:hover`/`:focus`.
+
+| Item | Result |
+| --- | --- |
+| Host tests | `cargo test -p tiger-client-apps --lib --offline` **130/130**; `cargo test -p tiger-gfx --lib --offline` **108/108**. Three new tests: math functions and clamping order, math numbers in opacity/flex, and `:active` matching the pressed node plus its ancestors |
+| Guest browser acceptance | **110 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser53.log`, run 27) |
+| kerncode H1 | `font-size: clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; heading box `(32,207,800,64)`, so the 32 px fallback is gone. **7,288** pixels within 12 of the three gradient stops (36 / 3,567 / 3,685) in an 800x64 box; 13,810 non-background pixels |
+| kerncode layout | **421 items / height 10,137** (`style_ms=97 layout_ms=16` first, `style_ms=4 layout_ms=12` after); the first settle evaluates the site's length math |
+| `:active` fixture | Held press: width 80 → 120 px, **100.0 px after 200 ms** of a 400 ms transition, painted `#8e24aa`; release returns to 80 px and `#ff9800`; Space held on the focused element returns to 120 px and clears to 80 px; `transitions settled` and two 600 ms idle windows log no frames |
+| 128 MiB product boot contract | Re-measured from the artifact: packed module **2831 KiB** (browser ELF 1111 KiB packed), boot ELF **3,069 KiB**, payload **5,900 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit53.log`). The padded 2831 KiB module starts the kernel at 128 MiB, the damaged-member image carrying the real module reaches the desktop, and the 7600 KiB control still stops in Limine |
+| Still missing | JavaScript/DOM, web fonts, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, `color-mix()`, a real `:focus-visible` heuristic, and deferred px/percentage comparison inside `min`/`max`/`clamp` |
+
+This is still Tiger Browser's own engine, not Gecko. Details:
+[BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
+[BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md),
+[BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).

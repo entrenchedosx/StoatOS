@@ -16,6 +16,23 @@ pub enum Len {
     Auto,
     Px(f32),
     Percent(f32),
+    /// A math result with both an absolute and a percentage part, e.g.
+    /// `calc(100% - 32px)`. The percentage is resolved against the property's
+    /// own basis at layout time, not at parse time.
+    Calc(f32, f32),
+}
+
+impl Len {
+    /// Resolves this length against `extent` (the containing block width or
+    /// height, or the font size for font-relative percentages).
+    pub fn at(self, extent: f32) -> Option<f32> {
+        match self {
+            Len::Px(p) => Some(p),
+            Len::Percent(p) => Some(extent * p / 100.0),
+            Len::Calc(px, pct) => Some(px + extent * pct / 100.0),
+            Len::Auto => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +228,7 @@ impl Default for Transition {
 pub struct PseudoState {
     pub hovered: Option<usize>,
     pub focused: Option<usize>,
+    pub active: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -497,6 +515,7 @@ impl Style {
         match len {
             Len::Px(p) => p,
             Len::Percent(p) => extent * p / 100.0,
+            Len::Calc(px, pct) => px + extent * pct / 100.0,
             Len::Auto => 0.0,
         }
     }
@@ -560,6 +579,9 @@ struct Compound {
     hover: bool,
     focus: bool,
     focus_visible: bool,
+    /// `:active`: the pointer is pressed on this element or one of its
+    /// descendants, or a focused `tabindex` element is being key-activated.
+    active: bool,
     /// `an+b` from `:nth-child()` / `:nth-of-type()`.
     nth: Option<(i32, i32)>,
     nth_of_type: bool,
@@ -644,6 +666,7 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
                     "hover" => c.hover = true,
                     "focus" => c.focus = true,
                     "focus-visible" => c.focus_visible = true,
+                    "active" => c.active = true,
                     "nth-child" | "nth-of-type" => {
                         if i >= b.len() || b[i] != b'(' {
                             return None;
@@ -814,6 +837,9 @@ fn matches_compound(doc: &Document, node: usize, c: &Compound, state: PseudoStat
     // Click focus and keyboard focus are treated alike. `:focus-visible` is
     // therefore an alias for now; a real heuristic needs input-modality state.
     if (c.focus || c.focus_visible) && state.focused != Some(node) {
+        return false;
+    }
+    if c.active && !state.active.is_some_and(|active| is_ancestor_or_self(doc, node, active)) {
         return false;
     }
     if let Some((a, b)) = c.nth {
@@ -1387,6 +1413,433 @@ fn apply_declaration(style: &mut Style, name: &str, value: &str, parent_font: f3
 
 // -------------------------------------------------------------- value parsing
 
+const MAX_LENGTH: f32 = 1_000_000.0;
+const MAX_MATH_DEPTH: u32 = 12;
+
+/// A parsed math value: a unitless number, or a length split into absolute and
+/// percentage components.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MathValue {
+    Number(f32),
+    Length { px: f32, pct: f32 },
+}
+
+/// Recursive-descent parser for `calc()`, `min()`, `max()` and `clamp()`.
+/// Additions and subtractions combine lengths or numbers; multiplication and
+/// division require a unitless operand, as the CSS spec does.
+struct MathParser<'a> {
+    text: &'a str,
+    at: usize,
+    em: f32,
+    rem: f32,
+    vw: f32,
+    vh: f32,
+    depth: u32,
+}
+
+impl MathParser<'_> {
+    fn peek(&self) -> Option<char> {
+        self.text[self.at..].chars().next()
+    }
+
+    fn skip(&mut self) {
+        while self.peek().is_some_and(|c| c.is_ascii_whitespace()) {
+            self.at += 1;
+        }
+    }
+
+    fn eat(&mut self, wanted: char) -> bool {
+        self.skip();
+        if self.peek() == Some(wanted) {
+            self.at += wanted.len_utf8();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn ident(&mut self) -> String {
+        let start = self.at;
+        while self.peek().is_some_and(|c| c.is_ascii_alphabetic() || c == '-') {
+            self.at += 1;
+        }
+        String::from(&self.text[start..self.at])
+    }
+
+    /// A number token. The sign is handled by `factor`, so `1e-3` keeps its
+    /// exponent sign but a leading `-` stays a unary operator.
+    fn number(&mut self) -> Option<f32> {
+        self.skip();
+        let start = self.at;
+        let bytes = self.text.as_bytes();
+        let mut at = self.at;
+        let mut digits = 0usize;
+        while at < bytes.len() && bytes[at].is_ascii_digit() {
+            at += 1;
+            digits += 1;
+        }
+        if at < bytes.len() && bytes[at] == b'.' {
+            let decimal = at;
+            at += 1;
+            while at < bytes.len() && bytes[at].is_ascii_digit() {
+                at += 1;
+                digits += 1;
+            }
+            if digits == 0 {
+                at = decimal;
+            }
+        }
+        if digits > 0 && at < bytes.len() && matches!(bytes[at], b'e' | b'E') {
+            let mut exponent = at + 1;
+            if exponent < bytes.len() && matches!(bytes[exponent], b'+' | b'-') {
+                exponent += 1;
+            }
+            let first = exponent;
+            while exponent < bytes.len() && bytes[exponent].is_ascii_digit() {
+                exponent += 1;
+            }
+            if exponent > first {
+                at = exponent;
+            }
+        }
+        if digits == 0 {
+            return None;
+        }
+        let value = self.text[start..at].parse::<f32>().ok()?;
+        if !value.is_finite() {
+            return None;
+        }
+        self.at = at;
+        Some(value)
+    }
+
+    fn expr(&mut self) -> Option<MathValue> {
+        if self.depth >= MAX_MATH_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let result = self.expr_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn expr_inner(&mut self) -> Option<MathValue> {
+        let mut value = self.term()?;
+        loop {
+            self.skip();
+            match self.peek() {
+                Some('+') => {
+                    self.at += 1;
+                    let right = self.term()?;
+                    value = math_add(value, right, 1.0)?;
+                }
+                Some('-') => {
+                    self.at += 1;
+                    let right = self.term()?;
+                    value = math_add(value, right, -1.0)?;
+                }
+                _ => return Some(value),
+            }
+        }
+    }
+
+    fn term(&mut self) -> Option<MathValue> {
+        let mut value = self.factor()?;
+        loop {
+            self.skip();
+            match self.peek() {
+                Some('*') => {
+                    self.at += 1;
+                    let right = self.factor()?;
+                    value = math_mul(value, right)?;
+                }
+                Some('/') => {
+                    self.at += 1;
+                    let right = self.factor()?;
+                    value = math_div(value, right)?;
+                }
+                _ => return Some(value),
+            }
+        }
+    }
+
+    fn factor(&mut self) -> Option<MathValue> {
+        self.skip();
+        let negative = if self.eat('-') {
+            true
+        } else {
+            self.eat('+');
+            false
+        };
+        let mut value = if self.eat('(') {
+            let value = self.expr()?;
+            if !self.eat(')') {
+                return None;
+            }
+            value
+        } else if self.peek().is_some_and(|c| c.is_ascii_alphabetic()) {
+            let name = self.ident().to_ascii_lowercase();
+            if !self.eat('(') {
+                return None;
+            }
+            self.at -= 1;
+            match name.as_str() {
+                "calc" => {
+                    let args = self.args()?;
+                    if args.len() != 1 {
+                        return None;
+                    }
+                    args[0]
+                }
+                "min" | "max" => {
+                    let args = self.args()?;
+                    if args.is_empty() {
+                        return None;
+                    }
+                    self.pick(name == "max", &args)?
+                }
+                "clamp" => {
+                    let args = self.args()?;
+                    if args.len() != 3 {
+                        return None;
+                    }
+                    let upper = self.pick(false, &[args[1], args[2]])?;
+                    self.pick(true, &[args[0], upper])?
+                }
+                _ => return None,
+            }
+        } else {
+            let number = self.number()?;
+            let unit_start = self.at;
+            while self.peek().is_some_and(|c| c.is_ascii_alphabetic() || c == '%') {
+                self.at += 1;
+            }
+            let unit = &self.text[unit_start..self.at];
+            if unit.is_empty() {
+                MathValue::Number(number)
+            } else {
+                let px = match unit.to_ascii_lowercase().as_str() {
+                    "px" => number,
+                    "%" => return Some(MathValue::Length { px: 0.0, pct: number.clamp(-MAX_LENGTH, MAX_LENGTH) }),
+                    "em" => number * self.em,
+                    "rem" => number * self.rem,
+                    "vw" => number * self.vw / 100.0,
+                    "vh" => number * self.vh / 100.0,
+                    "vmin" => number * self.vw.min(self.vh) / 100.0,
+                    "vmax" => number * self.vw.max(self.vh) / 100.0,
+                    "pt" => number * 4.0 / 3.0,
+                    "pc" => number * 16.0,
+                    "in" => number * 96.0,
+                    "cm" => number * 96.0 / 2.54,
+                    "mm" => number * 96.0 / 25.4,
+                    "q" => number * 96.0 / 101.6,
+                    "ex" | "ch" => number * self.em / 2.0,
+                    _ => return None,
+                };
+                if !px.is_finite() {
+                    return None;
+                }
+                MathValue::Length { px: px.clamp(-MAX_LENGTH, MAX_LENGTH), pct: 0.0 }
+            }
+        };
+        if negative {
+            value = math_neg(value)?;
+        }
+        Some(value)
+    }
+
+    fn args(&mut self) -> Option<Vec<MathValue>> {
+        if !self.eat('(') {
+            return None;
+        }
+        let mut args = Vec::new();
+        loop {
+            args.push(self.expr()?);
+            if args.len() > 8 {
+                return None;
+            }
+            if self.eat(',') {
+                continue;
+            }
+            break;
+        }
+        if !self.eat(')') {
+            return None;
+        }
+        Some(args)
+    }
+
+    /// `min`/`max` over like-typed arguments. Absolute lengths and percentage
+    /// lengths compare exactly; a mixed list is compared at the viewport basis,
+    /// and the winning argument keeps its own components so layout still
+    /// applies the property's basis.
+    fn pick(&self, want_max: bool, args: &[MathValue]) -> Option<MathValue> {
+        let first = *args.first()?;
+        match first {
+            MathValue::Number(_) => {
+                let mut best = first;
+                for &arg in args {
+                    let MathValue::Number(value) = arg else { return None };
+                    let MathValue::Number(current) = best else { return None };
+                    if (want_max && value > current) || (!want_max && value < current) {
+                        best = arg;
+                    }
+                }
+                Some(best)
+            }
+            MathValue::Length { .. } => {
+                if args.iter().any(|arg| !matches!(arg, MathValue::Length { .. })) {
+                    return None;
+                }
+                let all_absolute = args.iter().all(|arg| matches!(arg, MathValue::Length { pct, .. } if *pct == 0.0));
+                let all_percent = args.iter().all(|arg| matches!(arg, MathValue::Length { px, .. } if *px == 0.0));
+                let absolute = all_absolute || !all_percent;
+                let mut best = first;
+                let mut best_key = math_key(first, absolute, self.vw)?;
+                for &arg in args {
+                    let key = math_key(arg, absolute, self.vw)?;
+                    if (want_max && key > best_key) || (!want_max && key < best_key) {
+                        best = arg;
+                        best_key = key;
+                    }
+                }
+                Some(best)
+            }
+        }
+    }
+}
+
+fn math_key(value: MathValue, absolute: bool, basis: f32) -> Option<f32> {
+    match value {
+        MathValue::Number(value) => Some(value),
+        MathValue::Length { px, pct } => {
+            if absolute {
+                Some(px + if pct == 0.0 { 0.0 } else { basis * pct / 100.0 })
+            } else {
+                Some(pct)
+            }
+        }
+    }
+}
+
+fn math_neg(value: MathValue) -> Option<MathValue> {
+    match value {
+        MathValue::Number(value) => Some(MathValue::Number(-value)),
+        MathValue::Length { px, pct } => Some(MathValue::Length { px: -px, pct: -pct }),
+    }
+}
+
+fn math_add(left: MathValue, right: MathValue, sign: f32) -> Option<MathValue> {
+    match (left, right) {
+        (MathValue::Number(a), MathValue::Number(b)) => Some(MathValue::Number(a + sign * b)),
+        (MathValue::Length { px: ax, pct: ap }, MathValue::Length { px: bx, pct: bp }) => {
+            let px = ax + sign * bx;
+            let pct = ap + sign * bp;
+            if px.is_finite() && pct.is_finite() {
+                Some(MathValue::Length { px: px.clamp(-MAX_LENGTH, MAX_LENGTH), pct: pct.clamp(-MAX_LENGTH, MAX_LENGTH) })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn math_mul(left: MathValue, right: MathValue) -> Option<MathValue> {
+    match (left, right) {
+        (MathValue::Number(a), MathValue::Number(b)) => Some(MathValue::Number(a * b)),
+        (MathValue::Length { px, pct }, MathValue::Number(b)) | (MathValue::Number(b), MathValue::Length { px, pct }) => {
+            Some(MathValue::Length { px: px * b, pct: pct * b })
+        }
+        _ => None,
+    }
+}
+
+fn math_div(left: MathValue, right: MathValue) -> Option<MathValue> {
+    let MathValue::Number(divisor) = right else { return None };
+    if divisor == 0.0 || !divisor.is_finite() {
+        return None;
+    }
+    match left {
+        MathValue::Number(value) => Some(MathValue::Number(value / divisor)),
+        MathValue::Length { px, pct } => Some(MathValue::Length { px: px / divisor, pct: pct / divisor }),
+    }
+}
+
+/// Evaluates a top-level length math function. A unitless result is not a
+/// length, so the declaration is rejected rather than coerced.
+fn parse_math(value: &str, em: f32, rem: f32, vw: f32, vh: f32) -> Option<Len> {
+    let lower = value.trim().to_ascii_lowercase();
+    if !["calc(", "min(", "max(", "clamp("].iter().any(|name| lower.starts_with(name)) {
+        return None;
+    }
+    let mut parser = MathParser { text: value.trim(), at: 0, em, rem, vw, vh, depth: 0 };
+    let result = parser.expr()?;
+    parser.skip();
+    if parser.at != parser.text.len() {
+        return None;
+    }
+    match result {
+        MathValue::Number(_) => None,
+        MathValue::Length { px, pct } => {
+            if px == 0.0 && pct != 0.0 {
+                Some(Len::Percent(pct))
+            } else if pct == 0.0 {
+                Some(Len::Px(px))
+            } else {
+                Some(Len::Calc(px, pct))
+            }
+        }
+    }
+}
+
+/// Evaluates a unitless number, including `calc()`/`min()`/`max()`/`clamp()`.
+/// Non-finite values are rejected so they cannot reach layout or paint.
+pub fn parse_number_expr(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let lower = value.to_ascii_lowercase();
+    if ["calc(", "min(", "max(", "clamp("].iter().any(|name| lower.starts_with(name)) {
+        let mut parser = MathParser { text: value, at: 0, em: 16.0, rem: 16.0, vw: 800.0, vh: 600.0, depth: 0 };
+        let result = parser.expr()?;
+        parser.skip();
+        if parser.at != parser.text.len() {
+            return None;
+        }
+        match result {
+            MathValue::Number(number) if number.is_finite() => Some(number),
+            _ => None,
+        }
+    } else {
+        value.parse::<f32>().ok().filter(|number| number.is_finite())
+    }
+}
+
+/// Splits on whitespace outside parentheses, so `calc(100% - 32px)` is one
+/// shorthand token instead of three.
+fn split_ws_top_level(value: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            ch if ch.is_whitespace() && depth == 0 => {
+                if start < index {
+                    out.push(value[start..index].trim());
+                }
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if start < value.len() {
+        out.push(value[start..].trim());
+    }
+    out.retain(|token| !token.is_empty());
+    out
+}
+
 pub fn parse_length(value: &str, em: f32, rem: f32, vw: f32, vh: f32) -> Option<Len> {
     let value = value.trim();
     if value == "auto" || value == "none" || value == "normal" {
@@ -1394,6 +1847,9 @@ pub fn parse_length(value: &str, em: f32, rem: f32, vw: f32, vh: f32) -> Option<
     }
     if value == "0" {
         return Some(Len::Px(0.0));
+    }
+    if let Some(math) = parse_math(value, em, rem, vw, vh) {
+        return Some(math);
     }
     let split = value.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))?;
     let (number, unit) = value.split_at(split);
@@ -2062,6 +2518,7 @@ fn len_text(len: Len) -> String {
     match len {
         Len::Px(value) => format!("{value:.1}px"),
         Len::Percent(value) => format!("{value:.1}%"),
+        Len::Calc(px, pct) => format!("calc({px:.1}px + {pct:.1}%)"),
         Len::Auto => String::from("auto"),
     }
 }
@@ -2166,15 +2623,26 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn lerp_len(a: Len, b: Len, t: f32) -> Option<Len> {
-    match (a, b) {
-        (Len::Px(x), Len::Px(y)) => Some(Len::Px(lerp(x, y, t))),
-        (Len::Percent(x), Len::Percent(y)) => Some(Len::Percent(lerp(x, y, t))),
-        (Len::Auto, Len::Px(y)) => Some(Len::Px(lerp(0.0, y, t))),
-        (Len::Px(x), Len::Auto) => Some(Len::Px(lerp(x, 0.0, t))),
-        (Len::Auto, Len::Auto) => Some(Len::Auto),
-        _ => None,
+fn len_components(len: Len) -> Option<(f32, f32)> {
+    match len {
+        Len::Px(value) => Some((value, 0.0)),
+        Len::Percent(value) => Some((0.0, value)),
+        Len::Calc(px, pct) => Some((px, pct)),
+        Len::Auto => None,
     }
+}
+
+fn make_len(px: f32, pct: f32) -> Len {
+    if pct == 0.0 { Len::Px(px) } else { Len::Calc(px, pct) }
+}
+
+fn lerp_len(a: Len, b: Len, t: f32) -> Option<Len> {
+    if a == Len::Auto && b == Len::Auto {
+        return Some(Len::Auto);
+    }
+    let (ax, ap) = if a == Len::Auto { (0.0, 0.0) } else { len_components(a)? };
+    let (bx, bp) = if b == Len::Auto { (0.0, 0.0) } else { len_components(b)? };
+    Some(make_len(lerp(ax, bx, t), lerp(ap, bp, t)))
 }
 
 fn lerp_sides(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
@@ -2503,8 +2971,8 @@ fn parse_shadow(value: &str, em: f32, vw: f32) -> Option<Shadow> {
             .unwrap_or(Color::rgba(0, 0, 0, 85))
     };
     let mut lengths = Vec::new();
-    for token in first.split_whitespace() {
-        if let Some(Len::Px(px)) = parse_length(token, em, 16.0, vw, 800.0) {
+    for token in split_ws_top_level(first) {
+        if let Some(px) = parse_length(token, em, 16.0, vw, 800.0).and_then(|length| length.at(vw)) {
             lengths.push(px);
         }
     }
@@ -2543,7 +3011,7 @@ fn parse_tracks(value: &str, em: f32, vw: f32, nesting: u32) -> (Vec<Track>, Opt
             let (count, spec) = (count.trim(), spec.trim());
             if count == "auto-fit" || count == "auto-fill" {
                 if let Some(min) = spec.strip_prefix("minmax(").and_then(|s| s.split(',').next()) {
-                    if let Some(Len::Px(px)) = parse_length(min, em, 16.0, vw, 800.0) {
+                    if let Some(px) = parse_length(min, em, 16.0, vw, 800.0).and_then(|length| length.at(vw)) {
                         auto_min = Some(px.max(1.0));
                     }
                 }
@@ -2579,6 +3047,7 @@ fn track_of(token: &str, em: f32, vw: f32) -> Track {
     match parse_length(token, em, 16.0, vw, 800.0) {
         Some(Len::Px(px)) => Track::Px(px),
         Some(Len::Percent(p)) => Track::Percent(p),
+        Some(Len::Calc(px, pct)) => Track::Px(px + vw * pct / 100.0),
         _ => Track::Auto,
     }
 }
@@ -2591,21 +3060,17 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
     let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let em = style.font_px;
     let len = |v: &str| parse_length(v, em, 16.0, vw, 800.0);
-    let px = |v: &str| match len(v) {
-        Some(Len::Px(p)) => Some(p),
-        _ => None,
-    };
+    let px = |v: &str| len(v).and_then(|length| length.at(vw));
     let sides = |v: &str, auto: &mut bool| -> Option<[f32; 4]> {
-        let list: Vec<&str> = v.split_whitespace().collect();
+        let list: Vec<&str> = split_ws_top_level(v);
         let get = |token: &str, auto: &mut bool| -> Option<f32> {
             if token == "auto" {
                 *auto = true;
                 return Some(0.0);
             }
             match len(token)? {
-                Len::Px(p) => Some(p),
-                Len::Percent(p) => Some(p * vw / 100.0),
                 Len::Auto => Some(0.0),
+                length => length.at(vw),
             }
         };
         let values: Option<Vec<f32>> = list.iter().map(|t| get(t, auto)).collect();
@@ -2725,6 +3190,7 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
                 other => match parse_length(other, parent_font, 16.0, vw, 800.0) {
                     Some(Len::Px(p)) => Some(p),
                     Some(Len::Percent(p)) => Some(parent_font * p / 100.0),
+                    Some(Len::Calc(px, pct)) => Some(px + parent_font * pct / 100.0),
                     _ => None,
                 },
             };
@@ -2773,7 +3239,7 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
             let mut width = None;
             let mut none = false;
-            for token in value.split_whitespace() {
+            for token in split_ws_top_level(value) {
                 if matches!(token, "none" | "hidden") {
                     none = true;
                 } else if let Some(p) = px(token) {
@@ -2809,7 +3275,7 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
         }
         "border-radius" => {
             let horizontal = value.split('/').next().unwrap_or(value);
-            let values: Vec<f32> = horizontal.split_whitespace().filter_map(|v| px(v)).collect();
+            let values: Vec<f32> = split_ws_top_level(horizontal).into_iter().filter_map(px).collect();
             style.radius = match values.as_slice() {
                 [a] => [*a; 4],
                 [a, b] => [*a, *b, *a, *b],
@@ -2823,11 +3289,12 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
         "max-width" => style.max_width = len(value).unwrap_or(Len::Auto),
         "height" => style.height = len(value).unwrap_or(Len::Auto),
         "line-height" => {
-            style.line_height = match value.parse::<f32>() {
-                Ok(factor) => Some(factor * style.font_px),
-                Err(_) => match parse_length(value, style.font_px, 16.0, vw, 800.0) {
+            style.line_height = match parse_number_expr(value) {
+                Some(factor) => Some(factor * style.font_px),
+                None => match parse_length(value, style.font_px, 16.0, vw, 800.0) {
                     Some(Len::Px(p)) => Some(p),
                     Some(Len::Percent(p)) => Some(style.font_px * p / 100.0),
+                    Some(Len::Calc(px, pct)) => Some(px + style.font_px * pct / 100.0),
                     _ => None,
                 },
             }
@@ -2837,8 +3304,8 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             style.nowrap = matches!(value, "nowrap" | "pre");
         }
         "flex-direction" => style.column = value.starts_with("column"),
-        "flex-grow" => style.grow = value.parse().unwrap_or(0.0),
-        "flex-shrink" => style.shrink = value.parse().unwrap_or(1.0),
+        "flex-grow" => style.grow = parse_number_expr(value).unwrap_or(0.0),
+        "flex-shrink" => style.shrink = parse_number_expr(value).unwrap_or(1.0),
         "flex-basis" => style.basis = len(value).unwrap_or(Len::Auto),
         "flex-wrap" => {
             style.wrap = match value {
@@ -2908,7 +3375,7 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             }
         }
         "gap" | "grid-gap" | "column-gap" => {
-            if let Some(p) = px(value.split_whitespace().last().unwrap_or("")) {
+            if let Some(p) = px(split_ws_top_level(value).last().copied().unwrap_or("")) {
                 style.gap = p;
             }
         }
@@ -2932,7 +3399,7 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             style.inset[index] = len(value).unwrap_or(Len::Auto);
         }
         "inset" => {
-            let values: Vec<Len> = value.split_whitespace().filter_map(|v| len(v)).collect();
+            let values: Vec<Len> = split_ws_top_level(value).into_iter().filter_map(len).collect();
             style.inset = match values.as_slice() {
                 [a] => [*a; 4],
                 [a, b] => [*a, *b, *a, *b],
@@ -2941,11 +3408,11 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
                 _ => style.inset,
             };
         }
-        "z-index" => style.z_index = value.parse().unwrap_or(0),
-        "opacity" => style.opacity = value.parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0),
+        "z-index" => style.z_index = parse_number_expr(value).map_or(0, |v| v as i32),
+        "opacity" => style.opacity = parse_number_expr(value).unwrap_or(1.0).clamp(0.0, 1.0),
         "transform" => style.transform = parse_transform(value, em, vw),
         "transform-origin" => {
-            let parts: Vec<Len> = value.split_whitespace().filter_map(|v| parse_length(v, em, 16.0, vw, 800.0)).collect();
+            let parts: Vec<Len> = split_ws_top_level(value).into_iter().filter_map(|v| parse_length(v, em, 16.0, vw, 800.0)).collect();
             if let Some(first) = parts.first() {
                 style.transform_origin[0] = *first;
             }
@@ -3744,11 +4211,66 @@ mod tests {
         let rest = compute_styles(&doc, &sheets, 800.0);
         assert_eq!(rest[a].color, Color::BLACK);
         assert_eq!(rest[b].width, Len::Auto);
-        let hovered = compute_styles_with_state(&doc, &sheets, 800.0, PseudoState { hovered: Some(a), focused: None });
+        let hovered = compute_styles_with_state(&doc, &sheets, 800.0, PseudoState { hovered: Some(a), focused: None, active: None });
         assert_eq!(hovered[a].color, Color::hex(0xff0000), ":hover matches the synthetic node");
-        let focused = compute_styles_with_state(&doc, &sheets, 800.0, PseudoState { hovered: None, focused: Some(b) });
+        let focused = compute_styles_with_state(&doc, &sheets, 800.0, PseudoState { hovered: None, focused: Some(b), active: None });
         assert_eq!(focused[b].width, Len::Px(44.0), ":focus matches the synthetic node");
         assert_eq!(focused[b].height, Len::Px(22.0), ":focus-visible matches the synthetic node");
+    }
+
+    #[test]
+    fn active_matches_the_pressed_element_and_its_ancestors() {
+        let doc = parse("<html><body><div id=p><p id=c>x</p></div><p id=other>y</p></body></html>");
+        let sheet = parse_stylesheet("#p:active { width: 111px } p:active { height: 7px }", 800.0);
+        let parent = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some("p")).expect("parent");
+        let child = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some("c")).expect("child");
+        let other = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some("other")).expect("other");
+        let styles = compute_styles_with_state(
+            &doc,
+            &[sheet],
+            800.0,
+            PseudoState { hovered: None, focused: None, active: Some(child) },
+        );
+        assert_eq!(styles[parent].width, Len::Px(111.0), "an ancestor of the pressed node matches :active");
+        assert_eq!(styles[child].height, Len::Px(7.0), "the pressed node itself matches :active");
+        assert_eq!(styles[other].height, Len::Auto, "an unrelated sibling does not match");
+    }
+
+    #[test]
+    fn math_functions_resolve_units_nesting_and_clamping_order() {
+        let (em, rem, vw, vh) = (10.0, 16.0, 800.0, 600.0);
+        let length = |value: &str| parse_length(value, em, rem, vw, vh);
+        // 6vw = 48px; clamp(40px, 48px, 64px) = 48px.
+        assert_eq!(length("clamp(2.5rem, 6vw, 4rem)"), Some(Len::Px(48.0)));
+        assert_eq!(length("calc(2 * 1.5rem + 4px)"), Some(Len::Px(52.0)));
+        assert_eq!(length("calc(100% - 32px)"), Some(Len::Calc(-32.0, 100.0)));
+        assert_eq!(length("min(max(20px, 2vw), calc(3rem + 1em))"), Some(Len::Px(20.0)));
+        assert_eq!(length("calc(10px - 2 * 8px)"), Some(Len::Px(-6.0)));
+        assert_eq!(length("min(20%, 50%)"), Some(Len::Percent(20.0)));
+        // `clamp()` keeps its minimum when the minimum exceeds the maximum.
+        assert_eq!(length("clamp(100px, 10px, 50px)"), Some(Len::Px(100.0)));
+        // Invalid math is rejected, so the declaration keeps its earlier value.
+        assert_eq!(length("calc(10px + 2)"), None);
+        assert_eq!(length("calc(10px * 2px)"), None);
+        assert_eq!(length("calc(1px / 0)"), None);
+        assert_eq!(length("clamp(1px)"), None);
+        assert_eq!(length("min(1px, 2)"), None);
+        assert_eq!(length("calc(1px + ()"), None);
+    }
+
+    #[test]
+    fn math_numbers_are_evaluated_not_special_cased() {
+        assert_eq!(parse_number_expr("calc(1 + 2 * 3)"), Some(7.0));
+        assert_eq!(parse_number_expr("clamp(0, 1.5, 1)"), Some(1.0));
+        assert_eq!(parse_number_expr("min(3, 2)"), Some(2.0));
+        assert_eq!(parse_number_expr("calc(1px)"), None);
+        assert_eq!(parse_number_expr("NaN"), None);
+        let doc = parse("<p id=o>x</p>");
+        let sheet = parse_stylesheet("#o { opacity: clamp(0, 1.5, 1); flex-grow: calc(2 + 1) }", 800.0);
+        let styles = compute_styles(&doc, &[sheet], 800.0);
+        let o = doc.find_tag("p").expect("p");
+        assert_eq!(styles[o].opacity, 1.0);
+        assert_eq!(styles[o].grow, 3.0);
     }
 
     #[test]

@@ -273,3 +273,30 @@ representative of the live site. There is still no compositor-only transition
 path: every intermediate frame rebuilds the display list and runs layout. No
 comparison with Firefox on the same hardware was made, and CPU/RSS were not
 sampled.
+
+### Phase 53: CSS length math and :active state (27 November 2026)
+
+Every length and unitless-number declaration now goes through the `calc`/`min`/
+`max`/`clamp` evaluator. On `kerncode.art`, whose stylesheet uses these
+functions for headings, spacing and widths, the first settle is **style 97 ms,
+layout 16 ms** (421 items, height 10,137) against Phase 52's **34 ms / 77 ms**
+for the same page. Total first-frame work is 113 ms versus 111 ms (+2%): the
+style phase now evaluates the site's math during the cascade, while the layout
+sample came out much lower in this run. The individual split was not isolated
+further, and the steady state is unchanged at **4 ms / 12 ms** (Phase 52:
+4 ms / 11 ms). The extra style cost is paid once per page load, not per
+transition frame.
+
+The `:active` path adds no work to idle pages: `active_node` is only read when a
+pointer button or Enter/Space event arrives. On `/motion.html` a held press
+starts the same 400 ms width/colour transition as other state changes and logs
+its midpoint at 100.0 px after 200 ms; release reverses it and the frame clock
+stops. Two 600 ms windows after the press and keyboard releases contain no
+transition or render-frame log line, so the page returns to an idle no-frame
+state.
+
+As with Phase 52, there is still no compositor-only transition path: every
+intermediate frame rebuilds the display list and runs layout. The motion page's
+cascade is trivial, so its frame cost is not representative of the live site.
+No Firefox comparison was made on the same hardware, and CPU/RSS were not
+sampled.

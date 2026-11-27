@@ -246,6 +246,9 @@ struct Tab {
     animation_next_ms: u64,
     /// Element under the pointer, for `:hover` matching.
     hover_node: Option<usize>,
+    /// Element the pointer is pressed on (or a key-activated `tabindex`
+    /// element), for `:active` matching. Ancestors match through the selector.
+    active_node: Option<usize>,
     /// Running CSS transitions, keyed by node. The frame clock keeps ticking
     /// while this map is non-empty and stops when the last run is removed.
     transitions: BTreeMap<usize, TransitionRun>,
@@ -297,6 +300,7 @@ impl Tab {
             animation_running: false,
             animation_next_ms: 0,
             hover_node: None,
+            active_node: None,
             transitions: BTreeMap::new(),
             transitions_applied: 0,
             inline_css: Vec::new(),
@@ -334,6 +338,19 @@ impl Tab {
             || !self.queued_images.is_empty()
     }
 
+    /// Whether `node` is `ancestor` or a descendant of it.
+    fn within(&self, ancestor: usize, node: usize) -> bool {
+        let Some(doc) = self.doc.as_ref() else { return false };
+        let mut at = Some(node);
+        while let Some(index) = at {
+            if index == ancestor {
+                return true;
+            }
+            at = doc.nodes[index].parent;
+        }
+        false
+    }
+
     fn cancel_loading(&mut self) {
         self.page_fetch = None;
         self.sheet_fetches.clear();
@@ -358,7 +375,7 @@ impl Tab {
             doc,
             &self.rules,
             width as f32,
-            css::PseudoState { hovered: self.hover_node, focused: self.focus },
+            css::PseudoState { hovered: self.hover_node, focused: self.focus, active: self.active_node },
         );
         if let Some(old) = old_base.as_deref() {
             let now = clock_ms();
@@ -425,7 +442,7 @@ impl Tab {
         let style_started = clock_ms();
         let doc = self.doc.as_ref().expect("document checked above");
         if self.base_styles.is_none() {
-            let state = css::PseudoState { hovered: self.hover_node, focused: self.focus };
+            let state = css::PseudoState { hovered: self.hover_node, focused: self.focus, active: self.active_node };
             self.base_styles = Some(css::compute_styles_with_state(doc, &self.rules, width as f32, state));
         }
         let now = clock_ms();
@@ -1009,6 +1026,7 @@ impl Browser {
             tab.fields = fields;
             tab.focus = None;
             tab.hover_node = None;
+            tab.active_node = None;
             tab.transitions.clear();
             tab.transitions_applied = 0;
             tab.title = host_title.clone();
@@ -1054,7 +1072,8 @@ impl Browser {
                 crate::log::info!("browser", "probe {name} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
             }
             for (index, rect) in tab.layout.headings.iter().take(4).enumerate() {
-                crate::log::info!("browser", "probe heading{index} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
+                let font = tab.layout.heading_fonts.get(index).copied().unwrap_or(0.0);
+                crate::log::info!("browser", "probe heading{index} x={} y={} w={} h={} font={font:.2}", rect.x, rect.y, rect.w, rect.h);
             }
             crate::log::info!(
                 "browser",
@@ -1433,7 +1452,8 @@ impl Browser {
                         // would print every animation frame.
                         tab.settle_logged = true;
                         for (index, rect) in tab.layout.headings.iter().take(4).enumerate() {
-                            crate::log::info!("browser", "probe heading{index} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
+                            let font = tab.layout.heading_fonts.get(index).copied().unwrap_or(0.0);
+                            crate::log::info!("browser", "probe heading{index} x={} y={} w={} h={} font={font:.2}", rect.x, rect.y, rect.w, rect.h);
                         }
                         for (index, link) in tab.layout.links.iter().take(8).enumerate() {
                             crate::log::info!(
@@ -1906,8 +1926,16 @@ impl Browser {
                     ctx.invalidate();
                 }
                 let node = self.page_node_at(p);
-                if node != self.tab().hover_node {
+                let hover_changed = node != self.tab().hover_node;
+                let pressed = self.tab().active_node;
+                let leaves_active = pressed.is_some_and(|pressed| node.is_none_or(|hit| !self.tab().within(pressed, hit)));
+                if hover_changed {
                     self.tab().hover_node = node;
+                }
+                if leaves_active {
+                    self.tab().active_node = None;
+                }
+                if hover_changed || leaves_active {
                     self.refresh_page_state();
                     ctx.invalidate();
                 }
@@ -1919,12 +1947,23 @@ impl Browser {
                 ctx.invalidate();
             }
             PointerKind::ButtonDown(Button::Left) => {
+                let active = self.page_node_at(p);
+                let active_changed = active != self.tab().active_node;
+                if active_changed {
+                    self.tab().active_node = active;
+                }
                 let before_focus = self.tab().focus;
                 self.click(p, ctx);
-                if self.tab().focus != before_focus {
+                if active_changed || self.tab().focus != before_focus {
                     self.refresh_page_state();
                 }
                 ctx.invalidate();
+            }
+            PointerKind::ButtonUp(Button::Left) => {
+                if self.tab().active_node.take().is_some() {
+                    self.refresh_page_state();
+                    ctx.invalidate();
+                }
             }
             PointerKind::ButtonDown(Button::Middle) => {
                 if let Some(href) = self.link_at(p) {
@@ -1986,6 +2025,7 @@ impl Browser {
                             ctx.request(super::Request::CloseWindow);
                         }
                     } else {
+                        self.tabs[self.active].active_node = None;
                         self.active = index;
                         self.sync_address();
                     }
@@ -2128,6 +2168,13 @@ impl Browser {
 
     fn key_event(&mut self, key: &tiger_input::KeyEvent, ctx: &mut AppCtx) {
         if !key.pressed {
+            // `:active` from keyboard activation ends on key release.
+            if matches!(key.key, Key::Enter | Key::KeypadEnter | Key::Space)
+                && self.tab().active_node.take().is_some()
+            {
+                self.refresh_page_state();
+                ctx.invalidate();
+            }
             return;
         }
         let ctrl = key.modifiers.ctrl();
@@ -2170,6 +2217,7 @@ impl Browser {
                     return;
                 }
                 Key::Tab => {
+                    self.tabs[self.active].active_node = None;
                     self.active = (self.active + 1) % self.tabs.len();
                     self.sync_address();
                     ctx.invalidate();
@@ -2232,6 +2280,18 @@ impl Browser {
             let leaves_focus = key.key == Key::Tab;
             if self.edit_field(node, key) {
                 if leaves_focus {
+                    self.refresh_page_state();
+                }
+                ctx.invalidate();
+                return;
+            }
+        }
+        // A focused `tabindex` element that is not an editable field is
+        // key-activated while Enter or Space is held, the way a button is.
+        if let Some(node) = self.tab().focus {
+            if matches!(key.key, Key::Enter | Key::KeypadEnter | Key::Space) {
+                if self.tab().active_node != Some(node) {
+                    self.tab().active_node = Some(node);
                     self.refresh_page_state();
                 }
                 ctx.invalidate();
@@ -2610,7 +2670,9 @@ impl App for Browser {
             AppEvent::Pointer(pointer) => self.pointer_event(pointer, ctx),
             AppEvent::PointerLeft => {
                 let mut changed = self.hover.take().is_some() || self.chrome_hover.take().is_some();
-                if self.tab().hover_node.take().is_some() {
+                let hovered = self.tab().hover_node.take().is_some();
+                let active = self.tab().active_node.take().is_some();
+                if hovered || active {
                     self.refresh_page_state();
                     changed = true;
                 }

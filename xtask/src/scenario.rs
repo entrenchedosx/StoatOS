@@ -198,6 +198,17 @@ impl Driver<'_> {
         self.qmp.click("left")
     }
 
+    /// Moves the pointer to `p` and presses the left button without releasing it.
+    /// Used by the `:active` checks, which need the held state to be observable.
+    pub(crate) fn press_at(&mut self, p: (i32, i32)) -> Result<()> {
+        self.goto(p)?;
+        self.qmp.mouse_button("left", true)
+    }
+
+    pub(crate) fn release_at(&mut self) -> Result<()> {
+        self.qmp.mouse_button("left", false)
+    }
+
     pub(crate) fn double_click_at(&mut self, p: (i32, i32)) -> Result<()> {
         self.goto(p)?;
         self.qmp.click("left")?;
