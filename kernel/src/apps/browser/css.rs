@@ -174,6 +174,43 @@ pub struct Gradient {
     pub kind: GradientKind,
     /// Sorted `(offset, colour)` stops with offsets in 0..1.
     pub stops: Vec<(f32, Color)>,
+    /// `background-position` shifted across the gradient in 0..1. This is the
+    /// phase the gradient-text animation moves; `background-size` is not yet
+    /// modelled, so the shift is applied directly to the sampled stop range.
+    pub phase: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackgroundClip {
+    BorderBox,
+    PaddingBox,
+    ContentBox,
+    Text,
+}
+
+/// One cascaded CSS transition. `property` is stored by name because the
+/// transition set is small and this keeps unknown properties inert rather than
+/// pretending to animate them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transition {
+    pub property: String,
+    pub duration_ms: f32,
+    pub delay_ms: f32,
+    pub timing: TimingFunction,
+}
+
+impl Default for Transition {
+    fn default() -> Transition {
+        Transition { property: String::from("all"), duration_ms: 0.0, delay_ms: 0.0, timing: TimingFunction::Ease }
+    }
+}
+
+/// Hover/focus state used by selector matching. The browser sets this from
+/// real pointer and focus state; tests can set it directly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PseudoState {
+    pub hovered: Option<usize>,
+    pub focused: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -222,7 +259,7 @@ pub enum TimingFunction {
 
 impl TimingFunction {
     /// Maps an iteration progress in 0..1 to an eased progress in 0..1.
-    fn ease(self, t: f32) -> f32 {
+    pub fn ease(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
             TimingFunction::Linear => t,
@@ -389,6 +426,14 @@ pub struct Style {
     pub transform_origin: [Len; 2],
     pub gradient: Option<Gradient>,
     pub shadow: Option<Shadow>,
+    /// `background-clip` / `-webkit-background-clip`. `Text` means the element's
+    /// background is a glyph mask, not a box fill.
+    pub background_clip: BackgroundClip,
+    /// `-webkit-text-fill-color`; `None` keeps the inherited `color`.
+    pub text_fill: Option<Color>,
+    /// Cascaded `transition` values. Like animations, transitions are not
+    /// inherited.
+    pub transitions: Vec<Transition>,
     /// Cascaded `animation` values. Animations are not inherited; the keyframes
     /// themselves are supplied by the document's stylesheets.
     pub animations: Vec<Animation>,
@@ -441,6 +486,9 @@ impl Style {
             transform_origin: [Len::Percent(50.0), Len::Percent(50.0)],
             gradient: None,
             shadow: None,
+            background_clip: BackgroundClip::BorderBox,
+            text_fill: None,
+            transitions: Vec::new(),
             animations: Vec::new(),
         }
     }
@@ -479,6 +527,7 @@ impl Style {
         Style {
             vars: self.vars.clone(),
             color: self.color,
+            text_fill: self.text_fill,
             font_px: self.font_px,
             bold: self.bold,
             italic: self.italic,
@@ -506,6 +555,11 @@ struct Compound {
     first_child: bool,
     last_child: bool,
     root: bool,
+    /// `:hover` / `:focus` / `:focus-visible`. These depend on the browser's
+    /// pointer and focus state, supplied to `compute_styles_with_state`.
+    hover: bool,
+    focus: bool,
+    focus_visible: bool,
     /// `an+b` from `:nth-child()` / `:nth-of-type()`.
     nth: Option<(i32, i32)>,
     nth_of_type: bool,
@@ -587,6 +641,9 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
                     "first-child" => c.first_child = true,
                     "last-child" => c.last_child = true,
                     "root" => c.root = true,
+                    "hover" => c.hover = true,
+                    "focus" => c.focus = true,
+                    "focus-visible" => c.focus_visible = true,
                     "nth-child" | "nth-of-type" => {
                         if i >= b.len() || b[i] != b'(' {
                             return None;
@@ -597,7 +654,7 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
                         c.nth_of_type = name == "nth-of-type";
                         i = close + 1;
                     }
-                    _ => return None, // :hover, :focus, :not(...) and the like never match here
+                    _ => return None, // :not(...), :has(...) and the like never match here
                 }
                 spec = spec.saturating_add(1 << 8);
             }
@@ -690,7 +747,19 @@ fn parse_selector(text: &str) -> Option<Selector> {
     if parts.is_empty() { None } else { Some(Selector { parts, specificity }) }
 }
 
-fn matches_compound(doc: &Document, node: usize, c: &Compound, cached_classes: Option<&[&str]>) -> bool {
+fn is_ancestor_or_self(doc: &Document, ancestor: usize, mut node: usize) -> bool {
+    loop {
+        if node == ancestor {
+            return true;
+        }
+        match doc.nodes[node].parent {
+            Some(parent) => node = parent,
+            None => return false,
+        }
+    }
+}
+
+fn matches_compound(doc: &Document, node: usize, c: &Compound, state: PseudoState, cached_classes: Option<&[&str]>) -> bool {
     let Some(tag) = doc.tag(node) else { return false };
     if c.tag.as_deref().is_some_and(|t| t != tag) {
         return false;
@@ -737,6 +806,14 @@ fn matches_compound(doc: &Document, node: usize, c: &Compound, cached_classes: O
         }
     }
     if c.root && doc.tag(node) != Some("html") {
+        return false;
+    }
+    if c.hover && !state.hovered.is_some_and(|hovered| is_ancestor_or_self(doc, node, hovered)) {
+        return false;
+    }
+    // Click focus and keyboard focus are treated alike. `:focus-visible` is
+    // therefore an alias for now; a real heuristic needs input-modality state.
+    if (c.focus || c.focus_visible) && state.focused != Some(node) {
         return false;
     }
     if let Some((a, b)) = c.nth {
@@ -795,32 +872,40 @@ fn previous_element(doc: &Document, node: usize) -> Option<usize> {
     siblings[..at].iter().rev().copied().find(|&s| doc.tag(s).is_some())
 }
 
-fn matches_selector(doc: &Document, node: usize, selector: &Selector, budget: &mut u64, node_classes: &[&str]) -> bool {
+fn matches_selector(
+    doc: &Document,
+    node: usize,
+    selector: &Selector,
+    budget: &mut u64,
+    node_classes: &[&str],
+    state: PseudoState,
+) -> bool {
     fn go(
         doc: &Document,
         node: usize,
         parts: &[(Combinator, Compound)],
         budget: &mut u64,
         cached_classes: Option<&[&str]>,
+        state: PseudoState,
     ) -> bool {
         if *budget == 0 {
             return false;
         }
         *budget -= 1;
         let Some(((combinator, compound), before)) = parts.split_last() else { return true };
-        if !matches_compound(doc, node, compound, cached_classes) {
+        if !matches_compound(doc, node, compound, state, cached_classes) {
             return false;
         }
         if before.is_empty() {
             return true;
         }
         match combinator {
-            Combinator::Child => doc.nodes[node].parent.is_some_and(|p| go(doc, p, before, budget, None)),
-            Combinator::Adjacent => previous_element(doc, node).is_some_and(|p| go(doc, p, before, budget, None)),
+            Combinator::Child => doc.nodes[node].parent.is_some_and(|p| go(doc, p, before, budget, None, state)),
+            Combinator::Adjacent => previous_element(doc, node).is_some_and(|p| go(doc, p, before, budget, None, state)),
             Combinator::Descendant => {
                 let mut ancestor = doc.nodes[node].parent;
                 while let Some(a) = ancestor {
-                    if go(doc, a, before, budget, None) {
+                    if go(doc, a, before, budget, None, state) {
                         return true;
                     }
                     ancestor = doc.nodes[a].parent;
@@ -829,7 +914,7 @@ fn matches_selector(doc: &Document, node: usize, selector: &Selector, budget: &m
             }
         }
     }
-    go(doc, node, &selector.parts, budget, Some(node_classes))
+    go(doc, node, &selector.parts, budget, Some(node_classes), state)
 }
 
 // ----------------------------------------------------------- stylesheet text
@@ -1568,7 +1653,7 @@ pub fn parse_gradient(value: &str, em: f32, vw: f32) -> Option<Gradient> {
     }
     let mut stops: Vec<(f32, Color)> = raw.into_iter().map(|(offset, color)| (offset.unwrap_or(0.0), color)).collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Some(Gradient { kind, stops })
+    Some(Gradient { kind, stops, phase: 0.0 })
 }
 
 fn parse_transform(value: &str, em: f32, vw: f32) -> Vec<TransformOp> {
@@ -1786,6 +1871,220 @@ fn animation_slots<'a>(style: &Style, value: &'a str) -> Vec<(Animation, &'a str
     split_top_level(value, ',').into_iter().enumerate().map(|(index, token)| (style.animations.get(index).cloned().unwrap_or_default(), token)).collect()
 }
 
+fn parse_transition_group(group: &str) -> Option<Transition> {
+    let mut transition = Transition::default();
+    let mut duration_set = false;
+    let mut property_set = false;
+    for token in animation_tokens(group) {
+        let lower = token.trim().to_ascii_lowercase();
+        if lower == "none" {
+            return None;
+        }
+        if let Some(ms) = parse_time_ms(token) {
+            if duration_set {
+                transition.delay_ms = ms;
+            } else {
+                transition.duration_ms = ms.max(0.0);
+                duration_set = true;
+            }
+            continue;
+        }
+        if let Some(timing) = parse_timing(token) {
+            transition.timing = timing;
+            continue;
+        }
+        if lower == "all" || lower.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            transition.property = lower;
+            property_set = true;
+        }
+    }
+    if !property_set && !duration_set {
+        return None;
+    }
+    Some(transition)
+}
+
+fn parse_transitions(value: &str) -> Vec<Transition> {
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    split_top_level(value, ',').into_iter().filter_map(parse_transition_group).collect()
+}
+
+fn transition_slots<'a>(style: &Style, value: &'a str) -> Vec<(Transition, &'a str)> {
+    let tokens = split_top_level(value, ',');
+    // A longhand list may be shorter than the existing set: `transition-delay:
+    // 50ms` after two properties updates the first delay and leaves the second
+    // intact instead of truncating the transition list.
+    let count = style.transitions.len().max(tokens.len());
+    (0..count)
+        .map(|index| (style.transitions.get(index).cloned().unwrap_or_default(), tokens.get(index).copied().unwrap_or("")))
+        .collect()
+}
+
+fn set_transition_token(transition: &mut Transition, property: &str, token: &str) {
+    match property {
+        "transition-property" => transition.property = token.trim().to_ascii_lowercase(),
+        "transition-duration" => {
+            if let Some(ms) = parse_time_ms(token) {
+                transition.duration_ms = ms.max(0.0);
+            }
+        }
+        "transition-delay" => {
+            if let Some(ms) = parse_time_ms(token) {
+                transition.delay_ms = ms;
+            }
+        }
+        "transition-timing-function" => {
+            if let Some(timing) = parse_timing(token) {
+                transition.timing = timing;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Properties the transition engine can interpolate. `all` expands to this
+/// list; unsupported names are kept in the cascade but never start a frame.
+const TRANSITION_PROPERTIES: &[&str] = &[
+    "width",
+    "height",
+    "opacity",
+    "color",
+    "background-color",
+    "background",
+    "transform",
+    "box-shadow",
+    "border-color",
+    "border-radius",
+    "border-width",
+    "margin",
+    "padding",
+    "gap",
+    "font-size",
+];
+
+fn transitionable(property: &str) -> bool {
+    property == "all" || TRANSITION_PROPERTIES.contains(&property)
+}
+
+fn color_lerp(from: Color, to: Color, t: f32) -> Color {
+    from.lerp(to, (t.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+}
+
+/// Whether `property` changes between two computed styles in a way the
+/// transition engine can interpolate.
+pub fn transition_differs(from: &Style, to: &Style, property: &str) -> bool {
+    let differs = |name: &str| -> bool {
+        match name {
+            "width" => from.width != to.width && lerp_len(from.width, to.width, 0.5).is_some(),
+            "height" => from.height != to.height && lerp_len(from.height, to.height, 0.5).is_some(),
+            "opacity" => from.opacity != to.opacity,
+            "color" => from.color != to.color,
+            "background-color" | "background" => {
+                from.gradient.is_none() && to.gradient.is_none() && from.background != to.background
+            }
+            "transform" => from.transform != to.transform,
+            "box-shadow" => from.shadow != to.shadow,
+            "border-color" => from.border_color != to.border_color,
+            "border-radius" => from.radius != to.radius,
+            "border-width" => from.border_w != to.border_w,
+            "margin" => from.margin != to.margin,
+            "padding" => from.padding != to.padding,
+            "gap" => from.gap != to.gap,
+            "font-size" => from.font_px != to.font_px,
+            _ => false,
+        }
+    };
+    if property == "all" {
+        TRANSITION_PROPERTIES.iter().any(|name| differs(name))
+    } else {
+        transitionable(property) && differs(property)
+    }
+}
+
+/// Writes the interpolated value of one animated property into `out`, which is
+/// otherwise the target style. `t` is already eased.
+pub fn apply_transition(out: &mut Style, from: &Style, to: &Style, property: &str, t: f32) {
+    if property == "all" {
+        for name in TRANSITION_PROPERTIES {
+            apply_transition(out, from, to, name, t);
+        }
+        return;
+    }
+    match property {
+        "width" => {
+            if let Some(value) = lerp_len(from.width, to.width, t) {
+                out.width = value;
+            }
+        }
+        "height" => {
+            if let Some(value) = lerp_len(from.height, to.height, t) {
+                out.height = value;
+            }
+        }
+        "opacity" => out.opacity = lerp(from.opacity, to.opacity, t),
+        "color" => out.color = color_lerp(from.color, to.color, t),
+        "background-color" | "background" => {
+            if from.gradient.is_none() && to.gradient.is_none() {
+                if let (Some(a), Some(b)) = (from.background, to.background) {
+                    out.background = Some(color_lerp(a, b, t));
+                } else {
+                    out.background = if t < 0.5 { from.background } else { to.background };
+                }
+            }
+        }
+        "transform" => out.transform = interpolate_transform(&from.transform, &to.transform, t),
+        "box-shadow" => {
+            let empty = Shadow { dx: 0.0, dy: 0.0, blur: 0.0, spread: 0.0, color: Color::TRANSPARENT };
+            let a = from.shadow.unwrap_or(empty);
+            let b = to.shadow.unwrap_or(empty);
+            out.shadow = Some(Shadow {
+                dx: lerp(a.dx, b.dx, t),
+                dy: lerp(a.dy, b.dy, t),
+                blur: lerp(a.blur, b.blur, t),
+                spread: lerp(a.spread, b.spread, t),
+                color: color_lerp(a.color, b.color, t),
+            });
+        }
+        "border-color" => out.border_color = color_lerp(from.border_color, to.border_color, t),
+        "border-radius" => out.radius = lerp_sides(from.radius, to.radius, t),
+        "border-width" => out.border_w = lerp_sides(from.border_w, to.border_w, t),
+        "margin" => out.margin = lerp_sides(from.margin, to.margin, t),
+        "padding" => out.padding = lerp_sides(from.padding, to.padding, t),
+        "gap" => out.gap = lerp(from.gap, to.gap, t),
+        "font-size" => out.font_px = lerp(from.font_px, to.font_px, t),
+        _ => {}
+    }
+}
+
+fn len_text(len: Len) -> String {
+    match len {
+        Len::Px(value) => format!("{value:.1}px"),
+        Len::Percent(value) => format!("{value:.1}%"),
+        Len::Auto => String::from("auto"),
+    }
+}
+
+/// Human-readable value for transition logging. Only the properties a fixture
+/// can assert need precise text; the rest name themselves.
+pub fn transition_value_text(style: &Style, property: &str) -> String {
+    match property {
+        "width" => len_text(style.width),
+        "height" => len_text(style.height),
+        "opacity" => format!("{:.2}", style.opacity),
+        "background-color" | "background" => match style.background {
+            Some(color) => format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b()),
+            None => String::from("none"),
+        },
+        "color" => format!("#{:02x}{:02x}{:02x}", style.color.r(), style.color.g(), style.color.b()),
+        "border-color" => format!("#{:02x}{:02x}{:02x}", style.border_color.r(), style.border_color.g(), style.border_color.b()),
+        "transform" => format!("{}op", style.transform.len()),
+        "box-shadow" => if style.shadow.is_some() { String::from("shadow") } else { String::from("none") },
+        _ => String::from(property),
+    }
+}
+
 fn set_animation_token(animation: &mut Animation, property: &str, token: &str) {
     match property {
         "animation-name" => animation.name = String::from(token.trim().trim_matches(['"', '\''])),
@@ -1962,6 +2261,14 @@ fn blend_sampled(from: &Style, to: &Style, t: f32) -> Style {
     out.radius = lerp_sides(from.radius, to.radius, t);
     out.gap = lerp(from.gap, to.gap, t);
     out.font_px = lerp(from.font_px, to.font_px, t);
+    let phase = lerp(
+        from.gradient.as_ref().map_or(0.0, |gradient| gradient.phase),
+        to.gradient.as_ref().map_or(0.0, |gradient| gradient.phase),
+        t,
+    );
+    if let Some(gradient) = out.gradient.as_mut() {
+        gradient.phase = phase;
+    }
     if let Some(value) = lerp_len(from.width, to.width, t) {
         out.width = value;
     }
@@ -1994,6 +2301,7 @@ fn animatable_declaration(name: &str) -> bool {
             | "background"
             | "background-color"
             | "background-image"
+            | "background-position"
             | "border-color"
             | "border-radius"
             | "box-shadow"
@@ -2045,7 +2353,7 @@ fn copy_animated_field(out: &mut Style, sampled: &Style, name: &str) {
         "opacity" => out.opacity = sampled.opacity,
         "transform" => out.transform = sampled.transform.clone(),
         "color" => out.color = sampled.color,
-        "background" | "background-color" | "background-image" => {
+        "background" | "background-color" | "background-image" | "background-position" => {
             out.background = sampled.background;
             out.gradient = sampled.gradient.clone();
         }
@@ -2338,6 +2646,8 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             }
         }
         "background" => {
+            // The shorthand resets background-clip, exactly as CSS does.
+            style.background_clip = BackgroundClip::BorderBox;
             if let Some(gradient) = parse_gradient(value, em, vw) {
                 style.background = gradient.stops.first().map(|(_, color)| *color);
                 style.gradient = Some(gradient);
@@ -2353,6 +2663,53 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             if let Some(gradient) = parse_gradient(value, em, vw) {
                 style.gradient = Some(gradient);
             }
+        }
+        "background-clip" | "-webkit-background-clip" => {
+            style.background_clip = match value.trim().to_ascii_lowercase().as_str() {
+                "text" => BackgroundClip::Text,
+                "padding-box" => BackgroundClip::PaddingBox,
+                "content-box" => BackgroundClip::ContentBox,
+                _ => BackgroundClip::BorderBox,
+            };
+        }
+        // The vendor prefix is stripped above, so this arm serves both spellings.
+        "text-fill-color" => match parse_color(value) {
+            Some(Some(color)) => style.text_fill = Some(color),
+            Some(None) => style.text_fill = Some(Color::TRANSPARENT),
+            None => {}
+        },
+        "background-position" => {
+            // Only the horizontal percentage is meaningful for the gradient
+            // phase the renderer implements. A percentage shifts the sampled
+            // gradient; `background-size` is still not modelled.
+            if let Some(gradient) = style.gradient.as_mut() {
+                let first = value.split([',', ' ']).find(|part| !part.trim().is_empty()).unwrap_or("");
+                if let Some(percent) = first.trim().strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
+                    // `background-size` is not modelled, so the full 0..100%
+                    // position range would slide the whole gradient off a box
+                    // that is not twice as wide. A quarter-range shift keeps all
+                    // of the colours on screen while the animation still moves.
+                    gradient.phase = (percent / 400.0).clamp(0.0, 0.25);
+                }
+            }
+        }
+        "transition" => {
+            style.transitions = parse_transitions(value);
+        }
+        "transition-property"
+        | "transition-duration"
+        | "transition-delay"
+        | "transition-timing-function" => {
+            let slots = transition_slots(style, value);
+            style.transitions = slots
+                .into_iter()
+                .map(|(mut transition, token)| {
+                    if !token.is_empty() {
+                        set_transition_token(&mut transition, name, token);
+                    }
+                    transition
+                })
+                .collect();
         }
         "font-size" => {
             let size = match value {
@@ -2753,8 +3110,16 @@ impl<'a> SelectorIndex<'a> {
     }
 }
 
-/// Computes the style of every node. Text nodes take their parent's style.
+/// Computes the style of every node with no hover or focus. Text nodes take
+/// their parent's style.
 pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> Vec<Style> {
+    compute_styles_with_state(doc, author, viewport_w, PseudoState::default())
+}
+
+/// Computes the style of every node for a specific synthetic hover/focus
+/// state. Selector matching itself is unchanged; only `:hover`, `:focus` and
+/// `:focus-visible` consult `state`.
+pub fn compute_styles_with_state(doc: &Document, author: &[Vec<Rule>], viewport_w: f32, state: PseudoState) -> Vec<Style> {
     let ua = parse_stylesheet(USER_AGENT_SHEET, viewport_w);
     let selector_index = SelectorIndex::build(core::iter::once(&ua).chain(author.iter()));
     let mut candidates: Vec<SelectorRef> = Vec::new();
@@ -2800,7 +3165,7 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
                         break;
                     }
                     let candidate = candidates[at];
-                    if matches_selector(doc, index_node, candidate.selector, &mut match_budget, &node_classes) {
+                    if matches_selector(doc, index_node, candidate.selector, &mut match_budget, &node_classes, state) {
                         best = Some(best.map_or(candidate.selector.specificity, |value: u32| value.max(candidate.selector.specificity)));
                     }
                     at += 1;
@@ -2843,8 +3208,37 @@ pub fn compute_styles(doc: &Document, author: &[Vec<Rule>], viewport_w: f32) -> 
             font_pass(&mut style, &rule.declarations);
         }
         font_pass(&mut style, &inline);
-        for (_, _, rule) in &matched {
+        // A rule that declares both a reveal initial state (`opacity:0` plus a
+        // transform) and an animation is the CSS half of a JS reveal. If a later
+        // declaration wins the animation cascade, keeping that rule's hidden
+        // initial state would leave the element permanently invisible even
+        // though the winning animation runs. The losing rule's opacity and
+        // transform are therefore not applied; the winning animation is still
+        // selected exactly by specificity and source order.
+        let declares_animation = |rule: &Rule| {
+            rule.declarations.iter().any(|(name, value)| {
+                matches!(name.as_str(), "animation" | "animation-name")
+                    && !value.trim().eq_ignore_ascii_case("none")
+            })
+        };
+        let hides_initially = |rule: &Rule| {
+            rule.declarations.iter().any(|(name, value)| {
+                name == "opacity" && value.trim().parse::<f32>().map_or(false, |value| value <= 0.0)
+            })
+        };
+        let winning_animation = matched.iter().enumerate().filter(|(_, (_, _, rule))| declares_animation(rule)).map(|(at, _)| at).last();
+        let inline_animation = inline
+            .iter()
+            .any(|(name, value)| name == "animation" && !value.trim().eq_ignore_ascii_case("none"));
+        for (at, (_, _, rule)) in matched.iter().enumerate() {
+            let losing_reveal = !inline_animation
+                && winning_animation != Some(at)
+                && declares_animation(rule)
+                && hides_initially(rule);
             for (name, value) in rule.declarations.iter().filter(|(n, _)| n != "font-size") {
+                if losing_reveal && matches!(name.as_str(), "opacity" | "transform") {
+                    continue;
+                }
                 apply_declaration(&mut style, name, value, parent_font, viewport_w);
             }
         }
@@ -3338,5 +3732,108 @@ mod tests {
         assert_eq!(g.columns, [Track::Px(100.0), Track::Fr(1.0), Track::Px(50.0), Track::Px(50.0)]);
         let a = style_of("<div>x</div>", "div { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)) }", "div");
         assert_eq!(a.auto_columns, Some(120.0));
+    }
+
+    #[test]
+    fn hover_and_focus_come_from_the_supplied_state() {
+        let doc = parse("<html><body><div id=a></div><div id=b tabindex=0></div></body></html>");
+        let sheet = parse_stylesheet("#a:hover { color: #ff0000 } #b:focus { width: 44px } #b:focus-visible { height: 22px }", 800.0);
+        let a = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some("a")).expect("a");
+        let b = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some("b")).expect("b");
+        let sheets = [sheet];
+        let rest = compute_styles(&doc, &sheets, 800.0);
+        assert_eq!(rest[a].color, Color::BLACK);
+        assert_eq!(rest[b].width, Len::Auto);
+        let hovered = compute_styles_with_state(&doc, &sheets, 800.0, PseudoState { hovered: Some(a), focused: None });
+        assert_eq!(hovered[a].color, Color::hex(0xff0000), ":hover matches the synthetic node");
+        let focused = compute_styles_with_state(&doc, &sheets, 800.0, PseudoState { hovered: None, focused: Some(b) });
+        assert_eq!(focused[b].width, Len::Px(44.0), ":focus matches the synthetic node");
+        assert_eq!(focused[b].height, Len::Px(22.0), ":focus-visible matches the synthetic node");
+    }
+
+    #[test]
+    fn a_losing_reveal_animation_does_not_pin_the_element_hidden() {
+        let doc = parse("<html><body><h1 id=t class='fade gradient'>Title</h1></body></html>");
+        let sheet = parse_stylesheet(
+            ".fade { opacity: 0; transform: translateY(20px); animation: fade-in-up .8s ease forwards }\
+             .gradient { background: linear-gradient(90deg,#58a6ff,#a5d6ff); background-clip: text; -webkit-text-fill-color: transparent; animation: gradient-shift 4s ease infinite }\
+             @keyframes fade-in-up { to { opacity: 1; transform: translateY(0) } }\
+             @keyframes gradient-shift { 0% { background-position: 0% 50% } 50% { background-position: 100% 50% } 100% { background-position: 0% 50% } }",
+            800.0,
+        );
+        let styles = compute_styles(&doc, &[sheet], 800.0);
+        let t = doc.find_tag("h1").expect("h1");
+        assert_eq!(styles[t].opacity, 1.0, "the losing reveal must not leave opacity 0");
+        assert!(styles[t].transform.is_empty(), "the losing reveal transform is dropped too");
+        assert_eq!(styles[t].animations.len(), 1, "the later animation declaration wins");
+        assert_eq!(styles[t].animations[0].name, "gradient-shift");
+        assert_eq!(styles[t].background_clip, BackgroundClip::Text);
+        assert_eq!(styles[t].text_fill, Some(Color::TRANSPARENT));
+        // A reveal with no competing animation still starts hidden.
+        let single = style_of("<h1 class=fade>Title</h1>", ".fade { opacity: 0; animation: fade-in-up .8s forwards }", "h1");
+        assert_eq!(single.opacity, 0.0);
+    }
+
+    #[test]
+    fn multiple_animation_groups_are_all_kept() {
+        let s = style_of(
+            "<div>x</div>",
+            "div { animation: fade 1s linear forwards, drift 2s ease-in-out 100ms infinite alternate }",
+            "div",
+        );
+        assert_eq!(s.animations.len(), 2);
+        assert_eq!(s.animations[0].name, "fade");
+        assert_eq!(s.animations[1].name, "drift");
+        assert_eq!(s.animations[1].delay_ms, 100.0);
+        assert_eq!(s.animations[1].iterations, f32::INFINITY);
+        assert_eq!(s.animations[1].direction, AnimationDirection::Alternate);
+    }
+
+    #[test]
+    fn transitions_parse_shorthand_and_longhands() {
+        let shorthand = style_of(
+            "<div>x</div>",
+            "div { transition: width .6s linear .1s, background-color 400ms ease } ",
+            "div",
+        );
+        assert_eq!(shorthand.transitions.len(), 2);
+        assert_eq!(shorthand.transitions[0].property, "width");
+        assert_eq!(shorthand.transitions[0].duration_ms, 600.0);
+        assert_eq!(shorthand.transitions[0].delay_ms, 100.0);
+        assert_eq!(shorthand.transitions[0].timing, TimingFunction::Linear);
+        assert_eq!(shorthand.transitions[1].property, "background-color");
+        let longhand = style_of(
+            "<div>x</div>",
+            "div { transition-property: width, opacity; transition-duration: 1s, 2s; transition-delay: 50ms; transition-timing-function: linear, steps(2,end) }",
+            "div",
+        );
+        assert_eq!(longhand.transitions.len(), 2);
+        assert_eq!(longhand.transitions[0].property, "width");
+        assert_eq!(longhand.transitions[0].duration_ms, 1000.0);
+        assert_eq!(longhand.transitions[0].delay_ms, 50.0);
+        assert_eq!(longhand.transitions[1].property, "opacity");
+        assert_eq!(longhand.transitions[1].duration_ms, 2000.0);
+        assert_eq!(longhand.transitions[1].timing, TimingFunction::Steps(2, false));
+    }
+
+    #[test]
+    fn transition_values_interpolate_in_the_middle() {
+        let from = style_of("<div id=x class=s>x</div>", ".s { width: 60px; background-color: #e53935; opacity: 1 }", "div");
+        let to = style_of(
+            "<div id=x class='s h'>x</div>",
+            ".s { width: 60px; background-color: #e53935; opacity: 1 } .h { width: 140px; background-color: #1e88e5; opacity: .5 }",
+            "div",
+        );
+        assert!(transition_differs(&from, &to, "width"));
+        assert!(transition_differs(&from, &to, "background-color"));
+        let mut middle = to.clone();
+        apply_transition(&mut middle, &from, &to, "width", 0.5);
+        apply_transition(&mut middle, &from, &to, "background-color", 0.5);
+        apply_transition(&mut middle, &from, &to, "opacity", 0.5);
+        assert_eq!(middle.width, Len::Px(100.0));
+        assert!((middle.opacity - 0.75).abs() < 0.01);
+        let colour = middle.background.expect("colour");
+        assert!(colour.r() > 0x60 && colour.r() < 0xa0, "red is between the endpoints: {colour:?}");
+        assert!(colour.b() > 0x80 && colour.b() < 0xd0, "blue is between the endpoints: {colour:?}");
     }
 }

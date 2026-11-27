@@ -155,6 +155,29 @@ fn anim_page() -> String {
     )
 }
 
+/// Transition, hover and focus fixture. Moving the pointer onto `#tbox` must
+/// interpolate its width and background through the frame clock; moving away
+/// must reverse. `#fbox` is a `tabindex` element so a click can apply `:focus`
+/// and `:focus-visible` without a form control.
+fn motion_page() -> String {
+    String::from(
+        "<html><head><title>CSS Transitions</title><style>\
+         body{margin:0;padding-left:40px;background:#ffffff;font-family:sans-serif}\
+         #tbox{width:60px;height:30px;background:#e53935;transition:width 1200ms linear, background-color 1200ms linear}\
+         #tbox:hover{width:140px;background:#1e88e5}\
+         #fbox{width:80px;height:30px;margin-top:20px;background:#222222;color:#ffffff;\
+               transition:width 500ms linear, background-color 500ms linear}\
+         #fbox:focus{width:120px;background:#00aaff}\
+         #fbox:focus-visible{height:40px}\
+         #notrans{width:40px;height:20px;background:#43a047}\
+         </style></head><body>\
+         <div id=tbox data-probe=tbox></div>\
+         <div id=fbox data-probe=fbox tabindex=0>focus me</div>\
+         <div id=notrans data-probe=notrans></div>\
+         </body></html>",
+    )
+}
+
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
     if path == "/quadrants.png" {
         return (200, "image/png", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.png").to_vec());
@@ -192,6 +215,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         "/advanced.html" => (200, "text/html", vec![], advanced_page()),
         "/vars.html" => (200, "text/html", vec![], vars_page()),
         "/anim.html" => (200, "text/html", vec![], anim_page()),
+        "/motion.html" => (200, "text/html", vec![], motion_page()),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
             (200, "text/html", vec![], page("Search results", &format!("<h1>Results</h1><p>You searched for: {query}</p>")))
@@ -365,6 +389,29 @@ fn logged_point(d: &Driver<'_>, window: u32, from: usize, prefix: &str) -> Resul
     let log = d.guest.log();
     let tail = &log[from.min(log.len())..];
     let line = tail.lines().find(|l| l.contains(prefix)).ok_or_else(|| format!("the browser did not log {prefix:?}"))?;
+    point_from_line(d, window, line)
+}
+
+/// Last settled link whose href starts with `#` (an in-page navigation link).
+fn last_fragment_link_point(d: &Driver<'_>, window: u32, from: usize) -> Result<(i32, i32)> {
+    let log = d.guest.log();
+    let tail = &log[from.min(log.len())..];
+    for line in tail.lines().rev() {
+        if line.contains("browser: link ") && line.split_whitespace().any(|token| token.starts_with('#')) {
+            if let Ok(point) = point_from_line(d, window, line) {
+                // Prefer a link in the first screenful (the nav); a footer link
+                // can be below the viewport and cannot be hovered without
+                // scrolling.
+                if point.1 < 700 {
+                    return Ok(point);
+                }
+            }
+        }
+    }
+    Err("the browser did not log an in-page navigation link in the viewport".into())
+}
+
+fn point_from_line(d: &Driver<'_>, window: u32, line: &str) -> Result<(i32, i32)> {
     let at = line.split(" at ").nth(1).ok_or("malformed browser log line")?;
     let (x, rest) = at.split_once(',').ok_or("malformed point")?;
     let y = rest.split_whitespace().next().ok_or("malformed point")?;
@@ -769,6 +816,91 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         "",
     );
 
+    // 4f. CSS transitions, :hover and :focus. The pointer really moves over the
+    // fixture; the fixture's mid-transition and settled styles are asserted from
+    // the logged measured values, the probe geometry and the framebuffer.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/motion.html"),
+        "title=\"CSS Transitions\"",
+        "the transition fixture loads",
+    )?;
+    let mlog = d.guest.log();
+    let mgeo = |name: &str| last_probe_from_log(&mlog, mark, name).unwrap_or_else(|| panic!("missing motion probe {name}"));
+    let tbox0 = mgeo("tbox");
+    let fbox0 = mgeo("fbox");
+    let initial = d.shot("b04f-motion-initial")?;
+    let tcenter = (vx + tbox0.0 + 20, vy + tbox0.1 + 15);
+    let mhit = |shot: &crate::smoke::Screenshot, p: (i32, i32), colour: [u8; 3], tol: u8| {
+        let sx = p.0.max(0) as usize;
+        let sy = p.1.max(0) as usize;
+        shot.contains_color(sx.saturating_sub(4), sy.saturating_sub(4), sx + 4, sy + 4, colour, tol)
+    };
+    d.report.check(
+        "the transition fixture starts at its base width and colour",
+        tbox0.2 == 60 && fbox0.2 == 80 && mhit(&initial, tcenter, [0xe5, 0x39, 0x35], 8),
+        format!("tbox={tbox0:?} fbox={fbox0:?}"),
+    );
+    d.goto(tcenter)?;
+    std::thread::sleep(Duration::from_millis(300));
+    let middle = d.shot("b04f-transition-mid")?;
+    std::thread::sleep(Duration::from_millis(1500));
+    let end = d.shot("b04f-transition-end")?;
+    let elog = d.guest.log();
+    let tbox1 = last_probe_from_log(&elog, mark, "tbox").unwrap_or(tbox0);
+    let midpoint = elog[mark..].lines().find(|line| line.contains("transition width from=")).unwrap_or("");
+    let mid_value = midpoint
+        .split("value=")
+        .nth(1)
+        .and_then(|rest| rest.split("px").next())
+        .and_then(|value| value.parse::<f32>().ok());
+    d.report.check(
+        "hover interpolates width through a measured intermediate value",
+        mid_value.is_some_and(|value| value > 60.0 && value < 140.0) && tbox1.2 == 140,
+        format!("line={midpoint:?} end={tbox1:?}"),
+    );
+    d.report.check(
+        "the intermediate frame is painted between the two endpoint colours",
+        mhit(&middle, tcenter, [0x90, 0x60, 0x8d], 55),
+        format!("centre={tcenter:?}"),
+    );
+    d.report.check(
+        "the hovered transition settles at its target colour and stops the clock",
+        mhit(&end, (vx + tbox1.0 + 20, vy + tbox1.1 + 15), [0x1e, 0x88, 0xe5], 8)
+            && elog[mark..].contains("browser: transitions settled applied="),
+        "",
+    );
+    let settled_mark = d.mark();
+    std::thread::sleep(Duration::from_millis(600));
+    let idle = d.guest.log();
+    d.report.check(
+        "an idle page requests no more transition or render frames",
+        !idle[settled_mark..].contains("browser: transition")
+            && !idle[settled_mark..].contains("browser: render "),
+        "",
+    );
+    // Leaving the element reverses the transition from the current style.
+    d.goto((vx + 300, vy + 260))?;
+    std::thread::sleep(Duration::from_millis(1600));
+    let back = d.guest.log();
+    let tbox2 = last_probe_from_log(&back, mark, "tbox").unwrap_or(tbox1);
+    d.report.check("moving away reverses the hover transition", tbox2.2 == 60, format!("tbox={tbox2:?}"));
+    // Focus is real: clicking a tabindex element applies :focus and :focus-visible.
+    let fcenter = (vx + fbox0.0 + 30, vy + fbox0.1 + 15);
+    d.click_at(fcenter)?;
+    std::thread::sleep(Duration::from_millis(900));
+    let focus_shot = d.shot("b04g-focus")?;
+    let flog = d.guest.log();
+    let fbox1 = last_probe_from_log(&flog, mark, "fbox").unwrap_or(fbox0);
+    d.report.check(
+        ":focus and :focus-visible apply to a clicked tabindex element",
+        fbox1.2 == 120
+            && fbox1.3 == 40
+            && mhit(&focus_shot, (vx + fbox1.0 + 100, vy + fbox1.1 + 20), [0x00, 0xaa, 0xff], 10),
+        format!("fbox={fbox1:?}"),
+    );
+
     // 5. Form submission from the keyboard.
     let mark = d.mark();
     go(d, &format!("10.0.2.2:{PORT}/"), "title=\"Fixture Home\"", "the home page loads again")?;
@@ -940,7 +1072,43 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
                 settled.to_string(),
             );
         }
-        d.shot(&format!("b12b-{slug}"))?;
+        let shot = d.shot(&format!("b12b-{slug}"))?;
+        if slug == "kerncode-http" {
+            let log = d.guest.log();
+            let heading = last_probe_from_log(&log, mark, "heading0")
+                .unwrap_or_else(|| panic!("kerncode never logged its hero heading geometry"));
+            let x0 = (vx + heading.0).max(0) as usize;
+            let y0 = (vy + heading.1).max(0) as usize;
+            let x1 = (vx + heading.0 + heading.2).max(0) as usize;
+            let y1 = (vy + heading.1 + heading.3).max(0) as usize;
+            let stops = [[0x58u8, 0xa6, 0xff], [0x79, 0xc0, 0xff], [0xa5, 0xd6, 0xff]];
+            let counts: Vec<usize> = stops
+                .iter()
+                .map(|colour| shot.count_color(x0, y0, x1, y1, *colour, 12))
+                .collect();
+            let present = counts.iter().filter(|count| **count > 0).count();
+            let stop_pixels: usize = counts.iter().sum();
+            d.report.check(
+                "kerncode's hero H1 paints gradient-coloured glyph pixels",
+                present >= 2 && stop_pixels >= 40,
+                format!("heading={heading:?} gradient pixel counts={counts:?} stop-pixels={stop_pixels}"),
+            );
+            // The site's logo/nav links are real `:hover` + `transition: all`
+            // targets. Move onto the first logged link and require a transition
+            // run, not just a repaint.
+            let link = last_fragment_link_point(d, window, mark)?;
+            let hover_mark = d.mark();
+            d.goto(link)?;
+            std::thread::sleep(Duration::from_millis(500));
+            d.shot("b04h-kerncode-hover")?;
+            let hlog = d.guest.log();
+            d.report.check(
+                "kerncode's nav responds to a real pointer hover with a transition",
+                hlog[hover_mark..].contains("browser: transition ")
+                    && hlog[hover_mark..].contains("browser: transitions settled applied="),
+                format!("link={link:?}"),
+            );
+        }
     }
 
     // 10. A bad host reports an error instead of hanging.

@@ -247,3 +247,29 @@ Animation timing is not compared with Firefox on the same hardware here. The
 only measured animation costs are the kerncode settle figures above; a page
 with explicit width/height animation pays one full layout per frame in the same
 way.
+
+## Phase 52: transition frames and gradient glyph cost (27 November 2026)
+
+Transitions reuse the Phase 51 frame clock and frame buffer rather than adding a
+second timer. On `/motion.html` a 1200 ms width/background transition logged
+**103.5 px at 652 ms** (60 -> 140 px) and `#796495` for the colour, so the
+intermediate frame is produced by the same clock that samples animations.
+`browser: transitions settled applied=3` ended the loop, and the gate's
+following 600 ms window contained no `browser: transition` and no
+`browser: render` lines: an idle page with no infinite animation requests no
+frames.
+
+On `kerncode.art` the first settle is **style 34 ms, layout 77 ms** (421 items,
+height 10,088), against Phase 51's **59 ms / 30 ms** for the first animation
+frame. The settled-style figure is below the 59 ms Phase 51 cost and below the
+ceiling for this pass, but total first-frame work rose from 89 to 111 ms
+(+25%). The first settle now includes the visible H1 and its gradient glyph run;
+the individual cause of the layout increase was not isolated. Later settles on
+the same page are 4 ms / 11 ms and 3 ms / 11 ms, so the increase is a first-frame
+cost, not a steady-state one.
+
+The motion page's 100 px content has a trivial cascade, so its frame cost is not
+representative of the live site. There is still no compositor-only transition
+path: every intermediate frame rebuilds the display list and runs layout. No
+comparison with Firefox on the same hardware was made, and CPU/RSS were not
+sampled.

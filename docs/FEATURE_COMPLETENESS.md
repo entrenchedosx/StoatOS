@@ -382,6 +382,45 @@ payload 5,860 KiB); `cargo xtask bootlimit --tcg` passes **7/7** and
 `MODULE_BUDGET_KIB` is 2791 with zero headroom. HTTPS is still correctly refused
 for kerncode's invalid certificate name.
 
+### Tiger Browser CSS transitions, hover/focus and gradient text (27 November 2026)
+
+The custom engine now runs CSS transitions on the same monotonic frame clock as
+keyframe animations. The `transition` shorthand and its longhands (property,
+duration, delay, timing function) are parsed, `all` expands to the interpolable
+property set, and width, height, opacity, colour, background colour, transform,
+shadow, border and spacing values interpolate. `:hover` is matched from the
+deepest pointer hit box and also matches ancestors; `:focus` and
+`:focus-visible` come from real clicks on form fields and `tabindex` elements
+and from Tab. The frame clock logs `transitions settled` and stops; a page with
+no infinite animation then requests no frames.
+
+The animation cascade now resolves kerncode's hero conflict without merging
+animations. `.fade-in` sets `opacity:0` and a transform with an animation, and
+the later `.gradient-text` wins the `animation` property on the same element. A
+losing reveal rule's opacity and transform are skipped, so the H1 is visible
+while `gradient-shift` runs; a lone reveal still starts hidden and animates.
+`background-clip:text`/`-webkit-background-clip:text` with
+`-webkit-text-fill-color:transparent` paints the gradient through glyph
+coverage, not as a filled box and not as invisible text.
+
+Evidence: host tests **127/127** (browser engine) and **108/108** (gfx); guest
+acceptance **105 checks, 0 failed, exit 0** in run 26. The `/motion.html`
+fixture measures a 1200 ms transition at 103.5 px after 652 ms (60 → 140 px),
+with the painted midpoint `#83608b`, the settled `#1e88e5`, a settle line and an
+idle no-frame window; reversal returns to 60 px; a clicked `tabindex` element
+reaches `:focus` width 120 px and `:focus-visible` height 40 px. On
+`kerncode.art` over HTTP the settled layout is 421 items / 10,088 px; the H1
+box `(32,192,800,35)` contains **1,638 pixels within 12 of two gradient stops**
+and 3,388 non-background pixels. Against run 25, 6,250 of 535,992 page pixels
+(1.17%) changed. A real pointer hover on a nav link starts a 150 ms transition
+and logs `transitions settled applied=5`. The packed module is **2822 KiB**
+(boot ELF 3,069 KiB, payload 5,891 KiB); `cargo xtask bootlimit --tcg` passes
+**7/7** and `MODULE_BUDGET_KIB` is 2822 with zero headroom. HTTPS is still
+correctly refused for kerncode's invalid certificate name. `:focus-visible`
+treats every focus as visible, `:active`, `clamp()`/`min()`/`max()`, JavaScript,
+web fonts and SVG remain missing; site results are in
+[BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
+
 ## 11. Open work queue (priority order)
 
 1. ~~Shared-memory isolation probe across a sandbox boundary~~ — done: `shmiso`

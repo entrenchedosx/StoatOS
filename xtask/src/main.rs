@@ -1146,7 +1146,15 @@ pub fn build_installer_images_full(
 /// is 2791 KiB and the product payload is 5860 KiB. `bootlimit` at a 2791 KiB
 /// budget passes 7/7. The budget follows the measured packed module, with no
 /// headroom.
-pub const MODULE_BUDGET_KIB: usize = 2791;
+///
+/// Phase 52 re-measured it after CSS transitions, `:hover`/`:focus` state and
+/// gradient text clipping grew the browser: the packed module is 2822 KiB
+/// (tiger-browser.elf 1102 KiB packed) and the product payload is 5891 KiB.
+/// `bootlimit` at a 2822 KiB budget boots the padded module at 128 MiB, the
+/// damaged-member product image reaches the desktop, and the 7600 KiB control
+/// still stops in Limine. The budget follows the measured packed module, with
+/// no headroom.
+pub const MODULE_BUDGET_KIB: usize = 2822;
 /// Largest kernel boot ELF plus initramfs measured to boot at 128 MiB is 9285 KiB (9345 KiB
 /// does not); 9216 KiB keeps a margin.
 pub const PAYLOAD_BUDGET_KIB: usize = 9216;

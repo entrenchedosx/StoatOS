@@ -152,6 +152,50 @@ impl Canvas<'_> {
         self.draw_text_baseline(face, pos.x, pos.y + face.ascent, text, color)
     }
 
+    /// Draws `text` using a gradient sampled in absolute pixel coordinates
+    /// across `box`. Only glyph coverage is painted, so the result is text
+    /// clipped to its glyphs rather than a filled rectangle. Returns the x
+    /// coordinate just past the text.
+    pub fn draw_text_gradient(
+        &mut self,
+        face: &FontFace,
+        pos: Point,
+        text: &str,
+        kind: crate::shape::Gradient,
+        stops: &[(f32, Color)],
+        box_rect: Rect,
+        phase: f32,
+    ) -> i32 {
+        let baseline = pos.y + face.ascent;
+        let mut pen64 = (pos.x as i64) << 6;
+        for ch in text.chars() {
+            let glyph = face.glyph(ch);
+            if ch != '\t' {
+                let pen_x = ((pen64 + 32) >> 6) as i32;
+                if glyph.width != 0 && glyph.height != 0 {
+                    let gx = pen_x + glyph.left;
+                    let gy = baseline - glyph.top;
+                    let area = Rect::new(gx, gy, glyph.width as i32, glyph.height as i32);
+                    let vis = area.intersection(&self.visible_local());
+                    for y in vis.y..vis.bottom() {
+                        for x in vis.x..vis.right() {
+                            let cov = face.coverage(glyph, (x - gx) as u32, (y - gy) as u32);
+                            if cov != 0 {
+                                let t = crate::shape::gradient_t(kind, box_rect, x, y, phase);
+                                let color = crate::shape::gradient_color(stops, t);
+                                if color.a() != 0 {
+                                    self.put_coverage(x, y, color, cov);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pen64 += face.advance64(ch) as i64;
+        }
+        ((pen64 + 32) >> 6) as i32
+    }
+
     /// Draws `text` on a given baseline starting at `x`. Returns the end x.
     pub fn draw_text_baseline(&mut self, face: &FontFace, x: i32, baseline: i32, text: &str, color: Color) -> i32 {
         let mut pen64 = (x as i64) << 6;

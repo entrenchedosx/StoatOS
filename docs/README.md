@@ -66,7 +66,7 @@ is the evidence record, not an implication of broader testing.
 | **Working on the kernel** | [ARCHITECTURE.md](ARCHITECTURE.md) → [SECURITY_AUDIT.md](SECURITY_AUDIT.md) → [SECURITY_PHASE33.md](SECURITY_PHASE33.md) → [STORAGE.md](STORAGE.md) → [NETWORKING.md](NETWORKING.md) |
 | **Working on the desktop** | [DESKTOP.md](DESKTOP.md) → [GUI.md](GUI.md) → [LIQUID_GLASS.md](LIQUID_GLASS.md) → [TIGERRENDER.md](TIGERRENDER.md) → [TIGERRENDER2.md](TIGERRENDER2.md) → [DND.md](DND.md) → [AUDIO.md](AUDIO.md) |
 | **Checking a status claim** | [STATUS.md](STATUS.md) → [VALIDATION.md](VALIDATION.md) → the feature document's own evidence section |
-| **Working on browser/Mozilla work** | [BROWSER.md](BROWSER.md) → [BROWSER_PORT.md](BROWSER_PORT.md) → [FIREFOX_PORT.md](FIREFOX_PORT.md) → [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md) → [NSPR.md](NSPR.md) → [NSS.md](NSS.md) → [RUST_NATIVE.md](RUST_NATIVE.md) |
+| **Working on browser/Mozilla work** | [BROWSER.md](BROWSER.md) → [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md) → [BROWSER_PORT.md](BROWSER_PORT.md) → [FIREFOX_PORT.md](FIREFOX_PORT.md) → [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md) → [NSPR.md](NSPR.md) → [NSS.md](NSS.md) → [RUST_NATIVE.md](RUST_NATIVE.md) |
 | **Working on TigerMC** | [TIGERMC_SOURCE.md](TIGERMC_SOURCE.md) → [TIGERMC_COMPATIBILITY.md](TIGERMC_COMPATIBILITY.md) → [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md) → [NATIVE_APPS.md](NATIVE_APPS.md) |
 | **Reviewing historical implementation records** | [TIGERGLASS.md](TIGERGLASS.md), [DESIGN_0.6.md](DESIGN_0.6.md) through [DESIGN_0.6.6.md](DESIGN_0.6.6.md), [HANDOFF_0.4.md](HANDOFF_0.4.md), [RUNTIME_PHASE2.md](RUNTIME_PHASE2.md), [RUNTIME_PHASE2B.md](RUNTIME_PHASE2B.md) |
 

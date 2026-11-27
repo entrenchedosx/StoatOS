@@ -20,7 +20,7 @@ pub enum Gradient {
 }
 
 #[inline]
-fn gradient_t(kind: Gradient, rect: Rect, x: i32, y: i32) -> f32 {
+pub(crate) fn gradient_t(kind: Gradient, rect: Rect, x: i32, y: i32, phase: f32) -> f32 {
     let (w, h) = (rect.w.max(1) as f32, rect.h.max(1) as f32);
     match kind {
         Gradient::Linear { angle_deg } => {
@@ -29,7 +29,8 @@ fn gradient_t(kind: Gradient, rect: Rect, x: i32, y: i32) -> f32 {
             let cx = rect.x as f32 + w / 2.0;
             let cy = rect.y as f32 + h / 2.0;
             let half = (w * dx.abs() + h * dy.abs()).max(1.0) / 2.0;
-            (((x as f32 + 0.5 - cx) * dx + (y as f32 + 0.5 - cy) * dy) / half * 0.5 + 0.5).clamp(0.0, 1.0)
+            let t = (((x as f32 + 0.5 - cx) * dx + (y as f32 + 0.5 - cy) * dy) / half * 0.5 + 0.5).clamp(0.0, 1.0);
+            (t + phase).clamp(0.0, 1.0)
         }
         Gradient::Radial => {
             let cx = rect.x as f32 + w / 2.0;
@@ -155,6 +156,12 @@ impl Canvas<'_> {
     /// `radius` clips every corner with the same anti-aliased coverage used by
     /// [`fill_rounded_rect`](Self::fill_rounded_rect).
     pub fn fill_gradient_rect(&mut self, rect: Rect, kind: Gradient, stops: &[(f32, Color)], radius: i32) {
+        self.fill_gradient_rect_phase(rect, kind, stops, radius, 0.0);
+    }
+
+    /// Gradient fill with a `background-position` phase in 0..1. `phase` shifts
+    /// the sampled stop range; the gradient box itself is unchanged.
+    pub fn fill_gradient_rect_phase(&mut self, rect: Rect, kind: Gradient, stops: &[(f32, Color)], radius: i32, phase: f32) {
         if rect.is_empty() || stops.is_empty() {
             return;
         }
@@ -162,7 +169,7 @@ impl Canvas<'_> {
         let vis = self.visible_local_rect(rect);
         for y in vis.y..vis.bottom() {
             for x in vis.x..vis.right() {
-                let color = gradient_color(stops, gradient_t(kind, rect, x, y));
+                let color = gradient_color(stops, gradient_t(kind, rect, x, y, phase));
                 if color.a() == 0 {
                     continue;
                 }

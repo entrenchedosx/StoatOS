@@ -15,7 +15,7 @@ use tiger_gfx::fonts::{
 };
 use tiger_gfx::geom::Rect;
 
-use super::css::{Affine, AlignContent, Cross, Display, Gradient, Justify, Len, Position, Style, TextAlign, Track, Wrap};
+use super::css::{Affine, AlignContent, BackgroundClip, Cross, Display, Gradient, Justify, Len, Position, Style, TextAlign, Track, Wrap};
 use super::html::{Document, NodeKind};
 
 const MAX_ITEMS: usize = 150_000;
@@ -52,6 +52,9 @@ pub enum Item {
         text: String,
         face: &'static FontFace,
         color: Color,
+        /// Present when `background-clip:text` and a transparent text fill make
+        /// the element's background gradient the glyph fill.
+        gradient: Option<Gradient>,
         underline: bool,
     },
     /// A replaced image: its box, resolved source URL and alternative text.
@@ -103,6 +106,14 @@ pub struct Layout {
     pub canvas_background: Option<Color>,
     /// Elements carrying `data-probe`: their border box, for machine checks.
     pub probes: Vec<(String, Rect)>,
+    /// Rendered element boxes and inline runs in document order, for pointer
+    /// hit testing. Deeper boxes are later, so a reversed search finds the most
+    /// specific element under the pointer.
+    pub hits: Vec<(Rect, usize)>,
+    /// Top-level heading border boxes, logged as `headingN` probes so the
+    /// harness can assert glyph pixels inside the actual H1 rather than guessing
+    /// a screen region.
+    pub headings: Vec<Rect>,
 }
 
 impl Layout {
@@ -406,7 +417,9 @@ impl<'a> Ctx<'a> {
             Some(gradient) => Some(Fill::Gradient(gradient.clone())),
             None => style.background.map(Fill::Solid),
         };
-        let background = fill.map(|fill| self.push(Item::Rect { rect: Rect::new(bx, y, border_w, 0), fill, radius }));
+        let background = (style.background_clip != BackgroundClip::Text)
+            .then(|| fill.map(|fill| self.push(Item::Rect { rect: Rect::new(bx, y, border_w, 0), fill, radius })))
+            .flatten();
         let has_frame = bt + br + bb + bl > 0;
         let frame = has_frame
             .then(|| self.push(Item::Frame { rect: Rect::new(bx, y, border_w, 0), widths: [bt, br, bb, bl], color: style.border_color, radius }));
@@ -446,6 +459,12 @@ impl<'a> Ctx<'a> {
             None => content_h,
         };
         let height = content_h + pt + pb + bt + bb;
+        if border_w > 0 && height > 0 && self.out.hits.len() < MAX_ITEMS {
+            self.out.hits.push((Rect::new(bx, y, border_w, height), node));
+        }
+        if matches!(self.doc.tag(node), Some("h1" | "h2")) {
+            self.out.headings.push(Rect::new(bx, y, border_w, height));
+        }
         let info = BoxInfo { height, background, frame, shadow, mark, end: self.out.items.len(), link_end: self.out.links.len() };
         self.restretch(&info, bx, border_w, height);
         let mut offset = (0, 0);
@@ -911,7 +930,7 @@ impl<'a> Ctx<'a> {
                     let st = &styles[style];
                     let face = face_for(st);
                     let top = baseline - face.ascent;
-                    if let Some(bg) = st.background.filter(|_| st.display == Display::Inline) {
+                    if let Some(bg) = st.background.filter(|_| st.display == Display::Inline && st.background_clip != BackgroundClip::Text) {
                         cx_ctx.push(Item::Rect {
                             rect: Rect::new(rx, top, rw, face.line_height),
                             fill: Fill::Solid(bg),
@@ -919,7 +938,26 @@ impl<'a> Ctx<'a> {
                         });
                     }
                     if !st.hidden {
-                        cx_ctx.push(Item::Text { x: rx, y: top, text, face, color: st.color, underline: st.underline });
+                        let mut color = st.text_fill.unwrap_or(st.color);
+                        let mut gradient = None;
+                        if st.background_clip == BackgroundClip::Text && st.text_fill.is_some_and(|fill| fill.a() == 0) {
+                            if let Some(value) = &st.gradient {
+                                gradient = Some(value.clone());
+                            } else if let Some(background) = st.background {
+                                color = background;
+                            } else {
+                                // Never render transparent text with no background:
+                                // the visible fallback is the inherited colour.
+                                color = st.color;
+                            }
+                        } else if color.a() == 0 {
+                            color = st.color;
+                        }
+                        let rect = Rect::new(rx, top, rw, face.line_height);
+                        if cx_ctx.out.hits.len() < MAX_ITEMS {
+                            cx_ctx.out.hits.push((rect, style));
+                        }
+                        cx_ctx.push(Item::Text { x: rx, y: top, text, face, color, gradient, underline: st.underline });
                     }
                     if let Some(l) = link {
                         let href = cx_ctx.hrefs[l].clone();
@@ -1486,7 +1524,7 @@ impl<'a> Ctx<'a> {
                 _ => String::from("\u{2022}"),
             };
             let width = face.text_width(&marker);
-            self.push(Item::Text { x: x - width - 8, y, text: marker, face, color: style.color, underline: false });
+            self.push(Item::Text { x: x - width - 8, y, text: marker, face, color: style.color, gradient: None, underline: false });
         }
         self.flow_children(node, x, y, w)
     }

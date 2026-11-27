@@ -30,8 +30,9 @@ in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full
 | CSS animations: `@keyframes` (`from`, `to`, percentages and the `-webkit-` alias), the `animation` shorthand and its longhands (name, duration, delay, timing function including `cubic-bezier()` and `steps()`, iteration count including `infinite`, direction, fill mode and play state). Opacity, transforms, colours, lengths, margins, padding, border widths, radius, insets, gap and font size interpolate; other supported properties switch at the halfway point. Delays, `forwards`/`backwards`/`both` fills, `alternate`/`alternate-reverse`, fractional iterations and `var()` inside keyframes are honoured. Frames run on the browser's monotonic clock; a frame that only changes animated values reuses the cached cascade | WORKING AND GUEST-VERIFIED: `/anim.html` asserts grown widths with and without a delay, opacity raised from zero, a translated layer at its offset with an empty origin, an interpolated colour, and `:nth-child` stagger; the host suite pins the timeline at 0/50/100%, delay and fill states, easing, alternate iterations and partial keyframe lists. Infinite animations are host-tested and run on the live kerncode page |
 | Layout: block flow, margin collapsing between siblings, inline wrapping, alignment, `display: flex` (row/column, grow/shrink/basis, gap, justify, align, multi-line `flex-wrap` with `align-content`), `display: grid` (fixed, `fr`, `repeat`, `auto-fit` columns), tables, lists, inline-block | WORKING AND GUEST-VERIFIED. The advanced fixture asserts wrapped-line geometry (two 100 px boxes per line, second line at y=40) and every painted box; this is not a complete CSS implementation |
 | Positioned layout and stacking: `position: relative/absolute/fixed`, `top/right/bottom/left`, `inset`, absolute containing blocks, viewport anchoring for fixed elements, `z-index` among positioned siblings | WORKING AND GUEST-VERIFIED: `pos=(40,80)`, `abs=(70,100)`, `rel=(55,90)`, the fixed box at the viewport's bottom-right, and the higher `z-index` box over its sibling. `position: sticky` is not implemented |
-| 2D transforms: `translate*`, `scale*`, `rotate`, `matrix`, `transform-origin`, composition order; compositing applies the whole matrix about the origin, including its translation | WORKING AND GUEST-VERIFIED: a 45-degree rotation paints all four rotated quadrants, and translate plus scale moves and enlarges the painted box; a host framebuffer test asserts that `translateX` moves pixels. No 3D transforms or `skew`; transitions are not implemented |
-| Paint: linear gradients (`deg`, `to <side>`), radial gradients, `border-radius` clipping, one outer `box-shadow`, element `opacity`, grouped/transformed offscreen compositing; `var()`-resolved values use these same paths and are pixel-identical to literal values in a host framebuffer comparison | WORKING AND GUEST-VERIFIED with framebuffer samples: gradient start/end, radial centre/corner, clipped corner, shadow body/soft edge, a 50% opacity element over white, the custom-property fixture, and keyframe-animated width, opacity, translation and colour. No multiple backgrounds, inset shadows or `filter`/`backdrop-filter` |
+| 2D transforms: `translate*`, `scale*`, `rotate`, `matrix`, `transform-origin`, composition order; compositing applies the whole matrix about the origin, including its translation | WORKING AND GUEST-VERIFIED: a 45-degree rotation paints all four rotated quadrants, and translate plus scale moves and enlarges the painted box; a host framebuffer test asserts that `translateX` moves pixels. No 3D transforms or `skew` |
+| CSS transitions and pointer state: the `transition` shorthand and its longhands (property, duration, delay, timing function), `all`, and interpolation of width, height, opacity, colour, background colour, transform, shadow, border and spacing values. `:hover` follows the deepest hit box and also matches ancestors; `:focus`/`:focus-visible` apply to real clicks on form fields and `tabindex` elements and to Tab. A rule whose `opacity:0` reveal loses the `animation` cascade to another declaration does not keep the hidden start state | WORKING AND GUEST-VERIFIED: `/motion.html` measures a 1200 ms width transition at **103.5 px after 652 ms** (60 → 140 px) with the painted midpoint `#83608b`, settles at `#1e88e5`, reverses to 60 px, and a clicked `tabindex` element reaches `:focus` width 120 px plus `:focus-visible` height 40 px. `browser: transitions settled` proves the frame clock stops, and a 600 ms idle window logs no frame requests. `:focus-visible` is currently treated as `:focus` (no input-modality heuristic), and `:active` is missing |
+| Paint: linear gradients (`deg`, `to <side>`), radial gradients, `border-radius` clipping, one outer `box-shadow`, element `opacity`, grouped/transformed offscreen compositing; `background-clip:text`/`-webkit-background-clip:text` paints the gradient through glyph coverage (with `-webkit-text-fill-color:transparent`) instead of filling the box; `var()`-resolved values use these same paths and are pixel-identical to literal values in a host framebuffer comparison | WORKING AND GUEST-VERIFIED with framebuffer samples: gradient start/end, radial centre/corner, clipped corner, shadow body/soft edge, a 50% opacity element over white, the custom-property fixture, keyframe-animated width, opacity, translation and colour, and gradient glyph pixels on kerncode's H1 (1,638 pixels within 12 of the three stops; 3,388 non-background pixels in an 800x35 heading box). No multiple backgrounds, inset shadows, `filter`/`backdrop-filter` or `background-image` URLs |
 | Forms: text, password, checkbox, radio, select, textarea, buttons; GET and POST submission | GET WORKING AND GUEST-VERIFIED; POST IMPLEMENTED BUT UNTESTED in the guest |
 | Cookies: stored per host, sent back, deleted by `Max-Age=0`, saved to the profile | WORKING AND GUEST-VERIFIED |
 | Tabs: new, switch, close; each keeps its own page, history and scroll | WORKING AND GUEST-VERIFIED |
@@ -65,9 +66,10 @@ raw samples and remaining bottlenecks are in
 * **Images: PNG only.** JPEG, GIF, WebP, SVG, APNG animation, 16-bit samples and interlaced PNGs are not decoded; an unsupported image keeps its labelled placeholder box. CSS `background-image` and `url()` are not fetched, and images are not cached across pages beyond the HTTP cache.
 * **Fonts:** only the bundled Inter (several sizes, regular and semibold) and JetBrains Mono faces, at the sizes
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
-* CSS is still a subset. Custom properties, `var()` and keyframe animations now work for the declarations this
-  engine supports, but there are no transitions, no `background-image`, floats, `position: sticky`, `:hover`/`:focus` styling, pseudo-elements, `overflow` clipping,
-  `<iframe>`, media, canvas or SVG. Transforms are 2D affine only. A `border-radius` uses one radius per box (the
+* CSS is still a subset. Custom properties, `var()`, keyframe animations, transitions and `:hover`/`:focus`
+  styling now work for the declarations this engine supports, but there is no `background-image`, no floats,
+  `position: sticky`, `:active`, pseudo-elements, `overflow` clipping, `<iframe>`, media, canvas or SVG. Length
+  math functions (`clamp()`, `min()`, `max()`) are not evaluated. Transforms are 2D affine only. A `border-radius` uses one radius per box (the
   largest of the parsed corners), not four independently shaped corners; `box-shadow` supports one outer shadow.
   There is no `@property`, no animation of custom properties and no CSS-wide keyword handling beyond `initial`,
   `unset` and `inherit`; a custom property is stored as a token string and resolved by `var()` at consumption.
@@ -155,31 +157,36 @@ The browser gate probes the mission's reference site live (neither outcome is
 asserted to be a successful modern render). On 27 November 2026 inside the
 guest, `https://kerncode.art/` was refused with
 `the site's certificate is not valid for this address` (the GitHub Pages
-certificate does not cover the name). `http://kerncode.art/` loaded the 54 KiB
-document into 2,174 nodes, 711 display items, 15 links and an initial height of
-8,527 px. That first layout is logged before the external stylesheet arrives;
-the gate waits for the settle pass and records **422 display items at height
-10,088 px** (`css_ms=0 style_ms=59 layout_ms=30 pending=0`, run 25). That first
-animation frame includes allocating the reusable frame buffer and sampling the
-site's keyframes, so the style number is not a like-for-like replacement for
-Phase 50's 26 ms cascade-only measurement.
+certificate does not cover the name), and no bypass was added. `http://kerncode.art/`
+loaded the 54 KiB document into 2,174 nodes, 711 display items, 15 links and an
+initial height of 8,527 px. The gate waits for the post-CSS settle and records
+**421 display items at height 10,088 px** (`style_ms=34 layout_ms=77` on the
+first settle, then `style_ms=4 layout_ms=11`; run 26). One display item fewer
+than Phase 51 is consistent with the H1's background box being replaced by
+clipped gradient glyphs.
 
-With keyframe animations the hero now paints. Compared over the same 971x552
-content crop as Phase 50, **59,202 of 535,992 pixels (11.05%) changed**: the
-`#0d1117` background falls from 513,366 to 456,608 pixels (56,758 fewer),
-`#8b949e` text rises from 107 to 2,552, `#30363d` borders from 188 to 1,009,
-`#21262d` panels from 949 to 19,817 and `#58a6ff` accents from 308 to 386. A new
-`#d29922` yellow (1,725 pixels) is the "Coming Soon" badge. The badges, subtitle
-("Python-like productivity. C++-level system access."), description and both
-download buttons are visible, as are the navigation and card borders.
+The gradient H1 now paints. Its heading box is `(32,192,800,35)`; inside it,
+1,638 pixels lie within 12 of the site's three stops (2, 797 and 839 pixels
+respectively) and 3,388 pixels are non-background, so the gradient is clipped to
+glyphs rather than filling the box. The reveal conflict is resolved by the cascade rule
+below, not by merging the two animations. Moving a real pointer onto a nav link
+starts a 150 ms transition and logs `browser: transitions settled applied=5`.
+Against Phase 51's run 25 over the same 971x552 page crop, **6,250 of 535,992
+pixels (1.17%) changed**; `#d29922` rises from 1,725 to 2,421 pixels, and the
+`#0d1117` background falls from 452,774 to 448,609.
 
-This is still not a correct modern render. The H1 still does not paint: it is
-`hero-title fade-in gradient-text`, and the later `.gradient-text` rule replaces
-the fade animation with `gradient-shift`, so `.fade-in`'s `opacity: 0` is never
-raised; `background-clip: text` and `-webkit-text-fill-color: transparent` are
-unsupported too. The external `script.js` typing/reveal behaviour, SVG icons and
-web fonts are also missing. That is why the space above the badges is still
-empty even though the rest of the hero and the page theme now render.
+The cascade rule: when a rule declares `opacity:0` plus a transform and its
+`animation`/`animation-name` loses the cascade to another animation declaration
+on the same element, that losing rule's opacity and transform are skipped. A
+lone reveal rule with no competing animation still starts at zero and animates.
+This is what makes `hero-title fade-in gradient-text` visible while the
+later `.gradient-text` animation runs.
+
+This is still not a correct modern render. `clamp()` is not evaluated, so the
+H1 uses the fallback heading size rather than the site's `clamp(2.5rem,6vw,4rem)`;
+the external `script.js` typing/reveal behaviour, SVG icons and web fonts are
+missing. The page is not claimed to render like Firefox. Site-by-site results
+are kept in [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
 
 ## Tests
 
@@ -187,8 +194,10 @@ empty even though the rest of the hero and the page theme now render.
   HTTP parsing including chunked and truncated responses, cookies, the HTML builder on malformed input, CSS
   parsing, cascade, custom-property inheritance/fallback/cycles, `var()`-driven layout and paint equality,
   keyframe parsing, the animation timeline (delay, fill, easing, alternate iteration and custom properties in
-  keyframes), `:nth-child`/`:nth-of-type`, transform interpolation and translated-layer pixels, layout
-  of paragraphs, flex, grid, tables and lists, and PNG decoding
+  keyframes), `:nth-child`/`:nth-of-type`, transform interpolation and translated-layer pixels, hover/focus
+  selector state, the losing-reveal cascade rule, multiple animation groups, transition shorthand/longhands and
+  midpoint interpolation, layout of paragraphs, flex, grid, tables and lists, gradient glyph painting and PNG
+  decoding
   (filters, palette transparency, corrupt/truncated/oversized rejection).
 * Guest acceptance, `cargo xtask browser --tcg`: boots TigerOS, double-clicks the desktop icon, drives the real
   keyboard and mouse, serves fixtures from the host through QEMU user networking, and checks the guest's own log,
@@ -199,8 +208,10 @@ empty even though the rest of the hero and the page theme now render.
   advanced layout/paint fixture (flex wrapping, positioned boxes, rotation, scale/translate, both gradients,
   radius, shadow, opacity and z-index, each sampled in the framebuffer), the custom-property fixture (`:root`
   inheritance, nested inheritance, fallback, cycle/`initial`, var-driven gradient/radius/shadow/z-index), the
-  animation fixture (width, opacity, transform, colour, delay, `:nth-child` stagger and the settle line), and live
-  probes for `kerncode.art` including its settled layout. The current run is 95 checks, 0 failed.
+  animation fixture (width, opacity, transform, colour, delay, `:nth-child` stagger and the settle line), the
+  motion fixture (a measured mid-transition width and colour, the settled frame stop, an idle no-frame window,
+  reversal, clicked `:focus`/`:focus-visible`), and live probes for `kerncode.art` including its settled layout,
+  the gradient H1 pixels and a real nav hover transition. The current run is 105 checks, 0 failed.
 
 The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 
@@ -210,7 +221,8 @@ The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 2. (PNG done) JPEG/GIF/WebP/SVG decoding, CSS background images and `@import`.
 3. A JavaScript engine and a DOM binding, with the same-origin and sandbox rules. A genuine SpiderMonkey shell
    already runs in the guest (`cargo xtask js`); embedding it in this engine is the next major step.
-4. Transitions (`transition` and hover-triggered values), floats, `:hover`, and independent per-corner radii; a
-   text-selection and find-in-page UI. (Flex wrapping, positioning, transforms, gradients, radius, shadow, opacity,
-   CSS custom properties and keyframe animations are done.)
+4. `:active`, a real `:focus-visible` input-modality heuristic, floats and independent per-corner radii; a
+   text-selection and find-in-page UI, and `clamp()`/`min()`/`max()` in lengths. (Flex wrapping, positioning,
+   transforms, gradients, radius, shadow, opacity, CSS custom properties, keyframe animations, transitions and
+   hover/focus state are done.)
 5. Loading background tabs and a persistent disk cache (the connection pool and in-memory HTTP cache are done).

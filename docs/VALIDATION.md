@@ -2455,3 +2455,32 @@ JPEG/WebP/SVG, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floa
 multiple/inset shadows, CPU/RSS sampling, real hardware. Animated geometry is recomputed with the layout engine:
 there is no compositor-only fast path, and the frame rate is paced from the measured frame cost. The live site's
 HTTPS failure is a certificate-name failure, not a render result.
+
+## Phase 52 CSS transitions, hover/focus and gradient text (27 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable disk, 1280x800 display. The tree already
+contained Phase 51's keyframe animations and transform compositing. Commands below were run on this tree; no
+certificate validation was changed.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline`; `build/gfx52.log`, exit 0 |
+| Engine host suite | **127/127** | `cargo test -p tiger-client-apps --lib --offline`; `build/test5.log`, exit 0. Six new tests: `:hover`/`:focus` matching and computed styles, a losing `opacity:0` reveal not hiding a visible cascade winner, two comma-separated animations coexisting, transition shorthand and longhand slots, a measured midpoint value, and gradient glyph pixels in the framebuffer |
+| Guest browser acceptance | **105 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser52.log`, run 26 (`build/validation/debug-tcg-1024m-browser-disk128m-run26`) |
+| Transition fixture | PASS, 8 new checks | `/motion.html`: initial `tbox=(40,0,60,30)` painted `#e53935`, `fbox=(40,50,80,30)`; hover logs `transition width from=60.0px to=140.0px value=103.5px at=652ms` and `background-color ... value=#796495`; midpoint frame painted `#83608b`; end `tbox=(40,0,140,30)` painted `#1e88e5` with `transitions settled applied=3`; a 600 ms idle window logs no transition or render lines; moving away logs `from=140.0px to=60.0px value=99.5px at=608ms` and returns to 60 px; clicking the `tabindex` element logs focus width `value=104.5px at=306ms`, background `#0d75a9`, and geometry `fbox=(40,50,120,40)` painted `#00aaff` |
+| Animation cascade | PASS | Host test: `.fade-in{opacity:0;transform:translateY(20px);animation:fade-in-up .8s forwards}` plus a later `animation` declaration leaves opacity 1 and no transform, while a lone reveal keeps opacity 0. On the live page this is what makes the H1 visible while `gradient-shift` runs |
+| `kerncode.art` HTTPS | REFUSED, as required | `browser: failed https://kerncode.art/: the site's certificate is not valid for this address`; no bypass |
+| `kerncode.art` HTTP initial | UNCHANGED RECORD | `loaded http://kerncode.art/ title="Kern Programming Language" nodes=2174 items=711 links=15 height=8527` |
+| `kerncode.art` HTTP settled | **421 items / height 10,088** | `settle css_ms=0 style_ms=34 layout_ms=77 items=421 height=10088 pending=0`, then `style_ms=4 layout_ms=11` and `style_ms=3 layout_ms=11`. Phase 51 recorded 422 items at `style_ms=59 layout_ms=30` |
+| `kerncode.art` hero H1 | **PASS** | `probe heading0 x=32 y=192 w=800 h=35`; framebuffer counts within 12 of the stops `[#58a6ff, #79c0ff, #a5d6ff]` are `[2, 797, 839]`, total **1,638**; 3,388 of the 28,000 box pixels are non-background, so the gradient is clipped to glyphs rather than filling the rectangle |
+| `kerncode.art` painted change | **6,250 / 535,992 page pixels changed (1.17%)** | Same 971x552 crop at window origin (185,141), run 25 vs run 26. `#0d1117` 452,774 → 448,609; `#d29922` 1,725 → 2,421; `#8b949e` 2,552, `#30363d` 1,009, `#58a6ff` 386 and `#f0f6fc` 121 unchanged |
+| `kerncode.art` nav hover | PASS | A real pointer move onto a logged nav link `(843,179)` starts two 150 ms `all` transitions plus a 300 ms `box-shadow` transition and logs `browser: transitions settled applied=5` |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit52.log`. The padded **2821 KiB** module starts the kernel at 128 MiB, the damaged-member image carrying the real **2822 KiB** module reaches the desktop, the 7599 KiB control still fails in Limine and boots at 512 MiB |
+| Boot budget | **2822 KiB**, measured from the artifact | Boot ELF 3,069 KiB, initramfs 2,822 KiB, payload 5,891 KiB; `MODULE_BUDGET_KIB` set to 2822 with zero headroom |
+
+Not supported or not measured: JavaScript/DOM, web fonts, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2,
+`@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, `:active`, a
+`:focus-visible` input-modality heuristic, `clamp()`/`min()`/`max()`, CPU/RSS sampling and real hardware.
+YouTube, ChatGPT, itch.io games and BrowserBench/WebGL samples were not run in the guest this phase; the engine
+has no JavaScript, media or
+canvas/WebGL, so they are not claimed. The live site's HTTPS failure is a certificate-name failure, not a render result.

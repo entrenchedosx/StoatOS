@@ -854,3 +854,31 @@ frames rebuild the paint list and run layout, paced from the measured cost.
 | `kerncode.art` HTTP | Initial layout remains 2,174 nodes / 711 items / height 8,527; settled layout remains **422 items / height 10,088** (`css_ms=0 style_ms=59 layout_ms=30 pending=0`). The style figure is the first animation frame, including frame-buffer allocation, not a cascade-only comparison. Over the same 971x552 crop as Phase 50, **59,202 / 535,992 pixels (11.05%) changed**; the `#0d1117` background falls to 456,608 and `#8b949e` text (2,552), `#30363d` borders (1,009), `#21262d` panels (19,817) and the `#d29922` badge (1,725) now paint. The badges, subtitle, description and download buttons are visible; the gradient H1 is still hidden because `.gradient-text` replaces its fade animation and `background-clip:text` is unsupported |
 | 128 MiB product boot contract | Re-measured from the artifact: packed module **2791 KiB**, boot ELF **3,069 KiB**, payload **5,860 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-anim.log`). `MODULE_BUDGET_KIB` is 2791 with zero headroom; the 7600 KiB control still fails in Limine |
 | Still missing | CSS transitions and hover states, JavaScript/DOM, web fonts, `background-clip:text`, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, and a compositor-only animation fast path |
+
+## Tiger Browser CSS transitions, hover/focus and gradient text (27 November 2026)
+
+The custom engine now runs `transition` on the existing animation frame clock,
+matches `:hover`, `:focus` and `:focus-visible` from real pointer and focus
+state, and paints `background-clip:text` gradients through glyph coverage. The
+reveal conflict on kerncode's H1 is resolved by the cascade, not by merging
+animations: when a rule declares `opacity:0` plus a transform and its
+`animation`/`animation-name` loses to another animation declaration on the same
+element, that losing rule's opacity and transform are not applied. A lone reveal
+rule still starts hidden and animates.
+
+| Item | Result |
+| --- | --- |
+| Host tests | `cargo test -p tiger-client-apps --lib --offline` **127/127**; `cargo test -p tiger-gfx --lib --offline` **108/108**. Six new browser tests cover hover/focus selector state, the losing-reveal cascade rule, comma-separated animation groups, transition shorthand and longhands, midpoint interpolation and gradient glyph framebuffer pixels |
+| Guest browser acceptance | **105 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser52.log`, run 26) |
+| Transition fixture | `/motion.html` measures width 60 → 140 px at **103.5 px after 652 ms** of a 1200 ms linear transition, painted midpoint `#83608b`; settles at `#1e88e5`; logs `transitions settled applied=3`; a 600 ms idle window has no transition or render lines; moving away reverses to 60 px; a clicked `tabindex` element reaches `:focus` width 120 px and `:focus-visible` height 40 px, painted `#00aaff` |
+| Animation cascade | The H1's `.fade-in` starts at `opacity:0`, but `.gradient-text` (later) wins `animation`; the losing reveal's opacity/transform are skipped while `gradient-shift` runs. A single reveal rule with no competing animation is unchanged and host-tested |
+| `kerncode.art` HTTPS | Still refused: `the site's certificate is not valid for this address`; certificate validation is unchanged and there is no bypass |
+| `kerncode.art` HTTP | Initial layout remains 2,174 nodes / 711 items / height 8,527; settled layout is **421 items / height 10,088** (`style_ms=34 layout_ms=77` first, `style_ms=4 layout_ms=11` after). The gradient H1 paints: heading `(32,192,800,35)`, gradient stop counts `[2,797,839]` (1,638 pixels within 12 of two stops), 3,388 non-background pixels in the box. Against run 25 over the same 971x552 crop, **6,250 / 535,992 pixels (1.17%) changed**; `#d29922` rises 1,725 → 2,421 and `#0d1117` falls 452,774 → 448,609. A real pointer hover on a nav link starts a 150 ms transition and logs `transitions settled applied=5` |
+| 128 MiB product boot contract | Re-measured from the artifact: packed module **2822 KiB** (browser ELF 1102 KiB packed), boot ELF **3,069 KiB**, payload **5,891 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit52.log`). The padded 2821 KiB module starts the kernel at 128 MiB, the damaged-member image carrying the real 2822 KiB module reaches the desktop, the 7599 KiB control still stops in Limine, and `MODULE_BUDGET_KIB` is 2822 with zero headroom |
+| Still missing | `:active`, a real `:focus-visible` input-modality heuristic, `clamp()`/`min()`/`max()`, JavaScript/DOM, web fonts, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, and a compositor-only animation fast path |
+
+This is still Tiger Browser's own engine, not Gecko. Site-by-site results and
+explicit non-claims are in
+[BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md). Details:
+[BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
+[BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md).

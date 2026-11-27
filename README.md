@@ -255,7 +255,7 @@ are defined in [ABI.md](docs/ABI.md) (ABI 1.19), not inferred from prose.
 | Native apps and SDK | [SDK.md](docs/SDK.md), [ABI.md](docs/ABI.md), [APPS.md](docs/APPS.md), [NATIVE_APPS.md](docs/NATIVE_APPS.md) |
 | Desktop | [DESKTOP.md](docs/DESKTOP.md), [GUI.md](docs/GUI.md), [LIQUID_GLASS.md](docs/LIQUID_GLASS.md) |
 | Storage and boot | [STORAGE.md](docs/STORAGE.md), [BOOT_MEMORY.md](docs/BOOT_MEMORY.md) |
-| Browser and Mozilla | [BROWSER.md](docs/BROWSER.md), [BROWSER_PORT.md](docs/BROWSER_PORT.md), [FIREFOX_PORT.md](docs/FIREFOX_PORT.md) |
+| Browser and Mozilla | [BROWSER.md](docs/BROWSER.md), [BROWSER_COMPATIBILITY.md](docs/BROWSER_COMPATIBILITY.md), [BROWSER_PORT.md](docs/BROWSER_PORT.md), [FIREFOX_PORT.md](docs/FIREFOX_PORT.md) |
 | TigerMC | [TIGERMC_SOURCE.md](docs/TIGERMC_SOURCE.md), [TIGERMC_COMPATIBILITY.md](docs/TIGERMC_COMPATIBILITY.md), [TIGERMC_PERFORMANCE.md](docs/TIGERMC_PERFORMANCE.md) |
 | Future work | [ROADMAP.md](docs/ROADMAP.md) |
 

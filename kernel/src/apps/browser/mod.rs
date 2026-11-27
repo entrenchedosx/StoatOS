@@ -210,6 +210,16 @@ impl Fetch {
     }
 }
 
+#[derive(Clone)]
+struct TransitionRun {
+    from: css::Style,
+    to: css::Style,
+    specs: Vec<css::Transition>,
+    started_ms: u64,
+    /// One flag per spec, so a long transition logs its measured midpoint once.
+    midpoint_logged: Vec<bool>,
+}
+
 struct Tab {
     url: Option<Url>,
     title: String,
@@ -234,6 +244,12 @@ struct Tab {
     animation_started: bool,
     animation_running: bool,
     animation_next_ms: u64,
+    /// Element under the pointer, for `:hover` matching.
+    hover_node: Option<usize>,
+    /// Running CSS transitions, keyed by node. The frame clock keeps ticking
+    /// while this map is non-empty and stops when the last run is removed.
+    transitions: BTreeMap<usize, TransitionRun>,
+    transitions_applied: usize,
     inline_css: Vec<String>,
     sheet_css: Vec<String>,
     css_width: i32,
@@ -280,6 +296,9 @@ impl Tab {
             animation_started: false,
             animation_running: false,
             animation_next_ms: 0,
+            hover_node: None,
+            transitions: BTreeMap::new(),
+            transitions_applied: 0,
             inline_css: Vec::new(),
             sheet_css: Vec::new(),
             css_width: 0,
@@ -327,6 +346,60 @@ impl Tab {
         let _ = self.relayout_timed(width, height);
     }
 
+    /// Recomputes the cascade after a hover or focus change and starts a
+    /// transition from the currently painted style to every property the new
+    /// target changes. The old frame style is used when one exists, so reversing
+    /// a hover mid-flight starts from the pixels on screen rather than snapping.
+    fn refresh_state_styles(&mut self, width: i32, height: i32) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let old_base = self.base_styles.take();
+        let old_frame = self.frame_styles.take();
+        let target = css::compute_styles_with_state(
+            doc,
+            &self.rules,
+            width as f32,
+            css::PseudoState { hovered: self.hover_node, focused: self.focus },
+        );
+        if let Some(old) = old_base.as_deref() {
+            let now = clock_ms();
+            self.start_transitions(old, old_frame.as_deref(), &target, now);
+        }
+        self.base_styles = Some(target);
+        self.frame_styles = None;
+        self.settle_logged = false;
+        self.layout_dirty = true;
+        if !self.transitions.is_empty() {
+            self.animation_running = true;
+            self.animation_next_ms = clock_ms();
+        }
+        let _ = height;
+    }
+
+    fn start_transitions(&mut self, old_base: &[css::Style], old_frame: Option<&[css::Style]>, target: &[css::Style], now: u64) {
+        self.transitions.clear();
+        for (index, to) in target.iter().enumerate() {
+            if to.transitions.is_empty() {
+                continue;
+            }
+            let Some(from) = old_frame.and_then(|frame| frame.get(index)).or_else(|| old_base.get(index)) else { continue };
+            let specs: Vec<css::Transition> = to
+                .transitions
+                .iter()
+                .filter(|spec| spec.duration_ms > 0.0 && css::transition_differs(from, to, &spec.property))
+                .cloned()
+                .collect();
+            if specs.is_empty() {
+                continue;
+            }
+            let midpoint_logged = alloc::vec![false; specs.len()];
+            self.transitions.insert(
+                index,
+                TransitionRun { from: from.clone(), to: to.clone(), specs, started_ms: now, midpoint_logged },
+            );
+        }
+        self.transitions_applied += self.transitions.len();
+    }
+
     /// Recomputes styles and layout, returning (css parse, style, layout) in ms.
     /// The cascaded styles are cached; animation frames only re-sample them and
     /// rebuild the paint list.
@@ -338,6 +411,7 @@ impl Tab {
         if self.css_width != width {
             self.rules.clear();
             self.keyframes.clear();
+            self.transitions.clear();
             for text in self.inline_css.iter().chain(self.sheet_css.iter()) {
                 let (rules, frames) = css::parse_stylesheet_all(text, width as f32);
                 self.rules.push(rules);
@@ -351,7 +425,8 @@ impl Tab {
         let style_started = clock_ms();
         let doc = self.doc.as_ref().expect("document checked above");
         if self.base_styles.is_none() {
-            self.base_styles = Some(css::compute_styles(doc, &self.rules, width as f32));
+            let state = css::PseudoState { hovered: self.hover_node, focused: self.focus };
+            self.base_styles = Some(css::compute_styles_with_state(doc, &self.rules, width as f32, state));
         }
         let now = clock_ms();
         if !self.animation_started && !self.keyframes.is_empty() {
@@ -359,7 +434,10 @@ impl Tab {
             self.animation_started = true;
         }
         let mut animation_settled = false;
-        if self.keyframes.is_empty() {
+        let mut transitions_settled = false;
+        let had_transitions = !self.transitions.is_empty();
+        let has_transition_frames = had_transitions;
+        if self.keyframes.is_empty() && !has_transition_frames {
             self.animation_running = false;
             self.frame_styles = None;
         } else {
@@ -372,28 +450,47 @@ impl Tab {
                 let mut running = false;
                 let mut applied = 0usize;
                 let mut any_animated = false;
-                for (index, base_style) in base.iter().enumerate() {
-                    if base_style.animations.is_empty() {
+                let mut finished = Vec::new();
+                for index in 0..base.len() {
+                    let has_animation = !base[index].animations.is_empty() && !self.keyframes.is_empty();
+                    let has_transition = self.transitions.contains_key(&index);
+                    if !has_animation && !has_transition {
                         continue;
                     }
                     any_animated = true;
-                    frame_styles[index] = base_style.clone();
-                    let frame = css::apply_animations_to(
-                        &mut frame_styles[index],
-                        &self.keyframes,
-                        self.animation_epoch_ms,
-                        now,
-                        width as f32,
-                    );
-                    running |= frame.running;
-                    applied += frame.applied;
+                    frame_styles[index] = base[index].clone();
+                    if has_animation {
+                        let frame = css::apply_animations_to(
+                            &mut frame_styles[index],
+                            &self.keyframes,
+                            self.animation_epoch_ms,
+                            now,
+                            width as f32,
+                        );
+                        running |= frame.running;
+                        applied += frame.applied;
+                    }
+                    if let Some(run) = self.transitions.get_mut(&index) {
+                        let (still, done) = apply_transition_run(&mut frame_styles[index], run, now);
+                        running |= still;
+                        if done {
+                            finished.push(index);
+                        }
+                    }
+                }
+                for index in finished {
+                    self.transitions.remove(&index);
                 }
                 (running, applied, any_animated)
             };
             if !any_animated {
                 self.frame_styles = None;
             }
-            if self.animation_running && !running {
+            if had_transitions && self.transitions.is_empty() {
+                transitions_settled = true;
+                crate::log::info!("browser", "transitions settled applied={}", self.transitions_applied);
+            }
+            if self.animation_running && !running && !self.keyframes.is_empty() {
                 animation_settled = true;
                 crate::log::info!(
                     "browser",
@@ -408,7 +505,7 @@ impl Tab {
         let layout_started = clock_ms();
         let styles: &[css::Style] = self.frame_styles.as_deref().or(self.base_styles.as_deref()).unwrap_or(&[]);
         self.layout = layout::layout(doc, styles, width, height);
-        if animation_settled {
+        if animation_settled || transitions_settled {
             // The ordinary probe lines are written when a document is shown,
             // before an animation has run. Log the settled geometry once so a
             // caller can assert what the animation actually produced.
@@ -443,6 +540,8 @@ impl Tab {
         // A stylesheet changes the cascade, so cached computed styles are stale.
         self.base_styles = None;
         self.frame_styles = None;
+        self.hover_node = None;
+        self.transitions.clear();
         self.settle_logged = false;
         self.layout_dirty = true;
         if had_kframe && !self.animation_started {
@@ -454,6 +553,47 @@ impl Tab {
     fn max_scroll(&self, page_h: i32) -> i32 {
         (self.layout.height + 16 - page_h).max(0)
     }
+}
+
+/// Applies one node's running transitions to its frame style. Returns
+/// `(still_running, all_specs_finished)`. A midpoint line is written once per
+/// spec so the harness can assert a measured intermediate value.
+fn apply_transition_run(style: &mut css::Style, run: &mut TransitionRun, now: u64) -> (bool, bool) {
+    let elapsed = now.saturating_sub(run.started_ms) as f32;
+    let mut running = false;
+    let mut all_done = true;
+    for index in 0..run.specs.len() {
+        let spec = run.specs[index].clone();
+        let duration = spec.duration_ms.max(0.0001);
+        let local = if elapsed < spec.delay_ms {
+            running = true;
+            all_done = false;
+            0.0
+        } else {
+            ((elapsed - spec.delay_ms) / duration).clamp(0.0, 1.0)
+        };
+        if local < 1.0 {
+            running = true;
+            all_done = false;
+        }
+        let progress = spec.timing.ease(local);
+        css::apply_transition(style, &run.from, &run.to, &spec.property, progress);
+        if !run.midpoint_logged[index] && local >= 0.5 {
+            run.midpoint_logged[index] = true;
+            crate::log::info!(
+                "browser",
+                "transition {} from={} to={} value={} at={}ms delay={}ms duration={}ms",
+                spec.property,
+                css::transition_value_text(&run.from, &spec.property),
+                css::transition_value_text(&run.to, &spec.property),
+                css::transition_value_text(style, &spec.property),
+                elapsed as u64,
+                spec.delay_ms as u64,
+                spec.duration_ms as u64
+            );
+        }
+    }
+    (running, all_done)
 }
 
 pub struct Browser {
@@ -868,6 +1008,9 @@ impl Browser {
             tab.css_deadline_ms = 0;
             tab.fields = fields;
             tab.focus = None;
+            tab.hover_node = None;
+            tab.transitions.clear();
+            tab.transitions_applied = 0;
             tab.title = host_title.clone();
             tab.secure = url.scheme == "https";
             tab.url = Some(url.clone());
@@ -909,6 +1052,9 @@ impl Browser {
             );
             for (name, rect) in tab.layout.probes.iter().take(32) {
                 crate::log::info!("browser", "probe {name} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
+            }
+            for (index, rect) in tab.layout.headings.iter().take(4).enumerate() {
+                crate::log::info!("browser", "probe heading{index} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
             }
             crate::log::info!(
                 "browser",
@@ -1282,7 +1428,24 @@ impl Browser {
                             tab.layout.height,
                             tab.sheet_fetches.len() + tab.queued_sheets.len() + tab.image_fetches.len() + tab.queued_images.len()
                         );
-                        tab.settle_logged |= all_done;
+                        // One settle block per cascade. `all_done` stays false
+                        // while an infinite animation runs, so OR-ing it in
+                        // would print every animation frame.
+                        tab.settle_logged = true;
+                        for (index, rect) in tab.layout.headings.iter().take(4).enumerate() {
+                            crate::log::info!("browser", "probe heading{index} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
+                        }
+                        for (index, link) in tab.layout.links.iter().take(8).enumerate() {
+                            crate::log::info!(
+                                "browser",
+                                "link {index} {} at {},{} size {}x{}",
+                                link.href,
+                                link.rect.x + link.rect.w / 2,
+                                link.rect.y + link.rect.h / 2 + CHROME,
+                                link.rect.w,
+                                link.rect.h
+                            );
+                        }
                     }
                     redraw = true;
                 }
@@ -1660,6 +1823,37 @@ impl Browser {
         tab.layout.links.iter().rev().find(|l| l.rect.contains(d)).map(|l| l.href.clone())
     }
 
+    /// Deepest rendered element under a page point, used for `:hover` and for
+    /// focusing elements with `tabindex`.
+    fn page_node_at(&self, p: Point) -> Option<usize> {
+        if !self.page_rect().contains(p) {
+            return None;
+        }
+        let d = self.doc_point(p);
+        let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
+        let doc = tab.doc.as_ref()?;
+        tab.layout
+            .hits
+            .iter()
+            .filter(|(rect, _)| rect.contains(d))
+            .max_by_key(|(_, node)| {
+                let mut depth = 0;
+                let mut at = *node;
+                while let Some(parent) = doc.nodes[at].parent {
+                    depth += 1;
+                    at = parent;
+                }
+                depth
+            })
+            .map(|(_, node)| *node)
+    }
+
+    fn refresh_page_state(&mut self) {
+        let width = self.page_width();
+        let height = self.page_height();
+        self.tab().refresh_state_styles(width, height);
+    }
+
     fn field_at(&self, p: Point) -> Option<(usize, Rect)> {
         if !self.page_rect().contains(p) {
             return None;
@@ -1711,6 +1905,12 @@ impl Browser {
                     self.chrome_hover = chrome;
                     ctx.invalidate();
                 }
+                let node = self.page_node_at(p);
+                if node != self.tab().hover_node {
+                    self.tab().hover_node = node;
+                    self.refresh_page_state();
+                    ctx.invalidate();
+                }
             }
             PointerKind::Scroll(notches) => {
                 let page_h = self.page_height();
@@ -1719,7 +1919,11 @@ impl Browser {
                 ctx.invalidate();
             }
             PointerKind::ButtonDown(Button::Left) => {
+                let before_focus = self.tab().focus;
                 self.click(p, ctx);
+                if self.tab().focus != before_focus {
+                    self.refresh_page_state();
+                }
                 ctx.invalidate();
             }
             PointerKind::ButtonDown(Button::Middle) => {
@@ -1795,7 +1999,10 @@ impl Browser {
             self.click_field(node, rect, p);
             return;
         }
-        self.tab().focus = None;
+        let focus_node = self
+            .page_node_at(p)
+            .filter(|&node| self.tab().doc.as_ref().is_some_and(|doc| doc.attr(node, "tabindex").is_some()));
+        self.tab().focus = focus_node;
         if let Some(href) = self.link_at(p) {
             crate::log::info!("browser", "click link {href}");
             let target = self.tab().url.clone().and_then(|u| u.join(&href));
@@ -2022,7 +2229,11 @@ impl Browser {
             return;
         }
         if let Some(node) = self.tab().focus {
+            let leaves_focus = key.key == Key::Tab;
             if self.edit_field(node, key) {
+                if leaves_focus {
+                    self.refresh_page_state();
+                }
                 ctx.invalidate();
                 return;
             }
@@ -2398,7 +2609,12 @@ impl App for Browser {
             AppEvent::Key(key) => self.key_event(key, ctx),
             AppEvent::Pointer(pointer) => self.pointer_event(pointer, ctx),
             AppEvent::PointerLeft => {
-                if self.hover.take().is_some() || self.chrome_hover.take().is_some() {
+                let mut changed = self.hover.take().is_some() || self.chrome_hover.take().is_some();
+                if self.tab().hover_node.take().is_some() {
+                    self.refresh_page_state();
+                    changed = true;
+                }
+                if changed {
                     ctx.invalidate();
                 }
             }
@@ -2513,7 +2729,7 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                             css::GradientKind::Linear { angle_deg } => GfxGradient::Linear { angle_deg },
                             css::GradientKind::Radial => GfxGradient::Radial,
                         };
-                        canvas.fill_gradient_rect(r, kind, &gradient.stops, corner);
+                        canvas.fill_gradient_rect_phase(r, kind, &gradient.stops, corner, gradient.phase);
                     }
                 }
             }
@@ -2534,8 +2750,25 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                     canvas.fill_rect(Rect::new(r.x, r.y, widths[3], r.h), *color);
                 }
             }
-            Item::Text { x, y, text, face, color, underline } => {
-                let end = canvas.draw_text(face, Point::new(*x + ox, *y + oy), text, *color);
+            Item::Text { x, y, text, face, color, gradient, underline } => {
+                let pos = Point::new(*x + ox, *y + oy);
+                let end = if let Some(gradient) = gradient {
+                    let kind = match gradient.kind {
+                        css::GradientKind::Linear { angle_deg } => GfxGradient::Linear { angle_deg },
+                        css::GradientKind::Radial => GfxGradient::Radial,
+                    };
+                    canvas.draw_text_gradient(
+                        face,
+                        pos,
+                        text,
+                        kind,
+                        &gradient.stops,
+                        Rect::new(pos.x, pos.y, face.text_width(text), face.line_height),
+                        gradient.phase,
+                    )
+                } else {
+                    canvas.draw_text(face, pos, text, *color)
+                };
                 if *underline {
                     canvas.hline(*x + ox, *y + oy + face.ascent + 2, end - (*x + ox), *color);
                 }
@@ -2869,6 +3102,35 @@ mod hostile_input_tests {
         let tab = Tab::new();
         paint_items(&mut surface.canvas(), &page.items, &tab, &Theme::default(), 0, 0, 0);
         surface
+    }
+
+    #[test]
+    fn background_clip_text_paints_gradient_glyphs_not_a_box() {
+        let surface = render_page(
+            "<html><body style='margin:0;background:#ffffff'>\
+             <h1 style='font-size:22px;margin:0;background:linear-gradient(90deg,#ff0000,#0000ff);background-clip:text;-webkit-text-fill-color:transparent'>Gradient</h1>\
+             </body></html>",
+        );
+        let mut red = 0usize;
+        let mut blue = 0usize;
+        let mut ink = 0usize;
+        for y in 0..70 {
+            for x in 0..220 {
+                let color = Color(surface.get(x, y).expect("pixel"));
+                if i32::from(color.r()) > i32::from(color.b()) + 20 {
+                    red += 1;
+                }
+                if i32::from(color.b()) > i32::from(color.r()) + 20 {
+                    blue += 1;
+                }
+                if color.r() < 245 || color.g() < 245 || color.b() < 245 {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(ink > 60, "glyph ink is present: {ink}");
+        assert!(red > 5 && blue > 5, "both ends of the gradient reach the glyphs: red={red} blue={blue}");
+        assert_eq!(Color(surface.get(210, 60).expect("corner")), Color::WHITE, "no filled rectangle behind the text");
     }
 
     #[test]
