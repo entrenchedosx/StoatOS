@@ -312,3 +312,25 @@ limit was re-measured rather than assumed.
 `MODULE_BUDGET_KIB` is therefore **2765 KiB**, the packed product module's own
 size. The zero-headroom rule is unchanged: the next initramfs growth needs the
 same measurement or a matching shrink.
+
+## Phase 51: 2791 KiB budget after CSS animations
+
+CSS keyframe animations, `:nth-child` matching and matrix-accurate transform
+compositing grew the packed product module from 2765 to **2791 KiB**. The
+development boot ELF stayed at
+**3069 KiB**, so the payload is **5860 KiB**. The image builder refused the
+2765 KiB budget before QEMU started, so the limit was re-measured rather than
+assumed.
+
+`cargo xtask bootlimit --tcg` at a **2791 KiB** budget passes **7/7**
+(`build/bootlimit-anim.log`):
+
+* the padded 2791 KiB module starts the kernel at 128 MiB;
+* the damaged-member product image, carrying the real 2791 KiB module, reaches
+  the desktop at 128 MiB;
+* the 7600 KiB control still fails in Limine's high-memory allocator at 128 MiB
+  and boots at 512 MiB.
+
+`MODULE_BUDGET_KIB` is therefore **2791 KiB**, the packed product module's own
+size. The zero-headroom rule is unchanged: the next initramfs growth needs the
+same measurement or a matching shrink.

@@ -2426,3 +2426,32 @@ Not supported or not measured: JavaScript/DOM, transitions/animations, web fonts
 JPEG/GIF/WebP/SVG, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner
 radii, multiple/inset shadows, CPU/RSS sampling, real hardware. The live site's HTTPS failure is a certificate-name
 failure, not a render result.
+
+## Phase 51 CSS keyframe animations and transform compositing (27 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable disk, 1280x800 display. The tree already
+contained Phase 50's custom-property work. Commands below were run on this tree; no certificate validation was
+changed.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Gfx host suite | **108/108** | `cargo test -p tiger-gfx --lib --offline` |
+| Engine host suite | **121/121** | `cargo test -p tiger-client-apps --lib --offline`. Ten new tests: keyframe/shorthand parsing, the clock and forwards fill, delay plus backwards fill and easing, infinite alternate iterations, transform interpolation and partial keyframe lists, `var()` inside keyframes and later-definition precedence, `:nth-child()`/`:nth-of-type()`, animated width in layout, translated-layer pixels, and animated opacity/translation in the framebuffer |
+| Animation timeline assertions | PASS | At 0/500/1000 ms opacity is 0/0.5/1; a 500 ms delay holds the start; `backwards` shows the first frame during the delay; `forwards` holds after the end; `alternate` reverses iteration two; `steps(2,end)` maps 0.25→0 and 0.75→0.5; `ease` passes linear at halfway; a keyframe list with only `to` starts from the element's base value |
+| `:nth-child` matching | PASS | `p:nth-child(2n+1)` matches children 1 and 3, `p:nth-child(3)` child 3, `p:nth-of-type(3)` the third paragraph, `p:nth-child(even)` child 4. The `+` in `an+b` is no longer mistaken for a sibling combinator |
+| Transform compositing | PASS | `translateX(80px)` paints the box at x=80..120 and leaves the origin empty. The layer blit now includes the matrix's `e`/`f` translation; before this phase it was dropped, so translate-only transforms did not move pixels |
+| Guest browser acceptance | **95 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-anim.log`, run 25 (`build/validation/debug-tcg-1024m-browser-disk128m-run25`) |
+| Animation fixture | PASS, 6 new checks | `/anim.html`: `grow=(40,0,140,20)` and `delayed=(40,20,140,20)` with painted pixels at +130; `fade=(40,40,60,20)` fully opaque; `moved=(40,60,40,20)` painted at +80 with an empty origin; `tint=(40,80,40,20)` reaches `#00aaff`; `stagger1=(40,100,50,10)` and `stagger2=(40,110,50,10)` with `nth-child` delays; the `browser: animations settled applied=` line proves the frame clock stops |
+| `kerncode.art` HTTPS | REFUSED, as required | `browser: failed https://kerncode.art/: the site's certificate is not valid for this address`; no bypass |
+| `kerncode.art` HTTP initial | UNCHANGED RECORD | `loaded http://kerncode.art/ title="Kern Programming Language" nodes=2174 items=711 links=15 height=8527` |
+| `kerncode.art` HTTP settled | **422 items / height 10,088** | `settle css_ms=0 style_ms=59 layout_ms=30 items=422 height=10088 pending=0`. This first animation frame includes frame-buffer allocation and the first sampling; it is not a like-for-like comparison with Phase 50's 26 ms style-only settle |
+| `kerncode.art` painted change | **59,202 / 535,992 page pixels changed (11.05%)** | Same 971x552 crop as Phase 50 (`run23` vs `run25`). Background `#0d1117` falls 513,366 → 456,608 (56,758 fewer); `#8b949e` rises 107 → 2,552; `#30363d` 188 → 1,009; `#21262d` 949 → 19,817; `#58a6ff` 308 → 386; `#f0f6fc` stays 121; new `#d29922` 1,725 (the yellow "Coming Soon" badge). Hero badges, subtitle, paragraph and both download buttons are painted; the nav and borders are visible |
+| Remaining kerncode gaps | RECORDED | The H1 still does not paint: it is `hero-title fade-in gradient-text`, and the later `.gradient-text` rule replaces the fade animation with `gradient-shift`, leaving `.fade-in`'s `opacity:0`; `background-clip:text` and `-webkit-text-fill-color:transparent` are also unsupported. `script.js` (typing/reveal), web fonts and SVG icons remain missing. The page is not claimed to render like Firefox |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit-anim.log`. Padded **2791 KiB** module boots at 128 MiB; the 7600 KiB control still fails in Limine and boots at 512 MiB; the damaged-member product image reaches the desktop |
+| Boot budget | **2791 KiB**, measured from the artifact | Boot ELF 3,069 KiB, initramfs 2,791 KiB, payload 5,860 KiB; `MODULE_BUDGET_KIB` set to 2791 with zero headroom |
+
+Not supported or not measured: CSS transitions, hover states, JavaScript/DOM, web fonts, `background-clip:text`,
+JPEG/WebP/SVG, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii,
+multiple/inset shadows, CPU/RSS sampling, real hardware. Animated geometry is recomputed with the layout engine:
+there is no compositor-only fast path, and the frame rate is paced from the measured frame cost. The live site's
+HTTPS failure is a certificate-name failure, not a render result.

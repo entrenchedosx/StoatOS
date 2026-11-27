@@ -123,6 +123,38 @@ fn vars_page() -> String {
     )
 }
 
+/// Keyframe-animation fixture. Every block below ends at a value that only a
+/// running animation clock can produce: a width grown by `to`, an opacity
+/// raised from 0, a translated layer and an interpolated colour. The finite
+/// animations also let the harness observe the settle line and the stopped
+/// frame clock.
+fn anim_page() -> String {
+    String::from(
+        "<html><head><title>CSS Animations</title><style>\
+         body{margin:0;padding-left:40px;background:#ffffff;font-family:sans-serif}\
+         #grow{width:40px;height:20px;background:#e53935;animation:grow 1s linear forwards}\
+         #delayed{width:40px;height:20px;background:#1e88e5;animation:grow 400ms linear 300ms forwards}\
+         #fade{width:60px;height:20px;background:#2e7d32;opacity:0;animation:fade 700ms ease forwards}\
+         #moved{width:40px;height:20px;background:#8e24aa;animation:slide 600ms linear forwards}\
+         #tint{width:40px;height:20px;background:#ff8800;animation:tint 500ms linear forwards}\
+         .stagger div{width:10px;height:10px;background:#00bcd4;animation:wide 200ms linear forwards}\
+         .stagger div:nth-child(2){animation-delay:150ms}\
+         @keyframes grow{from{width:40px}to{width:140px}}\
+         @keyframes fade{to{opacity:1}}\
+         @keyframes slide{to{transform:translateX(80px)}}\
+         @keyframes tint{to{background-color:#00aaff}}\
+         @keyframes wide{to{width:50px}}\
+         </style></head><body>\
+         <div id=grow data-probe=grow></div>\
+         <div id=delayed data-probe=delayed></div>\
+         <div id=fade data-probe=fade></div>\
+         <div id=moved data-probe=moved></div>\
+         <div id=tint data-probe=tint></div>\
+         <div class=stagger><div data-probe=stagger1></div><div data-probe=stagger2></div></div>\
+         </body></html>",
+    )
+}
+
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
     if path == "/quadrants.png" {
         return (200, "image/png", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.png").to_vec());
@@ -159,6 +191,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         ),
         "/advanced.html" => (200, "text/html", vec![], advanced_page()),
         "/vars.html" => (200, "text/html", vec![], vars_page()),
+        "/anim.html" => (200, "text/html", vec![], anim_page()),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
             (200, "text/html", vec![], page("Search results", &format!("<h1>Results</h1><p>You searched for: {query}</p>")))
@@ -343,6 +376,21 @@ fn logged_point(d: &Driver<'_>, window: u32, from: usize, prefix: &str) -> Resul
 fn probe_from_log(log: &str, from: usize, name: &str) -> Option<(i32, i32, i32, i32)> {
     let prefix = format!("browser: probe {name} x=");
     let line = log[from.min(log.len())..].lines().find(|line| line.contains(&prefix))?;
+    let at = line.split("x=").nth(1)?;
+    let mut fields = at.split_whitespace();
+    let x = fields.next()?.parse().ok()?;
+    let y = fields.next()?.strip_prefix("y=")?.parse().ok()?;
+    let w = fields.next()?.strip_prefix("w=")?.parse().ok()?;
+    let h = fields.next()?.strip_prefix("h=")?.parse().ok()?;
+    Some((x, y, w, h))
+}
+
+/// The last `data-probe` geometry logged after `from`. Animation frames log a
+/// probe on every relayout, so the final value is the settled geometry, not the
+/// start keyframe.
+fn last_probe_from_log(log: &str, from: usize, name: &str) -> Option<(i32, i32, i32, i32)> {
+    let prefix = format!("browser: probe {name} x=");
+    let line = log[from.min(log.len())..].lines().filter(|line| line.contains(&prefix)).last()?;
     let at = line.split("x=").nth(1)?;
     let mut fields = at.split_whitespace();
     let x = fields.next()?.parse().ok()?;
@@ -662,6 +710,65 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         format!("vpink={vpink:?}"),
     );
 
+    // 4e. CSS keyframes: width, opacity, transform and colour animations run on
+    // the browser's clock and settle at the keyframe end state.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/anim.html"),
+        "title=\"CSS Animations\"",
+        "the keyframe animation fixture loads",
+    )?;
+    std::thread::sleep(Duration::from_millis(2400));
+    let anim_shot = d.shot("b04e-css-animations")?;
+    let alog = d.guest.log();
+    let ageo = |name: &str| last_probe_from_log(&alog, mark, name).unwrap_or_else(|| panic!("missing animation probe {name}"));
+    let (grow, delayed, fade, moved, tint, stagger1, stagger2) =
+        (ageo("grow"), ageo("delayed"), ageo("fade"), ageo("moved"), ageo("tint"), ageo("stagger1"), ageo("stagger2"));
+    let ahit = |x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+        let sx = (vx + x).max(0) as usize;
+        let sy = (vy + y).max(0) as usize;
+        let r = radius.max(1) as usize;
+        anim_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    d.report.check(
+        "keyframe width animations grow to their forwards fill, with and without a delay",
+        grow.2 == 140
+            && delayed.2 == 140
+            && ahit(grow.0 + 130, grow.1 + 10, [0xe5, 0x39, 0x35], 8, 4)
+            && ahit(delayed.0 + 130, delayed.1 + 10, [0x1e, 0x88, 0xe5], 8, 4),
+        format!("grow={grow:?} delayed={delayed:?}"),
+    );
+    d.report.check(
+        "an opacity animation from zero paints the fully opaque colour",
+        ahit(fade.0 + 30, fade.1 + 10, [0x2e, 0x7d, 0x32], 8, 4),
+        format!("fade={fade:?}"),
+    );
+    d.report.check(
+        "a translated keyframe paints at its offset and leaves the origin empty",
+        ahit(moved.0 + 100, moved.1 + 10, [0x8e, 0x24, 0xaa], 8, 4)
+            && !ahit(moved.0 + 10, moved.1 + 10, [0x8e, 0x24, 0xaa], 8, 3),
+        format!("moved={moved:?}"),
+    );
+    d.report.check(
+        "a colour keyframe interpolates to its end colour",
+        ahit(tint.0 + 30, tint.1 + 10, [0x00, 0xaa, 0xff], 10, 4),
+        format!("tint={tint:?}"),
+    );
+    d.report.check(
+        "nth-child delays leave both staggered bars at the end width",
+        stagger1.2 == 50
+            && stagger2.2 == 50
+            && ahit(stagger1.0 + 45, stagger1.1 + 5, [0x00, 0xbc, 0xd4], 8, 3)
+            && ahit(stagger2.0 + 45, stagger2.1 + 5, [0x00, 0xbc, 0xd4], 8, 3),
+        format!("stagger1={stagger1:?} stagger2={stagger2:?}"),
+    );
+    d.report.check(
+        "the finite animation clock stops requesting frames once it settles",
+        alog[mark..].contains("browser: animations settled applied="),
+        "",
+    );
+
     // 5. Form submission from the keyboard.
     let mark = d.mark();
     go(d, &format!("10.0.2.2:{PORT}/"), "title=\"Fixture Home\"", "the home page loads again")?;
@@ -785,8 +892,8 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
 
     // The mission's reference site, probed live. Its HTTPS certificate is not
     // valid for the name at the time of writing (GitHub Pages), so a verifying
-    // browser must refuse it; plain HTTP shows the document without CSS
-    // animations or JavaScript. Neither outcome is asserted to be a successful
+    // browser must refuse it; plain HTTP shows the document with its CSS
+    // keyframe animations but without JavaScript. Neither outcome is asserted to be a successful
     // render because outside network access and the site's certificate are not
     // controlled by this repository.
     for (slug, address) in [("kerncode-https", "https://kerncode.art/"), ("kerncode-http", "http://kerncode.art/")] {

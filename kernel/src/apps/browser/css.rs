@@ -185,6 +185,149 @@ pub struct Shadow {
     pub color: Color,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationDirection {
+    Normal,
+    Reverse,
+    Alternate,
+    AlternateReverse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationFill {
+    None,
+    Forwards,
+    Backwards,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayState {
+    Running,
+    Paused,
+}
+
+/// CSS timing functions. `Steps` stores the step count and whether the jump
+/// happens at the start (`true`) or the end of each interval.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TimingFunction {
+    Linear,
+    Ease,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    CubicBezier(f32, f32, f32, f32),
+    Steps(u32, bool),
+}
+
+impl TimingFunction {
+    /// Maps an iteration progress in 0..1 to an eased progress in 0..1.
+    fn ease(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            TimingFunction::Linear => t,
+            TimingFunction::Ease => cubic_bezier(0.25, 0.1, 0.25, 1.0, t),
+            TimingFunction::EaseIn => cubic_bezier(0.42, 0.0, 1.0, 1.0, t),
+            TimingFunction::EaseOut => cubic_bezier(0.0, 0.0, 0.58, 1.0, t),
+            TimingFunction::EaseInOut => cubic_bezier(0.42, 0.0, 0.58, 1.0, t),
+            TimingFunction::CubicBezier(x1, y1, x2, y2) => cubic_bezier(x1, y1, x2, y2, t),
+            TimingFunction::Steps(count, at_start) => {
+                let count = count.max(1) as f32;
+                // `t` is non-negative, so truncation is floor and avoids the
+                // unavailable freestanding floating-point math library.
+                let step = (t * count) as i64 as f32;
+                if at_start {
+                    ((step + 1.0) / count).clamp(0.0, 1.0)
+                } else {
+                    (step / count).clamp(0.0, 1.0)
+                }
+            }
+        }
+    }
+}
+
+impl Default for TimingFunction {
+    fn default() -> Self {
+        TimingFunction::Ease
+    }
+}
+
+/// Solves a cubic-bezier timing curve for `x` by bisection. The x coordinates
+/// of CSS beziers are bounded to 0..1, so bisection always converges and needs
+/// no floating-point root finder.
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let curve = |a: f32, b: f32, t: f32| {
+        let u = 1.0 - t;
+        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+    };
+    let mut low = 0.0f32;
+    let mut high = 1.0f32;
+    let mut t = x;
+    for _ in 0..24 {
+        let at = curve(x1, x2, t);
+        if (at - x).abs() < 0.0005 {
+            break;
+        }
+        if at < x {
+            low = t;
+        } else {
+            high = t;
+        }
+        t = (low + high) * 0.5;
+    }
+    curve(y1, y2, t).clamp(0.0, 1.0)
+}
+
+/// One parsed `animation` value. Durations are milliseconds so the whole engine
+/// uses the browser's monotonic clock directly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Animation {
+    pub name: String,
+    pub duration_ms: f32,
+    pub delay_ms: f32,
+    /// `f32::INFINITY` for `infinite`.
+    pub iterations: f32,
+    pub direction: AnimationDirection,
+    pub fill: AnimationFill,
+    pub timing: TimingFunction,
+    pub play_state: PlayState,
+}
+
+impl Default for Animation {
+    fn default() -> Self {
+        Animation {
+            name: String::new(),
+            duration_ms: 0.0,
+            delay_ms: 0.0,
+            iterations: 1.0,
+            direction: AnimationDirection::Normal,
+            fill: AnimationFill::None,
+            timing: TimingFunction::Ease,
+            play_state: PlayState::Running,
+        }
+    }
+}
+
+impl Animation {
+    fn running(&self) -> bool {
+        self.play_state == PlayState::Running && self.duration_ms > 0.0 && self.iterations > 0.0
+    }
+}
+
+/// One keyframe selector (`from`, `to` or a percentage) with its declarations.
+#[derive(Clone, Debug)]
+pub struct Keyframe {
+    pub offset: f32,
+    pub declarations: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Keyframes {
+    pub name: String,
+    /// Sorted by offset.
+    pub frames: Vec<Keyframe>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Track {
     Px(f32),
@@ -246,6 +389,9 @@ pub struct Style {
     pub transform_origin: [Len; 2],
     pub gradient: Option<Gradient>,
     pub shadow: Option<Shadow>,
+    /// Cascaded `animation` values. Animations are not inherited; the keyframes
+    /// themselves are supplied by the document's stylesheets.
+    pub animations: Vec<Animation>,
 }
 
 impl Style {
@@ -295,6 +441,7 @@ impl Style {
             transform_origin: [Len::Percent(50.0), Len::Percent(50.0)],
             gradient: None,
             shadow: None,
+            animations: Vec::new(),
         }
     }
 
@@ -359,6 +506,9 @@ struct Compound {
     first_child: bool,
     last_child: bool,
     root: bool,
+    /// `an+b` from `:nth-child()` / `:nth-of-type()`.
+    nth: Option<(i32, i32)>,
+    nth_of_type: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +587,16 @@ fn parse_compound(text: &str) -> Option<(Compound, u32)> {
                     "first-child" => c.first_child = true,
                     "last-child" => c.last_child = true,
                     "root" => c.root = true,
+                    "nth-child" | "nth-of-type" => {
+                        if i >= b.len() || b[i] != b'(' {
+                            return None;
+                        }
+                        let close = text[i..].find(')')? + i;
+                        let expression = text[i + 1..close].trim().to_ascii_lowercase().replace(' ', "");
+                        c.nth = Some(parse_nth(&expression)?);
+                        c.nth_of_type = name == "nth-of-type";
+                        i = close + 1;
+                    }
                     _ => return None, // :hover, :focus, :not(...) and the like never match here
                 }
                 spec = spec.saturating_add(1 << 8);
@@ -478,6 +638,7 @@ fn parse_selector(text: &str) -> Option<Selector> {
         Some(())
     };
     let mut depth = 0;
+    let mut parens = 0;
     for (i, ch) in source.char_indices() {
         match ch {
             '[' => {
@@ -492,7 +653,17 @@ fn parse_selector(text: &str) -> Option<Selector> {
                 }
                 depth -= 1;
             }
-            c if depth > 0 => {
+            '(' => {
+                parens += 1;
+                start.get_or_insert(i);
+            }
+            ')' => {
+                if parens == 0 {
+                    return None;
+                }
+                parens -= 1;
+            }
+            c if depth > 0 || parens > 0 => {
                 let _ = c;
             }
             ' ' | '\t' | '\n' | '\r' | '>' | '+' | '~' => {
@@ -511,6 +682,9 @@ fn parse_selector(text: &str) -> Option<Selector> {
                 start.get_or_insert(i);
             }
         }
+    }
+    if parens != 0 || depth != 0 {
+        return None;
     }
     flush(&mut start, source.len(), combinator, &mut parts, &mut specificity)?;
     if parts.is_empty() { None } else { Some(Selector { parts, specificity }) }
@@ -565,7 +739,53 @@ fn matches_compound(doc: &Document, node: usize, c: &Compound, cached_classes: O
     if c.root && doc.tag(node) != Some("html") {
         return false;
     }
+    if let Some((a, b)) = c.nth {
+        let Some(p) = parent else { return false };
+        let mut index = 0i32;
+        let mut found = None;
+        for &sibling in &doc.nodes[p].children {
+            let Some(sibling_tag) = doc.tag(sibling) else { continue };
+            if c.nth_of_type && sibling_tag != tag {
+                continue;
+            }
+            index += 1;
+            if sibling == node {
+                found = Some(index);
+                break;
+            }
+        }
+        let Some(index) = found else { return false };
+        let delta = index - b;
+        let matches = if a == 0 { index == b } else { delta % a == 0 && delta / a >= 0 };
+        if !matches {
+            return false;
+        }
+    }
     true
+}
+
+/// Parses the `an+b` argument of `:nth-child()`, including `odd` and `even`.
+fn parse_nth(expression: &str) -> Option<(i32, i32)> {
+    match expression {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    Some(match expression.find('n') {
+        Some(at) => {
+            let a = match &expression[..at] {
+                "" | "+" => 1,
+                "-" => -1,
+                coefficient => coefficient.parse().ok()?,
+            };
+            let b = match &expression[at + 1..] {
+                "" => 0,
+                offset => offset.parse().ok()?,
+            };
+            (a, b)
+        }
+        None => (0, expression.parse().ok()?),
+    })
 }
 
 fn previous_element(doc: &Document, node: usize) -> Option<usize> {
@@ -677,13 +897,61 @@ fn media_matches(query: &str, viewport_w: f32) -> bool {
 }
 
 pub fn parse_stylesheet(text: &str, viewport_w: f32) -> Vec<Rule> {
-    let mut rules = Vec::new();
-    let mut declarations = MAX_DECLARATIONS_TOTAL;
-    parse_into(&strip_comments(text), viewport_w, &mut rules, 0, &mut declarations);
-    rules
+    parse_stylesheet_all(text, viewport_w).0
 }
 
-fn parse_into(text: &str, viewport_w: f32, rules: &mut Vec<Rule>, depth: u32, declaration_budget: &mut usize) {
+/// Parses both style rules and `@keyframes` blocks in one pass. The browser
+/// keeps the keyframes per tab and applies them on the animation clock.
+pub fn parse_stylesheet_all(text: &str, viewport_w: f32) -> (Vec<Rule>, Vec<Keyframes>) {
+    let mut rules = Vec::new();
+    let mut keyframes = Vec::new();
+    let mut declarations = MAX_DECLARATIONS_TOTAL;
+    parse_into(&strip_comments(text), viewport_w, &mut rules, &mut keyframes, 0, &mut declarations);
+    (rules, keyframes)
+}
+
+/// Parses `from`, `to` and percentage selectors with their declaration blocks.
+fn parse_keyframe_body(body: &str) -> Vec<Keyframe> {
+    let mut frames = Vec::new();
+    let mut at = 0usize;
+    while at < body.len() && frames.len() < MAX_KEYFRAME_STEPS {
+        let rest = &body[at..];
+        let trimmed = rest.trim_start();
+        at += rest.len() - trimmed.len();
+        if trimmed.is_empty() {
+            break;
+        }
+        let Some(open) = trimmed.find('{') else { break };
+        let close = matching_brace(trimmed, open);
+        let declarations = parse_declarations(&trimmed[open + 1..close.min(trimmed.len())]);
+        at += (close + 1).min(trimmed.len());
+        if declarations.is_empty() {
+            continue;
+        }
+        for selector in trimmed[..open].split(',') {
+            let selector = selector.trim().to_ascii_lowercase();
+            let offset = match selector.as_str() {
+                "from" => Some(0.0),
+                "to" => Some(1.0),
+                _ => selector.strip_suffix('%').and_then(|percent| percent.trim().parse::<f32>().ok()).map(|percent| (percent / 100.0).clamp(0.0, 1.0)),
+            };
+            if let Some(offset) = offset {
+                frames.push(Keyframe { offset, declarations: declarations.clone() });
+            }
+        }
+    }
+    frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+    frames
+}
+
+fn parse_into(
+    text: &str,
+    viewport_w: f32,
+    rules: &mut Vec<Rule>,
+    keyframes: &mut Vec<Keyframes>,
+    depth: u32,
+    declaration_budget: &mut usize,
+) {
     let mut at = 0;
     while at < text.len() && rules.len() < MAX_RULES && *declaration_budget > 0 {
         let rest = &text[at..];
@@ -704,10 +972,28 @@ fn parse_into(text: &str, viewport_w: f32, rules: &mut Vec<Rule>, depth: u32, de
             let prelude = trimmed[..open].trim();
             if let Some(query) = prelude.strip_prefix("@media") {
                 if depth < MAX_MEDIA_DEPTH && media_matches(query, viewport_w) {
-                    parse_into(&trimmed[open + 1..close.min(trimmed.len())], viewport_w, rules, depth + 1, declaration_budget);
+                    parse_into(
+                        &trimmed[open + 1..close.min(trimmed.len())],
+                        viewport_w,
+                        rules,
+                        keyframes,
+                        depth + 1,
+                        declaration_budget,
+                    );
+                }
+            } else if let Some(name) = prelude
+                .strip_prefix("@keyframes")
+                .or_else(|| prelude.strip_prefix("@-webkit-keyframes"))
+            {
+                let name = name.trim().trim_matches(['"', '\'']);
+                if !name.is_empty() && keyframes.len() < MAX_KEYFRAMES {
+                    let frames = parse_keyframe_body(&trimmed[open + 1..close.min(trimmed.len())]);
+                    if !frames.is_empty() {
+                        keyframes.push(Keyframes { name: String::from(name), frames });
+                    }
                 }
             }
-            // @font-face, @keyframes, @supports and the rest are not applied.
+            // @font-face, @supports and the rest are not applied yet.
             at += (close + 1).min(trimmed.len());
             continue;
         }
@@ -1340,6 +1626,557 @@ fn parse_transform(value: &str, em: f32, vw: f32) -> Vec<TransformOp> {
     out
 }
 
+// ---------------------------------------------------------- animations
+
+/// Splits whitespace-separated animation tokens while keeping a function such
+/// as `cubic-bezier(0.2, 0.8, 0.2, 1)` in one piece.
+fn animation_tokens(value: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            ch if ch.is_whitespace() && depth == 0 => {
+                if start < index {
+                    tokens.push(value[start..index].trim());
+                }
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if start < value.len() {
+        tokens.push(value[start..].trim());
+    }
+    tokens.retain(|token| !token.is_empty());
+    tokens
+}
+
+fn parse_time_ms(token: &str) -> Option<f32> {
+    let token = token.trim();
+    let (number, scale) = if let Some(value) = token.strip_suffix("ms") {
+        (value, 1.0)
+    } else if let Some(value) = token.strip_suffix('s') {
+        (value, 1000.0)
+    } else {
+        return None;
+    };
+    let value: f32 = number.trim().parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    // A whole day is the largest delay the browser honours; anything beyond is
+    // clamped so the animation clock cannot overflow.
+    Some((value * scale).clamp(-86_400_000.0, 86_400_000.0))
+}
+
+fn parse_timing(token: &str) -> Option<TimingFunction> {
+    let lower = token.trim().to_ascii_lowercase();
+    Some(match lower.as_str() {
+        "linear" => TimingFunction::Linear,
+        "ease" => TimingFunction::Ease,
+        "ease-in" => TimingFunction::EaseIn,
+        "ease-out" => TimingFunction::EaseOut,
+        "ease-in-out" => TimingFunction::EaseInOut,
+        "step-start" => TimingFunction::Steps(1, true),
+        "step-end" => TimingFunction::Steps(1, false),
+        _ => {
+            if let Some(args) = lower.strip_prefix("cubic-bezier(").and_then(|rest| rest.strip_suffix(')')) {
+                let values: Vec<f32> = args.split(',').filter_map(|part| part.trim().parse().ok()).collect();
+                match values.as_slice() {
+                    [x1, y1, x2, y2] if values.iter().all(|value| value.is_finite()) => {
+                        TimingFunction::CubicBezier(x1.clamp(0.0, 1.0), *y1, x2.clamp(0.0, 1.0), *y2)
+                    }
+                    _ => return None,
+                }
+            } else if let Some(args) = lower.strip_prefix("steps(").and_then(|rest| rest.strip_suffix(')')) {
+                let mut parts = args.split(',');
+                let count: u32 = parts.next()?.trim().parse().ok()?;
+                let position = parts.next().unwrap_or("end").trim();
+                TimingFunction::Steps(count.clamp(1, 1000), matches!(position, "start" | "jump-start" | "jump-both"))
+            } else {
+                return None;
+            }
+        }
+    })
+}
+
+fn parse_animation_group(group: &str) -> Animation {
+    let mut animation = Animation::default();
+    let mut duration_set = false;
+    for token in animation_tokens(group) {
+        if let Some(ms) = parse_time_ms(token) {
+            if duration_set {
+                animation.delay_ms = ms;
+            } else {
+                animation.duration_ms = ms.max(0.0);
+                duration_set = true;
+            }
+            continue;
+        }
+        if let Some(timing) = parse_timing(token) {
+            animation.timing = timing;
+            continue;
+        }
+        match token.to_ascii_lowercase().as_str() {
+            "infinite" => {
+                animation.iterations = f32::INFINITY;
+                continue;
+            }
+            "normal" => {
+                animation.direction = AnimationDirection::Normal;
+                continue;
+            }
+            "reverse" => {
+                animation.direction = AnimationDirection::Reverse;
+                continue;
+            }
+            "alternate" => {
+                animation.direction = AnimationDirection::Alternate;
+                continue;
+            }
+            "alternate-reverse" => {
+                animation.direction = AnimationDirection::AlternateReverse;
+                continue;
+            }
+            "forwards" => {
+                animation.fill = AnimationFill::Forwards;
+                continue;
+            }
+            "backwards" => {
+                animation.fill = AnimationFill::Backwards;
+                continue;
+            }
+            "both" => {
+                animation.fill = AnimationFill::Both;
+                continue;
+            }
+            "none" => {
+                animation.fill = AnimationFill::None;
+                continue;
+            }
+            "running" => {
+                animation.play_state = PlayState::Running;
+                continue;
+            }
+            "paused" => {
+                animation.play_state = PlayState::Paused;
+                continue;
+            }
+            _ => {}
+        }
+        if let Ok(count) = token.parse::<f32>() {
+            if count.is_finite() && count >= 0.0 {
+                animation.iterations = count;
+                continue;
+            }
+        }
+        animation.name = String::from(token.trim_matches(['"', '\'']));
+    }
+    animation
+}
+
+fn parse_animations(value: &str) -> Vec<Animation> {
+    split_top_level(value, ',').iter().map(|group| parse_animation_group(group)).filter(|animation| !animation.name.is_empty()).collect()
+}
+
+fn animation_slots<'a>(style: &Style, value: &'a str) -> Vec<(Animation, &'a str)> {
+    split_top_level(value, ',').into_iter().enumerate().map(|(index, token)| (style.animations.get(index).cloned().unwrap_or_default(), token)).collect()
+}
+
+fn set_animation_token(animation: &mut Animation, property: &str, token: &str) {
+    match property {
+        "animation-name" => animation.name = String::from(token.trim().trim_matches(['"', '\''])),
+        "animation-duration" => {
+            if let Some(ms) = parse_time_ms(token) {
+                animation.duration_ms = ms.max(0.0);
+            }
+        }
+        "animation-delay" => {
+            if let Some(ms) = parse_time_ms(token) {
+                animation.delay_ms = ms;
+            }
+        }
+        "animation-timing-function" => {
+            if let Some(timing) = parse_timing(token) {
+                animation.timing = timing;
+            }
+        }
+        "animation-iteration-count" => {
+            if token.trim().eq_ignore_ascii_case("infinite") {
+                animation.iterations = f32::INFINITY;
+            } else if let Ok(count) = token.trim().parse::<f32>() {
+                if count.is_finite() && count >= 0.0 {
+                    animation.iterations = count;
+                }
+            }
+        }
+        "animation-direction" => {
+            animation.direction = match token.trim().to_ascii_lowercase().as_str() {
+                "reverse" => AnimationDirection::Reverse,
+                "alternate" => AnimationDirection::Alternate,
+                "alternate-reverse" => AnimationDirection::AlternateReverse,
+                _ => AnimationDirection::Normal,
+            }
+        }
+        "animation-fill-mode" => {
+            animation.fill = match token.trim().to_ascii_lowercase().as_str() {
+                "forwards" => AnimationFill::Forwards,
+                "backwards" => AnimationFill::Backwards,
+                "both" => AnimationFill::Both,
+                _ => AnimationFill::None,
+            }
+        }
+        "animation-play-state" => {
+            animation.play_state = if token.trim().eq_ignore_ascii_case("paused") { PlayState::Paused } else { PlayState::Running };
+        }
+        _ => {}
+    }
+}
+
+/// The iteration progress (already eased) for an animation at `elapsed_ms`.
+fn iteration_progress(animation: &Animation, elapsed_ms: f64) -> f32 {
+    let duration = animation.duration_ms.max(0.0001) as f64;
+    let raw = elapsed_ms.max(0.0) / duration;
+    let iteration = raw as i64;
+    let local = raw - iteration as f64;
+    let progress = match animation.direction {
+        AnimationDirection::Normal => local,
+        AnimationDirection::Reverse => 1.0 - local,
+        AnimationDirection::Alternate => {
+            if (iteration as i64) % 2 == 0 {
+                local
+            } else {
+                1.0 - local
+            }
+        }
+        AnimationDirection::AlternateReverse => {
+            if (iteration as i64) % 2 == 0 {
+                1.0 - local
+            } else {
+                local
+            }
+        }
+    };
+    animation.timing.ease(progress as f32)
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_len(a: Len, b: Len, t: f32) -> Option<Len> {
+    match (a, b) {
+        (Len::Px(x), Len::Px(y)) => Some(Len::Px(lerp(x, y, t))),
+        (Len::Percent(x), Len::Percent(y)) => Some(Len::Percent(lerp(x, y, t))),
+        (Len::Auto, Len::Px(y)) => Some(Len::Px(lerp(0.0, y, t))),
+        (Len::Px(x), Len::Auto) => Some(Len::Px(lerp(x, 0.0, t))),
+        (Len::Auto, Len::Auto) => Some(Len::Auto),
+        _ => None,
+    }
+}
+
+fn lerp_sides(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)]
+}
+
+/// Interpolates two transforms. Matching function lists interpolate argument by
+/// argument (so a rotation turns the short way); `none` is treated as the
+/// identity counterpart of the other list.
+fn interpolate_transform(from: &[TransformOp], to: &[TransformOp], t: f32) -> Vec<TransformOp> {
+    let identity = |op: &TransformOp| match *op {
+        TransformOp::Translate(_, _) => TransformOp::Translate(Len::Px(0.0), Len::Px(0.0)),
+        TransformOp::Scale(_, _) => TransformOp::Scale(1.0, 1.0),
+        TransformOp::Rotate(_) => TransformOp::Rotate(0.0),
+        TransformOp::Matrix(_) => TransformOp::Matrix(Affine::IDENTITY),
+    };
+    let (left, right): (Vec<TransformOp>, Vec<TransformOp>) = if from.is_empty() {
+        (to.iter().map(identity).collect(), to.to_vec())
+    } else if to.is_empty() {
+        (from.to_vec(), from.iter().map(identity).collect())
+    } else if from.len() == to.len() {
+        (from.to_vec(), to.to_vec())
+    } else {
+        // Different function lists cannot be interpolated op by op. Holding the
+        // destination for the second half matches CSS's discrete fallback.
+        return if t < 0.5 { from.to_vec() } else { to.to_vec() };
+    };
+    let mut out = Vec::with_capacity(left.len());
+    for (a, b) in left.iter().zip(right.iter()) {
+        out.push(match (a, b) {
+            (TransformOp::Translate(ax, ay), TransformOp::Translate(bx, by)) => {
+                let x = lerp_len(*ax, *bx, t).unwrap_or(*ax);
+                let y = lerp_len(*ay, *by, t).unwrap_or(*ay);
+                TransformOp::Translate(x, y)
+            }
+            (TransformOp::Scale(ax, ay), TransformOp::Scale(bx, by)) => TransformOp::Scale(lerp(*ax, *bx, t), lerp(*ay, *by, t)),
+            (TransformOp::Rotate(a), TransformOp::Rotate(b)) => TransformOp::Rotate(lerp(*a, *b, t)),
+            (TransformOp::Matrix(a), TransformOp::Matrix(b)) => TransformOp::Matrix(Affine {
+                a: lerp(a.a, b.a, t),
+                b: lerp(a.b, b.b, t),
+                c: lerp(a.c, b.c, t),
+                d: lerp(a.d, b.d, t),
+                e: lerp(a.e, b.e, t),
+                f: lerp(a.f, b.f, t),
+            }),
+            _ => {
+                if t < 0.5 {
+                    a.clone()
+                } else {
+                    b.clone()
+                }
+            }
+        });
+    }
+    out
+}
+
+fn keyframe_style(base: &Style, declarations: &[(String, String)], viewport_w: f32) -> Style {
+    let mut style = base.clone();
+    for (name, value) in declarations {
+        apply_declaration(&mut style, name, value, base.font_px, viewport_w);
+    }
+    style
+}
+
+/// Blends every property the engine knows how to interpolate between two
+/// fully-applied keyframe styles. Everything else is discrete at 50%.
+fn blend_sampled(from: &Style, to: &Style, t: f32) -> Style {
+    let discrete = if t < 0.5 { from } else { to };
+    let mut out = discrete.clone();
+    out.opacity = lerp(from.opacity, to.opacity, t);
+    out.transform = interpolate_transform(&from.transform, &to.transform, t);
+    out.color = from.color.lerp(to.color, (t.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+    out.border_color = from.border_color.lerp(to.border_color, (t.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+    if from.background != to.background {
+        match (from.background, to.background) {
+            (Some(a), Some(b)) => out.background = Some(a.lerp(b, (t.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)),
+            _ => out.background = discrete.background,
+        }
+    }
+    out.margin = lerp_sides(from.margin, to.margin, t);
+    out.padding = lerp_sides(from.padding, to.padding, t);
+    out.border_w = lerp_sides(from.border_w, to.border_w, t);
+    out.radius = lerp_sides(from.radius, to.radius, t);
+    out.gap = lerp(from.gap, to.gap, t);
+    out.font_px = lerp(from.font_px, to.font_px, t);
+    if let Some(value) = lerp_len(from.width, to.width, t) {
+        out.width = value;
+    }
+    if let Some(value) = lerp_len(from.height, to.height, t) {
+        out.height = value;
+    }
+    if let Some(value) = lerp_len(from.min_width, to.min_width, t) {
+        out.min_width = value;
+    }
+    if let Some(value) = lerp_len(from.max_width, to.max_width, t) {
+        out.max_width = value;
+    }
+    for index in 0..4 {
+        if let Some(value) = lerp_len(from.inset[index], to.inset[index], t) {
+            out.inset[index] = value;
+        }
+    }
+    out
+}
+
+/// Properties the animation engine can put on screen. An animation whose
+/// keyframes only change unsupported properties (for example
+/// `background-position`) must not keep requesting frames forever.
+fn animatable_declaration(name: &str) -> bool {
+    matches!(
+        name,
+        "opacity"
+            | "transform"
+            | "color"
+            | "background"
+            | "background-color"
+            | "background-image"
+            | "border-color"
+            | "border-radius"
+            | "box-shadow"
+            | "width"
+            | "height"
+            | "min-width"
+            | "max-width"
+            | "margin"
+            | "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "padding"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "border"
+            | "border-top"
+            | "border-right"
+            | "border-bottom"
+            | "border-left"
+            | "border-width"
+            | "inset"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+            | "gap"
+            | "grid-gap"
+            | "column-gap"
+            | "font-size"
+            | "display"
+    )
+}
+
+fn keyframes_are_animatable(keyframes: &Keyframes) -> bool {
+    keyframes.frames.iter().any(|frame| frame.declarations.iter().any(|(name, _)| animatable_declaration(name)))
+}
+
+/// Copies the fields named by a keyframe declaration from the sampled style
+/// onto the accumulating animated style. Applying only declared properties lets
+/// an element run several animations whose property sets do not overlap.
+fn copy_animated_field(out: &mut Style, sampled: &Style, name: &str) {
+    let side = ["margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left", "top", "right", "bottom", "left"]
+        .iter()
+        .position(|candidate| *candidate == name);
+    match name {
+        "opacity" => out.opacity = sampled.opacity,
+        "transform" => out.transform = sampled.transform.clone(),
+        "color" => out.color = sampled.color,
+        "background" | "background-color" | "background-image" => {
+            out.background = sampled.background;
+            out.gradient = sampled.gradient.clone();
+        }
+        "border-color" => out.border_color = sampled.border_color,
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            out.border_w = sampled.border_w;
+            out.border_color = sampled.border_color;
+        }
+        "border-width" => out.border_w = sampled.border_w,
+        "border-radius" => out.radius = sampled.radius,
+        "box-shadow" => out.shadow = sampled.shadow,
+        "width" => out.width = sampled.width,
+        "height" => out.height = sampled.height,
+        "min-width" => out.min_width = sampled.min_width,
+        "max-width" => out.max_width = sampled.max_width,
+        "margin" => out.margin = sampled.margin,
+        "padding" => out.padding = sampled.padding,
+        "inset" => out.inset = sampled.inset,
+        "gap" | "grid-gap" | "column-gap" => out.gap = sampled.gap,
+        "font-size" => out.font_px = sampled.font_px,
+        "display" => out.display = sampled.display,
+        _ => {
+            if let Some(index) = side {
+                if index < 4 {
+                    out.margin[index] = sampled.margin[index];
+                } else if index < 8 {
+                    out.padding[index - 4] = sampled.padding[index - 4];
+                } else {
+                    out.inset[index - 8] = sampled.inset[index - 8];
+                }
+            }
+        }
+    }
+}
+
+fn sample_keyframes(base: &Style, keyframes: &Keyframes, progress: f32, viewport_w: f32) -> Style {
+    let frames = &keyframes.frames;
+    let lower = frames.iter().rev().find(|frame| frame.offset <= progress);
+    let upper = frames.iter().find(|frame| frame.offset >= progress);
+    match (lower, upper) {
+        (Some(lower), Some(upper)) => {
+            let span = (upper.offset - lower.offset).max(0.0001);
+            let from = keyframe_style(base, &lower.declarations, viewport_w);
+            let to = keyframe_style(base, &upper.declarations, viewport_w);
+            blend_sampled(&from, &to, ((progress - lower.offset) / span).clamp(0.0, 1.0))
+        }
+        (Some(lower), None) => keyframe_style(base, &lower.declarations, viewport_w),
+        (None, Some(upper)) => {
+            // A keyframe list starting after 0% takes its start value from the
+            // element's underlying style, exactly as `from { }` would.
+            let to = keyframe_style(base, &upper.declarations, viewport_w);
+            blend_sampled(base, &to, (progress / upper.offset.max(0.0001)).clamp(0.0, 1.0))
+        }
+        (None, None) => base.clone(),
+    }
+}
+
+/// Applies every running animation to the computed styles. Returns how many
+/// animations were sampled and whether another frame is still needed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnimationFrame {
+    pub applied: usize,
+    pub running: bool,
+}
+
+/// Applies animations to one element. `style` must be the element's cascaded
+/// style, not a previously animated frame: a page that keeps a reusable frame
+/// buffer restores animated elements from the cascade first.
+pub fn apply_animations_to(style: &mut Style, keyframes: &[Keyframes], epoch_ms: u64, now_ms: u64, viewport_w: f32) -> AnimationFrame {
+    let mut applied = 0usize;
+    let mut running = false;
+    if !style.animations.is_empty() {
+        let base = style.clone();
+        for animation in &base.animations {
+            if !animation.running() {
+                continue;
+            }
+            let Some(frames) = keyframes.iter().rev().find(|entry| entry.name == animation.name) else { continue };
+            if frames.frames.is_empty() || !keyframes_are_animatable(frames) {
+                continue;
+            }
+            let start = epoch_ms as f64 + animation.delay_ms as f64;
+            let total = animation.duration_ms as f64 * animation.iterations as f64;
+            let end = start + total;
+            let now = now_ms as f64;
+            let elapsed = if now < start {
+                running = true;
+                if !matches!(animation.fill, AnimationFill::Backwards | AnimationFill::Both) {
+                    continue;
+                }
+                0.0
+            } else if now >= end {
+                if !matches!(animation.fill, AnimationFill::Forwards | AnimationFill::Both) {
+                    continue;
+                }
+                (total - 0.001).max(0.0)
+            } else {
+                running = true;
+                now - start
+            };
+            if animation.play_state == PlayState::Paused {
+                continue;
+            }
+            let progress = iteration_progress(animation, elapsed);
+            let sampled = sample_keyframes(&base, frames, progress, viewport_w);
+            // Later animations in the list win for every property they touch;
+            // each animation copies only the fields its keyframes declare.
+            for frame in &frames.frames {
+                for (name, _) in &frame.declarations {
+                    copy_animated_field(style, &sampled, name);
+                }
+            }
+            applied += 1;
+        }
+        // With no matching keyframe list the cascaded style is left untouched,
+        // so an unknown animation name never blanks a property.
+    }
+    AnimationFrame { applied, running }
+}
+
+/// Applies every running animation to a complete cascaded style slice.
+pub fn apply_animations(styles: &mut [Style], keyframes: &[Keyframes], epoch_ms: u64, now_ms: u64, viewport_w: f32) -> AnimationFrame {
+    let mut total = AnimationFrame::default();
+    for style in styles.iter_mut() {
+        let frame = apply_animations_to(style, keyframes, epoch_ms, now_ms, viewport_w);
+        total.applied += frame.applied;
+        total.running |= frame.running;
+    }
+    total
+}
+
 fn parse_shadow(value: &str, em: f32, vw: f32) -> Option<Shadow> {
     if value.trim() == "none" {
         return None;
@@ -1441,6 +2278,9 @@ fn track_of(token: &str, em: f32, vw: f32) -> Track {
 /// Applies one declaration to `style`. `parent_font` is the parent's font size
 /// (for `em` on `font-size` itself).
 fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) {
+    // Vendor-prefixed aliases name the same properties; `-webkit-animation`
+    // must animate exactly like `animation`.
+    let name = name.strip_prefix("-webkit-").unwrap_or(name);
     let em = style.font_px;
     let len = |v: &str| parse_length(v, em, 16.0, vw, 800.0);
     let px = |v: &str| match len(v) {
@@ -1757,6 +2597,26 @@ fn apply(style: &mut Style, name: &str, value: &str, parent_font: f32, vw: f32) 
             }
         }
         "box-shadow" => style.shadow = parse_shadow(value, em, vw),
+        "animation" => {
+            style.animations = parse_animations(value);
+        }
+        "animation-name"
+        | "animation-duration"
+        | "animation-delay"
+        | "animation-timing-function"
+        | "animation-iteration-count"
+        | "animation-direction"
+        | "animation-fill-mode"
+        | "animation-play-state" => {
+            let slots = animation_slots(style, value);
+            style.animations = slots
+                .into_iter()
+                .map(|(mut animation, token)| {
+                    set_animation_token(&mut animation, name, token);
+                    animation
+                })
+                .collect();
+        }
         _ => {}
     }
 }
@@ -1776,6 +2636,8 @@ const MAX_COMPOUND_PARTS: usize = 64;
 const MAX_DECLARATIONS_PER_RULE: usize = 256;
 const MAX_DECLARATION_PIECES: usize = 1024;
 const MAX_DECLARATIONS_TOTAL: usize = 8192;
+const MAX_KEYFRAMES: usize = 64;
+const MAX_KEYFRAME_STEPS: usize = 64;
 /// Upper bound on selector-matching steps per computed document. Without it a
 /// maximum-size page and stylesheet can run hundreds of millions of
 /// comparisons inside the kernel; past the budget, later rules are ignored.
@@ -2306,6 +3168,166 @@ mod tests {
         let rules = parse_stylesheet(&selectors, 800.0);
         assert_eq!(rules.len(), 1);
         assert!(rules[0].selectors.len() <= MAX_SELECTORS_PER_RULE);
+    }
+
+    fn animated_source(css: &str, now_ms: u64) -> (Style, AnimationFrame) {
+        let doc = parse("<html><body><div id=a>x</div></body></html>");
+        let (rules, frames) = parse_stylesheet_all(css, 800.0);
+        let mut styles = compute_styles(&doc, &[rules], 800.0);
+        let frame = apply_animations(&mut styles, &frames, 0, now_ms, 800.0);
+        let node = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some("a")).expect("id");
+        (styles[node].clone(), frame)
+    }
+
+    #[test]
+    fn keyframes_and_animation_shorthands_parse() {
+        let (rules, keyframes) = parse_stylesheet_all(
+            "@keyframes rise { from { opacity: 0 } 50% { opacity: .5 } to { opacity: 1 } } \
+             @-webkit-keyframes old { to { opacity: 1 } }",
+            800.0,
+        );
+        assert!(rules.is_empty(), "a keyframe block is not a style rule");
+        let rise = keyframes.iter().find(|entry| entry.name == "rise").expect("rise");
+        assert_eq!(rise.frames.len(), 3);
+        assert_eq!(rise.frames.iter().map(|frame| frame.offset).collect::<Vec<_>>(), alloc::vec![0.0, 0.5, 1.0]);
+        assert!(keyframes.iter().any(|entry| entry.name == "old"), "-webkit-keyframes is accepted");
+
+        let animation = parse_animation_group("fade-in-up 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) 120ms 2 alternate both paused");
+        assert_eq!(animation.name, "fade-in-up");
+        assert_eq!(animation.duration_ms, 800.0);
+        assert_eq!(animation.delay_ms, 120.0);
+        assert_eq!(animation.iterations, 2.0);
+        assert_eq!(animation.direction, AnimationDirection::Alternate);
+        assert_eq!(animation.fill, AnimationFill::Both);
+        assert_eq!(animation.play_state, PlayState::Paused);
+        assert_eq!(animation.timing, TimingFunction::CubicBezier(0.2, 0.8, 0.2, 1.0));
+
+        let infinite = parse_animation_group("float 3s ease-in-out infinite");
+        assert!(infinite.iterations.is_infinite());
+        assert_eq!(infinite.timing, TimingFunction::EaseInOut);
+        assert_eq!(TimingFunction::Steps(2, false).ease(0.25), 0.0);
+        assert_eq!(TimingFunction::Steps(2, false).ease(0.75), 0.5);
+        assert_eq!(TimingFunction::Steps(2, true).ease(0.1), 0.5);
+    }
+
+    #[test]
+    fn animations_advance_with_the_clock_and_fill_forwards() {
+        let css = "#a { opacity: 0; animation: rise 1s linear forwards } \
+                   @keyframes rise { from { opacity: 0 } to { opacity: 1 } }";
+        let (start, frame) = animated_source(css, 0);
+        assert!((start.opacity - 0.0).abs() < 0.001);
+        assert!(frame.running && frame.applied == 1);
+        let (half, frame) = animated_source(css, 500);
+        assert!((half.opacity - 0.5).abs() < 0.01, "halfway opacity is {}", half.opacity);
+        assert!(frame.running);
+        let (end, frame) = animated_source(css, 1000);
+        assert!((end.opacity - 1.0).abs() < 0.001);
+        assert!(!frame.running, "a finite animation stops requesting frames at its end");
+        let (later, frame) = animated_source(css, 50_000);
+        assert!((later.opacity - 1.0).abs() < 0.001, "forwards fill holds the final value");
+        assert!(!frame.running);
+
+        let no_fill = "#a { opacity: .25; animation: rise 1s linear } \
+                       @keyframes rise { to { opacity: 1 } }";
+        let (after, frame) = animated_source(no_fill, 5000);
+        assert!((after.opacity - 0.25).abs() < 0.001, "without a fill the base value returns");
+        assert!(!frame.running);
+    }
+
+    #[test]
+    fn animation_delays_backwards_fill_and_easing_are_honoured() {
+        let css = "#a { opacity: 0; animation: rise 1s linear 500ms forwards } \
+                   @keyframes rise { from { opacity: 0 } to { opacity: 1 } }";
+        let (before, frame) = animated_source(css, 250);
+        assert!((before.opacity - 0.0).abs() < 0.001, "the delay holds the start state");
+        assert!(frame.running, "a delayed animation still needs a frame at its start");
+        let (mid, _) = animated_source(css, 1000);
+        assert!((mid.opacity - 0.5).abs() < 0.01);
+        let (end, _) = animated_source(css, 1600);
+        assert!((end.opacity - 1.0).abs() < 0.001);
+
+        let backwards = "#a { opacity: .3; animation: rise 1s linear 500ms backwards } \
+                         @keyframes rise { from { opacity: .1 } to { opacity: 1 } }";
+        let (held, _) = animated_source(backwards, 100);
+        assert!((held.opacity - 0.1).abs() < 0.001, "backwards fill shows the first keyframe during the delay");
+
+        let linear = "#a { opacity: 0; animation: rise 1s linear } @keyframes rise { to { opacity: 1 } }";
+        let eased = "#a { opacity: 0; animation: rise 1s ease } @keyframes rise { to { opacity: 1 } }";
+        let (linear_half, _) = animated_source(linear, 500);
+        let (eased_half, _) = animated_source(eased, 500);
+        assert!((linear_half.opacity - 0.5).abs() < 0.01);
+        assert!(eased_half.opacity > 0.6, "ease accelerates past linear at halfway: {}", eased_half.opacity);
+    }
+
+    #[test]
+    fn infinite_alternate_animations_reverse_each_iteration() {
+        let css = "#a { opacity: 0; animation: pulse 1s linear infinite alternate } \
+                   @keyframes pulse { from { opacity: 0 } to { opacity: 1 } }";
+        let (first, frame) = animated_source(css, 500);
+        assert!((first.opacity - 0.5).abs() < 0.01);
+        assert!(frame.running, "an infinite animation always needs the next frame");
+        let (second, frame) = animated_source(css, 1500);
+        assert!((second.opacity - 0.5).abs() < 0.01, "alternate plays iteration two backwards");
+        assert!(frame.running);
+        let (end_of_first, _) = animated_source(css, 999);
+        assert!(end_of_first.opacity > 0.98);
+        let (start_of_second, _) = animated_source(css, 1001);
+        assert!(start_of_second.opacity > 0.98, "alternate starts its reverse pass at the far end");
+    }
+
+    #[test]
+    fn keyframe_transforms_interpolate_and_partial_lists_use_the_base_value() {
+        let css = "#a { transform: translateY(20px); animation: rise 1s linear forwards } \
+                   @keyframes rise { to { transform: translateY(0) } }";
+        let (half, _) = animated_source(css, 500);
+        match half.transform.as_slice() {
+            [TransformOp::Translate(Len::Px(0.0), Len::Px(y))] => assert!((y - 10.0).abs() < 0.5, "translateY halfway {y}"),
+            other => panic!("unexpected transform {other:?}"),
+        }
+        let (end, _) = animated_source(css, 1200);
+        match end.transform.as_slice() {
+            [TransformOp::Translate(Len::Px(0.0), Len::Px(y))] => assert!(y.abs() < 0.01, "filled transform {y}"),
+            other => panic!("unexpected transform {other:?}"),
+        }
+        // `scale` and a missing `from` list: `none` interpolates as the identity
+        // counterpart of the other keyframe rather than snapping at halfway.
+        let scale = "#a { transform: none; animation: grow 1s linear forwards } \
+                     @keyframes grow { to { transform: scale(2, 4) } }";
+        let (mid, _) = animated_source(scale, 500);
+        match mid.transform.as_slice() {
+            [TransformOp::Scale(x, y)] => assert!((*x - 1.5).abs() < 0.01 && (*y - 2.5).abs() < 0.01, "scale halfway {x},{y}"),
+            other => panic!("unexpected transform {other:?}"),
+        }
+    }
+
+    #[test]
+    fn keyframes_resolve_custom_properties_and_later_definitions_win() {
+        let css = "#a { --end: #00ff00; opacity: 0; animation: paint 1s linear forwards } \
+                   @keyframes paint { to { opacity: 1; background-color: var(--end) } } \
+                   @keyframes paint { to { opacity: .5; background-color: var(--end) } }";
+        let (style, _) = animated_source(css, 2000);
+        assert_eq!(style.background, Some(Color::hex(0x00ff00)), "var() resolves in a keyframe");
+        assert!((style.opacity - 0.5).abs() < 0.001, "the later @keyframes definition replaces the first");
+    }
+
+    #[test]
+    fn nth_child_matches_an_plus_b_and_of_type() {
+        let doc = parse("<html><body><p id=p1></p><span></span><p id=p2></p><p id=p3></p></body></html>");
+        let sheet = parse_stylesheet(
+            "p:nth-child(2n+1) { color: red } p:nth-child(3) { background-color: blue } p:nth-of-type(3) { width: 33px } p:nth-child(even) { height: 7px }",
+            800.0,
+        );
+        let styles = compute_styles(&doc, &[sheet], 800.0);
+        let p = |id: &str| {
+            let node = (0..doc.nodes.len()).find(|&i| doc.attr(i, "id") == Some(id)).expect("p");
+            styles[node].clone()
+        };
+        assert_eq!(p("p1").color, Color::hex(0xff0000), "p1 is child 1 (2*0+1)");
+        assert_eq!(p("p2").color, Color::hex(0xff0000), "p2 is child 3 (2*1+1)");
+        assert_eq!(p("p2").background, Some(Color::hex(0x0000ff)));
+        assert_eq!(p("p3").width, Len::Px(33.0), "p3 is the third paragraph (of-type)");
+        assert_eq!(p("p3").height, Len::Px(7.0), "p3 is an even child");
+        assert_eq!(p("p2").height, Len::Auto);
     }
 
     #[test]

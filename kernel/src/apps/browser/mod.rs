@@ -218,6 +218,22 @@ struct Tab {
     /// Parsed author rules: inline `<style>` sheets first, then external sheets
     /// in arrival order. Parsed once per stylesheet, not once per relayout.
     rules: Vec<Vec<css::Rule>>,
+    /// Parsed `@keyframes` blocks in stylesheet order. A later definition of
+    /// the same name wins, matching the cascade.
+    keyframes: Vec<css::Keyframes>,
+    /// Cascaded styles, reused until the document, rules or width change. An
+    /// animation frame then costs layout, not selector matching.
+    base_styles: Option<Vec<css::Style>>,
+    /// Reusable frame buffer for animation. Only elements that declare an
+    /// animation are restored from `base_styles` and re-sampled, so a frame on
+    /// a large page does not clone every computed style.
+    frame_styles: Option<Vec<css::Style>>,
+    /// Monotonic origin for CSS animations. Set when the first stylesheet with
+    /// keyframes arrives, so a late stylesheet does not start already finished.
+    animation_epoch_ms: u64,
+    animation_started: bool,
+    animation_running: bool,
+    animation_next_ms: u64,
     inline_css: Vec<String>,
     sheet_css: Vec<String>,
     css_width: i32,
@@ -225,6 +241,9 @@ struct Tab {
     /// One deadline-triggered layout has already run; later styles wait for the
     /// whole batch instead of forcing a layout each time one arrives.
     early_settled: bool,
+    /// A settled (pending=0) layout has been logged for this cascade; animation
+    /// frames must not flood the serial log once per frame.
+    settle_logged: bool,
     css_deadline_ms: u64,
     scroll: i32,
     layout_width: i32,
@@ -254,11 +273,19 @@ impl Tab {
             doc: None,
             layout: Layout::default(),
             rules: Vec::new(),
+            keyframes: Vec::new(),
+            base_styles: None,
+            frame_styles: None,
+            animation_epoch_ms: 0,
+            animation_started: false,
+            animation_running: false,
+            animation_next_ms: 0,
             inline_css: Vec::new(),
             sheet_css: Vec::new(),
             css_width: 0,
             layout_dirty: false,
             early_settled: false,
+            settle_logged: false,
             css_deadline_ms: 0,
             scroll: 0,
             layout_width: 0,
@@ -301,27 +328,101 @@ impl Tab {
     }
 
     /// Recomputes styles and layout, returning (css parse, style, layout) in ms.
+    /// The cascaded styles are cached; animation frames only re-sample them and
+    /// rebuild the paint list.
     fn relayout_timed(&mut self, width: i32, height: i32) -> (u64, u64, u64) {
-        let Some(doc) = &self.doc else { return (0, 0, 0) };
+        if self.doc.is_none() {
+            return (0, 0, 0);
+        }
         let started = clock_ms();
         if self.css_width != width {
-            self.rules = self
-                .inline_css
-                .iter()
-                .chain(self.sheet_css.iter())
-                .map(|text| css::parse_stylesheet(text, width as f32))
-                .collect();
+            self.rules.clear();
+            self.keyframes.clear();
+            for text in self.inline_css.iter().chain(self.sheet_css.iter()) {
+                let (rules, frames) = css::parse_stylesheet_all(text, width as f32);
+                self.rules.push(rules);
+                self.keyframes.extend(frames);
+            }
             self.css_width = width;
+            self.base_styles = None;
+            self.frame_styles = None;
         }
         let css_ms = clock_ms().saturating_sub(started);
         let style_started = clock_ms();
-        let styles = css::compute_styles(doc, &self.rules, width as f32);
+        let doc = self.doc.as_ref().expect("document checked above");
+        if self.base_styles.is_none() {
+            self.base_styles = Some(css::compute_styles(doc, &self.rules, width as f32));
+        }
+        let now = clock_ms();
+        if !self.animation_started && !self.keyframes.is_empty() {
+            self.animation_epoch_ms = now;
+            self.animation_started = true;
+        }
+        let mut animation_settled = false;
+        if self.keyframes.is_empty() {
+            self.animation_running = false;
+            self.frame_styles = None;
+        } else {
+            let (running, applied, any_animated) = {
+                let base = self.base_styles.as_deref().unwrap_or(&[]);
+                if self.frame_styles.as_ref().map_or(true, |styles| styles.len() != base.len()) {
+                    self.frame_styles = Some(base.to_vec());
+                }
+                let frame_styles = self.frame_styles.as_mut().expect("frame buffer allocated");
+                let mut running = false;
+                let mut applied = 0usize;
+                let mut any_animated = false;
+                for (index, base_style) in base.iter().enumerate() {
+                    if base_style.animations.is_empty() {
+                        continue;
+                    }
+                    any_animated = true;
+                    frame_styles[index] = base_style.clone();
+                    let frame = css::apply_animations_to(
+                        &mut frame_styles[index],
+                        &self.keyframes,
+                        self.animation_epoch_ms,
+                        now,
+                        width as f32,
+                    );
+                    running |= frame.running;
+                    applied += frame.applied;
+                }
+                (running, applied, any_animated)
+            };
+            if !any_animated {
+                self.frame_styles = None;
+            }
+            if self.animation_running && !running {
+                animation_settled = true;
+                crate::log::info!(
+                    "browser",
+                    "animations settled applied={} after={}ms",
+                    applied,
+                    now.saturating_sub(self.animation_epoch_ms)
+                );
+            }
+            self.animation_running = running;
+        }
         let style_ms = clock_ms().saturating_sub(style_started);
         let layout_started = clock_ms();
-        self.layout = layout::layout(doc, &styles, width, height);
+        let styles: &[css::Style] = self.frame_styles.as_deref().or(self.base_styles.as_deref()).unwrap_or(&[]);
+        self.layout = layout::layout(doc, styles, width, height);
+        if animation_settled {
+            // The ordinary probe lines are written when a document is shown,
+            // before an animation has run. Log the settled geometry once so a
+            // caller can assert what the animation actually produced.
+            for (name, rect) in self.layout.probes.iter().take(32) {
+                crate::log::info!("browser", "probe {name} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
+            }
+        }
         let layout_ms = clock_ms().saturating_sub(layout_started);
         self.layout_width = width;
         self.layout_dirty = false;
+        // Pacing: never let animation frames monopolise the UI thread. A heavy
+        // page animates at half the measured frame cost, capped at 10 fps.
+        let cost = css_ms.saturating_add(style_ms).saturating_add(layout_ms).max(8);
+        self.animation_next_ms = now.saturating_add(cost.saturating_mul(2).min(100));
         (css_ms, style_ms, layout_ms)
     }
 
@@ -334,10 +435,20 @@ impl Tab {
             self.layout_dirty = true;
             return;
         }
-        let rules = css::parse_stylesheet(&text, width as f32);
+        let (rules, frames) = css::parse_stylesheet_all(&text, width as f32);
         self.sheet_css.push(text);
         self.rules.push(rules);
+        let had_kframe = !frames.is_empty();
+        self.keyframes.extend(frames);
+        // A stylesheet changes the cascade, so cached computed styles are stale.
+        self.base_styles = None;
+        self.frame_styles = None;
+        self.settle_logged = false;
         self.layout_dirty = true;
+        if had_kframe && !self.animation_started {
+            self.animation_epoch_ms = clock_ms();
+            self.animation_started = true;
+        }
     }
 
     fn max_scroll(&self, page_h: i32) -> i32 {
@@ -736,9 +847,22 @@ impl Browser {
             tab.inline_css = inline_css;
             tab.sheet_css.clear();
             let inline_started = clock_ms();
-            tab.rules = tab.inline_css.iter().map(|text| css::parse_stylesheet(text, width as f32)).collect();
+            tab.rules.clear();
+            tab.keyframes.clear();
+            for text in tab.inline_css.iter() {
+                let (rules, frames) = css::parse_stylesheet_all(text, width as f32);
+                tab.rules.push(rules);
+                tab.keyframes.extend(frames);
+            }
             let inline_ms = clock_ms().saturating_sub(inline_started);
             tab.css_width = width;
+            tab.base_styles = None;
+            tab.frame_styles = None;
+            tab.animation_epoch_ms = clock_ms();
+            tab.animation_started = !tab.keyframes.is_empty();
+            tab.animation_running = false;
+            tab.animation_next_ms = 0;
+            tab.settle_logged = false;
             tab.layout_dirty = false;
             tab.early_settled = false;
             tab.css_deadline_ms = 0;
@@ -1143,16 +1267,23 @@ impl Browser {
                     && !tab.sheet_fetches.is_empty()
                     && tab.css_deadline_ms != 0
                     && now_ms >= tab.css_deadline_ms;
-                if all_done || early {
+                let animating = tab.animation_running && now_ms >= tab.animation_next_ms;
+                if all_done || early || animating {
                     let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width, height);
                     tab.early_settled |= early;
-                    crate::log::info!(
-                        "browser",
-                        "settle css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} items={} height={} pending={}",
-                        tab.layout.painted_items(),
-                        tab.layout.height,
-                        tab.sheet_fetches.len() + tab.queued_sheets.len() + tab.image_fetches.len() + tab.queued_images.len()
-                    );
+                    // One settle line per cascade. Even an infinite animation
+                    // relayouts many times per second; writing every frame to
+                    // the serial log would slow the page it is measuring.
+                    if !(animating && tab.settle_logged) {
+                        crate::log::info!(
+                            "browser",
+                            "settle css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} items={} height={} pending={}",
+                            tab.layout.painted_items(),
+                            tab.layout.height,
+                            tab.sheet_fetches.len() + tab.queued_sheets.len() + tab.image_fetches.len() + tab.queued_images.len()
+                        );
+                        tab.settle_logged |= all_done;
+                    }
                     redraw = true;
                 }
             }
@@ -2283,6 +2414,12 @@ impl App for Browser {
             // The active tab is driven here; others continue when brought to the front.
             AppEvent::Tick => {
                 self.flush_profile(ctx.now_ms, false);
+                // A running CSS animation asks for the next frame at the paced
+                // deadline; the page keeps its scroll position and focus.
+                let at = self.active.min(self.tabs.len() - 1);
+                if self.tabs[at].animation_running && ctx.now_ms >= self.tabs[at].animation_next_ms {
+                    self.tabs[at].layout_dirty = true;
+                }
                 if self.drive_fetch(ctx.now_ms) {
                     ctx.invalidate();
                 }
@@ -2441,8 +2578,10 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                     paint_items(&mut layer_canvas, children, tab, theme, -area.x, -area.y, page_top);
                 }
                 let m = *transform;
-                let e = m.a * (area.x as f32 - origin.0) + m.c * (area.y as f32 - origin.1) + origin.0 + gx as f32;
-                let f = m.b * (area.x as f32 - origin.0) + m.d * (area.y as f32 - origin.1) + origin.1 + gy as f32;
+                // CSS applies the whole matrix (including its translation) about
+                // the transform origin: p' = origin + M * (p - origin).
+                let e = m.a * (area.x as f32 - origin.0) + m.c * (area.y as f32 - origin.1) + m.e + origin.0 + gx as f32;
+                let f = m.b * (area.x as f32 - origin.0) + m.d * (area.y as f32 - origin.1) + m.f + origin.1 + gy as f32;
                 let opacity = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 canvas.blit_transformed(&layer, [m.a, m.b, m.c, m.d, e, f], opacity);
             }
@@ -2668,6 +2807,57 @@ mod hostile_input_tests {
         let opacity = probe("opacity");
         let pink = pixel(opacity.x + 30, opacity.y + 10);
         assert!(pink.r() > 240 && pink.g() > 100 && pink.g() < 160 && pink.b() > 100, "opacity blends to pink: {pink:?}");
+    }
+
+    #[test]
+    fn animated_width_reaches_layout_geometry() {
+        let (rules, frames) = css::parse_stylesheet_all(
+            "#a{width:40px;height:20px;background:#e53935;animation:grow 1s linear forwards}\
+             @keyframes grow{from{width:40px}to{width:140px}}",
+            240.0,
+        );
+        let doc = html::parse("<html><body style='margin:0'><div id=a data-probe=a></div></body></html>");
+        let mut styles = css::compute_styles(&doc, &[rules], 240.0);
+        let frame = css::apply_animations(&mut styles, &frames, 0, 2000, 240.0);
+        let page = layout::layout(&doc, &styles, 240, 160);
+        let probe = page.probes.iter().find(|(name, _)| name == "a").map(|(_, rect)| *rect).expect("probe");
+        assert_eq!((probe.w, probe.h), (140, 20), "frame={frame:?}");
+    }
+
+    #[test]
+    fn transform_translation_moves_painted_pixels() {
+        let plain = render_page("<body style='margin:0'><div style='width:40px;height:20px;background:#8e24aa'></div></body>");
+        let moved = render_page(
+            "<body style='margin:0'><div style='width:40px;height:20px;background:#8e24aa;transform:translateX(80px)'></div></body>",
+        );
+        assert_eq!(Color(plain.get(10, 10).expect("plain")), Color::hex(0x8e24aa));
+        assert_eq!(Color(moved.get(10, 10).expect("origin")), Color::WHITE, "the untransformed position stays empty");
+        assert_eq!(Color(moved.get(90, 10).expect("translated")), Color::hex(0x8e24aa), "translateX moves the layer");
+    }
+
+    #[test]
+    fn animated_opacity_and_translation_reach_the_framebuffer() {
+        let source = "<html><body style='margin:0'><div id=a></div></body></html>";
+        let (rules, frames) = css::parse_stylesheet_all(
+            "#a{width:40px;height:20px;background:#00ff00;animation:move 1s linear forwards}\
+             @keyframes move { to { opacity: .5; transform: translateX(60px) } }",
+            240.0,
+        );
+        let doc = html::parse(source);
+        let mut styles = css::compute_styles(&doc, &[rules], 240.0);
+        let frame = css::apply_animations(&mut styles, &frames, 0, 500, 240.0);
+        assert!(frame.applied == 1 && frame.running);
+        let page = layout::layout(&doc, &styles, 240, 160);
+        let mut surface = Surface::filled(240, 160, Color::WHITE);
+        let tab = Tab::new();
+        paint_items(&mut surface.canvas(), &page.items, &tab, &Theme::default(), 0, 0, 0);
+        let pixel = |x: i32, y: i32| Color(surface.get(x, y).expect("pixel"));
+        assert_eq!(pixel(10, 10), Color::WHITE, "halfway, the untransformed area is empty");
+        let blended = pixel(50, 10);
+        assert!(
+            blended.g() > 240 && blended.r() > 40 && blended.r() < 90 && blended.b() > 40 && blended.b() < 90,
+            "halfway opacity 0.75 over white: {blended:?}"
+        );
     }
 
     fn render_page(source: &str) -> Surface {

@@ -823,3 +823,34 @@ is pixel-identical to the literal one.
 | `kerncode.art` HTTP | Initial layout remains 2,174 nodes / 711 items / height 8,527. Settled layout is now **422 items / height 10,088** (`css_ms=0 style_ms=26 layout_ms=15`), up from 319 items before `var()`. In the content viewport, 98.6% of pixels changed; the `#0d1117` background covers 513,366 pixels and `#58a6ff`, `#8b949e`, `#f0f6fc` and `#30363d` now appear. The hero copy is still hidden by unsupported `opacity:0` + animation, and `background-clip:text`, JavaScript, SVG and web fonts remain missing |
 | 128 MiB product boot contract | Re-measured from the artifact: packed module **2765 KiB**, boot ELF **3,069 KiB**, payload **5,834 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-vars.log`). `MODULE_BUDGET_KIB` is 2765 with zero headroom; the 7600 KiB control still fails in Limine |
 | Still missing | JavaScript/DOM, transitions/animations, web fonts, `background-clip:text`, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2; `@property`, `position:sticky`, floats, independent per-corner radii and multiple/inset shadows |
+
+## Tiger Browser CSS keyframe animations (27 November 2026)
+
+The browser now parses `@keyframes` (including the `-webkit-` alias), the
+`animation` shorthand and all of its longhands, and runs animations on the
+monotonic clock. `animation-name`, duration, delay, timing functions
+(`cubic-bezier()`, `steps()` and the keywords), iteration count including
+`infinite`, direction, fill mode and play state are honoured. Values interpolate
+for opacity, transforms, colours, lengths, margins, padding, border widths,
+radius, insets, gap and font size; unsupported properties switch at the halfway
+point. The cascade resolves `var()` inside keyframes. `:nth-child(an+b)` and
+`:nth-of-type()` now work, which is what gives kerncode's staggered hero its
+delays. The layer compositor also adds the matrix's translation now; before
+this phase a translate-only transform was dropped at paint time.
+
+Animation frames reuse the cached cascade. Only elements that declare an
+animation are restored and re-sampled into a persistent frame buffer, so a
+frame does not clone every computed style. The frame clock stops when all
+finite animations have settled; infinite animations keep the paced frame
+loop. There is still no compositor-only animation path: transform and opacity
+frames rebuild the paint list and run layout, paced from the measured cost.
+
+| Item | Result |
+| --- | --- |
+| Host tests | `cargo test -p tiger-gfx --lib` **108/108**; `cargo test -p tiger-client-apps --lib` **121/121**. New tests pin the 0/50/100% timeline, delay, backwards/forwards fill, easing, infinite alternate, partial keyframe lists, `var()` in keyframes, `:nth-child`, animated width in layout, translated pixels, and animated opacity/translation in the framebuffer |
+| Guest browser acceptance | **95 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-anim.log`, run 25) |
+| Animation fixture | `/anim.html` asserts `grow=(40,0,140,20)` and `delayed=(40,20,140,20)` with pixels painted at +130, a fully opaque fade, `moved` painted at +80 with an empty origin, `tint` reaching `#00aaff`, both `nth-child` bars at 50 px, and the `browser: animations settled applied=` line |
+| `kerncode.art` HTTPS | Still refused: `the site's certificate is not valid for this address`; certificate validation is unchanged |
+| `kerncode.art` HTTP | Initial layout remains 2,174 nodes / 711 items / height 8,527; settled layout remains **422 items / height 10,088** (`css_ms=0 style_ms=59 layout_ms=30 pending=0`). The style figure is the first animation frame, including frame-buffer allocation, not a cascade-only comparison. Over the same 971x552 crop as Phase 50, **59,202 / 535,992 pixels (11.05%) changed**; the `#0d1117` background falls to 456,608 and `#8b949e` text (2,552), `#30363d` borders (1,009), `#21262d` panels (19,817) and the `#d29922` badge (1,725) now paint. The badges, subtitle, description and download buttons are visible; the gradient H1 is still hidden because `.gradient-text` replaces its fade animation and `background-clip:text` is unsupported |
+| 128 MiB product boot contract | Re-measured from the artifact: packed module **2791 KiB**, boot ELF **3,069 KiB**, payload **5,860 KiB**; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit-anim.log`). `MODULE_BUDGET_KIB` is 2791 with zero headroom; the 7600 KiB control still fails in Limine |
+| Still missing | CSS transitions and hover states, JavaScript/DOM, web fonts, `background-clip:text`, SVG, JPEG/GIF/WebP, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, and a compositor-only animation fast path |

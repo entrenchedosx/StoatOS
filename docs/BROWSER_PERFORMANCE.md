@@ -217,7 +217,33 @@ from the built artifact: boot ELF 3,069 KiB, payload 5,834 KiB, and `cargo xtask
 bootlimit --tcg` passes **7/7** at a 2,765 KiB budget; the 7,600 KiB control still
 fails in Limine. `MODULE_BUDGET_KIB` is now 2,765, again with zero headroom.
 
-Still not benchmarked: long pages with thousands of custom properties, animation
-frames, JavaScript execution, and CPU/RSS sampling. The browser still loads only
-the active tab and has no persistent disk cache, JavaScript, animations or web
-fonts.
+Still not benchmarked: long pages with thousands of custom properties,
+JavaScript execution, and CPU/RSS sampling. The browser still loads only the
+active tab and has no persistent disk cache, JavaScript or web fonts.
+
+## Phase 51: CSS animation frame cost (27 November 2026)
+
+Animation frames are driven by the monotonic clock and reuse the cascade. The
+first implementation cloned every computed style per frame; on `kerncode.art`
+that made the first animated settle cost **style 124 ms, layout 15 ms**. The
+implementation now keeps a persistent frame buffer, restores only elements that
+declare an animation and re-samples those, so a frame does no selector matching
+and does not clone the 2,174-node style vector. The same settle measured **style
+59 ms, layout 30 ms** in run 25. That first frame allocates the frame buffer and
+samples every animation, so it is not a steady-state number; the gate reports
+it as part of the settle line rather than as a benchmark.
+
+Frames are paced from the measured cost: after each relayout the browser waits
+at least twice the frame cost before the next animation relayout, capped at
+100 ms. On `kerncode.art` under TCG this keeps the UI responsive at roughly
+6–10 frames per second instead of monopolising the thread; the page's infinite
+`float`/`scroll-bounce`/`pulse-glow` animations keep that loop running. The
+finite hero animations stop requesting frames once `browser: animations
+settled` is logged. There is no compositor-only path yet: opacity and transform
+frames still rebuild the display list and run layout, so this is correctness
+work with a bounded cost, not a 60 fps compositor claim.
+
+Animation timing is not compared with Firefox on the same hardware here. The
+only measured animation costs are the kerncode settle figures above; a page
+with explicit width/height animation pays one full layout per frame in the same
+way.

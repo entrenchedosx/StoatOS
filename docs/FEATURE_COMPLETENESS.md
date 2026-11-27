@@ -346,6 +346,42 @@ certificate. The packed module is 2,765 KiB (boot ELF 3,069 KiB, payload 5,834
 KiB); `cargo xtask bootlimit --tcg` passes **7/7** and `MODULE_BUDGET_KIB` is
 2,765 with zero headroom.
 
+### Tiger Browser CSS keyframe animations (27 November 2026)
+
+`@keyframes` (including `-webkit-keyframes`), the `animation` shorthand and its
+longhands are parsed and run on the browser's monotonic clock. Durations,
+delays, `cubic-bezier()`/`steps()` timing, `infinite` and fractional iteration
+counts, `alternate`/`alternate-reverse`, `forwards`/`backwards`/`both` fill and
+paused/running state are supported. Supported values interpolate (opacity,
+transforms, colours, lengths, margins, padding, border widths, radius, insets,
+gap and font size); the rest switch at 50%. `var()` works inside keyframes, and
+`:nth-child(an+b)`/`:nth-of-type()` were added for stagger rules such as
+kerncode's. Transform layers now apply the matrix's translation, so a
+translate-only animation moves pixels.
+
+Render work reuses the cached cascade: a persistent frame buffer restores only
+elements that declare an animation and re-samples them, instead of cloning every
+computed style per frame. Finite animations stop requesting frames when they
+settle; infinite ones stay on a frame clock paced from measured cost. There is
+no compositor-only fast path yet: transform/opacity animation still rebuilds the
+paint list and layout.
+
+Evidence: host tests **121/121** (browser engine) and **108/108** (gfx); guest
+acceptance **95 checks, 0 failed, exit 0** in run 25. The `/anim.html` fixture
+asserts grown widths with and without a delay, an opacity raised from zero, a
+translated layer at +80 px with an empty origin, an interpolated colour, both
+`:nth-child` stagger bars at 50 px, and the settle line. On `kerncode.art` over
+HTTP the settled layout stays 422 items / 10,088 px, and the hero badges,
+subtitle, description and buttons now paint: 59,202 of 535,992 page pixels
+(11.05%) changed against Phase 50, with the `#0d1117` background down 56,758
+pixels and `#8b949e` text, `#30363d` borders, `#21262d` panels and the `#d29922`
+badge newly visible. The gradient H1 is still hidden by the site's overridden
+fade animation and unsupported `background-clip:text`, and JavaScript, web fonts
+and SVG remain missing. The packed module is **2791 KiB** (boot ELF 3,069 KiB,
+payload 5,860 KiB); `cargo xtask bootlimit --tcg` passes **7/7** and
+`MODULE_BUDGET_KIB` is 2791 with zero headroom. HTTPS is still correctly refused
+for kerncode's invalid certificate name.
+
 ## 11. Open work queue (priority order)
 
 1. ~~Shared-memory isolation probe across a sandbox boundary~~ — done: `shmiso`
@@ -365,5 +401,6 @@ KiB); `cargo xtask bootlimit --tcg` passes **7/7** and `MODULE_BUDGET_KIB` is
 8. **Package signatures** and a per-app capability model.
 9. **`pselect`/`alarm`**, `madvise` remainder, dynamic TLS libraries.
 10. **Tiger Browser JavaScript and DOM**: embed the genuine guest-verified
-    SpiderMonkey (`cargo xtask js`) behind a real DOM binding; then animations,
-    web fonts, JPEG/WebP/SVG and the rest of the modern web surface.
+    SpiderMonkey (`cargo xtask js`) behind a real DOM binding; then transitions,
+    hover states, web fonts, JPEG/WebP/SVG and the rest of the modern web
+    surface. (Keyframe animations and `:nth-child` landed in Phase 51.)
