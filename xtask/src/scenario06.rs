@@ -10,8 +10,11 @@
 //! browser parsed and laid out), from what the host server saw, and from
 //! screenshots, which are kept as evidence.
 //!
-//! The browser has no JavaScript engine and no TLS, so this scenario neither
-//! tests nor claims either; the HTTPS check proves the refusal is explicit.
+//! The browser executes inline and external scripts through an on-disk genuine
+//! SpiderMonkey helper, and has its own TLS stack. The script fixture checks
+//! console/exception reporting, live DOM mutations and repaint; the degraded
+//! fixture removes the helper and checks the diagnostic. Certificate refusals
+//! are still asserted explicitly.
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -182,6 +185,50 @@ fn motion_page() -> String {
     )
 }
 
+/// A real page script run through the on-disk SpiderMonkey helper. The inline
+/// script both logs, mutates existing DOM and appends a new element; the
+/// external script runs after it and proves document order. The inline throw is
+/// caught by the driver so the external script still runs and the browser must
+/// report the exception.
+fn scripts_page() -> String {
+    String::from(
+        r##"<html><head><title>Script DOM</title><style>
+        body{margin:0;padding:0;background:#ffffff}
+        #target{width:300px;height:60px;background:#eeeeee;color:#111111;font-size:24px}
+        #target.changed{background:#00c853}
+        </style></head><body>
+        <div id=target data-probe=target>before-script</div>
+        <script>
+        console.log("inline-one");
+        var t = document.getElementById("target");
+        t.textContent = "script-text";
+        t.style.color = "#e53935";
+        t.classList.add("changed");
+        var b = document.createElement("div");
+        b.id = "js-box";
+        b.setAttribute("data-probe", "jsbox");
+        b.style.width = "120px";
+        b.style.height = "40px";
+        b.style.background = "#ff00ff";
+        document.body.appendChild(b);
+        throw new Error("fixture-boom");
+        </script>
+        <script src="/script-external.js"></script>
+        </body></html>"##,
+    )
+}
+
+/// A script page used after the helper is deliberately removed. Its inline
+/// script must never run; the browser only has to report the missing package.
+fn degraded_page() -> String {
+    String::from(
+        "<html><head><title>Degraded JS</title></head><body>\
+         <div id=box>plain</div>\
+         <script>console.log(\"must-not-run\");</script>\
+         </body></html>",
+    )
+}
+
 /// Inline SVG icons, the shape kerncode's navigation and social links use.
 fn svg_page() -> String {
     String::from(
@@ -242,6 +289,14 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         "/anim.html" => (200, "text/html", vec![], anim_page()),
         "/motion.html" => (200, "text/html", vec![], motion_page()),
         "/svg.html" => (200, "text/html", vec![], svg_page()),
+        "/scripts.html" => (200, "text/html", vec![], scripts_page()),
+        "/degraded.html" => (200, "text/html", vec![], degraded_page()),
+        "/script-external.js" => (
+            200,
+            "application/javascript",
+            vec![],
+            String::from("console.log(\"external-two\"); var t = document.querySelector(\"#target\"); t.setAttribute(\"data-order\", \"second\");"),
+        ),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
             (200, "text/html", vec![], page("Search results", &format!("<h1>Results</h1><p>You searched for: {query}</p>")))
@@ -313,6 +368,87 @@ const TLS_PORTS: [(u16, &str, &str); 5] = [
 
 fn fixtures() -> std::path::PathBuf {
     crate::util::repo_root().join("tests").join("fixtures").join("tls")
+}
+
+/// Puts the genuine SpiderMonkey shell on the writable data disk instead of
+/// the boot initramfs. The browser verifies its pinned SHA-256 before every
+/// launch. This is test-fixture installation, not a product-image inclusion:
+/// `bootlimit` and the product image never carry this file.
+pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<()> {
+    use tiger_vfs::FileSystem;
+    let shell = crate::util::repo_root().join("build/ext/gecko-build/dist/bin/js");
+    let bytes = std::fs::read(&shell).map_err(|e| format!("cannot read the SpiderMonkey shell {}: {e}", shell.display()))?;
+    if !bytes.starts_with(b"\x7fELF") {
+        return crate::err("the SpiderMonkey shell is not an ELF executable");
+    }
+    let mut file = std::fs::OpenOptions::new().read(true).write(true).open(data_image)?;
+    // Browser runs are reproducible and the helper write must not accumulate
+    // stale COW blocks across gates; re-extend the image as a fresh zero disk.
+    use std::io::{Seek, SeekFrom, Write};
+    let len = file.metadata()?.len();
+    file.set_len(0)?;
+    file.set_len(len)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&[0u8; 1024 * 1024])?;
+    file.sync_all()?;
+    let disk = FileDisk { file };
+    let mut seed = tiger_vfs::ramfs::RamFs::new();
+    let home = crate::util::repo_root().join("assets").join("initramfs").join("home");
+    copy_home_seed(&home, "/", &mut seed)?;
+    let mut fs = tiger_vfs::cowfs::CowFs::mount(disk, seed)
+        .map_err(|e| format!("cannot format the browser data disk: {e}"))?;
+    fs.create_dir("/tiger/.tiger-browser").map_err(|e| format!("cannot create the JS helper directory: {e}"))?;
+    fs.write_file("/tiger/.tiger-browser/js", &bytes).map_err(|e| format!("cannot write the JS helper: {e}"))?;
+    println!(
+        "JavaScript helper on disk: {} ({} bytes, SHA-256 pinned by the browser)",
+        data_image.display(),
+        bytes.len()
+    );
+    Ok(())
+}
+
+fn copy_home_seed(dir: &std::path::Path, target: &str, seed: &mut tiger_vfs::ramfs::RamFs) -> crate::Result<()> {
+    use tiger_vfs::FileSystem;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = format!("{}/{name}", target.trim_end_matches('/'));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            seed.create_dir(&path).map_err(|e| format!("cannot seed {path}: {e}"))?;
+            copy_home_seed(&entry.path(), &path, seed)?;
+        } else if kind.is_file() {
+            let bytes = std::fs::read(entry.path())?;
+            seed.write_file(&path, &bytes).map_err(|e| format!("cannot seed {path}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+struct FileDisk {
+    file: std::fs::File,
+}
+
+impl tiger_vfs::snapshot::BlockDevice for FileDisk {
+    fn sector_count(&self) -> u64 {
+        self.file.metadata().map(|m| m.len() / 512).unwrap_or(0)
+    }
+
+    fn read_sector(&mut self, sector: u64, data: &mut [u8; 512]) -> tiger_vfs::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
+        self.file.read_exact(data).map_err(|_| tiger_vfs::VfsError::Io)
+    }
+
+    fn write_sector(&mut self, sector: u64, data: &[u8; 512]) -> tiger_vfs::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
+        self.file.write_all(data).map_err(|_| tiger_vfs::VfsError::Io)
+    }
+
+    fn flush(&mut self) -> tiger_vfs::Result<()> {
+        self.file.sync_all().map_err(|_| tiger_vfs::VfsError::Io)
+    }
 }
 
 /// The test CA as DER, for the guest's certificate directory.
@@ -537,6 +673,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let window = browser_window(d);
     d.report.check("the browser has a window", window.is_some(), "");
     let (Some(window), true) = (window, attached) else { return Ok(()) };
+    let terminal = find_window(&d.guest.log(), "Terminal").ok_or("startup Terminal window is missing")?;
     std::thread::sleep(Duration::from_millis(1200));
     let home_shot = d.shot("b01-start-page")?;
 
@@ -836,6 +973,56 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         shit(tri.0 + 40, tri.1 + 35, [0x43, 0xa0, 0x47], 12, 3)
             && !shit(tri.0 + 2, tri.1 + 2, [0x43, 0xa0, 0x47], 20, 2),
         format!("tri={tri:?}"),
+    );
+
+    // 4d-3. Real SpiderMonkey execution. The shell is on the writable data
+    // disk, not in the initramfs; the browser starts it per document and applies
+    // its protocol operations to the live DOM before the next layout.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/scripts.html"),
+        "title=\"Script DOM\"",
+        "the JavaScript DOM fixture loads",
+    )?;
+    d.expect("the on-disk SpiderMonkey helper is started", mark, "browser: js engine started");
+    d.expect("the helper passed its pinned integrity check", mark, "sha256=verified");
+    d.expect("the browser reports the inline script's console output", mark, "browser: js console: inline-one");
+    d.expect("the browser reports the external script's console output", mark, "browser: js console: external-two");
+    d.expect("an uncaught JavaScript exception is reported with its message", mark, "browser: js error: fixture-boom");
+    d.expect("the JavaScript DOM operations reached the live document", mark, "dom_changed=true");
+    d.expect("the script process finished and forced a real relayout", mark, "browser: js layout");
+    std::thread::sleep(Duration::from_millis(500));
+    let js_shot = d.shot("b04m-js-dom")?;
+    let jlog = d.guest.log();
+    let jgeo = |name: &str| last_probe_from_log(&jlog, mark, name).unwrap_or_else(|| panic!("missing JavaScript probe {name}"));
+    let (target, jsbox) = (jgeo("target"), jgeo("jsbox"));
+    let jhit = |x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+        let sx = (vx + x).max(0) as usize;
+        let sy = (vy + y).max(0) as usize;
+        let r = radius.max(1) as usize;
+        js_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    let inline_at = jlog.find("browser: js console: inline-one").unwrap_or(usize::MAX);
+    let external_at = jlog.find("browser: js console: external-two").unwrap_or(usize::MAX);
+    d.report.check(
+        "inline code executes before the external script in document order",
+        inline_at < external_at,
+        format!("inline_at={inline_at} external_at={external_at}"),
+    );
+    d.report.check(
+        "the script-driven class change repaints the existing element green",
+        target.2 == 300
+            && target.3 == 60
+            && jhit(target.0 + 10, target.1 + 10, [0x00, 0xc8, 0x53], 12, 4),
+        format!("target={target:?}"),
+    );
+    d.report.check(
+        "a script-created element is appended, styled and painted",
+        jsbox.2 == 120
+            && jsbox.3 == 40
+            && jhit(jsbox.0 + 10, jsbox.1 + 10, [0xff, 0x00, 0xff], 12, 4),
+        format!("jsbox={jsbox:?}"),
     );
 
     // 4e. CSS keyframes: width, opacity, transform and colour animations run on
@@ -1263,6 +1450,31 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             );
         }
     }
+
+    // 9b. Degraded shell: the guest itself removes the helper from /home, then a
+    // script page must still render and explain why its script did not run.
+    crate::scenario02::focus(d, terminal)?;
+    d.type_line("rm /home/tiger/.tiger-browser/js")?;
+    std::thread::sleep(Duration::from_millis(1200));
+    crate::scenario02::focus(d, window)?;
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/degraded.html"),
+        "title=\"Degraded JS\"",
+        "a script page still loads without the helper",
+    )?;
+    d.expect(
+        "a missing shell is reported clearly instead of crashing",
+        mark,
+        "browser: js unavailable: SpiderMonkey helper is not installed",
+    );
+    let log = d.guest.log();
+    d.report.check(
+        "a missing shell never pretends the page script ran",
+        !log[mark..].contains("must-not-run"),
+        "",
+    );
 
     // 10. A bad host reports an error instead of hanging.
     let mark = d.mark();

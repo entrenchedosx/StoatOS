@@ -3,7 +3,8 @@
 //! It fetches pages over the system's TCP stack (HTTP/1.1), parses HTML and CSS,
 //! lays pages out with its own engine and paints them into a TigerGlass window.
 //! The engine is Tiger's own, not Gecko or any other: see `docs/BROWSER.md` for
-//! what it does and does not support (no JavaScript; PNG images only).
+//! what it does and does not support (a bounded genuine JavaScript DOM shim;
+//! PNG images only).
 
 // Nested `if let` blocks read better than let-chains in the event handlers here.
 #![allow(clippy::collapsible_if)]
@@ -12,6 +13,7 @@ pub mod css;
 pub mod html;
 pub mod http;
 pub mod image;
+pub mod js;
 pub mod layout;
 pub mod svg;
 pub mod url;
@@ -89,6 +91,7 @@ enum Purpose {
     Page { push_history: bool },
     Sheet,
     Image,
+    Script,
 }
 
 /// One response body kept for reuse. Fresh entries are served without a
@@ -277,6 +280,14 @@ struct Tab {
     queued_images: Vec<Url>,
     images: BTreeMap<String, image::DecodedImage>,
     image_bytes: usize,
+    /// Scripts in document order, their external fetches, and the live shell
+    /// process for this document. There is no script state shared between pages.
+    scripts: Vec<js::Script>,
+    script_fetches: Vec<Fetch>,
+    queued_scripts: Vec<Url>,
+    js: Option<js::Session>,
+    js_started: bool,
+    js_nodes: BTreeMap<String, usize>,
     fields: BTreeMap<usize, FieldState>,
     focus: Option<usize>,
     status: String,
@@ -323,6 +334,12 @@ impl Tab {
             queued_images: Vec::new(),
             images: BTreeMap::new(),
             image_bytes: 0,
+            scripts: Vec::new(),
+            script_fetches: Vec::new(),
+            queued_scripts: Vec::new(),
+            js: None,
+            js_started: false,
+            js_nodes: BTreeMap::new(),
             fields: BTreeMap::new(),
             focus: None,
             status: String::new(),
@@ -337,6 +354,8 @@ impl Tab {
             || !self.queued_sheets.is_empty()
             || !self.image_fetches.is_empty()
             || !self.queued_images.is_empty()
+            || !self.script_fetches.is_empty()
+            || !self.queued_scripts.is_empty()
     }
 
     /// Whether `node` is `ancestor` or a descendant of it.
@@ -358,6 +377,13 @@ impl Tab {
         self.queued_sheets.clear();
         self.image_fetches.clear();
         self.queued_images.clear();
+        self.script_fetches.clear();
+        self.queued_scripts.clear();
+        if let Some(session) = self.js.take() {
+            let _ = session.kill();
+        }
+        self.js_started = false;
+        self.js_nodes.clear();
     }
 
     fn relayout(&mut self, width: i32, height: i32) {
@@ -917,6 +943,7 @@ impl Browser {
         let fragment = url.fragment.clone();
         let text = url.to_text();
         let inline_css = doc.style_sheets();
+        let (scripts, queued_scripts) = js::collect(&doc, &url);
         let (host_title, queued) = {
             let mut sheets: Vec<Url> = Vec::new();
             let mut seen: Vec<String> = Vec::new();
@@ -1040,6 +1067,14 @@ impl Browser {
             tab.image_fetches.clear();
             tab.images.clear();
             tab.image_bytes = 0;
+            tab.scripts = scripts;
+            tab.script_fetches.clear();
+            tab.queued_scripts = queued_scripts;
+            if let Some(session) = tab.js.take() {
+                let _ = session.kill();
+            }
+            tab.js_started = false;
+            tab.js_nodes.clear();
             tab.status = String::new();
             if push_history {
                 tab.history.truncate(tab.position + usize::from(!tab.history.is_empty()));
@@ -1114,6 +1149,8 @@ impl Browser {
         }
         self.pump_sheets();
         self.pump_images();
+        self.pump_scripts();
+        self.maybe_start_js(at_tab);
     }
 
     fn scroll_to_anchor(&mut self, fragment: &str) {
@@ -1211,6 +1248,248 @@ impl Browser {
             fetch.cached = stale;
             self.tabs[at].image_fetches.push(fetch);
         }
+    }
+
+    /// Starts external script fetches. The order of `Tab::scripts` is the page
+    /// order; fetches may finish out of order, but execution waits for every
+    /// slot so inline and external code runs in the order the document author
+    /// wrote it.
+    fn pump_scripts(&mut self) {
+        let at = self.active.min(self.tabs.len() - 1);
+        if self.tabs[at].page_fetch.is_some() {
+            return;
+        }
+        let now = clock_ms();
+        loop {
+            if self.tabs[at].script_fetches.len() >= 2 || self.tabs[at].queued_scripts.is_empty() {
+                break;
+            }
+            let url = self.tabs[at].queued_scripts.remove(0);
+            self.tabs[at].script_fetches.push(Fetch::new(url, Purpose::Script, None, 0, now));
+        }
+    }
+
+    fn maybe_start_js(&mut self, at: usize) {
+        if self.tabs[at].js_started || self.tabs[at].js.is_some() {
+            return;
+        }
+        if self.tabs[at].page_fetch.is_some()
+            || !self.tabs[at].script_fetches.is_empty()
+            || !self.tabs[at].queued_scripts.is_empty()
+            || self.tabs[at].scripts.is_empty()
+        {
+            return;
+        }
+        let source = {
+            let tab = &self.tabs[at];
+            let Some(doc) = tab.doc.as_ref() else { return };
+            js::driver(doc, &tab.scripts)
+        };
+        let source = match source {
+            Ok(source) => source,
+            Err(error) => {
+                crate::log::error!("browser", "js unavailable: {error}");
+                self.tabs[at].status = format!("JavaScript unavailable: {error}");
+                self.tabs[at].js_started = true;
+                return;
+            }
+        };
+        let failed: Vec<&str> = self.tabs[at].scripts.iter().filter(|s| s.failed).map(|s| s.key.as_str()).collect();
+        for key in failed {
+            crate::log::error!("browser", "js external script failed: {key}");
+        }
+        match js::Session::start(&source) {
+            Ok(session) => {
+                let tabs = &mut self.tabs[at];
+                tabs.js_nodes.clear();
+                if let Some(doc) = tabs.doc.as_ref() {
+                    for index in 0..doc.nodes.len() {
+                        tabs.js_nodes.insert(index.to_string(), index);
+                    }
+                }
+                tabs.js = Some(session);
+                tabs.js_started = true;
+                crate::log::info!("browser", "js engine started path={} sha256=verified scripts={}", js::HELPER_PATH, tabs.scripts.len());
+            }
+            Err(error) => {
+                crate::log::error!("browser", "js unavailable: {error}");
+                self.tabs[at].status = format!("JavaScript unavailable: {error}");
+                self.tabs[at].js_started = true;
+            }
+        }
+    }
+
+    /// Applies one document's protocol operations to the live DOM. A mutation
+    /// marks layout dirty; the ordinary style/layout/paint path then runs, so a
+    /// script cannot claim a paint it did not trigger.
+    fn apply_js_ops(&mut self, at: usize, ops: Vec<js::Op>) {
+        let mut changed = false;
+        let mut logs = 0usize;
+        let mut errors = 0usize;
+        let mut done = false;
+        for op in ops {
+            match op {
+                js::Op::Log(text) => {
+                    logs += 1;
+                    crate::log::info!("browser", "js console: {text}");
+                    self.tabs[at].status = format!("JavaScript: {text}");
+                }
+                js::Op::Error(message) => {
+                    errors += 1;
+                    crate::log::error!("browser", "js error: {message}");
+                    self.tabs[at].status = format!("JavaScript error: {message}");
+                }
+                js::Op::Create { id, tag, text } => {
+                    let tab = &mut self.tabs[at];
+                    let Some(doc) = tab.doc.as_mut() else { continue };
+                    let node = if tag == "#text" { doc.create_text(&text) } else { doc.create_element(&tag) };
+                    if let Some(node) = node {
+                        if tag != "#text" && !text.is_empty() {
+                            if let Some(child) = doc.create_text(&text) {
+                                let _ = doc.append_child(node, child);
+                            }
+                        }
+                        tab.js_nodes.insert(id, node);
+                        changed = true;
+                    }
+                }
+                js::Op::Append { parent, child } => {
+                    let tab = &mut self.tabs[at];
+                    let (Some(parent), Some(child)) = (tab.js_nodes.get(&parent).copied(), tab.js_nodes.get(&child).copied()) else { continue };
+                    let Some(doc) = tab.doc.as_mut() else { continue };
+                    changed |= doc.append_child(parent, child);
+                }
+                js::Op::Insert { parent, reference, child } => {
+                    let tab = &mut self.tabs[at];
+                    let (Some(parent), Some(reference), Some(child)) = (
+                        tab.js_nodes.get(&parent).copied(),
+                        tab.js_nodes.get(&reference).copied(),
+                        tab.js_nodes.get(&child).copied(),
+                    ) else { continue };
+                    let Some(doc) = tab.doc.as_mut() else { continue };
+                    changed |= doc.insert_before(parent, child, Some(reference));
+                }
+                js::Op::Text { id, text } => {
+                    let tab = &mut self.tabs[at];
+                    let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
+                    let Some(doc) = tab.doc.as_mut() else { continue };
+                    changed |= doc.set_text_content(node, &text);
+                }
+                js::Op::Attr { id, name, value } => {
+                    let tab = &mut self.tabs[at];
+                    let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
+                    let Some(doc) = tab.doc.as_mut() else { continue };
+                    doc.set_attr(node, &name, &value);
+                    changed = true;
+                }
+                js::Op::Style { id, name, value } => {
+                    let tab = &mut self.tabs[at];
+                    let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
+                    let Some(doc) = tab.doc.as_mut() else { continue };
+                    set_inline_style(doc, node, &name, &value);
+                    changed = true;
+                }
+                js::Op::Class { id, action, name } => {
+                    let tab = &mut self.tabs[at];
+                    let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
+                    let Some(doc) = tab.doc.as_mut() else { continue };
+                    let current = String::from(doc.attr(node, "class").unwrap_or(""));
+                    let mut classes: Vec<&str> = current.split_whitespace().collect();
+                    match action.as_str() {
+                        "add" if !classes.iter().any(|c| *c == name) => classes.push(&name),
+                        "remove" => classes.retain(|c| *c != name),
+                        _ => {}
+                    }
+                    doc.set_attr(node, "class", &classes.join(" "));
+                    changed = true;
+                }
+                js::Op::Remove { id } => {
+                    let tab = &mut self.tabs[at];
+                    let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
+                    let Some(doc) = tab.doc.as_mut() else { continue };
+                    changed |= doc.remove_child(node);
+                }
+                js::Op::Done => done = true,
+            }
+        }
+        let tab = &mut self.tabs[at];
+        if changed {
+            // The cascade is indexed by node id. New script nodes make the
+            // cached vector shorter than the document, so the next layout must
+            // recompute styles instead of indexing past the old slice.
+            tab.base_styles = None;
+            tab.frame_styles = None;
+            tab.transitions.clear();
+            tab.layout_dirty = true;
+            tab.settle_logged = false;
+        }
+        crate::log::info!("browser", "js protocol logs={logs} errors={errors} dom_changed={changed} done={done}");
+    }
+
+    /// Polls the per-document shell process. Console output and DOM operations
+    /// are consumed incrementally; a timeout kills the isolated process rather
+    /// than freezing the browser.
+    fn poll_js(&mut self, at: usize) -> bool {
+        let mut ops = Vec::new();
+        let mut ended = false;
+        let mut timed_out = false;
+        if let Some(session) = self.tabs[at].js.as_mut() {
+            if session.timed_out() {
+                timed_out = true;
+            } else {
+                let (read, closed) = session.drain();
+                ops = read;
+                ended = closed;
+            }
+        }
+        let had_ops = !ops.is_empty();
+        if had_ops {
+            self.apply_js_ops(at, ops);
+        }
+        if timed_out {
+            if let Some(session) = self.tabs[at].js.take() {
+                let _ = session.kill();
+            }
+            crate::log::error!("browser", "js timeout after {} ms; the document script process was killed", js::TIMEOUT_MS);
+            self.tabs[at].status = String::from("JavaScript stopped after the time limit");
+            self.tabs[at].layout_dirty = true;
+            return true;
+        }
+        if ended {
+            if let Some(session) = self.tabs[at].js.take() {
+                let end = session.finish();
+                crate::log::info!("browser", "js engine finished statuses={:?}", end.statuses);
+            }
+            let width = self.page_width();
+            let height = self.page_height();
+            let (css_ms, style_ms, layout_ms) = self.tabs[at].relayout_timed(width, height);
+            crate::log::info!(
+                "browser",
+                "js layout css_ms={css_ms} style_ms={style_ms} layout_ms={layout_ms} items={} height={}",
+                self.tabs[at].layout.painted_items(),
+                self.tabs[at].layout.height
+            );
+            if let Some(doc) = self.tabs[at].doc.as_ref() {
+                for probe in ["target", "jsbox"] {
+                    if let Some(node) = (0..doc.nodes.len()).find(|&index| doc.attr(index, "data-probe") == Some(probe)) {
+                        let style = self.tabs[at].base_styles.as_ref().and_then(|styles| styles.get(node));
+                        crate::log::info!(
+                            "browser",
+                            "js dom {probe} node={node} style={:?} class={:?} display={:?} background={:?}",
+                            doc.attr(node, "style"),
+                            doc.attr(node, "class"),
+                            style.map(|s| s.display),
+                            style.and_then(|s| s.background)
+                        );
+                    }
+                }
+            }
+            for (name, rect) in self.tabs[at].layout.probes.iter().take(32) {
+                crate::log::info!("browser", "probe {name} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
+            }
+            return true;
+        }
+        had_ops
     }
 
     /// Decodes one image and binds it to every `<img>` node that resolved to
@@ -1348,7 +1627,7 @@ impl Browser {
     /// window needs repainting; progress repaints are rate-limited separately.
     fn drive_fetch(&mut self, now_ms: u64) -> bool {
         let at = self.active.min(self.tabs.len() - 1);
-        let mut redraw = false;
+        let mut redraw = self.poll_js(at);
         let mut progress = false;
 
         let mut budget = READ_BUDGET_PER_TICK;
@@ -1417,6 +1696,30 @@ impl Browser {
             }
         }
         self.tabs[at].image_fetches = keep;
+
+        let mut pending = core::mem::take(&mut self.tabs[at].script_fetches);
+        let mut keep = Vec::with_capacity(pending.len());
+        while !pending.is_empty() {
+            let mut fetch = pending.remove(0);
+            let before = fetch.raw.len();
+            match self.poll_fetch(&mut fetch, now_ms, &mut budget) {
+                Poll::Pending => {
+                    progress |= fetch.raw.len() != before;
+                    keep.push(fetch);
+                }
+                Poll::Complete(response) => {
+                    self.complete(at, fetch, response, now_ms);
+                    redraw = true;
+                }
+                Poll::Failed(error) => {
+                    self.fail(at, fetch, &error);
+                    redraw = true;
+                }
+            }
+        }
+        self.tabs[at].script_fetches = keep;
+        self.pump_scripts();
+        self.maybe_start_js(at);
 
         if self.tabs[at].page_fetch.is_none() {
             self.pump_sheets();
@@ -1729,6 +2032,15 @@ impl Browser {
             Purpose::Image => {
                 crate::log::info!("browser", "image failed {}: {error}", fetch.url.to_text());
             }
+            Purpose::Script => {
+                let key = fetch.url.without_fragment();
+                crate::log::error!("browser", "js external script failed {key}: {error}");
+                for script in self.tabs[at].scripts.iter_mut().filter(|s| s.key == key) {
+                    script.failed = true;
+                }
+                self.pump_scripts();
+                self.maybe_start_js(at);
+            }
         }
     }
 
@@ -1769,6 +2081,9 @@ impl Browser {
                     Purpose::Image => {
                         self.tabs[at].queued_images.insert(0, next);
                     }
+                    Purpose::Script => {
+                        self.tabs[at].queued_scripts.insert(0, next);
+                    }
                 }
                 self.active = saved;
                 return;
@@ -1789,6 +2104,21 @@ impl Browser {
                     self.install_image(at, &fetch.url, &response.body);
                 } else {
                     crate::log::info!("browser", "image {} answered with status {}", fetch.url.to_text(), response.status);
+                }
+            }
+            Purpose::Script => {
+                let key = fetch.url.without_fragment();
+                if response.status == 200 {
+                    let text = String::from_utf8_lossy(&response.body).into_owned();
+                    for script in self.tabs[at].scripts.iter_mut().filter(|s| s.key == key) {
+                        script.text = Some(text.clone());
+                    }
+                    crate::log::info!("browser", "js external script {key} {} bytes", response.body.len());
+                } else {
+                    crate::log::error!("browser", "js external script {key} answered with status {}", response.status);
+                    for script in self.tabs[at].scripts.iter_mut().filter(|s| s.key == key) {
+                        script.failed = true;
+                    }
                 }
             }
             Purpose::Page { push_history } => {
@@ -1820,6 +2150,8 @@ impl Browser {
                 }
             }
         }
+        self.pump_scripts();
+        self.maybe_start_js(at);
         self.active = saved;
         self.flush_profile(now_ms, matches!(fetch.purpose, Purpose::Page { .. }));
     }
@@ -2757,6 +3089,29 @@ impl App for Browser {
 /// viewport before allocation, so a hostile huge transform cannot exhaust the
 /// kernel heap.
 const MAX_LAYER_PIXELS: i64 = 2_000_000;
+
+/// Applies a script `style.property = value` write to the element's inline
+/// style. It is the same `style` attribute the cascade reads, so the next
+/// layout sees the change without a special script-only paint path.
+fn set_inline_style(doc: &mut Document, node: usize, name: &str, value: &str) {
+    let current = String::from(doc.attr(node, "style").unwrap_or(""));
+    let mut declarations = Vec::new();
+    for declaration in current.split(';') {
+        let declaration = declaration.trim();
+        if declaration.is_empty() {
+            continue;
+        }
+        let key = declaration.split_once(':').map_or(declaration, |(key, _)| key).trim();
+        if key.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        declarations.push(String::from(declaration));
+    }
+    if !value.trim().is_empty() {
+        declarations.push(format!("{name}: {value}"));
+    }
+    doc.set_attr(node, "style", &declarations.join("; "));
+}
 
 fn paint_item_bounds(item: &Item) -> Rect {
     match item {

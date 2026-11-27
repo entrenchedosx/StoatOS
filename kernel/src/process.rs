@@ -3060,7 +3060,10 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             5 => Ok(s.tasks[leader].pid as i64),
             6 => {
                 let path = user_path(&s, a, b)?;
-                if d > MAX_IO as u64 {
+                // Whole-file reads used by the on-disk JavaScript helper may
+                // exceed the small IPC chunk bound; the destination is still
+                // validated against the caller's address space below.
+                if d > 24 * 1024 * 1024 {
                     return Err(-22);
                 }
                 if !s.tasks[leader].space.as_ref().unwrap().validate(c, d as usize, true) {

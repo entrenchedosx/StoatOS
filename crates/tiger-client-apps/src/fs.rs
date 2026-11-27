@@ -9,7 +9,7 @@ use tiger_vfs::{DirEntry, Metadata, NodeKind, Result, SpaceInfo, VfsError};
 
 const CHUNK: usize = 64 * 1024;
 /// Whole-file shell commands are bounded; use read_at for larger streaming I/O.
-const MAX_FILE: usize = 16 * 1024 * 1024;
+const MAX_FILE: usize = 24 * 1024 * 1024;
 
 pub struct UserFs;
 pub fn with<R>(f: impl FnOnce(&mut UserFs) -> R) -> R {
@@ -166,17 +166,15 @@ impl UserFs {
         if m.size > MAX_FILE as u64 {
             return Err(VfsError::NoSpace);
         }
+        // READ_FILE accepts one whole-file read up to the large-file bound; a
+        // 64 KiB chunk loop here costs one deferred kernel job per chunk and is
+        // visibly slow for the 18 MB JavaScript shell.
         let mut result = alloc::vec![0; m.size as usize];
-        let mut offset = 0;
-        while offset < result.len() {
-            let end = (offset + CHUNK).min(result.len());
-            let read = self.read_at(path, &mut result[offset..end], offset as u64)?;
-            if read == 0 {
-                result.truncate(offset);
-                break;
-            }
-            offset += read;
+        let read = tiger_rt::read_file(path, &mut result).map_err(error)?;
+        if read > result.len() {
+            return Err(VfsError::Io);
         }
+        result.truncate(read);
         Ok(result)
     }
     pub fn write_at(&mut self, path: &str, data: &[u8], offset: u64) -> Result<usize> {

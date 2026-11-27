@@ -415,6 +415,9 @@ pub fn run(opts: &Options) -> Result<()> {
         data_image = evidence_dir.join(format!("data-{attempt}.img"));
     }
     crate::image::ensure_data_image_mib(&data_image, opts.data_mib)?;
+    if opts.browser {
+        crate::scenario06::install_js_helper(&data_image)?;
+    }
 
     let config = qemu::Config {
         network: true,

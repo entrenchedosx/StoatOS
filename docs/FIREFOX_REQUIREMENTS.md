@@ -610,5 +610,5 @@ This does not add `nsThread`, event queues/targets, timers, the component
 manager, Gecko DOM/layout/graphics or media. The pinned checkout is sparse and
 contains only `moz.build` files for `dom/`, `layout/`, `gfx/` and `browser/`;
 the configured objdir is `MOZ_BUILD_APP=js`. The custom Tiger Browser remains
-the only runnable browser, with no JavaScript or media, so YouTube remains
+the only runnable browser, with only a bounded JavaScript DOM shim and no media, so YouTube remains
 unsupported. See `FIREFOX_PORT.md` Phase 45 for the full boundary.

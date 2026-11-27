@@ -780,7 +780,30 @@ macro_rules! entry {
 
 #[cfg(all(target_os = "none", not(test)))]
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    print("userspace panic\n");
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    // Keep the diagnostic tiny: formatting machinery would grow every userspace
+    // binary, and the boot image has a hard 2856 KiB module bound.
+    if let Some(location) = info.location() {
+        print("userspace panic at ");
+        print(location.file());
+        print(":");
+        let mut digits = [0u8; 20];
+        let mut end = digits.len();
+        let mut line = location.line();
+        loop {
+            end -= 1;
+            digits[end] = b'0' + (line % 10) as u8;
+            line /= 10;
+            if line == 0 {
+                break;
+            }
+        }
+        if let Ok(text) = core::str::from_utf8(&digits[end..]) {
+            print(text);
+        }
+        print("\n");
+    } else {
+        print("userspace panic\n");
+    }
     exit(101)
 }

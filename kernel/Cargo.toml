@@ -82,6 +82,8 @@ tiger-input = { path = "../crates/tiger-input" }
 tiger-vfs = { path = "../crates/tiger-vfs" }
 tiger-pkg = { path = "../crates/tiger-pkg" }
 tiger-util = { path = "../crates/tiger-util" }
+# Verifies the on-disk SpiderMonkey helper against a pinned digest before it is spawned.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
 x86_64 = { version = "0.15.5", default-features = false, features = ["instructions"] }
 linked_list_allocator = { version = "0.10.6", default-features = false }
 # The browser decodes gzip/deflate response bodies in place.

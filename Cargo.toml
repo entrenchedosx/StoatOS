@@ -68,3 +68,8 @@ panic = "abort"
 # Host-side tooling does not need kernel-grade optimisation in dev builds.
 [profile.dev.package.xtask]
 opt-level = 1
+
+# The browser is the largest boot program. Size-focused optimisation keeps the
+# 128 MiB initramfs boundary while the GUI and parser remain natively compiled.
+[profile.dev.package.tiger-client-apps]
+opt-level = "s"

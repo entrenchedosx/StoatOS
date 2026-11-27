@@ -429,14 +429,20 @@ security claim. The separate Tiger Browser is not Firefox. See
 [FIREFOX_PORT.md](FIREFOX_PORT.md), [NSS.md](NSS.md) and
 [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).
 
-## Tiger Browser (own engine, no JavaScript)
+## Tiger Browser (own engine, genuine JavaScript subset)
 
 WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
 tables, media queries, custom properties and `var()`), forms, cookies, tabs,
-bookmarks, profile persistence across reboot, inline SVG shapes and PNG image
-loading (`cargo xtask browser`, 115 checks).
-**NOT IMPLEMENTED:** JavaScript; JPEG/GIF/WebP raster images, external SVG
-documents and CSS background images.
+bookmarks, profile persistence across reboot, inline SVG shapes, PNG image
+loading, and genuine page JavaScript for a bounded DOM/console API
+(`cargo xtask browser`, 129 checks). The 18,312,192-byte
+SpiderMonkey shell is read from the writable data disk, SHA-256 checked, and
+spawned per document over pipes; inline/external scripts run in order, console
+output and uncaught exceptions are reported, and DOM mutations repaint the
+live page. The shell does not enter the initramfs.
+**NOT IMPLEMENTED:** event listeners, event loop, timers, promises, modules,
+`fetch`/XHR/WebSocket, storage, canvas/WebGL, media; JPEG/GIF/WebP raster
+images, external SVG documents and CSS background images.
 See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium, Gecko or WebKit.
 
 HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
@@ -626,7 +632,7 @@ test image, not the 128 MiB product boot.
 | --- | --- | --- |
 | Upstream `mozilla::Mutex`/`CondVar` | GUEST-VERIFIED | Four new checks in `cargo xtask xpcom-core --tcg --mem 512`: **47/47**, 0 failures. Mutual exclusion across two NSPR threads, TryLock contention, predicate wake, and a 5 ms timed wait returning Timeout. Compiled units: `mozglue/misc/Mutex_posix.cpp`, `ConditionVariable_posix.cpp`, `TimeStamp_posix.cpp`. |
 | XPCOM threads/events/component manager | MISSING | No `nsThread`, event queue/target, timers, registry, component manager, `NS_InitXPCOM` or Gecko runtime. |
-| Gecko DOM/layout/graphics/media | MISSING | Sparse Gecko checkout contains only `moz.build` under `dom/`, `layout/`, `gfx/` and `browser/`; objdir is `MOZ_BUILD_APP=js`. The custom browser has no JavaScript, images, media or audio. YouTube is unsupported. |
+| Gecko DOM/layout/graphics/media | MISSING | Sparse Gecko checkout contains only `moz.build` under `dom/`, `layout/`, `gfx/` and `browser/`; objdir is `MOZ_BUILD_APP=js`. The custom browser has a bounded JavaScript DOM/console binding but no Gecko DOM/events, media or audio. YouTube is unsupported. |
 
 ## Phase 46 TigerBrowser Turbo (24 November 2026)
 
@@ -635,7 +641,7 @@ test image, not the 128 MiB product boot.
 | Concurrent stylesheet loading, keep-alive pool, DNS cache | GUEST-VERIFIED | Six delayed sheets all start within 31-42 ms, use six connections with at most two requests on one, and a warm page reuses cached bytes with **0 new requests** (`build/turbo-visible*.log`) |
 | gzip/deflate, conditional cache, coalesced layout | GUEST-VERIFIED | Real pages compress 5.3-5.4x on the wire; warm navigation records 7 cache hits and no requests; the six-sheet page reaches one final layout instead of one layout per sheet |
 | Page-load wall time, navigation typing to first render | MEASURED, 3 TCG samples | GitHub median **5.063 s** vs the supplied 20.72 s baseline (**-75.6%**); Wikipedia median **4.983 s** vs 7.44 s (**-33.0%**). The old binary was not rebuilt as a same-session control; the baseline is the number supplied with the Phase 46 request |
-| Remaining browser bottleneck | OPEN (PNG images added in Phase 48) | Wikipedia's 7,670-node cascade still takes 0.7-1.3 s under TCG; there is no JavaScript, HTTP/2, Brotli or persistent disk cache. MDN, image-heavy and JavaScript-heavy pages cannot be measured as successful loads |
+| Remaining browser bottleneck | OPEN (PNG images added in Phase 48) | Wikipedia's 7,670-node cascade still takes 0.7-1.3 s under TCG; there are no event/network JavaScript APIs, HTTP/2, Brotli or persistent disk cache. MDN, image-heavy and JavaScript-heavy pages cannot be measured as successful loads |
 | 128 MiB product boot contract | GUEST-VERIFIED | `cargo xtask bootlimit --tcg` **7/7**. The in-kernel browser is `legacy-desktop`-only; the product kernel omits it. `MODULE_BUDGET_KIB` was re-measured from 2768 to **2704 KiB**, with zero headroom left |
 | Host and guest regression | PASS | 93/93 host tests; `cargo xtask browser --tcg --mem 1024` **59/59** over two boots; final perf mode **24/24** in each of three runs |
 
@@ -944,7 +950,38 @@ and external `.svg` documents are not implemented.
 | JavaScript embedding constraint | The genuine static SpiderMonkey shell is **18,312,192 bytes** (6.49 MiB gzip -9). The 128 MiB boot payload has **3,291 KiB** free (9,216 limit − 5,925 actual), so it cannot be added to the initramfs. The planned scalable path is a signed, separately installed JS runtime under `/home` launched as a helper over `SPAWNV` pipes with a serialized DOM/event protocol; a reduced interpreter build is the alternative to measure. Full details in [FIREFOX_PORT.md](FIREFOX_PORT.md) |
 | Still missing | JavaScript/DOM, web fonts, JPEG/GIF/WebP raster images, external SVG documents and SVG text/CSS/filters/`<use>`/animation, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, `color-mix()`, a real `:focus-visible` heuristic, and deferred px/percentage comparison inside `min`/`max`/`clamp` |
 
-This is still Tiger Browser's own engine, not Gecko. JavaScript execution is
-not faked: the browser still ignores scripts until the measured helper/IPC
-integration exists. The SVG work does not change the certificate policy and no
-site-specific workaround was added.
+This is still Tiger Browser's own engine, not Gecko. At the Phase 54 checkpoint
+JavaScript execution was not faked: the browser still ignored scripts until the
+helper/IPC integration. Phase 55 above supersedes that limitation. The SVG work
+does not change the certificate policy and no site-specific workaround was added.
+
+## Tiger Browser genuine JavaScript execution (27 November 2026)
+
+The Ring 3 browser no longer ignores `<script>`. It installs no engine in the
+initramfs: the 18,312,192-byte genuine SpiderMonkey shell is placed at
+`/home/tiger/.tiger-browser/js` on the writable data disk, checked against
+SHA-256 `750249a6a08d71c5326e47b96996c33c95ff5dce5944708b67873c4477df75cf`,
+and spawned as a separate process with the existing `SPAWNV` descriptor pipes.
+The browser writes the generated driver to `/home/tiger/.tiger-js-run.js`,
+passes inline and external scripts in document order, and applies the returned
+DOM operations to the live document before recomputing cascade, layout and
+paint. It is a bounded shim, not a Gecko DOM: listeners, event loop, timers,
+promises, modules, network APIs, storage, canvas/WebGL and media are missing.
+
+| Item | Result |
+| --- | --- |
+| Host tests | `cargo test -p tiger-client-apps --lib --offline js` **2/2**; the full browser suite remains green |
+| Guest browser acceptance | **129 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-js20.log`, run 47) |
+| Inline and external scripts | `/scripts.html` logs `inline-one` and `external-two` in document order; the helper's first DOM batch is applied after the shell starts |
+| Uncaught exception | `throw new Error("fixture-boom")` is surfaced as `fixture-boom` in the browser console without crashing the browser |
+| DOM and repaint | A script class change turns the existing 300x60 target green (sampled from the framebuffer); a script-created 120x40 `#js-box` is appended, styled magenta and painted |
+| Missing helper | `/degraded.html` with the helper removed through the guest Terminal reports `SpiderMonkey helper is not installed`; the script does not execute and the browser stays responsive |
+| Boot size | The helper is **not** in the boot module; payload is **5,826 KiB** (initramfs 2,757 KiB, boot ELF 3,069 KiB), and `cargo xtask bootlimit --tcg` is **7/7**. The measured 128 MiB boot contract is unchanged |
+| SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` (`build/js55.log`) |
+| Still missing | `addEventListener` and dispatch, event loop, timers, `requestAnimationFrame`, promises/microtasks, ES modules, `fetch`/XHR/WebSocket, localStorage/IndexedDB/service workers, canvas/WebGL, media, same-origin/site isolation and a capability-limited helper package |
+
+`kerncode.art`'s external script is fetched and handed to the helper, but it
+reports `document.addEventListener is not a function` and exits cleanly without
+mutating the DOM; its listener/observer APIs are outside this binding, so its
+scripted reveals are not claimed. This is genuine execution through a protocol boundary, not host
+forwarding, a fake DOM, or a trimmed engine.

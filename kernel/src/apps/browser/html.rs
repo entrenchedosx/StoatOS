@@ -116,9 +116,118 @@ impl Document {
     }
 
     /// The first element whose `id` is `id`.
-    #[cfg(test)]
     pub fn element_by_id(&self, id: &str) -> Option<usize> {
         (0..self.nodes.len()).find(|&i| self.attr(i, "id") == Some(id))
+    }
+
+    /// Creates a detached element for a script-created node. The caller appends
+    /// it to the tree with [`Document::append_child`] or
+    /// [`Document::insert_before`]; the returned index is stable for its lifetime.
+    pub fn create_element(&mut self, tag: &str) -> Option<usize> {
+        if self.nodes.len() >= MAX_NODES {
+            return None;
+        }
+        let index = self.nodes.len();
+        self.nodes.push(Node {
+            kind: NodeKind::Element { tag: tag.to_ascii_lowercase(), attrs: Vec::new() },
+            parent: None,
+            children: Vec::new(),
+        });
+        Some(index)
+    }
+
+    /// Creates a detached text node.
+    pub fn create_text(&mut self, text: &str) -> Option<usize> {
+        if self.nodes.len() >= MAX_NODES {
+            return None;
+        }
+        let index = self.nodes.len();
+        self.nodes.push(Node { kind: NodeKind::Text(String::from(text)), parent: None, children: Vec::new() });
+        Some(index)
+    }
+
+    /// True when `ancestor` is `node` or one of its ancestors.
+    pub fn is_ancestor(&self, ancestor: usize, node: usize) -> bool {
+        let mut at = Some(node);
+        while let Some(index) = at {
+            if index == ancestor {
+                return true;
+            }
+            at = self.nodes.get(index).and_then(|n| n.parent);
+        }
+        false
+    }
+
+    fn detach(&mut self, child: usize) {
+        let Some(parent) = self.nodes.get(child).and_then(|n| n.parent) else { return };
+        if let Some(children) = self.nodes.get_mut(parent).map(|n| &mut n.children)
+            && let Some(at) = children.iter().position(|&index| index == child)
+        {
+            children.remove(at);
+        }
+        self.nodes[child].parent = None;
+    }
+
+    /// Appends an existing or script-created node. Returns false for a cycle, the
+    /// document root, or an out-of-range node; a hostile script cannot corrupt
+    /// the arena.
+    pub fn append_child(&mut self, parent: usize, child: usize) -> bool {
+        if parent >= self.nodes.len() || child >= self.nodes.len() || parent == child || child == 0 {
+            return false;
+        }
+        if self.is_ancestor(child, parent) {
+            return false;
+        }
+        self.detach(child);
+        self.nodes[child].parent = Some(parent);
+        self.nodes[parent].children.push(child);
+        true
+    }
+
+    /// Inserts `child` before `reference` under `parent`.
+    pub fn insert_before(&mut self, parent: usize, child: usize, reference: Option<usize>) -> bool {
+        if parent >= self.nodes.len() || child >= self.nodes.len() || parent == child || child == 0 {
+            return false;
+        }
+        if self.is_ancestor(child, parent) {
+            return false;
+        }
+        let Some(reference) = reference else { return self.append_child(parent, child) };
+        if self.nodes.get(reference).and_then(|n| n.parent) != Some(parent) {
+            return false;
+        }
+        self.detach(child);
+        self.nodes[child].parent = Some(parent);
+        let at = self.nodes[parent].children.iter().position(|&index| index == reference).unwrap_or(0);
+        self.nodes[parent].children.insert(at, child);
+        true
+    }
+
+    /// Detaches a node but keeps it usable for a later reinsertion.
+    pub fn remove_child(&mut self, child: usize) -> bool {
+        if child == 0 || child >= self.nodes.len() {
+            return false;
+        }
+        self.detach(child);
+        true
+    }
+
+    /// Replaces a node's children with one text node (the `textContent` setter).
+    pub fn set_text_content(&mut self, node: usize, text: &str) -> bool {
+        if node >= self.nodes.len() || node == 0 {
+            return false;
+        }
+        let old = core::mem::take(&mut self.nodes[node].children);
+        for child in old {
+            self.nodes[child].parent = None;
+        }
+        if !text.is_empty() {
+            if let Some(child) = self.create_text(text) {
+                self.nodes[child].parent = Some(node);
+                self.nodes[node].children.push(child);
+            }
+        }
+        true
     }
 
     pub fn ancestor_with_tag(&self, mut index: usize, tag: &str) -> Option<usize> {

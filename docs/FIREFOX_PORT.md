@@ -1,10 +1,12 @@
 # Mozilla on TigerOS: NSPR milestone and SpiderMonkey status
 
-**Checkpoint: 11 November 2026.** This is an implementation record, not a browser claim.
+**Started as the 11 November 2026 checkpoint; later phase updates at the end supersede it.** This is an
+implementation record, not a browser claim.
 
-**Outcome: NSPR 4.35 is GUEST-VERIFIED on TigerOS. SpiderMonkey is PARTIAL: official source is pinned and
-extracted, but no SpiderMonkey configure, compile, link or guest execution has happened. Gecko and the Firefox
-frontend are NOT STARTED. The custom Tiger Browser is not Firefox.**
+**Outcome: NSPR 4.35 is GUEST-VERIFIED on TigerOS. The genuine SpiderMonkey shell is compiled, linked and
+GUEST-VERIFIED (26/26), and since Phase 55 the Ring 3 Tiger Browser runs it as an on-disk helper for genuine
+inline/external scripts and a bounded DOM. Gecko and the Firefox frontend are NOT STARTED. The custom Tiger
+Browser is not Firefox.**
 
 > **Related claims — keep these separate.** This page owns the Mozilla/Firefox implementation record.
 > [BROWSER.md](BROWSER.md) is the independent Tiger Browser engine; [BROWSER_PORT.md](BROWSER_PORT.md) is the
@@ -38,7 +40,7 @@ and no syscall returns fake success.
 The full C gate remains green after the NSPR integration. The change did not alter the 128 MiB base boot
 architecture or link applications into every executable.
 
-## 2. SpiderMonkey source pin
+## 2. SpiderMonkey source pin (11 November 2026 checkpoint; later updates supersede)
 
 Firefox 52.9.0esr was chosen because its standalone SpiderMonkey is C++ and does **not** require a Rust target.
 Modern Firefox/SpiderMonkey requires Rust, which TigerOS does not yet provide.
@@ -76,7 +78,7 @@ autoconf 2.13/m4 to generate `js/src/old-configure` from `js/src/old-configure.i
 This is a host-tool bootstrap failure, not evidence that SpiderMonkey compiles for TigerOS. No `__linux__` macro
 was defined to bypass a platform check, and no Mozilla test was reported as passed without execution.
 
-## 4. Capability matrix
+## 4. Capability matrix (11 November 2026 checkpoint; later updates supersede)
 
 | Need | State at this checkpoint | Classification |
 | --- | --- | --- |
@@ -109,7 +111,7 @@ was defined to bypass a platform check, and no Mozilla test was reported as pass
 5. Only after a genuinely guest-executed JS shell: add the requested objects/arrays/closures/exceptions/GC/
    promises/async/modules tests, then start Gecko and a TigerGlass widget backend.
 
-## 6. Honest classification
+## 6. Honest classification (11 November 2026 checkpoint; later updates supersede)
 
 | Capability | Classification |
 | --- | --- |
@@ -277,13 +279,15 @@ response; it does establish that the custom browser cannot currently reach the
 YouTube document at all, so no custom-engine JavaScript or CSS work could make
 YouTube function.
 
-## Phase 54 update (27 November 2026): the SpiderMonkey embedding boundary
+## Phases 54-55 update (27 November 2026): the SpiderMonkey embedding boundary
 
-The genuine SpiderMonkey shell remains the only executable JavaScript engine in
-TigerOS, but it is not in the Ring 3 browser. The measured blocker is now
-concrete rather than an estimate:
+The genuine SpiderMonkey shell is the only executable JavaScript engine in
+TigerOS. Phase 54 measured why it cannot enter the initramfs; Phase 55 made it
+the Ring 3 browser's on-disk script helper. The size boundary is concrete rather
+than an estimate. The Phase 54 measurements are retained below; Phase 55's
+payload is **5,826 KiB**, leaving **3,390 KiB** of headroom.
 
-| Quantity | Measured value |
+| Quantity | Phase 54 measured value |
 | --- | --- |
 | Shell binary | `build/ext/gecko-build/dist/bin/js`: 18,312,192 bytes, static x86-64 ELF, stripped, base `0x400000` |
 | Shell compressed | 6,809,688 bytes with `gzip -9` (6.49 MiB) |
@@ -317,9 +321,24 @@ modules follow the same event loop.
 payload, that is an alternative; if not, the on-disk helper is the only path
 that preserves the 128 MiB boot contract.
 
-This is a plan, not an implementation: no script is executed in the browser
-today, and no DOM binding exists. The custom engine still paints inline SVG
-shapes (Phase 54) but has no JavaScript.
+Phase 55 implemented steps 1 and 2 and the first slice of step 3. The browser
+verifies the pinned 18,312,192-byte shell at
+`/home/tiger/.tiger-browser/js`, generates a driver at
+`/home/tiger/.tiger-js-run.js`, spawns it with `SPAWNV` pipes and applies a
+line-protocol DOM/console batch to the live document; class/attribute/text and
+created-element mutations trigger real layout and repaint, and a missing helper
+produces a clear diagnostic. A bounded shim covers `console`, exception text,
+creation/insertion/removal, `textContent`, attributes, `classList`, `style` and
+id/tag/class lookup.
+
+This is **not** a Gecko DOM or a complete JavaScript environment: there is no
+`addEventListener`, event dispatch, event loop, timers, `requestAnimationFrame`,
+promises/microtasks, ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL or
+media, and no same-origin/site-isolation model. The helper is an ordinary Ring 3
+process with the browser's zero capabilities, not yet a capability-limited
+package. kerncode.art's external script is delivered to the helper, but its
+listener/observer APIs are unsupported, so scripted behaviour there is not
+claimed. The custom engine still paints inline SVG shapes (Phase 54).
 
 ### Why a full Gecko port is still not startable
 

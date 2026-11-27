@@ -1,6 +1,6 @@
 # Tiger Browser compatibility matrix
 
-Last updated: 27 November 2026 (Phase 54). This matrix records what was actually
+Last updated: 27 November 2026 (Phase 55). This matrix records what was actually
 observed in a TigerOS guest, not what the engine is expected to support. The
 status vocabulary is defined in [README.md](README.md#status-vocabulary).
 Everything here is Tiger Browser's own engine; it is **not Firefox, Gecko,
@@ -10,11 +10,11 @@ Chromium or WebKit**, and no host browser or screenshot forwarding is involved.
 
 | Site / URL | Transport | What ran | Result | Verdict |
 | --- | --- | --- | --- | --- |
-| `kerncode.art` | HTTP | Full page gate in run 29: load, external stylesheet, settle, screenshot, pointer hover | 2,174 nodes, **733 initial items / 21 links / height 8,939**, **425 settled items at height 10,137 px** (`style_ms=38 layout_ms=11`). `clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; the H1 box is `(32,207,800,64)` and paints **7,541 pixels within 12 of the three gradient stops** (36 / 3,440 / 4,065; the gradient is animated, so counts vary by frame), 13,810 non-background pixels. A real pointer hover on a nav link starts a 150 ms transition and logs `transitions settled applied=5`. The inline GitHub mark in the *Star on GitHub* button and the download glyph now paint (92 light pixels in the 40x34 GitHub-mark region) | **PARTIAL**: the styled page and its hero render at the clamped size, and inline SVG icons paint; JavaScript and web fonts are still missing |
+| `kerncode.art` | HTTP | Full page gate: load, external stylesheet, external script handed to the on-disk SpiderMonkey helper, settle, screenshot, pointer hover | 2,174 nodes, **733 initial items / 21 links / height 8,939**, **425 settled items at height 10,137 px** (`style_ms=38 layout_ms=11`). `clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; the H1 box is `(32,207,800,64)` and paints **7,541 pixels within 12 of the three gradient stops** (36 / 3,440 / 4,065; the gradient is animated, so counts vary by frame), 13,810 non-background pixels. A real pointer hover on a nav link starts a 150 ms transition and logs `transitions settled applied=5`. The inline GitHub mark in the *Star on GitHub* button and the download glyph now paint (92 light pixels in the 40x34 GitHub-mark region) | **PARTIAL**: the styled page and its hero render at the clamped size, inline SVG icons paint, and the external script is fetched and handed to the helper; the helper reports `document.addEventListener is not a function` and makes no DOM change, so no scripted behaviour is claimed, and web fonts are still missing |
 | `kerncode.art` | HTTPS | Certificate validation, no bypass | Refused with `the site's certificate is not valid for this address` (the GitHub Pages certificate does not cover the name); no request is sent | **REFUSED CORRECTLY**: a security result, not a render |
 | `en.wikipedia.org/wiki/Web_browser` | HTTPS | Last recorded in the Phase 46 perf run (`TIGER_BROWSER_PERF=1`); **not re-run in Phase 52** | Median 4.98 s from navigation typing to first render against the supplied 7.44 s baseline. The article renders without JavaScript | **LAST RECORDED, NOT RE-RUN** |
 | `github.com` | HTTPS | Last recorded in the Phase 46 perf run; **not re-run in Phase 52** | Median 5.06 s to first render against the supplied 20.72 s baseline. Static chrome renders; scripted interactions do not exist | **LAST RECORDED, NOT RE-RUN** |
-| `youtube.com` | HTTPS | Probed on 24 November 2026 | DNS resolved to `142.251.150.4`, but no HTTP response arrived; the browser showed its own "The server took too long to answer" error after 30 s. It never reached HTML parsing, JavaScript or media | **NOT SUPPORTED**: no JavaScript and no media pipeline |
+| `youtube.com` | HTTPS | Probed on 24 November 2026 | DNS resolved to `142.251.150.4`, but no HTTP response arrived; the browser showed its own "The server took too long to answer" error after 30 s. It never reached HTML parsing, JavaScript or media | **NOT SUPPORTED**: no usable JavaScript event/network runtime for YouTube and no media pipeline |
 | `chatgpt.com` | HTTPS | Not run | No JavaScript engine, so authentication, conversations and streaming cannot function | **NOT TESTED, NOT SUPPORTED** |
 | `itch.io` HTML5 games | HTTPS | Not run | No JavaScript, canvas or WebGL | **NOT TESTED, NOT SUPPORTED** |
 | BrowserBench / WebGL samples | HTTPS | Not run | No JavaScript or WebGL | **NOT TESTED, NOT SUPPORTED** |
@@ -40,7 +40,8 @@ internet sites and are listed below as standards evidence.
 | Layout: flex wrap, grid, positioned boxes, transforms | WORKING (subset) | `/advanced.html`; no floats, `position:sticky` or 3D transforms |
 | Length math: `calc()`, `clamp()`, `min()`, `max()` | WORKING (subset) | kerncode's `font-size: clamp(2.5rem,6vw,4rem)` resolves to 58.08 px and a 64 px box (fallback gone); host tests cover nested functions, px/em/rem/%/vw units, negatives and clamping order, and reject invalid expressions. A mixed px/percentage argument list inside `min`/`max` compares at the viewport width |
 | Inline SVG (`<svg>`, path, basic shapes, fill/stroke, transforms) | WORKING for the static-shape subset | `/svg.html` geometry, stroke, circle/rect and polygon checks; live kerncode GitHub mark and download glyph. No SVG text, CSS, gradients, `<use>`, filters, clipping or animation; external `.svg` files are not loaded |
-| JavaScript / DOM / events | NOT IMPLEMENTED | Scripts are ignored; the guest-verified SpiderMonkey shell is not embedded |
+| JavaScript / DOM | WORKING for a bounded subset | Genuine on-disk SpiderMonkey shell spawned per document over pipes; inline/external scripts in page order, `console.log`/`error`, uncaught exception text, create/append/insert/remove, `textContent`, attributes, `classList`, `style` and id/tag/class lookup mutate the live document and repaint. `/scripts.html` and `/degraded.html` guest checks |
+| JavaScript events, timers, promises, modules, `fetch`, storage, canvas/WebGL | NOT IMPLEMENTED | No `addEventListener`, event loop, `setTimeout`, microtasks, ES modules, XHR/WebSocket, localStorage/IndexedDB, Canvas 2D or WebGL |
 | Web fonts, JPEG/GIF/WebP | NOT IMPLEMENTED | Inter and JetBrains Mono only; PNG raster only |
 | HTML5 media, MSE, Web Audio | NOT IMPLEMENTED | — |
 | Canvas 2D, WebGL, WebGL2, WebGPU | NOT IMPLEMENTED | — |
@@ -56,10 +57,12 @@ internet sites and are listed below as standards evidence.
 | `/anim.html` | PASS, 6 checks (Phase 51): animated width with and without delay, opacity, translation, colour, `:nth-child` stagger, settle line |
 | `/advanced.html` | PASS: flex wrapping, positioned boxes, rotation, translate/scale, gradients, radius, shadow, opacity, z-index |
 | `/vars.html` | PASS: `:root` inheritance, nested inheritance, fallback, cycle/`initial`, var-driven gradient/radius/shadow/z-index |
+| `/scripts.html` | PASS: inline and external `console.log` in document order, uncaught `fixture-boom`, class-driven green repaint, script-created magenta `#js-box` sampled from the framebuffer |
+| `/degraded.html` | PASS: with the helper removed through the guest Terminal, the page reports `SpiderMonkey helper is not installed` and does not execute its script |
 
-The whole run is **115 checks, 0 failed, exit 0**, over two boots. Raw evidence:
-`build/browser56.log` and
-`build/validation/debug-tcg-1024m-browser-disk128m-run29/`.
+The whole run is **129 checks, 0 failed, exit 0**, over two boots. Raw evidence:
+`build/browser-js20.log` and
+`build/validation/debug-tcg-1024m-browser-disk128m-run47/`.
 
 ## Reproduce
 
@@ -73,11 +76,13 @@ cargo xtask bootlimit --tcg
 ## What this matrix does not claim
 
 * YouTube, ChatGPT, github.com's interactive features, itch.io games and
-  BrowserBench/WebGL samples do **not** work. The engine has no JavaScript,
-  media, canvas or WebGL; no result for them is implied by the kerncode rows.
+  BrowserBench/WebGL samples do **not** work. The engine has only a bounded
+  DOM JavaScript subset and no events, network APIs, media, canvas or WebGL;
+  no result for them is implied by the kerncode rows.
 * The kerncode page is not pixel-comparable with Firefox. Missing web fonts
-  and JavaScript change its typography and remove scripted reveals, inline SVG
-  is limited to static shapes (no SVG text, CSS, gradients, filters or `<use>`),
+  change its typography; its script reaches the helper but its event/listener
+  API is not implemented, so scripted reveals do not run. Inline SVG is limited
+  to static shapes (no SVG text, CSS, gradients, filters or `<use>`),
   and a mixed px/percentage `min`/`max`/`clamp` list compares at the viewport
   width.
 * `kerncode.art` over HTTPS is refused because of its certificate name. That is

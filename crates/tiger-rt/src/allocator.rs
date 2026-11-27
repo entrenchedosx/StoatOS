@@ -83,7 +83,7 @@ unsafe impl GlobalAlloc for Allocator {
         let Some(bytes) = layout.size().max(1).checked_add(header).and_then(|n| n.checked_add(alignment - 1)) else {
             return ptr::null_mut();
         };
-        let Some(pages) = bytes.checked_add(PAGE - 1).map(|n| n / PAGE).filter(|&n| n <= 4096) else {
+        let Some(pages) = bytes.checked_add(PAGE - 1).map(|n| n / PAGE).filter(|&n| n <= 8192) else {
             return ptr::null_mut();
         };
         let Some(base) = Self::pages(pages) else {

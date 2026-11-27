@@ -7,7 +7,7 @@ TigerOS and Chromium. Status words: **WORKING AND GUEST-VERIFIED**, **COMPILES B
 **NOT IMPLEMENTED**, **BLOCKED**.
 
 > **Related claims — keep these separate.** This page owns the Chromium/native port and its blockers.
-> [BROWSER.md](BROWSER.md) owns the separate Tiger Browser (own HTML/CSS engine, no JavaScript).
+> [BROWSER.md](BROWSER.md) owns the separate Tiger Browser (own HTML/CSS engine, bounded genuine JavaScript DOM binding, no Gecko).
 > [FIREFOX_PORT.md](FIREFOX_PORT.md) and [FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md) own Mozilla NSPR,
 > NSS and SpiderMonkey status; neither is a browser. The canonical claim index is
 > [docs/README.md](README.md#browser-and-mozilla-which-document-answers-what).

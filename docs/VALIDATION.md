@@ -2539,7 +2539,7 @@ was not changed.
 | 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit54.log`. The padded **2856 KiB** module starts at 128 MiB, the damaged-member image carrying the real module reaches the desktop, and the 7600 KiB control still stops in Limine |
 | Boot budget | **2856 KiB**, measured from the artifact | Boot ELF 3,069 KiB, initramfs 2,856 KiB, payload 5,925 KiB, 128 MiB limit 9,216 KiB. `MODULE_BUDGET_KIB` is 2856 with zero headroom |
 | JavaScript engine size | **DOES NOT FIT** | `build/ext/gecko-build/dist/bin/js` is **18,312,192 bytes** (static, stripped) and **6,809,688 bytes** with `gzip -9` (6.49 MiB). Free boot-payload space is `9216 - 5925 = 3,291 KiB` (3.21 MiB), so embedding it in the initramfs is impossible without breaking the 128 MiB product boot |
-| Embedding plan | **RECORDED, NOT IMPLEMENTED** | Install a signed JS runtime as an on-disk package under `/home`, launch it with `SPAWNV` and communicate over pipes with a serialized DOM/event protocol. Package signatures and the protocol do not exist yet; a reduced interpreter-only build is the alternative to measure. The browser still ignores `<script>` and does not claim JavaScript support |
+| Embedding plan | **RECORDED, NOT IMPLEMENTED** | Install a signed JS runtime as an on-disk package under `/home`, launch it with `SPAWNV` and communicate over pipes with a serialized DOM/event protocol. Package signatures and the protocol did not exist yet; a reduced interpreter-only build was the alternative to measure. At this checkpoint the browser still ignored `<script>` and did not claim JavaScript support; Phase 55 below implements the on-disk helper and DOM protocol |
 
 Not supported or not measured: JavaScript/DOM execution in the browser, web fonts, JPEG/GIF/WebP raster images,
 external SVG documents, SVG text/CSS/gradients/filters/`<use>`/animation, media, canvas/WebGL, HTTP/2, `@property`,
@@ -2547,3 +2547,30 @@ external SVG documents, SVG text/CSS/gradients/filters/`<use>`/animation, media,
 `:focus-visible` heuristic, and deferred px/percentage comparison inside `min`/`max`/`clamp`. The SVG rasteriser
 was not profiled separately; the gate counts items and pixels, not GPU or CPU time. YouTube, ChatGPT, itch.io
 games and BrowserBench/WebGL were not run. CPU/RSS sampling and real hardware were not used.
+
+## Phase 55 Tiger Browser genuine JavaScript execution (27 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk, 1280x800 display. The
+18,312,192-byte SpiderMonkey shell is installed only on the test data disk (not the initramfs), checked against
+SHA-256 `750249a6a08d71c5326e47b96996c33c95ff5dce5944708b67873c4477df75cf`, and spawned as a separate process
+per document over `SPAWNV` pipes. The certificate policy was not changed.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Engine host suite | **139/139** | `cargo test -p tiger-client-apps --lib --offline`; `build/host-js-client.log`, exit 0. Includes two JS driver/protocol tests |
+| Gfx host suite | **109/109** | `cargo test -p tiger-gfx --lib --offline`; `build/host-js-gfx.log`, exit 0 |
+| Guest browser acceptance | **129 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser-js20.log`, run 47 (`build/validation/debug-tcg-1024m-browser-disk128m-run47`) |
+| Inline and external scripts | **PASS** | `/scripts.html` logs `inline-one` then `external-two`; the browser logs `js engine started ... sha256=verified` and `js protocol ... done=true` |
+| Uncaught exception | **PASS** | `throw new Error("fixture-boom")` produces `browser: js error: fixture-boom`; the external script still executes |
+| DOM mutations and repaint | **PASS** | The existing 300x60 target turns green after `classList.add("changed")`; a created 120x40 `#js-box` is appended, styled magenta and sampled in the framebuffer |
+| Missing helper | **PASS** | With `/home/tiger/.tiger-browser/js` removed through the guest Terminal, `/degraded.html` logs `js unavailable: SpiderMonkey helper is not installed ... Error(-2)`; the page loads and `must-not-run` never appears |
+| `kerncode.art` script | **REPORTED, NOT SUPPORTED** | The external script is fetched and started; the helper exits cleanly after `browser: js error: document.addEventListener is not a function` with `dom_changed=false`. The page keeps its static rendered layout; no scripted reveal is claimed |
+| `kerncode.art` render regression | **PASS** | Settled **425 items / height 10,137**; H1 `(32,207,800,64)` at 58.08 px; 6,885 pixels within 12 of the gradient stops; nav hover transition passes |
+| 128 MiB payload | **5,826 KiB** | `initramfs 2,757 KiB` (limit 2,856), boot ELF 3,069 KiB, image 66 MiB. The shell is not in the payload |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit55.log` |
+| SpiderMonkey regression | **26/26** | `cargo xtask js --tcg --mem 1024`; `build/js55.log`, `done=true`, `exit0=true` |
+
+Not supported or not measured: event listeners/dispatch, the event loop, timers, `requestAnimationFrame`,
+promises/microtasks, ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL, media, same-origin/site isolation,
+web fonts, JPEG/GIF/WebP, external SVG documents, HTTP/2, and the CSS gaps recorded in Phase 54. This is genuine
+SpiderMonkey execution through a DOM shim, not a Gecko DOM, host forwarding or a site-specific workaround.

@@ -319,4 +319,4 @@ hero's gradient is animated, so the stop-pixel counts vary between screenshots
 (run 29: 7,541 pixels within 12 of the three stops; 13,810 non-background pixels
 in the unchanged 800x64 box). The SVG rasteriser and `fill_mask` were not
 profiled separately, and there is no Firefox or hardware comparison. A JS
-engine is not embedded, so no JavaScript performance is claimed.
+engine is not embedded (the browser spawns the on-disk helper per document), so no JavaScript performance claim is made here.

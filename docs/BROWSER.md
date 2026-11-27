@@ -5,9 +5,11 @@ Chromium or WebKit**: the HTML parser, CSS engine, layout engine, HTTP client an
 this repository. It runs as an isolated Ring 3 program (`/bin/tiger-browser.elf`), is installed in the OS image,
 has a desktop icon and a dock entry like the other applications, and starts with a double click.
 
-It is a real browser for simple, mostly static websites, over HTTP and verified HTTPS. It is **not** a modern
-web browser: there is no JavaScript, only PNG raster images are decoded, and inline SVG is limited to static shapes,
-so most of today's internet will not look right in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
+It is a real browser for simple, mostly static websites, over HTTP and verified HTTPS. It now executes page
+JavaScript in a genuine, separately spawned SpiderMonkey shell for a bounded DOM/console API, but it is **not** a
+modern web browser: events, timers, promises, modules, `fetch`, canvas/WebGL and media are not implemented, only
+PNG raster images are decoded, and inline SVG is limited to static shapes. Most of today's internet will not look
+right in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
 
 > **Related claims — keep these separate.** This page owns the Tiger Browser (own engine).
 > [BROWSER_PORT.md](BROWSER_PORT.md) owns the **BLOCKED** Chromium port and its runtime prerequisites. Mozilla work is
@@ -25,6 +27,7 @@ so most of today's internet will not look right in it. The [Firefox port assessm
 | `gzip`/`deflate` response decoding with CRC/size verification and an 8 MiB decoded cap | WORKING AND GUEST-VERIFIED in the Ring 3 browser, with host tests for round trip, corruption and decompression bounds. The in-kernel browser is compiled only for the `legacy-desktop` feature; the product kernel does not include it |
 | In-memory HTTP cache (16 MiB, 4 MiB per entry): `Cache-Control: max-age` freshness, `ETag`/`Last-Modified` conditional revalidation, 304 handling, eviction; responses with cookies, `Set-Cookie`, `private`, `no-store` or a non-`Accept-Encoding` `Vary` are never cached | WORKING AND GUEST-VERIFIED: a warm navigation served seven hits with zero new requests |
 | HTML: tokenizer and tree builder for headings, paragraphs, lists, tables, links, forms, `<pre>`, entities, implied end tags | WORKING AND GUEST-VERIFIED |
+| JavaScript: the genuine SpiderMonkey shell (`/home/tiger/.tiger-browser/js`, 18,312,192 bytes, SHA-256 pinned) is read from the writable data disk, verified, and spawned as a separate Ring 3 process per document over `SPAWNV` pipes. Inline and external scripts execute in page order. `console.log`/`error` reach the browser log; an uncaught exception is reported with its message; created/appended/inserted/removed elements, `textContent`, attributes, `classList`, `style` and `id`/tag/class selector lookup produce protocol operations that are applied to the live `Document`, then trigger the real cascade, layout and repaint. The 18 MB shell never enters the initramfs | WORKING AND GUEST-VERIFIED: `/scripts.html` asserts inline and external console output in order, `fixture-boom`, a class-driven green repaint, and a script-created magenta box sampled from the framebuffer; `/degraded.html` removes the helper through the guest Terminal and asserts a clear `SpiderMonkey helper is not installed` diagnostic without executing the script or crashing. This is a real protocol boundary, not a complete DOM binding: no `addEventListener`, event loop, timers, `requestAnimationFrame`, promises/microtasks, ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL or media. The shell runs with a 30 s document limit; the same-origin/site-isolation model is still absent |
 | Images: `<img src>` over HTTP, HTTPS and `file:`, fetched with the page's cookies and cache, bounded to 32 images, 2 at a time, 2,000,000 pixels and 16 MiB decoded per page; PNG 8-bit greyscale, RGB, palette, grey+alpha and RGBA with all five filters and `tRNS`; intrinsic size becomes the element's width/height, CSS size wins, nearest-neighbour scaling, per-pixel alpha | WORKING AND GUEST-VERIFIED: a 64x48 PNG loads through the guest network stack, decodes at 64x48 and all four coloured quadrants are visible in the screenshot |
 | Inline SVG: `<svg>` with `viewBox`, `preserveAspectRatio`, intrinsic width/height plus CSS width/height, `style="width:1em;height:1em"` and `currentColor`; `<g>`, `<path>` (M/L/H/V/C/S/Q/T/A/Z, relative and absolute), `<rect>` (including rounded corners), `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and `<polygon>`; `fill`, `stroke`, stroke width and butt/round linecaps, fill/stroke opacity, element opacity, transform lists, and anti-aliased 2x2 coverage rasterisation; `preserveAspectRatio` supports the default meet behaviour and `none`, not `slice` | WORKING AND GUEST-VERIFIED: `/svg.html` checks a 40x40 stroked check path, a 40x40 circle with a white rect cut-out, and an 80x40 polygon; on live `kerncode.art` the GitHub mark in the *Star on GitHub* button and the download glyph now paint. Not a complete SVG implementation: no `<text>`, `<use>`, `<defs>`, gradients, patterns, filters, `clipPath`/`mask`, CSS inside SVG, animation or external `.svg` documents |
 | CSS: external and inline stylesheets, selectors (type, class, id, attribute, `>`, `+`, descendant, `:first-child`, `:nth-child(an+b)`, `:nth-of-type`), cascade by specificity and order, inheritance, `em`/`rem`/`%`/`vw`, shorthands, `@media (min/max-width)`; custom properties (`--name`) on `:root`, elements and matching rules cascade and inherit like other inherited properties; `var()` substitutes into any supported value with comma fallbacks, nested `var()`, cycle detection and bounded depth/size; a cycle or unresolved reference without a fallback drops that declaration | WORKING AND GUEST-VERIFIED: the fixture asserts `:root` inheritance through nested elements, fallback, cycle/`initial` handling, and var-driven gradient, radius, shadow, colour and z-index in the framebuffer |
@@ -59,12 +62,12 @@ raw samples and remaining bottlenecks are in
 
 ## What does not work
 
-* **JavaScript: NOT IMPLEMENTED.** Scripts are ignored. Pages that need JavaScript to show content will be empty
-  or broken. DOM events, `<noscript>` fallbacks, timers and `fetch` do not exist. A live probe on 24 November 2026
-  navigated to `https://www.youtube.com/`: DNS resolved to `142.251.150.4`, but the browser received no HTTP
-  response and showed its own "The server took too long to answer" error after 30 s. It never reached HTML parsing,
-  JavaScript or media. YouTube, GitHub's interactive features, Discord and ChatGPT therefore cannot be claimed to
-  work; the custom engine is not a Gecko replacement.
+* **JavaScript is a bounded subset.** Inline/external scripts, `console`, exceptions and the DOM operations listed
+  above are real, but `addEventListener`, the event loop, timers, promises, modules, `fetch`, storage, canvas/WebGL
+  and media are absent. Modern applications (YouTube, ChatGPT, Discord, GitHub's interactive UI, itch.io games) cannot
+  run, and sites whose scripts use those APIs remain static or report an exception. A 24 November 2026 HTTPS probe of
+  `https://www.youtube.com/` resolved DNS but received no HTTP response before the 30 s error; it never reached HTML
+  parsing. The custom engine is not a Gecko replacement.
 * **Images: PNG only.** JPEG, GIF, WebP, SVG, APNG animation, 16-bit samples and interlaced PNGs are not decoded; an unsupported image keeps its labelled placeholder box. CSS `background-image` and `url()` are not fetched, and images are not cached across pages beyond the HTTP cache.
 * **Fonts:** only the bundled Inter (several sizes, regular and semibold) and JetBrains Mono faces, at the sizes
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
@@ -83,9 +86,9 @@ raw samples and remaining bottlenecks are in
 * No downloads, no printing, no history page UI, no settings page, no **persistent disk** cache, no proxies, no
   HTTP/2 or HTTP/3, no Brotli, no authentication prompts. The HTTP cache is in-memory only and is lost when the
   browser exits; it is not a substitute for a disk cache.
-* No JavaScript, so script execution, DOM events and a JavaScript-heavy page cannot be benchmarked or displayed.
-  PNG images and inline SVG shapes are painted, but JPEG/GIF/WebP raster images and external SVG documents remain
-  labelled placeholders.
+* The JavaScript binding has no event listeners, event loop, timers, promises, modules, `fetch`, storage or
+  canvas/WebGL, so a JavaScript-heavy page cannot be benchmarked as a working application. PNG images and inline SVG
+  shapes are painted, but JPEG/GIF/WebP raster images and external SVG documents remain labelled placeholders.
 * DNS is still a blocking kernel `RESOLVE` on a cache miss, and `send_all` can sleep while a full socket drains; the
   rest of the fetch path is non-blocking. TLS uses the portable RustCrypto provider, so a cold handshake costs
   hundreds of milliseconds under TCG.
@@ -112,8 +115,11 @@ raw samples and remaining bottlenecks are in
 
 The browser runs with **no capabilities** (`for_app(BROWSER) == 0`): it cannot launch processes, kill other
 processes, change settings or power off the machine. It has its own address space and the usual W^X/NX/user
-pointer validation of every Ring 3 program. It executes no web-supplied code (there is no JavaScript), so page
-content cannot run anything; the parsers are bounded (at most 60,000 nodes, 150,000 display items, 8 MiB per
+pointer validation of every Ring 3 program. Page JavaScript executes in a separate Ring 3 helper process spawned
+by the browser; the helper binary is integrity-checked against a pinned SHA-256 before launch. This is process
+isolation, **not** a browser sandbox or same-origin model: the helper can use the shell facilities exposed to it,
+and site isolation, permission prompts and a capability-limited helper package are still missing. Treat scripted
+pages as untrusted code. The parsers are bounded (at most 60,000 nodes, 150,000 display items, 8 MiB per
 response, 256 nesting levels) and are unit-tested against malformed input. Cookies are scoped by host and a
 server cannot set a cookie for an unrelated domain. Plain `http://` is unencrypted, so anything sent over it, including
 form fields, cookies and passwords, is readable on the network; use `https://` for anything sensitive, and note the
@@ -186,9 +192,10 @@ lone reveal rule with no competing animation still starts at zero and animates.
 This is what makes `hero-title fade-in gradient-text` visible while the
 later `.gradient-text` animation runs.
 
-This is still not a correct modern render. The external `script.js`
-typing/reveal behaviour and web fonts are still missing; inline SVG icons now paint (Phase 54), and links navigate
-on pointer-down so their `:active` state cannot be observed. A mixed
+This is still not a correct modern render. The external `script.js` now reaches the genuine
+SpiderMonkey shell, but APIs such as `document.addEventListener` are outside the current binding, so its typing,
+reveal and observer behaviour is not reproduced; web fonts are still missing. Inline SVG icons paint, and links
+navigate on pointer-down so their `:active` state cannot be observed. A mixed
 px/percentage argument list inside `min`/`max`/`clamp` is compared at the
 viewport width rather than deferred to the property's basis. The page is not
 claimed to render like Firefox. Site-by-site results are kept in
@@ -205,8 +212,8 @@ claimed to render like Firefox. Site-by-site results are kept in
   multiple animation groups, transition shorthand/longhands and midpoint interpolation, CSS math functions (nested
   `calc`/`min`/`max`/`clamp`, units, clamping order and rejected invalid expressions), layout of paragraphs, flex,
   grid, tables and lists, gradient glyph painting, the SVG parser/path flattener/rasteriser (viewBox scaling,
-  transforms, arc conversion, fills, strokes and clipping) and PNG decoding (filters, palette transparency,
-  corrupt/truncated/oversized rejection).
+  transforms, arc conversion, fills, strokes and clipping), PNG decoding (filters, palette transparency,
+  corrupt/truncated/oversized rejection), and the JavaScript driver/protocol encoder-decoder.
 * Guest acceptance, `cargo xtask browser --tcg`: boots TigerOS, double-clicks the desktop icon, drives the real
   keyboard and mouse, serves fixtures from the host through QEMU user networking, and checks the guest's own log,
   the requests the host server received and screenshots (kept under `build/validation/*browser*/screenshots`).
@@ -221,8 +228,11 @@ claimed to render like Firefox. Site-by-site results are kept in
   reversal, clicked `:focus`/`:focus-visible`, a held pointer press applying `:active` and clearing on release,
   keyboard activation and the idle state after release), and live probes for `kerncode.art` including its settled
   layout, the clamped H1 geometry and gradient pixels, and a real nav hover transition. The SVG fixture checks
-  attribute sizing, stroke coverage, circle/rect fills and polygon geometry. The current run is 115 checks,
-  0 failed.
+  attribute sizing, stroke coverage, circle/rect fills and polygon geometry. The JavaScript
+  fixture checks the on-disk helper launch and pinned digest, inline and external console output in document order,
+  an uncaught exception message, a class-driven green repaint and a script-created magenta element sampled from the
+  framebuffer. A separate degraded fixture removes the helper in the guest Terminal and checks the diagnostic and
+  that the page script did not run. The current run is 129 checks, 0 failed.
 
 The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 
@@ -231,11 +241,11 @@ The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 1. (done) TLS with certificate validation. Next: HSTS, revocation, session resumption.
 2. (PNG and inline SVG done) JPEG/GIF/WebP raster decoding, external SVG documents, CSS background images and
    `@import`.
-3. A JavaScript engine and a DOM binding, with the same-origin and sandbox rules. A genuine SpiderMonkey shell
-   already runs in the guest (`cargo xtask js`, 26/26 checks), but its static 18,312,192-byte binary (6.49 MiB
-   compressed) cannot fit the 3,291 KiB free in the 128 MiB boot payload. The concrete path is a separately
-   installed, on-disk JS helper launched over the existing `SPAWNV` process pipes, not another unconditional
-   initramfs increase; the sizing evidence and staged embedding plan are in [FIREFOX_PORT.md](FIREFOX_PORT.md).
+3. (on-disk shell and DOM protocol done) Add the event loop: `addEventListener`/dispatch, timers,
+   `requestAnimationFrame`, promises/microtasks, ES modules, `fetch`/XHR/WebSocket and storage, reusing the same
+   protocol boundary. Then add the same-origin policy, a capability-limited helper package and site isolation. The
+   genuine shell still cannot fit the initramfs; it stays an on-disk, SHA-256-pinned helper spawned per document.
+   The sizing evidence and remaining plan are in [FIREFOX_PORT.md](FIREFOX_PORT.md).
 4. A real `:focus-visible` input-modality heuristic, `:active` on link activation (links navigate on
    pointer-down), floats and independent per-corner radii; a text-selection and find-in-page UI. (Flex wrapping,
    positioning, transforms, gradients, radius, shadow, opacity, CSS custom properties, keyframe animations,

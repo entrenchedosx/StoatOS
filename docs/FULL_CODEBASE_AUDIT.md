@@ -349,9 +349,10 @@ proof of zero vulnerabilities.
 
 * Absolute zero vulnerabilities cannot be demonstrated by review and fuzzing;
   this pass found and fixed specific reachable defects, not all possible ones.
-* The browser runs in the kernel's address space and has no JavaScript engine;
-  parser work is bounded but a sufficiently large accepted page can still cost
-  noticeable CPU and memory.
+* At the time of this audit the browser ran in the kernel's address space and
+  had no JavaScript engine; it is now a Ring 3 program with an on-disk
+  SpiderMonkey helper. Parser work is bounded but a sufficiently large accepted
+  page can still cost noticeable CPU and memory.
 * No SMP, KPTI/Meltdown-class isolation, syscall filtering or native Rust `std`
   PAL work was done. Network-stack and TLS internals were not fuzzed here.
 * The 128 MiB base-boot configuration was not rerun; CTest used 512 MiB.

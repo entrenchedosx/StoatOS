@@ -1512,6 +1512,7 @@ version = "0.4.0"
 dependencies = [
  "linked_list_allocator",
  "miniz_oxide",
+ "sha2 0.10.9",
  "smoltcp",
  "tiger-elf",
  "tiger-fd",
