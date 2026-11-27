@@ -13,6 +13,7 @@ pub mod html;
 pub mod http;
 pub mod image;
 pub mod layout;
+pub mod svg;
 pub mod url;
 
 use alloc::collections::BTreeMap;
@@ -2763,6 +2764,7 @@ fn paint_item_bounds(item: &Item) -> Rect {
         | Item::Frame { rect, .. }
         | Item::Image { rect, .. }
         | Item::Field { rect, .. }
+        | Item::Svg { rect, .. }
         | Item::Group { visual: rect, .. } => *rect,
         Item::Shadow { rect, dx, dy, blur, spread, .. } => Rect::new(
             rect.x + dx - spread - blur,
@@ -2850,6 +2852,7 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
             Item::Field { rect, node } => {
                 paint_field(canvas, tab, *node, rect.translate(ox, oy), tab.focus == Some(*node), theme);
             }
+            Item::Svg { rect, drawing } => svg::paint(canvas, *rect, drawing, ox, oy),
             Item::Group { bounds, transform, origin, opacity, fixed, children, .. } => {
                 let (gx, gy) = if *fixed { (0, page_top) } else { (ox, oy) };
                 if transform.is_identity() && *opacity >= 0.999 {

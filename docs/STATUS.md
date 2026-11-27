@@ -433,9 +433,10 @@ security claim. The separate Tiger Browser is not Firefox. See
 
 WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
 tables, media queries, custom properties and `var()`), forms, cookies, tabs,
-bookmarks, profile persistence across reboot and PNG image loading (`cargo
-xtask browser`, 88 checks).
-**NOT IMPLEMENTED:** JavaScript; JPEG/GIF/WebP/SVG and CSS background images.
+bookmarks, profile persistence across reboot, inline SVG shapes and PNG image
+loading (`cargo xtask browser`, 115 checks).
+**NOT IMPLEMENTED:** JavaScript; JPEG/GIF/WebP raster images, external SVG
+documents and CSS background images.
 See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium, Gecko or WebKit.
 
 HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
@@ -916,3 +917,34 @@ This is still Tiger Browser's own engine, not Gecko. Details:
 [BROWSER.md](BROWSER.md), [VALIDATION.md](VALIDATION.md),
 [BROWSER_PERFORMANCE.md](BROWSER_PERFORMANCE.md),
 [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
+
+## Tiger Browser inline SVG icons (27 November 2026)
+
+The Ring 3 browser now parses and rasterises inline SVG instead of discarding
+it. Supported are `<svg>` with `viewBox`, `preserveAspectRatio`, attribute or CSS
+sizing and `currentColor`; `<g>`, `<path>` (M/L/H/V/C/S/Q/T/A/Z), `<rect>` with
+rounded corners, `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and `<polygon>`;
+fill, stroke, stroke width and butt/round linecaps, fill/stroke opacity, element
+opacity and transform lists (`preserveAspectRatio` supports default meet and
+`none`, not `slice`). Shapes are flattened to polygons and composited
+through a new anti-aliased coverage mask in `tiger-gfx`, so strokes and curves
+are not jagged or rectangle-filled. This is a static-shape subset: SVG text,
+CSS inside SVG, gradients, patterns, filters, clipping/masks, `<use>`, animation
+and external `.svg` documents are not implemented.
+
+| Item | Result |
+| --- | --- |
+| Host tests | `cargo test -p tiger-client-apps --lib --offline` **137/137**; `cargo test -p tiger-gfx --lib --offline` **109/109**. Seven new SVG tests cover viewBox scaling and centring, path and arc flattening, inside/outside fill coverage, `currentColor` and stroke painting, inline attribute sizing and malformed input; `Canvas::fill_mask` has a clipping/coverage test |
+| Guest browser acceptance | **115 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser56.log`, run 29) |
+| SVG fixture | `/svg.html` checks the 40x40 check path, the 40x40 circle plus white rect and the 80x40 polygon; geometry is `check=(40,0,40,40) disc=(40,50,40,40) tri=(40,100,80,40)`, the red stroke is present at its sampled vertex, and the blue/green fills and white cut-out are present while the outside corners stay background |
+| `kerncode.art` HTTP | Initial layout now **733 items / 21 links / height 8,939** (was 711/15/8,527). Settled layout is **425 items / height 10,137** (`style_ms=38 layout_ms=11 pending=0`). The H1 box is unchanged at `(32,207,800,64)` with font **58.08 px**; run 29 paints **7,541** pixels within 12 of the three gradient stops (36 / 3,440 / 4,065) and 13,810 non-background pixels. The GitHub mark and download glyph, which were absent before, are visible in the screenshot |
+| `kerncode.art` HTTPS | Still refused: `the site's certificate is not valid for this address`; certificate validation is unchanged |
+| `cargo xtask js` | **26/26 checks, 0 failed, exit 0**, `done=true`, two shell launches (`build/js54.log`). The shell is guest-verified but still not embedded |
+| 128 MiB product boot contract | Packed module **2856 KiB** (browser ELF **1136 KiB** packed), boot ELF **3,069 KiB**, payload **5,925 KiB**; budget raised to 2856 with zero headroom; `cargo xtask bootlimit --tcg` **7/7** (`build/bootlimit54.log`) |
+| JavaScript embedding constraint | The genuine static SpiderMonkey shell is **18,312,192 bytes** (6.49 MiB gzip -9). The 128 MiB boot payload has **3,291 KiB** free (9,216 limit − 5,925 actual), so it cannot be added to the initramfs. The planned scalable path is a signed, separately installed JS runtime under `/home` launched as a helper over `SPAWNV` pipes with a serialized DOM/event protocol; a reduced interpreter build is the alternative to measure. Full details in [FIREFOX_PORT.md](FIREFOX_PORT.md) |
+| Still missing | JavaScript/DOM, web fonts, JPEG/GIF/WebP raster images, external SVG documents and SVG text/CSS/filters/`<use>`/animation, media, canvas/WebGL, HTTP/2, `@property`, `position:sticky`, floats, independent per-corner radii, multiple/inset shadows, `color-mix()`, a real `:focus-visible` heuristic, and deferred px/percentage comparison inside `min`/`max`/`clamp` |
+
+This is still Tiger Browser's own engine, not Gecko. JavaScript execution is
+not faked: the browser still ignores scripts until the measured helper/IPC
+integration exists. The SVG work does not change the certificate policy and no
+site-specific workaround was added.

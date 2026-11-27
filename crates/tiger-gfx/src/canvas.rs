@@ -288,6 +288,28 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Composites `color` through a per-pixel coverage mask. `mask` is one
+    /// byte per pixel, row-major, for `rect.w * rect.h`; it is used to paint
+    /// anti-aliased vector shapes without exposing the raw pixel buffer.
+    pub fn fill_mask(&mut self, rect: Rect, mask: &[u8], color: Color) {
+        if rect.w <= 0 || rect.h <= 0 || mask.len() < rect.w as usize * rect.h as usize {
+            return;
+        }
+        let vis = rect.intersection(&self.visible_local());
+        if vis.is_empty() {
+            return;
+        }
+        for y in vis.y..vis.bottom() {
+            let row = (y - rect.y) as usize * rect.w as usize;
+            for x in vis.x..vis.right() {
+                let coverage = mask[row + (x - rect.x) as usize] as u32;
+                if coverage > 0 {
+                    self.put_coverage(x, y, color, coverage);
+                }
+            }
+        }
+    }
+
     /// Replaces the whole visible area with `color` (no blending).
     pub fn clear(&mut self, color: Color) {
         let clip = self.clip;
@@ -638,6 +660,21 @@ mod tests {
 
     fn count(s: &Surface, color: Color) -> usize {
         s.pixels().iter().filter(|&&p| p == color.0).count()
+    }
+
+    #[test]
+    fn fill_mask_clips_and_composites_coverage() {
+        let mut s = Surface::filled(10, 10, Color::BLACK);
+        let mask = [255u8, 255, 255, 255, 255, 255, 255, 255, 255];
+        s.canvas().fill_mask(Rect::new(8, 8, 3, 3), &mask, RED);
+        // Only the four pixels inside the surface are written.
+        assert_eq!(count(&s, RED), 4);
+        let mut half = Surface::filled(2, 1, Color::BLACK);
+        half.canvas().fill_mask(Rect::new(0, 0, 2, 1), &[0, 128], RED);
+        assert_eq!(half.get(0, 0), Some(Color::BLACK.0));
+        let blended = half.get(1, 0).expect("pixel");
+        let red = (blended >> 16) as u8;
+        assert!((100..=155).contains(&red), "coverage blend red={red}");
     }
 
     #[test]

@@ -458,7 +458,7 @@ pub struct Style {
 }
 
 impl Style {
-    fn root() -> Style {
+    pub(crate) fn root() -> Style {
         Style {
             vars: Rc::new(Vec::new()),
             display: Display::Inline,

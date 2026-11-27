@@ -68,6 +68,11 @@ pub enum Item {
         rect: Rect,
         node: usize,
     },
+    /// An inline SVG icon, flattened at layout time.
+    Svg {
+        rect: Rect,
+        drawing: super::svg::Drawing,
+    },
     /// An isolated stacking layer. Opacity applies to the composited layer,
     /// not to each child separately, and `transform` moves every painted pixel.
     Group {
@@ -358,7 +363,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn is_replaced(&self, node: usize) -> bool {
-        matches!(self.doc.tag(node), Some("img" | "input" | "button" | "select" | "textarea"))
+        matches!(self.doc.tag(node), Some("img" | "input" | "button" | "select" | "textarea" | "svg"))
     }
 
     // ------------------------------------------------------------ box model
@@ -763,7 +768,7 @@ impl<'a> Ctx<'a> {
                         toks.push(Tok::Break);
                         return;
                     }
-                    "img" | "input" | "button" | "select" | "textarea" => {
+                    "img" | "input" | "button" | "select" | "textarea" | "svg" => {
                         if tag == "input" && matches!(doc.attr(node, "type"), Some("hidden")) {
                             return;
                         }
@@ -866,6 +871,23 @@ impl<'a> Ctx<'a> {
                 let cols = attr_px("cols").unwrap_or(30).clamp(5, 120);
                 let rows = attr_px("rows").unwrap_or(4).clamp(1, 40);
                 (css(style.width).unwrap_or(cols * 8 + 10), css(style.height).unwrap_or(rows * 17 + 10))
+            }
+            Some("svg") => {
+                // Presentation attributes are the size here; a CSS width or
+                // height wins as usual. Without either, use the viewBox size,
+                // then the SVG default 300x150.
+                let view = doc.attr(node, "viewbox").and_then(|value| {
+                    let mut parts = value.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|part| part.parse::<f32>().ok());
+                    Some((parts.next()?, parts.next()?, parts.nth(0)?, parts.next()?))
+                });
+                let native = view.map_or((300, 150), |(_, _, w, h)| (w.max(1.0) as i32, h.max(1.0) as i32));
+                let (aw, ah) = (attr_px("width"), attr_px("height"));
+                match (css(style.width), css(style.height)) {
+                    (Some(w), Some(h)) => (w.max(1), h.max(1)),
+                    (Some(w), None) => (w.max(1), (w as f32 * native.1 as f32 / native.0.max(1) as f32 + 0.5).max(1.0) as i32),
+                    (None, Some(h)) => ((h as f32 * native.0 as f32 / native.1.max(1) as f32 + 0.5).max(1.0) as i32, h.max(1)),
+                    (None, None) => (aw.unwrap_or(native.0).max(1), ah.unwrap_or(native.1).max(1)),
+                }
             }
             _ => (0, 0),
         }
@@ -1025,12 +1047,20 @@ impl<'a> Ctx<'a> {
                             let alt = String::from(cx_ctx.doc.attr(node, "alt").unwrap_or(""));
                             let src = String::from(cx_ctx.doc.attr(node, "src").unwrap_or(""));
                             cx_ctx.push(Item::Image { rect: Rect::new(px, top, aw, ah), src, alt });
+                        } else if cx_ctx.doc.tag(node) == Some("svg") {
+                            let drawing = super::svg::drawing(cx_ctx.doc, node, styles);
+                            if !drawing.shapes.is_empty() {
+                                cx_ctx.push(Item::Svg { rect: Rect::new(px, top, aw, ah), drawing });
+                            }
                         } else {
                             cx_ctx.push(Item::Field { rect: Rect::new(px, top, aw, ah), node });
                         }
                         if let Some(l) = link {
                             let href = cx_ctx.hrefs[l].clone();
                             cx_ctx.out.links.push(Link { rect: Rect::new(px, top, aw, ah), href });
+                        }
+                        if let Some(name) = cx_ctx.doc.attr(node, "data-probe") {
+                            cx_ctx.out.probes.push((String::from(name), Rect::new(px, top, aw, ah)));
                         }
                     }
                     Tok::Break => {}
@@ -1113,7 +1143,7 @@ impl<'a> Ctx<'a> {
                 if style.display == Display::None {
                     return 0;
                 }
-                if matches!(tag.as_str(), "img" | "input" | "button" | "select" | "textarea") {
+                if matches!(tag.as_str(), "img" | "input" | "button" | "select" | "textarea" | "svg") {
                     return self.atom_size(node).0;
                 }
                 let extras = round(style.padding[1] + style.padding[3] + style.border_w[1] + style.border_w[3]);
@@ -1129,7 +1159,7 @@ impl<'a> Ctx<'a> {
                     let cs = &self.styles[child];
                     let block = matches!(doc.nodes[child].kind, NodeKind::Element { .. })
                         && !matches!(cs.display, Display::Inline | Display::InlineBlock | Display::None)
-                        && !matches!(doc.tag(child), Some("img" | "input" | "button" | "select" | "textarea"));
+                        && !matches!(doc.tag(child), Some("img" | "input" | "button" | "select" | "textarea" | "svg"));
                     let margins = round(cs.margin[1] + cs.margin[3]);
                     if block {
                         best = best.max(inline_sum);
@@ -1557,9 +1587,12 @@ fn resolve_height(len: Len) -> Option<i32> {
 
 fn shift_item(item: &mut Item, dx: i32, dy: i32) {
     match item {
-        Item::Rect { rect, .. } | Item::Frame { rect, .. } | Item::Shadow { rect, .. } | Item::Image { rect, .. } | Item::Field { rect, .. } => {
-            *rect = rect.translate(dx, dy)
-        }
+        Item::Rect { rect, .. }
+        | Item::Frame { rect, .. }
+        | Item::Shadow { rect, .. }
+        | Item::Image { rect, .. }
+        | Item::Field { rect, .. }
+        | Item::Svg { rect, .. } => *rect = rect.translate(dx, dy),
         Item::Text { x, y, .. } => {
             *x += dx;
             *y += dy;
@@ -1582,6 +1615,7 @@ fn item_bounds(item: &Item) -> Rect {
         | Item::Frame { rect, .. }
         | Item::Image { rect, .. }
         | Item::Field { rect, .. }
+        | Item::Svg { rect, .. }
         | Item::Group { visual: rect, .. } => *rect,
         Item::Shadow { rect, dx, dy, blur, spread, .. } => Rect::new(
             rect.x + dx - spread - blur,

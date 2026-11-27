@@ -1,6 +1,6 @@
 # Tiger Browser compatibility matrix
 
-Last updated: 27 November 2026 (Phase 53). This matrix records what was actually
+Last updated: 27 November 2026 (Phase 54). This matrix records what was actually
 observed in a TigerOS guest, not what the engine is expected to support. The
 status vocabulary is defined in [README.md](README.md#status-vocabulary).
 Everything here is Tiger Browser's own engine; it is **not Firefox, Gecko,
@@ -10,7 +10,7 @@ Chromium or WebKit**, and no host browser or screenshot forwarding is involved.
 
 | Site / URL | Transport | What ran | Result | Verdict |
 | --- | --- | --- | --- | --- |
-| `kerncode.art` | HTTP | Full page gate in run 27: load, external stylesheet, settle, screenshot, pointer hover | 2,174 nodes, 711 initial items, **421 settled items at height 10,137 px** (first `style_ms=97 layout_ms=16`, then 4/12). `clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; the H1 box is `(32,207,800,64)` and paints **7,288 pixels within 12 of the three gradient stops** (36 / 3,567 / 3,685), 13,810 non-background pixels. A real pointer hover on a nav link starts a 150 ms transition and logs `transitions settled applied=5` | **PARTIAL**: the styled page and its hero render at the clamped size; JavaScript, web fonts and SVG icons are missing |
+| `kerncode.art` | HTTP | Full page gate in run 29: load, external stylesheet, settle, screenshot, pointer hover | 2,174 nodes, **733 initial items / 21 links / height 8,939**, **425 settled items at height 10,137 px** (`style_ms=38 layout_ms=11`). `clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; the H1 box is `(32,207,800,64)` and paints **7,541 pixels within 12 of the three gradient stops** (36 / 3,440 / 4,065; the gradient is animated, so counts vary by frame), 13,810 non-background pixels. A real pointer hover on a nav link starts a 150 ms transition and logs `transitions settled applied=5`. The inline GitHub mark in the *Star on GitHub* button and the download glyph now paint (92 light pixels in the 40x34 GitHub-mark region) | **PARTIAL**: the styled page and its hero render at the clamped size, and inline SVG icons paint; JavaScript and web fonts are still missing |
 | `kerncode.art` | HTTPS | Certificate validation, no bypass | Refused with `the site's certificate is not valid for this address` (the GitHub Pages certificate does not cover the name); no request is sent | **REFUSED CORRECTLY**: a security result, not a render |
 | `en.wikipedia.org/wiki/Web_browser` | HTTPS | Last recorded in the Phase 46 perf run (`TIGER_BROWSER_PERF=1`); **not re-run in Phase 52** | Median 4.98 s from navigation typing to first render against the supplied 7.44 s baseline. The article renders without JavaScript | **LAST RECORDED, NOT RE-RUN** |
 | `github.com` | HTTPS | Last recorded in the Phase 46 perf run; **not re-run in Phase 52** | Median 5.06 s to first render against the supplied 20.72 s baseline. Static chrome renders; scripted interactions do not exist | **LAST RECORDED, NOT RE-RUN** |
@@ -22,7 +22,7 @@ Chromium or WebKit**, and no host browser or screenshot forwarding is involved.
 The gate also loads local fixtures through QEMU user networking; those are not
 internet sites and are listed below as standards evidence.
 
-## Web-platform features exercised in Phase 52
+## Web-platform features exercised in Phases 52–54
 
 | Feature | Status | Evidence |
 | --- | --- | --- |
@@ -39,25 +39,27 @@ internet sites and are listed below as standards evidence.
 | Keyframe animations and `:nth-child` | WORKING (subset) | `/anim.html`, 6 checks; see Phase 51 records |
 | Layout: flex wrap, grid, positioned boxes, transforms | WORKING (subset) | `/advanced.html`; no floats, `position:sticky` or 3D transforms |
 | Length math: `calc()`, `clamp()`, `min()`, `max()` | WORKING (subset) | kerncode's `font-size: clamp(2.5rem,6vw,4rem)` resolves to 58.08 px and a 64 px box (fallback gone); host tests cover nested functions, px/em/rem/%/vw units, negatives and clamping order, and reject invalid expressions. A mixed px/percentage argument list inside `min`/`max` compares at the viewport width |
-| JavaScript / DOM / events | NOT IMPLEMENTED | Scripts are ignored |
-| Web fonts, SVG, JPEG/GIF/WebP | NOT IMPLEMENTED | Inter and JetBrains Mono only; PNG only |
+| Inline SVG (`<svg>`, path, basic shapes, fill/stroke, transforms) | WORKING for the static-shape subset | `/svg.html` geometry, stroke, circle/rect and polygon checks; live kerncode GitHub mark and download glyph. No SVG text, CSS, gradients, `<use>`, filters, clipping or animation; external `.svg` files are not loaded |
+| JavaScript / DOM / events | NOT IMPLEMENTED | Scripts are ignored; the guest-verified SpiderMonkey shell is not embedded |
+| Web fonts, JPEG/GIF/WebP | NOT IMPLEMENTED | Inter and JetBrains Mono only; PNG raster only |
 | HTML5 media, MSE, Web Audio | NOT IMPLEMENTED | — |
 | Canvas 2D, WebGL, WebGL2, WebGPU | NOT IMPLEMENTED | — |
 | Cookies, HTTP cache, HTTP/1.1, gzip/deflate, verified TLS | WORKING | Earlier phases; TLS 1.2/1.3 with certificate and hostname checks |
 | HTTP/2, Brotli, service workers, IndexedDB, localStorage | NOT IMPLEMENTED | — |
 
-## Fixtures run by `cargo xtask browser --tcg --mem 1024` (run 26)
+## Fixtures run by `cargo xtask browser --tcg --mem 1024` (run 29)
 
 | Fixture | Result |
 | --- | --- |
+| `/svg.html` | PASS, 4 checks: 40x40 check path, 40x40 circle/rect and 80x40 polygon geometry from attributes and viewBox; red stroke coverage at the vertex and no stroke in the corner; blue fill and white cut-out inside the disc with no blue outside the viewBox; green polygon centre with no green outside |
 | `/motion.html` | PASS, 13 checks: base styles, measured midpoint width and colour, painted midpoint, settled colour and frame stop, idle no-frame window, reversal, clicked `:focus` + `:focus-visible`, held pointer press applying `:active` with a measured midpoint, release clearing to the base state, idle after release, Space-held keyboard activation and key-release clearing |
 | `/anim.html` | PASS, 6 checks (Phase 51): animated width with and without delay, opacity, translation, colour, `:nth-child` stagger, settle line |
 | `/advanced.html` | PASS: flex wrapping, positioned boxes, rotation, translate/scale, gradients, radius, shadow, opacity, z-index |
 | `/vars.html` | PASS: `:root` inheritance, nested inheritance, fallback, cycle/`initial`, var-driven gradient/radius/shadow/z-index |
 
-The whole run is **110 checks, 0 failed, exit 0**, over two boots. Raw evidence:
-`build/browser53.log` and
-`build/validation/debug-tcg-1024m-browser-disk128m-run27/`.
+The whole run is **115 checks, 0 failed, exit 0**, over two boots. Raw evidence:
+`build/browser56.log` and
+`build/validation/debug-tcg-1024m-browser-disk128m-run29/`.
 
 ## Reproduce
 
@@ -73,9 +75,11 @@ cargo xtask bootlimit --tcg
 * YouTube, ChatGPT, github.com's interactive features, itch.io games and
   BrowserBench/WebGL samples do **not** work. The engine has no JavaScript,
   media, canvas or WebGL; no result for them is implied by the kerncode rows.
-* The kerncode page is not pixel-comparable with Firefox. Missing web fonts,
-  SVG and JavaScript change its typography and remove scripted reveals, and a
-  mixed px/percentage `min`/`max`/`clamp` list compares at the viewport width.
+* The kerncode page is not pixel-comparable with Firefox. Missing web fonts
+  and JavaScript change its typography and remove scripted reveals, inline SVG
+  is limited to static shapes (no SVG text, CSS, gradients, filters or `<use>`),
+  and a mixed px/percentage `min`/`max`/`clamp` list compares at the viewport
+  width.
 * `kerncode.art` over HTTPS is refused because of its certificate name. That is
   correct validation behaviour, and no bypass exists.
 * Only QEMU/TCG was used. No physical hardware and no GPU acceleration were

@@ -300,3 +300,23 @@ intermediate frame rebuilds the display list and runs layout. The motion page's
 cascade is trivial, so its frame cost is not representative of the live site.
 No Firefox comparison was made on the same hardware, and CPU/RSS were not
 sampled.
+
+### Phase 54: inline SVG cost (27 November 2026)
+
+Inline SVG is parsed into shapes during HTML parsing and flattened into polygons
+when the owner lays out; the rasteriser then builds one coverage mask and calls
+`Canvas::fill_mask`. On `kerncode.art`, the page now reports **733 initial items
+and 21 links** (Phase 53: 711 and 15), and the settled layout is **425 items /
+height 10,137** (Phase 53: 421 / 10,137). The four extra settled items are the
+SVG atoms that previously collapsed; the page height is unchanged. The first
+settle in run 29 was `style_ms=38 layout_ms=11`; Phase 53 recorded 97/16, but
+that sample included the site's animation frame and TCG timing varies, so this
+is **not** a claimed speedup or a like-for-like comparison.
+
+There is no new per-frame clock: a static SVG is rasterised as part of ordinary
+painting and the browser does not start an animation loop for it. The kerncode
+hero's gradient is animated, so the stop-pixel counts vary between screenshots
+(run 29: 7,541 pixels within 12 of the three stops; 13,810 non-background pixels
+in the unchanged 800x64 box). The SVG rasteriser and `fill_mask` were not
+profiled separately, and there is no Firefox or hardware comparison. A JS
+engine is not embedded, so no JavaScript performance is claimed.

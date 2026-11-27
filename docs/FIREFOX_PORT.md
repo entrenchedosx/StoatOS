@@ -276,3 +276,59 @@ This evidence does not identify the exact TCP/TLS/HTTP cause of the missing
 response; it does establish that the custom browser cannot currently reach the
 YouTube document at all, so no custom-engine JavaScript or CSS work could make
 YouTube function.
+
+## Phase 54 update (27 November 2026): the SpiderMonkey embedding boundary
+
+The genuine SpiderMonkey shell remains the only executable JavaScript engine in
+TigerOS, but it is not in the Ring 3 browser. The measured blocker is now
+concrete rather than an estimate:
+
+| Quantity | Measured value |
+| --- | --- |
+| Shell binary | `build/ext/gecko-build/dist/bin/js`: 18,312,192 bytes, static x86-64 ELF, stripped, base `0x400000` |
+| Shell compressed | 6,809,688 bytes with `gzip -9` (6.49 MiB) |
+| Product initramfs | 2,856 KiB packed (browser ELF 1,136 KiB packed) |
+| Product boot payload | 5,925 KiB of a 9,216 KiB limit for a 128 MiB guest |
+| Free payload headroom | **3,291 KiB** (3.21 MiB) |
+
+Even the best-case deflate member of the initramfs cannot carry a 6.49 MiB
+engine into the 3.21 MiB headroom. Raising the product payload limit again would
+break the measured 128 MiB boot contract, so it is not the solution.
+
+### Staged plan for genuine execution
+
+1. **On-disk helper package, no initramfs growth.** Install the verified shell as
+a package under `/home` (the same COW filesystem that already persists the
+profile), then launch it from the browser with `SPAWNV` and the existing pipe
+descriptors. Package signatures and per-app capabilities do not exist yet and
+are a prerequisite for treating a downloaded engine as trusted system code.
+2. **Script execution and a protocol.** Execute inline and external scripts in
+the helper, return `console` output and exceptions, and define a bounded
+request/response protocol for the document. This proves genuine execution
+before any DOM facade is attempted.
+3. **DOM and events.** Expose `document`, `window`, elements and nodes, with
+`querySelector`/`querySelectorAll`/`getElementById`, creation, removal,
+attributes, `classList`, `style`, listeners and keyboard/mouse/form events.
+Every mutation must return a layout invalidation to the browser; a static
+snapshot is not acceptable. Timers, `requestAnimationFrame`, promises and
+modules follow the same event loop.
+4. **Measure, then shrink if needed.** Build a reduced interpreter-only shell
+(no JIT, minimal Intl) and record its compressed size. If it fits the product
+payload, that is an alternative; if not, the on-disk helper is the only path
+that preserves the 128 MiB boot contract.
+
+This is a plan, not an implementation: no script is executed in the browser
+today, and no DOM binding exists. The custom engine still paints inline SVG
+shapes (Phase 54) but has no JavaScript.
+
+### Why a full Gecko port is still not startable
+
+The pinned `5836a062` checkout is still sparse: `dom/`, `layout/`, `gfx/` and
+`browser/` contain only `moz.build` files, and the existing objdir was
+configured with `MOZ_BUILD_APP=js`. A real Gecko browser needs those trees plus
+widget, Necko, font, media and platform adapters and a `libxul`-scale link; the
+18.3 MB SpiderMonkey shell is already larger than the entire free boot payload.
+Porting the engine therefore remains a separate, larger programme. The
+immediate actionable path is the native browser plus the on-disk SpiderMonkey
+helper above, with Gecko requirements tracked in
+[FIREFOX_REQUIREMENTS.md](FIREFOX_REQUIREMENTS.md).

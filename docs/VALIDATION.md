@@ -2515,3 +2515,35 @@ Not supported or not measured: JavaScript/DOM, web fonts, SVG, JPEG/GIF/WebP, me
 `:active` on link activation (links navigate on pointer-down). YouTube, ChatGPT, itch.io games and
 BrowserBench/WebGL samples were not run in the guest this phase. CPU/RSS sampling and real hardware were not used.
 The live site's HTTPS failure is a certificate-name failure, not a render result.
+
+## Phase 54 inline SVG icons and the JavaScript size boundary (27 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable disk, 1280x800 display. This phase adds a native
+inline-SVG parser and rasteriser to the Ring 3 browser; it does not fake script execution. Certificate handling
+was not changed.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Gfx host suite | **109/109** | `cargo test -p tiger-gfx --lib --offline`; `build/host54-gfx.log`, exit 0. The new `fill_mask` test checks clipping and 50% coverage compositing |
+| Engine host suite | **137/137** | `cargo test -p tiger-client-apps --lib --offline`; `build/host54-client.log`, exit 0. Seven new SVG tests cover viewBox scaling/centring, path and arc flattening, inside/outside fill coverage, `currentColor` and a stroked path, inline attribute sizing and malformed input |
+| Guest browser acceptance | **115 checks, 0 failed, exit 0**, two boots | `cargo xtask browser --tcg --mem 1024`; `build/browser56.log`, run 29 (`build/validation/debug-tcg-1024m-browser-disk128m-run29`) |
+| `/svg.html` geometry | **PASS** | `check=(40,0,40,40) disc=(40,50,40,40) tri=(40,100,80,40)`. The 24-unit viewBox is scaled into the declared 40x40 and 80x40 boxes; CSS `svg{display:block}` and attribute width/height both reach layout |
+| SVG stroke | **PASS** | Red `#e53935` coverage at the check path's lower vertex `(17,30)` and no red at `(5,5)`; the stroke is 3 units wide, scaled with the viewBox, and anti-aliased |
+| SVG fills | **PASS** | Blue `#1e88e5` at `(30,20)`, white `#ffffff` at `(20,20)` (the rect cut-out), no blue at `(3,3)`; green `#43a047` at the polygon centre `(40,35)` and no green at `(2,2)`. This proves fills and clipping, not just placeholder boxes |
+| First fixture attempt | **TEST BUG, FIXED** | Run 28 failed only the two fill checks because the fixture's self-closing attributes were unquoted (`fill=#1e88e5/>`). The HTML tokenizer correctly includes the `/` in an unquoted value, so the parser saw an invalid colour. Quoting the values fixed the fixture; the renderer was not changed to accept malformed attributes |
+| `kerncode.art` HTTP layout | **733 initial items / 21 links / height 8,939**, **425 settled / height 10,137** | `browser: loaded http://kerncode.art/ title="Kern Programming Language" nodes=2174 items=733 links=21 height=8939`; `settle css_ms=0 style_ms=38 layout_ms=11 items=425 height=10137 pending=0` |
+| `kerncode.art` H1 | **PASS** | `heading=(32,207,800,64) font=58.08px`; framebuffer counts within 12 of `[#58a6ff, #79c0ff, #a5d6ff]` are `[36, 3440, 4065]`, total **7,541**; 13,810 of 51,200 box pixels are non-background. The gradient is animated, so stop counts differ slightly between runs |
+| `kerncode.art` SVG icons | **PASS** | The GitHub mark in the Star on GitHub button and the black download glyph on the blue button are visible in `b12b-kerncode-http.png`; 92 light pixels lie in the 40x34 GitHub-mark region. These icons were absent from the Phase 53 screenshot |
+| `kerncode.art` HTTPS | **REFUSED, as required** | `browser: failed https://kerncode.art/: the site's certificate is not valid for this address`; no bypass or exception was added |
+| SpiderMonkey regression | **26/26, 0 failed** | `cargo xtask js --tcg --mem 1024`; `build/js54.log`, `done=true`, `exit0=true`. The shell is still a separate large-payload test image |
+| 128 MiB boot limit | **7/7** | `cargo xtask bootlimit --tcg`; `build/bootlimit54.log`. The padded **2856 KiB** module starts at 128 MiB, the damaged-member image carrying the real module reaches the desktop, and the 7600 KiB control still stops in Limine |
+| Boot budget | **2856 KiB**, measured from the artifact | Boot ELF 3,069 KiB, initramfs 2,856 KiB, payload 5,925 KiB, 128 MiB limit 9,216 KiB. `MODULE_BUDGET_KIB` is 2856 with zero headroom |
+| JavaScript engine size | **DOES NOT FIT** | `build/ext/gecko-build/dist/bin/js` is **18,312,192 bytes** (static, stripped) and **6,809,688 bytes** with `gzip -9` (6.49 MiB). Free boot-payload space is `9216 - 5925 = 3,291 KiB` (3.21 MiB), so embedding it in the initramfs is impossible without breaking the 128 MiB product boot |
+| Embedding plan | **RECORDED, NOT IMPLEMENTED** | Install a signed JS runtime as an on-disk package under `/home`, launch it with `SPAWNV` and communicate over pipes with a serialized DOM/event protocol. Package signatures and the protocol do not exist yet; a reduced interpreter-only build is the alternative to measure. The browser still ignores `<script>` and does not claim JavaScript support |
+
+Not supported or not measured: JavaScript/DOM execution in the browser, web fonts, JPEG/GIF/WebP raster images,
+external SVG documents, SVG text/CSS/gradients/filters/`<use>`/animation, media, canvas/WebGL, HTTP/2, `@property`,
+`position:sticky`, floats, independent per-corner radii, multiple/inset shadows, `color-mix()`, a real
+`:focus-visible` heuristic, and deferred px/percentage comparison inside `min`/`max`/`clamp`. The SVG rasteriser
+was not profiled separately; the gate counts items and pixels, not GPU or CPU time. YouTube, ChatGPT, itch.io
+games and BrowserBench/WebGL were not run. CPU/RSS sampling and real hardware were not used.

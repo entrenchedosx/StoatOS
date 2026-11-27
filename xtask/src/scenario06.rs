@@ -182,6 +182,27 @@ fn motion_page() -> String {
     )
 }
 
+/// Inline SVG icons, the shape kerncode's navigation and social links use.
+fn svg_page() -> String {
+    String::from(
+        "<html><head><title>SVG Icons</title><style>\
+         body{margin:0;padding-left:40px;background:#ffffff}\
+         svg{display:block;margin-bottom:10px}\
+         </style></head><body>\
+         <svg id=check data-probe=check viewBox=\"0 0 24 24\" width=40 height=40>\
+           <path d=\"M4 12 L10 18 L20 6\" fill=\"none\" stroke=\"#e53935\" stroke-width=\"3\"/>\
+         </svg>\
+         <svg id=disc data-probe=disc viewBox=\"0 0 24 24\" width=40 height=40>\
+           <circle cx=\"12\" cy=\"12\" r=\"8\" fill=\"#1e88e5\"/>\
+           <rect x=\"10\" y=\"6\" width=\"4\" height=\"12\" fill=\"#ffffff\"/>\
+         </svg>\
+         <svg id=tri data-probe=tri viewBox=\"0 0 100 50\" width=80 height=40>\
+           <polygon points=\"0,50 50,0 100,50\" fill=\"#43a047\"/>\
+         </svg>\
+         </body></html>",
+    )
+}
+
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
     if path == "/quadrants.png" {
         return (200, "image/png", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.png").to_vec());
@@ -220,6 +241,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         "/vars.html" => (200, "text/html", vec![], vars_page()),
         "/anim.html" => (200, "text/html", vec![], anim_page()),
         "/motion.html" => (200, "text/html", vec![], motion_page()),
+        "/svg.html" => (200, "text/html", vec![], svg_page()),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
             (200, "text/html", vec![], page("Search results", &format!("<h1>Results</h1><p>You searched for: {query}</p>")))
@@ -770,6 +792,50 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         vhit(vpink.0 + 5, vpink.1 + 15, [0xff, 0x00, 0xff], 10, 5)
             && vhit(vpink.0 - 15, vpink.1 + 15, [0x00, 0x00, 0xff], 10, 5),
         format!("vpink={vpink:?}"),
+    );
+
+    // 4d-2. Inline SVG icons: geometry from viewBox/attributes, anti-aliased
+    // fill and stroke pixels. The icons are ordinary page content, not images.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/svg.html"),
+        "title=\"SVG Icons\"",
+        "the inline SVG icon fixture loads",
+    )?;
+    let svg_shot = d.shot("b04l-svg-icons")?;
+    let slog = d.guest.log();
+    let sgeo = |name: &str| last_probe_from_log(&slog, mark, name).unwrap_or_else(|| panic!("missing SVG probe {name}"));
+    let (check_icon, disc, tri) = (sgeo("check"), sgeo("disc"), sgeo("tri"));
+    let shit = |x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+        let sx = (vx + x).max(0) as usize;
+        let sy = (vy + y).max(0) as usize;
+        let r = radius.max(1) as usize;
+        svg_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    d.report.check(
+        "an inline SVG takes its width/height attributes and viewBox geometry",
+        check_icon.2 == 40 && check_icon.3 == 40 && disc.2 == 40 && tri.2 == 80 && tri.3 == 40,
+        format!("check={check_icon:?} disc={disc:?} tri={tri:?}"),
+    );
+    d.report.check(
+        "a stroked SVG path paints its line with anti-aliased coverage",
+        shit(check_icon.0 + 17, check_icon.1 + 30, [0xe5, 0x39, 0x35], 30, 4)
+            && !shit(check_icon.0 + 5, check_icon.1 + 5, [0xe5, 0x39, 0x35], 20, 2),
+        format!("check={check_icon:?}"),
+    );
+    d.report.check(
+        "SVG circle and rect fills paint inside the viewBox, not outside it",
+        shit(disc.0 + 30, disc.1 + 20, [0x1e, 0x88, 0xe5], 12, 3)
+            && shit(disc.0 + 20, disc.1 + 20, [0xff, 0xff, 0xff], 12, 2)
+            && !shit(disc.0 + 3, disc.1 + 3, [0x1e, 0x88, 0xe5], 20, 2),
+        format!("disc={disc:?}"),
+    );
+    d.report.check(
+        "an SVG polygon fill follows its points and centre",
+        shit(tri.0 + 40, tri.1 + 35, [0x43, 0xa0, 0x47], 12, 3)
+            && !shit(tri.0 + 2, tri.1 + 2, [0x43, 0xa0, 0x47], 20, 2),
+        format!("tri={tri:?}"),
     );
 
     // 4e. CSS keyframes: width, opacity, transform and colour animations run on

@@ -6,8 +6,8 @@ this repository. It runs as an isolated Ring 3 program (`/bin/tiger-browser.elf`
 has a desktop icon and a dock entry like the other applications, and starts with a double click.
 
 It is a real browser for simple, mostly static websites, over HTTP and verified HTTPS. It is **not** a modern
-web browser: there is no JavaScript, and only PNG images are decoded, so most of today's internet will not look right
-in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
+web browser: there is no JavaScript, only PNG raster images are decoded, and inline SVG is limited to static shapes,
+so most of today's internet will not look right in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
 
 > **Related claims — keep these separate.** This page owns the Tiger Browser (own engine).
 > [BROWSER_PORT.md](BROWSER_PORT.md) owns the **BLOCKED** Chromium port and its runtime prerequisites. Mozilla work is
@@ -26,14 +26,15 @@ in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full
 | In-memory HTTP cache (16 MiB, 4 MiB per entry): `Cache-Control: max-age` freshness, `ETag`/`Last-Modified` conditional revalidation, 304 handling, eviction; responses with cookies, `Set-Cookie`, `private`, `no-store` or a non-`Accept-Encoding` `Vary` are never cached | WORKING AND GUEST-VERIFIED: a warm navigation served seven hits with zero new requests |
 | HTML: tokenizer and tree builder for headings, paragraphs, lists, tables, links, forms, `<pre>`, entities, implied end tags | WORKING AND GUEST-VERIFIED |
 | Images: `<img src>` over HTTP, HTTPS and `file:`, fetched with the page's cookies and cache, bounded to 32 images, 2 at a time, 2,000,000 pixels and 16 MiB decoded per page; PNG 8-bit greyscale, RGB, palette, grey+alpha and RGBA with all five filters and `tRNS`; intrinsic size becomes the element's width/height, CSS size wins, nearest-neighbour scaling, per-pixel alpha | WORKING AND GUEST-VERIFIED: a 64x48 PNG loads through the guest network stack, decodes at 64x48 and all four coloured quadrants are visible in the screenshot |
+| Inline SVG: `<svg>` with `viewBox`, `preserveAspectRatio`, intrinsic width/height plus CSS width/height, `style="width:1em;height:1em"` and `currentColor`; `<g>`, `<path>` (M/L/H/V/C/S/Q/T/A/Z, relative and absolute), `<rect>` (including rounded corners), `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and `<polygon>`; `fill`, `stroke`, stroke width and butt/round linecaps, fill/stroke opacity, element opacity, transform lists, and anti-aliased 2x2 coverage rasterisation; `preserveAspectRatio` supports the default meet behaviour and `none`, not `slice` | WORKING AND GUEST-VERIFIED: `/svg.html` checks a 40x40 stroked check path, a 40x40 circle with a white rect cut-out, and an 80x40 polygon; on live `kerncode.art` the GitHub mark in the *Star on GitHub* button and the download glyph now paint. Not a complete SVG implementation: no `<text>`, `<use>`, `<defs>`, gradients, patterns, filters, `clipPath`/`mask`, CSS inside SVG, animation or external `.svg` documents |
 | CSS: external and inline stylesheets, selectors (type, class, id, attribute, `>`, `+`, descendant, `:first-child`, `:nth-child(an+b)`, `:nth-of-type`), cascade by specificity and order, inheritance, `em`/`rem`/`%`/`vw`, shorthands, `@media (min/max-width)`; custom properties (`--name`) on `:root`, elements and matching rules cascade and inherit like other inherited properties; `var()` substitutes into any supported value with comma fallbacks, nested `var()`, cycle detection and bounded depth/size; a cycle or unresolved reference without a fallback drops that declaration | WORKING AND GUEST-VERIFIED: the fixture asserts `:root` inheritance through nested elements, fallback, cycle/`initial` handling, and var-driven gradient, radius, shadow, colour and z-index in the framebuffer |
 | CSS animations: `@keyframes` (`from`, `to`, percentages and the `-webkit-` alias), the `animation` shorthand and its longhands (name, duration, delay, timing function including `cubic-bezier()` and `steps()`, iteration count including `infinite`, direction, fill mode and play state). Opacity, transforms, colours, lengths, margins, padding, border widths, radius, insets, gap and font size interpolate; other supported properties switch at the halfway point. Delays, `forwards`/`backwards`/`both` fills, `alternate`/`alternate-reverse`, fractional iterations and `var()` inside keyframes are honoured. Frames run on the browser's monotonic clock; a frame that only changes animated values reuses the cached cascade | WORKING AND GUEST-VERIFIED: `/anim.html` asserts grown widths with and without a delay, opacity raised from zero, a translated layer at its offset with an empty origin, an interpolated colour, and `:nth-child` stagger; the host suite pins the timeline at 0/50/100%, delay and fill states, easing, alternate iterations and partial keyframe lists. Infinite animations are host-tested and run on the live kerncode page |
 | Layout: block flow, margin collapsing between siblings, inline wrapping, alignment, `display: flex` (row/column, grow/shrink/basis, gap, justify, align, multi-line `flex-wrap` with `align-content`), `display: grid` (fixed, `fr`, `repeat`, `auto-fit` columns), tables, lists, inline-block | WORKING AND GUEST-VERIFIED. The advanced fixture asserts wrapped-line geometry (two 100 px boxes per line, second line at y=40) and every painted box; this is not a complete CSS implementation |
-| CSS value math: `calc()`, `min()`, `max()` and `clamp()` with nested functions, parentheses, unary signs, `+`/`-`/`*`/`/`, and px, em/rem, %, vw/vh/vmin/vmax, pt/pc/in/cm/mm/q/ex/ch units. Lengths are parsed through the same path as literals, including font-size, line-height, width/height, margins, padding, borders, gaps, insets, transforms and shadows; unitless numbers use the same evaluator for opacity, z-index and flex factors | WORKING AND GUEST-VERIFIED: kerncode's `font-size: clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the page's 968 px width (6vw), giving the H1 a **64 px** box with the 32 px fallback gone, and 7,288 pixels within 12 of its gradient stops. Host tests pin nested `min(max(...), calc(...))`, `calc(100% - 32px)` carried as px+percent into layout, negative results, `clamp()` returning its minimum when min > max, invalid type mixing and division by zero being rejected, and `calc()` numbers. A mixed px/percentage argument list inside `min`/`max`/`clamp` is compared at the viewport width, because a deferred comparison is not represented |
+| CSS value math: `calc()`, `min()`, `max()` and `clamp()` with nested functions, parentheses, unary signs, `+`/`-`/`*`/`/`, and px, em/rem, %, vw/vh/vmin/vmax, pt/pc/in/cm/mm/q/ex/ch units. Lengths are parsed through the same path as literals, including font-size, line-height, width/height, margins, padding, borders, gaps, insets, transforms and shadows; unitless numbers use the same evaluator for opacity, z-index and flex factors | WORKING AND GUEST-VERIFIED: kerncode's `font-size: clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the page's 968 px width (6vw), giving the H1 a **64 px** box with the 32 px fallback gone, and 7,541 pixels within 12 of its gradient stops in run 29 (the gradient is animated, so the per-stop counts vary between frames). Host tests pin nested `min(max(...), calc(...))`, `calc(100% - 32px)` carried as px+percent into layout, negative results, `clamp()` returning its minimum when min > max, invalid type mixing and division by zero being rejected, and `calc()` numbers. A mixed px/percentage argument list inside `min`/`max`/`clamp` is compared at the viewport width, because a deferred comparison is not represented |
 | Positioned layout and stacking: `position: relative/absolute/fixed`, `top/right/bottom/left`, `inset`, absolute containing blocks, viewport anchoring for fixed elements, `z-index` among positioned siblings | WORKING AND GUEST-VERIFIED: `pos=(40,80)`, `abs=(70,100)`, `rel=(55,90)`, the fixed box at the viewport's bottom-right, and the higher `z-index` box over its sibling. `position: sticky` is not implemented |
 | 2D transforms: `translate*`, `scale*`, `rotate`, `matrix`, `transform-origin`, composition order; compositing applies the whole matrix about the origin, including its translation | WORKING AND GUEST-VERIFIED: a 45-degree rotation paints all four rotated quadrants, and translate plus scale moves and enlarges the painted box; a host framebuffer test asserts that `translateX` moves pixels. No 3D transforms or `skew` |
 | CSS transitions and pointer state: the `transition` shorthand and its longhands (property, duration, delay, timing function), `all`, and interpolation of width, height, opacity, colour, background colour, transform, shadow, border and spacing values. `:hover` follows the deepest hit box and also matches ancestors; `:focus`/`:focus-visible` apply to real clicks on form fields and `tabindex` elements and to Tab; `:active` applies while the pointer is pressed on an element or its descendant and while Enter/Space is held on a focused `tabindex` element, and clears on release, pointer-leave, blur/navigation and tab switch. A rule whose `opacity:0` reveal loses the `animation` cascade to another declaration does not keep the hidden start state | WORKING AND GUEST-VERIFIED: `/motion.html` measures a 1200 ms width transition at **103.5 px after 652 ms** (60 → 140 px) with the painted midpoint `#83608b`, settles at `#1e88e5`, reverses to 60 px, and a clicked `tabindex` element reaches `:focus` width 120 px plus `:focus-visible` height 40 px. A real held press applies `:active` width 80 → 120 px at **100.0 px after 200 ms** (400 ms), paints `#8e24aa`, and clears to 80 px and `#ff9800` on release; Space held on the focused element repeats 120 px and clears to 80 px. `browser: transitions settled` proves the frame clock stops, and the 600 ms windows after settle log no frame requests. `:focus-visible` is still treated as `:focus` (no input-modality heuristic), and a link navigates on pointer-down, so its `:active` state is not observable |
-| Paint: linear gradients (`deg`, `to <side>`), radial gradients, `border-radius` clipping, one outer `box-shadow`, element `opacity`, grouped/transformed offscreen compositing; `background-clip:text`/`-webkit-background-clip:text` paints the gradient through glyph coverage (with `-webkit-text-fill-color:transparent`) instead of filling the box; `var()`-resolved values use these same paths and are pixel-identical to literal values in a host framebuffer comparison | WORKING AND GUEST-VERIFIED with framebuffer samples: gradient start/end, radial centre/corner, clipped corner, shadow body/soft edge, a 50% opacity element over white, the custom-property fixture, keyframe-animated width, opacity, translation and colour, and gradient glyph pixels on kerncode's H1 (**7,288 pixels within 12 of the three stops**; 13,810 non-background pixels in an 800x64 heading box painted by the nearest bundled face, 56 px, for the computed 58.08 px font). No multiple backgrounds, inset shadows, `filter`/`backdrop-filter` or `background-image` URLs |
+| Paint: linear gradients (`deg`, `to <side>`), radial gradients, `border-radius` clipping, one outer `box-shadow`, element `opacity`, grouped/transformed offscreen compositing; `background-clip:text`/`-webkit-background-clip:text` paints the gradient through glyph coverage (with `-webkit-text-fill-color:transparent`) instead of filling the box; `var()`-resolved values use these same paths and are pixel-identical to literal values in a host framebuffer comparison | WORKING AND GUEST-VERIFIED with framebuffer samples: gradient start/end, radial centre/corner, clipped corner, shadow body/soft edge, a 50% opacity element over white, the custom-property fixture, keyframe-animated width, opacity, translation and colour, and gradient glyph pixels on kerncode's H1 (**7,541 pixels within 12 of the three stops in run 29**; 13,810 non-background pixels in an 800x64 heading box painted by the nearest bundled face, 56 px, for the computed 58.08 px font). No multiple backgrounds, inset shadows, `filter`/`backdrop-filter` or `background-image` URLs |
 | Forms: text, password, checkbox, radio, select, textarea, buttons; GET and POST submission | GET WORKING AND GUEST-VERIFIED; POST IMPLEMENTED BUT UNTESTED in the guest |
 | Cookies: stored per host, sent back, deleted by `Max-Age=0`, saved to the profile | WORKING AND GUEST-VERIFIED |
 | Tabs: new, switch, close; each keeps its own page, history and scroll | WORKING AND GUEST-VERIFIED |
@@ -69,20 +70,22 @@ raw samples and remaining bottlenecks are in
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
 * CSS is still a subset. Custom properties, `var()`, keyframe animations, transitions, length math and
   `:hover`/`:focus`/`:active` styling now work for the declarations this engine supports, but there is no
-  `background-image`, no floats, `position: sticky`, pseudo-elements, `overflow` clipping, `<iframe>`, media,
-  canvas or SVG. `color-mix()` is not implemented, a mixed px/percentage `min`/`max`/`clamp` list compares at the
+  `background-image`, no floats, `position: sticky`, pseudo-elements, `overflow` clipping, `<iframe>`, media or
+  canvas. Inline SVG paints static shapes, but SVG text, CSS, gradients, `<use>`, filters, clipping and animation
+  are not implemented, and `.svg` files loaded through `<img>` are still placeholders. `color-mix()` is not implemented, a mixed px/percentage `min`/`max`/`clamp` list compares at the
   viewport width, and links navigate on pointer-down. Transforms are 2D affine only. A `border-radius` uses one radius per box (the
   largest of the parsed corners), not four independently shaped corners; `box-shadow` supports one outer shadow.
   There is no `@property`, no animation of custom properties and no CSS-wide keyword handling beyond `initial`,
   `unset` and `inherit`; a custom property is stored as a token string and resolved by `var()` at consumption.
   These gaps, plus the missing
   JavaScript and web fonts, are why `kerncode.art` is still not rendered like Firefox even though its stylesheet
-  now changes layout, paint and the hero's entrance animation.
+  now changes layout, paint and the hero's entrance animation, and its inline SVG icons paint.
 * No downloads, no printing, no history page UI, no settings page, no **persistent disk** cache, no proxies, no
   HTTP/2 or HTTP/3, no Brotli, no authentication prompts. The HTTP cache is in-memory only and is lost when the
   browser exits; it is not a substitute for a disk cache.
 * No JavaScript, so script execution, DOM events and a JavaScript-heavy page cannot be benchmarked or displayed.
-  PNG images are painted, but JPEG/GIF/WebP/SVG images remain labelled placeholders.
+  PNG images and inline SVG shapes are painted, but JPEG/GIF/WebP raster images and external SVG documents remain
+  labelled placeholders.
 * DNS is still a blocking kernel `RESOLVE` on a cache miss, and `send_all` can sleep while a full socket drains; the
   rest of the fetch path is non-blocking. TLS uses the portable RustCrypto provider, so a cold handshake costs
   hundreds of milliseconds under TCG.
@@ -169,7 +172,7 @@ evaluates the site's length math during the cascade; the steady state stays at
 
 The gradient H1 now paints at its clamped size. `font-size: clamp(2.5rem, 6vw, 4rem)`
 resolves to **58.08 px** at the 968 px page width, and the heading box is
-`(32,207,800,64)` — the 32 px fallback is gone. Inside it, 7,288 pixels lie
+`(32,207,800,64)` — the 32 px fallback is gone. Inside it, 7,541 pixels lie
 within 12 of the site's three stops (36, 3,567 and 3,685 respectively) and
 13,810 pixels are non-background, so the gradient is still clipped to glyphs
 rather than filling the box. The reveal conflict is resolved by the cascade rule
@@ -184,7 +187,7 @@ This is what makes `hero-title fade-in gradient-text` visible while the
 later `.gradient-text` animation runs.
 
 This is still not a correct modern render. The external `script.js`
-typing/reveal behaviour, SVG icons and web fonts are missing, and links navigate
+typing/reveal behaviour and web fonts are still missing; inline SVG icons now paint (Phase 54), and links navigate
 on pointer-down so their `:active` state cannot be observed. A mixed
 px/percentage argument list inside `min`/`max`/`clamp` is compared at the
 viewport width rather than deferred to the property's basis. The page is not
@@ -201,8 +204,9 @@ claimed to render like Firefox. Site-by-site results are kept in
   selector state (including `:active` on the ancestors of the pressed node), the losing-reveal cascade rule,
   multiple animation groups, transition shorthand/longhands and midpoint interpolation, CSS math functions (nested
   `calc`/`min`/`max`/`clamp`, units, clamping order and rejected invalid expressions), layout of paragraphs, flex,
-  grid, tables and lists, gradient glyph painting and PNG decoding
-  (filters, palette transparency, corrupt/truncated/oversized rejection).
+  grid, tables and lists, gradient glyph painting, the SVG parser/path flattener/rasteriser (viewBox scaling,
+  transforms, arc conversion, fills, strokes and clipping) and PNG decoding (filters, palette transparency,
+  corrupt/truncated/oversized rejection).
 * Guest acceptance, `cargo xtask browser --tcg`: boots TigerOS, double-clicks the desktop icon, drives the real
   keyboard and mouse, serves fixtures from the host through QEMU user networking, and checks the guest's own log,
   the requests the host server received and screenshots (kept under `build/validation/*browser*/screenshots`).
@@ -216,17 +220,22 @@ claimed to render like Firefox. Site-by-site results are kept in
   motion fixture (a measured mid-transition width and colour, the settled frame stop, an idle no-frame window,
   reversal, clicked `:focus`/`:focus-visible`, a held pointer press applying `:active` and clearing on release,
   keyboard activation and the idle state after release), and live probes for `kerncode.art` including its settled
-  layout, the clamped H1 geometry and gradient pixels, and a real nav hover transition. The current run is 110
-  checks, 0 failed.
+  layout, the clamped H1 geometry and gradient pixels, and a real nav hover transition. The SVG fixture checks
+  attribute sizing, stroke coverage, circle/rect fills and polygon geometry. The current run is 115 checks,
+  0 failed.
 
 The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 
 ## Next steps, in order of value
 
 1. (done) TLS with certificate validation. Next: HSTS, revocation, session resumption.
-2. (PNG done) JPEG/GIF/WebP/SVG decoding, CSS background images and `@import`.
+2. (PNG and inline SVG done) JPEG/GIF/WebP raster decoding, external SVG documents, CSS background images and
+   `@import`.
 3. A JavaScript engine and a DOM binding, with the same-origin and sandbox rules. A genuine SpiderMonkey shell
-   already runs in the guest (`cargo xtask js`); embedding it in this engine is the next major step.
+   already runs in the guest (`cargo xtask js`, 26/26 checks), but its static 18,312,192-byte binary (6.49 MiB
+   compressed) cannot fit the 3,291 KiB free in the 128 MiB boot payload. The concrete path is a separately
+   installed, on-disk JS helper launched over the existing `SPAWNV` process pipes, not another unconditional
+   initramfs increase; the sizing evidence and staged embedding plan are in [FIREFOX_PORT.md](FIREFOX_PORT.md).
 4. A real `:focus-visible` input-modality heuristic, `:active` on link activation (links navigate on
    pointer-down), floats and independent per-corner radii; a text-selection and find-in-page UI. (Flex wrapping,
    positioning, transforms, gradients, radius, shadow, opacity, CSS custom properties, keyframe animations,
