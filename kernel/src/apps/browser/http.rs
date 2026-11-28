@@ -82,6 +82,77 @@ impl Response {
     }
 }
 
+/// The framing of a response body. `Close` means the body ends when the peer
+/// closes the connection; `None` marks a response that cannot carry a body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framing {
+    ContentLength(usize),
+    Chunked,
+    Close,
+    None,
+}
+
+/// The response head, available before the body has finished arriving. The
+/// streaming fetch path parses this once and then emits body bytes as they are
+/// decoded, instead of buffering the whole response first.
+#[derive(Clone, Debug)]
+pub struct ResponseHead {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub version: (u8, u8),
+    /// Byte offset of the first body byte in the buffer that was parsed.
+    pub body_start: usize,
+}
+
+impl ResponseHead {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        header_of(&self.headers, name)
+    }
+
+    pub fn set_cookies(&self) -> impl Iterator<Item = &str> {
+        self.headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case("set-cookie")).map(|(_, value)| value.as_str())
+    }
+
+    pub fn framing(&self) -> Framing {
+        if self.status / 100 == 1 || self.status == 204 || self.status == 304 {
+            return Framing::None;
+        }
+        if self.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+            return Framing::Chunked;
+        }
+        if let Some(length) = self.header("content-length").and_then(|v| v.parse::<usize>().ok()) {
+            return Framing::ContentLength(length);
+        }
+        Framing::Close
+    }
+
+    /// Whether the connection may carry another request after this response.
+    pub fn keep_alive(&self) -> bool {
+        let connection = self.header("connection").map(|value| value.to_ascii_lowercase());
+        if connection.as_deref().is_some_and(|value| value.split(',').any(|token| token.trim() == "close")) {
+            return false;
+        }
+        !matches!(self.framing(), Framing::Close | Framing::None)
+            && (self.version >= (1, 1)
+                || connection.as_deref().is_some_and(|value| value.split(',').any(|token| token.trim() == "keep-alive")))
+    }
+}
+
+/// Parses only the response head. `Ok(None)` means the header block is not
+/// complete yet. The returned offset lets a streaming caller skip the head and
+/// decode body framing incrementally.
+pub fn parse_response_head(raw: &[u8]) -> Result<Option<ResponseHead>, &'static str> {
+    let Some(head_end) = find(raw, b"\r\n\r\n", 0) else {
+        return Ok(None);
+    };
+    if head_end > MAX_HEAD {
+        return Err("the response headers are too large");
+    }
+    let head = core::str::from_utf8(&raw[..head_end]).map_err(|_| "the response headers are not text")?;
+    let (status, version, headers) = parse_head(head).ok_or("the server did not answer with HTTP")?;
+    Ok(Some(ResponseHead { status, headers, version, body_start: head_end + 4 }))
+}
+
 /// Builds a request. `body` is `Some((content_type, bytes))` for POST.
 /// Conditional headers are only sent for GET requests.
 pub fn build_request(url: &Url, cookies: &str, body: Option<(&str, &[u8])>, validators: Validators<'_>) -> Vec<u8> {
@@ -108,6 +179,38 @@ pub fn build_request(url: &Url, cookies: &str, body: Option<(&str, &[u8])>, vali
     text.push_str("\r\n");
     let mut out = text.into_bytes();
     if let Some((_, bytes)) = body {
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+/// Builds a script-originated fetch/XHR request. Scripts ask for `identity` so
+/// the streaming decoder can deliver body bytes before the response ends; the
+/// page fetch path still negotiates compression for HTML and CSS.
+pub fn build_fetch_request(url: &Url, cookies: &str, method: &str, extra: &[(String, String)], body: Option<&[u8]>) -> Vec<u8> {
+    let method = if method.is_empty() { "GET" } else { method };
+    let mut text = format!(
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
+        url.path,
+        url.host_header()
+    );
+    if !cookies.is_empty() {
+        text.push_str(&format!("Cookie: {cookies}\r\n"));
+    }
+    for (name, value) in extra {
+        if header_value_ok(value) && !name.is_empty() && name.bytes().all(|b| b.is_ascii_graphic() && b != b':') {
+            text.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    if let Some(bytes) = body {
+        if !extra.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
+            text.push_str("Content-Type: application/x-www-form-urlencoded\r\n");
+        }
+        text.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
+    }
+    text.push_str("\r\n");
+    let mut out = text.into_bytes();
+    if let Some(bytes) = body {
         out.extend_from_slice(bytes);
     }
     out
@@ -445,10 +548,20 @@ pub fn cache_policy(response: &Response, request_had_cookies: bool) -> CachePoli
     CachePolicy { store: true, max_age_s: max_age, has_validator }
 }
 
+/// One stored cookie. `HttpOnly` cookies are sent on requests but are hidden
+/// from `document.cookie`, matching the browser security boundary scripts rely on.
+#[derive(Clone, Debug)]
+pub struct Cookie {
+    pub domain: String,
+    pub name: String,
+    pub value: String,
+    pub http_only: bool,
+}
+
 /// A cookie jar scoped by host (no path or expiry logic beyond deletion).
 #[derive(Clone, Debug, Default)]
 pub struct Cookies {
-    entries: Vec<(String, String, String)>,
+    entries: Vec<Cookie>,
 }
 
 impl Cookies {
@@ -462,6 +575,7 @@ impl Cookies {
         }
         let mut domain = String::from(host);
         let mut delete = false;
+        let mut http_only = false;
         for attribute in parts {
             let attribute = attribute.trim();
             let lower = attribute.to_ascii_lowercase();
@@ -473,35 +587,60 @@ impl Cookies {
                 }
             } else if lower.starts_with("max-age=") && lower[8..].trim().parse::<i64>().is_ok_and(|age| age <= 0) {
                 delete = true;
+            } else if lower == "httponly" {
+                http_only = true;
             }
         }
-        self.entries.retain(|(d, n, _)| !(d == &domain && n == name));
+        self.entries.retain(|cookie| !(cookie.domain == domain && cookie.name == name));
         if !delete && self.entries.len() < 256 {
-            self.entries.push((domain, String::from(name), String::from(value)));
+            self.entries.push(Cookie { domain, name: String::from(name), value: String::from(value), http_only });
         }
+    }
+
+    fn matches(cookie: &Cookie, host: &str) -> bool {
+        host == cookie.domain || host.ends_with(&format!(".{}", cookie.domain))
     }
 
     /// The `Cookie` header value for a request to `host`.
     pub fn header_for(&self, host: &str) -> String {
         let mut out = String::new();
-        for (domain, name, value) in &self.entries {
-            if host == domain || host.ends_with(&format!(".{domain}")) {
+        for cookie in &self.entries {
+            if Self::matches(cookie, host) {
                 if !out.is_empty() {
                     out.push_str("; ");
                 }
-                out.push_str(&format!("{name}={value}"));
+                out.push_str(&format!("{}={}", cookie.name, cookie.value));
             }
         }
         out
     }
 
-    pub fn entries(&self) -> &[(String, String, String)] {
+    /// The value `document.cookie` may expose: `HttpOnly` cookies are omitted.
+    pub fn script_header_for(&self, host: &str) -> String {
+        let mut out = String::new();
+        for cookie in &self.entries {
+            if !cookie.http_only && Self::matches(cookie, host) {
+                if !out.is_empty() {
+                    out.push_str("; ");
+                }
+                out.push_str(&format!("{}={}", cookie.name, cookie.value));
+            }
+        }
+        out
+    }
+
+    pub fn entries(&self) -> &[Cookie] {
         &self.entries
     }
 
     pub fn load(&mut self, domain: &str, name: &str, value: &str) {
         if self.entries.len() < 256 && cookie_name_ok(domain) && cookie_name_ok(name) && cookie_value_ok(value) {
-            self.entries.push((String::from(domain), String::from(name), String::from(value)));
+            self.entries.push(Cookie {
+                domain: String::from(domain),
+                name: String::from(name),
+                value: String::from(value),
+                http_only: false,
+            });
         }
     }
 }
@@ -589,6 +728,41 @@ mod tests {
         assert_eq!(jar.header_for("example.com"), "session=abc==");
         jar.load("example.com", "next", "1\r\nInjected: yes");
         assert_eq!(jar.entries().len(), 1);
+    }
+
+    #[test]
+    fn http_only_cookies_are_sent_but_hidden_from_scripts() {
+        let mut jar = Cookies::default();
+        jar.store("example.com", "secret=1; HttpOnly; Path=/");
+        jar.store("example.com", "visible=2; Path=/");
+        assert_eq!(jar.header_for("example.com"), "secret=1; visible=2");
+        assert_eq!(jar.script_header_for("example.com"), "visible=2");
+    }
+
+    #[test]
+    fn streaming_head_is_available_before_the_body_ends() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nX-Test: 1\r\n\r\nhello";
+        let head = parse_response_head(raw).expect("parse").expect("head");
+        assert_eq!((head.status, head.body_start, head.framing()), (200, 50, Framing::ContentLength(10)));
+        assert_eq!(head.header("x-test"), Some("1"));
+        assert!(parse_response_head(b"HTTP/1.1 200 OK\r\nX: y\r\n").expect("parse").is_none());
+        let chunked = parse_response_head(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n").expect("p").expect("h");
+        assert_eq!(chunked.framing(), Framing::Chunked);
+        let close = parse_response_head(b"HTTP/1.0 200 OK\r\n\r\npartial").expect("p").expect("h");
+        assert_eq!(close.framing(), Framing::Close);
+        let empty = parse_response_head(b"HTTP/1.1 204 No Content\r\n\r\n").expect("p").expect("h");
+        assert_eq!(empty.framing(), Framing::None);
+    }
+
+    #[test]
+    fn script_fetch_request_asks_for_identity_and_sends_a_body() {
+        let url = Url::parse("http://h:81/api?q=1").expect("url");
+        let get = String::from_utf8(build_fetch_request(&url, "a=b", "GET", &[], None)).expect("text");
+        assert!(get.starts_with("GET /api?q=1 HTTP/1.1\r\nHost: h:81\r\n"));
+        assert!(get.contains("Cookie: a=b\r\n") && get.contains("Accept-Encoding: identity"));
+        let post = build_fetch_request(&url, "", "POST", &[(String::from("X-Test"), String::from("1"))], Some(b"x=1"));
+        assert!(post.starts_with(b"POST /api?q=1"));
+        assert!(post.windows(3).any(|w| w == b"x=1") && String::from_utf8_lossy(&post).contains("X-Test: 1\r\n"));
     }
 
     #[test]

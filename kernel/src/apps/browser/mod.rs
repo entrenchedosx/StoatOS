@@ -31,7 +31,7 @@ use tiger_gfx::shape::Gradient as GfxGradient;
 use tiger_input::{Button, Key, PointerEvent, PointerKind};
 
 use self::html::Document;
-use self::http::{Cookies, Response};
+use self::http::{Cookies, Framing, Response, ResponseHead};
 use self::layout::{Fill, Item, Layout};
 use self::url::Url;
 use super::{App, AppCtx, AppEvent, AppKind, PaintCtx};
@@ -78,6 +78,11 @@ const MAX_IMAGE_CONNECTIONS: usize = 2;
 const MAX_IMAGES: usize = 32;
 /// Decoded image bytes held by one tab. The guest can boot with 128 MiB.
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Concurrent script fetch/XHR requests, and the total Web Storage quota per
+/// origin. Both are real limits enforced by the browser process.
+const MAX_JS_FETCHES: usize = 8;
+const MAX_STORAGE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_STORAGE_KEY: usize = 1024;
 
 #[derive(Clone, Debug, Default)]
 struct FieldState {
@@ -214,6 +219,93 @@ impl Fetch {
     }
 }
 
+/// A script-originated fetch or XHR. It owns its own connection and decodes
+/// the body incrementally, so a long response can reach the page before the
+/// server has finished writing it.
+struct JsFetch {
+    id: String,
+    kind: String,
+    url: Url,
+    method: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    conn: Option<Connection>,
+    sent: bool,
+    reused: bool,
+    retried: bool,
+    raw: Vec<u8>,
+    head: Option<ResponseHead>,
+    body_start: usize,
+    emitted: usize,
+    chunk_pos: usize,
+    gzip_body: Vec<u8>,
+    redirects: u8,
+    started_ms: u64,
+    sent_ms: u64,
+    first_byte_ms: u64,
+    /// Protocol lines waiting for the shell's stdin. They are collected while
+    /// polling so the fetch loop never holds a borrow of the tab's session.
+    out: Vec<String>,
+    done: bool,
+}
+
+impl JsFetch {
+    fn new(id: String, kind: String, url: Url, method: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, now_ms: u64) -> JsFetch {
+        JsFetch {
+            id,
+            kind,
+            url,
+            method,
+            headers,
+            body,
+            conn: None,
+            sent: false,
+            reused: false,
+            retried: false,
+            raw: Vec::new(),
+            head: None,
+            body_start: 0,
+            emitted: 0,
+            chunk_pos: 0,
+            gzip_body: Vec::new(),
+            redirects: 0,
+            started_ms: now_ms.max(1),
+            sent_ms: 0,
+            first_byte_ms: 0,
+            out: Vec::new(),
+            done: false,
+        }
+    }
+
+    fn key(&self) -> String {
+        format!("{}:{}:{}", self.url.scheme, self.url.host, self.url.port)
+    }
+
+    fn error(&mut self, message: &str) {
+        self.out.push(format!("X|{}|{}\n", self.id, hex_text(message)));
+        self.done = true;
+    }
+
+    fn chunk(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.out.push(format!("C|{}|{}\n", self.id, hex_bytes(bytes)));
+    }
+
+    fn end(&mut self) {
+        if !self.done {
+            self.out.push(format!("Z|{}\n", self.id));
+            self.done = true;
+        }
+    }
+}
+
+enum JsPoll {
+    Pending,
+    Done,
+}
+
 #[derive(Clone)]
 struct TransitionRun {
     from: css::Style,
@@ -291,6 +383,15 @@ struct Tab {
     /// uptime milliseconds. The browser only sends a clock tick when it is due.
     js_wake_ms: Option<u64>,
     js_nodes: BTreeMap<String, usize>,
+    /// Script fetch/XHR connections and their streaming output queue.
+    js_fetches: Vec<JsFetch>,
+    /// A rAF callback is pending; the browser keeps presenting frames.
+    js_raf_pending: bool,
+    /// Last compositor clock stamp that produced a frame command, so two
+    /// paints in the same millisecond do not run callbacks twice.
+    last_raf_frame_ms: u64,
+    /// sessionStorage belongs to the tab and survives reloads/navigations.
+    session_storage: BTreeMap<String, String>,
     fields: BTreeMap<usize, FieldState>,
     focus: Option<usize>,
     status: String,
@@ -344,6 +445,10 @@ impl Tab {
             js_started: false,
             js_wake_ms: None,
             js_nodes: BTreeMap::new(),
+            js_fetches: Vec::new(),
+            js_raf_pending: false,
+            last_raf_frame_ms: 0,
+            session_storage: BTreeMap::new(),
             fields: BTreeMap::new(),
             focus: None,
             status: String::new(),
@@ -389,6 +494,9 @@ impl Tab {
         self.js_started = false;
         self.js_wake_ms = None;
         self.js_nodes.clear();
+        self.js_fetches.clear();
+        self.js_raf_pending = false;
+        self.last_raf_frame_ms = 0;
     }
 
     fn relayout(&mut self, width: i32, height: i32) {
@@ -669,6 +777,9 @@ pub struct Browser {
     profile_dirty: bool,
     last_profile_save_ms: u64,
     last_progress_paint_ms: u64,
+    /// localStorage is host-owned and persisted in the profile.
+    storage: BTreeMap<String, BTreeMap<String, String>>,
+    storage_bytes: usize,
 }
 
 // -------------------------------------------------------------- built-in pages
@@ -736,6 +847,42 @@ fn clock_ms() -> u64 {
     crate::time::uptime_ms()
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit((byte & 0xf) as u32, 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn hex_text(text: &str) -> String {
+    hex_bytes(text.as_bytes())
+}
+
+fn unhex_text(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut at = 0;
+    while at + 1 < bytes.len() {
+        let hi = (bytes[at] as char).to_digit(16);
+        let lo = (bytes[at + 1] as char).to_digit(16);
+        match (hi, lo) {
+            (Some(hi), Some(lo)) => out.push((hi * 16 + lo) as u8),
+            _ => break,
+        }
+        at += 2;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 impl Browser {
     pub fn new(arg: Option<&str>) -> Browser {
         let mut browser = Browser {
@@ -760,6 +907,8 @@ impl Browser {
             profile_dirty: false,
             last_profile_save_ms: 0,
             last_progress_paint_ms: 0,
+            storage: BTreeMap::new(),
+            storage_bytes: 0,
         };
         browser.load_profile();
         let start = arg.filter(|a| !a.is_empty()).map_or_else(|| String::from("about:home"), String::from);
@@ -798,6 +947,16 @@ impl Browser {
                     self.visited.push((String::from(url), String::from(title.unwrap_or(""))))
                 }
                 (Some("C"), Some(domain), Some(name), Some(value)) => self.cookies.load(domain, name, value),
+                (Some("L"), Some(origin), Some(key), Some(value)) => {
+                    let (key, value) = (unhex_text(key), unhex_text(value));
+                    if !key.is_empty() && self.storage_bytes.saturating_add(key.len() + value.len()) <= MAX_STORAGE_BYTES {
+                        let entries = self.storage.entry(String::from(origin)).or_default();
+                        if !entries.contains_key(&key) {
+                            self.storage_bytes += key.len() + value.len();
+                            entries.insert(key, value);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -818,9 +977,17 @@ impl Browser {
         for (url, title) in self.visited.iter().rev().take(100).rev() {
             text.push_str(&format!("H\t{url}\t{}\n", title.replace(['\t', '\n'], " ")));
         }
-        for (domain, name, value) in self.cookies.entries() {
-            if !value.contains(['\t', '\n']) && !name.contains(['\t', '\n']) {
-                text.push_str(&format!("C\t{domain}\t{name}\t{value}\n"));
+        for cookie in self.cookies.entries() {
+            if !cookie.value.contains(['\t', '\n']) && !cookie.name.contains(['\t', '\n']) {
+                text.push_str(&format!("C\t{}\t{}\t{}\n", cookie.domain, cookie.name, cookie.value));
+            }
+        }
+        for (origin, entries) in &self.storage {
+            if origin.contains(['\t', '\n']) {
+                continue;
+            }
+            for (key, value) in entries {
+                text.push_str(&format!("L\t{origin}\t{}\t{}\n", hex_text(key), hex_text(value)));
             }
         }
         if crate::fs::with(|fs| fs.write_file(PROFILE_PATH, text.as_bytes())).is_err() {
@@ -1342,6 +1509,7 @@ impl Browser {
         let mut errors = 0usize;
         let mut done = false;
         let mut queries = Vec::new();
+        let mut replies: Vec<String> = Vec::new();
         for op in ops {
             match op {
                 js::Op::Log(text) => {
@@ -1447,6 +1615,43 @@ impl Browser {
                 js::Op::QueryRect(id) => queries.push(js::Op::QueryRect(id)),
                 js::Op::QueryViewport => queries.push(js::Op::QueryViewport),
                 js::Op::QueryScroll(y) => queries.push(js::Op::QueryScroll(y)),
+                js::Op::QueryStorage { kind, op, key, value } => {
+                    queries.push(js::Op::QueryStorage { kind, op, key, value });
+                }
+                js::Op::QueryCookie => queries.push(js::Op::QueryCookie),
+                js::Op::SetCookie(value) => queries.push(js::Op::SetCookie(value)),
+                js::Op::Raf(pending) => self.tabs[at].js_raf_pending = pending,
+                js::Op::Abort(id) => {
+                    // Dropping the connection aborts the request at the socket
+                    // level; no further head/chunk/end events can reach the page.
+                    self.tabs[at].js_fetches.retain(|fetch| fetch.id != id);
+                }
+                js::Op::Fetch { id, kind, method, url, headers, body } => {
+                    let base = self.tabs[at].url.clone();
+                    let parsed = base.as_ref().and_then(|base| base.join(&url)).or_else(|| Url::parse(&url));
+                    let Some(parsed) = parsed else {
+                        replies.push(format!("X|{id}|{}\n", hex_text("invalid URL")));
+                        continue;
+                    };
+                    let allowed = matches!(parsed.scheme.as_str(), "http" | "https")
+                        && base.as_ref().map_or(true, |from| Self::may_open(from, &parsed));
+                    if !allowed {
+                        replies.push(format!("X|{id}|{}\n", hex_text("the request URL is not allowed")));
+                        continue;
+                    }
+                    if self.tabs[at].js_fetches.len() >= MAX_JS_FETCHES {
+                        replies.push(format!("X|{id}|{}\n", hex_text("too many concurrent requests")));
+                        continue;
+                    }
+                    let mut extra = Vec::new();
+                    for line in headers.lines() {
+                        if let Some((name, value)) = line.split_once(':') {
+                            extra.push((String::from(name.trim()), String::from(value.trim())));
+                        }
+                    }
+                    let body = if method.eq_ignore_ascii_case("GET") || body.is_empty() { None } else { Some(body) };
+                    self.tabs[at].js_fetches.push(JsFetch::new(id, kind, parsed, method, extra, body, clock_ms()));
+                }
                 js::Op::Done => done = true,
             }
         }
@@ -1472,35 +1677,147 @@ impl Browser {
             let height = self.page_height();
             self.tabs[at].relayout_timed(width, height);
         }
+        for line in replies {
+            if let Some(session) = self.tabs[at].js.as_mut() {
+                session.send_raw(&line);
+            }
+        }
         for query in queries {
-            let reply = match query {
-                js::Op::QueryRect(id) => {
-                    let tab = &self.tabs[at];
-                    let rect = tab.js_nodes.get(&id).copied().and_then(|node| {
-                        tab.layout.hits.iter().rev().find(|(_, hit)| *hit == node).map(|(rect, _)| *rect)
-                    });
-                    let (x, y, w, h) = rect.map_or((0, 0, 0, 0), |r| (r.x, r.y, r.w, r.h));
-                    format!("R|{id}|{x}|{y}|{w}|{h}\n")
-                }
-                js::Op::QueryViewport => {
-                    let page_h = self.page_height();
-                    let tab = &self.tabs[at];
-                    format!("V|{}|{}|{}|{}\n", tab.scroll, page_h, self.page_width(), tab.layout.height)
-                }
-                js::Op::QueryScroll(y) => {
-                    let page_h = self.page_height();
-                    let tab = &mut self.tabs[at];
-                    let max = tab.max_scroll(page_h);
-                    tab.scroll = y.clamp(0, max);
-                    String::from("S|ok\n")
-                }
-                _ => continue,
-            };
+            let reply = self.answer_js_query(at, query);
+            if reply.is_empty() {
+                continue;
+            }
             if let Some(session) = self.tabs[at].js.as_mut() {
                 session.send_raw(&reply);
             }
         }
         crate::log::info!("browser", "js protocol logs={logs} errors={errors} dom_changed={changed} done={done}");
+    }
+
+    /// Answers one synchronous query while the shell is blocked in `readline`.
+    /// Storage and cookies live here, not in the shell, so a reload starts a new
+    /// process but reads the same persisted values.
+    fn answer_js_query(&mut self, at: usize, query: js::Op) -> String {
+        match query {
+            js::Op::QueryRect(id) => {
+                let tab = &self.tabs[at];
+                let rect = tab.js_nodes.get(&id).copied().and_then(|node| {
+                    tab.layout.hits.iter().rev().find(|(_, hit)| *hit == node).map(|(rect, _)| *rect)
+                });
+                let (x, y, w, h) = rect.map_or((0, 0, 0, 0), |r| (r.x, r.y, r.w, r.h));
+                format!("R|{id}|{x}|{y}|{w}|{h}\n")
+            }
+            js::Op::QueryViewport => {
+                let page_h = self.page_height();
+                let tab = &self.tabs[at];
+                format!("V|{}|{}|{}|{}\n", tab.scroll, page_h, self.page_width(), tab.layout.height)
+            }
+            js::Op::QueryScroll(y) => {
+                let page_h = self.page_height();
+                let tab = &mut self.tabs[at];
+                let max = tab.max_scroll(page_h);
+                tab.scroll = y.clamp(0, max);
+                String::from("S|ok\n")
+            }
+            js::Op::QueryStorage { kind, op, key, value } => {
+                let Some(origin) = self.tabs[at].url.as_ref().map(|url| format!("{}://{}", url.scheme, url.host_header())) else {
+                    return String::from("O|err|no document origin\n");
+                };
+                match kind.as_str() {
+                    "local" => {
+                        if op == "set" {
+                            if key.len() > MAX_STORAGE_KEY || value.len() > MAX_STORAGE_BYTES {
+                                return String::from("O|err|quota exceeded\n");
+                            }
+                            let old = self.storage.get(&origin).and_then(|entries| entries.get(&key)).map_or(0, |value| key.len() + value.len());
+                            let next = self.storage_bytes.saturating_sub(old).saturating_add(key.len() + value.len());
+                            if next > MAX_STORAGE_BYTES {
+                                return String::from("O|err|quota exceeded\n");
+                            }
+                            self.storage.entry(origin).or_default().insert(key, value);
+                            self.storage_bytes = next;
+                            self.profile_dirty = true;
+                            return String::from("O|ok\n");
+                        }
+                        let entries = self.storage.get(&origin);
+                        match op.as_str() {
+                            "get" => entries
+                                .and_then(|entries| entries.get(&key))
+                                .map_or_else(|| String::from("G|0\n"), |value| format!("G|1|{}\n", hex_text(value))),
+                            "length" => format!("O|{}\n", entries.map_or(0, |entries| entries.len())),
+                            "key" => entries
+                                .and_then(|entries| entries.keys().nth(key.parse().unwrap_or(usize::MAX)))
+                                .map_or_else(|| String::from("G|0\n"), |key| format!("G|1|{}\n", hex_text(key))),
+                            "remove" => {
+                                if let Some(entries) = self.storage.get_mut(&origin) {
+                                    if let Some(old) = entries.remove(&key) {
+                                        self.storage_bytes = self.storage_bytes.saturating_sub(key.len() + old.len());
+                                    }
+                                }
+                                self.profile_dirty = true;
+                                String::from("O|ok\n")
+                            }
+                            "clear" => {
+                                if let Some(entries) = self.storage.get_mut(&origin) {
+                                    let used = entries.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>();
+                                    entries.clear();
+                                    self.storage_bytes = self.storage_bytes.saturating_sub(used);
+                                }
+                                self.profile_dirty = true;
+                                String::from("O|ok\n")
+                            }
+                            _ => String::from("O|err|unknown operation\n"),
+                        }
+                    }
+                    "session" => {
+                        let entries = &mut self.tabs[at].session_storage;
+                        match op.as_str() {
+                            "get" => entries.get(&key).map_or_else(|| String::from("G|0\n"), |value| format!("G|1|{}\n", hex_text(value))),
+                            "set" => {
+                                if key.len() > MAX_STORAGE_KEY {
+                                    return String::from("O|err|quota exceeded\n");
+                                }
+                                let old = entries.get(&key).map_or(0, |value| key.len() + value.len());
+                                let used: usize = entries.iter().map(|(key, value)| key.len() + value.len()).sum();
+                                if used.saturating_sub(old).saturating_add(key.len() + value.len()) > MAX_STORAGE_BYTES {
+                                    return String::from("O|err|quota exceeded\n");
+                                }
+                                entries.insert(key, value);
+                                String::from("O|ok\n")
+                            }
+                            "length" => format!("O|{}\n", entries.len()),
+                            "key" => entries
+                                .keys()
+                                .nth(key.parse().unwrap_or(usize::MAX))
+                                .map_or_else(|| String::from("G|0\n"), |key| format!("G|1|{}\n", hex_text(key))),
+                            "remove" => {
+                                entries.remove(&key);
+                                String::from("O|ok\n")
+                            }
+                            "clear" => {
+                                entries.clear();
+                                String::from("O|ok\n")
+                            }
+                            _ => String::from("O|err|unknown operation\n"),
+                        }
+                    }
+                    _ => String::from("O|err|unknown storage\n"),
+                }
+            }
+            js::Op::QueryCookie => {
+                let host = self.tabs[at].url.as_ref().map(|url| url.host.clone()).unwrap_or_default();
+                format!("K|{}\n", hex_text(&self.cookies.script_header_for(&host)))
+            }
+            js::Op::SetCookie(value) => {
+                let Some(host) = self.tabs[at].url.as_ref().map(|url| url.host.clone()) else {
+                    return String::from("O|err|no document origin\n");
+                };
+                self.cookies.store(&host, &value);
+                self.profile_dirty = true;
+                String::from("O|ok\n")
+            }
+            _ => String::new(),
+        }
     }
 
     /// Polls the per-document shell process. Console output and DOM operations
@@ -1705,6 +2022,7 @@ impl Browser {
     fn drive_fetch(&mut self, now_ms: u64) -> bool {
         let at = self.active.min(self.tabs.len() - 1);
         let mut redraw = self.poll_js(at);
+        redraw |= self.poll_js_fetches(at, now_ms);
         let mut progress = false;
 
         let mut budget = READ_BUDGET_PER_TICK;
@@ -1874,21 +2192,29 @@ impl Browser {
         redraw
     }
 
+    /// Initializes the shared TLS configuration once, logging the roots it
+    /// found. Both page loads and script fetch/XHR use this context, so the
+    /// ready line appears whichever request reaches HTTPS first.
+    fn ensure_tls(&mut self) -> Result<(), String> {
+        if self.tls.is_none() {
+            let context = TlsContext::load()?;
+            crate::log::info!(
+                "browser",
+                "tls: ready, {} installed root(s) besides the built-in list",
+                context.roots_installed()
+            );
+            self.tls = Some(context);
+        }
+        Ok(())
+    }
+
     /// Advances one non-blocking fetch. All sockets are polled, never waited on.
     fn poll_fetch(&mut self, fetch: &mut Fetch, now_ms: u64, budget: &mut usize) -> Poll {
         let secure = fetch.url.scheme == "https";
         if fetch.conn.is_none() {
             if secure && self.tls.is_none() {
-                match TlsContext::load() {
-                    Ok(context) => {
-                        crate::log::info!(
-                            "browser",
-                            "tls: ready, {} installed root(s) besides the built-in list",
-                            context.roots_installed()
-                        );
-                        self.tls = Some(context);
-                    }
-                    Err(error) => return Poll::Failed(error),
+                if let Err(error) = self.ensure_tls() {
+                    return Poll::Failed(error);
                 }
             }
             if let Some(conn) = self.take_connection(&fetch.key(), now_ms) {
@@ -2028,6 +2354,358 @@ impl Browser {
             }
             Err(error) => Poll::Failed(String::from(error)),
         }
+    }
+
+    /// Polls every script fetch/XHR. Each request owns its connection, so a
+    /// slow streaming response never blocks a second fetch or the page itself.
+    fn poll_js_fetches(&mut self, at: usize, now_ms: u64) -> bool {
+        let mut pending = core::mem::take(&mut self.tabs[at].js_fetches);
+        let mut keep = Vec::new();
+        let mut budget = READ_BUDGET_PER_TICK;
+        let mut redraw = false;
+        for mut fetch in pending.drain(..) {
+            let outcome = self.poll_js_fetch(&mut fetch, now_ms, &mut budget);
+            if !fetch.out.is_empty() {
+                redraw = true;
+                if let Some(session) = self.tabs[at].js.as_mut() {
+                    for line in fetch.out.drain(..) {
+                        session.send_raw(&line);
+                    }
+                }
+            }
+            if matches!(outcome, JsPoll::Pending) {
+                keep.push(fetch);
+            }
+        }
+        self.tabs[at].js_fetches = keep;
+        redraw
+    }
+
+    fn poll_js_fetch(&mut self, fetch: &mut JsFetch, now_ms: u64, budget: &mut usize) -> JsPoll {
+        let secure = fetch.url.scheme == "https";
+        if fetch.conn.is_none() {
+            if secure && self.tls.is_none() {
+                if let Err(error) = self.ensure_tls() {
+                    fetch.error(&error);
+                    return JsPoll::Done;
+                }
+            }
+            if let Some(conn) = self.take_connection(&fetch.key(), now_ms) {
+                fetch.conn = Some(conn);
+                fetch.reused = true;
+            } else {
+                let address = match self.resolve_host(&fetch.url.host, now_ms) {
+                    Ok(address) => address,
+                    Err(error) => {
+                        fetch.error(&error);
+                        return JsPoll::Done;
+                    }
+                };
+                match Connection::begin_resolved(
+                    &fetch.url.host,
+                    fetch.url.port,
+                    if secure { self.tls.as_ref() } else { None },
+                    address,
+                ) {
+                    Ok(conn) => fetch.conn = Some(conn),
+                    Err(error) => {
+                        fetch.error(&error);
+                        return JsPoll::Done;
+                    }
+                }
+            }
+        }
+        if !fetch.sent {
+            let ready = fetch.conn.as_mut().map_or(Ok(false), Connection::connected);
+            match ready {
+                Ok(true) => {
+                    let cookies = self.cookies.header_for(&fetch.url.host);
+                    let request = http::build_fetch_request(
+                        &fetch.url,
+                        &cookies,
+                        &fetch.method,
+                        &fetch.headers,
+                        fetch.body.as_deref(),
+                    );
+                    let sent = fetch.conn.as_mut().map_or(Err(String::from("not connected")), |conn| conn.send_all(&request));
+                    if let Err(error) = sent {
+                        if fetch.reused && !fetch.retried {
+                            fetch.conn = None;
+                            fetch.reused = false;
+                            fetch.retried = true;
+                            fetch.sent = false;
+                            return JsPoll::Pending;
+                        }
+                        fetch.error(&error);
+                        return JsPoll::Done;
+                    }
+                    fetch.sent = true;
+                    fetch.sent_ms = now_ms.max(1);
+                }
+                Ok(false) => {
+                    if now_ms.saturating_sub(fetch.started_ms) > CONNECT_TIMEOUT_MS {
+                        fetch.error("The server did not accept the connection in time");
+                        return JsPoll::Done;
+                    }
+                    return JsPoll::Pending;
+                }
+                Err(error) => {
+                    if fetch.reused && !fetch.retried {
+                        fetch.conn = None;
+                        fetch.reused = false;
+                        fetch.retried = true;
+                        return JsPoll::Pending;
+                    }
+                    fetch.error(&error);
+                    return JsPoll::Done;
+                }
+            }
+        }
+        let mut closed = false;
+        if let Some(conn) = fetch.conn.as_mut() {
+            let mut buffer = [0u8; 16 * 1024];
+            let mut reads = 0;
+            while reads < 16 && *budget > 0 {
+                reads += 1;
+                match conn.recv(&mut buffer) {
+                    Ok(Recv::Data(n)) => {
+                        *budget = budget.saturating_sub(n);
+                        if fetch.first_byte_ms == 0 {
+                            fetch.first_byte_ms = now_ms.max(1);
+                        }
+                        fetch.raw.extend_from_slice(&buffer[..n]);
+                        if fetch.raw.len() > http::MAX_RESPONSE + 64 * 1024 {
+                            fetch.error("The response is larger than the browser accepts");
+                            return JsPoll::Done;
+                        }
+                    }
+                    Ok(Recv::Pending) => break,
+                    Ok(Recv::Closed) => {
+                        closed = true;
+                        break;
+                    }
+                    Err(error) => {
+                        fetch.error(&error);
+                        return JsPoll::Done;
+                    }
+                }
+            }
+        }
+        if fetch.head.is_none() {
+            match http::parse_response_head(&fetch.raw) {
+                Ok(Some(head)) => {
+                    for cookie in head.set_cookies() {
+                        self.cookies.store(&fetch.url.host, cookie);
+                        self.profile_dirty = true;
+                    }
+                    if matches!(head.status, 301 | 302 | 303 | 307 | 308) && head.header("location").is_some() {
+                        if fetch.redirects >= MAX_REDIRECTS {
+                            fetch.error("Too many redirects");
+                            return JsPoll::Done;
+                        }
+                        let Some(next) = head.header("location").and_then(|location| fetch.url.join(location)) else {
+                            fetch.error("The redirect address is invalid");
+                            return JsPoll::Done;
+                        };
+                        if !matches!(next.scheme.as_str(), "http" | "https") || !Self::may_open(&fetch.url, &next) {
+                            fetch.error("Blocked a redirect to a local file");
+                            return JsPoll::Done;
+                        }
+                        fetch.url = next;
+                        fetch.redirects += 1;
+                        fetch.conn = None;
+                        fetch.sent = false;
+                        fetch.reused = false;
+                        fetch.retried = false;
+                        fetch.raw.clear();
+                        fetch.body_start = 0;
+                        fetch.emitted = 0;
+                        fetch.chunk_pos = 0;
+                        fetch.gzip_body.clear();
+                        return JsPoll::Pending;
+                    }
+                    let header_text = head.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n");
+                    fetch.out.push(format!(
+                        "H|{}|{}|{}|{}|{}\n",
+                        fetch.id,
+                        head.status,
+                        hex_text(&header_text),
+                        hex_text(&fetch.url.to_text()),
+                        u8::from(fetch.redirects > 0)
+                    ));
+                    fetch.body_start = head.body_start;
+                    fetch.chunk_pos = head.body_start;
+                    fetch.head = Some(head);
+                }
+                Ok(None) => {
+                    if closed {
+                        fetch.error("The server closed the connection before sending a response");
+                        return JsPoll::Done;
+                    }
+                    if now_ms.saturating_sub(fetch.started_ms) > LOAD_TIMEOUT_MS {
+                        fetch.error("The server took too long to answer");
+                        return JsPoll::Done;
+                    }
+                    return JsPoll::Pending;
+                }
+                Err(error) => {
+                    fetch.error(error);
+                    return JsPoll::Done;
+                }
+            }
+        }
+        let (framing, gzip, head_headers, keep_alive) = {
+            let head = fetch.head.as_ref().expect("head parsed above");
+            let gzip = head.header("content-encoding").is_some_and(|value| {
+                let value = value.to_ascii_lowercase();
+                value.contains("gzip") || value.contains("deflate")
+            });
+            (head.framing(), gzip, head.headers.clone(), head.keep_alive())
+        };
+        match framing {
+            Framing::None => fetch.end(),
+            Framing::ContentLength(length) => {
+                if length > http::MAX_RESPONSE {
+                    fetch.error("The response is too large");
+                    return JsPoll::Done;
+                }
+                let available = fetch.raw.len().saturating_sub(fetch.body_start).min(length);
+                if gzip {
+                    if available >= length {
+                        let body = fetch.raw[fetch.body_start..fetch.body_start + length].to_vec();
+                        match http::decode_body(&head_headers, body) {
+                            Ok(decoded) => {
+                                fetch.chunk(&decoded);
+                                fetch.end();
+                            }
+                            Err(error) => fetch.error(error),
+                        }
+                    }
+                } else {
+                    if available > fetch.emitted {
+                        let bytes = fetch.raw[fetch.body_start + fetch.emitted..fetch.body_start + available].to_vec();
+                        fetch.chunk(&bytes);
+                        fetch.emitted = available;
+                    }
+                    if available >= length {
+                        fetch.end();
+                    }
+                }
+            }
+            Framing::Close => {
+                let available = fetch.raw.len().saturating_sub(fetch.body_start);
+                if available > fetch.emitted {
+                    let bytes = fetch.raw[fetch.body_start + fetch.emitted..fetch.body_start + available].to_vec();
+                    if gzip {
+                        fetch.gzip_body.extend_from_slice(&bytes);
+                    } else {
+                        fetch.chunk(&bytes);
+                    }
+                    fetch.emitted = available;
+                }
+                if closed {
+                    if gzip {
+                        let body = core::mem::take(&mut fetch.gzip_body);
+                        match http::decode_body(&head_headers, body) {
+                            Ok(decoded) => {
+                                fetch.chunk(&decoded);
+                                fetch.end();
+                            }
+                            Err(error) => fetch.error(error),
+                        }
+                    } else {
+                        fetch.end();
+                    }
+                }
+            }
+            Framing::Chunked => {
+                let mut at = fetch.chunk_pos;
+                loop {
+                    let Some(rel_end) = find_bytes(&fetch.raw[at..], b"\r\n") else { break };
+                    let line_end = at + rel_end;
+                    let Ok(size_text) = core::str::from_utf8(&fetch.raw[at..line_end]) else {
+                        fetch.error("The response chunking is malformed");
+                        return JsPoll::Done;
+                    };
+                    let Ok(size) = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16) else {
+                        fetch.error("The response chunking is malformed");
+                        return JsPoll::Done;
+                    };
+                    if size == 0 {
+                        let after = line_end + 2;
+                        if fetch.raw.len() >= after + 2 && &fetch.raw[after..after + 2] == b"\r\n" {
+                            fetch.chunk_pos = after + 2;
+                            if gzip {
+                                let body = core::mem::take(&mut fetch.gzip_body);
+                                match http::decode_body(&head_headers, body) {
+                                    Ok(decoded) => {
+                                        fetch.chunk(&decoded);
+                                        fetch.end();
+                                    }
+                                    Err(error) => fetch.error(error),
+                                }
+                            } else {
+                                fetch.end();
+                            }
+                            return JsPoll::Done;
+                        }
+                        if let Some(end) = find_bytes(&fetch.raw[after..], b"\r\n\r\n") {
+                            fetch.chunk_pos = after + end + 4;
+                            if gzip {
+                                let body = core::mem::take(&mut fetch.gzip_body);
+                                match http::decode_body(&head_headers, body) {
+                                    Ok(decoded) => {
+                                        fetch.chunk(&decoded);
+                                        fetch.end();
+                                    }
+                                    Err(error) => fetch.error(error),
+                                }
+                            } else {
+                                fetch.end();
+                            }
+                            return JsPoll::Done;
+                        }
+                        break;
+                    }
+                    let data_start = line_end + 2;
+                    let Some(end) = data_start.checked_add(size).and_then(|end| end.checked_add(2)) else {
+                        fetch.error("The response chunking is malformed");
+                        return JsPoll::Done;
+                    };
+                    if fetch.raw.len() < end {
+                        break;
+                    }
+                    if &fetch.raw[end - 2..end] != b"\r\n" {
+                        fetch.error("The response chunking is malformed");
+                        return JsPoll::Done;
+                    }
+                    if gzip {
+                        fetch.gzip_body.extend_from_slice(&fetch.raw[data_start..data_start + size]);
+                    } else {
+                        let bytes = fetch.raw[data_start..data_start + size].to_vec();
+                        fetch.chunk(&bytes);
+                    }
+                    at = end;
+                    fetch.chunk_pos = at;
+                }
+            }
+        }
+        if fetch.done {
+            if keep_alive {
+                if let Some(conn) = fetch.conn.take() {
+                    self.pool.push(PooledConnection { key: fetch.key(), conn, idle_since_ms: now_ms });
+                    while self.pool.len() > MAX_IDLE_CONNECTIONS {
+                        self.pool.remove(0);
+                    }
+                }
+            }
+            return JsPoll::Done;
+        }
+        if now_ms.saturating_sub(fetch.started_ms) > LOAD_TIMEOUT_MS {
+            fetch.error("The server took too long to answer");
+            return JsPoll::Done;
+        }
+        JsPoll::Pending
     }
 
     fn resolve_host(&mut self, host: &str, now_ms: u64) -> Result<[u8; 4], String> {
@@ -3174,6 +3852,11 @@ impl App for Browser {
                 if self.drive_fetch(ctx.now_ms) {
                     ctx.invalidate();
                 }
+                // A pending rAF callback must keep the compositor presenting
+                // frames; the callback itself runs in `paint`, not here.
+                if self.tabs[at].js_raf_pending {
+                    ctx.invalidate();
+                }
             }
             _ => {}
         }
@@ -3206,6 +3889,18 @@ impl App for Browser {
         let size = canvas.size();
         if size != self.size {
             self.size = size;
+        }
+        // The animation frame clock is the present path: one F command per
+        // composed frame, with the shell's timestamp at this paint. Callbacks
+        // never run from the timer tick, so a rAF loop cannot free-run.
+        let at = self.active.min(self.tabs.len() - 1);
+        let first_frame = self.tabs[at].last_raf_frame_ms == 0;
+        if self.tabs[at].js_raf_pending && (first_frame || ctx.now_ms > self.tabs[at].last_raf_frame_ms) {
+            self.tabs[at].last_raf_frame_ms = ctx.now_ms.max(1);
+            if let Some(session) = self.tabs[at].js.as_mut() {
+                let timestamp = session.elapsed_ms();
+                session.send_frame(timestamp);
+            }
         }
         let width = self.page_width();
         let page_h = self.page_height();

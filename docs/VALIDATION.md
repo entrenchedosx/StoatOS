@@ -17,6 +17,64 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## Tiger Browser asynchronous web foundation (28 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk,
+1280x800 display. The 18,312,192-byte SpiderMonkey shell remains on the data
+disk and the browser verifies its pinned SHA-256 before each spawn. Certificate
+validation was not relaxed and no host forwarding or fake response is involved.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask browser --tcg --mem 1024` | **PASS, 210 checks, 0 failed, exit 0** over two boots; `build/browser-webapi11.log`, run 74, `build/validation/debug-tcg-1024m-browser-disk128m-run74/` |
+| `cargo test -p tiger-client-apps --lib --offline` | **143/143** (`build/host-webapi-client.log`) |
+| `cargo test -p tiger-gfx --lib --offline` | **109/109** (`build/host-webapi-gfx.log`) |
+| `cargo xtask js --tcg --mem 1024` | **26/26**, `done=true`, `exit0=true` (`build/js-webapi.log`) |
+| `cargo xtask bootlimit --tcg` | **7/7** (`build/bootlimit-webapi.log`) |
+| Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of the 9,216 KiB budget; the shell stays on disk |
+
+Guest evidence from run 74:
+
+* `fetch` returned exact bodies for plain, relative, redirected, chunked and
+gzip resources, with `status=200` and the served `Content-Type`; the external
+`https://example.com/` fetch completed in **519 ms** for 577 bytes.
+* The streaming body arrived as **three chunks with cumulative counts
+`10,20,31`** and the concatenated text matched `chunk-one|chunk-two|chunk-three`.
+* An aborted request rejected with `AbortError`; a request to the expired
+certificate rejected with `TypeError` and the message "the site's certificate
+has expired"; the valid HTTPS fetch returned 200 and its exact body.
+* Async XHR reached `readyState=4`, `status=200`, reported progress and returned
+the exact body.
+* localStorage, sessionStorage and cookies all survived an F5 reload that
+started a fresh document shell (`storage-persist=ok`, `storage-local=ok`).
+* `requestAnimationFrame` ran **four callbacks on presented frames** with
+monotonic timestamps (`ts=3244, 3284, 6735, 6778`), moved the painted box
+between frames, honoured `cancelAnimationFrame`, and stopped requesting frames
+after the final callback; a promise and `queueMicrotask` ran before a
+`setTimeout` macrotask, and `setInterval`/`clearInterval` worked.
+* `kerncode.art` over HTTPS was refused on its certificate; over HTTP it loaded
+2,174 nodes / **733 items / 21 links / height 8,939**, settled at **425 items /
+10,137 px**, kept its 58.08 px clamped H1 with **6,789 gradient-stop pixels**
+(1,529 / 3,757 / 1,503), grew the subtitle through `[0,1,2,3]`, and still
+transitioned on a real nav hover.
+
+Deliberate regressions, observed and then reverted exactly:
+
+| Injected regression | Observed failure |
+| --- | --- |
+| `__failFetch` resolved instead of rejecting | Guest logged `abort-rejected=resolved`; driver reported `[FAIL] async web assertion - timed out ... abort-rejected=AbortError` (`build/browser-deliberate.log`, `build/failures/1795876586-browserjsconsoleabortrej.log`) |
+| localStorage reads forced to miss (`self.storage.get(...).filter(|_| false)`) | `[FAIL] localStorage, sessionStorage and cookies survive the reload` and `[FAIL] the reloaded page reads the persisted JSON value` (`build/failures/1795876612-browserjsconsolestoragep.log`, `build/failures/1795876632-browserjsconsolestoragel.log`) |
+
+Both edits were restored and the final run above is green. The deliberate-break
+run itself exited 127 host-side with an out-of-memory allocation after both
+targeted failures were recorded, before the remaining checks; that crash is a
+host resource limit, not a guest result.
+
+Not supported or not measured: ES modules, WebSocket, IndexedDB, service
+workers, canvas/WebGL, media, CORS/mixed-content enforcement, request bodies
+beyond a string, and same-origin/site isolation. Web fonts, JPEG/GIF/WebP,
+external SVG documents, HTTP/2 and the CSS gaps recorded in Phase 54 remain.
+
 ## Tiger Browser element-scoped selectors and live nodes (28 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, final tree for the selector/live-node pass. The

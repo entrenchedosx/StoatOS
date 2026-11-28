@@ -231,7 +231,12 @@ fn command_full(config: &Config, machine: Option<&str>, smp: Option<&str>, extra
 
     match config.accel {
         Accel::Tcg => {
-            cmd.args(["-accel", "tcg"]);
+            // QEMU's TCG default translation buffer is 1 GiB, which together
+            // with a 1 GiB guest exceeds this host's commit limit when the
+            // desktop is busy. 256 MiB is ample for these tiny guests and
+            // leaves the run independent of unrelated host memory pressure.
+            let tb = std::env::var("TIGEROS_QEMU_TCG_TB").unwrap_or_else(|_| String::from("256"));
+            cmd.args(["-accel", &format!("tcg,tb-size={tb}")]);
         }
         Accel::Auto => {
             let hw = if cfg!(target_os = "windows") {

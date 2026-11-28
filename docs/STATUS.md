@@ -435,7 +435,7 @@ WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
 tables, media queries, custom properties and `var()`), forms, cookies, tabs,
 bookmarks, profile persistence across reboot, inline SVG shapes, PNG image
 loading, and genuine page JavaScript with a persistent event loop for a bounded
-DOM/console API (`cargo xtask browser`, 172 checks). The 18,312,192-byte
+DOM/console API (`cargo xtask browser`, 210 checks). The 18,312,192-byte
 SpiderMonkey shell is read from the writable data disk, SHA-256 checked, and
 spawned per document over pipes; inline/external scripts run in order, console
 output and uncaught exceptions are reported, and DOM mutations repaint the live
@@ -449,12 +449,16 @@ viewport/scroll properties and an initial-only `IntersectionObserver` now join
 id/tag/class lookup. kerncode.art's external script reaches `js ready` with no
 uncaught error: `navLinks.querySelectorAll` returns live nodes and its typing
 interval mutates and repaints the hero subtitle. The shell does not enter the
-initramfs.
-**NOT IMPLEMENTED:** `requestAnimationFrame`, ES modules,
-`fetch`/XHR/WebSocket, storage, canvas/WebGL, media, event default actions,
-page focus/input/submit events and sibling-combinator (`+`/`~`)/`:has()`
-selectors; JPEG/GIF/WebP raster images, external SVG documents and CSS
-background images.
+initramfs. Present-driven `requestAnimationFrame`, Promise `fetch` with streamed
+bodies and `AbortController`, async `XMLHttpRequest`, `document.cookie` (with
+`HttpOnly` hidden), and host-backed `localStorage`/`sessionStorage` now work and
+survive a document reload; `https://example.com/` completed a real fetch in
+403 ms.
+**NOT IMPLEMENTED:** ES modules, WebSocket, IndexedDB, service workers,
+canvas/WebGL, media, event default actions, page focus/input/submit events and
+sibling-combinator (`+`/`~`)/`:has()` selectors; JPEG/GIF/WebP raster images,
+external SVG documents and CSS background images. Script network access has no
+CORS or mixed-content enforcement yet.
 See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium, Gecko or WebKit.
 
 HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
@@ -1028,3 +1032,32 @@ lifecycle, so modern frameworks remain blocked. On TCG the kerncode typing
 effect completed three characters in the 150 s sample because the animated
 10,000-pixel page paints only every tens of seconds; the mechanism and live
 repaint are proven, not a 60 fps completion.
+
+## Tiger Browser asynchronous web foundation (28 November 2026)
+
+`fetch`, async `XMLHttpRequest`, `document.cookie` (with `HttpOnly` hidden),
+host-backed `localStorage`/`sessionStorage`, and present-driven
+`requestAnimationFrame` now run through the same SpiderMonkey protocol boundary.
+`fetch` returns a real `Response` (`status`, `ok`, headers, `text()`/`json()`/
+`arrayBuffer()`), follows redirects, rejects network and certificate failures,
+and exposes a chunked body incrementally through `body.getReader()`;
+`AbortController` rejects an in-flight request with `AbortError`. rAF is
+scheduled by the compositor's present path, one callback per presented frame
+with that frame's timestamp, and stops requesting frames when idle. Timers,
+native promises, `queueMicrotask` and rAF share one measured clock.
+
+| Item | Result |
+| --- | --- |
+| Guest browser acceptance | **210 checks, 0 failed, exit 0** over two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-webapi11.log`, run 74) |
+| Async fixture | `/webapi.html`: exact fetch bodies (plain, relative, redirect, chunked, gzip), three stream chunks at cumulative `10,20,31`, `AbortError` and bad-certificate rejection, a valid TLS fetch, XHR status/readyState/progress/body, storage and cookies across an F5 reload, four presented rAF frames with timestamps and cancellation, and promise/microtask/timer ordering |
+| Real internet | `https://example.com/` fetch completed in **519 ms** (577 bytes); `https://kerncode.art/` is refused on its certificate and the refusal is never bypassed |
+| Deliberate-break proof | Rejections routed to `resolve` made the guest log `abort-rejected=resolved` and the gate fail; localStorage reads forced to miss made both storage-persistence checks fail. Both edits were reverted and the final run is green |
+| Host tests | `cargo test -p tiger-client-apps --lib --offline` **143/143**; `cargo test -p tiger-gfx --lib --offline` **109/109** |
+| SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
+| Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of 9,216 KiB; `cargo xtask bootlimit --tcg` **7/7** |
+
+Remaining limits: no ES modules, WebSocket, IndexedDB or service workers, no
+canvas/WebGL or media, no CORS or mixed-content enforcement, and script requests
+are not yet origin-restricted. YouTube, ChatGPT and browser games remain blocked
+by modules, media and canvas, not by the asynchronous APIs. See
+[BROWSER.md](BROWSER.md) and [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).

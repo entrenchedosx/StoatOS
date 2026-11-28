@@ -6,10 +6,11 @@ PHDRS {
     rodata PT_LOAD FLAGS(4);
     tls PT_TLS FLAGS(6);
     data PT_LOAD FLAGS(6);
-    /* `-z stack-size=` only reaches the loader through a PT_GNU_STACK program
-       header. With this script's explicit PHDRS lld emitted none, so the
-       kernel silently used its default stack and a text-heavy app (or a
-       FreeType recursion) ran out of it. Zero means "default" to the loader. */
+    /* PT_GNU_STACK carries the initial stack size the kernel maps. lld sets
+       p_memsz from the `.stack` section below, not from `-z stack-size=`, when
+       a script defines this header explicitly. `__stack_size` is supplied per
+       binary by build.rs (`--defsym`); its default is zero, which keeps the
+       loader's 64 KiB for programs that do not ask for more. */
     stack PT_GNU_STACK FLAGS(6);
 }
 SECTIONS {
@@ -30,6 +31,10 @@ SECTIONS {
     .tbss : ALIGN(64) { *(.tbss .tbss.*) *(COMMON) . = ALIGN(64); } :data :tls
     .data : ALIGN(4096) { *(.data .data.*) *(.got .got.*) } :data
     .bss : ALIGN(4096) { *(.bss .bss.*) . = ALIGN(4096); } :data
+    /* A NOBITS section assigned to PT_GNU_STACK. It occupies no file bytes and
+       is never loaded as part of the image; it exists solely to give the
+       program header its p_memsz. */
+    .stack (NOLOAD) : ALIGN(4096) { . += DEFINED(__stack_size) ? __stack_size : 0; } :stack
     /* EH frames are discarded for Rust userspace images: they do not unwind
        through these frames. This is scoped to the Rust image script; native C
        and C++ programs are linked by `xtask cbuild` with libunwind and keep

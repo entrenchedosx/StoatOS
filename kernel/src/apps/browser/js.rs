@@ -516,6 +516,20 @@ function __command(line) {
     __dispatchInput(kind, target, key, parts[4], parts[5]);
     __drain();
     __runDue();
+  } else if (parts[0] === "F") {
+    __frame(Number(parts[1]));
+  } else if (parts[0] === "H") {
+    __fetchHead(parts[1], Number(parts[2]) || 0, __unhex(parts[3] || ""), __unhex(parts[4] || ""), parts[5] === "1");
+    __drain();
+  } else if (parts[0] === "C") {
+    __fetchChunk(parts[1], __unhexBytes(parts[2] || ""));
+    __drain();
+  } else if (parts[0] === "Z") {
+    __fetchEnd(parts[1]);
+    __drain();
+  } else if (parts[0] === "X") {
+    __fetchError(parts[1], __unhex(parts[2] || ""));
+    __drain();
   } else if (parts[0] === "Q") {
     return false;
   }
@@ -543,7 +557,7 @@ function __ask(kind, arg) {
     var line = readline();
     if (line === null) return "";
     line = String(line).trim();
-    if (line.charAt(0) === "R" || line.charAt(0) === "V" || line.charAt(0) === "S") return line;
+    if (line.charAt(0) === "R" || line.charAt(0) === "V" || line.charAt(0) === "S" || line.charAt(0) === "G" || line.charAt(0) === "O" || line.charAt(0) === "K") return line;
   }
 }
 function __rectOf(node) {
@@ -846,8 +860,386 @@ var console = {
   log: function() { var a = []; for (var i = 0; i < arguments.length; i++) a.push(String(arguments[i])); __emit("LOG", __hex(a.join(" "))); },
   error: function() { var a = []; for (var i = 0; i < arguments.length; i++) a.push(String(arguments[i])); __emit("ERR", __hex(a.join(" "))); }
 };
+// ---------------------------------------------------- asynchronous web APIs
+// These run inside the same SpiderMonkey shell as the document driver. Network
+// work is performed by the browser process over its own TLS/TCP stack; the
+// guest only receives protocol events, so no host or Linux dependency is
+// involved. Every asynchronous event below drains the native job queue so a
+// resolved promise runs before the next macrotask.
+var __fetches = Object.create(null);
+var __fetchNext = 1;
+function __hexBytes(bytes) {
+  var s = "";
+  for (var i = 0; i < bytes.length; i++) {
+    var h = Number(bytes[i]).toString(16);
+    s += h.length < 2 ? "0" + h : h;
+  }
+  return s;
+}
+function __unhexBytes(hex) {
+  var out = [];
+  var text = String(hex || "");
+  for (var i = 0; i + 1 < text.length; i += 2) {
+    var byte = parseInt(text.substr(i, 2), 16);
+    if (!isFinite(byte)) break;
+    out.push(byte);
+  }
+  return new Uint8Array(out);
+}
+function __utf8(bytes) {
+  var out = "", i = 0;
+  while (i < bytes.length) {
+    var b = bytes[i++];
+    if (b < 0x80) { out += String.fromCharCode(b); continue; }
+    if (b >= 0xC2 && b < 0xE0 && i < bytes.length) {
+      out += String.fromCharCode(((b & 0x1F) << 6) | (bytes[i++] & 0x3F));
+      continue;
+    }
+    if (b >= 0xE0 && b < 0xF0 && i + 1 < bytes.length) {
+      out += String.fromCharCode(((b & 0x0F) << 12) | ((bytes[i] & 0x3F) << 6) | (bytes[i + 1] & 0x3F));
+      i += 2;
+      continue;
+    }
+    if (b >= 0xF0 && b < 0xF5 && i + 2 < bytes.length) {
+      var cp = ((b & 0x07) << 18) | ((bytes[i] & 0x3F) << 12) | ((bytes[i + 1] & 0x3F) << 6) | (bytes[i + 2] & 0x3F);
+      i += 3;
+      cp -= 0x10000;
+      out += String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF));
+      continue;
+    }
+    out += "\uFFFD";
+  }
+  return out;
+}
+function __concat(chunks) {
+  var total = 0;
+  for (var i = 0; i < chunks.length; i++) total += chunks[i].length;
+  var out = new Uint8Array(total), at = 0;
+  for (var i = 0; i < chunks.length; i++) { out.set(chunks[i], at); at += chunks[i].length; }
+  return out;
+}
+function __abortError() {
+  var error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+function AbortController() {
+  var self = this;
+  var listeners = [];
+  self.signal = {
+    aborted: false,
+    reason: undefined,
+    onabort: null,
+    addEventListener: function(type, fn) { if (type === "abort" && typeof fn === "function") listeners.push(fn); },
+    removeEventListener: function(type, fn) { listeners = listeners.filter(function(have) { return have !== fn; }); }
+  };
+  self.abort = function(reason) {
+    if (self.signal.aborted) return;
+    self.signal.aborted = true;
+    self.signal.reason = reason === undefined ? __abortError() : reason;
+    if (typeof self.signal.onabort === "function") { try { self.signal.onabort.call(self.signal, {type: "abort", target: self.signal}); } catch (e) { __error(e, "abort"); } }
+    for (var i = 0; i < listeners.length; i++) { try { listeners[i].call(self.signal, {type: "abort", target: self.signal}); } catch (e) { __error(e, "abort"); } }
+  };
+}
+function __headerMap(text) {
+  var map = [];
+  var lines = text ? String(text).split("\n") : [];
+  for (var i = 0; i < lines.length; i++) {
+    var at = lines[i].indexOf(":");
+    if (at <= 0) continue;
+    map.push([lines[i].slice(0, at).trim().toLowerCase(), lines[i].slice(at + 1).trim()]);
+  }
+  return {
+    get: function(name) {
+      var key = String(name).toLowerCase(), values = [];
+      for (var i = 0; i < map.length; i++) if (map[i][0] === key) values.push(map[i][1]);
+      return values.length ? values.join(", ") : null;
+    },
+    has: function(name) { return this.get(name) !== null; },
+    forEach: function(fn, thisArg) { for (var i = 0; i < map.length; i++) fn.call(thisArg, map[i][1], map[i][0], this); },
+    entries: function() { return map.slice(); }
+  };
+}
+function __statusText(status) {
+  var names = {200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error"};
+  return names[status] || "";
+}
+function __makeResponse(entry) {
+  var queue = [];
+  var waiters = [];
+  var reader = {
+    read: function() {
+      if (entry.error) return Promise.reject(entry.error);
+      if (queue.length) return Promise.resolve({value: queue.shift(), done: false});
+      if (entry.ended) return Promise.resolve({value: undefined, done: true});
+      return new Promise(function(resolve, reject) { waiters.push({resolve: resolve, reject: reject}); });
+    },
+    cancel: function() {
+      entry.aborted = true;
+      __emit("AB", entry.id);
+      return Promise.resolve();
+    },
+    releaseLock: function() {}
+  };
+  function waitBody() {
+    if (entry.error) return Promise.reject(entry.error);
+    if (entry.ended) return Promise.resolve();
+    return new Promise(function(resolve, reject) { entry.bodyWaiters.push({resolve: resolve, reject: reject}); });
+  }
+  function allBytes() { return __concat(entry.chunks); }
+  var response = {
+    status: entry.status,
+    statusText: __statusText(entry.status),
+    ok: entry.status >= 200 && entry.status < 300,
+    url: entry.url || "",
+    redirected: !!entry.redirected,
+    headers: __headerMap(entry.headerText),
+    body: { getReader: function() { return reader; } },
+    text: function() { return waitBody().then(function() { return __utf8(allBytes()); }); },
+    json: function() { return response.text().then(function(text) { return JSON.parse(text); }); },
+    arrayBuffer: function() {
+      return waitBody().then(function() {
+        var bytes = allBytes(), buffer = new ArrayBuffer(bytes.length);
+        new Uint8Array(buffer).set(bytes);
+        return buffer;
+      });
+    }
+  };
+  entry.queue = queue;
+  entry.waiters = waiters;
+  entry.chunks = [];
+  entry.bodyWaiters = [];
+  return response;
+}
+function __fetchHeaders(init) {
+  var lines = [];
+  if (init && typeof init === "object") {
+    if (typeof init.forEach === "function" && typeof init.get === "function") {
+      init.forEach(function(value, key) { lines.push(key + ": " + value); });
+    } else {
+      for (var key in init) if (Object.prototype.hasOwnProperty.call(init, key)) lines.push(key + ": " + init[key]);
+    }
+  }
+  return lines.join("\n");
+}
+function fetch(input, init) {
+  init = init || {};
+  var method = String(init.method || "GET").toUpperCase();
+  var url = String(input == null ? "" : input);
+  var signal = init.signal;
+  var id = String(__fetchNext++);
+  var entry = {id: id, kind: "f", status: 0, headerText: "", url: url, redirected: false, error: null, ended: false, aborted: false, settled: false, queue: [], chunks: [], waiters: [], bodyWaiters: []};
+  var promise = new Promise(function(resolve, reject) { entry.resolve = resolve; entry.reject = reject; });
+  function abort() {
+    entry.aborted = true;
+    __emit("AB", id);
+    __failFetch(entry, (signal && signal.reason) || __abortError());
+  }
+  if (signal && signal.aborted) {
+    entry.error = __abortError();
+    entry.reject(entry.error);
+    return promise;
+  }
+  if (signal && typeof signal.addEventListener === "function") signal.addEventListener("abort", abort);
+  __fetches[id] = entry;
+  var body = init.body == null ? "" : (typeof init.body === "string" ? init.body : __hexBytes(new Uint8Array(init.body)));
+  __emit("FETCH", id, "f", __hex(method), __hex(url), __hex(__fetchHeaders(init.headers)), typeof init.body === "string" ? __hex(body) : body);
+  return promise;
+}
+function __failFetch(entry, error) {
+  if (!entry) return;
+  entry.error = error;
+  entry.ended = true;
+  if (!entry.settled) { entry.settled = true; try { entry.reject(error); } catch (e) {} }
+  while (entry.waiters.length) { var waiter = entry.waiters.shift(); try { waiter.reject(error); } catch (e) {} }
+  while (entry.bodyWaiters.length) { var body = entry.bodyWaiters.shift(); try { body.reject(error); } catch (e) {} }
+  if (entry.kind === "x") __xhrError(entry, error);
+}
+function __fetchHead(id, status, headerText, url, redirected) {
+  var entry = __fetches[String(id)];
+  if (!entry || entry.error) return;
+  entry.status = status; entry.headerText = headerText; entry.url = url; entry.redirected = redirected;
+  if (entry.kind === "x") { __xhrHead(entry); return; }
+  var response = __makeResponse(entry);
+  entry.response = response;
+  entry.settled = true;
+  try { entry.resolve(response); } catch (e) { __error(e, "fetch resolve"); }
+}
+function __fetchChunk(id, bytes) {
+  var entry = __fetches[String(id)];
+  if (!entry || entry.error || entry.ended) return;
+  if (entry.kind === "x") { __xhrChunk(entry, bytes); return; }
+  entry.chunks.push(bytes);
+  entry.queue.push(bytes);
+  // A present read is satisfied from the queue, not with a copy of the chunk,
+  // so a chunk can never be observed twice (once by a waiter, once by the
+  // next read of the queue).
+  while (entry.waiters.length && entry.queue.length) {
+    var waiter = entry.waiters.shift();
+    try { waiter.resolve({value: entry.queue.shift(), done: false}); } catch (e) {}
+  }
+}
+function __fetchEnd(id) {
+  var entry = __fetches[String(id)];
+  if (!entry || entry.error) return;
+  entry.ended = true;
+  while (entry.waiters.length) { var waiter = entry.waiters.shift(); try { waiter.resolve({value: undefined, done: true}); } catch (e) {} }
+  while (entry.bodyWaiters.length) { var body = entry.bodyWaiters.shift(); try { body.resolve(); } catch (e) {} }
+  if (entry.kind === "x") __xhrEnd(entry);
+  delete __fetches[String(id)];
+}
+function __fetchError(id, message) {
+  var entry = __fetches[String(id)];
+  if (!entry) return;
+  __failFetch(entry, new TypeError(String(message || "network error")));
+  delete __fetches[String(id)];
+}
+// A minimal async XHR: readyState 0..4, status, responseText, progress/load/error.
+function XMLHttpRequest() {
+  var self = this;
+  self.readyState = 0; self.status = 0; self.statusText = ""; self.responseText = ""; self.response = "";
+  self.responseType = ""; self.onload = null; self.onerror = null; self.onprogress = null; self.onreadystatechange = null;
+  self.__headers = []; self.__listeners = Object.create(null); self.__entry = null;
+  self.open = function(method, url) { self.__method = String(method || "GET").toUpperCase(); self.__url = String(url); self.readyState = 1; __xhrFire(self, "readystatechange"); };
+  self.setRequestHeader = function(name, value) { self.__headers.push([String(name), String(value)]); };
+  self.send = function(body) {
+    var id = String(__fetchNext++);
+    var lines = [];
+    for (var i = 0; i < self.__headers.length; i++) lines.push(self.__headers[i][0] + ": " + self.__headers[i][1]);
+    var entry = {id: id, kind: "x", xhr: self, status: 0, headerText: "", url: self.__url, redirected: false, error: null, ended: false, settled: true, reject: function() {}, chunks: [], queue: [], waiters: [], bodyWaiters: [], total: 0, loaded: 0};
+    self.__entry = entry;
+    __fetches[id] = entry;
+    var payload = body == null ? "" : (typeof body === "string" ? __hex(body) : __hexBytes(new Uint8Array(body)));
+    __emit("FETCH", id, "x", __hex(self.__method), __hex(self.__url), __hex(lines.join("\n")), payload);
+  };
+  self.abort = function() {
+    if (self.__entry) { __emit("AB", self.__entry.id); __xhrError(self.__entry, __abortError()); }
+  };
+  self.getAllResponseHeaders = function() { return self.__entry ? self.__entry.headerText : ""; };
+  self.addEventListener = function(type, fn) { if (typeof fn === "function") (self.__listeners[type] || (self.__listeners[type] = [])).push(fn); };
+  self.removeEventListener = function(type, fn) { if (self.__listeners[type]) self.__listeners[type] = self.__listeners[type].filter(function(have) { return have !== fn; }); };
+}
+function __xhrFire(xhr, type, extra) {
+  var event = {type: type, target: xhr, currentTarget: xhr};
+  if (extra) for (var key in extra) event[key] = extra[key];
+  var handler = xhr["on" + type];
+  if (typeof handler === "function") { try { handler.call(xhr, event); } catch (e) { __error(e, "xhr " + type); } }
+  var list = xhr.__listeners[type] || [];
+  for (var i = 0; i < list.length; i++) { try { list[i].call(xhr, event); } catch (e) { __error(e, "xhr " + type); } }
+}
+function __xhrHead(entry) {
+  var xhr = entry.xhr;
+  xhr.status = entry.status;
+  xhr.statusText = __statusText(entry.status);
+  var length = __headerMap(entry.headerText).get("content-length");
+  entry.total = length === null ? 0 : Number(length) || 0;
+  xhr.readyState = 2;
+  __xhrFire(xhr, "readystatechange");
+}
+function __xhrChunk(entry, bytes) {
+  var xhr = entry.xhr;
+  entry.chunks.push(bytes);
+  entry.loaded += bytes.length;
+  xhr.responseText = __utf8(__concat(entry.chunks));
+  xhr.response = xhr.responseText;
+  xhr.readyState = 3;
+  __xhrFire(xhr, "readystatechange");
+  __xhrFire(xhr, "progress", {lengthComputable: entry.total > 0, loaded: entry.loaded, total: entry.total});
+}
+function __xhrEnd(entry) {
+  var xhr = entry.xhr;
+  xhr.readyState = 4;
+  xhr.responseText = __utf8(__concat(entry.chunks));
+  if (xhr.responseType === "json") { try { xhr.response = JSON.parse(xhr.responseText); } catch (e) { xhr.response = null; } }
+  else if (xhr.responseType === "arraybuffer") { var bytes = __concat(entry.chunks), buffer = new ArrayBuffer(bytes.length); new Uint8Array(buffer).set(bytes); xhr.response = buffer; }
+  else xhr.response = xhr.responseText;
+  __xhrFire(xhr, "readystatechange");
+  __xhrFire(xhr, "load");
+  __xhrFire(xhr, "loadend");
+}
+function __xhrError(entry, error) {
+  var xhr = entry.xhr;
+  if (xhr.readyState === 4) return;
+  xhr.readyState = 4; xhr.status = 0; xhr.responseText = "";
+  __xhrFire(xhr, "readystatechange");
+  __xhrFire(xhr, "error", {error: error});
+  __xhrFire(xhr, "loadend");
+}
+// localStorage/sessionStorage are host-backed: the browser owns the quota and
+// persistence, the shell only exposes the synchronous Web Storage surface.
+function __storageRequest(kind, op, key, value) {
+  var reply = __ask("storage", kind + "|" + op + "|" + __hex(key == null ? "" : key) + "|" + __hex(value == null ? "" : value));
+  if (reply.charAt(0) === "G") {
+    var parts = reply.slice(2).split("|");
+    return parts[0] === "1" ? __unhex(parts[1] || "") : null;
+  }
+  if (reply.charAt(0) === "O") {
+    var rest = reply.slice(2);
+    if (rest.indexOf("err") === 0) { var error = new Error(rest.slice(4) || "storage error"); error.name = "QuotaExceededError"; throw error; }
+    return rest;
+  }
+  return null;
+}
+function __storageArea(kind) {
+  return {
+    getItem: function(key) { return __storageRequest(kind, "get", String(key)); },
+    setItem: function(key, value) { __storageRequest(kind, "set", String(key), String(value)); },
+    removeItem: function(key) { __storageRequest(kind, "remove", String(key)); },
+    clear: function() { __storageRequest(kind, "clear"); },
+    key: function(index) { return __storageRequest(kind, "key", String(Number(index) | 0)); },
+    get length() { return Number(__storageRequest(kind, "length")) || 0; }
+  };
+}
+var localStorage = __storageArea("local");
+var sessionStorage = __storageArea("session");
+Object.defineProperty(document, "cookie", {
+  configurable: true,
+  get: function() { var reply = __ask("cookie", ""); return reply.charAt(0) === "K" ? __unhex(reply.slice(2)) : ""; },
+  set: function(value) {
+    var reply = __ask("cookie", "set|" + __hex(String(value)));
+    if (reply.charAt(0) === "O" && reply.slice(2).indexOf("err") === 0) throw new Error("the cookie was rejected");
+  }
+});
+// requestAnimationFrame is driven by the browser's present path: the host sends
+// one F command for each presented frame while a callback is pending.
+var __raf = [];
+var __rafNext = 1;
+var __rafPending = false;
+function requestAnimationFrame(fn) {
+  if (typeof fn !== "function") return 0;
+  var id = __rafNext++;
+  __raf.push({id: id, fn: fn, cancelled: false});
+  if (!__rafPending) { __rafPending = true; __emit("RAF", 1); }
+  return id;
+}
+function cancelAnimationFrame(id) {
+  for (var i = 0; i < __raf.length; i++) if (__raf[i].id === Number(id)) __raf[i].cancelled = true;
+  __raf = __raf.filter(function(entry) { return !entry.cancelled; });
+  if (!__raf.length && __rafPending) { __rafPending = false; __emit("RAF", 0); }
+}
+function __frame(timestamp) {
+  var ts = Number(timestamp) || 0;
+  if (ts > __clock) __clock = ts;
+  var due = __raf;
+  __raf = [];
+  for (var i = 0; i < due.length; i++) {
+    if (due[i].cancelled) continue;
+    try { due[i].fn(ts); } catch (error) { __error(error, "rAF"); }
+  }
+  __drain();
+  if (!__raf.length && __rafPending) { __rafPending = false; __emit("RAF", 0); }
+}
+var performance = { now: function() { return __clock; } };
 var window = this;
 window.document = document;
+window.fetch = fetch;
+window.AbortController = AbortController;
+window.XMLHttpRequest = XMLHttpRequest;
+window.localStorage = localStorage;
+window.sessionStorage = sessionStorage;
+window.requestAnimationFrame = requestAnimationFrame;
+window.cancelAnimationFrame = cancelAnimationFrame;
+window.performance = performance;
 window.console = console;
 window.addEventListener = document.addEventListener;
 window.removeEventListener = document.removeEventListener;
@@ -922,10 +1314,20 @@ pub enum Op {
     QueryRect(String),
     QueryViewport,
     QueryScroll(i32),
+    /// Web Storage is host-owned so quotas and persistence are real, not
+    /// per-shell state that disappears with the document.
+    QueryStorage { kind: String, op: String, key: String, value: String },
+    QueryCookie,
+    SetCookie(String),
+    /// A script-originated fetch/XHR. `kind` is `f` or `x`.
+    Fetch { id: String, kind: String, method: String, url: String, headers: String, body: Vec<u8> },
+    Abort(String),
+    /// Toggles whether the browser must keep presenting frames for rAF.
+    Raf(bool),
     Done,
 }
 
-fn unhex(value: &str) -> String {
+fn unhex_bytes(value: &str) -> Vec<u8> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
     let mut at = 0;
@@ -938,7 +1340,11 @@ fn unhex(value: &str) -> String {
         }
         at += 2;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+fn unhex(value: &str) -> String {
+    String::from_utf8_lossy(&unhex_bytes(value)).into_owned()
 }
 
 pub fn parse(line: &str) -> Option<Op> {
@@ -959,10 +1365,29 @@ pub fn parse(line: &str) -> Option<Op> {
         "REMOVE" => Op::Remove { id: arg(&mut parts) },
         "READY" => Op::Ready,
         "WAKE" => Op::Wake(parts.next().and_then(|value| value.parse().ok())),
+        "FETCH" => Op::Fetch {
+            id: arg(&mut parts),
+            kind: arg(&mut parts),
+            method: unhex(parts.next().unwrap_or("")),
+            url: unhex(parts.next().unwrap_or("")),
+            headers: unhex(parts.next().unwrap_or("")),
+            body: unhex_bytes(parts.next().unwrap_or("")),
+        },
+        "AB" => Op::Abort(arg(&mut parts)),
+        "RAF" => Op::Raf(parts.next() == Some("1")),
         "Q" => match parts.next().unwrap_or("") {
             "rect" => Op::QueryRect(arg(&mut parts)),
             "viewport" => Op::QueryViewport,
             "scroll" => Op::QueryScroll(parts.next().and_then(|value| value.parse().ok()).unwrap_or(0)),
+            "storage" => Op::QueryStorage {
+                kind: arg(&mut parts),
+                op: arg(&mut parts),
+                key: unhex(parts.next().unwrap_or("")),
+                value: unhex(parts.next().unwrap_or("")),
+            },
+            "cookie" => {
+                if parts.next() == Some("set") { Op::SetCookie(unhex(parts.next().unwrap_or(""))) } else { Op::QueryCookie }
+            }
             _ => return None,
         },
         "DONE" => Op::Done,
@@ -1034,6 +1459,14 @@ impl Session {
 
     pub fn send_tick(&mut self, now_ms: u64) {
         let command = format!("T|{now_ms}\n");
+        self.job.send(command.as_bytes());
+    }
+
+    /// One animation frame, delivered from the compositor's present path. The
+    /// timestamp is the shell's elapsed time at that paint, so callbacks see a
+    /// monotonic clock that advances once per presented frame.
+    pub fn send_frame(&mut self, timestamp_ms: u64) {
+        let command = format!("F|{timestamp_ms}\n");
         self.job.send(command.as_bytes());
     }
 
@@ -1118,6 +1551,26 @@ mod tests {
         assert_eq!(parse("__TB|Q|rect|12"), Some(Op::QueryRect(String::from("12"))));
         assert_eq!(parse("__TB|Q|viewport|"), Some(Op::QueryViewport));
         assert_eq!(parse("__TB|Q|scroll|320"), Some(Op::QueryScroll(320)));
+        assert_eq!(parse("__TB|RAF|1"), Some(Op::Raf(true)));
+        assert_eq!(parse("__TB|RAF|0"), Some(Op::Raf(false)));
+        assert_eq!(parse("__TB|AB|7"), Some(Op::Abort(String::from("7"))));
+        assert_eq!(
+            parse("__TB|FETCH|3|f|474554|687474703a2f2f78||"),
+            Some(Op::Fetch {
+                id: String::from("3"),
+                kind: String::from("f"),
+                method: String::from("GET"),
+                url: String::from("http://x"),
+                headers: String::new(),
+                body: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse("__TB|Q|storage|local|set|6b|76"),
+            Some(Op::QueryStorage { kind: String::from("local"), op: String::from("set"), key: String::from("k"), value: String::from("v") })
+        );
+        assert_eq!(parse("__TB|Q|cookie|"), Some(Op::QueryCookie));
+        assert_eq!(parse("__TB|Q|cookie|set|613d62"), Some(Op::SetCookie(String::from("a=b"))));
         assert_eq!(parse("__TB|DONE|"), Some(Op::Done));
     }
 
@@ -1139,5 +1592,10 @@ mod tests {
         assert!(source.contains("WAKE"));
         assert!(source.contains("__drain"));
         assert!(source.contains("defer.js"));
+        assert!(source.contains("requestAnimationFrame"));
+        assert!(source.contains("XMLHttpRequest"));
+        assert!(source.contains("localStorage"));
+        assert!(source.contains("AbortController"));
+        assert!(source.contains("__fetchChunk"));
     }
 }

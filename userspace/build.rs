@@ -8,12 +8,14 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=--no-dynamic-linker");
         println!("cargo:rustc-link-arg-bins=--build-id=none");
         // TLS handshakes (big-number arithmetic for RSA and elliptic curves) need far
-        // more than the default 64 KiB main stack.
-        println!("cargo:rustc-link-arg-bin=tiger-browser=-zstack-size=4194304");
+        // more than the default 64 KiB main stack. The size reaches PT_GNU_STACK
+        // through the `.stack` section in linker.ld; `-z stack-size=` alone is
+        // ignored by lld when the script defines the segment explicitly.
+        println!("cargo:rustc-link-arg-bin=tiger-browser=--defsym=__stack_size=524288");
         // FreeType's rasteriser recurses through the outline decomposition; the
         // demo uses the loader's full 512 KiB stack for the same reason.
         if env::var_os("CARGO_FEATURE_SHAPED_NOTES").is_some() {
-            println!("cargo:rustc-link-arg-bin=tiger-notes-text=-zstack-size=524288");
+            println!("cargo:rustc-link-arg-bin=tiger-notes-text=--defsym=__stack_size=524288");
             // Link arguments must come from the package that owns the binary:
             // a dependency's build script cannot add link inputs to a dependent
             // executable. `xtask` builds these three inputs for the target and

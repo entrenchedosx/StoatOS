@@ -8,9 +8,11 @@ has a desktop icon and a dock entry like the other applications, and starts with
 It is a real browser for simple, mostly static and lightly interactive websites, over HTTP and verified HTTPS. It
 now executes page JavaScript in a genuine, separately spawned SpiderMonkey shell with a persistent event loop: DOM
 event listeners, capture/bubble dispatch, browser-routed click and keyboard input, parser load events, measured
-`setTimeout`/`setInterval`, and native promise microtasks are real. It is **not** a modern web browser: modules,
-`fetch`/XHR/WebSocket, storage, canvas/WebGL and media are not implemented, only PNG raster images are decoded, and
-inline SVG is limited to static shapes. Most of today's internet will not look right in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
+`setTimeout`/`setInterval`, native promise microtasks, present-driven `requestAnimationFrame`, Promise `fetch` with
+streamed bodies and abort, async `XMLHttpRequest`, and host-backed cookies/localStorage/sessionStorage are real. It
+is **not** a modern web browser: ES modules, WebSocket, IndexedDB, service workers, canvas/WebGL and media are still
+missing, only PNG raster images are decoded, and inline SVG is limited to static shapes. Most of today's internet
+will not look right in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
 
 > **Related claims — keep these separate.** This page owns the Tiger Browser (own engine).
 > [BROWSER_PORT.md](BROWSER_PORT.md) owns the **BLOCKED** Chromium port and its runtime prerequisites. Mozilla work is
@@ -28,7 +30,8 @@ inline SVG is limited to static shapes. Most of today's internet will not look r
 | `gzip`/`deflate` response decoding with CRC/size verification and an 8 MiB decoded cap | WORKING AND GUEST-VERIFIED in the Ring 3 browser, with host tests for round trip, corruption and decompression bounds. The in-kernel browser is compiled only for the `legacy-desktop` feature; the product kernel does not include it |
 | In-memory HTTP cache (16 MiB, 4 MiB per entry): `Cache-Control: max-age` freshness, `ETag`/`Last-Modified` conditional revalidation, 304 handling, eviction; responses with cookies, `Set-Cookie`, `private`, `no-store` or a non-`Accept-Encoding` `Vary` are never cached | WORKING AND GUEST-VERIFIED: a warm navigation served seven hits with zero new requests |
 | HTML: tokenizer and tree builder for headings, paragraphs, lists, tables, links, forms, `<pre>`, entities, implied end tags | WORKING AND GUEST-VERIFIED |
-| JavaScript: the genuine SpiderMonkey shell (`/home/tiger/.tiger-browser/js`, 18,312,192 bytes, SHA-256 pinned) is read from the writable data disk, verified, and spawned as a separate Ring 3 process per document over `SPAWNV` pipes. Scripts execute in page order; external `<script src>` bodies are fetched before the helper starts, `defer` scripts follow classic scripts and `async` scripts follow deferred ones (because the helper launches only after every fetch, async is not claimed to run at fetch completion). The helper is persistent: `document`, elements and `window` expose `addEventListener`/`removeEventListener`/`dispatchEvent` with a real capture/target/bubble path, `target`/`currentTarget`, listener `this`, `once`, `preventDefault` and `stopPropagation`; `DOMContentLoaded` and `load` are dispatched by the parser host, and real published click and keydown/keyup input is routed in from TigerOS after layout hit-testing. `setTimeout`/`setInterval` fire on the browser's measured clock, native promise jobs are drained before timers, and a helper crash or throw is isolated from the browser frame loop. `console.log`/`error` reach the browser log; an uncaught exception is reported with its message; created/appended/inserted/removed elements, `textContent`, attributes, `classList`, `style` and `id`/tag/class lookup produce protocol operations applied to the live `Document`, then trigger the real cascade, layout and repaint. Element-scoped `querySelector`/`querySelectorAll` (Phase 57: type, id, class, the six attribute operators (equality, prefix, suffix, substring, word and dash match), descendant and `>` combinators, comma groups and `:first-child`/`:last-child`/`:only-child`/`:empty`/`:nth-child()`/`:first-of-type`/`:last-of-type`/`:nth-of-type()`/`:not()`), `matches`, `closest`, `getElementById`, `getElementsByClassName`, `getElementsByTagName`, live `children`/`parentElement`/siblings/`contains`, `dataset`, offsets, a dynamic inline `style` proxy, `classList`, attribute/text setters, `getBoundingClientRect`, `window.innerWidth`/`innerHeight`/`scrollX`/`scrollY`/`scrollTo` and an initial-only `IntersectionObserver` are exposed; geometry queries force one fresh layout when the batch mutated the document, then answer synchronously between protocol batches. The 18 MB shell never enters the initramfs | WORKING AND GUEST-VERIFIED: `/scripts.html` asserts inline/external console output in order, `fixture-boom`, a class-driven green repaint, and a script-created magenta box sampled from the framebuffer; `/interactive.html` proves parser load listeners, capture/target/bubble ordering, `preventDefault`, `stopPropagation`, a real hit-tested click mutating the live DOM to green in the framebuffer, a listener throw that does not stop the later listener (cyan pixels), focused keydown/keyup, native promise-before-timer ordering, a deferred and an async external script mutating their boxes, and a 2500 ms timer that paints orange after the delay. `/selectors.html` checks element-scoped hits and misses, `matches`/`closest`, descendant/scoped queries, `classList`/style/attribute/text mutation, a post-mutation `getBoundingClientRect()` that reads back the changed width (220 px), and a click on a queried node that repaints the live document. On live kerncode the external script now reaches `js ready` with no uncaught error, successive `textContent +=` writes grow the hero subtitle (lengths `0,1,2,3`) and paint 177 accent pixels after 0, and the nav still logs a hover transition. `/degraded.html` removes the helper through the guest Terminal and asserts a clear `SpiderMonkey helper is not installed` diagnostic without executing the script or crashing. This is a real protocol boundary, not a complete DOM binding: no `requestAnimationFrame`, ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL or media, no event default actions or page focus/blur/input/submit events, and no sibling combinators (`+`, `~`) or `:has()` in the selector engine. The helper is persistent after startup, so the old 30 s startup limit applies only until `READY`; the same-origin/site-isolation model is still absent |
+| JavaScript: the genuine SpiderMonkey shell (`/home/tiger/.tiger-browser/js`, 18,312,192 bytes, SHA-256 pinned) is read from the writable data disk, verified, and spawned as a separate Ring 3 process per document over `SPAWNV` pipes. Scripts execute in page order; external `<script src>` bodies are fetched before the helper starts, `defer` scripts follow classic scripts and `async` scripts follow deferred ones (because the helper launches only after every fetch, async is not claimed to run at fetch completion). The helper is persistent: `document`, elements and `window` expose `addEventListener`/`removeEventListener`/`dispatchEvent` with a real capture/target/bubble path, `target`/`currentTarget`, listener `this`, `once`, `preventDefault` and `stopPropagation`; `DOMContentLoaded` and `load` are dispatched by the parser host, and real published click and keydown/keyup input is routed in from TigerOS after layout hit-testing. `setTimeout`/`setInterval` fire on the browser's measured clock, native promise jobs are drained before timers, and a helper crash or throw is isolated from the browser frame loop. `console.log`/`error` reach the browser log; an uncaught exception is reported with its message; created/appended/inserted/removed elements, `textContent`, attributes, `classList`, `style` and `id`/tag/class lookup produce protocol operations applied to the live `Document`, then trigger the real cascade, layout and repaint. Element-scoped `querySelector`/`querySelectorAll` (Phase 57: type, id, class, the six attribute operators (equality, prefix, suffix, substring, word and dash match), descendant and `>` combinators, comma groups and `:first-child`/`:last-child`/`:only-child`/`:empty`/`:nth-child()`/`:first-of-type`/`:last-of-type`/`:nth-of-type()`/`:not()`), `matches`, `closest`, `getElementById`, `getElementsByClassName`, `getElementsByTagName`, live `children`/`parentElement`/siblings/`contains`, `dataset`, offsets, a dynamic inline `style` proxy, `classList`, attribute/text setters, `getBoundingClientRect`, `window.innerWidth`/`innerHeight`/`scrollX`/`scrollY`/`scrollTo` and an initial-only `IntersectionObserver` are exposed; geometry queries force one fresh layout when the batch mutated the document, then answer synchronously between protocol batches. The 18 MB shell never enters the initramfs | WORKING AND GUEST-VERIFIED: `/scripts.html` asserts inline/external console output in order, `fixture-boom`, a class-driven green repaint, and a script-created magenta box sampled from the framebuffer; `/interactive.html` proves parser load listeners, capture/target/bubble ordering, `preventDefault`, `stopPropagation`, a real hit-tested click mutating the live DOM to green in the framebuffer, a listener throw that does not stop the later listener (cyan pixels), focused keydown/keyup, native promise-before-timer ordering, a deferred and an async external script mutating their boxes, and a 2500 ms timer that paints orange after the delay. `/selectors.html` checks element-scoped hits and misses, `matches`/`closest`, descendant/scoped queries, `classList`/style/attribute/text mutation, a post-mutation `getBoundingClientRect()` that reads back the changed width (220 px), and a click on a queried node that repaints the live document. On live kerncode the external script now reaches `js ready` with no uncaught error, successive `textContent +=` writes grow the hero subtitle (lengths `0,1,2,3`) and paint 177 accent pixels after 0, and the nav still logs a hover transition. `/degraded.html` removes the helper through the guest Terminal and asserts a clear `SpiderMonkey helper is not installed` diagnostic without executing the script or crashing. This is a real protocol boundary, not a complete DOM binding: no ES modules, WebSocket, IndexedDB, service workers, canvas/WebGL or media, no event default actions or page focus/blur/input/submit events, and no sibling combinators (`+`, `~`) or `:has()` in the selector engine. The helper is persistent after startup, so the old 30 s startup limit applies only until `READY`; the same-origin/site-isolation model is still absent |
+| Asynchronous web APIs: `fetch()` returns a Promise for a real `Response` (`status`, `statusText`, `ok`, `url`, `redirected`, `headers.get`/`has`/`forEach`, `text()`, `json()` and `arrayBuffer()`), rejects on network and certificate failures, follows redirects, resolves relative URLs, and streams a chunked or close-delimited body through `body.getReader()`; `AbortController`/`signal` rejects an in-flight request with `AbortError`. `XMLHttpRequest` is a bounded async GET with `readyState` 0–4, `status`, `responseText`, `onprogress` and `onload`/`onerror`. `document.cookie` reads and writes host cookie state while `HttpOnly` cookies are sent but hidden. `localStorage` (host-owned, 5 MiB, saved in the profile) and `sessionStorage` (per tab) implement get/set/remove/clear/key/length with quota errors. `requestAnimationFrame` is driven by the compositor's present path: one callback per presented frame with that frame's elapsed timestamp, `cancelAnimationFrame` removes a pending callback, and the loop stops requesting frames when empty. Timers, native promises, `queueMicrotask` and rAF share the helper's measured clock and ordering | WORKING AND GUEST-VERIFIED: `/webapi.html` asserts exact fetch bodies (plain, relative, redirected, chunked and gzip), a three-chunk stream with strictly increasing cumulative counts, `AbortError` rejection, a bad-certificate `TypeError`, a valid TLS fetch, XHR status 200/readyState 4/progress/body, and that localStorage, sessionStorage and cookies survive an F5 reload with a new document shell. A real internet fetch of `https://example.com/` completed in 403 ms (577 bytes); a `https://kerncode.art/` fetch is refused on its certificate and never bypassed. The same fixture samples rAF-driven pixels and checks four presented frames, cancellation and promise/microtask/timer ordering. No request bodies beyond a string, no WebSocket, IndexedDB or service workers, and no CORS enforcement: script requests are not yet origin-restricted |
 | Images: `<img src>` over HTTP, HTTPS and `file:`, fetched with the page's cookies and cache, bounded to 32 images, 2 at a time, 2,000,000 pixels and 16 MiB decoded per page; PNG 8-bit greyscale, RGB, palette, grey+alpha and RGBA with all five filters and `tRNS`; intrinsic size becomes the element's width/height, CSS size wins, nearest-neighbour scaling, per-pixel alpha | WORKING AND GUEST-VERIFIED: a 64x48 PNG loads through the guest network stack, decodes at 64x48 and all four coloured quadrants are visible in the screenshot |
 | Inline SVG: `<svg>` with `viewBox`, `preserveAspectRatio`, intrinsic width/height plus CSS width/height, `style="width:1em;height:1em"` and `currentColor`; `<g>`, `<path>` (M/L/H/V/C/S/Q/T/A/Z, relative and absolute), `<rect>` (including rounded corners), `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and `<polygon>`; `fill`, `stroke`, stroke width and butt/round linecaps, fill/stroke opacity, element opacity, transform lists, and anti-aliased 2x2 coverage rasterisation; `preserveAspectRatio` supports the default meet behaviour and `none`, not `slice` | WORKING AND GUEST-VERIFIED: `/svg.html` checks a 40x40 stroked check path, a 40x40 circle with a white rect cut-out, and an 80x40 polygon; on live `kerncode.art` the GitHub mark in the *Star on GitHub* button and the download glyph now paint. Not a complete SVG implementation: no `<text>`, `<use>`, `<defs>`, gradients, patterns, filters, `clipPath`/`mask`, CSS inside SVG, animation or external `.svg` documents |
 | CSS: external and inline stylesheets, selectors (type, class, id, attribute, `>`, `+`, descendant, `:first-child`, `:nth-child(an+b)`, `:nth-of-type`), cascade by specificity and order, inheritance, `em`/`rem`/`%`/`vw`, shorthands, `@media (min/max-width)`; custom properties (`--name`) on `:root`, elements and matching rules cascade and inherit like other inherited properties; `var()` substitutes into any supported value with comma fallbacks, nested `var()`, cycle detection and bounded depth/size; a cycle or unresolved reference without a fallback drops that declaration | WORKING AND GUEST-VERIFIED: the fixture asserts `:root` inheritance through nested elements, fallback, cycle/`initial` handling, and var-driven gradient, radius, shadow, colour and z-index in the framebuffer |
@@ -64,10 +67,11 @@ raw samples and remaining bottlenecks are in
 ## What does not work
 
 * **JavaScript is a bounded subset.** Inline/external scripts, `defer`/`async` ordering, `console`, exceptions,
-  DOM mutation, listener dispatch, measured timers and promise jobs are real, but there is no `requestAnimationFrame`,
-  ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL or media. There are also no event default actions, and the selector engine has no
-  sibling combinators (`+`, `~`) or `:has()`; modern frameworks still cannot bootstrap because modules, network
-  APIs, storage and canvas are missing. Modern applications
+  DOM mutation, listener dispatch, measured timers, promise jobs, `requestAnimationFrame`, `fetch`/XHR and Web
+  Storage are real, but there are no ES modules, WebSocket, IndexedDB or service workers, and no canvas/WebGL or
+  media. There are also no event default actions, and the selector engine has no sibling combinators (`+`, `~`) or
+  `:has()`; modern frameworks still cannot bootstrap because modules, WebSocket/IndexedDB, canvas and media are
+  missing, and script network access is not yet CORS-restricted. Modern applications
   (YouTube, ChatGPT, Discord, GitHub's interactive UI, itch.io games) cannot run, and sites whose scripts use those
   APIs remain static or report an exception. A 24 November 2026 HTTPS probe of `https://www.youtube.com/` resolved
   DNS but received no HTTP response before the 30 s error; it never reached HTML parsing. The custom engine is not a
@@ -90,9 +94,9 @@ raw samples and remaining bottlenecks are in
 * No downloads, no printing, no history page UI, no settings page, no **persistent disk** cache, no proxies, no
   HTTP/2 or HTTP/3, no Brotli, no authentication prompts. The HTTP cache is in-memory only and is lost when the
   browser exits; it is not a substitute for a disk cache.
-* The JavaScript binding now has listeners, capture/bubble dispatch, parser load events, measured timers and native
-  promise jobs, but no modules, `fetch`, storage or canvas/WebGL, so a JavaScript-heavy page still cannot be benchmarked
-  as a working application. Kerncode's script now completes startup with no uncaught error: its
+* The JavaScript binding now has listeners, capture/bubble dispatch, parser load events, measured timers, native
+  promise jobs, `fetch`/XHR, Web Storage and present-driven rAF, but no modules, WebSocket, IndexedDB, service
+  workers, canvas/WebGL or media, so a JavaScript-heavy page still cannot be benchmarked as a working application. Kerncode's script now completes startup with no uncaught error: its
   `navLinks.querySelectorAll` call returns live nodes, its `IntersectionObserver` observes the reveal targets, and
   its typing interval reads back each `textContent +=` write. Under TCG the animated 10,000-pixel page paints a
   frame only every tens of seconds, so the interval completed three characters within the 150 s sample and painted
@@ -110,8 +114,8 @@ raw samples and remaining bottlenecks are in
 
 * Certificates are always verified; there is no "proceed anyway", no way to disable it, and a computer whose clock is
   unset (before 2025) refuses every certificate rather than guess.
-* Pages loaded over HTTPS show a padlock in the address bar. Mixed content is not an issue yet because pages cannot
-  load subresources other than stylesheets.
+* Pages loaded over HTTPS show a padlock in the address bar. Mixed content and CORS are not enforced yet: script
+  `fetch`/XHR can request any origin over HTTP or HTTPS, and a page can read the response whatever its origin.
 * Only TLS 1.2/1.3 with the RustCrypto suites are offered; there is no session resumption, no OCSP/CRL revocation
   checking and no HSTS or certificate transparency. The root list is compiled in (`webpki-roots`) and extended by
   `/etc/ssl/certs/*.der`; it is updated only by rebuilding.
@@ -179,19 +183,17 @@ asserted to be a successful modern render). On 27 November 2026 inside the
 guest, `https://kerncode.art/` was refused with
 `the site's certificate is not valid for this address` (the GitHub Pages
 certificate does not cover the name), and no bypass was added. `http://kerncode.art/`
-loaded the 54 KiB document into 2,174 nodes, 711 display items, 15 links and an
-initial height of 8,527 px. The gate waits for the post-CSS settle and records
-**421 display items at height 10,137 px** (`style_ms=97 layout_ms=16` on the
-first settle, then `style_ms=4 layout_ms=12`; run 27). The first settle now
+loaded the 54 KiB document into 2,174 nodes, 733 display items, 21 links and an
+initial height of 8,939 px. The gate waits for the post-CSS settle and records
+**425 display items at height 10,137 px** (`style_ms=139 layout_ms=28`; run 74). The first settle now
 evaluates the site's length math during the cascade; the steady state stays at
 4 ms.
 
 The gradient H1 now paints at its clamped size. `font-size: clamp(2.5rem, 6vw, 4rem)`
 resolves to **58.08 px** at the 968 px page width, and the heading box is
-`(32,207,800,64)` — the 32 px fallback is gone. Inside it, 7,541 pixels lie
-within 12 of the site's three stops (36, 3,567 and 3,685 respectively) and
-13,810 pixels are non-background, so the gradient is still clipped to glyphs
-rather than filling the box. The reveal conflict is resolved by the cascade rule
+`(32,207,800,64)` — the 32 px fallback is gone. Inside it, 6,789 pixels lie
+within 12 of the site's three stops (1,529, 3,757 and 1,503 respectively), so
+the gradient is still clipped to glyphs rather than filling the box. The reveal conflict is resolved by the cascade rule
 below, not by merging the two animations. Moving a real pointer onto a nav link
 starts a 150 ms transition and logs `browser: transitions settled applied=5`.
 
@@ -245,7 +247,11 @@ claimed to render like Firefox. Site-by-site results are kept in
   attribute sizing, stroke coverage, circle/rect fills and polygon geometry. The JavaScript
   fixtures check the on-disk helper launch and pinned digest, inline and external console output in document order,
   an uncaught exception message, a class-driven green repaint and a script-created magenta element sampled from the
-  framebuffer. The interactive fixture additionally checks parser `DOMContentLoaded`/`load`, capture → target →
+  framebuffer. The asynchronous fixture checks Promise `fetch` bodies and headers, relative and redirected URLs,
+  chunked and gzip framing, a `ReadableStream` reader delivering several chunks with increasing cumulative bytes,
+  `AbortError` and bad-certificate rejection, a valid HTTPS fetch, async XHR status/readyState/progress/body,
+  cookies and both storages surviving an F5 reload, and present-driven rAF (one callback per presented frame,
+  timestamps, painted pixels, cancellation and timer/microtask ordering). The interactive fixture additionally checks parser `DOMContentLoaded`/`load`, capture → target →
   bubble ordering, `preventDefault`, `stopPropagation`, a real guest click hitting the painted node and repainting it
   green, focused keydown/keyup, independent listener-error reporting with a later listener still painting cyan, a
   native promise before the 2500 ms timer, deferred and async external DOM mutations, and the timer's orange pixels
@@ -253,7 +259,7 @@ claimed to render like Firefox. Site-by-site results are kept in
   `querySelectorAll`, `getElementById`, `getElementsByClassName`/`TagName`, `matches` and `closest`, a descendant and
   an element-scoped query, live `classList`/style/attribute/text mutation sampled green, and a click on a queried
   node whose listener repaints it orange. A separate degraded fixture removes the helper in the guest Terminal and
-  checks the diagnostic and that the page script did not run. The current run is 172 checks, 0 failed.
+  checks the diagnostic and that the page script did not run. The current run is 210 checks, 0 failed.
 
 The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 
@@ -262,10 +268,10 @@ The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 1. (done) TLS with certificate validation. Next: HSTS, revocation, session resumption.
 2. (PNG and inline SVG done) JPEG/GIF/WebP raster decoding, external SVG documents, CSS background images and
    `@import`.
-3. (on-disk shell, DOM protocol, events, timers, promise jobs and element-scoped selectors done) Add
-   `requestAnimationFrame`, ES modules, `fetch`/XHR/WebSocket and storage, then event default actions and page
-   focus/input/submit events, reusing the same protocol boundary. Then add the same-origin policy, a capability-limited helper
-   package and site isolation. The genuine shell still cannot fit the initramfs; it stays an on-disk,
+3. (on-disk shell, DOM protocol, events, timers, promise jobs, element-scoped selectors, present-driven rAF,
+   `fetch`/XHR, cookies and Web Storage done) Add ES modules, WebSocket, IndexedDB and service workers, then event
+   default actions and page focus/input/submit events, reusing the same protocol boundary. Then add CORS and the
+   same-origin policy, a capability-limited helper package and site isolation. The genuine shell still cannot fit the initramfs; it stays an on-disk,
    SHA-256-pinned helper spawned per document. The sizing evidence and remaining plan are in
    [FIREFOX_PORT.md](FIREFOX_PORT.md).
 4. A real `:focus-visible` input-modality heuristic, `:active` on link activation (links navigate on

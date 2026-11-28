@@ -1254,6 +1254,10 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     let mut cmd = Command::new(util::cargo());
     cmd.current_dir(&root)
         .env("CARGO_TARGET_DIR", &target)
+        // The validation disk cannot hard-link incremental-cache files, so
+        // rustc falls back to copying thousands of them after every build and
+        // can sit there for many minutes. These are clean, full links anyway.
+        .env("CARGO_INCREMENTAL", "0")
         .env("CARGO_ENCODED_RUSTFLAGS", userspace_flags())
         // The distributed target's core bitcode uses the kernel code model.
         // Keep native object linking for low-address userspace: LLVM fat LTO
@@ -1349,6 +1353,10 @@ pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
     let mut cmd = Command::new(util::cargo());
     cmd.current_dir(&root)
         .env("CARGO_TARGET_DIR", &target)
+        // The validation disk cannot hard-link incremental-cache files, so
+        // rustc falls back to copying thousands of them after every build and
+        // can sit there for many minutes. These are clean, full links anyway.
+        .env("CARGO_INCREMENTAL", "0")
         .env("CARGO_ENCODED_RUSTFLAGS", userspace_flags())
         .env("TIGEROS_TEXT_NATIVE_DIR", &native)
         // Keep native object linking: the static C archives are native objects

@@ -344,6 +344,170 @@ fn selectors_page() -> String {
     )
 }
 
+/// Asynchronous web fixture: real fetch/XHR over the guest TLS stack, a
+/// streaming body consumed chunk by chunk, abort and bad-certificate rejection,
+/// host-backed storage/cookies across a reload, and a present-driven rAF loop.
+fn webapi_page() -> String {
+    String::from(
+        r##"<html><head><title>Async Web APIs</title><style>
+        body{margin:0;padding:0;background:#ffffff;font-family:sans-serif}
+        #rafbox{width:120px;height:60px;margin:20px;background:#111111}
+        #note{margin:20px;color:#333333;font-size:14px}
+        </style></head><body>
+        <div id=rafbox data-probe=rafbox></div>
+        <div id=note>async web fixture</div>
+        <script>
+        console.log("webapi-start");
+        function say(key, ok, detail) { console.log(key + "=" + (ok ? "ok" : (detail || "fail"))); }
+        function bytesText(bytes) { var out = ""; for (var i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]); return out; }
+        var phase = null;
+        try { phase = localStorage.getItem("wapi-phase"); } catch (error) { console.log("storage-error=" + error); }
+        if (!phase) {
+          localStorage.setItem("wapi-phase", "1");
+          localStorage.setItem("wapi-json", JSON.stringify({n: 42, s: "tiger", ok: true}));
+          sessionStorage.setItem("wapi-session", "abc");
+          document.cookie = "wapi_client=choco; Path=/";
+          console.log("storage-written=1");
+          var scratch = localStorage.getItem("wapi-json");
+          localStorage.setItem("wapi-scratch", "x");
+          localStorage.removeItem("wapi-scratch");
+          say("storage-remove", localStorage.getItem("wapi-scratch") === null);
+          say("storage-json-roundtrip", scratch && JSON.parse(scratch).n === 42 && JSON.parse(scratch).s === "tiger");
+          var sessionScratch = sessionStorage.getItem("wapi-session");
+          sessionStorage.setItem("wapi-clear", "1");
+          sessionStorage.clear();
+          say("storage-clear", sessionStorage.length === 0);
+          sessionStorage.setItem("wapi-session", sessionScratch);
+          console.log("storage-length=" + localStorage.length);
+          console.log("storage-key=" + (localStorage.key(0) === null ? "missing" : "ok"));
+        } else {
+          var parsed = null;
+          try { parsed = JSON.parse(localStorage.getItem("wapi-json") || "null"); } catch (error) {}
+          var localOk = parsed && parsed.n === 42 && parsed.s === "tiger" && parsed.ok === true;
+          var sessionOk = sessionStorage.getItem("wapi-session") === "abc";
+          var cookie = document.cookie || "";
+          var cookieOk = cookie.indexOf("wapi_client=choco") >= 0 && cookie.indexOf("webapi_server=one") >= 0;
+          say("storage-local", localOk, "missing");
+          say("storage-session", sessionOk, "missing");
+          say("storage-cookie", cookieOk, "missing:" + cookie);
+          say("storage-persist", localOk && sessionOk && cookieOk, "fail");
+          console.log("webapi-reload=1");
+        }
+        async function run() {
+          var response = await fetch("webapi.txt", {cache: "no-store"});
+          var body = await response.text();
+          console.log("fetch-status=" + response.status);
+          console.log("fetch-ok=" + response.ok);
+          console.log("fetch-header=" + response.headers.get("content-type"));
+          say("fetch-body", body === "tiger-webapi-body", "bad:" + body);
+          say("fetch-relative", body === "tiger-webapi-body", "bad");
+          var redirected = await fetch("webapi-redirect");
+          var redirectBody = await redirected.text();
+          say("redirect-body", redirectBody === "tiger-webapi-body", "bad:" + redirectBody);
+          console.log("redirect-flag=" + redirected.redirected);
+          var chunked = await fetch("webapi-chunked");
+          var chunkedBody = await chunked.text();
+          say("chunked-body", chunkedBody === "tiger-chunked-body", "bad:" + chunkedBody);
+          var gzipped = await fetch("webapi-gzip");
+          var gzipBody = await gzipped.text();
+          say("gzip-body", gzipBody === "tiger-gzip-body", "bad:" + gzipBody);
+          var streamed = await fetch("webapi-stream");
+          var reader = streamed.body.getReader();
+          var chunks = 0, total = 0, counts = [], streamText = "";
+          while (true) {
+            var step = await reader.read();
+            if (step.done) break;
+            if (!step.value || !step.value.length) continue;
+            chunks++;
+            total += step.value.length;
+            counts.push(total);
+            streamText += bytesText(step.value);
+          }
+          console.log("stream-chunks=" + chunks);
+          console.log("stream-counts=" + counts.join(","));
+          var increasing = chunks >= 2;
+          for (var i = 1; i < counts.length; i++) if (counts[i] <= counts[i - 1]) increasing = false;
+          console.log("stream-increasing=" + increasing);
+          say("stream-body", streamText === "chunk-one|chunk-two|chunk-three", "bad:" + streamText);
+          var controller = new AbortController();
+          var aborted = fetch("webapi-slow", {signal: controller.signal});
+          controller.abort();
+          var abortName = "resolved";
+          try { await aborted; } catch (error) { abortName = error.name || String(error); }
+          console.log("abort-rejected=" + abortName);
+          try {
+            var bad = await fetch("https://10.0.2.2:8444/");
+            console.log("badcert-resolved=" + bad.status);
+          } catch (error) {
+            console.log("badcert-rejected=" + (error.name || "Error"));
+            console.log("badcert-message=" + (error.message || ""));
+          }
+          var secure = await fetch("https://10.0.2.2:8443/webapi.txt");
+          var secureBody = await secure.text();
+          console.log("https-status=" + secure.status);
+          say("https-body", secureBody === "tiger-webapi-body", "bad:" + secureBody);
+          try {
+            var external = await fetch("https://example.com/");
+            var externalBody = await external.text();
+            console.log("external=" + (externalBody.indexOf("Example Domain") >= 0 ? "ok" : "body-miss"));
+          } catch (error) {
+            console.log("external=unreachable:" + (error.name || "Error"));
+          }
+          var xhr = await new Promise(function(resolve) {
+            var request = new XMLHttpRequest();
+            var progress = 0;
+            request.onprogress = function() { progress++; };
+            request.onload = function() { resolve({status: request.status, ready: request.readyState, text: request.responseText, progress: progress}); };
+            request.onerror = function() { resolve({status: 0, ready: request.readyState, text: "", progress: progress}); };
+            request.open("GET", "webapi-xhr", true);
+            request.send();
+          });
+          console.log("xhr-status=" + xhr.status);
+          console.log("xhr-ready=" + xhr.ready);
+          console.log("xhr-progress=" + xhr.progress);
+          say("xhr-body", xhr.text === "tiger-xhr-body", "bad:" + xhr.text);
+          console.log("webapi-done=1");
+        }
+        function startFrames() {
+          var frame = 0;
+          var order = [];
+          function step(timestamp) {
+            frame++;
+            var box = document.getElementById("rafbox");
+            box.style.background = ["#000000", "#e53935", "#43a047", "#1e88e5", "#fdd835"][frame];
+            box.style.width = (100 + frame * 20) + "px";
+            console.log("raf-frame=" + frame + " ts=" + Math.round(timestamp));
+            if (frame === 1) {
+              Promise.resolve().then(function() { order.push("promise"); console.log("order-promise"); });
+              queueMicrotask(function() { order.push("microtask"); console.log("order-microtask"); });
+              var cancelled = requestAnimationFrame(function() { console.log("raf-cancelled-ran=1"); });
+              cancelAnimationFrame(cancelled);
+              requestAnimationFrame(function() { console.log("raf-cancel-survivor=1"); });
+              setTimeout(function() {
+                order.push("timeout");
+                console.log("order-timeout");
+                console.log("order-ok=" + (order.join(",") === "promise,microtask,timeout" ? "1" : "0:" + order.join(",")));
+              }, 0);
+              var interval = setInterval(function() { console.log("interval-fired=1"); clearInterval(interval); }, 0);
+            }
+            if (frame < 4) {
+              // Hold the second frame long enough for the harness to sample the
+              // framebuffer; the next callback is still driven by a present.
+              if (frame === 2) setTimeout(function() { requestAnimationFrame(step); }, 1800);
+              else requestAnimationFrame(step);
+            } else {
+              console.log("raf-done=1");
+              run().catch(function(error) { console.log("webapi-error=" + (error && error.message ? error.message : error)); });
+            }
+          }
+          requestAnimationFrame(step);
+        }
+        if (!phase) startFrames();
+        </script>
+        </body></html>"##,
+    )
+}
+
 /// A script page used after the helper is deliberately removed. Its inline
 /// script must never run; the browser only has to report the missing package.
 fn degraded_page() -> String {
@@ -379,6 +543,13 @@ fn svg_page() -> String {
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
     if path == "/quadrants.png" {
         return (200, "image/png", vec![], include_bytes!("../../tests/fixtures/browser/quadrants.png").to_vec());
+    }
+    if path == "/webapi-gzip" {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let _ = encoder.write_all(b"tiger-gzip-body");
+        let body = encoder.finish().unwrap_or_default();
+        return (200, "text/plain", vec![(String::from("Content-Encoding"), String::from("gzip"))], body);
     }
     let (status, kind, extra, text): (u16, &'static str, Vec<(String, String)>, String) = match path.split('?').next().unwrap_or("/") {
         "/" => (
@@ -418,6 +589,15 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         "/scripts.html" => (200, "text/html", vec![], scripts_page()),
         "/interactive.html" => (200, "text/html", vec![], interactive_page()),
         "/selectors.html" => (200, "text/html", vec![], selectors_page()),
+        "/webapi.html" => (
+            200,
+            "text/html",
+            vec![(String::from("Set-Cookie"), String::from("webapi_server=one; Path=/"))],
+            webapi_page(),
+        ),
+        "/webapi.txt" => (200, "text/plain", vec![], String::from("tiger-webapi-body")),
+        "/webapi-xhr" => (200, "text/plain", vec![], String::from("tiger-xhr-body")),
+        "/webapi-redirect" => (302, "text/plain", vec![(String::from("Location"), String::from("/webapi.txt"))], String::new()),
         "/degraded.html" => (200, "text/html", vec![], degraded_page()),
         "/script-external.js" => (
             200,
@@ -477,6 +657,37 @@ fn serve(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
                     let path = first.split(' ').nth(1).unwrap_or("/").to_string();
                     let cookie = request.lines().find_map(|l| l.strip_prefix("Cookie: ")).unwrap_or("").to_string();
                     log.lock().expect("log").push(format!("{} | {cookie}", first.trim_end_matches(" HTTP/1.1")));
+                    if path == "/webapi-stream" || path == "/webapi-chunked" || path == "/webapi-slow" {
+                        let _ = stream.set_nodelay(true);
+                        if path == "/webapi-chunked" {
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+                            for part in [&b"tiger-"[..], &b"chunked-"[..], &b"body"[..]] {
+                                let _ = stream.write_all(format!("{:x}\r\n", part.len()).as_bytes());
+                                let _ = stream.write_all(part);
+                                let _ = stream.write_all(b"\r\n");
+                                let _ = stream.flush();
+                                std::thread::sleep(Duration::from_millis(350));
+                            }
+                            let _ = stream.write_all(b"0\r\n\r\n");
+                            let _ = stream.flush();
+                        } else {
+                            let parts: [&[u8]; 3] = if path == "/webapi-stream" {
+                                [&b"chunk-one|"[..], &b"chunk-two|"[..], &b"chunk-three"[..]]
+                            } else {
+                                [&b"slow-one|"[..], &b"slow-two|"[..], &b"slow-three"[..]]
+                            };
+                            let total = parts.iter().map(|part| part.len()).sum::<usize>();
+                            let _ = stream.write_all(
+                                format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n").as_bytes(),
+                            );
+                            for part in parts {
+                                let _ = stream.write_all(part);
+                                let _ = stream.flush();
+                                std::thread::sleep(Duration::from_millis(if path == "/webapi-stream" { 350 } else { 700 }));
+                            }
+                        }
+                        continue;
+                    }
                     let (status, kind, extra, body) = route(&path, &cookie);
                     let mut head =
                         format!("HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
@@ -521,6 +732,7 @@ pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<()> {
     if !bytes.starts_with(b"\x7fELF") {
         return crate::err("the SpiderMonkey shell is not an ELF executable");
     }
+    println!("helper install: read {} bytes", bytes.len());
     let mut file = std::fs::OpenOptions::new().read(true).write(true).open(data_image)?;
     // Browser runs are reproducible and the helper write must not accumulate
     // stale COW blocks across gates; re-extend the image as a fresh zero disk.
@@ -531,14 +743,18 @@ pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<()> {
     file.seek(SeekFrom::Start(0))?;
     file.write_all(&[0u8; 1024 * 1024])?;
     file.sync_all()?;
+    println!("helper install: image zeroed");
     let disk = FileDisk { file };
     let mut seed = tiger_vfs::ramfs::RamFs::new();
     let home = crate::util::repo_root().join("assets").join("initramfs").join("home");
     copy_home_seed(&home, "/", &mut seed)?;
+    println!("helper install: seed copied, mounting");
     let mut fs = tiger_vfs::cowfs::CowFs::mount(disk, seed)
         .map_err(|e| format!("cannot format the browser data disk: {e}"))?;
+    println!("helper install: mounted, writing helper");
     fs.create_dir("/tiger/.tiger-browser").map_err(|e| format!("cannot create the JS helper directory: {e}"))?;
     fs.write_file("/tiger/.tiger-browser/js", &bytes).map_err(|e| format!("cannot write the JS helper: {e}"))?;
+    println!("helper install: helper written");
     println!(
         "JavaScript helper on disk: {} ({} bytes, SHA-256 pinned by the browser)",
         data_image.display(),
@@ -582,6 +798,28 @@ impl tiger_vfs::snapshot::BlockDevice for FileDisk {
 
     fn write_sector(&mut self, sector: u64, data: &[u8; 512]) -> tiger_vfs::Result<()> {
         use std::io::{Seek, SeekFrom, Write};
+        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
+        self.file.write_all(data).map_err(|_| tiger_vfs::VfsError::Io)
+    }
+
+    /// The guest image is prepared on the host, where a sector-by-sector loop
+    /// for an 18 MiB helper is tens of thousands of seeks and writes. Writing
+    /// one contiguous run in a single call keeps the same bytes and ordering
+    /// while making browser validation start in seconds.
+    fn read_sectors(&mut self, sector: u64, data: &mut [u8]) -> tiger_vfs::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        if !data.len().is_multiple_of(512) {
+            return Err(tiger_vfs::VfsError::Io);
+        }
+        self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
+        self.file.read_exact(data).map_err(|_| tiger_vfs::VfsError::Io)
+    }
+
+    fn write_sectors(&mut self, sector: u64, data: &[u8]) -> tiger_vfs::Result<()> {
+        use std::io::{Seek, SeekFrom, Write};
+        if !data.len().is_multiple_of(512) {
+            return Err(tiger_vfs::VfsError::Io);
+        }
         self.file.seek(SeekFrom::Start(sector * 512)).map_err(|_| tiger_vfs::VfsError::Io)?;
         self.file.write_all(data).map_err(|_| tiger_vfs::VfsError::Io)
     }
@@ -1223,6 +1461,126 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         format!("querybox={qbox:?}"),
     );
 
+    // 4d-3c. The asynchronous web foundation: real fetch/XHR over the guest
+    // TLS stack, a streaming body, abort and bad-certificate rejection,
+    // host-backed storage/cookies across a reload, and a present-driven rAF
+    // loop whose colour changes are sampled from the framebuffer.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/webapi.html"),
+        "title=\"Async Web APIs\"",
+        "the asynchronous web fixture loads",
+    )?;
+    d.expect("the fixture writes its storage and cookie state", mark, "browser: js console: storage-written=1");
+    d.expect("the fixture verifies Web Storage remove/clear/JSON round-trips", mark, "browser: js console: storage-clear=ok");
+    d.expect("the first rAF callback runs on the present clock", mark, "browser: js console: raf-frame=1");
+    d.expect("the second rAF frame is presented", mark, "browser: js console: raf-frame=2");
+    let (wx, wy) = page_origin(d, window)?;
+    let frame_a = d.shot("b04p-raf-frame2")?;
+    d.expect("the fourth rAF frame is presented", mark, "browser: js console: raf-frame=4");
+    let frame_b = d.shot("b04p-raf-frame4")?;
+    d.expect("the rAF loop stops after its final callback", mark, "browser: js console: raf-done=1");
+    let webapi_log = d.guest.log();
+    let rafbox = last_probe_from_log(&webapi_log, mark, "rafbox").unwrap_or_else(|| panic!("missing rAF probe"));
+    let raf_hit = |shot: &crate::smoke::Screenshot, colour: [u8; 3], tolerance: u8| {
+        let sx = (wx + rafbox.0 + 30).max(0) as usize;
+        let sy = (wy + rafbox.1 + 30).max(0) as usize;
+        let r = 6usize;
+        shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    d.report.check(
+        "rAF changes the painted element between successive presented frames",
+        raf_hit(&frame_a, [0x43, 0xa0, 0x47], 14) && raf_hit(&frame_b, [0xfd, 0xd8, 0x35], 14),
+        format!("rafbox={rafbox:?}"),
+    );
+    d.report.check(
+        "cancelAnimationFrame suppresses exactly the cancelled callback",
+        !webapi_log.contains("raf-cancelled-ran=1") && webapi_log.contains("raf-cancel-survivor=1"),
+        String::new(),
+    );
+    d.expect("promise and queueMicrotask run before the setTimeout macrotask", mark, "browser: js console: order-ok=1");
+    d.expect("setInterval runs and clearInterval stops it", mark, "browser: js console: interval-fired=1");
+    let completed = wait_for_any(
+        d,
+        mark,
+        &["browser: js console: webapi-done=1", "browser: js console: webapi-error="],
+        Duration::from_secs(180),
+    );
+    d.report.check(
+        "the asynchronous fetch/XHR suite finishes without an uncaught error",
+        completed.as_deref() == Some("browser: js console: webapi-done=1"),
+        format!("{completed:?}"),
+    );
+    for expected in [
+        "browser: js console: fetch-status=200",
+        "browser: js console: fetch-ok=true",
+        "browser: js console: fetch-header=text/plain",
+        "browser: js console: fetch-body=ok",
+        "browser: js console: fetch-relative=ok",
+        "browser: js console: redirect-body=ok",
+        "browser: js console: redirect-flag=true",
+        "browser: js console: chunked-body=ok",
+        "browser: js console: gzip-body=ok",
+        "browser: js console: stream-body=ok",
+        "browser: js console: stream-increasing=true",
+        "browser: js console: abort-rejected=AbortError",
+        "browser: js console: badcert-rejected=TypeError",
+        "browser: js console: https-status=200",
+        "browser: js console: https-body=ok",
+        "browser: js console: xhr-status=200",
+        "browser: js console: xhr-ready=4",
+        "browser: js console: xhr-body=ok",
+    ] {
+        d.expect("async web assertion", mark, expected);
+    }
+    let async_log = d.guest.log();
+    let counts: Vec<usize> = async_log[mark..]
+        .lines()
+        .find_map(|line| line.split("stream-counts=").nth(1))
+        .map(|list| list.trim().split(',').filter_map(|value| value.parse().ok()).collect())
+        .unwrap_or_default();
+    d.report.check(
+        "the streaming body delivers more than one chunk with increasing cumulative bytes",
+        counts.len() >= 2 && counts.windows(2).all(|window| window[1] > window[0]),
+        format!("counts={counts:?}"),
+    );
+    let badcert_at = async_log[mark..]
+        .lines()
+        .find(|line| line.contains("badcert-message="))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    d.report.check(
+        "the invalid-certificate fetch reports a certificate error",
+        badcert_at.contains("certificate") || badcert_at.contains("cert") || badcert_at.contains("expired"),
+        badcert_at.to_string(),
+    );
+    let xhr_progress = async_log[mark..]
+        .lines()
+        .find_map(|line| line.split("xhr-progress=").nth(1))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    d.report.check("XHR reports progress before load", xhr_progress >= 1, format!("progress={xhr_progress}"));
+    let external = async_log[mark..]
+        .lines()
+        .find(|line| line.contains("browser: js console: external="))
+        .unwrap_or("external log missing");
+    d.report.check(
+        "the external HTTPS fetch either matches example.com or reports clean unreachability",
+        external.contains("external=ok") || external.contains("external=unreachable"),
+        external.to_string(),
+    );
+
+    // A reload starts a new shell process. localStorage is host-owned, session
+    // storage belongs to the tab, and cookies live in the browser jar, so all
+    // three must survive the document teardown.
+    let reload_mark = d.mark();
+    tap(d, "f5")?;
+    d.expect("F5 reloads the asynchronous fixture", reload_mark, "title=\"Async Web APIs\"");
+    d.expect("the reload starts a fresh document shell", reload_mark, "browser: js ready");
+    d.expect("localStorage, sessionStorage and cookies survive the reload", reload_mark, "browser: js console: storage-persist=ok");
+    d.expect("the reloaded page reads the persisted JSON value", reload_mark, "browser: js console: storage-local=ok");
+
     // 4d-4. A persistent event loop: parser load events, browser-routed click and
     // keyboard input, native promise microtasks, a measured timer, deferred and
     // async external scripts, and listener exceptions. Pixels are sampled before
@@ -1590,7 +1948,12 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     go(d, &format!("10.0.2.2:{PORT}/cookie-check"), "title=\"Cookie Check\"", "the cookie page loads")?;
     d.report.check(
         "the stored cookie is sent back on the next request",
-        seen.lock().expect("log").iter().any(|r| r.starts_with("GET /cookie-check") && r.ends_with("| tiger=ok")),
+        seen.lock().expect("log").iter().any(|r| {
+            r.starts_with("GET /cookie-check")
+                && r.split('|')
+                    .nth(1)
+                    .is_some_and(|cookies| cookies.split(';').any(|cookie| cookie.trim() == "tiger=ok"))
+        }),
         "",
     );
 
@@ -1611,7 +1974,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let mark = d.mark();
     go(d, "https://10.0.2.2:8443/", "title=\"Fixture Home\"", "an https:// page with a valid certificate loads")?;
     let log = d.guest.log();
-    d.report.check("the TLS stack reported ready", log[mark..].contains("browser: tls: ready"), "");
+    d.report.check("the TLS stack reported ready", log.contains("browser: tls: ready"), "");
     let tls_seen: Vec<String> = seen.lock().expect("log").iter().filter(|r| r.starts_with("TLS")).cloned().collect();
     d.report.check(
         "the HTTPS server received the decrypted request",

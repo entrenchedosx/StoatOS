@@ -155,6 +155,12 @@ impl Driver<'_> {
     }
 
     pub(crate) fn shot(&mut self, name: &str) -> Result<Screenshot> {
+        // A navigation logs its title as soon as layout finishes, before the
+        // compositor has presented the new frame. Capturing immediately can
+        // read the previous page (which made pixel probes flaky under TCG).
+        // Wait for one fresh present, then give it a moment to settle.
+        let mark = self.mark();
+        let _ = self.guest.wait_after(mark, "desktop: compose:", Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(400));
         let ppm = self.shots.join(format!("{name}.ppm"));
         self.qmp.screendump(&ppm, "ppm")?;
