@@ -72,7 +72,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | DNS resolution, `/etc/resolv.conf`-style configuration | VERIFIED | no IPv6, no DHCP client renewal logic beyond boot lease | P2 | `cargo xtask dnstest` |
 | AF_UNIX sockets, `socketpair`, `connect`/`accept`/EOF | VERIFIED | no `SCM_CREDENTIALS`; ids are per-boot | — | `unixsockettest`, `fdpass` |
 | `sendmsg`/`recvmsg` with `SCM_RIGHTS` | VERIFIED | receiver policy checked since TIG-SEC-057 | — | `cargo xtask firefox-foundation` |
-| TLS/HTTPS in Tiger Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (88 checks) |
+| TLS/HTTPS in Tiger Browser (own rustls stack) | VERIFIED | not Mozilla NSS TLS; no TLS 1.3 for the NSS fixture | P3 | `cargo xtask browser` (152 checks) |
 | IPv6, DHCP renew, connection retry policy | MISSING | — | P3 | — |
 
 ## 5. POSIX / libc / runtime
@@ -128,7 +128,7 @@ behaviour is unverified everywhere (QEMU/TCG only).
 | TigerPKG `.tapp`: install/upgrade/uninstall, transactional recovery, Tiger Apps window | VERIFIED | no package signatures, no per-app capabilities, no icons in packages | P2 | `cargo xtask apps` (53/53) |
 | SDK: `new-app`, `app-build`, `app-package`, `app-run`, native external build | VERIFIED | no on-device installer | P3 | `cargo xtask apps`, `cargo xtask native --run` |
 | TigerWin PE/Windows API subset | PARTIAL | GDI text/rect/brush/select, window/PE loading fixture; no general Win32 | P3 | TIGERWIN_COMPATIBILITY.md, `c-tigerwin` |
-| Tiger Browser (own engine): HTML/CSS, custom properties and `var()`, CSS length math (`calc`/`min`/`max`/`clamp`), keyframe animations, transitions, `:hover`/`:focus`/`:active`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, inline SVG shapes, forms, cookies, tabs, bookmarks, HTTPS, PNG images, and genuine JavaScript for a bounded DOM/console API (on-disk SpiderMonkey helper, inline/external scripts, exceptions, DOM mutations and repaint) | VERIFIED | JavaScript has no listeners/event loop, timers, promises, modules, `fetch`, storage, canvas/WebGL or media; no web fonts; PNG raster only; inline SVG is a static-shape subset (no SVG text/CSS/gradients/`<use>`/filters/external files); no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property`; links navigate on pointer-down; mixed px/percent `min`/`max` compares at the viewport width | P2 | `cargo xtask browser` (129/129, including the script, degraded-helper, advanced, custom-property, animation, motion, length-math and SVG fixtures and two live kerncode.art probes); host 139/139, gfx 109/109 |
+| Tiger Browser (own engine): HTML/CSS, custom properties and `var()`, CSS length math (`calc`/`min`/`max`/`clamp`), keyframe animations, transitions, `:hover`/`:focus`/`:active`, flex wrapping, positioning, 2D transforms, gradients/radius/shadow/opacity, inline SVG shapes, forms, cookies, tabs, bookmarks, HTTPS, PNG images, and genuine JavaScript for a bounded DOM/console/event API (on-disk SpiderMonkey helper, inline/external scripts, exceptions, DOM mutations and repaint, capture/bubble listeners, parser load events, real hit-tested click and focused key input, measured timers and native promise jobs, defer/async ordering) | VERIFIED | JavaScript has no `requestAnimationFrame`, modules, `fetch`, storage, canvas/WebGL or media; no event default actions, page focus/input/submit lifecycle or element-scoped `querySelector`/`querySelectorAll`; no web fonts; PNG raster only; inline SVG is a static-shape subset (no SVG text/CSS/gradients/`<use>`/filters/external files); no POST guest test; 2D transforms only; one radius per box and one outer shadow; no `@property`; links navigate on pointer-down; mixed px/percent `min`/`max` compares at the viewport width | P2 | `cargo xtask browser` (152/152, including the script, interactive-events, degraded-helper, advanced, custom-property, animation, motion, length-math and SVG fixtures and two live kerncode.art probes); host 140/140, gfx 109/109 |
 | Firefox/Gecko, Chromium, any browser engine | BLOCKED | disk-space and porting prerequisites documented | — | BROWSER_PORT.md |
 | SpiderMonkey shell, NSPR, NSS freebl/softoken/cert DB, TLS 1.2 fixture | VERIFIED (validation images) | not in the product image; no public trust store, no TLS 1.3, no Gecko | P4 | `cargo xtask js`, `nss`, `nsstls` |
 | TigerMC scene viewer (`horizon-core` component) | PARTIAL | not playable gameplay; no networking/audio/full renderer | P4 | `cargo xtask tigermc` |
@@ -475,12 +475,15 @@ visible; JavaScript, web fonts, SVG, JPEG/WebP and media remain missing.
 10. **Tiger Browser JavaScript and DOM**: the genuine guest-verified
     SpiderMonkey is now an on-disk helper spawned over `SPAWNV`/pipe IPC, with
     inline/external execution, console/exception reporting and live DOM
-    mutations (Phase 55). It is not embedded (18,312,192 bytes, 6.49 MiB
-    compressed, versus 3,390 KiB boot-payload headroom). Next: listeners and the
-    event loop, timers/`requestAnimationFrame`, promises/microtasks, ES modules,
-    `fetch`/XHR/WebSocket and storage; then same-origin policy and a
-    capability-limited helper package. After that: web fonts, JPEG/WebP raster
-    decoding, external SVG documents, CSS background images and the rest of the
-    modern web surface. (Inline SVG icons landed in Phase 54; keyframe animations
-    and `:nth-child` in Phase 51; transitions, hover/focus/active state, gradient
-    text and CSS length math in Phases 52–53.)
+    mutations (Phase 55), plus a persistent event loop with listeners,
+    capture/bubble dispatch, parser load events, real hit-tested click and
+    focused keyboard input, measured timers and native promise jobs (Phase 56).
+    It is not embedded (18,312,192 bytes, 6.49 MiB compressed, versus 3,385 KiB
+    boot-payload headroom). Next: `requestAnimationFrame`, element-scoped
+    selectors and event default actions, ES modules, `fetch`/XHR/WebSocket and
+    storage; then same-origin policy and a capability-limited helper package.
+    After that: web fonts, JPEG/WebP raster decoding, external SVG documents, CSS
+    background images and the rest of the modern web surface. (Inline SVG icons
+    landed in Phase 54; keyframe animations and `:nth-child` in Phase 51;
+    transitions, hover/focus/active state, gradient text and CSS length math in
+    Phases 52–53.)

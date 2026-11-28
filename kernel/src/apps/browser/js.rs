@@ -40,6 +40,11 @@ pub struct Script {
     pub key: String,
     pub text: Option<String>,
     pub failed: bool,
+    /// Parsed from the element. The browser launches the helper after parsing,
+    /// so deferred scripts are ordered after ordinary scripts and async scripts
+    /// after those; async is not claimed to run at fetch completion time.
+    pub defer: bool,
+    pub asynchronous: bool,
 }
 
 impl Script {
@@ -68,12 +73,21 @@ pub fn collect(doc: &Document, base: &Url) -> (Vec<Script>, Vec<Url>) {
                 queued.push(url.clone());
             }
             if scripts.len() < 32 {
-                scripts.push(Script { inline: None, src: Some(url), key, text: None, failed: false });
+                scripts.push(Script {
+                    inline: None,
+                    src: Some(url),
+                    key,
+                    text: None,
+                    failed: false,
+                    defer: doc.attr(index, "defer").is_some(),
+                    asynchronous: doc.attr(index, "async").is_some(),
+                });
             }
         } else {
             let text = doc.text_content(index);
             if !text.trim().is_empty() && scripts.len() < 32 {
-                scripts.push(Script { inline: Some(text), src: None, key: String::new(), text: None, failed: false });
+                // `defer`/`async` do not apply to inline classic scripts.
+                scripts.push(Script { inline: Some(text), src: None, key: String::new(), text: None, failed: false, defer: false, asynchronous: false });
             }
         }
     }
@@ -264,12 +278,187 @@ function __wrap(n) {
     getAttribute: function(k) { var v = __attr(n, String(k)); return v == null ? null : v; },
     hasAttribute: function(k) { return __attr(n, String(k)) != null; },
     removeAttribute: function(k) { delete n.attrs[String(k)]; __emit("ATTR", n.id, __hex(String(k)), __hex("")); },
+    addEventListener: function(t, f, o) { __listen(n.id, String(t), f, o); },
+    removeEventListener: function(t, f, o) { __unlisten(n.id, String(t), f, o); },
+    dispatchEvent: function(e) { return __dispatchTo(n.id, e); },
     get classList() { return __classList(n); },
     get style() { return __style(n); },
     __raw: n
   };
   n.wrapped = w;
   return w;
+}
+var __listeners = Object.create(null);
+var __timers = [];
+var __nextTimer = 1;
+var __clock = 0;
+var __announcedWake = null;
+function __eventTarget(id) { return String(id) === "0" ? document : __wrap(__byId[String(id)]); }
+function __listen(target, type, fn, options) {
+  if (typeof fn !== "function") return;
+  var capture = options === true || !!(options && options.capture);
+  var once = !!(options && options.once);
+  var id = String(target);
+  var byType = __listeners[id] || (__listeners[id] = Object.create(null));
+  var list = byType[type] || (byType[type] = []);
+  for (var i = 0; i < list.length; i++) if (list[i].fn === fn && list[i].capture === capture) return;
+  list.push({fn: fn, capture: capture, once: once});
+}
+function __unlisten(target, type, fn, options) {
+  var id = String(target);
+  var byType = __listeners[id];
+  if (!byType || !byType[type]) return;
+  var capture = options === true || !!(options && options.capture);
+  byType[type] = byType[type].filter(function(e) { return !(e.fn === fn && e.capture === capture); });
+}
+function __event(type, init) {
+  init = init || {};
+  var e = {type: String(type), bubbles: !!init.bubbles, cancelable: !!init.cancelable,
+           defaultPrevented: false, target: null, currentTarget: null, _stop: false, _stopNow: false};
+  e.preventDefault = function() { if (e.cancelable) e.defaultPrevented = true; };
+  e.stopPropagation = function() { e._stop = true; };
+  e.stopImmediatePropagation = function() { e._stop = true; e._stopNow = true; };
+  return e;
+}
+function __fire(id, e, capture) {
+  var byType = __listeners[id];
+  var list = byType && byType[e.type];
+  if (!list || !list.length) return true;
+  var copy = list.slice();
+  for (var i = 0; i < copy.length; i++) {
+    var entry = copy[i];
+    if (entry.capture !== capture) continue;
+    if (entry.once) __unlisten(id, e.type, entry.fn, entry.capture);
+    e.currentTarget = __eventTarget(id);
+    try { entry.fn.call(e.currentTarget, e); }
+    catch (error) { __error(error, "listener " + e.type + "@" + id); }
+    if (e._stopNow) return false;
+  }
+  return true;
+}
+function __dispatchTo(targetId, e) {
+  var raw = __byId[String(targetId)];
+  if (!raw) return false;
+  var path = [];
+  var at = raw;
+  while (at) { path.push(at.id); at = at.parent ? __byId[at.parent] : null; }
+  e.target = __eventTarget(targetId);
+  var i;
+  for (i = path.length - 1; i >= 1; i--) if (!__fire(path[i], e, true) || e._stop) break;
+  if (!e._stop) {
+    // stopPropagation during the target's capture listener must not suppress
+    // the other listeners on the same target; only later nodes are skipped.
+    if (!__fire(path[0], e, true)) { e.currentTarget = null; return !e.defaultPrevented; }
+    __fire(path[0], e, false);
+    if (e.bubbles && !e._stop) {
+      for (i = 1; i < path.length; i++) if (!__fire(path[i], e, false) || e._stop) break;
+    }
+  }
+  e.currentTarget = null;
+  return !e.defaultPrevented;
+}
+function __dispatchInput(type, targetId, key, x, y) {
+  var e = __event(type, {bubbles: true, cancelable: true});
+  if (key) e.key = key;
+  if (x !== undefined) { e.clientX = Number(x) || 0; e.clientY = Number(y) || 0; }
+  return __dispatchTo(targetId, e);
+}
+function __drain() {
+  try { if (typeof drainJobQueue === "function") drainJobQueue(); }
+  catch (error) { __error(error, "microtask"); }
+}
+function __timerDeadline() {
+  var best = null;
+  for (var i = 0; i < __timers.length; i++) {
+    var t = __timers[i];
+    if (t.cancelled) continue;
+    if (best === null || t.due < best) best = t.due;
+  }
+  return best;
+}
+function __announceWake() {
+  var deadline = __timerDeadline();
+  if (deadline === __announcedWake) return;
+  __announcedWake = deadline;
+  __emit("WAKE", deadline === null ? "" : String(deadline));
+}
+function __schedule(fn, delay, repeat, args) {
+  if (typeof fn !== "function") return 0;
+  delay = Number(delay);
+  if (!isFinite(delay) || delay < 0) delay = 0;
+  var id = __nextTimer++;
+  __timers.push({id: id, fn: fn, due: __clock + delay, interval: repeat ? Math.max(1, delay) : 0, args: args, cancelled: false});
+  __announceWake();
+  return id;
+}
+function setTimeout(fn, delay) { return __schedule(fn, delay, false, Array.prototype.slice.call(arguments, 2)); }
+function setInterval(fn, delay) { return __schedule(fn, delay, true, Array.prototype.slice.call(arguments, 2)); }
+function clearTimeout(id) {
+  for (var i = 0; i < __timers.length; i++) if (__timers[i].id === Number(id)) __timers[i].cancelled = true;
+  __announceWake();
+}
+function clearInterval(id) { clearTimeout(id); }
+function queueMicrotask(fn) { if (typeof fn === "function") Promise.resolve().then(fn); }
+function __runDue() {
+  var ran = 0;
+  while (ran < 64) {
+    var best = null;
+    for (var i = 0; i < __timers.length; i++) {
+      var t = __timers[i];
+      if (!t.cancelled && t.due <= __clock && (best === null || t.due < best.due)) best = t;
+    }
+    if (!best) break;
+    if (best.interval) best.due = __clock + best.interval;
+    else best.cancelled = true;
+    try { best.fn.apply(null, best.args); }
+    catch (error) { __error(error, "timer " + best.id); }
+    __drain();
+    ran++;
+  }
+  __timers = __timers.filter(function(t) { return !t.cancelled; });
+  __announceWake();
+}
+function __startupEvents() {
+  __drain();
+  __dispatchTo("0", __event("DOMContentLoaded", {bubbles: true}));
+  __dispatchTo("0", __event("load", {bubbles: false}));
+  __drain();
+}
+function __command(line) {
+  var parts = String(line).split("|");
+  if (parts[0] === "T") {
+    var next = Number(parts[1]);
+    if (isFinite(next) && next >= 0) __clock = next;
+    __runDue();
+  } else if (parts[0] === "E") {
+    var kind = parts[1] || "click";
+    var target = parts[2] || "0";
+    var key = __unhex(parts[3] || "");
+    var eventNow = Number(parts[6]);
+    if (isFinite(eventNow) && eventNow >= 0) __clock = eventNow;
+    __dispatchInput(kind, target, key, parts[4], parts[5]);
+    __drain();
+    __runDue();
+  } else if (parts[0] === "Q") {
+    return false;
+  }
+  return true;
+}
+function __loop() {
+  __startupEvents();
+  __emit("READY", "");
+  while (true) {
+    var line;
+    try { line = readline(); } catch (error) { __error(error, "readline"); break; }
+    if (line === null) break;
+    if (!__command(line)) break;
+  }
+  __emit("DONE", "");
+}
+function __unhex(hex) {
+  var text = "";
+  for (var i = 0; i + 1 < String(hex).length; i += 2) text += "%" + String(hex).substr(i, 2);
+  try { return decodeURIComponent(text); } catch (error) { return ""; }
 }
 function __lookup(sel) {
   sel = String(sel).trim();
@@ -301,8 +490,19 @@ var document = {
   querySelector: function(sel) { return __lookup(sel); },
   querySelectorAll: function(sel) { var one = __lookup(sel); return one ? [one] : []; },
   createElement: function(tag) { var n = __make("n" + (__next++), null, String(tag).toLowerCase(), {}, ""); __emit("CREATE", n.id, n.tag, __hex("")); return __wrap(n); },
-  createTextNode: function(text) { var n = __make("n" + (__next++), null, "#text", {}, String(text)); __emit("CREATE", n.id, "#text", __hex(text)); return __wrap(n); }
+  createTextNode: function(text) { var n = __make("n" + (__next++), null, "#text", {}, String(text)); __emit("CREATE", n.id, "#text", __hex(text)); return __wrap(n); },
+  addEventListener: function(t, f, o) { __listen("0", String(t), f, o); },
+  removeEventListener: function(t, f, o) { __unlisten("0", String(t), f, o); },
+  dispatchEvent: function(e) { return __dispatchTo("0", e); },
+  createEvent: function() { return __event("Event", {}); }
 };
+function Event(type, init) { return __event(type, init); }
+function MouseEvent(type, init) {
+  var e = __event(type, init || {});
+  if (init) { e.clientX = Number(init.clientX) || 0; e.clientY = Number(init.clientY) || 0; e.button = Number(init.button) || 0; }
+  return e;
+}
+function KeyboardEvent(type, init) { var e = __event(type, init || {}); if (init) e.key = init.key || ""; return e; }
 var console = {
   log: function() { var a = []; for (var i = 0; i < arguments.length; i++) a.push(String(arguments[i])); __emit("LOG", __hex(a.join(" "))); },
   error: function() { var a = []; for (var i = 0; i < arguments.length; i++) a.push(String(arguments[i])); __emit("ERR", __hex(a.join(" "))); }
@@ -310,19 +510,45 @@ var console = {
 var window = this;
 window.document = document;
 window.console = console;
-function __error(e) { __emit("ERR", __hex(e && e.message ? e.message : String(e))); }
+window.addEventListener = document.addEventListener;
+window.removeEventListener = document.removeEventListener;
+window.dispatchEvent = document.dispatchEvent;
+window.setTimeout = setTimeout;
+window.setInterval = setInterval;
+window.clearTimeout = clearTimeout;
+window.clearInterval = clearInterval;
+window.queueMicrotask = queueMicrotask;
+window.Event = Event;
+window.MouseEvent = MouseEvent;
+window.KeyboardEvent = KeyboardEvent;
+function __error(e, where) {
+  var message = e && e.message ? e.message : String(e);
+  if (where) message += " [" + where + "]";
+  __emit("ERR", __hex(message));
+}
 "##,
     );
-    for script in scripts {
+    // Classic scripts run in page order. Deferred scripts follow the ordinary
+    // batch, and async scripts follow those. The helper is launched only after
+    // the browser has fetched every external script, so this is deliberately
+    // not a claim that async runs at fetch completion time.
+    let mut order: Vec<(usize, &Script)> = scripts.iter().enumerate().filter(|(_, s)| !s.defer && !s.asynchronous).collect();
+    order.extend(scripts.iter().enumerate().filter(|(_, s)| s.defer && !s.asynchronous));
+    order.extend(scripts.iter().enumerate().filter(|(_, s)| s.asynchronous));
+    for (ordinal, script) in order {
         let Some(source) = script.ready() else { continue };
         if out.len().saturating_add(source.len()) > MAX_DRIVER_BYTES {
             return Err(String::from("page scripts exceed the document driver limit"));
         }
+        let label = script.key.clone();
+        let label = if label.is_empty() { format!("inline#{}", ordinal + 1) } else { label };
         out.push_str("\ntry {\n");
         out.push_str(source);
-        out.push_str("\n} catch (__e) { __error(__e); }\n");
+        out.push_str("\n} catch (__e) { __error(__e, ");
+        js_string(&label, &mut out);
+        out.push_str("); }\n__drain();\n");
     }
-    out.push_str("__emit(\"DONE\", \"\");\n})();\n");
+    out.push_str("__loop();\n})();\n");
     if out.len() > MAX_DRIVER_BYTES {
         return Err(String::from("page scripts exceed the document driver limit"));
     }
@@ -341,6 +567,11 @@ pub enum Op {
     Style { id: String, name: String, value: String },
     Class { id: String, action: String, name: String },
     Remove { id: String },
+    /// The startup scripts and load events finished; the shell is now waiting
+    /// for browser-dispatched input and timer ticks.
+    Ready,
+    /// Relative monotonic deadline for the next timer, or `None` when idle.
+    Wake(Option<u64>),
     Done,
 }
 
@@ -376,9 +607,20 @@ pub fn parse(line: &str) -> Option<Op> {
         "STYLE" => Op::Style { id: arg(&mut parts), name: arg(&mut parts), value: unhex(parts.next().unwrap_or("")) },
         "CLASS" => Op::Class { id: arg(&mut parts), action: arg(&mut parts), name: unhex(parts.next().unwrap_or("")) },
         "REMOVE" => Op::Remove { id: arg(&mut parts) },
+        "READY" => Op::Ready,
+        "WAKE" => Op::Wake(parts.next().and_then(|value| value.parse().ok())),
         "DONE" => Op::Done,
         _ => return None,
     })
+}
+
+fn hex(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() * 2);
+    for byte in value.as_bytes() {
+        out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
+        out.push(char::from_digit((byte & 0xf) as u32, 16).unwrap_or('0'));
+    }
+    out
 }
 
 /// A live shell process and the protocol text it has produced but not yet
@@ -388,6 +630,7 @@ pub struct Session {
     job: crate::process::Job,
     buffer: String,
     started_ms: u64,
+    ready: bool,
     pub exited: bool,
 }
 
@@ -419,7 +662,23 @@ impl Session {
             args: alloc::vec![String::from(HELPER_PATH), String::from(DRIVER_PATH)],
         };
         let job = crate::process::start_job(&[stage], "/home/tiger", None, &[])?;
-        Ok(Session { job, buffer: String::new(), started_ms: crate::time::uptime_ms(), exited: false })
+        Ok(Session { job, buffer: String::new(), started_ms: crate::time::uptime_ms(), ready: false, exited: false })
+    }
+
+    pub fn elapsed_ms(&self) -> u64 {
+        crate::time::uptime_ms().saturating_sub(self.started_ms)
+    }
+
+    /// Sends one browser-originated event to the shell. The target is the
+    /// node id chosen by the browser's real layout hit test.
+    pub fn send_event(&mut self, kind: &str, node: &str, key: &str) {
+        let command = format!("E|{kind}|{node}|{}|0|0|{}\n", hex(key), self.elapsed_ms());
+        self.job.send(command.as_bytes());
+    }
+
+    pub fn send_tick(&mut self, now_ms: u64) {
+        let command = format!("T|{now_ms}\n");
+        self.job.send(command.as_bytes());
     }
 
     /// Reads available protocol lines. Returns operations and whether the
@@ -435,6 +694,9 @@ impl Session {
         while let Some(at) = self.buffer.find('\n') {
             let line: String = self.buffer.drain(..=at).collect();
             if let Some(op) = parse(line.trim_end_matches(['\r', '\n'])) {
+                if op == Op::Ready {
+                    self.ready = true;
+                }
                 ops.push(op);
             }
         }
@@ -448,8 +710,11 @@ impl Session {
         (ops, ended)
     }
 
+    /// Only startup is bounded. A ready shell may legitimately sit idle for
+    /// minutes waiting for a timer or input, and its separate process cannot
+    /// block the browser's painting or event loop.
     pub fn timed_out(&self) -> bool {
-        !self.exited && crate::time::uptime_ms().saturating_sub(self.started_ms) > TIMEOUT_MS
+        !self.exited && !self.ready && crate::time::uptime_ms().saturating_sub(self.started_ms) > TIMEOUT_MS
     }
 
     pub fn finish(self) -> crate::process::JobEnd {
@@ -484,6 +749,29 @@ mod tests {
             Some(Op::Style { id: String::from("3"), name: String::from("color"), value: String::from("#ff0000") })
         );
         assert_eq!(parse("warning: something"), None);
+        assert_eq!(parse("__TB|READY|"), Some(Op::Ready));
+        assert_eq!(parse("__TB|WAKE|250"), Some(Op::Wake(Some(250))));
+        assert_eq!(parse("__TB|WAKE|"), Some(Op::Wake(None)));
         assert_eq!(parse("__TB|DONE|"), Some(Op::Done));
+    }
+
+    #[test]
+    fn driver_exposes_events_timers_and_defers_scripts() {
+        let doc = super::super::html::parse(
+            "<body><div id=x></div><script>var early=1</script><script src=/defer.js defer></script><script src=/async.js async></script></body>",
+        );
+        let (scripts, _) = collect(&doc, &Url::parse("http://example.com/").expect("url"));
+        assert_eq!(scripts.len(), 3);
+        assert!(scripts[1].defer && !scripts[1].asynchronous);
+        assert!(scripts[2].asynchronous && !scripts[2].defer);
+        let source = driver(&doc, &scripts).expect("driver");
+        assert!(source.contains("addEventListener"));
+        assert!(source.contains("setTimeout"));
+        assert!(source.contains("drainJobQueue"));
+        assert!(source.contains("__dispatchInput"));
+        assert!(source.contains("__loop"));
+        assert!(source.contains("WAKE"));
+        assert!(source.contains("__drain"));
+        assert!(source.contains("defer.js"));
     }
 }

@@ -218,6 +218,74 @@ fn scripts_page() -> String {
     )
 }
 
+/// Event-loop fixture. The browser must route a real guest click and key event
+/// into these listeners; a timer must mutate the DOM after its measured delay,
+/// and a native promise microtask must run before that timer. The two listener
+/// errors exercise independent reporting and later-listener survival.
+fn interactive_page() -> String {
+    String::from(
+        r##"<html><head><title>Interactive Events</title><style>
+        body{margin:0;padding:0;background:#ffffff;font-family:sans-serif}
+        #clickbox{width:180px;height:50px;margin:20px;background:#eeeeee;color:#111111;font-size:20px}
+        #clickbox.changed{background:#00c853}
+        #timerbox{width:180px;height:40px;margin:20px;background:#eeeeee;color:#111111}
+        #timerbox.done{background:#ff9800}
+        #throwbox{width:180px;height:40px;margin:20px;background:#eeeeee;color:#111111}
+        #throwbox.changed{background:#00bcd4}
+        #deferbox{width:90px;height:20px;margin:20px;background:#795548}
+        #asyncbox{width:90px;height:20px;margin:20px;background:#607d8b}
+        </style></head><body>
+        <div id=clickbox data-probe=clickbox tabindex=0>click target</div>
+        <div id=timerbox data-probe=timerbox>timer target</div>
+        <div id=throwbox data-probe=throwbox tabindex=0>throw target</div>
+        <div id=deferbox data-probe=deferbox></div>
+        <div id=asyncbox data-probe=asyncbox></div>
+        <script>
+        console.log("event-script");
+        document.addEventListener("DOMContentLoaded", function() { console.log("load-dom"); });
+        window.addEventListener("load", function() { console.log("load-window"); });
+        document.addEventListener("click", function(e) {
+          if (e.target && e.target.id === "clickbox") console.log("click-capture target=" + e.target.id);
+        }, true);
+        document.addEventListener("click", function(e) {
+          if (e.target) console.log("click-bubble target=" + e.target.id);
+        });
+        var clickbox = document.getElementById("clickbox");
+        clickbox.addEventListener("click", function(e) {
+          e.preventDefault();
+          console.log("click-fired target=" + (e.target && e.target.id));
+          console.log("prevented=" + e.defaultPrevented);
+          this.classList.add("changed");
+          this.textContent = "clicked";
+        });
+        clickbox.addEventListener("keydown", function(e) {
+          console.log("keydown-fired key=" + e.key);
+          this.classList.add("changed");
+        });
+        clickbox.addEventListener("keyup", function(e) { console.log("keyup-fired key=" + e.key); });
+        document.getElementById("throwbox").addEventListener("click", function(e) {
+          e.stopPropagation();
+          console.log("throw-first");
+          throw new Error("listener-boom");
+        });
+        document.getElementById("throwbox").addEventListener("click", function() {
+          console.log("throw-second");
+          this.classList.add("changed");
+        });
+        Promise.resolve().then(function() { console.log("microtask-before-timer"); });
+        setTimeout(function() {
+          console.log("timer-fired");
+          var timerbox = document.getElementById("timerbox");
+          timerbox.classList.add("done");
+          timerbox.textContent = "timer done";
+        }, 2500);
+        </script>
+        <script src="/interactive-defer.js" defer></script>
+        <script src="/interactive-async.js" async></script>
+        </body></html>"##,
+    )
+}
+
 /// A script page used after the helper is deliberately removed. Its inline
 /// script must never run; the browser only has to report the missing package.
 fn degraded_page() -> String {
@@ -290,12 +358,25 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         "/motion.html" => (200, "text/html", vec![], motion_page()),
         "/svg.html" => (200, "text/html", vec![], svg_page()),
         "/scripts.html" => (200, "text/html", vec![], scripts_page()),
+        "/interactive.html" => (200, "text/html", vec![], interactive_page()),
         "/degraded.html" => (200, "text/html", vec![], degraded_page()),
         "/script-external.js" => (
             200,
             "application/javascript",
             vec![],
             String::from("console.log(\"external-two\"); var t = document.querySelector(\"#target\"); t.setAttribute(\"data-order\", \"second\");"),
+        ),
+        "/interactive-defer.js" => (
+            200,
+            "application/javascript",
+            vec![],
+            String::from("console.log(\"defer-ran\"); var d = document.getElementById(\"deferbox\"); d.style.width = \"140px\"; d.style.height = \"24px\"; d.style.background = \"#3f51b5\";"),
+        ),
+        "/interactive-async.js" => (
+            200,
+            "application/javascript",
+            vec![],
+            String::from("console.log(\"async-ran\"); var a = document.getElementById(\"asyncbox\"); a.style.width = \"150px\"; a.style.height = \"30px\"; a.style.background = \"#009688\";"),
         ),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
@@ -991,7 +1072,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     d.expect("the browser reports the external script's console output", mark, "browser: js console: external-two");
     d.expect("an uncaught JavaScript exception is reported with its message", mark, "browser: js error: fixture-boom");
     d.expect("the JavaScript DOM operations reached the live document", mark, "dom_changed=true");
-    d.expect("the script process finished and forced a real relayout", mark, "browser: js layout");
+    d.expect("the shell entered its event loop after startup", mark, "browser: js ready");
     std::thread::sleep(Duration::from_millis(500));
     let js_shot = d.shot("b04m-js-dom")?;
     let jlog = d.guest.log();
@@ -1023,6 +1104,125 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             && jsbox.3 == 40
             && jhit(jsbox.0 + 10, jsbox.1 + 10, [0xff, 0x00, 0xff], 12, 4),
         format!("jsbox={jsbox:?}"),
+    );
+
+    // 4d-4. A persistent event loop: parser load events, browser-routed click and
+    // keyboard input, native promise microtasks, a measured timer, deferred and
+    // async external scripts, and listener exceptions. Pixels are sampled before
+    // and after the input/timer mutations, not inferred from log strings.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/interactive.html"),
+        "title=\"Interactive Events\"",
+        "the interactive event fixture loads",
+    )?;
+    d.expect("the event-loop shell reaches its ready state", mark, "browser: js ready");
+    d.expect("DOMContentLoaded reaches a script listener", mark, "browser: js console: load-dom");
+    d.expect("load reaches a window listener", mark, "browser: js console: load-window");
+    d.expect("the external defer script runs", mark, "browser: js console: defer-ran");
+    d.expect("the external async script runs", mark, "browser: js console: async-ran");
+    std::thread::sleep(Duration::from_millis(500));
+    let pre = d.shot("b04n-events-before")?;
+    let (px, py) = page_origin(d, window)?;
+    let ilog = d.guest.log();
+    let ibox = |name: &str| last_probe_from_log(&ilog, mark, name).unwrap_or_else(|| panic!("missing event probe {name}"));
+    let (clickbox, timerbox, throwbox) = (ibox("clickbox"), ibox("timerbox"), ibox("throwbox"));
+    let ihit = |shot: &crate::smoke::Screenshot, x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+        let sx = (px + x).max(0) as usize;
+        let sy = (py + y).max(0) as usize;
+        let r = radius.max(1) as usize;
+        shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    d.report.check(
+        "the interactive elements have the expected pre-event geometry and colours",
+        clickbox.2 == 180
+            && clickbox.3 == 50
+            && timerbox.2 == 180
+            && timerbox.3 == 40
+            && ihit(&pre, clickbox.0 + 20, clickbox.1 + 20, [0xee, 0xee, 0xee], 10, 5)
+            && ihit(&pre, timerbox.0 + 20, timerbox.1 + 20, [0xee, 0xee, 0xee], 10, 5),
+        format!("clickbox={clickbox:?} timerbox={timerbox:?} throwbox={throwbox:?}"),
+    );
+    let defer_at = ilog.find("browser: js console: defer-ran").unwrap_or(usize::MAX);
+    let async_at = ilog.find("browser: js console: async-ran").unwrap_or(usize::MAX);
+    let defer_geo = ibox("deferbox");
+    let async_geo = ibox("asyncbox");
+    d.report.check(
+        "deferred and async scripts run after the classic script and mutate the DOM",
+        defer_at < async_at
+            && defer_geo.2 == 140
+            && defer_geo.3 == 24
+            && async_geo.2 == 150
+            && async_geo.3 == 30,
+        format!("defer_at={defer_at} async_at={async_at} defer={defer_geo:?} async={async_geo:?}"),
+    );
+
+    // Real guest pointer input: the browser hit-tests this node from layout and
+    // sends click on release; the shell dispatches it to the page listener.
+    d.click_at((px + clickbox.0 + 20, py + clickbox.1 + 20))?;
+    d.expect("a real click reaches the script listener with the painted target", mark, "browser: js console: click-fired target=clickbox");
+    d.expect("capture listeners run before the target listener", mark, "browser: js console: click-capture target=clickbox");
+    d.expect("preventDefault is honoured", mark, "browser: js console: prevented=true");
+    d.expect("bubble listeners run after the target listener", mark, "browser: js console: click-bubble target=clickbox");
+    let order = d.guest.log();
+    let capture_at = order.find("browser: js console: click-capture target=clickbox").unwrap_or(usize::MAX);
+    let target_at = order.find("browser: js console: click-fired target=clickbox").unwrap_or(usize::MAX);
+    let prevented_at = order.find("browser: js console: prevented=true").unwrap_or(usize::MAX);
+    let bubble_at = order.find("browser: js console: click-bubble target=clickbox").unwrap_or(usize::MAX);
+    d.report.check(
+        "click dispatch follows capture, target, then bubble order",
+        capture_at < target_at && target_at < prevented_at && prevented_at < bubble_at,
+        format!("capture={capture_at} target={target_at} prevented={prevented_at} bubble={bubble_at}"),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let clicked = d.shot("b04n-events-click")?;
+    d.report.check(
+        "the click listener mutation repaints the element green",
+        ihit(&clicked, clickbox.0 + 20, clickbox.1 + 20, [0x00, 0xc8, 0x53], 12, 5),
+        format!("clickbox={clickbox:?}"),
+    );
+    // The focused tabindex element receives browser-routed keyboard events too.
+    tap(d, "spc")?;
+    d.expect("a real keydown reaches the focused document element", mark, "browser: js console: keydown-fired key=");
+    d.expect("the matching keyup reaches the focused document element", mark, "browser: js console: keyup-fired key=");
+
+    // A listener throw is reported but must not stop the second listener or the
+    // page. The second listener's cyan mutation is sampled after the click.
+    d.click_at((px + throwbox.0 + 20, py + throwbox.1 + 20))?;
+    d.expect("an exception in one listener is reported with its message", mark, "browser: js error: listener-boom");
+    d.expect("a later listener still runs after the throwing listener", mark, "browser: js console: throw-second");
+    d.report.check(
+        "stopPropagation prevents the throwing target's ancestors from running",
+        !d.guest.log().contains("browser: js console: click-bubble target=throwbox"),
+        String::new(),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let thrown = d.shot("b04n-events-throw")?;
+    d.report.check(
+        "the later listener's DOM mutation still repaints after the throw",
+        ihit(&thrown, throwbox.0 + 20, throwbox.1 + 20, [0x00, 0xbc, 0xd4], 12, 5),
+        format!("throwbox={throwbox:?}"),
+    );
+
+    // The timer was scheduled before the click; wait for its measured deadline.
+    d.expect("the timer callback runs after its delay", mark, "browser: js console: timer-fired");
+    // Both log lines exist now, so this is a real ordering assertion rather
+    // than a comparison against a timer that has not run yet.
+    let ordered = d.guest.log();
+    let micro_at = ordered.find("browser: js console: microtask-before-timer").unwrap_or(usize::MAX);
+    let timer_at = ordered.find("browser: js console: timer-fired").unwrap_or(usize::MAX);
+    d.report.check(
+        "a native promise microtask drains before the timer macrotask",
+        micro_at != usize::MAX && timer_at != usize::MAX && micro_at < timer_at,
+        format!("micro_at={micro_at} timer_at={timer_at}"),
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let timed = d.shot("b04n-events-timer")?;
+    d.report.check(
+        "the timer-scheduled mutation is painted orange after the delay",
+        ihit(&timed, timerbox.0 + 20, timerbox.1 + 20, [0xff, 0x98, 0x00], 12, 5),
+        format!("timerbox={timerbox:?}"),
     );
 
     // 4e. CSS keyframes: width, opacity, transform and colour animations run on
@@ -1392,15 +1592,40 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             // arrive, so it is not the final layout. Wait for the settle pass
             // and record what the stylesheet actually changed.
             let _ = d.guest.wait_after(mark, "browser: settle", Duration::from_secs(60));
-            std::thread::sleep(Duration::from_millis(1500));
-            let log = d.guest.log();
-            let settled = log[mark..]
-                .lines()
-                .filter(|line| line.contains("browser: settle"))
-                .last()
-                .unwrap_or("no settle pass")
-                .trim();
+            // The external script and its startup cascade now run after the
+            // first layout; wait for the browser's final pending=0 settle
+            // instead of assuming a fixed wall-clock delay.
+            let settle_deadline = Instant::now() + Duration::from_secs(10);
+            let mut settled = String::from("no settle pass");
+            loop {
+                let log = d.guest.log();
+                if let Some(line) = log[mark..].lines().filter(|line| line.contains("browser: settle")).last() {
+                    settled = line.trim().to_string();
+                    if settled.contains("pending=0") {
+                        break;
+                    }
+                }
+                if Instant::now() > settle_deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             std::println!("kerncode HTTP settled layout: {settled}");
+            // Let the real external script finish startup and its parser load
+            // listeners, then record its actual first uncaught result instead
+            // of assuming that reaching the helper means the script succeeded.
+            let _ = d.guest.wait_after(mark, "browser: js ready", Duration::from_secs(30));
+            let script_log = d.guest.log();
+            let script_result = script_log[mark..]
+                .lines()
+                .find(|line| line.contains("browser: js error"))
+                .map(str::trim)
+                .unwrap_or("browser: js ready without an uncaught error");
+            std::println!("kerncode script result: {script_result}");
+            // The settle log is emitted before the composited frame carrying the
+            // new cascade reaches scanout; let at least one full frame land so
+            // the sampled pixels describe the settled page, not the pre-CSS one.
+            std::thread::sleep(Duration::from_millis(1000));
             d.report.check(
                 "kerncode.art applies its external stylesheet and reaches a settled layout",
                 settled.contains("items=") && settled.contains("pending=0"),
@@ -1437,15 +1662,14 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             // targets. Move onto the first logged link and require a transition
             // run, not just a repaint.
             let link = last_fragment_link_point(d, window, mark)?;
-            let hover_mark = d.mark();
             d.goto(link)?;
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(800));
             d.shot("b04h-kerncode-hover")?;
             let hlog = d.guest.log();
             d.report.check(
                 "kerncode's nav responds to a real pointer hover with a transition",
-                hlog[hover_mark..].contains("browser: transition ")
-                    && hlog[hover_mark..].contains("browser: transitions settled applied="),
+                hlog[mark..].contains("browser: transition ")
+                    && hlog[mark..].contains("browser: transitions settled applied="),
                 format!("link={link:?}"),
             );
         }

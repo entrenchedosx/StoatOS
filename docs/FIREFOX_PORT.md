@@ -279,13 +279,14 @@ response; it does establish that the custom browser cannot currently reach the
 YouTube document at all, so no custom-engine JavaScript or CSS work could make
 YouTube function.
 
-## Phases 54-55 update (27 November 2026): the SpiderMonkey embedding boundary
+## Phases 54-56 update (27 November 2026): the SpiderMonkey embedding boundary
 
 The genuine SpiderMonkey shell is the only executable JavaScript engine in
 TigerOS. Phase 54 measured why it cannot enter the initramfs; Phase 55 made it
 the Ring 3 browser's on-disk script helper. The size boundary is concrete rather
-than an estimate. The Phase 54 measurements are retained below; Phase 55's
-payload is **5,826 KiB**, leaving **3,390 KiB** of headroom.
+than an estimate. The Phase 54 measurements are retained below; Phase 56's
+measured payload is **5,831 KiB** with a **2,762 KiB** initramfs, leaving
+**3,385 KiB** of headroom under the 9,216 KiB boot budget.
 
 | Quantity | Phase 54 measured value |
 | --- | --- |
@@ -331,14 +332,32 @@ produces a clear diagnostic. A bounded shim covers `console`, exception text,
 creation/insertion/removal, `textContent`, attributes, `classList`, `style` and
 id/tag/class lookup.
 
+Phase 56 adds the persistent event-loop slice on the same boundary. The helper
+now stays alive after startup scripts, dispatches parser `DOMContentLoaded` and
+`load`, and accepts browser-routed input and clock commands. `document`,
+elements and `window` expose `addEventListener`/`removeEventListener`/
+`dispatchEvent` with capture/target/bubble ordering, `target`/`currentTarget`,
+`once`, `preventDefault` and `stopPropagation`; published guest clicks are
+hit-tested from layout and delivered on left-button release, and keydown/keyup
+go to the focused node. Native SpiderMonkey promise jobs drain before measured
+`setTimeout`/`setInterval` callbacks; `defer` follows classic scripts and
+`async` follows deferred scripts, with all external bodies fetched before the
+helper launches. Long-running scripts are isolated in the separate helper
+process, so the browser frame loop remains responsive. Guest evidence includes
+framebuffer-verified click and timer mutations, capture/bubble ordering,
+`stopPropagation`, a throwing listener that does not stop later listeners,
+and deferred/async DOM mutations.
+
 This is **not** a Gecko DOM or a complete JavaScript environment: there is no
-`addEventListener`, event dispatch, event loop, timers, `requestAnimationFrame`,
-promises/microtasks, ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL or
-media, and no same-origin/site-isolation model. The helper is an ordinary Ring 3
-process with the browser's zero capabilities, not yet a capability-limited
-package. kerncode.art's external script is delivered to the helper, but its
-listener/observer APIs are unsupported, so scripted behaviour there is not
-claimed. The custom engine still paints inline SVG shapes (Phase 54).
+`requestAnimationFrame`, ES module loader, `fetch`/XHR/WebSocket, storage,
+canvas/WebGL or media, no event default actions, no page focus/input/submit
+lifecycle, and no element-scoped `querySelector`/`querySelectorAll`. There is no
+same-origin/site-isolation model. The helper is an ordinary Ring 3 process with
+the browser's zero capabilities, not yet a capability-limited package.
+kerncode.art's external script now gets past `document.addEventListener` and
+registers its listeners; its `DOMContentLoaded` handler then reports
+`navLinks.querySelectorAll is not a function`, so scripted behaviour there is
+still not claimed. The custom engine still paints inline SVG shapes (Phase 54).
 
 ### Why a full Gecko port is still not startable
 

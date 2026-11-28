@@ -5,11 +5,12 @@ Chromium or WebKit**: the HTML parser, CSS engine, layout engine, HTTP client an
 this repository. It runs as an isolated Ring 3 program (`/bin/tiger-browser.elf`), is installed in the OS image,
 has a desktop icon and a dock entry like the other applications, and starts with a double click.
 
-It is a real browser for simple, mostly static websites, over HTTP and verified HTTPS. It now executes page
-JavaScript in a genuine, separately spawned SpiderMonkey shell for a bounded DOM/console API, but it is **not** a
-modern web browser: events, timers, promises, modules, `fetch`, canvas/WebGL and media are not implemented, only
-PNG raster images are decoded, and inline SVG is limited to static shapes. Most of today's internet will not look
-right in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
+It is a real browser for simple, mostly static and lightly interactive websites, over HTTP and verified HTTPS. It
+now executes page JavaScript in a genuine, separately spawned SpiderMonkey shell with a persistent event loop: DOM
+event listeners, capture/bubble dispatch, browser-routed click and keyboard input, parser load events, measured
+`setTimeout`/`setInterval`, and native promise microtasks are real. It is **not** a modern web browser: modules,
+`fetch`/XHR/WebSocket, storage, canvas/WebGL and media are not implemented, only PNG raster images are decoded, and
+inline SVG is limited to static shapes. Most of today's internet will not look right in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting a full engine is blocked on this machine.
 
 > **Related claims — keep these separate.** This page owns the Tiger Browser (own engine).
 > [BROWSER_PORT.md](BROWSER_PORT.md) owns the **BLOCKED** Chromium port and its runtime prerequisites. Mozilla work is
@@ -27,7 +28,7 @@ right in it. The [Firefox port assessment](FIREFOX_PORT.md) records why porting 
 | `gzip`/`deflate` response decoding with CRC/size verification and an 8 MiB decoded cap | WORKING AND GUEST-VERIFIED in the Ring 3 browser, with host tests for round trip, corruption and decompression bounds. The in-kernel browser is compiled only for the `legacy-desktop` feature; the product kernel does not include it |
 | In-memory HTTP cache (16 MiB, 4 MiB per entry): `Cache-Control: max-age` freshness, `ETag`/`Last-Modified` conditional revalidation, 304 handling, eviction; responses with cookies, `Set-Cookie`, `private`, `no-store` or a non-`Accept-Encoding` `Vary` are never cached | WORKING AND GUEST-VERIFIED: a warm navigation served seven hits with zero new requests |
 | HTML: tokenizer and tree builder for headings, paragraphs, lists, tables, links, forms, `<pre>`, entities, implied end tags | WORKING AND GUEST-VERIFIED |
-| JavaScript: the genuine SpiderMonkey shell (`/home/tiger/.tiger-browser/js`, 18,312,192 bytes, SHA-256 pinned) is read from the writable data disk, verified, and spawned as a separate Ring 3 process per document over `SPAWNV` pipes. Inline and external scripts execute in page order. `console.log`/`error` reach the browser log; an uncaught exception is reported with its message; created/appended/inserted/removed elements, `textContent`, attributes, `classList`, `style` and `id`/tag/class selector lookup produce protocol operations that are applied to the live `Document`, then trigger the real cascade, layout and repaint. The 18 MB shell never enters the initramfs | WORKING AND GUEST-VERIFIED: `/scripts.html` asserts inline and external console output in order, `fixture-boom`, a class-driven green repaint, and a script-created magenta box sampled from the framebuffer; `/degraded.html` removes the helper through the guest Terminal and asserts a clear `SpiderMonkey helper is not installed` diagnostic without executing the script or crashing. This is a real protocol boundary, not a complete DOM binding: no `addEventListener`, event loop, timers, `requestAnimationFrame`, promises/microtasks, ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL or media. The shell runs with a 30 s document limit; the same-origin/site-isolation model is still absent |
+| JavaScript: the genuine SpiderMonkey shell (`/home/tiger/.tiger-browser/js`, 18,312,192 bytes, SHA-256 pinned) is read from the writable data disk, verified, and spawned as a separate Ring 3 process per document over `SPAWNV` pipes. Scripts execute in page order; external `<script src>` bodies are fetched before the helper starts, `defer` scripts follow classic scripts and `async` scripts follow deferred ones (because the helper launches only after every fetch, async is not claimed to run at fetch completion). The helper is persistent: `document`, elements and `window` expose `addEventListener`/`removeEventListener`/`dispatchEvent` with a real capture/target/bubble path, `target`/`currentTarget`, listener `this`, `once`, `preventDefault` and `stopPropagation`; `DOMContentLoaded` and `load` are dispatched by the parser host, and real published click and keydown/keyup input is routed in from TigerOS after layout hit-testing. `setTimeout`/`setInterval` fire on the browser's measured clock, native promise jobs are drained before timers, and a helper crash or throw is isolated from the browser frame loop. `console.log`/`error` reach the browser log; an uncaught exception is reported with its message; created/appended/inserted/removed elements, `textContent`, attributes, `classList`, `style` and `id`/tag/class selector lookup produce protocol operations applied to the live `Document`, then trigger the real cascade, layout and repaint. The 18 MB shell never enters the initramfs | WORKING AND GUEST-VERIFIED: `/scripts.html` asserts inline/external console output in order, `fixture-boom`, a class-driven green repaint, and a script-created magenta box sampled from the framebuffer; `/interactive.html` proves parser load listeners, capture/target/bubble ordering, `preventDefault`, `stopPropagation`, a real hit-tested click mutating the live DOM to green in the framebuffer, a listener throw that does not stop the later listener (cyan pixels), focused keydown/keyup, native promise-before-timer ordering, a deferred and an async external script mutating their boxes, and a 2500 ms timer that paints orange after the delay. `/degraded.html` removes the helper through the guest Terminal and asserts a clear `SpiderMonkey helper is not installed` diagnostic without executing the script or crashing. This is a real protocol boundary, not a complete DOM binding: no `requestAnimationFrame`, ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL or media, no event default actions or page focus/blur/input/submit events, and no element-scoped `querySelector`/`querySelectorAll` (kerncode reaches that missing API after registering its listeners). The helper is persistent after startup, so the old 30 s startup limit applies only until `READY`; the same-origin/site-isolation model is still absent |
 | Images: `<img src>` over HTTP, HTTPS and `file:`, fetched with the page's cookies and cache, bounded to 32 images, 2 at a time, 2,000,000 pixels and 16 MiB decoded per page; PNG 8-bit greyscale, RGB, palette, grey+alpha and RGBA with all five filters and `tRNS`; intrinsic size becomes the element's width/height, CSS size wins, nearest-neighbour scaling, per-pixel alpha | WORKING AND GUEST-VERIFIED: a 64x48 PNG loads through the guest network stack, decodes at 64x48 and all four coloured quadrants are visible in the screenshot |
 | Inline SVG: `<svg>` with `viewBox`, `preserveAspectRatio`, intrinsic width/height plus CSS width/height, `style="width:1em;height:1em"` and `currentColor`; `<g>`, `<path>` (M/L/H/V/C/S/Q/T/A/Z, relative and absolute), `<rect>` (including rounded corners), `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and `<polygon>`; `fill`, `stroke`, stroke width and butt/round linecaps, fill/stroke opacity, element opacity, transform lists, and anti-aliased 2x2 coverage rasterisation; `preserveAspectRatio` supports the default meet behaviour and `none`, not `slice` | WORKING AND GUEST-VERIFIED: `/svg.html` checks a 40x40 stroked check path, a 40x40 circle with a white rect cut-out, and an 80x40 polygon; on live `kerncode.art` the GitHub mark in the *Star on GitHub* button and the download glyph now paint. Not a complete SVG implementation: no `<text>`, `<use>`, `<defs>`, gradients, patterns, filters, `clipPath`/`mask`, CSS inside SVG, animation or external `.svg` documents |
 | CSS: external and inline stylesheets, selectors (type, class, id, attribute, `>`, `+`, descendant, `:first-child`, `:nth-child(an+b)`, `:nth-of-type`), cascade by specificity and order, inheritance, `em`/`rem`/`%`/`vw`, shorthands, `@media (min/max-width)`; custom properties (`--name`) on `:root`, elements and matching rules cascade and inherit like other inherited properties; `var()` substitutes into any supported value with comma fallbacks, nested `var()`, cycle detection and bounded depth/size; a cycle or unresolved reference without a fallback drops that declaration | WORKING AND GUEST-VERIFIED: the fixture asserts `:root` inheritance through nested elements, fallback, cycle/`initial` handling, and var-driven gradient, radius, shadow, colour and z-index in the framebuffer |
@@ -62,12 +63,14 @@ raw samples and remaining bottlenecks are in
 
 ## What does not work
 
-* **JavaScript is a bounded subset.** Inline/external scripts, `console`, exceptions and the DOM operations listed
-  above are real, but `addEventListener`, the event loop, timers, promises, modules, `fetch`, storage, canvas/WebGL
-  and media are absent. Modern applications (YouTube, ChatGPT, Discord, GitHub's interactive UI, itch.io games) cannot
-  run, and sites whose scripts use those APIs remain static or report an exception. A 24 November 2026 HTTPS probe of
-  `https://www.youtube.com/` resolved DNS but received no HTTP response before the 30 s error; it never reached HTML
-  parsing. The custom engine is not a Gecko replacement.
+* **JavaScript is a bounded subset.** Inline/external scripts, `defer`/`async` ordering, `console`, exceptions,
+  DOM mutation, listener dispatch, measured timers and promise jobs are real, but there is no `requestAnimationFrame`,
+  ES modules, `fetch`/XHR/WebSocket, storage, canvas/WebGL or media. There are also no event default actions and no
+  element-scoped `querySelector`/`querySelectorAll`, so modern frameworks cannot bootstrap. Modern applications
+  (YouTube, ChatGPT, Discord, GitHub's interactive UI, itch.io games) cannot run, and sites whose scripts use those
+  APIs remain static or report an exception. A 24 November 2026 HTTPS probe of `https://www.youtube.com/` resolved
+  DNS but received no HTTP response before the 30 s error; it never reached HTML parsing. The custom engine is not a
+  Gecko replacement.
 * **Images: PNG only.** JPEG, GIF, WebP, SVG, APNG animation, 16-bit samples and interlaced PNGs are not decoded; an unsupported image keeps its labelled placeholder box. CSS `background-image` and `url()` are not fetched, and images are not cached across pages beyond the HTTP cache.
 * **Fonts:** only the bundled Inter (several sizes, regular and semibold) and JetBrains Mono faces, at the sizes
   the build generates, with a fixed character set. There is no italic, no web fonts and no font fallback.
@@ -86,9 +89,12 @@ raw samples and remaining bottlenecks are in
 * No downloads, no printing, no history page UI, no settings page, no **persistent disk** cache, no proxies, no
   HTTP/2 or HTTP/3, no Brotli, no authentication prompts. The HTTP cache is in-memory only and is lost when the
   browser exits; it is not a substitute for a disk cache.
-* The JavaScript binding has no event listeners, event loop, timers, promises, modules, `fetch`, storage or
-  canvas/WebGL, so a JavaScript-heavy page cannot be benchmarked as a working application. PNG images and inline SVG
-  shapes are painted, but JPEG/GIF/WebP raster images and external SVG documents remain labelled placeholders.
+* The JavaScript binding now has listeners, capture/bubble dispatch, parser load events, measured timers and native
+  promise jobs, but no modules, `fetch`, storage or canvas/WebGL, so a JavaScript-heavy page still cannot be benchmarked
+  as a working application. Kerncode's script registers its listeners and then stops at
+  `navLinks.querySelectorAll is not a function` in its `DOMContentLoaded` handler, with no DOM mutation. PNG images and
+  inline SVG shapes are painted, but JPEG/GIF/WebP raster images and external SVG documents remain labelled
+  placeholders.
 * DNS is still a blocking kernel `RESOLVE` on a cache miss, and `send_all` can sleep while a full socket drains; the
   rest of the fetch path is non-blocking. TLS uses the portable RustCrypto provider, so a cold handshake costs
   hundreds of milliseconds under TCG.
@@ -193,8 +199,9 @@ This is what makes `hero-title fade-in gradient-text` visible while the
 later `.gradient-text` animation runs.
 
 This is still not a correct modern render. The external `script.js` now reaches the genuine
-SpiderMonkey shell, but APIs such as `document.addEventListener` are outside the current binding, so its typing,
-reveal and observer behaviour is not reproduced; web fonts are still missing. Inline SVG icons paint, and links
+SpiderMonkey shell and its `document.addEventListener` calls succeed, but its `DOMContentLoaded` handler stops at
+`navLinks.querySelectorAll is not a function`, so its typing, reveal and observer behaviour is not reproduced; web
+fonts are still missing. Inline SVG icons paint, and links
 navigate on pointer-down so their `:active` state cannot be observed. A mixed
 px/percentage argument list inside `min`/`max`/`clamp` is compared at the
 viewport width rather than deferred to the property's basis. The page is not
@@ -229,10 +236,14 @@ claimed to render like Firefox. Site-by-site results are kept in
   keyboard activation and the idle state after release), and live probes for `kerncode.art` including its settled
   layout, the clamped H1 geometry and gradient pixels, and a real nav hover transition. The SVG fixture checks
   attribute sizing, stroke coverage, circle/rect fills and polygon geometry. The JavaScript
-  fixture checks the on-disk helper launch and pinned digest, inline and external console output in document order,
+  fixtures check the on-disk helper launch and pinned digest, inline and external console output in document order,
   an uncaught exception message, a class-driven green repaint and a script-created magenta element sampled from the
-  framebuffer. A separate degraded fixture removes the helper in the guest Terminal and checks the diagnostic and
-  that the page script did not run. The current run is 129 checks, 0 failed.
+  framebuffer. The interactive fixture additionally checks parser `DOMContentLoaded`/`load`, capture → target →
+  bubble ordering, `preventDefault`, `stopPropagation`, a real guest click hitting the painted node and repainting it
+  green, focused keydown/keyup, independent listener-error reporting with a later listener still painting cyan, a
+  native promise before the 2500 ms timer, deferred and async external DOM mutations, and the timer's orange pixels
+  after its measured delay. A separate degraded fixture removes the helper in the guest Terminal and checks the
+  diagnostic and that the page script did not run. The current run is 152 checks, 0 failed.
 
 The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 
@@ -241,11 +252,12 @@ The numbers of the last run are in [VALIDATION.md](VALIDATION.md).
 1. (done) TLS with certificate validation. Next: HSTS, revocation, session resumption.
 2. (PNG and inline SVG done) JPEG/GIF/WebP raster decoding, external SVG documents, CSS background images and
    `@import`.
-3. (on-disk shell and DOM protocol done) Add the event loop: `addEventListener`/dispatch, timers,
-   `requestAnimationFrame`, promises/microtasks, ES modules, `fetch`/XHR/WebSocket and storage, reusing the same
-   protocol boundary. Then add the same-origin policy, a capability-limited helper package and site isolation. The
-   genuine shell still cannot fit the initramfs; it stays an on-disk, SHA-256-pinned helper spawned per document.
-   The sizing evidence and remaining plan are in [FIREFOX_PORT.md](FIREFOX_PORT.md).
+3. (on-disk shell, DOM protocol, events, timers and promise jobs done) Add `requestAnimationFrame`, ES modules,
+   `fetch`/XHR/WebSocket and storage, then element-scoped selectors, event default actions and page focus/input/
+   submit events, reusing the same protocol boundary. Then add the same-origin policy, a capability-limited helper
+   package and site isolation. The genuine shell still cannot fit the initramfs; it stays an on-disk,
+   SHA-256-pinned helper spawned per document. The sizing evidence and remaining plan are in
+   [FIREFOX_PORT.md](FIREFOX_PORT.md).
 4. A real `:focus-visible` input-modality heuristic, `:active` on link activation (links navigate on
    pointer-down), floats and independent per-corner radii; a text-selection and find-in-page UI. (Flex wrapping,
    positioning, transforms, gradients, radius, shadow, opacity, CSS custom properties, keyframe animations,

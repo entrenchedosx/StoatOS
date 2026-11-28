@@ -10,7 +10,7 @@ Chromium or WebKit**, and no host browser or screenshot forwarding is involved.
 
 | Site / URL | Transport | What ran | Result | Verdict |
 | --- | --- | --- | --- | --- |
-| `kerncode.art` | HTTP | Full page gate: load, external stylesheet, external script handed to the on-disk SpiderMonkey helper, settle, screenshot, pointer hover | 2,174 nodes, **733 initial items / 21 links / height 8,939**, **425 settled items at height 10,137 px** (`style_ms=38 layout_ms=11`). `clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; the H1 box is `(32,207,800,64)` and paints **7,541 pixels within 12 of the three gradient stops** (36 / 3,440 / 4,065; the gradient is animated, so counts vary by frame), 13,810 non-background pixels. A real pointer hover on a nav link starts a 150 ms transition and logs `transitions settled applied=5`. The inline GitHub mark in the *Star on GitHub* button and the download glyph now paint (92 light pixels in the 40x34 GitHub-mark region) | **PARTIAL**: the styled page and its hero render at the clamped size, inline SVG icons paint, and the external script is fetched and handed to the helper; the helper reports `document.addEventListener is not a function` and makes no DOM change, so no scripted behaviour is claimed, and web fonts are still missing |
+| `kerncode.art` | HTTP | Full page gate: load, external stylesheet, external script handed to the on-disk SpiderMonkey helper, final `pending=0` settle, screenshot, pointer hover | 2,174 nodes, **733 initial items / 21 links / height 8,939**, **425 settled items at height 10,137 px**. `clamp(2.5rem, 6vw, 4rem)` resolves to **58.08 px** at the 968 px page width; the H1 box is `(32,207,800,64)` and paints gradient glyph pixels (counts vary by frame; this run sampled 1,633 / 3,829 / 1,384 near the three stops, 6,846 total). A real pointer hover on a nav link starts transitions and logs `transitions settled`. The inline GitHub mark in the *Star on GitHub* button and the download glyph now paint | **PARTIAL**: the styled page and its hero render at the clamped size and inline SVG icons paint. Its external script now gets past `document.addEventListener` and registers listeners; its `DOMContentLoaded` handler then reports `navLinks.querySelectorAll is not a function` (`dom_changed=false`), so no scripted typing/reveal behaviour is claimed. Web fonts are still missing |
 | `kerncode.art` | HTTPS | Certificate validation, no bypass | Refused with `the site's certificate is not valid for this address` (the GitHub Pages certificate does not cover the name); no request is sent | **REFUSED CORRECTLY**: a security result, not a render |
 | `en.wikipedia.org/wiki/Web_browser` | HTTPS | Last recorded in the Phase 46 perf run (`TIGER_BROWSER_PERF=1`); **not re-run in Phase 52** | Median 4.98 s from navigation typing to first render against the supplied 7.44 s baseline. The article renders without JavaScript | **LAST RECORDED, NOT RE-RUN** |
 | `github.com` | HTTPS | Last recorded in the Phase 46 perf run; **not re-run in Phase 52** | Median 5.06 s to first render against the supplied 20.72 s baseline. Static chrome renders; scripted interactions do not exist | **LAST RECORDED, NOT RE-RUN** |
@@ -40,8 +40,10 @@ internet sites and are listed below as standards evidence.
 | Layout: flex wrap, grid, positioned boxes, transforms | WORKING (subset) | `/advanced.html`; no floats, `position:sticky` or 3D transforms |
 | Length math: `calc()`, `clamp()`, `min()`, `max()` | WORKING (subset) | kerncode's `font-size: clamp(2.5rem,6vw,4rem)` resolves to 58.08 px and a 64 px box (fallback gone); host tests cover nested functions, px/em/rem/%/vw units, negatives and clamping order, and reject invalid expressions. A mixed px/percentage argument list inside `min`/`max` compares at the viewport width |
 | Inline SVG (`<svg>`, path, basic shapes, fill/stroke, transforms) | WORKING for the static-shape subset | `/svg.html` geometry, stroke, circle/rect and polygon checks; live kerncode GitHub mark and download glyph. No SVG text, CSS, gradients, `<use>`, filters, clipping or animation; external `.svg` files are not loaded |
-| JavaScript / DOM | WORKING for a bounded subset | Genuine on-disk SpiderMonkey shell spawned per document over pipes; inline/external scripts in page order, `console.log`/`error`, uncaught exception text, create/append/insert/remove, `textContent`, attributes, `classList`, `style` and id/tag/class lookup mutate the live document and repaint. `/scripts.html` and `/degraded.html` guest checks |
-| JavaScript events, timers, promises, modules, `fetch`, storage, canvas/WebGL | NOT IMPLEMENTED | No `addEventListener`, event loop, `setTimeout`, microtasks, ES modules, XHR/WebSocket, localStorage/IndexedDB, Canvas 2D or WebGL |
+| JavaScript / DOM | WORKING for a bounded subset | Genuine on-disk SpiderMonkey shell spawned per document over pipes; inline/external scripts in page order, `defer`/`async` ordering, `console.log`/`error`, uncaught exception text, create/append/insert/remove, `textContent`, attributes, `classList`, `style` and id/tag/class lookup mutate the live document and repaint. `/scripts.html` and `/degraded.html` guest checks |
+| JavaScript events and event loop | WORKING for the implemented event surface | Persistent helper with `addEventListener`/`removeEventListener`/`dispatchEvent`, capture/target/bubble on initial and script-created nodes, `target`/`currentTarget`, `once`, `preventDefault`, `stopPropagation`/`stopImmediatePropagation`; parser `DOMContentLoaded`/`load`; real hit-tested left-click on release and focused keydown/keyup routed from published guest input. `/interactive.html` checks capture → target → bubble order, `prevented=true`, a throwing listener not stopping a later listener, and ancestor suppression by `stopPropagation`. No page focus/blur/input/submit/resize/scroll events, pointermove/down/up events, default actions or shadow DOM |
+| JavaScript timers and promises | WORKING (`setTimeout`, `setInterval`, native promise jobs) | Measured relative delays; `clearTimeout`/`clearInterval`; microtasks drain before timer callbacks. The guest checks a native promise's log before a 2500 ms timer and the timer's orange mutation after that delay. No `requestAnimationFrame`, timer clamping/throttling, worker timers or `queueMicrotask` ordering beyond native promises |
+| JavaScript modules, `fetch`, storage, canvas/WebGL | NOT IMPLEMENTED | No ES modules, XHR/WebSocket, localStorage/IndexedDB, service workers, canvas 2D, WebGL or WebGPU; no element-scoped `querySelector`/`querySelectorAll` |
 | Web fonts, JPEG/GIF/WebP | NOT IMPLEMENTED | Inter and JetBrains Mono only; PNG raster only |
 | HTML5 media, MSE, Web Audio | NOT IMPLEMENTED | — |
 | Canvas 2D, WebGL, WebGL2, WebGPU | NOT IMPLEMENTED | — |
@@ -58,11 +60,12 @@ internet sites and are listed below as standards evidence.
 | `/advanced.html` | PASS: flex wrapping, positioned boxes, rotation, translate/scale, gradients, radius, shadow, opacity, z-index |
 | `/vars.html` | PASS: `:root` inheritance, nested inheritance, fallback, cycle/`initial`, var-driven gradient/radius/shadow/z-index |
 | `/scripts.html` | PASS: inline and external `console.log` in document order, uncaught `fixture-boom`, class-driven green repaint, script-created magenta `#js-box` sampled from the framebuffer |
+| `/interactive.html` | PASS: parser `DOMContentLoaded`/`load`, persistent `js ready`, capture → target → bubble order (`capture=93700 < target=93808 < prevented=93914 < bubble=94007`), `preventDefault`, `stopPropagation` suppressing the ancestor while a later target listener survives, real hit-tested click repainting green (8,321 pixels), focused keydown/keyup, promise microtask before a 2500 ms timer, defer/async DOM mutations, and timer orange pixels (6,763) |
 | `/degraded.html` | PASS: with the helper removed through the guest Terminal, the page reports `SpiderMonkey helper is not installed` and does not execute its script |
 
-The whole run is **129 checks, 0 failed, exit 0**, over two boots. Raw evidence:
-`build/browser-js20.log` and
-`build/validation/debug-tcg-1024m-browser-disk128m-run47/`.
+The whole run is **152 checks, 0 failed, exit 0** over two boots. Raw evidence:
+`build/browser-events9.log` and
+`build/validation/debug-tcg-1024m-browser-disk128m-run56/`.
 
 ## Reproduce
 
@@ -76,15 +79,16 @@ cargo xtask bootlimit --tcg
 ## What this matrix does not claim
 
 * YouTube, ChatGPT, github.com's interactive features, itch.io games and
-  BrowserBench/WebGL samples do **not** work. The engine has only a bounded
-  DOM JavaScript subset and no events, network APIs, media, canvas or WebGL;
-  no result for them is implied by the kerncode rows.
+  BrowserBench/WebGL samples do **not** work. The engine has a bounded DOM
+  JavaScript subset with listeners, timers and promise jobs, but no modules,
+  network APIs, media, canvas or WebGL; no result for them is implied by the
+  kerncode rows.
 * The kerncode page is not pixel-comparable with Firefox. Missing web fonts
-  change its typography; its script reaches the helper but its event/listener
-  API is not implemented, so scripted reveals do not run. Inline SVG is limited
-  to static shapes (no SVG text, CSS, gradients, filters or `<use>`),
-  and a mixed px/percentage `min`/`max`/`clamp` list compares at the viewport
-  width.
+  change its typography; its script now gets past `document.addEventListener`
+  and registers its listeners, then stops at `navLinks.querySelectorAll is not a
+  function`, so scripted reveals do not run. Inline SVG is limited to static
+  shapes (no SVG text, CSS, gradients, filters or `<use>`), and a mixed
+  px/percentage `min`/`max`/`clamp` list compares at the viewport width.
 * `kerncode.art` over HTTPS is refused because of its certificate name. That is
   correct validation behaviour, and no bypass exists.
 * Only QEMU/TCG was used. No physical hardware and no GPU acceleration were

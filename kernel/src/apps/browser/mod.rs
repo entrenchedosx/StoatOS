@@ -287,6 +287,9 @@ struct Tab {
     queued_scripts: Vec<Url>,
     js: Option<js::Session>,
     js_started: bool,
+    /// The next timer deadline reported by the shell, in absolute guest
+    /// uptime milliseconds. The browser only sends a clock tick when it is due.
+    js_wake_ms: Option<u64>,
     js_nodes: BTreeMap<String, usize>,
     fields: BTreeMap<usize, FieldState>,
     focus: Option<usize>,
@@ -339,6 +342,7 @@ impl Tab {
             queued_scripts: Vec::new(),
             js: None,
             js_started: false,
+            js_wake_ms: None,
             js_nodes: BTreeMap::new(),
             fields: BTreeMap::new(),
             focus: None,
@@ -383,6 +387,7 @@ impl Tab {
             let _ = session.kill();
         }
         self.js_started = false;
+        self.js_wake_ms = None;
         self.js_nodes.clear();
     }
 
@@ -1074,6 +1079,7 @@ impl Browser {
                 let _ = session.kill();
             }
             tab.js_started = false;
+            tab.js_wake_ms = None;
             tab.js_nodes.clear();
             tab.status = String::new();
             if push_history {
@@ -1277,6 +1283,10 @@ impl Browser {
             || !self.tabs[at].script_fetches.is_empty()
             || !self.tabs[at].queued_scripts.is_empty()
             || self.tabs[at].scripts.is_empty()
+            // A fetch can finish while another completion is rebuilding the
+            // fetch queue. Never launch the helper with an external script whose
+            // body has not arrived; wait for the text or an explicit failure.
+            || self.tabs[at].scripts.iter().any(|s| s.inline.is_none() && s.text.is_none() && !s.failed)
         {
             return;
         }
@@ -1408,6 +1418,15 @@ impl Browser {
                     let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     changed |= doc.remove_child(node);
+                }
+                js::Op::Ready => {
+                    crate::log::info!("browser", "js ready: startup scripts and load events finished");
+                }
+                js::Op::Wake(delay) => {
+                    // The shell reports the delay until its next due timer. Turn
+                    // that into an absolute guest deadline when the report arrives,
+                    // so shell startup time never eats into the authored delay.
+                    self.tabs[at].js_wake_ms = delay.map(|ms| clock_ms().saturating_add(ms));
                 }
                 js::Op::Done => done = true,
             }
@@ -1717,6 +1736,10 @@ impl Browser {
                 }
             }
         }
+        // Completing one script fetch can start the next queued external
+        // script. Those new fetches live in the tab already, so merge them back
+        // instead of dropping them with the pending list.
+        keep.append(&mut self.tabs[at].script_fetches);
         self.tabs[at].script_fetches = keep;
         self.pump_scripts();
         self.maybe_start_js(at);
@@ -1769,6 +1792,12 @@ impl Browser {
                                 link.rect.w,
                                 link.rect.h
                             );
+                        }
+                        // Script-created nodes and existing probes must be visible
+                        // to the guest acceptance harness after every settled
+                        // cascade, not only when the shell exits.
+                        for (name, rect) in tab.layout.probes.iter().take(32) {
+                            crate::log::info!("browser", "probe {name} x={} y={} w={} h={}", rect.x, rect.y, rect.w, rect.h);
                         }
                     }
                     redraw = true;
@@ -2201,6 +2230,37 @@ impl Browser {
             .map(|(_, node)| *node)
     }
 
+    /// The protocol id for a live document node. Initial nodes use their arena
+    /// index; script-created nodes use the id assigned by the driver.
+    fn js_node_id(&self, node: usize) -> Option<String> {
+        let tab = &self.tabs[self.active.min(self.tabs.len() - 1)];
+        tab.js_nodes.iter().find_map(|(id, mapped)| (*mapped == node).then(|| id.clone()))
+    }
+
+    /// Delivers a browser-originated event to the document's shell. The target
+    /// was already chosen by the layout hit test, never by script or test code.
+    fn js_input(&mut self, kind: &str, node: usize, key: &str) {
+        let at = self.active.min(self.tabs.len() - 1);
+        let Some(id) = self.js_node_id(node) else { return };
+        if let Some(session) = self.tabs[at].js.as_mut() {
+            session.send_event(kind, &id, key);
+        }
+    }
+
+    /// Sends a clock tick only when the shell's reported timer deadline is due.
+    fn js_tick(&mut self) {
+        let at = self.active.min(self.tabs.len() - 1);
+        let Some(deadline) = self.tabs[at].js_wake_ms else { return };
+        let now = clock_ms();
+        if now < deadline || self.tabs[at].js.is_none() {
+            return;
+        }
+        self.tabs[at].js_wake_ms = None;
+        if let Some(session) = self.tabs[at].js.as_mut() {
+            session.send_tick(session.elapsed_ms());
+        }
+    }
+
     fn refresh_page_state(&mut self) {
         let width = self.page_width();
         let height = self.page_height();
@@ -2293,6 +2353,13 @@ impl Browser {
                 ctx.invalidate();
             }
             PointerKind::ButtonUp(Button::Left) => {
+                // A click is dispatched on release only when the real layout hit
+                // test still finds the element the press started on. The shell
+                // then performs capture/target/bubble dispatch on the DOM tree.
+                let click_target = self.tab().active_node.filter(|&node| self.page_node_at(p) == Some(node));
+                if let Some(node) = click_target {
+                    self.js_input("click", node, "");
+                }
                 if self.tab().active_node.take().is_some() {
                     self.refresh_page_state();
                     ctx.invalidate();
@@ -2501,6 +2568,12 @@ impl Browser {
 
     fn key_event(&mut self, key: &tiger_input::KeyEvent, ctx: &mut AppCtx) {
         if !key.pressed {
+            if !self.address_focus && !key.key.is_modifier() {
+                let target = self.tab().focus.or_else(|| self.tab().doc.as_ref().and_then(|doc| doc.find_tag("body")));
+                if let Some(node) = target {
+                    self.js_input("keyup", node, &key_name(key));
+                }
+            }
             // `:active` from keyboard activation ends on key release.
             if matches!(key.key, Key::Enter | Key::KeypadEnter | Key::Space)
                 && self.tab().active_node.take().is_some()
@@ -2608,6 +2681,14 @@ impl Browser {
             }
             ctx.invalidate();
             return;
+        }
+        // Page-level keydown listeners see the event after browser chrome has
+        // had first refusal, and before the focused form control consumes it.
+        if !key.key.is_modifier() {
+            let target = self.tab().focus.or_else(|| self.tab().doc.as_ref().and_then(|doc| doc.find_tag("body")));
+            if let Some(node) = target {
+                self.js_input("keydown", node, &key_name(key));
+            }
         }
         if let Some(node) = self.tab().focus {
             let leaves_focus = key.key == Key::Tab;
@@ -3031,6 +3112,7 @@ impl App for Browser {
                 if self.tabs[at].animation_running && ctx.now_ms >= self.tabs[at].animation_next_ms {
                     self.tabs[at].layout_dirty = true;
                 }
+                self.js_tick();
                 if self.drive_fetch(ctx.now_ms) {
                     ctx.invalidate();
                 }
@@ -3111,6 +3193,31 @@ fn set_inline_style(doc: &mut Document, node: usize, name: &str, value: &str) {
         declarations.push(format!("{name}: {value}"));
     }
     doc.set_attr(node, "style", &declarations.join("; "));
+}
+
+/// DOM `KeyboardEvent.key` for a guest key event. Printable characters keep
+/// the layout's character; navigation and control keys use their standard names.
+fn key_name(key: &tiger_input::KeyEvent) -> String {
+    if let Some(character) = key.character {
+        return character.to_string();
+    }
+    String::from(match key.key {
+        Key::Space => " ",
+        Key::Enter | Key::KeypadEnter => "Enter",
+        Key::Escape => "Escape",
+        Key::Tab => "Tab",
+        Key::Backspace => "Backspace",
+        Key::Delete => "Delete",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        Key::Up => "ArrowUp",
+        Key::Down => "ArrowDown",
+        Key::Left => "ArrowLeft",
+        Key::Right => "ArrowRight",
+        _ => "Unidentified",
+    })
 }
 
 fn paint_item_bounds(item: &Item) -> Rect {

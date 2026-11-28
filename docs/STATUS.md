@@ -434,15 +434,22 @@ security claim. The separate Tiger Browser is not Firefox. See
 WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
 tables, media queries, custom properties and `var()`), forms, cookies, tabs,
 bookmarks, profile persistence across reboot, inline SVG shapes, PNG image
-loading, and genuine page JavaScript for a bounded DOM/console API
-(`cargo xtask browser`, 129 checks). The 18,312,192-byte
+loading, and genuine page JavaScript with a persistent event loop for a bounded
+DOM/console API (`cargo xtask browser`, 152 checks). The 18,312,192-byte
 SpiderMonkey shell is read from the writable data disk, SHA-256 checked, and
 spawned per document over pipes; inline/external scripts run in order, console
-output and uncaught exceptions are reported, and DOM mutations repaint the
-live page. The shell does not enter the initramfs.
-**NOT IMPLEMENTED:** event listeners, event loop, timers, promises, modules,
-`fetch`/XHR/WebSocket, storage, canvas/WebGL, media; JPEG/GIF/WebP raster
-images, external SVG documents and CSS background images.
+output and uncaught exceptions are reported, and DOM mutations repaint the live
+page. The helper now exposes capture/bubble event listeners, parser
+`DOMContentLoaded`/`load`, real hit-tested click and focused keyboard input,
+measured `setTimeout`/`setInterval`, and native promise microtasks; `defer` and
+`async` external scripts are ordered honestly, and the helper remains alive
+after `READY`. kerncode.art gets past `document.addEventListener` and then stops
+at `navLinks.querySelectorAll is not a function` in its `DOMContentLoaded`
+handler. The shell does not enter the initramfs.
+**NOT IMPLEMENTED:** `requestAnimationFrame`, ES modules,
+`fetch`/XHR/WebSocket, storage, canvas/WebGL, media, event default actions,
+page focus/input/submit events and element-scoped selectors; JPEG/GIF/WebP
+raster images, external SVG documents and CSS background images.
 See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium, Gecko or WebKit.
 
 HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
@@ -641,7 +648,7 @@ test image, not the 128 MiB product boot.
 | Concurrent stylesheet loading, keep-alive pool, DNS cache | GUEST-VERIFIED | Six delayed sheets all start within 31-42 ms, use six connections with at most two requests on one, and a warm page reuses cached bytes with **0 new requests** (`build/turbo-visible*.log`) |
 | gzip/deflate, conditional cache, coalesced layout | GUEST-VERIFIED | Real pages compress 5.3-5.4x on the wire; warm navigation records 7 cache hits and no requests; the six-sheet page reaches one final layout instead of one layout per sheet |
 | Page-load wall time, navigation typing to first render | MEASURED, 3 TCG samples | GitHub median **5.063 s** vs the supplied 20.72 s baseline (**-75.6%**); Wikipedia median **4.983 s** vs 7.44 s (**-33.0%**). The old binary was not rebuilt as a same-session control; the baseline is the number supplied with the Phase 46 request |
-| Remaining browser bottleneck | OPEN (PNG images added in Phase 48) | Wikipedia's 7,670-node cascade still takes 0.7-1.3 s under TCG; there are no event/network JavaScript APIs, HTTP/2, Brotli or persistent disk cache. MDN, image-heavy and JavaScript-heavy pages cannot be measured as successful loads |
+| Remaining browser bottleneck | OPEN (PNG images added in Phase 48) | Wikipedia's 7,670-node cascade still takes 0.7-1.3 s under TCG; listeners, timers, promises and guest input now work, but there are no network JavaScript APIs, HTTP/2, Brotli or persistent disk cache. MDN, image-heavy and JavaScript-heavy pages cannot be measured as successful loads |
 | 128 MiB product boot contract | GUEST-VERIFIED | `cargo xtask bootlimit --tcg` **7/7**. The in-kernel browser is `legacy-desktop`-only; the product kernel omits it. `MODULE_BUDGET_KIB` was re-measured from 2768 to **2704 KiB**, with zero headroom left |
 | Host and guest regression | PASS | 93/93 host tests; `cargo xtask browser --tcg --mem 1024` **59/59** over two boots; final perf mode **24/24** in each of three runs |
 
@@ -965,23 +972,27 @@ and spawned as a separate process with the existing `SPAWNV` descriptor pipes.
 The browser writes the generated driver to `/home/tiger/.tiger-js-run.js`,
 passes inline and external scripts in document order, and applies the returned
 DOM operations to the live document before recomputing cascade, layout and
-paint. It is a bounded shim, not a Gecko DOM: listeners, event loop, timers,
-promises, modules, network APIs, storage, canvas/WebGL and media are missing.
+paint. It is a bounded shim, not a Gecko DOM. Phase 56 adds a persistent event
+loop: `addEventListener`/`removeEventListener`/`dispatchEvent`, capture/bubble
+dispatch, parser `DOMContentLoaded`/`load`, browser-routed click and keyboard
+input, measured `setTimeout`/`setInterval`, and native promise microtasks.
+Modules, network APIs, storage, canvas/WebGL, media, event default actions and
+element-scoped selectors remain missing.
 
 | Item | Result |
 | --- | --- |
-| Host tests | `cargo test -p tiger-client-apps --lib --offline js` **2/2**; the full browser suite remains green |
-| Guest browser acceptance | **129 checks, 0 failed, exit 0**, two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-js20.log`, run 47) |
+| Host tests | `cargo test -p tiger-client-apps --lib --offline js` **3/3**, including protocol `READY`/`WAKE` and driver event/defer assertions; the full browser suite remains green |
+| Guest browser acceptance | **152 checks, 0 failed, exit 0** (`cargo xtask browser --tcg --mem 1024`, `build/browser-events9.log`, run 56) |
 | Inline and external scripts | `/scripts.html` logs `inline-one` and `external-two` in document order; the helper's first DOM batch is applied after the shell starts |
 | Uncaught exception | `throw new Error("fixture-boom")` is surfaced as `fixture-boom` in the browser console without crashing the browser |
 | DOM and repaint | A script class change turns the existing 300x60 target green (sampled from the framebuffer); a script-created 120x40 `#js-box` is appended, styled magenta and painted |
 | Missing helper | `/degraded.html` with the helper removed through the guest Terminal reports `SpiderMonkey helper is not installed`; the script does not execute and the browser stays responsive |
-| Boot size | The helper is **not** in the boot module; payload is **5,826 KiB** (initramfs 2,757 KiB, boot ELF 3,069 KiB), and `cargo xtask bootlimit --tcg` is **7/7**. The measured 128 MiB boot contract is unchanged |
-| SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` (`build/js55.log`) |
-| Still missing | `addEventListener` and dispatch, event loop, timers, `requestAnimationFrame`, promises/microtasks, ES modules, `fetch`/XHR/WebSocket, localStorage/IndexedDB/service workers, canvas/WebGL, media, same-origin/site isolation and a capability-limited helper package |
+| Boot size | The helper is **not** in the boot module; payload is **5,831 KiB** (initramfs 2,762 KiB, boot ELF 3,069 KiB), and `cargo xtask bootlimit --tcg` is **7/7**. The measured 128 MiB boot contract is unchanged |
+| SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
+| Still missing | `requestAnimationFrame`, ES modules, `fetch`/XHR/WebSocket, localStorage/IndexedDB/service workers, canvas/WebGL, media, event default actions, page focus/input/submit events, element-scoped `querySelector`/`querySelectorAll`, same-origin/site isolation and a capability-limited helper package |
 
-`kerncode.art`'s external script is fetched and handed to the helper, but it
-reports `document.addEventListener is not a function` and exits cleanly without
-mutating the DOM; its listener/observer APIs are outside this binding, so its
+`kerncode.art`'s external script now gets past `document.addEventListener`
+and registers its listeners. Its `DOMContentLoaded` handler then reports
+`navLinks.querySelectorAll is not a function`; it makes no DOM change, so its
 scripted reveals are not claimed. This is genuine execution through a protocol boundary, not host
 forwarding, a fake DOM, or a trimmed engine.

@@ -17,6 +17,47 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## Tiger Browser persistent event loop and guest input (27 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, final tree for the event-loop pass. The helper is the
+genuine 18,312,192-byte SpiderMonkey shell on the writable data disk (SHA-256
+verified by the browser), not an initramfs member.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask browser --tcg --mem 1024` | **PASS, 152 checks, 0 failed, exit 0**; `build/browser-events9.log`, run 56, screenshots in `build/validation/debug-tcg-1024m-browser-disk128m-run56/screenshots` |
+| Product boot size from the same build | initramfs **2,762 KiB**, boot ELF **3,069 KiB**, payload **5,831 KiB** of the 9,216 KiB budget; helper remains on disk |
+| `cargo xtask js --tcg --mem 1024` | **26/26**, `done=true`, `exit0=true` (`build/js-events.log`) |
+| `cargo test -p tiger-client-apps --lib --offline` | **140/140** (`build/host-events-client.log`), including protocol `READY`/`WAKE` and event/defer driver assertions |
+| `cargo test -p tiger-gfx --lib --offline` | **109/109** (`build/host-events-gfx.log`) |
+| `cargo xtask bootlimit --tcg` | **7/7**, including the damaged-member 128 MiB boot (`build/bootlimit-events.log`) |
+
+Guest event-loop evidence from run 56:
+
+* The interactive fixture's real click at the painted `clickbox` produced
+  `js console: click-fired target=clickbox`. The sampled centre pixel was
+  `(238,238,238)` before the click and `(0,200,83)` after it; the green box
+  covers 8,321 pixels in `x=205..384, y=171..220`. Capture, target and bubble
+  listeners logged in the order `capture=93700`, `target=93808`,
+  `prevented=93914`, `bubble=94007`; `stopPropagation` from the throwing
+  target suppressed its ancestor bubble while the later same-target listener
+  still painted cyan (6,468 pixels at `x=205..384, y=301..340`).
+* The timer was scheduled at guest 49.39 s and logged `timer-fired` at
+  51.99 s, about **2.56 s** later. The promise log line precedes the timer log
+  line (indices **85,392 < 91,907**). The timer box changed from `(238,238,238)`
+  to `(255,152,0)` at its centre and covers 6,763 orange pixels in
+  `x=205..384, y=241..280`. The screenshots are
+  `b04n-events-before.ppm`, `b04n-events-click.ppm` and
+  `b04n-events-timer.ppm`.
+* Deferred and async external scripts ran after the inline script
+  (`defer_at=85493`, `async_at=85704`) and changed their probes from 90x20 to
+  140x24 and 150x30.
+* kerncode's external script is fetched (11,643 bytes), reaches the helper's
+  persistent event loop, and logs `js error: navLinks.querySelectorAll is not a
+  function [listener DOMContentLoaded@0]`; there is no scripted DOM mutation.
+  The styled page still settles at 425 items and 10,137 px, and the hero H1
+  paints 6,846 gradient-stop pixels at its 58.08 px clamp size.
+
 ## Project Coherence: naming, wording and Settings (22 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, local `main`, starting at `10f7063` plus other work already in the tree. The
