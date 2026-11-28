@@ -1,7 +1,10 @@
-# TigerOS userspace ABI 1.20
+# TigerOS userspace ABI 1.21
 
 ABI **major version 1** is unchanged: syscall 0 still returns `1`, and every call
 and number of version 1.0 (0-56) keeps its arguments, results and behaviour.
+**Minor version 21** adds call 136, `SET_GS_BASE`, with feature bit 30
+(`GS_BASE`); see [ABI 1.21](#abi-121-user-gs-base) below. It installs the real
+per-thread `IA32_GS_BASE` for a user address and grants no kernel access.
 **Minor version 20** adds calls 128-135 for ownership-checked child tracing,
 with feature bit 29 (`TRACING`); see
 [ABI 1.20](#abi-120-child-tracing) below. It is a small native interface, not
@@ -1289,6 +1292,24 @@ not implemented. Closing the last descriptor releases the timer.
 
 `mremaptest` and `timerfdtest` are the guest regression tests; both are part of
 the 67-check `cargo xtask ctest` run.
+
+## ABI 1.21: user GS base
+
+ABI minor version 21 adds one call. It exists so a Windows compatibility
+runtime can point `GS` at a real Thread Environment Block and let compiled
+`gs:[0x58]` / `gs:[0x30]` instructions execute on the CPU without emulation.
+
+| Call | Number | Arguments | Result |
+| --- | ---: | --- | --- |
+| `SET_GS_BASE` | 136 | `base`, 0, 0, 0 | 0, or `-EINVAL` |
+
+`base` must be zero or a 16-byte-aligned address in the user half
+(`< 0x0000_8000_0000_0000`); zero clears the base. The value is stored per task
+and written to `IA32_GS_BASE` on every context switch to that task, so it is
+thread-local scheduler state rather than a global switch. A task that never
+calls it runs with a clear GS base, as before. The kernel itself uses no
+GS-relative state, so there is no `swapgs` requirement. `GS_BASE` is feature
+bit 30.
 
 ## ABI 1.20: child tracing
 

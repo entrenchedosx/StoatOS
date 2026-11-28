@@ -23,7 +23,7 @@ use x86_64::{
     PhysAddr, PrivilegeLevel,
     registers::control::{Cr3, Cr3Flags},
     registers::model_specific::Msr,
-    registers::segmentation::{FS, Segment, SegmentSelector},
+    registers::segmentation::{FS, GS, Segment, SegmentSelector},
     structures::paging::PhysFrame,
 };
 
@@ -64,6 +64,7 @@ const THREAD_STACK_PAGES: u64 = 16;
 const EPERM: i64 = -1;
 const EACCES: i64 = -13;
 const IA32_FS_BASE: u32 = 0xc000_0100;
+const IA32_GS_BASE: u32 = 0xc000_0101;
 static SCHEDULER: Once<SpinLock<Scheduler>> = Once::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static DESKTOP_IDLE: AtomicBool = AtomicBool::new(false);
@@ -92,6 +93,29 @@ fn clear_user_fs() {
     unsafe { FS::set_reg(SegmentSelector::new(0, PrivilegeLevel::Ring0)) };
     // SAFETY: see `set_user_fs`; kernel contexts have no FS-relative state.
     unsafe { Msr::new(IA32_FS_BASE).write(0) };
+}
+
+/// Publishes a user-controlled GS base for Windows TEB/TLS addressing. No
+/// kernel code uses GS, so a user GS base is safe to leave installed while the
+/// kernel handles a trap; the null selector is restored for kernel tasks and
+/// cleared on exec. Windows x64 reaches the TEB through GS:[0], and TLS through
+/// GS:[0x58], so this must be a real architectural base, not an emulation.
+fn set_user_gs(base: u64) {
+    let (_, user_data) = gdt::user_selectors();
+    // SAFETY: the GDT contains this Ring 3 data descriptor for the lifetime of
+    // the kernel; changing GS is part of the scheduler's context switch.
+    unsafe { GS::set_reg(SegmentSelector::new(user_data >> 3, PrivilegeLevel::Ring3)) };
+    // SAFETY: this MSR is kernel-only and is written by the kernel with
+    // interrupts disabled on the context-switch path.
+    unsafe { Msr::new(IA32_GS_BASE).write(base) };
+}
+
+fn clear_user_gs() {
+    // SAFETY: a null selector is valid in 64-bit mode and prevents a kernel
+    // context from inheriting a user-controlled GS base.
+    unsafe { GS::set_reg(SegmentSelector::new(0, PrivilegeLevel::Ring0)) };
+    // SAFETY: see `set_user_gs`; kernel contexts have no GS-relative state.
+    unsafe { Msr::new(IA32_GS_BASE).write(0) };
 }
 
 fn option_align_up(value: u64, align: u64) -> Option<u64> {
@@ -217,6 +241,9 @@ struct Task {
     launch_arg: String,
     /// x86-64 variant-II thread pointer (the address loaded into FS base).
     fs_base: u64,
+    /// Windows-compatible GS base (the TEB address); zero for native ELF
+    /// threads that do not use GS.
+    gs_base: u64,
     /// Thread stack and TLS mappings, released by THREAD_JOIN.
     stack: Option<(u64, u64)>,
     tls: Option<(u64, u64)>,
@@ -308,6 +335,7 @@ impl Task {
             had_window: false,
             launch_arg: String::new(),
             fs_base: 0,
+            gs_base: 0,
             stack: None,
             tls: None,
             thread_slot: 0,
@@ -866,6 +894,8 @@ impl Scheduler {
         let t = &mut self.tasks[leader];
         t.frame = Some(TrapFrame::user(loaded.entry, loaded.rsp));
         t.fs_base = loaded.fs_base;
+        t.gs_base = 0;
+        clear_user_gs();
         t.tls = Some(loaded.tls);
         t.tls_template = loaded.tls_template;
         t.name = name.to_string();
@@ -1132,6 +1162,7 @@ impl Scheduler {
             had_window: false,
             launch_arg: String::new(),
             fs_base,
+            gs_base: 0,
             stack: None,
             tls: Some(tls),
             thread_slot: 0,
@@ -1292,6 +1323,7 @@ impl Scheduler {
         let parent_task = &self.tasks[parent];
         let name = format!("{}-fork", parent_task.name);
         let fs_base = parent_task.fs_base;
+        let gs_base = parent_task.gs_base;
         let tls_template = parent_task.tls_template.clone();
         let cwd = parent_task.cwd.clone();
         let mut signals = parent_task.signals.clone();
@@ -1353,6 +1385,7 @@ impl Scheduler {
             had_window: false,
             launch_arg: String::new(),
             fs_base,
+            gs_base,
             stack: None,
             tls: None,
             thread_slot: 0,
@@ -1588,8 +1621,10 @@ impl Scheduler {
         unsafe { Cr3::write(PhysFrame::containing_address(PhysAddr::new(root)), Cr3Flags::empty()) };
         if self.tasks[next].user {
             set_user_fs(self.tasks[next].fs_base);
+            set_user_gs(self.tasks[next].gs_base);
         } else {
             clear_user_fs();
+            clear_user_gs();
         }
     }
 
@@ -2972,6 +3007,18 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             // ABI 1.10: the logical CPU executing this thread. It is real
             // per-CPU scheduler state, not a firmware CPU count.
             118 => Ok(crate::arch::smp::cpu_index() as i64),
+            // ABI 1.21: install a Windows-compatible GS base for this thread.
+            // The address must be in the user half and 16-byte aligned; zero
+            // clears it. This is the real IA32_GS_BASE, not an emulation.
+            136 => {
+                if a != 0 && (a >= 0x0000_8000_0000_0000 || a & 0xf != 0) {
+                    Err(-22)
+                } else {
+                    set_user_gs(a);
+                    s.tasks[i].gs_base = a;
+                    Ok(0)
+                }
+            }
             123 => mremap_call(&mut s, leader, a, b, c, d, e),
             // ABI 1.20: debugging is limited to a child this process started
             // with TRACE_SPAWN. The trace record, not a global table, grants

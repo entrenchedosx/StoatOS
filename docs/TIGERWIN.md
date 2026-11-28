@@ -4,11 +4,15 @@ TigerWin is a userspace Windows executable compatibility subsystem. A real
 PE32+ image is mapped and executed by an ordinary TigerOS Ring 3 process; it is
 not translated to ELF, recompiled, run by Wine, or executed on the host.
 
-Phase 40 extends the Phase 39 console loader into a small Windows application
-runtime: native PE DLL exports (including forwarding), module references, a
-typed handle table, a confined Windows filesystem namespace, a user registry
-store, and a genuine USER32/GDI32 window path presented by TigerGlass. It is
-still a narrow subset, not a general Windows compatibility claim. See
+Phase 41 adds the runtime foundation CRT-linked images need: a real Ring 3 GS
+base through the `SET_GS_BASE` syscall, a minimal TEB/PEB, and PE TLS
+directory handling with template copying, `AddressOfIndex`, and process
+attach/detach callbacks. Phase 40 extended the Phase 39 console loader into a
+small Windows application runtime: native PE DLL exports (including
+forwarding), module references, a typed handle table, a confined Windows
+filesystem namespace, a user registry store, and a genuine USER32/GDI32 window
+path presented by TigerGlass. It is still a narrow subset, not a general
+Windows compatibility claim. See
 [`TIGERWIN_COMPATIBILITY.md`](TIGERWIN_COMPATIBILITY.md) for the exact matrix
 and tested hashes.
 
@@ -24,6 +28,7 @@ Tiger Terminal / Files (explicit launch request)
   base relocations
   import/export resolution, export forwarding, DLL loading
   W^X section protection
+  TEB/PEB + real GS base, PE TLS blocks and callbacks
   Windows x64 ABI thunks
   USER32/GDI32 message and paint translation
         |
@@ -32,8 +37,10 @@ Tiger Terminal / Files (explicit launch request)
 Windows x64 PE entry point (Ring 3, same process)
 ```
 
-The kernel is unchanged. TigerWin uses the existing `mmap`, `mprotect`,
-filesystem, process and scheduler interfaces. PE machine code, the runtime and
+The kernel gains one narrow primitive, `SET_GS_BASE` (call 136): it validates a
+user-half, 16-byte-aligned address and loads the real `IA32_GS_BASE` on context
+switch. TigerWin otherwise uses the existing `mmap`, `mprotect`, filesystem,
+process and scheduler interfaces. PE machine code, the runtime and
 the compatibility thunks all share one address space (the Windows process); a
 PE cannot reach kernel memory or another process's address space.
 
@@ -45,7 +52,7 @@ The loader performs these steps before entering the image:
 2. Accept console and GUI subsystems, reject other subsystems, malformed
    sections, overlapping sections, raw data outside the file, zero/oversized
    images, unaligned images/sections, W+X sections, malformed directories and
-   unsupported TLS directories.
+   malformed or out-of-image TLS directories.
 3. Reserve the PE `ImageBase` with `MAP_FIXED` anonymous read/write memory.
 4. The anonymous mapping is zero-filled by the kernel; copy raw section data
    and leave BSS tails zero, so no host/process data can leak into the image.
@@ -155,6 +162,38 @@ The `registry.exe` fixture writes a value in one Windows process and reads it
 back in a second process. This is a compatibility store, not TigerOS system
 configuration and not a general registry/ACL implementation.
 
+## Thread-local storage
+
+TigerWin installs a 4 KiB TEB and a 256-byte PEB and points the thread's real
+GS base at the TEB before any PE code runs. The fields the loaders and TLS
+sequence need are present: `NT_TIB.Self`, stack base/limit, process/thread IDs,
+`ThreadLocalStoragePointer` at `+0x58`, and `ProcessEnvironmentBlock` at
+`+0x60` (the PEB carries `ImageBaseAddress`). This is the standard x64 layout,
+so a compiler's `gs:[0x58]` TLS-index load and `gs:[0x30]` self lookup are
+ordinary instructions, not trapped or rewritten.
+
+For each module with a TLS data directory, the loader validates the template
+and index VAs against the image, the zero-fill size and the callback array,
+allocates an aligned block, copies the raw template, zeroes the fill, writes
+the module's index to `AddressOfIndex`, and stores the block in the TEB's TLS
+pointer array. TLS callbacks are called with `DLL_PROCESS_ATTACH` after the
+module is mapped/relocated and before the main image's entry point; detach
+callbacks run from `ExitProcess` and module unload in reverse load order. The
+work is generic for any conforming PE; nothing keys off the fixture.
+
+The `tls.exe` fixture declares its own `_tls_used` directory and non-zero
+template, registers a callback, reads and mutates its `__declspec(thread)`
+value, checks the value survives calls, and verifies `&tls_value`, the TEB and
+its TLS slot pointer. The passing run printed:
+
+```
+tls: cb=1 reason=1 template=1234 initial=1234 slot=1234 addr=1 first=4321 second=99 gs=1
+```
+
+This is main-thread TLS. TigerWin has no `CreateThread` yet, so there is no
+new-thread block allocation path; that lands with threads rather than being
+claimed now.
+
 ## Compatibility matrix
 
 The full status table is in
@@ -162,11 +201,15 @@ The full status table is in
 
 - **SUPPORTED**: PE validation, relocations, named imports, PE export
   forwarding, DllMain attach, console file/heap APIs, UTF conversion, the
-  tested USER32/GDI32 window path, real pointer/key input, WM_CLOSE and exit;
-- **PARTIAL**: module reference/detach, built-in module coverage, GUI ANSI
-  wrappers, filesystem semantics, registry, MessageBox, some runtime APIs;
-- **MISSING/BLOCKED**: TLS/TEB, SEH, CRT, threads/synchronization, delay
-  imports, directory enumeration, fonts/printing, 32-bit/WoW64;
+  tested USER32/GDI32 window path, real pointer/key input, WM_CLOSE and exit,
+  PE TLS directory/template/index/callbacks and GS-based `__declspec(thread)`
+  on the main thread;
+- **PARTIAL**: TEB/PEB fields, module reference/detach, built-in module
+  coverage, GUI ANSI wrappers, filesystem semantics, registry, MessageBox,
+  some runtime APIs;
+- **MISSING/BLOCKED**: SEH, CRT startup, threads/synchronization (and therefore
+  TLS for newly created threads and `TlsAlloc`), delay imports, directory
+  enumeration, fonts/printing, 32-bit/WoW64;
 - **BLOCKED (third-party)**: the MIT-licensed Notepad x64 release is parsed but
   stops at `KERNEL32.dll!MulDiv`; its broader USER32/COMDLG32/printing imports
   are outside this phase.
@@ -212,7 +255,7 @@ runtime and is compile-checked, but the gate does not drive the Files UI. The
 image is a test fixture, not the 128 MiB Desktop product image; TigerWin is
 deliberately installed as an extra app only in this large-payload fixture.
 
-The gate currently reports 46 checks. It covers:
+The gate currently reports 48 checks. It covers:
 
 - minimal console `hello.exe` and exit 0;
 - UTF-16 arguments/environment (`args.exe`) and exit status 7;
@@ -226,6 +269,8 @@ The gate currently reports 46 checks. It covers:
   relocation rejection;
 - invalid Windows handles/modules (`invalid.exe`);
 - a user registry write and read across two Windows processes;
+- a PE32+ image with a TLS directory and callbacks whose GS-relative
+  `__declspec(thread)` value initializes and mutates correctly (`tls.exe`);
 - a PE page fault contained to its process while the desktop survives;
 - two separate Windows process launches;
 - an explicit `.exe` Terminal association;
@@ -250,6 +295,9 @@ own machine code and calls the real thunks.
   are denied. Registry keys are HKCU-only and bounded.
 - Window/HDC/brush/file/module/registry handles have explicit types and
   invalid handles fail with Win32 errors rather than being dereferenced.
+- `SET_GS_BASE` accepts only zero or a 16-byte-aligned user-half address; the
+  kernel switches the real GS base per task and clears it for tasks without
+  one, so a PE cannot point GS at kernel memory.
 - `ExitProcess` and natural process faults terminate only the Windows process;
   the existing TigerOS fault containment and frame cleanup remain in force.
 - `.exe` files are never auto-executed by association or download; the user (or
@@ -260,12 +308,11 @@ TIG-SEC-002 and unrestricted SMP remain out of scope for this phase.
 ## Next milestones
 
 1. MSVCRT/UCRT-compatible startup and a conventional CRT-linked Hello World.
-2. A real Windows TEB/PEB/TLS design, or continued explicit rejection, then
-   thread-local callbacks/data.
-3. Threads, synchronization and process creation.
-4. Directory enumeration, sharing/access semantics, menus, controls and a
+2. Threads, synchronization and process creation, including a TLS block for
+   each new thread and dynamic `TlsAlloc`/`TlsFree`.
+3. Directory enumeration, sharing/access semantics, menus, controls and a
    larger USER32/GDI32 font surface driven by a third-party trace.
-5. COM, Winsock and printing only after the above.
+4. COM, Winsock and printing only after the above.
 
 Each is a separate milestone with its own fixtures. No broad application or
-gaming compatibility claim follows from the console/GUI slice.
+gaming compatibility claim follows from the console/GUI/TLS slice.

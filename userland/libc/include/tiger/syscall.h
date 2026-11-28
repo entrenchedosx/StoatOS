@@ -153,6 +153,18 @@ struct tiger_recvfrom2 {
 #define TIGER_SYS_TRACE_BREAK 134
 #define TIGER_SYS_TRACE_KILL 135
 
+/* ABI 1.21: install the real per-thread IA32_GS_BASE. TigerWin uses this to
+ * point GS at a Windows TEB so compiled `gs:[0x58]` TLS indexing executes on
+ * the CPU; it is not a software emulation. The address must be in the user
+ * half and 16-byte aligned. Zero clears the base. */
+#define TIGER_SYS_SET_GS_BASE 136
+static inline long tiger_syscall(long number, long a, long b, long c, long d);
+static inline int tiger_set_gs_base(void *base)
+{
+    long result = tiger_syscall(TIGER_SYS_SET_GS_BASE, (long)(uintptr_t)base, 0, 0, 0);
+    return result < 0 ? (int)result : 0;
+}
+
 /* Raw trap: number in rax, arguments in rdi, rsi, rdx, r10; result in rax
  * (negative values are -errno). All other registers are preserved. */
 static inline long tiger_syscall(long number, long a, long b, long c, long d)

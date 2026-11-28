@@ -41,6 +41,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("bad-import.exe", "814db98ef3c029fbaa8bc4024eba71d6aaaf09d123de3d7e40ff87abb510da70"),
     ("bad-reloc.exe", "93cd70ef9db44dd2c153adf9a9c4928611a136af80193e90c797d247aded9c1f"),
     ("gui.exe", "30363237488ce06d9ddebad06526fb1fedb69d5305ad4dd59d33df381601f5a3"),
+    ("tls.exe", "dc7c283e2847a80b98fbfc11ee9bd70b72ebc3c2b50c5da1dc85f188662e2d42"),
 ];
 
 fn evidence_dir() -> PathBuf {
@@ -229,6 +230,20 @@ pub fn run(opts: &Options) -> Result<()> {
         "reloc.exe",
         "tigerwin --image-base=0x150000000 /opt/tigerwin/reloc.exe",
         "terminal: output: relocation survived",
+        "terminal: ran 1 program(s): exit status 0",
+    )?;
+
+    // 5a. A genuine TLS directory: callbacks fire before entry with the
+    // template value, GS:[0x30]/GS:[0x58] resolve to a real TEB and TLS array,
+    // &tls_value is inside the allocated block, and mutations persist across
+    // noinline reads. The fixture exits 0 only if every check held.
+    run_expect(
+        &mut guest,
+        &mut qmp,
+        &mut report,
+        "PE TLS callbacks and GS-relative thread-local data",
+        "tigerwin /opt/tigerwin/tls.exe",
+        "terminal: output: tls: cb=1 reason=1 template=1234 initial=1234 slot=1234 addr=1 first=4321 second=99 gs=1",
         "terminal: ran 1 program(s): exit status 0",
     )?;
 

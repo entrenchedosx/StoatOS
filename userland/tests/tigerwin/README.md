@@ -21,6 +21,9 @@ gcc -shared -nostdlib -Os -fno-stack-protector -fno-asynchronous-unwind-tables \
 gcc ... dlltest.c -L. -lhelper -lkernel32
 gcc ... invalid.c -lkernel32
 gcc ... registry.c -ladvapi32 -lkernel32
+gcc -Os -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables \
+    -Wl,--entry=entry -Wl,--subsystem,console \
+    -o tls.exe tls.c -lkernel32
 gcc ... forwardtest.c -L. -lforward -lkernel32
 gcc -shared ... -Wl,--out-implib,libabsent.dll.a -o absent.dll absent.c
 gcc ... missing.c -L. -labsent -lkernel32
@@ -54,6 +57,13 @@ point `entry` and no Microsoft C runtime.
 `forward.dll` is built from `forward.c` and `forward.def`; its `forward_sum`
 export is a PE forwarder to `helper.helper_add`. `forwardtest.exe` imports that
 forwarder and proves that the loader follows it into a second PE DLL.
+
+`tls.exe` is a genuine PE32+ image with a TLS directory: non-zero template
+data, a TLS callback, native `__thread` accesses compiled to `gs:[0x58]`
+indexing, and an explicit `gs:[0x30]` TEB-self read. It exits 0 only if the
+callback saw the template value, the TLS block matches `&tls_value`, and
+mutations persist across calls. It is built without `--gc-sections` so the
+`_tls_used` directory is retained.
 
 `invalid.exe` checks that bogus Windows handles and modules are rejected with
 Win32 errors. `registry.exe` creates a value under `HKEY_CURRENT_USER` and

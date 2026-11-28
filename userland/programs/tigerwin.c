@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <tiger/gui.h>
+#include <tiger/syscall.h>
 #include <unistd.h>
 
 #define WINAPI __attribute__((ms_abi))
@@ -399,6 +400,11 @@ static int gdi_bk_mode = 1;
 #define PE_SUBSYSTEM_WINDOWS_CUI 3
 #define PE32_MAGIC 0x20b
 
+#define TW_TEB_SIZE 4096
+#define TW_PEB_SIZE 256
+#define TW_TLS_MAX_CALLBACKS 16
+#define TW_TLS_MAX_BYTES (16u * 1024u * 1024u)
+
 struct module {
     char name[96];
     char path[512];
@@ -414,11 +420,26 @@ struct module {
     int loaded;
     int initialised;
     int refs;
+    int tls_index;
+    u8 *tls_block;
+    u8 *tls_alloc;
+    u64 tls_size;
+    void *tls_callbacks[TW_TLS_MAX_CALLBACKS];
+    int tls_callback_count;
 };
 
 static struct module modules[TW_MAX_MODULES];
 static int module_count;
 static struct module *main_module;
+
+/* A real architectural TEB reached through IA32_GS_BASE. Only the fields the
+ * Windows loader contract and compiled GS-relative TLS code require are
+ * populated; the structure is zeroed first so no process data leaks. The PEB
+ * is a small alias with the image base, not a full Windows process block. */
+static u8 tw_teb[TW_TEB_SIZE] __attribute__((aligned(64)));
+static u8 tw_peb[TW_PEB_SIZE] __attribute__((aligned(16)));
+static void *tw_tls_slots[TW_MAX_MODULES];
+static int tw_teb_ready;
 
 static u32 tw_last_error;
 static HANDLE tw_stdin = (HANDLE)(intptr_t)-10;
@@ -781,8 +802,9 @@ static int pe_parse(const u8 *file, size_t size, struct pe_view *pe, char *why, 
         snprintf(why, why_len, "entry point is outside the image");
         return -1;
     }
-    if ((image_base & (TW_PAGE - 1)) != 0) {
-        snprintf(why, why_len, "image base is not page aligned");
+    if ((image_base & (TW_PAGE - 1)) != 0 || image_base == 0 || image_base > 0x00007fffffffffffull ||
+        (u64)image_size > 0x0000800000000000ull - image_base) {
+        snprintf(why, why_len, "image base is not a valid user mapping");
         return -1;
     }
     for (int i = 0; i < 16; i++) {
@@ -1023,6 +1045,166 @@ static int pe_protect_sections(struct module *mod, const struct pe_view *pe, cha
         (void)mprotect(mod->base, (header_end + TW_PAGE - 1) & ~(TW_PAGE - 1), PROT_READ);
     }
     return 0;
+}
+
+/* ----------------------------------------------------------- TEB and TLS */
+
+typedef void(WINAPI *tls_callback_fn)(void *module, DWORD reason, void *reserved);
+
+/// Builds the real GS-visible TEB and the small PEB alias. The TEB is a plain
+/// userspace object; IA32_GS_BASE points at it so compiled `gs:[0x58]` TLS
+/// indexing and `gs:[0x30]` self lookups execute on the CPU. No emulation
+/// shim rewrites instructions.
+static int tw_setup_teb(void)
+{
+    if (tw_teb_ready) {
+        return 0;
+    }
+    memset(tw_teb, 0, sizeof tw_teb);
+    memset(tw_peb, 0, sizeof tw_peb);
+    memset(tw_tls_slots, 0, sizeof tw_tls_slots);
+    u64 stack = (u64)(uintptr_t)&stack;
+    wr64(tw_teb + 0x08, (stack + 0xfffu) & ~(u64)0xfffu); /* StackBase */
+    wr64(tw_teb + 0x10, stack & ~(u64)0xfffu);           /* StackLimit */
+    wr64(tw_teb + 0x30, (u64)(uintptr_t)tw_teb);         /* NT_TIB.Self */
+    wr64(tw_teb + 0x40, (u64)getpid());                  /* ClientId.UniqueProcess */
+    wr64(tw_teb + 0x48, (u64)tiger_syscall(TIGER_SYS_GETTID_49, 0, 0, 0, 0));
+    wr64(tw_teb + 0x58, (u64)(uintptr_t)tw_tls_slots);   /* ThreadLocalStoragePointer */
+    wr64(tw_teb + 0x60, (u64)(uintptr_t)tw_peb);         /* ProcessEnvironmentBlock */
+    if (tiger_set_gs_base(tw_teb) != 0) {
+        return -1;
+    }
+    tw_teb_ready = 1;
+    return 0;
+}
+
+/// Parses and installs the TLS directory of `mod`. Called after relocations
+/// (so VAs are final) and before section protection (so AddressOfIndex can be
+/// written). The template bytes are copied from the mapped image, the zero
+/// fill is zeroed, and the module index is written where compiled code expects
+/// it. Returns an error instead of running with a half-initialised TLS block.
+static int tls_prepare(struct module *mod, const struct pe_view *pe, char *why, size_t why_len)
+{
+    u32 dir_rva = pe->directory[IMAGE_DIRECTORY_ENTRY_TLS];
+    u32 dir_size = pe->directory_size[IMAGE_DIRECTORY_ENTRY_TLS];
+    if (!dir_rva && !dir_size) {
+        return 0;
+    }
+    if (!dir_rva || dir_size < 40 || !rva_range_ok(mod, dir_rva, 40)) {
+        snprintf(why, why_len, "malformed TLS directory");
+        return -1;
+    }
+    const u8 *dir = mod->base + dir_rva;
+    u64 start_va = rd64(dir);
+    u64 end_va = rd64(dir + 8);
+    u64 index_va = rd64(dir + 16);
+    u64 callbacks_va = rd64(dir + 24);
+    u32 zero_fill = rd32(dir + 32);
+    u32 characteristics = rd32(dir + 36);
+    u64 base = pe->image_base;
+    u64 limit = base + pe->image_size;
+    if (end_va < start_va || end_va - start_va > TW_TLS_MAX_BYTES) {
+        snprintf(why, why_len, "TLS template has an invalid size");
+        return -1;
+    }
+    u64 raw_size = end_va - start_va;
+    if (start_va < base || end_va > limit || index_va < base || index_va - base > (u64)pe->image_size - 4) {
+        snprintf(why, why_len, "TLS directory points outside the image");
+        return -1;
+    }
+    if (zero_fill > TW_TLS_MAX_BYTES || raw_size + zero_fill > TW_TLS_MAX_BYTES) {
+        snprintf(why, why_len, "TLS block is too large");
+        return -1;
+    }
+    if (callbacks_va && (callbacks_va < base || callbacks_va - base > (u64)pe->image_size - 8)) {
+        snprintf(why, why_len, "TLS callback array is outside the image");
+        return -1;
+    }
+    u32 index = 0;
+    while (index < TW_MAX_MODULES && tw_tls_slots[index]) {
+        index++;
+    }
+    if (index >= TW_MAX_MODULES) {
+        snprintf(why, why_len, "too many TLS modules");
+        return -1;
+    }
+    int callback_count = 0;
+    if (callbacks_va) {
+        const u8 *cbs = mod->base + (u32)(callbacks_va - base);
+        u64 available = ((u64)pe->image_size - (callbacks_va - base)) / 8;
+        int terminated = 0;
+        for (u64 i = 0; i < available; i++) {
+            u64 fn = rd64(cbs + (u32)i * 8);
+            if (!fn) {
+                terminated = 1;
+                break;
+            }
+            if (callback_count >= TW_TLS_MAX_CALLBACKS) {
+                snprintf(why, why_len, "too many TLS callbacks");
+                return -1;
+            }
+            if (fn < base || fn >= base + pe->image_size) {
+                snprintf(why, why_len, "TLS callback points outside the image");
+                return -1;
+            }
+            mod->tls_callbacks[callback_count++] = (void *)(uintptr_t)fn;
+        }
+        if (!terminated) {
+            snprintf(why, why_len, "TLS callback array is not terminated");
+            return -1;
+        }
+    }
+    u32 align = 1u << ((characteristics >> 20) & 0xfu);
+    if (align < 8) {
+        align = 8;
+    }
+    if (align > TW_PAGE) {
+        align = TW_PAGE;
+    }
+    u64 total = raw_size + zero_fill;
+    if (total == 0) {
+        total = 1;
+    }
+    u8 *allocation = malloc((size_t)total + align - 1);
+    if (!allocation) {
+        snprintf(why, why_len, "cannot allocate TLS block");
+        return -1;
+    }
+    u8 *block = (u8 *)(((uintptr_t)allocation + align - 1) & ~(uintptr_t)(align - 1));
+    memset(block, 0, (size_t)total);
+    if (raw_size) {
+        memcpy(block, mod->base + (u32)(start_va - base), (size_t)raw_size);
+    }
+    wr32(mod->base + (u32)(index_va - base), index);
+    mod->tls_index = (int)index;
+    mod->tls_block = block;
+    mod->tls_alloc = allocation;
+    mod->tls_size = total;
+    mod->tls_callback_count = callback_count;
+    tw_tls_slots[index] = block;
+    return 0;
+}
+
+static void tw_tls_callbacks(struct module *mod, DWORD reason)
+{
+    for (int i = 0; i < mod->tls_callback_count; i++) {
+        tls_callback_fn callback = (tls_callback_fn)mod->tls_callbacks[i];
+        if (callback) {
+            callback((void *)mod->base, reason, NULL);
+        }
+    }
+}
+
+static void tw_tls_detach_all(void)
+{
+    static int detached;
+    if (detached) {
+        return;
+    }
+    detached = 1;
+    for (int i = module_count - 1; i >= 0; i--) {
+        tw_tls_callbacks(&modules[i], DLL_PROCESS_DETACH);
+    }
 }
 
 /* --------------------------------------------------------------- modules */
@@ -2001,6 +2183,7 @@ static BOOL WINAPI tw_VirtualProtect(LPVOID address, SIZE_T size, DWORD protect,
 
 static void WINAPI tw_ExitProcess(UINT code)
 {
+    tw_tls_detach_all();
     _exit((int)code);
 }
 
@@ -2257,6 +2440,7 @@ static BOOL WINAPI tw_FreeLibrary(HMODULE module)
         dllmain_fn detach = (dllmain_fn)(void *)(mod->base + mod->entry_rva);
         detach((HMODULE)mod->base, DLL_PROCESS_DETACH, NULL);
     }
+    tw_tls_callbacks(mod, DLL_PROCESS_DETACH);
     int slot = (int)(mod - modules);
     int last = module_count - 1;
     free_module(mod);
@@ -3903,6 +4087,12 @@ static void *builtin_lookup(const char *module, const char *name, u32 ordinal)
 
 static void free_module(struct module *mod)
 {
+    if (mod && mod->tls_index >= 0 && mod->tls_index < TW_MAX_MODULES) {
+        tw_tls_slots[mod->tls_index] = NULL;
+    }
+    if (mod && mod->tls_alloc) {
+        free(mod->tls_alloc);
+    }
     if (mod && mod->base) {
         munmap(mod->base, mod->image_size);
     }
@@ -4063,6 +4253,7 @@ static struct module *load_module_file(const char *path, u64 requested, int is_m
     }
     struct module *mod = &modules[module_count];
     memset(mod, 0, sizeof *mod);
+    mod->tls_index = -1;
     copy_string(mod->name, sizeof mod->name, name);
     copy_string(mod->path, sizeof mod->path, path);
     mod->is_main = is_main;
@@ -4072,12 +4263,8 @@ static struct module *load_module_file(const char *path, u64 requested, int is_m
     }
     if (verify_directory(&pe, pe.directory[IMAGE_DIRECTORY_ENTRY_EXPORT], pe.directory_size[IMAGE_DIRECTORY_ENTRY_EXPORT], why, why_len) != 0 ||
         verify_directory(&pe, pe.directory[IMAGE_DIRECTORY_ENTRY_IMPORT], pe.directory_size[IMAGE_DIRECTORY_ENTRY_IMPORT], why, why_len) != 0 ||
-        verify_directory(&pe, pe.directory[IMAGE_DIRECTORY_ENTRY_BASERELOC], pe.directory_size[IMAGE_DIRECTORY_ENTRY_BASERELOC], why, why_len) != 0) {
-        free(file);
-        return NULL;
-    }
-    if (pe.directory[IMAGE_DIRECTORY_ENTRY_TLS] || pe.directory_size[IMAGE_DIRECTORY_ENTRY_TLS]) {
-        snprintf(why, why_len, "PE TLS is not supported yet");
+        verify_directory(&pe, pe.directory[IMAGE_DIRECTORY_ENTRY_BASERELOC], pe.directory_size[IMAGE_DIRECTORY_ENTRY_BASERELOC], why, why_len) != 0 ||
+        verify_directory(&pe, pe.directory[IMAGE_DIRECTORY_ENTRY_TLS], pe.directory_size[IMAGE_DIRECTORY_ENTRY_TLS], why, why_len) != 0) {
         free(file);
         return NULL;
     }
@@ -4095,7 +4282,7 @@ static struct module *load_module_file(const char *path, u64 requested, int is_m
     }
     i64 delta = (i64)((u64)(uintptr_t)mod->base - pe.image_base);
     if (pe_apply_relocations(mod, (u64)delta, why, why_len) != 0 || resolve_imports(mod, why, why_len) != 0 ||
-        pe_protect_sections(mod, &pe, why, why_len) != 0) {
+        tls_prepare(mod, &pe, why, why_len) != 0 || pe_protect_sections(mod, &pe, why, why_len) != 0) {
         module_count--;
         if (main_module == mod) {
             main_module = NULL;
@@ -4106,6 +4293,7 @@ static struct module *load_module_file(const char *path, u64 requested, int is_m
     }
     free(file);
     if (pe.characteristics & IMAGE_FILE_DLL) {
+        tw_tls_callbacks(mod, DLL_PROCESS_ATTACH);
         if (mod->entry_rva) {
             typedef BOOL(WINAPI * dllmain_fn)(HMODULE, DWORD, LPVOID);
             dllmain_fn init = (dllmain_fn)(void *)(mod->base + mod->entry_rva);
@@ -4195,6 +4383,10 @@ static int tw_run(int argc, char **argv)
     }
     tw_prepare_windows_root();
     tw_build_command_line(argc, argv);
+    if (tw_setup_teb() != 0) {
+        fprintf(stderr, "tigerwin: cannot install the GS/TEB base\n");
+        return 127;
+    }
     char why[512];
     struct module *main = load_module_file(program, requested, 1, why, sizeof why);
     if (!main) {
@@ -4205,6 +4397,8 @@ static int tw_run(int argc, char **argv)
         fprintf(stderr, "tigerwin: image has no entry point\n");
         return 127;
     }
+    wr64(tw_peb + 0x10, (u64)(uintptr_t)main->base); /* PEB.ImageBaseAddress */
+    tw_tls_callbacks(main, DLL_PROCESS_ATTACH);
     typedef void(WINAPI * entry_fn)(void);
     entry_fn entry = (entry_fn)(void *)(main->base + main->entry_rva);
     entry();

@@ -5,11 +5,18 @@ current tree actually implements, what it does not, and the order in which the
 gaps have to be closed. The detailed, per-feature test matrix remains in
 [`TIGERWIN_COMPATIBILITY.md`](TIGERWIN_COMPATIBILITY.md).
 
-**Evidence status.** This audit is a source and gate-definition inspection.
-The last executed evidence is the Phase 40 acceptance run recorded in
-`TIGERWIN_COMPATIBILITY.md` (46 checks). No new QEMU run was performed for this
-audit, so nothing below should be read as a newly verified capability. The
-runtime command is the same gate:
+**Evidence status.** The last executed evidence is the Phase 41 acceptance run
+of 2026-11-28: **48 checks, 0 failures**, log `build/tigerwin-tls5.log`, serial
+`build/tigerwin/serial.log`. That run added the TLS acceptance image, which
+printed:
+
+```
+tls: cb=1 reason=1 template=1234 initial=1234 slot=1234 addr=1 first=4321 second=99 gs=1
+```
+
+and exited 0 (`process: exit pid=22 tigerwin status=0`). Statements below about
+unimplemented areas remain source inspection, not runtime claims. The runtime
+command is the same gate:
 
 ```sh
 cargo xtask tigerwin --tcg --mem 512
@@ -29,6 +36,7 @@ the background while the machine is needed for something else.
   DIR64/HIGHLOW relocations
   import/export resolution, forwarding, recursive PE DLLs
   W^X section protection
+  TEB/PEB, real GS base, PE TLS template/index/callbacks
   Microsoft x64 ABI thunks
   USER32/GDI32 message and paint translation
         |
@@ -38,8 +46,8 @@ PE32+ entry point (same Ring 3 process, original machine code)
 
 There is no kernel-side Windows layer, no Wine, no Linux, no recompilation and
 no host forwarding. The loader is a single C userspace program:
-`userland/programs/tigerwin.c` (4,218 lines). The acceptance gate is
-`xtask/src/tigerwin.rs` (468 lines).
+`userland/programs/tigerwin.c` (4,399 lines). The acceptance gate is
+`xtask/src/tigerwin.rs` (483 lines).
 
 Implemented loader behavior:
 
@@ -56,15 +64,26 @@ Implemented loader behavior:
 - Console subsystem and GUI subsystem entry points. The GUI path creates a
   TigerGlass window and dispatches real pointer/keyboard events as `WM_*`
   messages to the PE's own `WNDPROC`.
+- A 4 KiB TEB with `NT_TIB.Self`, stack bounds, process/thread IDs,
+  `ThreadLocalStoragePointer` at `+0x58` and a 256-byte PEB at `+0x60`; the
+  thread's real `IA32_GS_BASE` is installed by syscall 136.
+- PE TLS directory validation (template and index inside the image, bounded
+  zero-fill and callback array), aligned template-block allocation and copy,
+  `AddressOfIndex` write, TEB pointer-array publication, `DLL_PROCESS_ATTACH`
+  callbacks before the entry point, and reverse-order detach callbacks from
+  `ExitProcess`/`FreeLibrary`.
 - A confined Windows filesystem namespace at `/home/tiger/.tigerwin/C` and a
   per-user compatibility registry at `/home/tiger/.tigerwin/registry.txt`.
 
 Deliberate architectural limits visible in the source:
 
-- AMD64 only. Any other machine is rejected (`tigerwin.c:746`); PE32 optional
-  headers are rejected (`tigerwin.c:755`). There is no WoW64/32-bit path.
-- A TLS data directory is rejected with `PE TLS is not supported yet`
-  (`tigerwin.c:4079-4080`). There is no TEB, PEB or GS-based TLS.
+- AMD64 only. Any other machine and any PE32 optional header are rejected in
+  `pe_parse` (`tigerwin.c`); there is no WoW64/32-bit path.
+- TLS is installed for the process's single main thread. There is no
+  `CreateThread`, so no new-thread block allocation, `TlsAlloc`/`TlsFree`, or
+  dynamic TLS; the template plus zero-fill is capped at 16 MiB, and a module's
+  callback array must be null-terminated inside the image with at most 16
+  callbacks. The TEB/PEB are minimal, not full Windows structures.
 - No SEH dispatcher, unwind tables, C++ exceptions or `__try`.
 - No delay-load import directory support.
 - Built-in exports are name-indexed; `builtin_lookup` ignores the ordinal
@@ -73,7 +92,7 @@ Deliberate architectural limits visible in the source:
 
 ## 2. Implemented Windows API surface
 
-The built-in table has **113 unique exports** (`tigerwin.c:3773-3889`). Counts
+The built-in table has **113 unique exports** (`tigerwin.c:3957-4072`). Counts
 below are source entries; `advapi32.dll!RegOpenKeyExW` appears twice, so the
 file has 114 entries for 113 unique names.
 
@@ -97,8 +116,8 @@ the correct behavior for an unimplemented API.
 | Area | Status | Consequence |
 | --- | --- | --- |
 | PE32 (x86) images | MISSING | 32-bit applications cannot load; no WoW64 |
-| TEB / PEB / GS base | BLOCKED | MSVC CRT, stack probes and many thread APIs depend on it |
-| TLS directory and TLS callbacks | BLOCKED | explicitly rejected; `__declspec(thread)` images do not run |
+| TEB / PEB / GS base | PARTIAL | real GS base and minimal TEB/PEB (self, stack, IDs, TLS pointer, image base); remaining TEB/PEB fields and new-thread setup absent |
+| TLS directory and TLS callbacks | SUPPORTED | template/index/callback validation, per-module block and template copy, attach/detach callbacks; `tls.exe` verifies GS-relative reads/writes on the main thread. No dynamic `TlsAlloc` or second thread yet |
 | SEH / unwind / C++ exceptions | BLOCKED | exceptions and `__try` cannot work |
 | Delay-loaded imports | MISSING | images using them fail at load or first call |
 | Ordinal imports from built-ins | MISSING | only PE DLL exports support ordinals |
@@ -164,8 +183,10 @@ tigerwin: /opt/tigerwin/notepad-x64.exe: unresolved import KERNEL32.dll!MulDiv
 That is a loader diagnosis, not application compatibility. 7-Zip, PuTTY,
 Notepad++, installers and games have not been executed; no claim is made about
 them. The fixture binaries (`hello`, `args`, `file`, `dlltest`, `reloc`,
-`registry`, `gui`, malformed images) are first-party test images, not evidence
-of third-party compatibility.
+`registry`, `gui`, `tls`, malformed images) are first-party test images, not
+evidence of third-party compatibility. `tls.exe` is the first fixture that
+exercises Windows runtime state (TEB/PEB, GS, TLS callbacks) rather than only
+the API thunk surface.
 
 ## 5. Security posture (as implemented)
 
@@ -178,6 +199,9 @@ of third-party compatibility.
   denied. Registry is HKCU-only and bounded.
 - Typed handles reject invalid values. A PE page fault kills only the Windows
   process (`crash.exe` evidence).
+- `SET_GS_BASE` accepts only zero or a 16-byte-aligned user-half address; the
+  kernel restores/clears the real GS base per task, and a PE cannot point it at
+  kernel memory.
 - No Authenticode verification and no syscall sandbox beyond the ordinary
   TigerOS process boundary; treat downloaded executables accordingly.
 
@@ -186,12 +210,12 @@ of third-party compatibility.
 The next milestone is not a pile of success stubs. Each step needs a genuine
 PE fixture or a real third-party binary plus gate evidence.
 
-1. **Runtime foundations: TEB/PEB, GS base, TLS.**
-   Add a per-thread TEB with a PEB pointer, a kernel/userspace way to set the
-   GS base, TLS allocation, TLS callbacks and `__declspec(thread)` storage.
-   Accept only when a TLS fixture runs a callback and reads distinct
-   per-thread values, and the existing 46 checks stay green.
-2. **CRT startup: MSVCRT/UCRT subset.**
+1. **Runtime foundations: TEB/PEB, GS base, TLS. DONE (Phase 41).**
+   `tls.exe` runs its attach callback, receives the non-zero template, mutates
+   its `__declspec(thread)` value through real `gs:[0x58]` accesses and exits
+   0; the full gate is 48/48 with no regressions. Remaining for this area: TLS
+   blocks for new threads and dynamic TLS once `CreateThread` exists.
+2. **CRT startup: MSVCRT/UCRT subset. NEXT.**
    `__getmainargs`, `_initterm`, `malloc/free`, stdio, `exit`, `_errno`,
    `_beginthreadex` once threads exist. Acceptance: an unmodified
    CRT-linked MinGW console Hello World and a second CRT flavour.

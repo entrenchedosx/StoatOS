@@ -11,7 +11,7 @@
 //! use the Linux x86-64 values, which keeps ported source code unchanged.
 
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 20;
+pub const ABI_MINOR: u32 = 21;
 
 /// Syscall numbers added by ABI 1.1.
 pub mod syscall {
@@ -158,8 +158,13 @@ pub mod syscall {
     pub const TRACE_BREAK: u64 = 134;
     pub const TRACE_KILL: u64 = 135;
 
+    /// ABI 1.21: install the real IA32_GS_BASE for the calling thread. Used by
+    /// Windows PE runtimes to point GS at a TEB so `gs:[0x58]` TLS indexing
+    /// works on genuine instructions. Zero clears it.
+    pub const SET_GS_BASE: u64 = 136;
+
     /// Every ABI 1.x call with its C-header name, for the consistency test.
-    pub const ALL: [(&str, u64); 79] = [
+    pub const ALL: [(&str, u64); 80] = [
         ("ABI_INFO", ABI_INFO),
         ("OPEN", OPEN),
         ("CLOSE", CLOSE),
@@ -239,6 +244,7 @@ pub mod syscall {
         ("TRACE_READ_MEM", TRACE_READ_MEM),
         ("TRACE_BREAK", TRACE_BREAK),
         ("TRACE_KILL", TRACE_KILL),
+        ("SET_GS_BASE", SET_GS_BASE),
     ];
 }
 
@@ -609,6 +615,10 @@ pub mod feature {
     /// (ABI 1.20). This is a debugging capability for an explicitly spawned
     /// child, not an attach or kernel-memory interface.
     pub const TRACING: u64 = 1 << 29;
+    /// `SET_GS_BASE` installs a real per-thread `IA32_GS_BASE` for a user
+    /// address (ABI 1.21), the primitive a Windows TEB needs for `gs:[0x58]`
+    /// TLS indexing. It is not an emulation and grants no kernel access.
+    pub const GS_BASE: u64 = 1 << 30;
     pub const ALL: u64 = FILE_DESCRIPTORS
         | SPAWNV
         | PIPES
@@ -638,7 +648,8 @@ pub mod feature {
         | MEMORY_REMAP
         | TIMERS
         | SOCKET_OPTIONS
-        | TRACING;
+        | TRACING
+        | GS_BASE;
 }
 
 pub const MAX_FDS: usize = 128;
@@ -948,7 +959,7 @@ mod tests {
         let info = AbiInfo::current();
         assert_eq!(AbiInfo::from_bytes(&info.to_bytes()), info);
         assert_eq!((info.major, info.minor), (u64::from(ABI_MAJOR), u64::from(ABI_MINOR)));
-        assert_eq!(info.features.count_ones(), 30);
+        assert_eq!(info.features.count_ones(), 31);
     }
 
     #[test]
