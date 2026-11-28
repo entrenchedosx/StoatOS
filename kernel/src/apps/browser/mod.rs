@@ -1334,9 +1334,14 @@ impl Browser {
     /// script cannot claim a paint it did not trigger.
     fn apply_js_ops(&mut self, at: usize, ops: Vec<js::Op>) {
         let mut changed = false;
+        // Text-only updates (the kerncode typing effect is one) must not cancel
+        // an unrelated navigation hover transition. Structural/style changes do
+        // invalidate the transition cache.
+        let mut styles_changed = false;
         let mut logs = 0usize;
         let mut errors = 0usize;
         let mut done = false;
+        let mut queries = Vec::new();
         for op in ops {
             match op {
                 js::Op::Log(text) => {
@@ -1361,6 +1366,7 @@ impl Browser {
                         }
                         tab.js_nodes.insert(id, node);
                         changed = true;
+                        styles_changed = true;
                     }
                 }
                 js::Op::Append { parent, child } => {
@@ -1368,6 +1374,7 @@ impl Browser {
                     let (Some(parent), Some(child)) = (tab.js_nodes.get(&parent).copied(), tab.js_nodes.get(&child).copied()) else { continue };
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     changed |= doc.append_child(parent, child);
+                    styles_changed = true;
                 }
                 js::Op::Insert { parent, reference, child } => {
                     let tab = &mut self.tabs[at];
@@ -1378,12 +1385,17 @@ impl Browser {
                     ) else { continue };
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     changed |= doc.insert_before(parent, child, Some(reference));
+                    styles_changed = true;
                 }
                 js::Op::Text { id, text } => {
                     let tab = &mut self.tabs[at];
                     let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     changed |= doc.set_text_content(node, &text);
+                    // Text length is the visible typing effect's real progress;
+                    // it proves a script's textContent writes reached the live
+                    // document without logging page-specific strings.
+                    crate::log::info!("browser", "js text id={id} len={}", text.chars().count());
                 }
                 js::Op::Attr { id, name, value } => {
                     let tab = &mut self.tabs[at];
@@ -1391,6 +1403,7 @@ impl Browser {
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     doc.set_attr(node, &name, &value);
                     changed = true;
+                    styles_changed = true;
                 }
                 js::Op::Style { id, name, value } => {
                     let tab = &mut self.tabs[at];
@@ -1398,6 +1411,7 @@ impl Browser {
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     set_inline_style(doc, node, &name, &value);
                     changed = true;
+                    styles_changed = true;
                 }
                 js::Op::Class { id, action, name } => {
                     let tab = &mut self.tabs[at];
@@ -1412,12 +1426,14 @@ impl Browser {
                     }
                     doc.set_attr(node, "class", &classes.join(" "));
                     changed = true;
+                    styles_changed = true;
                 }
                 js::Op::Remove { id } => {
                     let tab = &mut self.tabs[at];
                     let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     changed |= doc.remove_child(node);
+                    styles_changed = true;
                 }
                 js::Op::Ready => {
                     crate::log::info!("browser", "js ready: startup scripts and load events finished");
@@ -1428,6 +1444,9 @@ impl Browser {
                     // so shell startup time never eats into the authored delay.
                     self.tabs[at].js_wake_ms = delay.map(|ms| clock_ms().saturating_add(ms));
                 }
+                js::Op::QueryRect(id) => queries.push(js::Op::QueryRect(id)),
+                js::Op::QueryViewport => queries.push(js::Op::QueryViewport),
+                js::Op::QueryScroll(y) => queries.push(js::Op::QueryScroll(y)),
                 js::Op::Done => done = true,
             }
         }
@@ -1438,9 +1457,48 @@ impl Browser {
             // recompute styles instead of indexing past the old slice.
             tab.base_styles = None;
             tab.frame_styles = None;
-            tab.transitions.clear();
+            if styles_changed {
+                tab.transitions.clear();
+            }
             tab.layout_dirty = true;
             tab.settle_logged = false;
+        }
+        // A synchronous query blocks the helper in readline. Apply the batch,
+        // then recompute once before answering: a `getBoundingClientRect`
+        // issued right after a style or text mutation must describe the
+        // document the script just changed, not the previous frame.
+        if !queries.is_empty() && self.tabs[at].layout_dirty && self.tabs[at].doc.is_some() {
+            let width = self.page_width();
+            let height = self.page_height();
+            self.tabs[at].relayout_timed(width, height);
+        }
+        for query in queries {
+            let reply = match query {
+                js::Op::QueryRect(id) => {
+                    let tab = &self.tabs[at];
+                    let rect = tab.js_nodes.get(&id).copied().and_then(|node| {
+                        tab.layout.hits.iter().rev().find(|(_, hit)| *hit == node).map(|(rect, _)| *rect)
+                    });
+                    let (x, y, w, h) = rect.map_or((0, 0, 0, 0), |r| (r.x, r.y, r.w, r.h));
+                    format!("R|{id}|{x}|{y}|{w}|{h}\n")
+                }
+                js::Op::QueryViewport => {
+                    let page_h = self.page_height();
+                    let tab = &self.tabs[at];
+                    format!("V|{}|{}|{}|{}\n", tab.scroll, page_h, self.page_width(), tab.layout.height)
+                }
+                js::Op::QueryScroll(y) => {
+                    let page_h = self.page_height();
+                    let tab = &mut self.tabs[at];
+                    let max = tab.max_scroll(page_h);
+                    tab.scroll = y.clamp(0, max);
+                    String::from("S|ok\n")
+                }
+                _ => continue,
+            };
+            if let Some(session) = self.tabs[at].js.as_mut() {
+                session.send_raw(&reply);
+            }
         }
         crate::log::info!("browser", "js protocol logs={logs} errors={errors} dom_changed={changed} done={done}");
     }

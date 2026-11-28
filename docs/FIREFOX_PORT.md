@@ -279,7 +279,7 @@ response; it does establish that the custom browser cannot currently reach the
 YouTube document at all, so no custom-engine JavaScript or CSS work could make
 YouTube function.
 
-## Phases 54-56 update (27 November 2026): the SpiderMonkey embedding boundary
+## Phases 54-57 update (27-28 November 2026): the SpiderMonkey embedding boundary
 
 The genuine SpiderMonkey shell is the only executable JavaScript engine in
 TigerOS. Phase 54 measured why it cannot enter the initramfs; Phase 55 made it
@@ -312,7 +312,7 @@ the helper, return `console` output and exceptions, and define a bounded
 request/response protocol for the document. This proves genuine execution
 before any DOM facade is attempted.
 3. **DOM and events.** Expose `document`, `window`, elements and nodes, with
-`querySelector`/`querySelectorAll`/`getElementById`, creation, removal,
+`querySelector`/`querySelectorAll`/`getElementById` (Phase 57), creation, removal,
 attributes, `classList`, `style`, listeners and keyboard/mouse/form events.
 Every mutation must return a layout invalidation to the browser; a static
 snapshot is not acceptable. Timers, `requestAnimationFrame`, promises and
@@ -348,16 +348,34 @@ framebuffer-verified click and timer mutations, capture/bubble ordering,
 `stopPropagation`, a throwing listener that does not stop later listeners,
 and deferred/async DOM mutations.
 
+Phase 57 adds the selector and live-node slice. `querySelector`/
+`querySelectorAll`, `matches`, `closest`, `getElementById`,
+`getElementsByClassName`/`TagName`, parent/child/sibling/`contains`, `dataset`,
+offset and `getBoundingClientRect` queries, a dynamic `style` proxy, `classList`,
+attribute/text setters, viewport/scroll properties and an initial-only
+`IntersectionObserver` run in the generated driver. Geometry is answered
+synchronously from the host layout between protocol batches. Selectors cover
+type/id/class, the six attribute operators, descendant and `>` combinators,
+comma groups and the common structural pseudos; there are no sibling
+combinators (`+`, `~`) or `:has()`. The `/selectors.html` fixture (18 checks)
+proves hits, misses, scoping, `matches`/`closest`, a post-mutation
+`getBoundingClientRect()` that returns the changed width, and framebuffer
+green/orange mutations of queried nodes. kerncode.art's external script now reaches
+`js ready` with no uncaught error: `navLinks.querySelectorAll` returns live
+nodes, its observer targets are real elements, and its typing interval grows the
+subtitle through successive `textContent +=` reads and writes (`len=0,1,2,3`),
+raising the sampled accent pixels from 0 to 177. The full 50-character line is
+not complete in the 150 s TCG sample because this animated 10,000-pixel page
+paints only every tens of seconds; the evidence claims the mechanism, not that
+frame rate.
+
 This is **not** a Gecko DOM or a complete JavaScript environment: there is no
 `requestAnimationFrame`, ES module loader, `fetch`/XHR/WebSocket, storage,
 canvas/WebGL or media, no event default actions, no page focus/input/submit
-lifecycle, and no element-scoped `querySelector`/`querySelectorAll`. There is no
+lifecycle, and no sibling-combinator or `:has()` selectors. There is no
 same-origin/site-isolation model. The helper is an ordinary Ring 3 process with
-the browser's zero capabilities, not yet a capability-limited package.
-kerncode.art's external script now gets past `document.addEventListener` and
-registers its listeners; its `DOMContentLoaded` handler then reports
-`navLinks.querySelectorAll is not a function`, so scripted behaviour there is
-still not claimed. The custom engine still paints inline SVG shapes (Phase 54).
+the browser's zero capabilities, not yet a capability-limited package. The
+custom engine still paints inline SVG shapes (Phase 54).
 
 ### Why a full Gecko port is still not startable
 

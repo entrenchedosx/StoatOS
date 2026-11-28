@@ -279,6 +279,16 @@ impl Driver<'_> {
         Ok(())
     }
 
+    /// Types one line without outrunning a guest that is busy starting page
+    /// scripts. Real addresses are only 20-70 characters, so the extra time is
+    /// small next to the load itself.
+    pub(crate) fn type_line_slow(&mut self, text: &str) -> Result<()> {
+        self.qmp.type_text_slow(text)?;
+        self.qmp.send_key(&["ret"], 20)?;
+        std::thread::sleep(Duration::from_millis(200));
+        Ok(())
+    }
+
     pub(crate) fn frame(&self, id: u32) -> Result<Frame> {
         window_frame(&self.guest.log(), id, &self.layout).ok_or_else(|| format!("no frame logged for window {id}").into())
     }

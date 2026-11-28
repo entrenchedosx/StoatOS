@@ -286,6 +286,64 @@ fn interactive_page() -> String {
     )
 }
 
+/// Element-scoped selector fixture. The script exercises qSA/matches/closest,
+/// a live class/style/text/attribute mutation, and a listener attached to a
+/// node returned by querySelector; the click is delivered from real guest
+/// input and both mutations are sampled from the framebuffer.
+fn selectors_page() -> String {
+    String::from(
+        r##"<html><head><title>Selectors Live</title><style>
+        body{margin:0;padding:0;background:#ffffff;font-family:sans-serif}
+        #outer{width:220px;margin:20px}
+        #querybox{width:180px;height:50px;background:#eeeeee;color:#111111;font-size:20px}
+        #querybox.hit{background:#00c853}
+        #querybox.clicked{background:#ff9800}
+        #querybtn{width:180px;height:40px;margin:20px;background:#3f51b5;color:#ffffff}
+        </style></head><body>
+        <div id=outer class=outer><div id=querybox class="inner pick" data-role=pick data-probe=querybox>query target</div></div>
+        <div id=querybtn data-probe=querybtn data-role=button>click query</div>
+        <div id=querymiss data-probe=querymiss>no match</div>
+        <script>
+        console.log("selectors-start");
+        var picked = document.querySelectorAll(".pick");
+        console.log("query-count=" + picked.length);
+        console.log("query-id=" + picked[0].id);
+        console.log("query-miss=" + (document.querySelector("#no-such") === null));
+        var byAttr = document.querySelectorAll("[data-role='pick']");
+        console.log("query-attr=" + byAttr.length + ":" + byAttr[0].id);
+        var byDesc = document.querySelector(".outer .inner");
+        var byChild = document.querySelector(".outer > .inner");
+        console.log("query-desc=" + byDesc.id);
+        console.log("query-child=" + (byChild ? byChild.id : "null"));
+        var related = document.querySelector("#querybox");
+        console.log("query-matches=" + related.matches("#outer #querybox"));
+        console.log("query-closest=" + related.closest(".outer").id);
+        console.log("query-classname=" + document.getElementsByClassName("pick").length);
+        console.log("query-tag=" + document.getElementsByTagName("div").length);
+        picked.forEach(function(n) { console.log("query-each=" + n.id); });
+        document.getElementById("outer").querySelectorAll(".inner").forEach(function(n) { console.log("query-scoped=" + n.id); });
+        related.classList.add("hit");
+        related.style.transform = "translateY(2px)";
+        related.style.opacity = "1";
+        related.style.width = "220px";
+        console.log("query-rect=" + Math.round(related.getBoundingClientRect().width));
+        related.style.width = "180px";
+        related.setAttribute("data-live", "yes");
+        related.textContent = "live query";
+        var btn = document.querySelector("#querybtn");
+        btn.addEventListener("click", function() {
+          console.log("query-click=" + this.id);
+          var target = document.querySelector(".outer .inner");
+          target.classList.remove("hit");
+          target.classList.add("clicked");
+          target.style.background = "#ff9800";
+          target.textContent = "clicked query";
+        });
+        </script>
+        </body></html>"##,
+    )
+}
+
 /// A script page used after the helper is deliberately removed. Its inline
 /// script must never run; the browser only has to report the missing package.
 fn degraded_page() -> String {
@@ -359,6 +417,7 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         "/svg.html" => (200, "text/html", vec![], svg_page()),
         "/scripts.html" => (200, "text/html", vec![], scripts_page()),
         "/interactive.html" => (200, "text/html", vec![], interactive_page()),
+        "/selectors.html" => (200, "text/html", vec![], selectors_page()),
         "/degraded.html" => (200, "text/html", vec![], degraded_page()),
         "/script-external.js" => (
             200,
@@ -1106,6 +1165,64 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         format!("jsbox={jsbox:?}"),
     );
 
+    // 4d-3b. Element-scoped selectors return live nodes. The fixture queries by
+    // class, id, attribute, descendant and child combinators, mutates class,
+    // style, attribute and text, then a real click on a queried button reaches
+    // its listener and repaints the queried node from green to orange.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/selectors.html"),
+        "title=\"Selectors Live\"",
+        "the element-scoped selector fixture loads",
+    )?;
+    for expected in [
+        "browser: js console: selectors-start",
+        "browser: js console: query-count=1",
+        "browser: js console: query-id=querybox",
+        "browser: js console: query-miss=true",
+        "browser: js console: query-attr=1:querybox",
+        "browser: js console: query-desc=querybox",
+        "browser: js console: query-child=querybox",
+        "browser: js console: query-matches=true",
+        "browser: js console: query-closest=outer",
+        "browser: js console: query-classname=1",
+        "browser: js console: query-tag=4",
+        "browser: js console: query-each=querybox",
+        "browser: js console: query-scoped=querybox",
+        "browser: js console: query-rect=220",
+    ] {
+        d.expect("element-scoped query result", mark, expected);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let sel_before = d.shot("b04o-selectors-before")?;
+    let (sx, sy) = page_origin(d, window)?;
+    let slog = d.guest.log();
+    let sbox = |name: &str| last_probe_from_log(&slog, mark, name).unwrap_or_else(|| panic!("missing selector probe {name}"));
+    let (qbox, qbtn) = (sbox("querybox"), sbox("querybtn"));
+    let shit = |shot: &crate::smoke::Screenshot, x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+        let sx = (sx + x).max(0) as usize;
+        let sy = (sy + y).max(0) as usize;
+        let r = radius.max(1) as usize;
+        shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    d.report.check(
+        "querySelectorAll returns live nodes that classList and style repaint green",
+        qbox.2 == 180
+            && qbox.3 == 50
+            && shit(&sel_before, qbox.0 + 20, qbox.1 + 20, [0x00, 0xc8, 0x53], 12, 5),
+        format!("querybox={qbox:?} querybtn={qbtn:?}"),
+    );
+    d.click_at((sx + qbtn.0 + 20, sy + qbtn.1 + 20))?;
+    d.expect("a click on a queried node reaches its listener", mark, "browser: js console: query-click=querybtn");
+    std::thread::sleep(Duration::from_millis(500));
+    let sel_after = d.shot("b04o-selectors-after")?;
+    d.report.check(
+        "a queried live node is mutated and repainted orange by its click listener",
+        shit(&sel_after, qbox.0 + 20, qbox.1 + 20, [0xff, 0x98, 0x00], 12, 5),
+        format!("querybox={qbox:?}"),
+    );
+
     // 4d-4. A persistent event loop: parser load events, browser-routed click and
     // keyboard input, native promise microtasks, a measured timer, deferred and
     // async external scripts, and listener exceptions. Pixels are sampled before
@@ -1563,10 +1680,19 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // keyframe animations but without JavaScript. Neither outcome is asserted to be a successful
     // render because outside network access and the site's certificate are not
     // controlled by this repository.
+    let mut typing_before: Option<crate::smoke::Screenshot> = None;
+    let mut max_text_len = 0usize;
+    let mut text_lengths: Vec<usize> = Vec::new();
+    let mut script_result = String::from("kerncode script did not run");
+    let mut script_clean = false;
     for (slug, address) in [("kerncode-https", "https://kerncode.art/"), ("kerncode-http", "http://kerncode.art/")] {
         let mark = d.mark();
         chord(d, "ctrl", "l")?;
-        d.type_line(address)?;
+        // The previous page may still be starting its external script (the
+        // helper is 18 MB and is read and hashed before the shell starts).
+        // Injecting a URL at full speed during that window can overrun the
+        // PS/2 data port and silently truncate the address.
+        d.type_line_slow(address)?;
         let failed = format!("browser: failed {address}");
         let loaded = format!("browser: loaded {address}");
         // A failed HTTPS load still renders the browser's own error page, which
@@ -1614,14 +1740,55 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             // Let the real external script finish startup and its parser load
             // listeners, then record its actual first uncaught result instead
             // of assuming that reaching the helper means the script succeeded.
-            let _ = d.guest.wait_after(mark, "browser: js ready", Duration::from_secs(30));
+            // The site registers IntersectionObserver targets one at a time and
+            // each observation asks layout for a real rect. Under TCG those
+            // synchronous round trips make startup take tens of seconds; let
+            // the actual script finish instead of treating the harness timeout
+            // as a clean result.
+            let ready = d.guest.wait_after(mark, "browser: js ready", Duration::from_secs(180));
             let script_log = d.guest.log();
-            let script_result = script_log[mark..]
-                .lines()
-                .find(|line| line.contains("browser: js error"))
-                .map(str::trim)
-                .unwrap_or("browser: js ready without an uncaught error");
-            std::println!("kerncode script result: {script_result}");
+            script_result = if ready.is_err() {
+                String::from("browser: script startup did not finish within 180s")
+            } else {
+                script_log[mark..]
+                    .lines()
+                    .find(|line| line.contains("browser: js error"))
+                    .map(str::trim)
+                    .unwrap_or("browser: js ready without an uncaught error")
+                    .to_string()
+            };
+            script_clean = ready.is_ok() && !script_log[mark..].contains("browser: js error");
+            std::println!("kerncode script result: {script_result} (ready={})", ready.is_ok());
+            // Capture the hero before the typing timer has written anything.
+            // The first scripted textContent write is the empty string; the
+            // interval then grows it one character at a time.
+            typing_before = Some(d.shot("b12c-kerncode-typing-before")?);
+            // Wait for the real external script's interval to write. Each
+            // write reads the live text and appends one character, so the
+            // lengths prove that repeated `textContent +=` accumulates in the
+            // guest tree and reaches the document. On TCG this animated
+            // 10,000-pixel page repaints a frame only every tens of seconds;
+            // requiring the full 47-character subtitle would assert the
+            // emulator's frame rate rather than the browser mechanism, so the
+            // check asks for three successive writes and a pixel change.
+            let typing_deadline = Instant::now() + Duration::from_secs(150);
+            while Instant::now() < typing_deadline {
+                let log = d.guest.log();
+                for line in log[mark..].lines().filter(|line| line.contains("browser: js text ")) {
+                    if let Some(value) = line.split("len=").nth(1) {
+                        let len = value.split_whitespace().next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        max_text_len = max_text_len.max(len);
+                        if !text_lengths.contains(&len) {
+                            text_lengths.push(len);
+                        }
+                    }
+                }
+                if max_text_len >= 3 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            std::println!("kerncode typing progress: max text len={max_text_len} lengths={text_lengths:?}");
             // The settle log is emitted before the composited frame carrying the
             // new cascade reaches scanout; let at least one full frame land so
             // the sampled pixels describe the settled page, not the pre-CSS one.
@@ -1656,6 +1823,27 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
                     && (62..=66).contains(&heading.3),
                 format!(
                     "heading={heading:?} font={font:.2}px (32px fallback would be wrong) gradient pixel counts={counts:?} stop-pixels={stop_pixels}"
+                ),
+            );
+            let sub_x0 = (vx + heading.0).max(0) as usize;
+            let sub_y0 = (vy + heading.1 + heading.3 + 8).max(0) as usize;
+            let sub_x1 = (vx + heading.0 + heading.2).max(0) as usize;
+            let sub_y1 = (sub_y0 as i32 + 48).max(0) as usize;
+            let accent = |image: &crate::smoke::Screenshot| image.count_color(sub_x0, sub_y0, sub_x1, sub_y1, [0x58, 0xa6, 0xff], 12);
+            let before_pixels = typing_before.as_ref().map_or(0, accent);
+            let typed_pixels = accent(&shot);
+            let changed = d.guest.log()[mark..].matches("dom_changed=true").count();
+            let text_writes = text_lengths.iter().filter(|&&len| len > 0).count();
+            d.report.check(
+                "kerncode's own DOMContentLoaded listener runs to completion without a bridge error",
+                script_clean,
+                script_result.clone(),
+            );
+            d.report.check(
+                "kerncode's typing timer mutates the live hero text and repaints it",
+                max_text_len >= 3 && text_writes >= 3 && changed >= 3 && typed_pixels > before_pixels + 10 && typed_pixels >= 40,
+                format!(
+                    "text len={max_text_len} successive writes={text_writes} lengths={text_lengths:?} dom_changed={changed} subtitle accent pixels before={before_pixels} after={typed_pixels}"
                 ),
             );
             // The site's logo/nav links are real `:hover` + `transition: all`

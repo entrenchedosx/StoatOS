@@ -435,7 +435,7 @@ WORKING AND GUEST-VERIFIED: desktop icon launch, HTTP/1.1, HTML/CSS (flex, grid,
 tables, media queries, custom properties and `var()`), forms, cookies, tabs,
 bookmarks, profile persistence across reboot, inline SVG shapes, PNG image
 loading, and genuine page JavaScript with a persistent event loop for a bounded
-DOM/console API (`cargo xtask browser`, 152 checks). The 18,312,192-byte
+DOM/console API (`cargo xtask browser`, 172 checks). The 18,312,192-byte
 SpiderMonkey shell is read from the writable data disk, SHA-256 checked, and
 spawned per document over pipes; inline/external scripts run in order, console
 output and uncaught exceptions are reported, and DOM mutations repaint the live
@@ -443,13 +443,18 @@ page. The helper now exposes capture/bubble event listeners, parser
 `DOMContentLoaded`/`load`, real hit-tested click and focused keyboard input,
 measured `setTimeout`/`setInterval`, and native promise microtasks; `defer` and
 `async` external scripts are ordered honestly, and the helper remains alive
-after `READY`. kerncode.art gets past `document.addEventListener` and then stops
-at `navLinks.querySelectorAll is not a function` in its `DOMContentLoaded`
-handler. The shell does not enter the initramfs.
+after `READY`. Element-scoped `querySelector`/`querySelectorAll`, `matches`,
+`closest`, live node/parent/sibling/`contains` APIs, `dataset`, geometry queries,
+viewport/scroll properties and an initial-only `IntersectionObserver` now join
+id/tag/class lookup. kerncode.art's external script reaches `js ready` with no
+uncaught error: `navLinks.querySelectorAll` returns live nodes and its typing
+interval mutates and repaints the hero subtitle. The shell does not enter the
+initramfs.
 **NOT IMPLEMENTED:** `requestAnimationFrame`, ES modules,
 `fetch`/XHR/WebSocket, storage, canvas/WebGL, media, event default actions,
-page focus/input/submit events and element-scoped selectors; JPEG/GIF/WebP
-raster images, external SVG documents and CSS background images.
+page focus/input/submit events and sibling-combinator (`+`/`~`)/`:has()`
+selectors; JPEG/GIF/WebP raster images, external SVG documents and CSS
+background images.
 See [BROWSER.md](BROWSER.md). This is not Firefox, Chromium, Gecko or WebKit.
 
 HTTPS in Tiger Browser is its own rustls stack, **not** Mozilla NSS TLS:
@@ -982,17 +987,44 @@ element-scoped selectors remain missing.
 | Item | Result |
 | --- | --- |
 | Host tests | `cargo test -p tiger-client-apps --lib --offline js` **3/3**, including protocol `READY`/`WAKE` and driver event/defer assertions; the full browser suite remains green |
-| Guest browser acceptance | **152 checks, 0 failed, exit 0** (`cargo xtask browser --tcg --mem 1024`, `build/browser-events9.log`, run 56) |
+| Guest browser acceptance | **152 checks, 0 failed, exit 0** (`cargo xtask browser --tcg --mem 1024`, `build/browser-events9.log`, run 56); superseded by the Phase 57 section below (**172 checks**) |
 | Inline and external scripts | `/scripts.html` logs `inline-one` and `external-two` in document order; the helper's first DOM batch is applied after the shell starts |
 | Uncaught exception | `throw new Error("fixture-boom")` is surfaced as `fixture-boom` in the browser console without crashing the browser |
 | DOM and repaint | A script class change turns the existing 300x60 target green (sampled from the framebuffer); a script-created 120x40 `#js-box` is appended, styled magenta and painted |
 | Missing helper | `/degraded.html` with the helper removed through the guest Terminal reports `SpiderMonkey helper is not installed`; the script does not execute and the browser stays responsive |
 | Boot size | The helper is **not** in the boot module; payload is **5,831 KiB** (initramfs 2,762 KiB, boot ELF 3,069 KiB), and `cargo xtask bootlimit --tcg` is **7/7**. The measured 128 MiB boot contract is unchanged |
 | SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
-| Still missing | `requestAnimationFrame`, ES modules, `fetch`/XHR/WebSocket, localStorage/IndexedDB/service workers, canvas/WebGL, media, event default actions, page focus/input/submit events, element-scoped `querySelector`/`querySelectorAll`, same-origin/site isolation and a capability-limited helper package |
+| Still missing at this checkpoint | `requestAnimationFrame`, ES modules, `fetch`/XHR/WebSocket, localStorage/IndexedDB/service workers, canvas/WebGL, media, event default actions, page focus/input/submit events, element-scoped `querySelector`/`querySelectorAll` (added in Phase 57), same-origin/site isolation and a capability-limited helper package |
 
-`kerncode.art`'s external script now gets past `document.addEventListener`
-and registers its listeners. Its `DOMContentLoaded` handler then reports
-`navLinks.querySelectorAll is not a function`; it makes no DOM change, so its
-scripted reveals are not claimed. This is genuine execution through a protocol boundary, not host
-forwarding, a fake DOM, or a trimmed engine.
+At the Phase 56 checkpoint, `kerncode.art`'s external script got past
+`document.addEventListener` and registered its listeners, then reported
+`navLinks.querySelectorAll is not a function` in its `DOMContentLoaded` handler.
+Phase 57 (above) removes that limitation: the script now reaches `js ready` with
+no uncaught error and mutates the live page. This is genuine execution through a
+protocol boundary, not host forwarding, a fake DOM, or a trimmed engine.
+
+## Tiger Browser element-scoped selectors and live nodes (28 November 2026)
+
+The browser's generated SpiderMonkey driver now exposes real element-scoped
+selectors and live node APIs, with every mutation applied to the parsed document
+and repainted through the normal cascade and layout. This is the same protocol
+boundary, not a second engine, host forwarding or a page-specific path.
+
+| Item | Result |
+| --- | --- |
+| Guest browser acceptance | **172 checks, 0 failed, exit 0** over two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-selectors8.log`, run 64) |
+| Selector fixture | `/selectors.html` **18/18**: hits and misses through `querySelector`/`querySelectorAll`, `getElementById`, class/tag and attribute queries, descendant and child combinators, `matches`, `closest`, element-scoped queries, a post-mutation `getBoundingClientRect()` returning the changed 220 px width, `classList`/style/attribute/text mutation repainting green, and a real click on a queried node repainting orange |
+| Live DOM surface | `children`/`parentElement`/siblings/`contains`, `dataset`, offsets, `getBoundingClientRect`, canvas-free viewport width/height and `scrollX`/`scrollY`/`scrollTo`, plus an initial-only `IntersectionObserver`; geometry is answered synchronously from the live layout |
+| kerncode.art | HTTPS refused on its real certificate; HTTP loads 2,174 nodes / 733 items / 21 links / height 8,939 and settles at 425 items / 10,137 px. The external script reaches `js ready` with no uncaught error; typing writes lengths `[0,1,2,3]`, `dom_changed=20`, subtitle accent pixels **0 → 177**; H1 stays at its 58.08 px clamp with 6,805 gradient-stop pixels; nav hover still transitions |
+| Host tests | `cargo test -p tiger-client-apps --lib --offline` **140/140**; `cargo test -p tiger-gfx --lib --offline` **109/109** |
+| SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
+| Boot size | initramfs **2,768 KiB**, boot ELF **3,069 KiB**, payload **5,837 KiB** of 9,216 KiB; `cargo xtask bootlimit --tcg` **7/7**; the helper stays on disk |
+
+Remaining limits: the selector engine has no sibling combinators (`+`, `~`) or
+`:has()`, and query results are snapshots rather than live `NodeList` objects.
+There is still no `requestAnimationFrame`, ES modules, `fetch`/XHR/WebSocket,
+storage, canvas/WebGL, media, event default actions or page focus/input/submit
+lifecycle, so modern frameworks remain blocked. On TCG the kerncode typing
+effect completed three characters in the 150 s sample because the animated
+10,000-pixel page paints only every tens of seconds; the mechanism and live
+repaint are proven, not a 60 fps completion.

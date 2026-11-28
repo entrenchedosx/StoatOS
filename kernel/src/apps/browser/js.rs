@@ -218,7 +218,12 @@ function __append(parent, child, before) {
 function __text(node) {
   if (!node) return "";
   if (node.tag === "#text") return node.text;
-  var s = "";
+  // A textContent write replaces the children on the host too. Keep the
+  // written value readable in the guest tree so repeated `textContent +=`
+  // sees the previous write instead of restarting from the empty string.
+  // Mirror the host's text-before-later-children order when a script appends
+  // after a textContent write.
+  var s = node.text || "";
   for (var i = 0; i < node.children.length; i++) s += __text(node.children[i]);
   return s;
 }
@@ -228,29 +233,80 @@ function __setText(node, value) {
   node.text = String(value);
   __emit("TEXT", node.id, __hex(value));
 }
-function __style(node) {
-  var o = {};
-  var props = ["width","height","color","background","backgroundColor","display","margin","padding","fontSize","fontWeight","border","left","top","right","bottom"];
-  for (var i = 0; i < props.length; i++) {
-    (function(p) {
-      Object.defineProperty(o, p, {
-        get: function() { var s = __attr(node, "style") || ""; var k = p === "backgroundColor" ? "background-color" : p; var at = s.lastIndexOf(k + ":"); return at < 0 ? "" : s.slice(at + k.length + 1).split(";")[0].trim(); },
-        set: function(v) { var k = p === "backgroundColor" ? "background-color" : p; __emit("STYLE", node.id, k, __hex(v)); }
-      });
-    })(props[i]);
+function __cssName(p) { return String(p).replace(/[A-Z]/g, function(c) { return "-" + c.toLowerCase(); }); }
+function __styleValue(node, name) {
+  var s = __attr(node, "style") || "";
+  var key = __cssName(name).toLowerCase();
+  var decls = s.split(";");
+  for (var i = 0; i < decls.length; i++) {
+    var at = decls[i].indexOf(":");
+    if (at < 0) continue;
+    if (decls[i].slice(0, at).trim().toLowerCase() === key) return decls[i].slice(at + 1).trim();
   }
-  o.setProperty = function(k, v) { __emit("STYLE", node.id, String(k), __hex(v)); };
-  o.removeProperty = function(k) { __emit("STYLE", node.id, String(k), __hex("")); };
+  return "";
+}
+function __setStyle(node, name, value) {
+  var key = __cssName(name).toLowerCase();
+  var s = __attr(node, "style") || "";
+  var decls = s.split(";"), out = [];
+  var found = false;
+  for (var i = 0; i < decls.length; i++) {
+    var at = decls[i].indexOf(":");
+    if (at < 0) { if (decls[i].trim()) out.push(decls[i].trim()); continue; }
+    if (decls[i].slice(0, at).trim().toLowerCase() === key) {
+      found = true;
+      if (value !== "" && value != null) out.push(key + ": " + String(value));
+    } else {
+      out.push(decls[i].trim());
+    }
+  }
+  if (!found && value !== "" && value != null) out.push(key + ": " + String(value));
+  __setAttr(node, "style", out.join("; "));
+  __emit("STYLE", node.id, key, __hex(value == null ? "" : value));
+}
+function __style(node) {
+  var o = {
+    getPropertyValue: function(k) { return __styleValue(node, k); },
+    setProperty: function(k, v) { __setStyle(node, k, v); },
+    removeProperty: function(k) { __setStyle(node, k, ""); },
+    get cssText() { return __attr(node, "style") || ""; },
+    set cssText(v) { __setAttr(node, "style", String(v)); }
+  };
+  // Inline style properties are open-ended: a page may set transform,
+  // transition, box-shadow or a property added after this driver was written.
+  // A Proxy keeps the real inline declaration in sync and emits one STYLE op.
+  if (typeof Proxy !== "undefined") {
+    return new Proxy(o, {
+      get: function(target, prop) {
+        if (typeof prop !== "string" || prop in target) return target[prop];
+        return __styleValue(node, prop);
+      },
+      set: function(target, prop, value) {
+        if (prop === "cssText") { __setAttr(node, "style", String(value)); return true; }
+        __setStyle(node, String(prop), value);
+        return true;
+      }
+    });
+  }
   return o;
 }
 function __classList(node) {
   function get() { var c = __attr(node, "class"); return c ? String(c).split(/\s+/).filter(Boolean) : []; }
   function put(list) { __setAttr(node, "class", list.join(" ")); }
   return {
+    get length() { return get().length; },
+    item: function(i) { return get()[Number(i) | 0] || null; },
     contains: function(n) { return get().indexOf(String(n)) >= 0; },
     add: function(n) { var l = get(); n = String(n); if (l.indexOf(n) < 0) { l.push(n); put(l); __emit("CLASS", node.id, "add", __hex(n)); } },
     remove: function(n) { var l = get(); n = String(n); var at = l.indexOf(n); if (at >= 0) { l.splice(at, 1); put(l); __emit("CLASS", node.id, "remove", __hex(n)); } },
-    toggle: function(n) { if (this.contains(n)) { this.remove(n); return false; } this.add(n); return true; }
+    toggle: function(n, force) {
+      var has = this.contains(n);
+      if (force === true) { if (!has) this.add(n); return true; }
+      if (force === false) { if (has) this.remove(n); return false; }
+      if (has) { this.remove(n); return false; }
+      this.add(n); return true;
+    },
+    replace: function(oldName, newName) { if (!this.contains(oldName)) return false; this.remove(oldName); this.add(newName); return true; }
   };
 }
 function __wrap(n) {
@@ -268,8 +324,29 @@ function __wrap(n) {
     get innerText() { return __text(n); },
     set innerText(v) { __setText(n, v); },
     get parentNode() { return n.parent ? __wrap(__byId[n.parent]) : null; },
+    get parentElement() { return n.parent ? __wrap(__byId[n.parent]) : null; },
     get firstChild() { return n.children.length ? __wrap(n.children[0]) : null; },
-    get children() { return n.children.map(function(c) { return __wrap(c); }); },
+    get firstElementChild() { return __elementChild(n, false); },
+    get lastElementChild() { return __elementChild(n, true); },
+    get nextElementSibling() { return __sibling(n, 1); },
+    get previousElementSibling() { return __sibling(n, -1); },
+    get children() { return n.children.filter(function(c) { return c.tag !== "#text"; }).map(function(c) { return __wrap(c); }); },
+    get childElementCount() { return n.children.filter(function(c) { return c.tag !== "#text"; }).length; },
+    get dataset() { return __dataset(n); },
+    get offsetTop() { return __rectOf(n).top; },
+    get offsetLeft() { return __rectOf(n).left; },
+    get offsetWidth() { return __rectOf(n).width; },
+    get offsetHeight() { return __rectOf(n).height; },
+    getBoundingClientRect: function() { return __rectOf(n); },
+    querySelector: function(sel) { return __queryAll(n, sel, true); },
+    querySelectorAll: function(sel) { return __queryAll(n, sel, false); },
+    matches: function(sel) { return __matchesSelector(n, sel); },
+    closest: function(sel) {
+      var at = n;
+      while (at && at.tag !== "#text") { if (__matchesSelector(at, sel)) return __wrap(at); at = at.parent ? __byId[at.parent] : null; }
+      return null;
+    },
+    contains: function(other) { return !!(other && other.__raw && __isAncestor(n, other.__raw)); },
     appendChild: function(c) { return __wrap(__append(n, c && c.__raw)); },
     insertBefore: function(c, before) { return __wrap(__append(n, c && c.__raw, before && before.__raw)); },
     removeChild: function(c) { if (c && c.__raw) __removeNode(c.__raw); return c; },
@@ -460,6 +537,256 @@ function __unhex(hex) {
   for (var i = 0; i + 1 < String(hex).length; i += 2) text += "%" + String(hex).substr(i, 2);
   try { return decodeURIComponent(text); } catch (error) { return ""; }
 }
+function __ask(kind, arg) {
+  __emit("Q", kind, arg == null ? "" : String(arg));
+  while (true) {
+    var line = readline();
+    if (line === null) return "";
+    line = String(line).trim();
+    if (line.charAt(0) === "R" || line.charAt(0) === "V" || line.charAt(0) === "S") return line;
+  }
+}
+function __rectOf(node) {
+  var parts = __ask("rect", node && node.id != null ? node.id : "").split("|");
+  var x = Number(parts[2]) || 0, y = Number(parts[3]) || 0, w = Number(parts[4]) || 0, h = Number(parts[5]) || 0;
+  return {x: x, y: y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h};
+}
+function __viewport() {
+  var parts = __ask("viewport", "").split("|");
+  return {scroll: Number(parts[1]) || 0, height: Number(parts[2]) || 0, width: Number(parts[3]) || 0, pageHeight: Number(parts[4]) || 0};
+}
+function __scrollTo(value) {
+  var top = value;
+  if (value && typeof value === "object") top = value.top;
+  top = Number(top);
+  if (!isFinite(top)) return;
+  __emit("Q", "scroll", String(Math.round(top)));
+  readline();
+}
+function IntersectionObserver(callback, options) {
+  this._callback = callback;
+  this._options = options || {};
+  this._targets = [];
+  this._records = [];
+  this.root = this._options.root || null;
+  this.rootMargin = this._options.rootMargin || "0px";
+  this.thresholds = this._options.threshold == null ? [0] : [].concat(this._options.threshold).map(Number);
+  // The viewport is page state, not per-target state. One real query serves a
+  // burst of observe() calls; later observations reuse it because scroll/resize
+  // callbacks are not implemented yet.
+  this._view = null;
+}
+IntersectionObserver.prototype._entry = function(target) {
+  if (!target || !target.__raw) return null;
+  var rect = __rectOf(target.__raw), view = this._view || (this._view = __viewport());
+  var top = Math.max(rect.top, view.scroll);
+  var bottom = Math.min(rect.bottom, view.scroll + view.height);
+  var ratio = rect.height > 0 ? Math.max(0, bottom - top) / rect.height : 0;
+  var threshold = this.thresholds.length ? this.thresholds[0] : 0;
+  return {target: target, isIntersecting: ratio > 0 && ratio >= threshold, intersectionRatio: ratio,
+          boundingClientRect: rect, intersectionRect: {top: top, bottom: bottom, left: rect.left, right: rect.right},
+          rootBounds: {top: view.scroll, bottom: view.scroll + view.height}, time: Date.now()};
+};
+IntersectionObserver.prototype.observe = function(target) {
+  if (!target || !target.__raw) return;
+  for (var i = 0; i < this._targets.length; i++) if (this._targets[i] === target) return;
+  this._targets.push(target);
+  var entry = this._entry(target);
+  if (entry && entry.isIntersecting) {
+    var self = this;
+    setTimeout(function() { if (self._targets.indexOf(target) >= 0) self._callback([entry], self); }, 0);
+  }
+};
+IntersectionObserver.prototype.unobserve = function(target) {
+  this._targets = this._targets.filter(function(t) { return t !== target; });
+};
+IntersectionObserver.prototype.disconnect = function() { this._targets = []; };
+IntersectionObserver.prototype.takeRecords = function() { var out = this._records; this._records = []; return out; };
+function __elementChild(node, last) {
+  var kids = node.children.filter(function(c) { return c.tag !== "#text"; });
+  return kids.length ? __wrap(kids[last ? kids.length - 1 : 0]) : null;
+}
+function __sibling(node, delta) {
+  if (!node.parent) return null;
+  var parent = __byId[node.parent];
+  var kids = parent ? parent.children.filter(function(c) { return c.tag !== "#text"; }) : [];
+  var at = kids.indexOf(node) + delta;
+  return at >= 0 && at < kids.length ? __wrap(kids[at]) : null;
+}
+function __isAncestor(ancestor, node) {
+  var at = node;
+  while (at) { if (at === ancestor) return true; at = at.parent ? __byId[at.parent] : null; }
+  return false;
+}
+function __dataset(node) {
+  function propName(key) { return String(key).replace(/^data-/, "").replace(/-(.)/g, function(_, c) { return c.toUpperCase(); }); }
+  var o = {};
+  for (var key in node.attrs) if (key.indexOf("data-") === 0) {
+    (function(k) { Object.defineProperty(o, propName(k), { get: function() { return node.attrs[k]; }, set: function(v) { node.attrs[k] = String(v); __emit("ATTR", node.id, __hex(k), __hex(v)); } }); })(key);
+  }
+  return o;
+}
+function __splitGroups(selector) {
+  var out = [], start = 0, depth = 0, quote = "";
+  selector = String(selector);
+  for (var i = 0; i < selector.length; i++) {
+    var ch = selector.charAt(i);
+    if (quote) { if (ch === quote && selector.charAt(i - 1) !== "\\") quote = ""; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === "[") depth++;
+    else if (ch === "]") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) { out.push(selector.slice(start, i)); start = i + 1; }
+  }
+  out.push(selector.slice(start));
+  return out;
+}
+function __selectorTokens(selector) {
+  var tokens = [], buf = "", comb = null, depth = 0, quote = "";
+  function push() {
+    if (buf.trim()) { tokens.push({comp: buf.trim(), comb: tokens.length ? (comb || " ") : " "}); buf = ""; comb = null; }
+  }
+  for (var i = 0; i < selector.length; i++) {
+    var ch = selector.charAt(i);
+    if (quote) { buf += ch; if (ch === quote && selector.charAt(i - 1) !== "\\") quote = ""; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; buf += ch; continue; }
+    if (ch === "[") { depth++; buf += ch; continue; }
+    if (ch === "]") { depth = Math.max(0, depth - 1); buf += ch; continue; }
+    if (depth === 0 && /\s/.test(ch)) { push(); if (tokens.length && comb === null) comb = " "; continue; }
+    if (depth === 0 && ch === ">") { push(); comb = ">"; continue; }
+    buf += ch;
+  }
+  push();
+  return tokens;
+}
+function __parseCompound(text) {
+  var c = {tag: null, id: null, classes: [], attrs: [], pseudos: []};
+  var i = 0;
+  var m = text.match(/^([a-zA-Z][\w-]*|\*)/);
+  if (m) { c.tag = m[1] === "*" ? null : m[1].toLowerCase(); i = m[1].length; }
+  while (i < text.length) {
+    var ch = text.charAt(i);
+    if (ch === "#" || ch === ".") {
+      var j = i + 1;
+      while (j < text.length && /[\w-]/.test(text.charAt(j))) j++;
+      var value = text.slice(i + 1, j);
+      if (ch === "#") c.id = value; else c.classes.push(value);
+      i = j;
+    } else if (ch === "[") {
+      var close = i + 1, q = "";
+      for (; close < text.length; close++) {
+        var cc = text.charAt(close);
+        if (q) { if (cc === q) q = ""; continue; }
+        if (cc === '"' || cc === "'") q = cc;
+        else if (cc === "]") break;
+      }
+      var body = text.slice(i + 1, close);
+      var am = body.match(/^\s*([^\s~|^$*=]+)\s*(?:(~=|\|=|\^=|\$=|\*=|=)\s*(.*?))?\s*$/);
+      if (am) {
+        var av = am[3] == null ? null : am[3].trim();
+        if (av && (av.charAt(0) === '"' || av.charAt(0) === "'")) av = av.slice(1, -1);
+        c.attrs.push({name: am[1], op: am[2] || null, value: av});
+      }
+      i = close + 1;
+    } else if (ch === ":") {
+      var k = i + 1;
+      while (k < text.length && /[\w-]/.test(text.charAt(k))) k++;
+      var name = text.slice(i + 1, k), arg = null;
+      if (text.charAt(k) === "(") {
+        var end = text.indexOf(")", k + 1);
+        if (end < 0) end = text.length;
+        arg = text.slice(k + 1, end); k = end + 1;
+      }
+      c.pseudos.push({name: name, arg: arg});
+      i = k;
+    } else { i++; }
+  }
+  return c;
+}
+function __nth(index, expr) {
+  expr = String(expr || "").replace(/\s+/g, "").toLowerCase();
+  if (expr === "odd") return index % 2 === 1;
+  if (expr === "even") return index % 2 === 0;
+  var m = expr.match(/^([+-]?\d*)n([+-]\d+)?$/);
+  if (m) { var a = m[1] === "" || m[1] === "+" ? 1 : m[1] === "-" ? -1 : Number(m[1]); var b = Number(m[2] || 0); return a === 0 ? index === b : (index - b) / a >= 0 && (index - b) % a === 0; }
+  var n = Number(expr);
+  return isFinite(n) && index === n;
+}
+function __matchesCompound(node, comp) {
+  if (!node || node.tag === "#text") return false;
+  if (comp.tag && node.tag !== comp.tag) return false;
+  if (comp.id != null && __attr(node, "id") !== comp.id) return false;
+  var classes = (__attr(node, "class") || "").split(/\s+/).filter(Boolean);
+  for (var i = 0; i < comp.classes.length; i++) if (classes.indexOf(comp.classes[i]) < 0) return false;
+  for (i = 0; i < comp.attrs.length; i++) {
+    var a = comp.attrs[i], value = __attr(node, a.name);
+    if (value == null) return false;
+    if (a.op === "=") { if (value !== a.value) return false; }
+    else if (a.op === "^=") { if (!a.value || value.slice(0, a.value.length) !== a.value) return false; }
+    else if (a.op === "$=") { if (!a.value || value.slice(-a.value.length) !== a.value) return false; }
+    else if (a.op === "*=") { if (!a.value || value.indexOf(a.value) < 0) return false; }
+    else if (a.op === "~=") { if (value.split(/\s+/).indexOf(a.value) < 0) return false; }
+    else if (a.op === "|=") { if (value !== a.value && value.indexOf(a.value + "-") !== 0) return false; }
+  }
+  for (i = 0; i < comp.pseudos.length; i++) {
+    var p = comp.pseudos[i], parent = node.parent ? __byId[node.parent] : null;
+    var siblings = parent ? parent.children.filter(function(c) { return c.tag !== "#text"; }) : [node];
+    var at = siblings.indexOf(node) + 1;
+    if (p.name === "first-child") { if (at !== 1) return false; }
+    else if (p.name === "last-child") { if (at !== siblings.length) return false; }
+    else if (p.name === "only-child") { if (siblings.length !== 1) return false; }
+    else if (p.name === "empty") { if (node.children.length) return false; }
+    else if (p.name === "nth-child") { if (!__nth(at, p.arg)) return false; }
+    else if (p.name === "first-of-type" || p.name === "last-of-type" || p.name === "nth-of-type") {
+      var same = siblings.filter(function(c) { return c.tag === node.tag; }), typeAt = same.indexOf(node) + 1;
+      if (p.name === "first-of-type" && typeAt !== 1) return false;
+      if (p.name === "last-of-type" && typeAt !== same.length) return false;
+      if (p.name === "nth-of-type" && !__nth(typeAt, p.arg)) return false;
+    } else if (p.name === "not") { if (p.arg && __matchesSelector(node, p.arg)) return false; }
+    else return false;
+  }
+  return true;
+}
+function __matchesAt(node, tokens, at) {
+  if (!__matchesCompound(node, __parseCompound(tokens[at].comp))) return false;
+  if (at === 0) return true;
+  var parent = node.parent ? __byId[node.parent] : null;
+  if (tokens[at].comb === ">") return __matchesAt(parent, tokens, at - 1);
+  for (; parent; parent = parent.parent ? __byId[parent.parent] : null) if (__matchesAt(parent, tokens, at - 1)) return true;
+  return false;
+}
+function __matchesSelector(node, selector) {
+  if (!node || node.tag === "#text") return false;
+  var groups = null;
+  try { groups = __splitGroups(String(selector)); } catch (error) { return false; }
+  for (var i = 0; i < groups.length; i++) {
+    var tokens = __selectorTokens(groups[i]);
+    if (!tokens.length) continue;
+    try { if (__matchesAt(node, tokens, tokens.length - 1)) return true; } catch (error) { return false; }
+  }
+  return false;
+}
+function __queryAll(root, selector, first) {
+  var out = [], seen = Object.create(null), groups = [];
+  try { groups = __splitGroups(String(selector)); } catch (error) { groups = []; }
+  var parsed = [];
+  for (var g = 0; g < groups.length; g++) { var tokens = __selectorTokens(groups[g]); if (tokens.length) parsed.push(tokens); }
+  function walk(node) {
+    var kids = node.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      var child = kids[i];
+      if (child.tag !== "#text") {
+        for (var j = 0; j < parsed.length; j++) {
+          try { if (__matchesAt(child, parsed[j], parsed[j].length - 1)) { if (!seen[child.id]) { seen[child.id] = true; out.push(__wrap(child)); } break; } } catch (error) {}
+        }
+      }
+      if ((!first || !out.length) && child.children.length) walk(child);
+    }
+  }
+  walk(root || __byId["0"]);
+  if (first) return out.length ? out[0] : null;
+  out.item = function(i) { return this[Number(i) | 0] || null; };
+  return out;
+}
 function __lookup(sel) {
   sel = String(sel).trim();
   if (!sel) return null;
@@ -487,8 +814,20 @@ var document = {
   get body() { return __wrap(__byId[String(__body)]); },
   get documentElement() { for (var id in __byId) if (__byId[id].tag === "html") return __wrap(__byId[id]); return null; },
   getElementById: function(id) { for (var key in __byId) { var n = __byId[key]; if (n.tag !== "#text" && __attr(n, "id") === String(id)) return __wrap(n); } return null; },
-  querySelector: function(sel) { return __lookup(sel); },
-  querySelectorAll: function(sel) { var one = __lookup(sel); return one ? [one] : []; },
+  getElementsByClassName: function(name) {
+    var names = String(name).split(/\s+/).filter(Boolean), out = [];
+    for (var key in __byId) { var n = __byId[key], classes = (__attr(n, "class") || "").split(/\s+/); if (n.tag !== "#text" && names.every(function(x) { return classes.indexOf(x) >= 0; })) out.push(__wrap(n)); }
+    out.item = function(i) { return this[Number(i) | 0] || null; };
+    return out;
+  },
+  getElementsByTagName: function(tag) {
+    var wanted = String(tag).toLowerCase(), out = [];
+    for (var key in __byId) { var n = __byId[key]; if (n.tag !== "#text" && (wanted === "*" || n.tag === wanted)) out.push(__wrap(n)); }
+    out.item = function(i) { return this[Number(i) | 0] || null; };
+    return out;
+  },
+  querySelector: function(sel) { return __queryAll(__byId["0"], sel, true); },
+  querySelectorAll: function(sel) { return __queryAll(__byId["0"], sel, false); },
   createElement: function(tag) { var n = __make("n" + (__next++), null, String(tag).toLowerCase(), {}, ""); __emit("CREATE", n.id, n.tag, __hex("")); return __wrap(n); },
   createTextNode: function(text) { var n = __make("n" + (__next++), null, "#text", {}, String(text)); __emit("CREATE", n.id, "#text", __hex(text)); return __wrap(n); },
   addEventListener: function(t, f, o) { __listen("0", String(t), f, o); },
@@ -518,6 +857,12 @@ window.setInterval = setInterval;
 window.clearTimeout = clearTimeout;
 window.clearInterval = clearInterval;
 window.queueMicrotask = queueMicrotask;
+window.IntersectionObserver = IntersectionObserver;
+window.scrollTo = __scrollTo;
+Object.defineProperty(window, "scrollY", {get: function() { return __viewport().scroll; }, configurable: true});
+Object.defineProperty(window, "scrollX", {get: function() { return 0; }, configurable: true});
+Object.defineProperty(window, "innerWidth", {get: function() { return __viewport().width; }, configurable: true});
+Object.defineProperty(window, "innerHeight", {get: function() { return __viewport().height; }, configurable: true});
 window.Event = Event;
 window.MouseEvent = MouseEvent;
 window.KeyboardEvent = KeyboardEvent;
@@ -572,6 +917,11 @@ pub enum Op {
     Ready,
     /// Relative monotonic deadline for the next timer, or `None` when idle.
     Wake(Option<u64>),
+    /// A synchronous layout query from a page script. The browser answers on
+    /// the helper's stdin while the helper is blocked in `readline`.
+    QueryRect(String),
+    QueryViewport,
+    QueryScroll(i32),
     Done,
 }
 
@@ -609,6 +959,12 @@ pub fn parse(line: &str) -> Option<Op> {
         "REMOVE" => Op::Remove { id: arg(&mut parts) },
         "READY" => Op::Ready,
         "WAKE" => Op::Wake(parts.next().and_then(|value| value.parse().ok())),
+        "Q" => match parts.next().unwrap_or("") {
+            "rect" => Op::QueryRect(arg(&mut parts)),
+            "viewport" => Op::QueryViewport,
+            "scroll" => Op::QueryScroll(parts.next().and_then(|value| value.parse().ok()).unwrap_or(0)),
+            _ => return None,
+        },
         "DONE" => Op::Done,
         _ => return None,
     })
@@ -679,6 +1035,13 @@ impl Session {
     pub fn send_tick(&mut self, now_ms: u64) {
         let command = format!("T|{now_ms}\n");
         self.job.send(command.as_bytes());
+    }
+
+    /// Answers a synchronous layout query. The helper is blocked in
+    /// `readline`, so this response must be written immediately rather than
+    /// queued behind the next browser frame.
+    pub fn send_raw(&mut self, line: &str) {
+        self.job.send(line.as_bytes());
     }
 
     /// Reads available protocol lines. Returns operations and whether the
@@ -752,6 +1115,9 @@ mod tests {
         assert_eq!(parse("__TB|READY|"), Some(Op::Ready));
         assert_eq!(parse("__TB|WAKE|250"), Some(Op::Wake(Some(250))));
         assert_eq!(parse("__TB|WAKE|"), Some(Op::Wake(None)));
+        assert_eq!(parse("__TB|Q|rect|12"), Some(Op::QueryRect(String::from("12"))));
+        assert_eq!(parse("__TB|Q|viewport|"), Some(Op::QueryViewport));
+        assert_eq!(parse("__TB|Q|scroll|320"), Some(Op::QueryScroll(320)));
         assert_eq!(parse("__TB|DONE|"), Some(Op::Done));
     }
 

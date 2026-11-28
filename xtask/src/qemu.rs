@@ -486,6 +486,23 @@ impl Qmp {
         Ok(())
     }
 
+    /// Types an ASCII string at a deliberate pace. A guest that is starting a
+    /// page's JavaScript can hold interrupts long enough for the PS/2 data
+    /// port to overwrite a byte, which silently truncates a typed address;
+    /// a human cadence gives every key a full interrupt window.
+    pub fn type_text_slow(&mut self, text: &str) -> Result<()> {
+        for ch in text.chars() {
+            let (shift, code) = qcode_for(ch).ok_or_else(|| format!("cannot type {ch:?} through QMP"))?;
+            if shift {
+                self.send_key(&["shift", code], 30)?;
+            } else {
+                self.send_key(&[code], 30)?;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
     /// Moves the (relative) mouse by `(dx, dy)` pixels in chunks the PS/2
     /// packet format can carry.
     pub fn mouse_move(&mut self, mut dx: i32, mut dy: i32) -> Result<()> {

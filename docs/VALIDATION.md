@@ -17,6 +17,62 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## Tiger Browser element-scoped selectors and live nodes (28 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, final tree for the selector/live-node pass. The
+browser is the Ring 3 process; the 18,312,192-byte SpiderMonkey shell remains on
+the writable data disk and the browser verifies its pinned SHA-256 before each
+spawn.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask browser --tcg --mem 1024` | **PASS, 172 checks, 0 failed, exit 0** over two boots; `build/browser-selectors8.log`, run 64, screenshots in `build/validation/debug-tcg-1024m-browser-disk128m-run64/screenshots` |
+| Product boot size from the same build | initramfs **2,768 KiB**, boot ELF **3,069 KiB**, payload **5,837 KiB** of the 9,216 KiB budget; the helper is not in the initramfs |
+| `cargo test -p tiger-client-apps --lib --offline` | **140/140** (`build/host-selectors2-client.log`) |
+| `cargo test -p tiger-gfx --lib --offline` | **109/109** (`build/host-selectors2-gfx.log`) |
+| `cargo xtask js --tcg --mem 1024` | **26/26**, `done=true`, `exit0=true` (`build/js-selectors2.log`) |
+| `cargo xtask bootlimit --tcg` | **7/7** (`build/bootlimit-selectors2.log`) |
+
+Guest selector evidence from run 64:
+
+* The `/selectors.html` fixture passes 18 checks. Its guest console proves a
+  hit (`query-count=1`, `query-id=querybox`), a miss (`query-miss=true`), an
+  attribute query (`query-attr=1:querybox`), descendant and child combinators
+  (`query-desc=querybox`, `query-child=querybox`), `matches` and `closest`
+  (`query-matches=true`, `query-closest=outer`), class/tag lookups
+  (`query-classname=1`, `query-tag=4`), `forEach` over the result
+  (`query-each=querybox`) and an element-scoped query on `#outer`
+  (`query-scoped=querybox`). A `getBoundingClientRect()` issued immediately
+  after setting `width:220px` reads back **220**, so a query in the same batch
+  as a style change forces a fresh layout instead of describing the previous
+  frame. Mutating queried live nodes with `classList` and
+  `style` paints the queried box green at `(20,20,180,50)`; a real guest click
+  on the queried button runs its listener (`query-click=querybtn`) and repaints
+  the same box orange.
+* `https://kerncode.art/` is refused cleanly with `the site's certificate is not
+  valid for this address` (its GitHub Pages certificate does not cover the
+  name); no bypass exists. `http://kerncode.art/` loads 2,174 nodes, 733 initial
+  items, 21 links at height 8,939 and settles at 425 items / 10,137 px.
+* The site's external `script.js` reaches `browser: js ready` with no uncaught
+  error. `navLinks.querySelectorAll` therefore returns live nodes, its
+  `IntersectionObserver` targets are real elements, and its typing interval
+  reads back each write: the guest logs `js text` lengths `[0,1,2,3]` with 20
+  `dom_changed=true` batches. The subtitle sample changes from **0** accent
+  pixels before the effect to **177** after it. The H1 keeps its `clamp()`
+  size (58.08 px, box `(32,207,800,64)`, gradient stop counts
+  `[1584, 3819, 1402]`, 6,805 total), and a real nav hover still logs a
+  transition (`link=(843, 179)`).
+* The typing effect completed three characters, not the full 47, in the 150 s
+  window: TCG repaints this animated 10,000-pixel page only every tens of
+  seconds. The check therefore asserts three successive live writes plus the
+  framebuffer change, not the emulator's frame rate.
+* External addresses are typed by the harness at a human cadence (100 ms
+  between keys). In run 62 a 20-key injection at 30 ms intervals landed while
+  the 18 MB helper was being read and hashed, the PS/2 path lost its last three
+  keys, and the browser navigated to the truncated `https://kerncode.a/`. No
+  site-specific browser case was added; the harness simply stopped outrunning
+  the emulated keyboard during a busy startup window.
+
 ## Tiger Browser persistent event loop and guest input (27 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, final tree for the event-loop pass. The helper is the
@@ -56,7 +112,8 @@ Guest event-loop evidence from run 56:
   persistent event loop, and logs `js error: navLinks.querySelectorAll is not a
   function [listener DOMContentLoaded@0]`; there is no scripted DOM mutation.
   The styled page still settles at 425 items and 10,137 px, and the hero H1
-  paints 6,846 gradient-stop pixels at its 58.08 px clamp size.
+  paints 6,846 gradient-stop pixels at its 58.08 px clamp size. (Phase 57 above
+  supersedes this: the script now reaches `js ready` with no uncaught error.)
 
 ## Project Coherence: naming, wording and Settings (22 November 2026)
 
