@@ -371,10 +371,12 @@ frame rate.
 
 This is **not** a Gecko DOM or a complete JavaScript environment: present-driven
 `requestAnimationFrame`, Promise `fetch` with streamed bodies and abort, async
-XHR, cookies and Web Storage now work, but there is no ES module loader,
-WebSocket, IndexedDB, service worker, canvas/WebGL or media support, no event
-default actions, no page focus/input/submit lifecycle, and no sibling-combinator
-or `:has()` selectors. There is no CORS enforcement or same-origin/site-isolation
+XHR, cookies, Web Storage and static ES modules now work (SpiderMonkey's own
+`parseModule`/`registerModule`/`moduleLink`/`moduleEvaluate`, with the browser
+fetching the graph and resolving specifiers), but there is no WebSocket,
+IndexedDB, service worker, canvas/WebGL or media support, no dynamic `import()`
+or import maps, no event default actions, no page focus/input/submit lifecycle,
+and no sibling-combinator or `:has()` selectors. There is no CORS enforcement or same-origin/site-isolation
 model. The helper is an ordinary Ring 3 process with
 the browser's zero capabilities, not yet a capability-limited package. The
 custom engine still paints inline SVG shapes (Phase 54).

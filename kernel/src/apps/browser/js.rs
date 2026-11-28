@@ -45,6 +45,9 @@ pub struct Script {
     /// after those; async is not claimed to run at fetch completion time.
     pub defer: bool,
     pub asynchronous: bool,
+    /// `<script type="module">`. Module scripts are deferred and evaluated by
+    /// SpiderMonkey's own module linker, not as classic global code.
+    pub module: bool,
 }
 
 impl Script {
@@ -62,6 +65,7 @@ pub fn collect(doc: &Document, base: &Url) -> (Vec<Script>, Vec<Url>) {
         if doc.tag(index) != Some("script") {
             continue;
         }
+        let module = doc.attr(index, "type").is_some_and(|value| value.trim().eq_ignore_ascii_case("module"));
         if let Some(src) = doc.attr(index, "src") {
             let Some(url) = base.join(src) else { continue };
             if !matches!(url.scheme.as_str(), "http" | "https") {
@@ -81,13 +85,14 @@ pub fn collect(doc: &Document, base: &Url) -> (Vec<Script>, Vec<Url>) {
                     failed: false,
                     defer: doc.attr(index, "defer").is_some(),
                     asynchronous: doc.attr(index, "async").is_some(),
+                    module,
                 });
             }
         } else {
             let text = doc.text_content(index);
             if !text.trim().is_empty() && scripts.len() < 32 {
                 // `defer`/`async` do not apply to inline classic scripts.
-                scripts.push(Script { inline: Some(text), src: None, key: String::new(), text: None, failed: false, defer: false, asynchronous: false });
+                scripts.push(Script { inline: Some(text), src: None, key: String::new(), text: None, failed: false, defer: false, asynchronous: false, module });
             }
         }
     }
@@ -115,7 +120,7 @@ fn js_string(value: &str, out: &mut String) {
 /// Generates the JavaScript driver. It contains the page's scripts verbatim, so
 /// this is the code SpiderMonkey actually parses and executes; the surrounding
 /// shim only exposes the documented DOM subset and the protocol emitter.
-pub fn driver(doc: &Document, scripts: &[Script]) -> Result<String, String> {
+pub fn driver(doc: &Document, scripts: &[Script], base: &str) -> Result<String, String> {
     let mut out = String::new();
     out.push_str("/* TigerOS document driver: generated, not a cached page result. */\n");
     out.push_str("(function(){\n");
@@ -535,12 +540,310 @@ function __command(line) {
   }
   return true;
 }
-function __loop() {
+// --------------------------------------------------------------- ES modules
+// A static module script is deferred until the document has parsed. The
+// browser fetches each module over its own HTTP/TLS stack; the shell parses it
+// with SpiderMonkey's parseModule and links it with the engine's own
+// ModuleLink and ModuleEvaluate. Only import specifiers are rewritten to
+// private registry keys: module bodies are otherwise executed unchanged.
+var __moduleRoots = [];
+var __moduleMap = Object.create(null);
+var __moduleQueue = [];
+var __moduleActive = 0;
+var __moduleFinal = false;
+var __moduleNextKey = 0;
+
+function __moduleResolve(base, spec) {
+  var reply = __ask("resolve", __hex(base) + "|" + __hex(spec));
+  if (reply.charAt(0) === "U" && reply.charAt(2) === "1") return __unhex(reply.slice(4));
+  return null;
+}
+
+// Tokens are only needed to locate import/export specifier strings. Strings,
+// comments, templates and regular-expression literals are skipped so a word
+// inside them cannot be mistaken for a declaration.
+function __moduleTokens(source) {
+  var out = [], i = 0, n = source.length;
+  function last() { return out.length ? out[out.length - 1] : null; }
+  function regexOk() {
+    var p = last();
+    if (!p) return true;
+    if (p.type === "id") return /^(return|typeof|instanceof|in|of|new|delete|void|case|do|else|yield|await)$/.test(p.value);
+    if (p.type === "punct") return "([{,;:=!?&|+-*%^~<>".indexOf(p.value) >= 0;
+    return false;
+  }
+  while (i < n) {
+    var c = source.charAt(i);
+    if (c === " " || c === "\t" || c === "\r" || c === "\n") { i++; continue; }
+    if (c === "/" && source.charAt(i + 1) === "/") { i += 2; while (i < n && source.charAt(i) !== "\n") i++; continue; }
+    if (c === "/" && source.charAt(i + 1) === "*") { i += 2; while (i + 1 < n && !(source.charAt(i) === "*" && source.charAt(i + 1) === "/")) i++; i = Math.min(n, i + 2); continue; }
+    if (c === '"' || c === "'") {
+      var ss = i, quote = c; i++;
+      while (i < n) { var d = source.charAt(i); if (d === "\\") { i += 2; continue; } i++; if (d === quote) break; }
+      out.push({type: "str", value: source.slice(ss + 1, i - 1), start: ss, end: i});
+      continue;
+    }
+    if (c === "`") {
+      var ts = i; i++;
+      while (i < n) {
+        var t = source.charAt(i);
+        if (t === "\\") { i += 2; continue; }
+        if (t === "`") { i++; break; }
+        if (t === "$" && source.charAt(i + 1) === "{") {
+          i += 2;
+          var depth = 1;
+          while (i < n && depth > 0) {
+            var e = source.charAt(i);
+            if (e === "`") {
+              i++;
+              while (i < n) { var f = source.charAt(i); if (f === "\\") { i += 2; continue; } i++; if (f === "`") break; }
+              continue;
+            }
+            if (e === '"' || e === "'") {
+              var qq = e; i++;
+              while (i < n) { var g = source.charAt(i); if (g === "\\") { i += 2; continue; } i++; if (g === qq) break; }
+              continue;
+            }
+            if (e === "{") depth++;
+            else if (e === "}") depth--;
+            i++;
+          }
+          continue;
+        }
+        i++;
+      }
+      out.push({type: "tpl", start: ts, end: i});
+      continue;
+    }
+    if (c === "/" && regexOk()) {
+      var rs = i; i++;
+      var inClass = false;
+      while (i < n) {
+        var r = source.charAt(i);
+        if (r === "\\") { i += 2; continue; }
+        if (r === "[") inClass = true;
+        else if (r === "]") inClass = false;
+        else if (r === "/" && !inClass) { i++; break; }
+        else if (r === "\n") break;
+        i++;
+      }
+      while (i < n && /[a-z]/.test(source.charAt(i))) i++;
+      out.push({type: "regex", start: rs, end: i});
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      var is = i; i++;
+      while (i < n && /[A-Za-z0-9_$]/.test(source.charAt(i))) i++;
+      out.push({type: "id", value: source.slice(is, i), start: is, end: i});
+      continue;
+    }
+    out.push({type: "punct", value: c, start: i, end: i + 1});
+    i++;
+  }
+  return out;
+}
+
+function __moduleSpecifiers(source) {
+  var tokens = __moduleTokens(source), found = [];
+  for (var i = 0; i < tokens.length; i++) {
+    var t = tokens[i];
+    if (t.type !== "id" || (t.value !== "import" && t.value !== "export")) continue;
+    var next = tokens[i + 1];
+    if (!next) continue;
+    if (t.value === "import" && next.type === "punct" && (next.value === "." || next.value === "(")) continue;
+    var depth = 0;
+    for (var j = i + 1; j < tokens.length && j < i + 400; j++) {
+      var u = tokens[j];
+      if (u.type === "punct") {
+        if (u.value === "{" || u.value === "(" || u.value === "[") depth++;
+        else if (u.value === "}" || u.value === ")" || u.value === "]") { if (depth > 0) depth--; }
+        else if (u.value === ";" && depth === 0) break;
+      }
+      if (u.type === "str") {
+        if ((t.value === "import" && j === i + 1) || (tokens[j - 1].type === "id" && tokens[j - 1].value === "from")) {
+          found.push({spec: u.value, start: u.start, end: u.end});
+        }
+        break;
+      }
+    }
+  }
+  return found;
+}
+
+function __moduleRewrite(source, specs, keys) {
+  specs.sort(function(a, b) { return a.start - b.start; });
+  var out = "", at = 0;
+  for (var i = 0; i < specs.length; i++) {
+    var key = keys[specs[i].spec];
+    if (!key) continue;
+    out += source.slice(at, specs[i].start) + '"' + key + '"';
+    at = specs[i].end;
+  }
+  return out + source.slice(at);
+}
+
+function __moduleAdd(url, base, source, failed, error) {
+  if (__moduleMap[url]) return __moduleMap[url];
+  var entry = {url: url, base: base || url, source: source == null ? null : source, failed: !!failed,
+               error: error || "", scanned: false, specs: [], deps: Object.create(null), key: "", module: null, fetching: false};
+  __moduleMap[url] = entry;
+  if (!entry.failed && entry.source == null) __moduleQueue.push(entry);
+  return entry;
+}
+
+function __modulePump() {
+  for (var i = 0; i < __moduleQueue.length && __moduleActive < 4; i++) {
+    var entry = __moduleQueue[i];
+    if (entry.fetching || entry.failed || entry.source != null) continue;
+    entry.fetching = true;
+    __moduleActive++;
+    (function(item) {
+      fetch(item.url).then(function(response) {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.text();
+      }).then(function(text) {
+        item.source = text; item.fetching = false; __moduleActive--;
+        __drain(); __moduleAdvance();
+      }, function(error) {
+        item.failed = true; item.fetching = false;
+        item.error = String(error && error.message ? error.message : error);
+        __moduleActive--;
+        __moduleReport(item.url, item.error);
+        __drain(); __moduleAdvance();
+      });
+    })(entry);
+  }
+}
+
+function __moduleAdvance() {
+  if (__moduleFinal) return;
+  var progress = true;
+  while (progress) {
+    progress = false;
+    for (var url in __moduleMap) {
+      var entry = __moduleMap[url];
+      if (entry.scanned || entry.source == null) continue;
+      entry.scanned = true;
+      entry.specs = __moduleSpecifiers(entry.source);
+      entry.deps = Object.create(null);
+      for (var i = 0; i < entry.specs.length; i++) {
+        var spec = entry.specs[i].spec;
+        var abs = __moduleResolve(entry.base, spec);
+        if (!abs) { entry.failed = true; entry.error = "cannot resolve " + spec; continue; }
+        entry.deps[spec] = abs;
+        if (!__moduleMap[abs]) { __moduleAdd(abs, abs, null, false, ""); progress = true; }
+      }
+    }
+  }
+  __modulePump();
+  var busy = false, unseen = false, waiting = false;
+  for (var u in __moduleMap) {
+    var e = __moduleMap[u];
+    if (e.fetching) busy = true;
+    if (e.source != null && !e.scanned) unseen = true;
+    if (e.source == null && !e.failed && !e.fetching) waiting = true;
+  }
+  if (busy || unseen) return;
+  if (waiting) { __modulePump(); return; }
+  __moduleFinalize();
+}
+
+function __moduleFinalize() {
+  __moduleFinal = true;
+  var n = 0;
+  for (var url in __moduleMap) {
+    var entry = __moduleMap[url];
+    if (!entry.failed && entry.source != null) entry.key = "tbmod" + (n++);
+  }
+  for (var u in __moduleMap) {
+    var item = __moduleMap[u];
+    if (item.failed || item.source == null) continue;
+    var keys = Object.create(null), bad = null;
+    for (var spec in item.deps) {
+      var dep = __moduleMap[item.deps[spec]];
+      if (!dep || dep.failed || !dep.key) { bad = item.deps[spec]; break; }
+      keys[spec] = dep.key;
+    }
+    if (bad) { item.failed = true; item.error = "dependency failed: " + bad; continue; }
+    try {
+      var rewritten = __moduleRewrite(item.source, item.specs, keys);
+      item.module = parseModule(rewritten, item.url, "js");
+      registerModule(item.key, item.module);
+    } catch (error) {
+      item.failed = true; item.key = ""; item.module = null;
+      item.error = String(error && error.message ? error.message : error);
+      __moduleReport(item.url, item.error);
+    }
+  }
+  // A module parsed before a later module failed can already hold that
+  // module's private key. Fail the dependents too, transitively, so linking
+  // never tries to load a key that was not registered.
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (var u in __moduleMap) {
+      var it = __moduleMap[u];
+      if (it.failed || it.source == null) continue;
+      for (var spec in it.deps) {
+        var d = __moduleMap[it.deps[spec]];
+        if (!d || d.failed || !d.key) {
+          it.failed = true; it.module = null;
+          it.error = "dependency failed: " + it.deps[spec];
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  __moduleRoot(0);
+}
+
+function __moduleReport(url, error) {
+  console.error("module load failed: " + url + ": " + String(error && error.message ? error.message : error));
+}
+
+function __moduleRoot(index) {
+  if (index >= __moduleRoots.length) { __moduleStartDocument(); return; }
+  var root = __moduleRoots[index];
+  var entry = __moduleMap[root.url];
+  if (!entry) { __moduleReport(root.url, root.error || "not loaded"); __drain(); __moduleRoot(index + 1); return; }
+  if (entry.failed || !entry.module) { __moduleReport(root.url, entry.error || root.error || "not available"); __drain(); __moduleRoot(index + 1); return; }
+  try {
+    moduleLink(entry.module);
+    var evaluation = moduleEvaluate(entry.module);
+    if (evaluation && typeof evaluation.then === "function") {
+      evaluation.then(function() { __moduleRoot(index + 1); }, function(error) { __moduleReport(root.url, error); __moduleRoot(index + 1); });
+      __drain();
+    } else { __moduleRoot(index + 1); }
+  } catch (error) { __moduleReport(root.url, error); __drain(); __moduleRoot(index + 1); }
+}
+
+function __moduleStartDocument() {
   __startupEvents();
   __emit("READY", "");
+}
+
+function __moduleBegin() {
+  for (var i = 0; i < __moduleRoots.length; i++) {
+    var root = __moduleRoots[i];
+    __moduleAdd(root.url, root.base, root.source, root.failed, root.error);
+  }
+  __moduleAdvance();
+}
+
+function __start() {
+  if (!__moduleRoots.length) { __startupEvents(); __emit("READY", ""); return; }
+  __moduleBegin();
+}
+
+function __loop() {
+  __start();
   while (true) {
     var line;
-    try { line = readline(); } catch (error) { __error(error, "readline"); break; }
+    if (__pendingLines.length) { line = __pendingLines.shift(); }
+    else {
+      try { line = readline(); } catch (error) { __error(error, "readline"); break; }
+    }
     if (line === null) break;
     if (!__command(line)) break;
   }
@@ -551,13 +854,19 @@ function __unhex(hex) {
   for (var i = 0; i + 1 < String(hex).length; i += 2) text += "%" + String(hex).substr(i, 2);
   try { return decodeURIComponent(text); } catch (error) { return ""; }
 }
+// Queries block the shell until their answer arrives, but fetch responses and
+// ticks can arrive on the same pipe while a query is outstanding. Dropping those
+// lines loses fetch bodies and stalls a module graph, so keep them for the main
+// loop instead of discarding them.
+var __pendingLines = [];
 function __ask(kind, arg) {
   __emit("Q", kind, arg == null ? "" : String(arg));
   while (true) {
     var line = readline();
     if (line === null) return "";
-    line = String(line).trim();
-    if (line.charAt(0) === "R" || line.charAt(0) === "V" || line.charAt(0) === "S" || line.charAt(0) === "G" || line.charAt(0) === "O" || line.charAt(0) === "K") return line;
+    var trimmed = String(line).trim();
+    if (trimmed.charAt(0) === "R" || trimmed.charAt(0) === "V" || trimmed.charAt(0) === "S" || trimmed.charAt(0) === "G" || trimmed.charAt(0) === "O" || trimmed.charAt(0) === "K" || trimmed.charAt(0) === "U") return trimmed;
+    if (trimmed) __pendingLines.push(line);
   }
 }
 function __rectOf(node) {
@@ -574,8 +883,7 @@ function __scrollTo(value) {
   if (value && typeof value === "object") top = value.top;
   top = Number(top);
   if (!isFinite(top)) return;
-  __emit("Q", "scroll", String(Math.round(top)));
-  readline();
+  __ask("scroll", String(Math.round(top)));
 }
 function IntersectionObserver(callback, options) {
   this._callback = callback;
@@ -1269,9 +1577,9 @@ function __error(e, where) {
     // batch, and async scripts follow those. The helper is launched only after
     // the browser has fetched every external script, so this is deliberately
     // not a claim that async runs at fetch completion time.
-    let mut order: Vec<(usize, &Script)> = scripts.iter().enumerate().filter(|(_, s)| !s.defer && !s.asynchronous).collect();
-    order.extend(scripts.iter().enumerate().filter(|(_, s)| s.defer && !s.asynchronous));
-    order.extend(scripts.iter().enumerate().filter(|(_, s)| s.asynchronous));
+    let mut order: Vec<(usize, &Script)> = scripts.iter().enumerate().filter(|(_, s)| !s.module && !s.defer && !s.asynchronous).collect();
+    order.extend(scripts.iter().enumerate().filter(|(_, s)| !s.module && s.defer && !s.asynchronous));
+    order.extend(scripts.iter().enumerate().filter(|(_, s)| !s.module && s.asynchronous));
     for (ordinal, script) in order {
         let Some(source) = script.ready() else { continue };
         if out.len().saturating_add(source.len()) > MAX_DRIVER_BYTES {
@@ -1285,7 +1593,30 @@ function __error(e, where) {
         js_string(&label, &mut out);
         out.push_str("); }\n__drain();\n");
     }
-    out.push_str("__loop();\n})();\n");
+    // Module scripts are not run as classic code. Their bodies and resolved
+    // base URLs are handed to the driver's module loader, which fetches the
+    // rest of the graph over the browser's network stack and links it with
+    // SpiderMonkey's native module API after the classic scripts have run.
+    out.push_str("\n__moduleRoots = [\n");
+    for (ordinal, script) in scripts.iter().enumerate().filter(|(_, s)| s.module) {
+        let base_url = script.src.as_ref().map(|url| url.without_fragment()).unwrap_or_else(|| base.to_string());
+        let url = if script.src.is_some() { base_url.clone() } else { format!("{base}#inline-module-{}", ordinal + 1) };
+        out.push_str("  {url:");
+        js_string(&url, &mut out);
+        out.push_str(",base:");
+        js_string(&base_url, &mut out);
+        out.push_str(",source:");
+        match script.ready() {
+            Some(source) => js_string(source, &mut out),
+            None => out.push_str("null"),
+        }
+        out.push_str(",failed:");
+        out.push_str(if script.failed { "true" } else { "false" });
+        out.push_str(",error:");
+        js_string(if script.failed { "the browser could not fetch this module" } else { "" }, &mut out);
+        out.push_str("},\n");
+    }
+    out.push_str("];\n__loop();\n})();\n");
     if out.len() > MAX_DRIVER_BYTES {
         return Err(String::from("page scripts exceed the document driver limit"));
     }
@@ -1319,6 +1650,9 @@ pub enum Op {
     QueryStorage { kind: String, op: String, key: String, value: String },
     QueryCookie,
     SetCookie(String),
+    /// Resolves a module specifier against the importing module's URL. The
+    /// browser owns URL parsing so the driver does not duplicate it.
+    QueryResolve { base: String, spec: String },
     /// A script-originated fetch/XHR. `kind` is `f` or `x`.
     Fetch { id: String, kind: String, method: String, url: String, headers: String, body: Vec<u8> },
     Abort(String),
@@ -1387,7 +1721,11 @@ pub fn parse(line: &str) -> Option<Op> {
             },
             "cookie" => {
                 if parts.next() == Some("set") { Op::SetCookie(unhex(parts.next().unwrap_or(""))) } else { Op::QueryCookie }
-            }
+            },
+            "resolve" => Op::QueryResolve {
+                base: unhex(parts.next().unwrap_or("")),
+                spec: unhex(parts.next().unwrap_or("")),
+            },
             _ => return None,
         },
         "DONE" => Op::Done,
@@ -1531,7 +1869,7 @@ mod tests {
     fn driver_contains_page_code_and_protocol() {
         let doc = super::super::html::parse("<body><div id=x>before</div><script>console.log('hi')</script></body>");
         let (scripts, _) = collect(&doc, &Url::parse("http://example.com/").expect("url"));
-        let source = driver(&doc, &scripts).expect("driver");
+        let source = driver(&doc, &scripts, "http://example.com/").expect("driver");
         assert!(source.contains("console.log('hi')"));
         assert!(source.contains("\"#text\""));
         assert!(source.contains("__TB|"));
@@ -1575,6 +1913,28 @@ mod tests {
     }
 
     #[test]
+    fn driver_recognizes_module_scripts_and_native_module_api() {
+        let doc = super::super::html::parse(
+            "<body><script type=module src=/a.js></script><script>var classic=1</script><script type=module>import {x} from './b.js'</script></body>",
+        );
+        let (scripts, queued) = collect(&doc, &Url::parse("http://example.com/page.html").expect("url"));
+        assert_eq!(scripts.len(), 3);
+        assert!(scripts[0].module);
+        assert!(!scripts[1].module);
+        assert!(scripts[2].module);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].without_fragment(), "http://example.com/a.js");
+        let source = driver(&doc, &scripts, "http://example.com/page.html").expect("driver");
+        assert!(source.contains("__moduleRoots"));
+        assert!(source.contains("parseModule"));
+        assert!(source.contains("registerModule"));
+        assert!(source.contains("moduleLink"));
+        assert!(source.contains("moduleEvaluate"));
+        assert!(source.contains("http://example.com/a.js"));
+        assert!(source.contains("#inline-module-3"));
+    }
+
+    #[test]
     fn driver_exposes_events_timers_and_defers_scripts() {
         let doc = super::super::html::parse(
             "<body><div id=x></div><script>var early=1</script><script src=/defer.js defer></script><script src=/async.js async></script></body>",
@@ -1583,7 +1943,7 @@ mod tests {
         assert_eq!(scripts.len(), 3);
         assert!(scripts[1].defer && !scripts[1].asynchronous);
         assert!(scripts[2].asynchronous && !scripts[2].defer);
-        let source = driver(&doc, &scripts).expect("driver");
+        let source = driver(&doc, &scripts, "http://example.com/").expect("driver");
         assert!(source.contains("addEventListener"));
         assert!(source.contains("setTimeout"));
         assert!(source.contains("drainJobQueue"));

@@ -1,6 +1,6 @@
 # Tiger Browser compatibility matrix
 
-Last updated: 28 November 2026 (Phase 58). This matrix records what was actually
+Last updated: 28 November 2026 (Phase 59). This matrix records what was actually
 observed in a TigerOS guest, not what the engine is expected to support. The
 status vocabulary is defined in [README.md](README.md#status-vocabulary).
 Everything here is Tiger Browser's own engine; it is **not Firefox, Gecko,
@@ -14,10 +14,10 @@ Chromium or WebKit**, and no host browser or screenshot forwarding is involved.
 | `kerncode.art` | HTTPS | Certificate validation, no bypass | Refused with `the site's certificate is not valid for this address` (the GitHub Pages certificate does not cover the name); no request is sent | **REFUSED CORRECTLY**: a security result, not a render |
 | `en.wikipedia.org/wiki/Web_browser` | HTTPS | Last recorded in the Phase 46 perf run (`TIGER_BROWSER_PERF=1`); **not re-run in Phase 52** | Median 4.98 s from navigation typing to first render against the supplied 7.44 s baseline. The article renders without JavaScript | **LAST RECORDED, NOT RE-RUN** |
 | `github.com` | HTTPS | Last recorded in the Phase 46 perf run; **not re-run in Phase 52** | Median 5.06 s to first render against the supplied 20.72 s baseline. Static chrome renders; scripted interactions do not exist | **LAST RECORDED, NOT RE-RUN** |
-| `youtube.com` | HTTPS | Probed on 24 November 2026 | DNS resolved to `142.251.150.4`, but no HTTP response arrived; the browser showed its own "The server took too long to answer" error after 30 s. It never reached HTML parsing, JavaScript or media | **NOT SUPPORTED**: no media pipeline, and the script runtime still has no ES modules or canvas/WebGL (`fetch`, XHR, storage and rAF now work) |
-| `chatgpt.com` | HTTPS | Not run | No ES modules, WebSocket, IndexedDB or service workers; `fetch`/XHR and storage now work, but the app cannot bootstrap | **NOT TESTED, NOT SUPPORTED** |
-| `itch.io` HTML5 games | HTTPS | Not run | No ES modules, canvas or WebGL; `fetch` and rAF exist, but game runtimes cannot start | **NOT TESTED, NOT SUPPORTED** |
-| BrowserBench / WebGL samples | HTTPS | Not run | No ES modules or WebGL; `requestAnimationFrame`, `fetch` and XHR now work | **NOT TESTED, NOT SUPPORTED** |
+| `youtube.com` | HTTPS | Probed on 24 November 2026 | DNS resolved to `142.251.150.4`, but no HTTP response arrived; the browser showed its own "The server took too long to answer" error after 30 s. It never reached HTML parsing, JavaScript or media | **NOT SUPPORTED**: no media pipeline, and the script runtime still has no canvas/WebGL or media codecs (ES modules, `fetch`, XHR, storage and rAF now work) |
+| `chatgpt.com` | HTTPS | Not run | ES modules, `fetch`/XHR and storage now work, but there is no WebSocket, IndexedDB or service worker, so the app cannot bootstrap | **NOT TESTED, NOT SUPPORTED** |
+| `itch.io` HTML5 games | HTTPS | Not run | ES modules, `fetch` and rAF exist, but there is no canvas or WebGL, so game runtimes cannot start | **NOT TESTED, NOT SUPPORTED** |
+| BrowserBench / WebGL samples | HTTPS | Not run | No WebGL; ES modules, `requestAnimationFrame`, `fetch` and XHR now work | **NOT TESTED, NOT SUPPORTED** |
 
 The gate also loads local fixtures through QEMU user networking; those are not
 internet sites and are listed below as standards evidence.
@@ -44,14 +44,15 @@ internet sites and are listed below as standards evidence.
 | JavaScript events and event loop | WORKING for the implemented event surface | Persistent helper with `addEventListener`/`removeEventListener`/`dispatchEvent`, capture/target/bubble on initial and script-created nodes, `target`/`currentTarget`, `once`, `preventDefault`, `stopPropagation`/`stopImmediatePropagation`; parser `DOMContentLoaded`/`load`; real hit-tested left-click on release and focused keydown/keyup routed from published guest input. `/interactive.html` checks capture → target → bubble order, `prevented=true`, a throwing listener not stopping a later listener, and ancestor suppression by `stopPropagation`. No page focus/blur/input/submit/resize/scroll events, pointermove/down/up events, default actions or shadow DOM |
 | `fetch`, XHR, cookies and Web Storage | WORKING for the implemented surface | `fetch` returns a real `Response` with `status`/`ok`/`headers`/`text()`/`json()`/`arrayBuffer()`, rejects on network and certificate errors, follows redirects and resolves relative URLs; a chunked body is exposed incrementally through `body.getReader()`, and `AbortController` rejects in flight with `AbortError`. Async GET XHR exposes `readyState` 0–4, `status`, `responseText`, `onprogress` and `onload`/`onerror`. `document.cookie` reflects the host cookie jar while `HttpOnly` cookies stay hidden; `localStorage` (5 MiB, persisted in the profile) and `sessionStorage` (per tab) support get/set/remove/clear/key/length. `/webapi.html` checks exact bodies, three increasing stream chunks, abort and bad-cert rejection, a valid TLS fetch, XHR, and persistence across an F5 reload. No request bodies beyond a string, no WebSocket/IndexedDB/service workers, no CORS or mixed-content enforcement |
 | JavaScript timers, microtasks and animation frames | WORKING | `setTimeout`/`setInterval` on the measured clock, `clearTimeout`/`clearInterval`, native promise jobs before timers, and `queueMicrotask` on the native job queue. `requestAnimationFrame` is present-driven: the browser sends one frame command per presented frame, runs one callback per frame with that frame's timestamp, and stops asking when no callback is pending; `cancelAnimationFrame` removes one. `/webapi.html` checks a promise and `queueMicrotask` before a `setTimeout` macrotask, an interval cleared by `clearInterval`, four presented rAF frames with timestamps and painted movement, and cancellation. No worker timers or timer clamping/throttling beyond the measured clock |
-| JavaScript modules, WebSocket, IndexedDB, service workers, canvas/WebGL | NOT IMPLEMENTED | No ES modules, WebSocket, IndexedDB, service workers, canvas 2D, WebGL or WebGPU; the selector engine has no sibling combinators or `:has()` |
+| ES modules | WORKING for static module graphs | `<script type="module">` is deferred until the document parses; the graph is fetched over the browser's own HTTP/TLS stack with one fetch per URL, every specifier resolves against the importing module (`./`, `../`, `/` and full `https://`), and SpiderMonkey's `parseModule`/`registerModule`/`moduleLink`/`moduleEvaluate` parse, link and evaluate the unchanged bodies. `/modules.html` checks 35 assertions: default, named, renamed and namespace imports, re-exports, `export *`, live bindings, a cycle, an inline module, visible 404 and syntax-error reporting, recovery in later module and classic scripts, one fetch and one evaluation per shared URL, and `this === undefined` with no global leak. No dynamic `import()`, import maps, worker modules or bare-specifier resolution |
+| WebSocket, IndexedDB, service workers, canvas/WebGL | NOT IMPLEMENTED | No WebSocket, IndexedDB, service workers, canvas 2D, WebGL or WebGPU; the selector engine has no sibling combinators or `:has()` |
 | Web fonts, JPEG/GIF/WebP | NOT IMPLEMENTED | Inter and JetBrains Mono only; PNG raster only |
 | HTML5 media, MSE, Web Audio | NOT IMPLEMENTED | — |
 | Canvas 2D, WebGL, WebGL2, WebGPU | NOT IMPLEMENTED | — |
 | Cookies, HTTP cache, HTTP/1.1, gzip/deflate, verified TLS | WORKING | Earlier phases; TLS 1.2/1.3 with certificate and hostname checks |
 | HTTP/2, Brotli, service workers, IndexedDB | NOT IMPLEMENTED | — |
 
-## Fixtures run by `cargo xtask browser --tcg --mem 1024` (run 74)
+## Fixtures run by `cargo xtask browser --tcg --mem 1024` (run 83)
 
 | Fixture | Result |
 | --- | --- |
@@ -62,13 +63,14 @@ internet sites and are listed below as standards evidence.
 | `/vars.html` | PASS: `:root` inheritance, nested inheritance, fallback, cycle/`initial`, var-driven gradient/radius/shadow/z-index |
 | `/scripts.html` | PASS: inline and external `console.log` in document order, uncaught `fixture-boom`, class-driven green repaint, script-created magenta `#js-box` sampled from the framebuffer |
 | `/selectors.html` | PASS, 18 checks: `querySelector`/`querySelectorAll` hit a live node and return `null`/an empty result on a miss; `getElementById`, `getElementsByClassName`, `getElementsByTagName`, attribute, descendant (`#outer #querybox`), child and element-scoped queries hit; `matches` and `closest` resolve; `classList`/style/attribute/text mutation paints the queried box green; a `getBoundingClientRect()` issued immediately after a width change reads back 220 px; a real click on the queried button runs its listener and repaints the queried box orange |
-| `/interactive.html` | PASS: parser `DOMContentLoaded`/`load`, persistent `js ready`, capture → target → bubble order (`capture=112534 < target=112642 < prevented=112748 < bubble=112926`), `preventDefault`, `stopPropagation` suppressing the ancestor while a later target listener survives, real hit-tested click repainting green, focused keydown/keyup, promise microtask before a 2500 ms timer, defer/async DOM mutations, and the timer's orange repaint |
+| `/interactive.html` | PASS: parser `DOMContentLoaded`/`load`, persistent `js ready`, capture → target → bubble order, `preventDefault`, `stopPropagation` suppressing the ancestor while a later target listener survives, real hit-tested click repainting green, focused keydown/keyup, promise microtask before an 8000 ms timer, defer/async DOM mutations, and the timer's orange repaint |
+| `/modules.html` | PASS, 35 checks: a 16-file static graph over the harness network; default/named/renamed/namespace imports, re-export, `export *`, live bindings, child/up/absolute/full-URL/HTTPS specifiers, a cycle, an inline module, `module-this-undefined=true`, recovery after a 404 and a syntax error, `GET /modules/dep.js count=1`, one `dep-evaluated` line, and a TLS-fetched module |
 | `/webapi.html` | PASS: `fetch` exact bodies, header and relative/redirected URLs; chunked and gzip framing; a `ReadableStream` reader delivering 10/20/31 cumulative bytes in three chunks; `AbortError` rejection and a bad-certificate `TypeError`; a valid HTTPS fetch; async XHR status 200, readyState 4, progress and body; localStorage, sessionStorage and cookies surviving an F5 reload with a fresh shell; four presented rAF frames with timestamps, painted movement, cancellation, and promise/`queueMicrotask` before a timer macrotask |
 | `/degraded.html` | PASS: with the helper removed through the guest Terminal, the page reports `SpiderMonkey helper is not installed` and does not execute its script |
 
-The whole run is **210 checks, 0 failed, exit 0** over two boots. Raw evidence:
-`build/browser-webapi11.log` and
-`build/validation/debug-tcg-1024m-browser-disk128m-run74/`.
+The whole run is **245 checks, 0 failed, exit 0** over two boots. Raw evidence:
+`build/browser-modules9.log` and
+`build/validation/debug-tcg-1024m-browser-disk128m-run83/`.
 
 ## Reproduce
 
@@ -84,7 +86,7 @@ cargo xtask bootlimit --tcg
 * YouTube, ChatGPT, github.com's interactive features, itch.io games and
   BrowserBench/WebGL samples do **not** work. The engine has a bounded DOM
   JavaScript subset with listeners, timers, promise jobs, element-scoped
-  selectors, `fetch`/XHR, Web Storage and present-driven rAF, but no modules,
+  selectors,   `fetch`/XHR, Web Storage, static ES modules and present-driven rAF, but no
   WebSocket/IndexedDB, media, canvas or WebGL; no result for them is implied by
   the kerncode rows.
 * The kerncode page is not pixel-comparable with Firefox. Missing web fonts

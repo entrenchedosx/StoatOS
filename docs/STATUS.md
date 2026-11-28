@@ -1056,8 +1056,37 @@ native promises, `queueMicrotask` and rAF share one measured clock.
 | SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
 | Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of 9,216 KiB; `cargo xtask bootlimit --tcg` **7/7** |
 
-Remaining limits: no ES modules, WebSocket, IndexedDB or service workers, no
-canvas/WebGL or media, no CORS or mixed-content enforcement, and script requests
-are not yet origin-restricted. YouTube, ChatGPT and browser games remain blocked
-by modules, media and canvas, not by the asynchronous APIs. See
-[BROWSER.md](BROWSER.md) and [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
+Remaining limits at that point: no ES modules, WebSocket, IndexedDB or service
+workers, no canvas/WebGL or media, no CORS or mixed-content enforcement, and
+script requests were not yet origin-restricted. ES modules landed next (below).
+
+## Tiger Browser ES modules (28 November 2026)
+
+`<script type="module">` now runs real ES modules inside Tiger Browser's own
+engine. The driver fetches the static graph over the browser's HTTP/TLS stack,
+resolves every specifier through the host against the importing module's URL,
+and hands the unchanged module bodies to SpiderMonkey's `parseModule`,
+`registerModule`, `moduleLink` and `moduleEvaluate`. Default, named, renamed and
+namespace imports, re-exports, `export *`, live bindings, cycles, inline
+modules and `this === undefined` are the engine's semantics, not a shim. Modules
+are excluded from classic script order: the module graph runs after the classic
+scripts and before `load`.
+
+| Item | Result |
+| --- | --- |
+| Guest browser acceptance | **245 checks, 0 failed, exit 0** over two boots (`cargo xtask browser --tcg --mem 1024`, `build/browser-modules9.log`, run 83) |
+| ES-module fixture | `/modules.html` **35/35**: a 16-file graph with default, named, renamed and namespace imports; re-export and `export *`; live bindings (`live-before=one`, `live-after=two`); `./`, `../`, `/`, full `https://` and a TLS-fetched module; a two-module cycle; an inline module; `module-this-undefined=true` and `module-leak=undefined` |
+| Failure visibility | A 404 dependency logs `module load failed: … HTTP 404`; `syntax.js` logs `module load failed: … missing variable name, got '='`; a later module (`module-after-bad=ok`) and a later classic script (`classic-after=1`) still run |
+| Dedupe and order | `GET /modules/dep.js count=1`, one `dep-evaluated` line; classic → modules → `load` → later classic |
+| Deliberate-break proof | The resolver returning the raw specifier failed all 22 module checks (`build/browser-modules-break.log`, 243 checks / 22 failed, run 81); restored exactly, final run green |
+| Host tests | `cargo test -p tiger-client-apps --lib --offline` **144/144**; `cargo test -p tiger-gfx --lib --offline` **109/109** |
+| SpiderMonkey regression | `cargo xtask js --tcg --mem 1024` **26/26**, `done=true`, `exit0=true` |
+| Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of 9,216 KiB; `cargo xtask bootlimit --tcg` **7/7**; the helper stays on disk |
+
+Remaining limits: no WebSocket, IndexedDB or service workers; no dynamic
+`import()`, import maps, worker modules or bare-specifier resolution (a bare
+specifier is joined as a relative URL); no canvas/WebGL or media. YouTube,
+ChatGPT and browser games remain blocked by media, canvas/WebGL and the
+remaining APIs, not by modules. Script requests are still not CORS-restricted.
+See [BROWSER.md](BROWSER.md) and
+[BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).

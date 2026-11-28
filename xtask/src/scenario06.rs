@@ -278,7 +278,7 @@ fn interactive_page() -> String {
           var timerbox = document.getElementById("timerbox");
           timerbox.classList.add("done");
           timerbox.textContent = "timer done";
-        }, 2500);
+        }, 8000);
         </script>
         <script src="/interactive-defer.js" defer></script>
         <script src="/interactive-async.js" async></script>
@@ -508,6 +508,38 @@ fn webapi_page() -> String {
     )
 }
 
+/// A real multi-file ES module graph served by the fixture server. The root
+/// module imports a shared dependency from several modules, a re-export and an
+/// export-star, a live binding, parent/root-absolute/full-URL modules, a
+/// circular pair and two modules that fail to load.
+fn modules_page() -> String {
+    String::from(
+        r##"<html><head><title>ES Modules</title><style>
+        body{margin:0;padding:0;background:#ffffff;font-family:sans-serif}
+        #done{width:160px;height:40px;margin:20px;background:#111111;color:#ffffff}
+        </style></head><body>
+        <div id=done data-probe=done>waiting</div>
+        <script>
+        console.log("classic-before=1");
+        document.addEventListener("DOMContentLoaded", function() {
+          console.log("module-leak=" + (typeof tbModuleSecret));
+          console.log("classic-dom=1");
+        });
+        </script>
+        <script type="module" src="/modules/main.js"></script>
+        <script type="module" src="/modules/bad-root.js"></script>
+        <script type="module" src="/modules/after-bad.js"></script>
+        <script type="module" src="/modules/syntax-root.js"></script>
+        <script type="module">import { named } from "./modules/dep.js"; console.log("inline-module=" + named);</script>
+        <script>console.log("classic-after=1");</script>
+        </body></html>"##,
+    )
+}
+
+fn modules_main_js() -> String {
+    String::from(include_str!("../../tests/fixtures/browser/modules/main.js")).replace("__PORT__", &PORT.to_string())
+}
+
 /// A script page used after the helper is deliberately removed. Its inline
 /// script must never run; the browser only has to report the missing package.
 fn degraded_page() -> String {
@@ -595,6 +627,23 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
             vec![(String::from("Set-Cookie"), String::from("webapi_server=one; Path=/"))],
             webapi_page(),
         ),
+        "/modules.html" => (200, "text/html", vec![], modules_page()),
+        "/modules/main.js" => (200, "text/javascript", vec![], modules_main_js()),
+        "/modules/dep.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/dep.js"))),
+        "/modules/reexport.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/reexport.js"))),
+        "/modules/star.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/star.js"))),
+        "/modules/live.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/live.js"))),
+        "/modules/sub/child.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/sub/child.js"))),
+        "/modules/up.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/up.js"))),
+        "/modules/absolute.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/absolute.js"))),
+        "/modules/full.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/full.js"))),
+        "/modules/https.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/https.js"))),
+        "/modules/cycle-a.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/cycle-a.js"))),
+        "/modules/cycle-b.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/cycle-b.js"))),
+        "/modules/bad-root.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/bad-root.js"))),
+        "/modules/after-bad.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/after-bad.js"))),
+        "/modules/syntax-root.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/syntax-root.js"))),
+        "/modules/syntax.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/syntax.js"))),
         "/webapi.txt" => (200, "text/plain", vec![], String::from("tiger-webapi-body")),
         "/webapi-xhr" => (200, "text/plain", vec![], String::from("tiger-xhr-body")),
         "/webapi-redirect" => (302, "text/plain", vec![(String::from("Location"), String::from("/webapi.txt"))], String::new()),
@@ -922,6 +971,23 @@ fn go(d: &mut Driver<'_>, address: &str, expect: &str, label: &str) -> Result<bo
     chord(d, "ctrl", "l")?;
     d.type_line(address)?;
     Ok(d.expect(label, mark, expect))
+}
+
+/// The `x,y` the browser logged for `kind index` after `from`, waiting for the
+/// serial log to deliver a line the guest emitted just after the load marker.
+fn logged_point_wait(d: &Driver<'_>, window: u32, from: usize, prefix: &str) -> Result<(i32, i32)> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match logged_point(d, window, from, prefix) {
+            Ok(point) => return Ok(point),
+            Err(e) => {
+                if Instant::now() > deadline {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
 }
 
 /// The `x,y` the browser logged for `kind index` after `from`, in screen pixels.
@@ -1581,6 +1647,89 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     d.expect("localStorage, sessionStorage and cookies survive the reload", reload_mark, "browser: js console: storage-persist=ok");
     d.expect("the reloaded page reads the persisted JSON value", reload_mark, "browser: js console: storage-local=ok");
 
+    // 4d-5. ES modules: a real multi-file graph served over the harness's
+    // network path. SpiderMonkey parses and links the modules with its own
+    // module API; the driver resolves URLs and returns the import names.
+    let mark = d.mark();
+    go(
+        d,
+        &format!("10.0.2.2:{PORT}/modules.html"),
+        "title=\"ES Modules\"",
+        "the ES module fixture loads",
+    )?;
+    d.expect("module scripts finish before the document load event", mark, "browser: js ready");
+    for expected in [
+        "browser: js console: classic-before=1",
+        "browser: js console: classic-after=1",
+        "browser: js console: module-this-undefined=true",
+        "browser: js console: default=default-dep",
+        "browser: js console: named=named-dep",
+        "browser: js console: renamed=renamed-dep",
+        "browser: js console: namespace=true",
+        "browser: js console: re-named=named-dep",
+        "browser: js console: re-own=re-own",
+        "browser: js console: star-one=star-one",
+        "browser: js console: live-before=one",
+        "browser: js console: live-after=two",
+        "browser: js console: child=child-ok",
+        "browser: js console: child-up=up-ok",
+        "browser: js console: absolute=absolute-ok",
+        "browser: js console: full=full-ok",
+        "browser: js console: https=https-ok",
+        "browser: js console: cycle-values=a-ok,b-ok",
+        "browser: js console: cycle-a-ran",
+        "browser: js console: cycle-b-ran",
+        "browser: js console: inline-module=named-dep",
+        "browser: js console: module-after-bad=ok",
+        "browser: js console: module-dom=ok",
+        "browser: js console: modules-done=1",
+        "browser: js console: module-leak=undefined",
+        "browser: js console: classic-dom=1",
+    ] {
+        d.expect("ES module assertion", mark, expected);
+    }
+    let module_log = d.guest.log();
+    let module_tail = &module_log[mark..];
+    d.report.check(
+        "a non-200 module dependency fails with a visible console error",
+        module_tail.contains("module load failed: http://10.0.2.2:8081/modules/missing.js")
+            && module_tail.contains("HTTP 404"),
+        "",
+    );
+    d.report.check(
+        "a module body that is not valid JavaScript fails with a visible console error",
+        module_tail.contains("module load failed: http://10.0.2.2:8081/modules/syntax.js"),
+        "",
+    );
+    d.report.check(
+        "a failed module does not prevent a later module script from running",
+        module_tail.contains("browser: js console: module-after-bad=ok"),
+        "",
+    );
+    d.report.check(
+        "a failed module does not prevent a later classic script from running",
+        module_tail.contains("browser: js console: classic-after=1"),
+        "",
+    );
+    let dep_fetches = seen.lock().expect("log").iter().filter(|r| r.starts_with("GET /modules/dep.js")).count();
+    d.report.check(
+        "a module URL imported by several modules is fetched exactly once",
+        dep_fetches == 1,
+        format!("GET /modules/dep.js count={dep_fetches}"),
+    );
+    let dep_evaluations = module_tail.lines().filter(|line| line.contains("js console: dep-evaluated=")).count();
+    d.report.check(
+        "a shared module is evaluated exactly once",
+        dep_evaluations == 1 && module_tail.contains("dep-evaluated=1"),
+        format!("dep-evaluated lines={dep_evaluations}"),
+    );
+    let https_module = seen.lock().expect("log").iter().any(|r| r == "TLS8443 GET /modules/https.js");
+    d.report.check(
+        "a full https module URL is fetched over verified TLS",
+        https_module,
+        "",
+    );
+
     // 4d-4. A persistent event loop: parser load events, browser-routed click and
     // keyboard input, native promise microtasks, a measured timer, deferred and
     // async external scripts, and listener exceptions. Pixels are sampled before
@@ -1914,7 +2063,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // 5. Form submission from the keyboard.
     let mark = d.mark();
     go(d, &format!("10.0.2.2:{PORT}/"), "title=\"Fixture Home\"", "the home page loads again")?;
-    let field = logged_point(d, window, mark, "browser: field ")?;
+    let field = logged_point_wait(d, window, mark, "browser: field ")?;
     d.click_at(field)?;
     std::thread::sleep(Duration::from_millis(200));
     d.qmp.type_text("tiger")?;

@@ -17,6 +17,60 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## Tiger Browser ES modules (28 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk,
+1280x800 display. The 18,312,192-byte SpiderMonkey shell remains on the data
+disk and the browser verifies its pinned SHA-256 before each spawn. Module
+bodies are fetched by the browser over its own HTTP/TLS stack; no host browser,
+proxy or fake body is involved, and certificate validation was not relaxed.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask browser --tcg --mem 1024` | **PASS, 245 checks, 0 failed, exit 0** over two boots; `build/browser-modules9.log`, run 83, `build/validation/debug-tcg-1024m-browser-disk128m-run83/` |
+| `cargo test -p tiger-client-apps --lib --offline` | **144/144** (`build/host-modules-client.log`) |
+| `cargo test -p tiger-gfx --lib --offline` | **109/109** (`build/host-modules-gfx.log`) |
+| `cargo xtask js --tcg --mem 1024` | **26/26**, `done=true`, `exit0=true` (`build/js-modules.log`) |
+| `cargo xtask bootlimit --tcg` | **7/7** (`build/bootlimit-modules.log`) |
+| Boot payload | initramfs **2,774 KiB**, boot ELF **3,085 KiB**, payload **5,859 KiB** of the 9,216 KiB budget; the shell stays on disk |
+
+Guest evidence from `/modules.html` (35 checks):
+
+* A 16-file static graph served over the guest's virtio-net path loads through
+  `<script type="module">`; the fixture's first classic script runs before the
+  modules, the modules finish before `load`, and a later classic script still
+  runs.
+* Default, named, `as`-renamed and namespace imports print their exact values;
+  `export { x as y }`, `export { x as default }` and `export * from` re-exports
+  resolve; an imported binding observes the exporting module's later write
+  (`live-before=one`, `live-after=two`).
+* `./`, `../`, `/modules/...`, a full `https://…/modules/full.js` URL and a
+  TLS-fetched `https://…/modules/https.js` all resolve against the importing
+  module's URL; the host saw `TLS8443 GET /modules/https.js`.
+* A two-module cycle links and evaluates without hanging, printing
+  `cycle-values=a-ok,b-ok` and both bodies' order lines.
+* An inline module runs in module scope (`module-this-undefined=true`) and
+  leaks nothing (`module-leak=undefined`).
+* `GET /modules/dep.js count=1` and a single `dep-evaluated=` line prove one
+  fetch and one evaluation for a URL imported by several modules.
+* A missing dependency produces `module load failed:
+  http://10.0.2.2:8081/modules/missing.js: HTTP 404`, and `syntax.js` produces
+  `module load failed: …: missing variable name, got '='`; a later module
+  script (`module-after-bad=ok`) and a later classic script
+  (`classic-after=1`) still run.
+
+Deliberate regression, observed and then reverted exactly:
+
+| Injected regression | Observed failure |
+| --- | --- |
+| `__moduleResolve` returned the raw specifier instead of the host's resolved URL | All 22 module-specific checks failed: every `browser: js console:` module assertion timed out and both visible-error checks failed; `build/browser-modules-break.log`, **243 checks, 22 failed**, run 81. The line was restored and run 83 is green |
+
+Not supported or not measured: dynamic `import()`, import maps, bare-specifier
+resolution (a bare specifier is joined as a relative URL), worker modules,
+WebSocket, IndexedDB, service workers, canvas/WebGL and media. CORS and
+mixed-content enforcement remain absent. The older sections below record their
+own runs and are not re-dated by this one.
+
 ## Tiger Browser asynchronous web foundation (28 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk,

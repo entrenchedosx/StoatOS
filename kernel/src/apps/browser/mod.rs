@@ -1460,7 +1460,8 @@ impl Browser {
         let source = {
             let tab = &self.tabs[at];
             let Some(doc) = tab.doc.as_ref() else { return };
-            js::driver(doc, &tab.scripts)
+            let base = tab.url.as_ref().map(|url| url.without_fragment()).unwrap_or_default();
+            js::driver(doc, &tab.scripts, &base)
         };
         let source = match source {
             Ok(source) => source,
@@ -1620,6 +1621,7 @@ impl Browser {
                 }
                 js::Op::QueryCookie => queries.push(js::Op::QueryCookie),
                 js::Op::SetCookie(value) => queries.push(js::Op::SetCookie(value)),
+                js::Op::QueryResolve { base, spec } => queries.push(js::Op::QueryResolve { base, spec }),
                 js::Op::Raf(pending) => self.tabs[at].js_raf_pending = pending,
                 js::Op::Abort(id) => {
                     // Dropping the connection aborts the request at the socket
@@ -1807,6 +1809,16 @@ impl Browser {
             js::Op::QueryCookie => {
                 let host = self.tabs[at].url.as_ref().map(|url| url.host.clone()).unwrap_or_default();
                 format!("K|{}\n", hex_text(&self.cookies.script_header_for(&host)))
+            }
+            js::Op::QueryResolve { base, spec } => {
+                let resolved = Url::parse(&base)
+                    .and_then(|base| base.join(&spec))
+                    .filter(|url| matches!(url.scheme.as_str(), "http" | "https"))
+                    .map(|url| url.without_fragment());
+                match resolved {
+                    Some(url) => format!("U|1|{}\n", hex_text(&url)),
+                    None => format!("U|0|{}\n", hex_text("cannot resolve this module specifier")),
+                }
             }
             js::Op::SetCookie(value) => {
                 let Some(host) = self.tabs[at].url.as_ref().map(|url| url.host.clone()) else {
