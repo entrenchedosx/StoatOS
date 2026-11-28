@@ -19,6 +19,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,6 +38,12 @@
 #define TW_MAX_IMAGE (512u * 1024u * 1024u)
 #define TW_MAX_MODULES 32
 #define TW_MAX_HANDLES 64
+#define TW_MAX_THREAD_HANDLES 64
+#define TW_THREAD_HANDLE_BASE 0x10000u
+#define TW_INFINITE 0xffffffffu
+#define TW_WAIT_OBJECT_0 0u
+#define TW_WAIT_TIMEOUT 258u
+#define TW_WAIT_FAILED 0xffffffffu
 #define TW_WINDOWS_ROOT "/home/tiger/.tigerwin/C"
 
 typedef uint8_t u8;
@@ -188,6 +196,8 @@ typedef struct wndclass_ex_a {
 #define ERROR_PROC_NOT_FOUND 127u
 #define DLL_PROCESS_ATTACH 1u
 #define DLL_PROCESS_DETACH 0u
+#define DLL_THREAD_ATTACH 2u
+#define DLL_THREAD_DETACH 3u
 
 /* USER32/GDI32 subset. Values are the Windows SDK values so an unmodified
  * MinGW/MSVC-built PE sees its own constants, messages and structures. */
@@ -421,11 +431,40 @@ struct module {
     int initialised;
     int refs;
     int tls_index;
-    u8 *tls_block;
-    u8 *tls_alloc;
-    u64 tls_size;
+    u8 *tls_index_location;
+    u8 *tls_template;
+    u64 tls_raw_size;
+    u32 tls_zero_fill;
+    u32 tls_align;
     void *tls_callbacks[TW_TLS_MAX_CALLBACKS];
     int tls_callback_count;
+};
+
+typedef DWORD(WINAPI *thread_start_fn)(LPVOID);
+
+/// One Windows thread: a real TEB whose address is loaded into IA32_GS_BASE,
+/// plus that thread's own TLS slot array and module template copies. `teb` is
+/// allocated separately so its 64-byte alignment is explicit. The record
+/// outlives the thread while a Windows HANDLE refers to it.
+struct tw_thread {
+    u8 *teb;
+    void *tls_slots[TW_MAX_MODULES];
+    u8 *tls_allocs[TW_MAX_MODULES];
+    u32 tid;
+    int is_main;
+    volatile int finished;
+    int joined;
+    int exit_code;
+    int refs;
+    thread_start_fn start;
+    LPVOID start_arg;
+    pthread_t host;
+    struct tw_thread *next;
+};
+
+struct thread_handle {
+    int used;
+    struct tw_thread *thread;
 };
 
 static struct module modules[TW_MAX_MODULES];
@@ -434,11 +473,17 @@ static struct module *main_module;
 
 /* A real architectural TEB reached through IA32_GS_BASE. Only the fields the
  * Windows loader contract and compiled GS-relative TLS code require are
- * populated; the structure is zeroed first so no process data leaks. The PEB
- * is a small alias with the image base, not a full Windows process block. */
-static u8 tw_teb[TW_TEB_SIZE] __attribute__((aligned(64)));
+ * populated; each thread's TEB is zeroed first so no process data leaks. The
+ * PEB is a small process-wide alias with the image base, not a full Windows
+ * process block. */
+static struct tw_thread tw_main_thread;
+static u8 tw_main_teb[TW_TEB_SIZE] __attribute__((aligned(64)));
 static u8 tw_peb[TW_PEB_SIZE] __attribute__((aligned(16)));
-static void *tw_tls_slots[TW_MAX_MODULES];
+static struct tw_thread *tw_live_threads;
+static struct thread_handle thread_handles[TW_MAX_THREAD_HANDLES];
+static pthread_mutex_t tw_threads_lock = PTHREAD_MUTEX_INITIALIZER;
+static __thread struct tw_thread *tw_self;
+static int tw_tls_index_used[TW_MAX_MODULES];
 static int tw_teb_ready;
 
 static u32 tw_last_error;
@@ -1051,27 +1096,43 @@ static int pe_protect_sections(struct module *mod, const struct pe_view *pe, cha
 
 typedef void(WINAPI *tls_callback_fn)(void *module, DWORD reason, void *reserved);
 
-/// Builds the real GS-visible TEB and the small PEB alias. The TEB is a plain
-/// userspace object; IA32_GS_BASE points at it so compiled `gs:[0x58]` TLS
-/// indexing and `gs:[0x30]` self lookups execute on the CPU. No emulation
-/// shim rewrites instructions.
+static int tw_threads_register_module(struct module *mod);
+
+/// Installs one thread's real GS-visible TEB. This runs on the thread itself,
+/// after the kernel has switched to its own stack and native FS block, so the
+/// stack fields describe that thread. IA32_GS_BASE points at the TEB, which is
+/// why compiled `gs:[0x58]` TLS indexing resolves through this thread's own
+/// slot array. No emulation shim rewrites instructions.
+static int tw_install_teb(struct tw_thread *thread)
+{
+    memset(thread->teb, 0, TW_TEB_SIZE);
+    u64 stack = (u64)(uintptr_t)&stack;
+    wr64(thread->teb + 0x08, (stack + 0xfffu) & ~(u64)0xfffu); /* StackBase */
+    wr64(thread->teb + 0x10, stack & ~(u64)0xfffu);           /* StackLimit */
+    wr64(thread->teb + 0x30, (u64)(uintptr_t)thread->teb);    /* NT_TIB.Self */
+    wr64(thread->teb + 0x40, (u64)getpid());                  /* ClientId.UniqueProcess */
+    wr64(thread->teb + 0x48, (u64)thread->tid);               /* ClientId.UniqueThread */
+    wr64(thread->teb + 0x58, (u64)(uintptr_t)thread->tls_slots); /* ThreadLocalStoragePointer */
+    wr64(thread->teb + 0x60, (u64)(uintptr_t)tw_peb);         /* ProcessEnvironmentBlock */
+    tw_self = thread;
+    return tiger_set_gs_base(thread->teb) == 0 ? 0 : -1;
+}
+
+/// Creates the process's initial thread record and installs its TEB. Later
+/// threads allocate their own record and TEB; nothing is shared except the
+/// module list and the PEB.
 static int tw_setup_teb(void)
 {
     if (tw_teb_ready) {
         return 0;
     }
-    memset(tw_teb, 0, sizeof tw_teb);
     memset(tw_peb, 0, sizeof tw_peb);
-    memset(tw_tls_slots, 0, sizeof tw_tls_slots);
-    u64 stack = (u64)(uintptr_t)&stack;
-    wr64(tw_teb + 0x08, (stack + 0xfffu) & ~(u64)0xfffu); /* StackBase */
-    wr64(tw_teb + 0x10, stack & ~(u64)0xfffu);           /* StackLimit */
-    wr64(tw_teb + 0x30, (u64)(uintptr_t)tw_teb);         /* NT_TIB.Self */
-    wr64(tw_teb + 0x40, (u64)getpid());                  /* ClientId.UniqueProcess */
-    wr64(tw_teb + 0x48, (u64)tiger_syscall(TIGER_SYS_GETTID_49, 0, 0, 0, 0));
-    wr64(tw_teb + 0x58, (u64)(uintptr_t)tw_tls_slots);   /* ThreadLocalStoragePointer */
-    wr64(tw_teb + 0x60, (u64)(uintptr_t)tw_peb);         /* ProcessEnvironmentBlock */
-    if (tiger_set_gs_base(tw_teb) != 0) {
+    memset(&tw_main_thread, 0, sizeof tw_main_thread);
+    tw_main_thread.teb = tw_main_teb;
+    tw_main_thread.is_main = 1;
+    tw_main_thread.tid = (u32)tiger_syscall(TIGER_SYS_GETTID_49, 0, 0, 0, 0);
+    tw_live_threads = &tw_main_thread;
+    if (tw_install_teb(&tw_main_thread) != 0) {
         return -1;
     }
     tw_teb_ready = 1;
@@ -1120,14 +1181,6 @@ static int tls_prepare(struct module *mod, const struct pe_view *pe, char *why, 
         snprintf(why, why_len, "TLS callback array is outside the image");
         return -1;
     }
-    u32 index = 0;
-    while (index < TW_MAX_MODULES && tw_tls_slots[index]) {
-        index++;
-    }
-    if (index >= TW_MAX_MODULES) {
-        snprintf(why, why_len, "too many TLS modules");
-        return -1;
-    }
     int callback_count = 0;
     if (callbacks_va) {
         const u8 *cbs = mod->base + (u32)(callbacks_va - base);
@@ -1161,27 +1214,16 @@ static int tls_prepare(struct module *mod, const struct pe_view *pe, char *why, 
     if (align > TW_PAGE) {
         align = TW_PAGE;
     }
-    u64 total = raw_size + zero_fill;
-    if (total == 0) {
-        total = 1;
-    }
-    u8 *allocation = malloc((size_t)total + align - 1);
-    if (!allocation) {
-        snprintf(why, why_len, "cannot allocate TLS block");
+    mod->tls_template = mod->base + (u32)(start_va - base);
+    mod->tls_raw_size = raw_size;
+    mod->tls_zero_fill = zero_fill;
+    mod->tls_align = align;
+    mod->tls_index_location = mod->base + (u32)(index_va - base);
+    mod->tls_callback_count = callback_count;
+    if (tw_threads_register_module(mod) != 0) {
+        snprintf(why, why_len, "cannot allocate TLS blocks for every thread");
         return -1;
     }
-    u8 *block = (u8 *)(((uintptr_t)allocation + align - 1) & ~(uintptr_t)(align - 1));
-    memset(block, 0, (size_t)total);
-    if (raw_size) {
-        memcpy(block, mod->base + (u32)(start_va - base), (size_t)raw_size);
-    }
-    wr32(mod->base + (u32)(index_va - base), index);
-    mod->tls_index = (int)index;
-    mod->tls_block = block;
-    mod->tls_alloc = allocation;
-    mod->tls_size = total;
-    mod->tls_callback_count = callback_count;
-    tw_tls_slots[index] = block;
     return 0;
 }
 
@@ -1205,6 +1247,341 @@ static void tw_tls_detach_all(void)
     for (int i = module_count - 1; i >= 0; i--) {
         tw_tls_callbacks(&modules[i], DLL_PROCESS_DETACH);
     }
+}
+
+static u64 tw_thread_now_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (u64)ts.tv_sec * 1000u + (u64)ts.tv_nsec / 1000000u;
+}
+
+/// Allocates and initialises one module's TLS block for `thread`. The block is
+/// a private copy of the module template, aligned as the image requests and
+/// zero-filled where the directory says so. `tw_threads_lock` protects the
+/// thread list and index table; this function itself does not lock.
+static int tw_tls_alloc_one(struct tw_thread *thread, struct module *mod)
+{
+    int index = mod->tls_index;
+    if (index < 0 || index >= TW_MAX_MODULES || thread->tls_slots[index]) {
+        return -1;
+    }
+    u64 total = mod->tls_raw_size + mod->tls_zero_fill;
+    if (total == 0) {
+        total = 1;
+    }
+    u32 align = mod->tls_align;
+    if (align < 8) {
+        align = 8;
+    }
+    if (align > TW_PAGE) {
+        align = TW_PAGE;
+    }
+    u8 *allocation = malloc((size_t)total + align - 1);
+    if (!allocation) {
+        return -1;
+    }
+    u8 *block = (u8 *)(((uintptr_t)allocation + align - 1) & ~(uintptr_t)(align - 1));
+    memset(block, 0, (size_t)total);
+    if (mod->tls_raw_size) {
+        memcpy(block, mod->tls_template, (size_t)mod->tls_raw_size);
+    }
+    thread->tls_allocs[index] = allocation;
+    thread->tls_slots[index] = block;
+    return 0;
+}
+
+static void tw_tls_free_one(struct tw_thread *thread, struct module *mod)
+{
+    int index = mod->tls_index;
+    if (index < 0 || index >= TW_MAX_MODULES) {
+        return;
+    }
+    free(thread->tls_allocs[index]);
+    thread->tls_allocs[index] = NULL;
+    thread->tls_slots[index] = NULL;
+}
+
+static void tw_tls_free_thread(struct tw_thread *thread)
+{
+    for (int i = 0; i < TW_MAX_MODULES; i++) {
+        free(thread->tls_allocs[i]);
+        thread->tls_allocs[i] = NULL;
+        thread->tls_slots[i] = NULL;
+    }
+}
+
+/// Allocates every currently registered module's block for a new thread.
+/// Caller holds `tw_threads_lock`.
+static int tw_tls_alloc_thread_locked(struct tw_thread *thread)
+{
+    for (int i = 0; i < module_count; i++) {
+        if (modules[i].tls_index >= 0 && tw_tls_alloc_one(thread, &modules[i]) != 0) {
+            tw_tls_free_thread(thread);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/// Publishes a module's TLS index and creates its block in every live thread.
+/// New threads get the same treatment for every module at creation, so both
+/// orders leave each thread with one block per module.
+static int tw_threads_register_module(struct module *mod)
+{
+    pthread_mutex_lock(&tw_threads_lock);
+    int index = -1;
+    for (int i = 0; i < TW_MAX_MODULES; i++) {
+        if (!tw_tls_index_used[i]) {
+            index = i;
+            break;
+        }
+    }
+    if (index < 0) {
+        pthread_mutex_unlock(&tw_threads_lock);
+        return -1;
+    }
+    mod->tls_index = index;
+    wr32(mod->tls_index_location, (u32)index);
+    for (struct tw_thread *thread = tw_live_threads; thread; thread = thread->next) {
+        if (tw_tls_alloc_one(thread, mod) != 0) {
+            for (struct tw_thread *other = tw_live_threads; other; other = other->next) {
+                tw_tls_free_one(other, mod);
+            }
+            mod->tls_index = -1;
+            pthread_mutex_unlock(&tw_threads_lock);
+            return -1;
+        }
+    }
+    tw_tls_index_used[index] = 1;
+    pthread_mutex_unlock(&tw_threads_lock);
+    return 0;
+}
+
+static void tw_threads_unregister_module(struct module *mod)
+{
+    pthread_mutex_lock(&tw_threads_lock);
+    int index = mod->tls_index;
+    if (index >= 0 && index < TW_MAX_MODULES) {
+        for (struct tw_thread *thread = tw_live_threads; thread; thread = thread->next) {
+            tw_tls_free_one(thread, mod);
+        }
+        tw_tls_index_used[index] = 0;
+    }
+    mod->tls_index = -1;
+    pthread_mutex_unlock(&tw_threads_lock);
+}
+
+static void tw_tls_attach_thread(void)
+{
+    for (int i = 0; i < module_count; i++) {
+        tw_tls_callbacks(&modules[i], DLL_THREAD_ATTACH);
+    }
+}
+
+static void tw_tls_detach_thread(void)
+{
+    for (int i = module_count - 1; i >= 0; i--) {
+        tw_tls_callbacks(&modules[i], DLL_THREAD_DETACH);
+    }
+}
+
+static void tw_thread_unlink_locked(struct tw_thread *thread)
+{
+    struct tw_thread **link = &tw_live_threads;
+    while (*link && *link != thread) {
+        link = &(*link)->next;
+    }
+    if (*link == thread) {
+        *link = thread->next;
+    }
+}
+
+static void tw_thread_unref(struct tw_thread *thread)
+{
+    if (__atomic_sub_fetch(&thread->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        free(thread->teb);
+        free(thread);
+    }
+}
+
+/// Removes a state that never got a running host thread and releases its
+/// blocks. Used only for pthread_create failure, before any handle is returned.
+static void tw_thread_abort(struct tw_thread *thread)
+{
+    pthread_mutex_lock(&tw_threads_lock);
+    tw_thread_unlink_locked(thread);
+    tw_tls_free_thread(thread);
+    pthread_mutex_unlock(&tw_threads_lock);
+    free(thread->teb);
+    free(thread);
+}
+
+static struct tw_thread *tw_thread_new(thread_start_fn start, LPVOID argument)
+{
+    struct tw_thread *thread = calloc(1, sizeof *thread);
+    if (!thread) {
+        return NULL;
+    }
+    thread->teb = aligned_alloc(64, TW_TEB_SIZE);
+    if (!thread->teb) {
+        free(thread);
+        return NULL;
+    }
+    thread->start = start;
+    thread->start_arg = argument;
+    thread->refs = 2; /* one for the running thread, one for the HANDLE */
+    pthread_mutex_lock(&tw_threads_lock);
+    thread->next = tw_live_threads;
+    tw_live_threads = thread;
+    if (tw_tls_alloc_thread_locked(thread) != 0) {
+        tw_thread_unlink_locked(thread);
+        pthread_mutex_unlock(&tw_threads_lock);
+        free(thread->teb);
+        free(thread);
+        return NULL;
+    }
+    pthread_mutex_unlock(&tw_threads_lock);
+    return thread;
+}
+
+static void *tw_thread_entry(void *argument)
+{
+    struct tw_thread *thread = argument;
+    __atomic_store_n(&thread->tid, (u32)tiger_syscall(TIGER_SYS_GETTID_49, 0, 0, 0, 0), __ATOMIC_RELEASE);
+    int code = -1;
+    if (tw_install_teb(thread) == 0) {
+        tw_tls_attach_thread();
+        code = (int)thread->start(thread->start_arg);
+        tw_tls_detach_thread();
+    }
+    thread->exit_code = code;
+    pthread_mutex_lock(&tw_threads_lock);
+    tw_thread_unlink_locked(thread);
+    tw_tls_free_thread(thread);
+    pthread_mutex_unlock(&tw_threads_lock);
+    tiger_set_gs_base(NULL);
+    __atomic_store_n(&thread->finished, 1, __ATOMIC_RELEASE);
+    tw_thread_unref(thread); /* the thread's reference; the HANDLE may keep it alive */
+    return (void *)(uintptr_t)(unsigned)code;
+}
+
+static int tw_thread_handle_slot(HANDLE handle)
+{
+    uintptr_t value = (uintptr_t)handle;
+    if (value < TW_THREAD_HANDLE_BASE || value >= TW_THREAD_HANDLE_BASE + TW_MAX_THREAD_HANDLES) {
+        return -1;
+    }
+    int slot = (int)(value - TW_THREAD_HANDLE_BASE);
+    return thread_handles[slot].used ? slot : -1;
+}
+
+static struct tw_thread *tw_thread_from_handle(HANDLE handle)
+{
+    int slot = tw_thread_handle_slot(handle);
+    return slot < 0 ? NULL : thread_handles[slot].thread;
+}
+
+static HANDLE tw_thread_handle_new(struct tw_thread *thread)
+{
+    for (int i = 0; i < TW_MAX_THREAD_HANDLES; i++) {
+        if (!thread_handles[i].used) {
+            thread_handles[i].used = 1;
+            thread_handles[i].thread = thread;
+            return (HANDLE)(uintptr_t)(TW_THREAD_HANDLE_BASE + i);
+        }
+    }
+    return NULL;
+}
+
+static DWORD tw_wait_thread(struct tw_thread *thread, DWORD timeout)
+{
+    if (thread == tw_self) {
+        return TW_WAIT_TIMEOUT;
+    }
+    if (timeout != TW_INFINITE) {
+        u64 started = tw_thread_now_ms();
+        while (!__atomic_load_n(&thread->finished, __ATOMIC_ACQUIRE)) {
+            if (tw_thread_now_ms() - started >= timeout) {
+                return TW_WAIT_TIMEOUT;
+            }
+            usleep(1000);
+        }
+    }
+    if (!thread->joined) {
+        void *result = NULL;
+        if (pthread_join(thread->host, &result) != 0) {
+            tw_set_error(ERROR_INVALID_PARAMETER);
+            return TW_WAIT_FAILED;
+        }
+        thread->joined = 1;
+    }
+    return TW_WAIT_OBJECT_0;
+}
+
+static HANDLE WINAPI tw_CreateThread(void *attributes, SIZE_T stack_size, thread_start_fn start, LPVOID argument, DWORD flags, LPDWORD thread_id)
+{
+    (void)attributes;
+    (void)flags;
+    if (thread_id) {
+        *thread_id = 0;
+    }
+    if (!start) {
+        tw_set_error(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    struct tw_thread *thread = tw_thread_new(start, argument);
+    if (!thread) {
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    HANDLE handle = tw_thread_handle_new(thread);
+    if (!handle) {
+        tw_thread_abort(thread);
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    pthread_attr_t attr;
+    pthread_attr_t *attr_ptr = NULL;
+    if (stack_size > 65536) {
+        size_t size = stack_size > (4u << 20) ? (4u << 20) : (size_t)stack_size;
+        if (pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size) == 0) {
+            attr_ptr = &attr;
+        }
+    }
+    int rc = pthread_create(&thread->host, attr_ptr, tw_thread_entry, thread);
+    if (attr_ptr) {
+        pthread_attr_destroy(&attr);
+    }
+    if (rc != 0) {
+        int slot = tw_thread_handle_slot(handle);
+        if (slot >= 0) {
+            thread_handles[slot].used = 0;
+            thread_handles[slot].thread = NULL;
+        }
+        tw_thread_abort(thread);
+        tw_set_error(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    while (__atomic_load_n(&thread->tid, __ATOMIC_ACQUIRE) == 0) {
+        sched_yield();
+    }
+    if (thread_id) {
+        *thread_id = thread->tid;
+    }
+    return handle;
+}
+
+static DWORD WINAPI tw_WaitForSingleObject(HANDLE handle, DWORD timeout)
+{
+    struct tw_thread *thread = tw_thread_from_handle(handle);
+    if (!thread) {
+        tw_set_error(ERROR_INVALID_HANDLE);
+        return TW_WAIT_FAILED;
+    }
+    return tw_wait_thread(thread, timeout);
 }
 
 /* --------------------------------------------------------------- modules */
@@ -1751,6 +2128,20 @@ static BOOL WINAPI tw_CloseHandle(HANDLE handle)
     if (handle == tw_stdin || handle == tw_stdout || handle == tw_stderr) {
         return TRUE;
     }
+    struct tw_thread *thread = tw_thread_from_handle(handle);
+    if (thread) {
+        int thread_slot = tw_thread_handle_slot(handle);
+        thread_handles[thread_slot].used = 0;
+        thread_handles[thread_slot].thread = NULL;
+        if (!thread->joined) {
+            /* A Windows thread handle may be closed without waiting. Detach the
+             * pthread so its kernel slot is reaped after the worker exits. */
+            (void)pthread_detach(thread->host);
+            thread->joined = 1;
+        }
+        tw_thread_unref(thread);
+        return TRUE;
+    }
     int slot = tw_handle_slot(handle);
     if (slot < 0) {
         tw_set_error(ERROR_INVALID_HANDLE);
@@ -2194,7 +2585,10 @@ static DWORD WINAPI tw_GetCurrentProcessId(void)
 
 static DWORD WINAPI tw_GetCurrentThreadId(void)
 {
-    return (DWORD)getpid();
+    if (tw_self) {
+        return tw_self->tid;
+    }
+    return (DWORD)tiger_syscall(TIGER_SYS_GETTID_49, 0, 0, 0, 0);
 }
 
 static void WINAPI tw_Sleep(DWORD milliseconds)
@@ -3961,6 +4355,8 @@ static const struct builtin_export builtins[] = {
     BUILTIN("kernel32.dll", "ReadFile", tw_ReadFile),
     BUILTIN("kernel32.dll", "CreateFileW", tw_CreateFileW),
     BUILTIN("kernel32.dll", "CloseHandle", tw_CloseHandle),
+    BUILTIN("kernel32.dll", "CreateThread", tw_CreateThread),
+    BUILTIN("kernel32.dll", "WaitForSingleObject", tw_WaitForSingleObject),
     BUILTIN("kernel32.dll", "GetLastError", tw_GetLastError),
     BUILTIN("kernel32.dll", "SetLastError", tw_SetLastError),
     BUILTIN("kernel32.dll", "ExitProcess", tw_ExitProcess),
@@ -4087,11 +4483,8 @@ static void *builtin_lookup(const char *module, const char *name, u32 ordinal)
 
 static void free_module(struct module *mod)
 {
-    if (mod && mod->tls_index >= 0 && mod->tls_index < TW_MAX_MODULES) {
-        tw_tls_slots[mod->tls_index] = NULL;
-    }
-    if (mod && mod->tls_alloc) {
-        free(mod->tls_alloc);
+    if (mod && mod->tls_index >= 0) {
+        tw_threads_unregister_module(mod);
     }
     if (mod && mod->base) {
         munmap(mod->base, mod->image_size);

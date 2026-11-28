@@ -42,6 +42,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("bad-reloc.exe", "93cd70ef9db44dd2c153adf9a9c4928611a136af80193e90c797d247aded9c1f"),
     ("gui.exe", "30363237488ce06d9ddebad06526fb1fedb69d5305ad4dd59d33df381601f5a3"),
     ("tls.exe", "dc7c283e2847a80b98fbfc11ee9bd70b72ebc3c2b50c5da1dc85f188662e2d42"),
+    ("threadtls.exe", "a24a504c80ca97d2b719a11c0bd864ba0028a8ad8e847bc7e5ba727254c947c7"),
 ];
 
 fn evidence_dir() -> PathBuf {
@@ -247,7 +248,21 @@ pub fn run(opts: &Options) -> Result<()> {
         "terminal: ran 1 program(s): exit status 0",
     )?;
 
-    // 5b. A user-scoped registry key is persisted by the compatibility layer,
+    // 5b. Two real Windows threads each get a private TEB, TLS array and copy
+    // of the non-zero template. Their GS-relative writes are independent, the
+    // main thread's value survives, and DLL_THREAD_ATTACH/DETACH fire once per
+    // worker while the main thread keeps its DLL_PROCESS_ATTACH state.
+    run_expect(
+        &mut guest,
+        &mut qmp,
+        &mut report,
+        "per-thread TLS and thread callbacks",
+        "tigerwin /opt/tigerwin/threadtls.exe",
+        "terminal: output: threads: created=1 started=2 passed=2 attach=2 detach=2 proc=1 main=4369 t1=8192 t2=8193 ids=1 teb=1 proc_detach=1",
+        "terminal: ran 1 program(s): exit status 0",
+    )?;
+
+    // 5c. A user-scoped registry key is persisted by the compatibility layer,
     // not by a native TigerOS configuration file exposed as a Windows key.
     run_expect(
         &mut guest,

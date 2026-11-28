@@ -1,4 +1,4 @@
-# TigerWin compatibility matrix (Phase 41)
+# TigerWin compatibility matrix (Phase 42)
 
 This document records what TigerWin actually executes and what it does not.
 It is deliberately narrower than a claim of Windows compatibility. The test
@@ -22,7 +22,7 @@ to `WM_*` messages and dispatched back into the PE.
 
 ## Status vocabulary
 
-- **SUPPORTED**: implemented and exercised by the Phase 41 acceptance gate.
+- **SUPPORTED**: implemented and exercised by the Phase 42 acceptance gate.
 - **PARTIAL**: implemented for a defined subset, with the limit recorded here.
 - **MISSING**: not implemented; a genuine call fails rather than pretending.
 - **BLOCKED**: cannot be made correct without a larger architectural facility.
@@ -41,6 +41,7 @@ All hashes are SHA-256 of the bytes used by the gate. Fixture sources and
 | `file.exe` | `a40d2d13c4a9985ea4657650af2e46dc091dd6db6799d66f3f5920001897d899` | file I/O, heap and VirtualAlloc, exit 0 |
 | `reloc.exe` | `ff5dbe99590e954a5f2bc1fecc651a07edf761dfd32a86e7f11838095d8ac0a1` | base relocation, exit 0 |
 | `tls.exe` | `dc7c283e2847a80b98fbfc11ee9bd70b72ebc3c2b50c5da1dc85f188662e2d42` | PE TLS directory/template/index and attach callback; GS-relative TLS reads/writes, exit 0 |
+| `threadtls.exe` | `a24a504c80ca97d2b719a11c0bd864ba0028a8ad8e847bc7e5ba727254c947c7` | two real Windows threads, distinct TEB/TLS-array/TLS values, per-thread attach/detach callbacks, main value unchanged, exit 0 |
 | `crash.exe` | `b6f67177ba4057eb40cc4ec8786b946085aa8bfe4252d8ded894b284e7608015` | contained page fault, exit 142 |
 | `helper.dll` | `274c44a47b23e928cc363da39c158a0b82e2ba62ebc05c963e04230b84ab2d1a` | PE DLL export/DllMain |
 | `dlltest.exe` | `34fb4214a589540c73e20fded1131c8d74c9533ad0b81421ecbb322a1a665788` | DLL import plus LoadLibrary/FreeLibrary |
@@ -77,25 +78,56 @@ non-zero data (`1234` at offset 4), and the callback array is in `.rdata` with
 DIR64 relocations. It exports both `tls_value` and `_tls_value` labels so the
 same fixture works regardless of the C TLS symbol decoration.
 
-Evidence from the passing Phase 41 run (`build/tigerwin-tls5.log`, 48 checks,
-0 failures; serial log `build/tigerwin/serial.log`):
+Evidence from the passing Phase 42 run (`build/tigerwin-threads5.log`, 50
+checks, 0 failures; serial log `build/tigerwin/serial.log`):
 
-- process: `spawn pid=22 ... entry=0x403000` at 16.306, `ring3: entered pid=22 ... cs=0x23` at 16.317;
-- output at 16.351:
+- process: `spawn pid=22 ... entry=0x403000` at 24.285, `ring3: entered pid=22 ... cs=0x23` at 24.297;
+- process: `exit pid=22 tigerwin status=0` at 24.303 (about 18 ms in Ring 3
+  under TCG), `freed_frames=116`;
+- terminal: first output 90 ms after program start, at 24.376:
 
 ```
 tls: cb=1 reason=1 template=1234 initial=1234 slot=1234 addr=1 first=4321 second=99 gs=1
 ```
-
-- process: `exit pid=22 tigerwin status=0` at 16.337 (about 30 ms in Ring 3 under
-  TCG), `freed_frames=114`.
 
 The fields mean: the attach callback ran once with `DLL_PROCESS_ATTACH`; the
 non-zero template arrived as 1234; the TEB TLS slot and the module index agree;
 `&tls_value` is non-null; a mutation to 4321 persisted across a call and a
 second write produced 99; the TEB self pointer and TLS array are visible. This
 is real `gs:[0x58]`/`gs:[0x30]` execution against `IA32_GS_BASE`, not an
-emulation shim. It covers the main thread only: TigerWin has no `CreateThread`.
+emulation shim.
+
+`threadtls.exe` is built from `userland/tests/tigerwin/threadtls.c` with the
+same MinGW-w64 GCC, custom entry and no CRT. Its 12-byte template contains
+`tls_value = 1234` and `tls_callback_seen = 0`; the callback records
+`DLL_PROCESS_ATTACH`, `DLL_THREAD_ATTACH` and `DLL_THREAD_DETACH` in atomics
+and writes a reason marker into the current thread's TLS block. The image
+imports `CreateThread`, `WaitForSingleObject` and `CloseHandle` and calls the
+real kernel thread primitive through TigerWin's pthread layer.
+
+Evidence from the passing Phase 42 run (`build/tigerwin-threads5.log`, 50
+checks, 0 failures; serial `build/tigerwin/serial.log`):
+
+```text
+[26.716732] process: spawn pid=23 ... tigerwin entry=0x403000
+[26.734018] process: thread pid=23 tid=36 entry=0x415618 ...
+[26.744486] process: thread pid=23 tid=37 entry=0x415618 ...
+[26.775921] process: thread exit tid=36 pid=23 tigerwin-thread-1 status=0
+[26.776209] process: thread exit tid=37 pid=23 tigerwin-thread-2 status=0
+[26.838601] terminal: output: threads: created=1 started=2 passed=2 attach=2 detach=2 proc=1 main=4369 t1=8192 t2=8193 ids=1 teb=1 proc_detach=1
+[26.838890] terminal: ran 1 program(s): exit status 0
+```
+
+The two worker tids (36 and 37) are distinct real kernel threads. Each wrote a
+distinct value (`0x2000`, `0x2001`) through its own GS-relative TLS block and
+read it back after a release barrier; the main thread's `0x1111` (4369 in the
+log) stayed unchanged. `attach=2`/`detach=2` are the two worker callbacks,
+`proc=1` is the main thread's process attach, `proc_detach=1` is its
+`DLL_PROCESS_DETACH` callback (emitted by the callback during `ExitProcess`),
+`ids=1` confirms distinct Windows thread ids, and `teb=1` confirms distinct
+`gs:[0x30]` TEB self pointers and `gs:[0x58]` TLS-array pointers for the main
+thread and both workers. TLS is now per-thread for threads created with
+`CreateThread`; dynamic `TlsAlloc` and `ExitThread` are still open.
 
 ## Matrix
 
@@ -115,13 +147,14 @@ emulation shim. It covers the main thread only: TigerWin has no `CreateThread`.
 | `LoadLibraryA/W`, `FreeLibrary` | PARTIAL | real module load/refcount; built-ins are permanent |
 | `GetProcAddress`, `GetModuleHandleA/W` | SUPPORTED | invalid modules return failure/error, not a fake pointer |
 | Circular/missing dependency diagnostics | PARTIAL | missing DLL/import are bounded and named; cycle handling is not exhaustively tested |
-| TLS directory / callbacks | SUPPORTED | template VA/size, `AddressOfIndex`, bounded callback array; attach before entry and detach on `ExitProcess`/`FreeLibrary`; `tls.exe` verifies GS-relative reads/writes and mutation persistence |
-| TEB / PEB / GS base | PARTIAL | 4 KiB TEB (Self, stack, IDs, TLS pointer, PEB), 256-byte PEB (image base); real `SET_GS_BASE` per task. Remaining TEB/PEB fields and new-thread setup are not implemented |
+| TLS directory / callbacks | SUPPORTED | template VA/size, `AddressOfIndex`, bounded callback array, per-thread template copy; process/thread attach and detach callbacks; `tls.exe` and `threadtls.exe` verify GS-relative reads/writes and independent values |
+| TEB / PEB / GS base | PARTIAL | one 4 KiB TEB per thread (Self, stack, IDs, TLS pointer), 256-byte PEB (image base), real per-thread `SET_GS_BASE`; remaining TEB/PEB fields are not implemented |
+| `CreateThread`, thread wait/close | PARTIAL | real kernel threads through pthreads, per-thread TEB/TLS blocks, `WaitForSingleObject` thread handles and `CloseHandle`; no `ExitThread`, priorities, suspend/resume or remote threads |
 | SEH / C++ unwinding | BLOCKED | no Windows unwind tables/dispatcher |
 | KERNEL32 console/file/heap/Virtual* | PARTIAL | the console fixture set; no console input events |
 | Typed Windows HANDLE table | SUPPORTED | files, modules, GDI, windows, registry; invalid handles fail |
-| Process/thread creation | MISSING | no `CreateThread`/`CreateProcess` |
-| Events, mutexes, waits, synchronization | MISSING | not implemented |
+| Process creation | MISSING | no `CreateProcessA/W` |
+| Events, mutexes, waits, synchronization | PARTIAL | thread-handle wait only; no events, mutexes, critical sections, semaphores or wait-all |
 | Command line, environment, cwd | PARTIAL | UTF-16 command line/environment; sandboxed cwd |
 | Time/tick/performance counters | PARTIAL | Sleep/tick/QPC subset |
 | UTF-8/UTF-16 conversion | SUPPORTED | fixture arguments/console/GUI strings |
@@ -188,6 +221,9 @@ the probe cannot silently turn into a false success.
   TCG, including callback, GS TLS reads/writes, formatting and output. The PE
   parser/mapper runs inside `tigerwin.elf`, so the kernel `loader:` timings in
   the serial log are not attributable to this image.
+- Per-thread TLS fixture: about 121 ms from process start to terminal first
+  output, including two kernel threads, two TEB/TLS setups and two joins under
+  QEMU TCG.
 
 These are observations, not native-hardware claims:
 
@@ -206,7 +242,7 @@ These are observations, not native-hardware claims:
 cargo xtask tigerwin --tcg --mem 512
 ```
 
-The gate currently has 48 checks. It copies the exact hashes above into
+The gate currently has 50 checks. It copies the exact hashes above into
 `/opt/tigerwin`, boots a labelled 512 MiB QEMU fixture, launches the PEs through
 Tiger Terminal, drives real QMP input, and inspects serial output and QEMU
 screenshots. The full serial log and screenshots are under
@@ -216,14 +252,12 @@ screenshots. The full serial log and screenshots are under
 
 The next meaningful milestone is not another pile of success stubs. It is:
 
-1. A real Windows TEB/PEB and TLS design (or continued honest rejection), then
-   TLS callbacks and per-thread data.
-2. MSVCRT/UCRT-compatible startup (`__getmainargs`, `_initterm`, heap, stdio,
+1. MSVCRT/UCRT-compatible startup (`__getmainargs`, `_initterm`, heap, stdio,
    termination) exercised by an unmodified CRT-linked Hello World.
-3. Synchronization and thread APIs, followed by process creation.
-4. A larger USER32/GDI32 surface (menus, controls, fonts, `FindFirstFile`,
+2. Synchronization objects, `ExitThread`, dynamic TLS and process creation.
+3. A larger USER32/GDI32 surface (menus, controls, fonts, `FindFirstFile`,
    sharing/access semantics) driven by a real third-party application trace.
-5. Only after those: COM, Winsock, printing and broader application support.
+4. Only after those: COM, Winsock, printing and broader application support.
 
 No part of this document should be read as .NET, DirectX, driver, anti-cheat,
 or general Windows application compatibility.

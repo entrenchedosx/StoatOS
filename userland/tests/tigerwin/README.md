@@ -23,6 +23,9 @@ gcc ... invalid.c -lkernel32
 gcc ... registry.c -ladvapi32 -lkernel32
 gcc -Os -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables \
     -Wl,--entry=entry -Wl,--subsystem,console \
+    -o threadtls.exe threadtls.c -lkernel32
+gcc -Os -nostdlib -fno-stack-protector -fno-asynchronous-unwind-tables \
+    -Wl,--entry=entry -Wl,--subsystem,console \
     -o tls.exe tls.c -lkernel32
 gcc ... forwardtest.c -L. -lforward -lkernel32
 gcc -shared ... -Wl,--out-implib,libabsent.dll.a -o absent.dll absent.c
@@ -64,6 +67,15 @@ indexing, and an explicit `gs:[0x30]` TEB-self read. It exits 0 only if the
 callback saw the template value, the TLS block matches `&tls_value`, and
 mutations persist across calls. It is built without `--gc-sections` so the
 `_tls_used` directory is retained.
+
+`threadtls.exe` creates two real Windows threads with `CreateThread`. Each
+thread has its own TEB, GS base, TLS slot array and copy of the non-zero
+template; the fixture verifies distinct `gs:[0x30]` TEB pointers, distinct
+`gs:[0x58]` TLS-array pointers, and distinct TLS values per worker, that the
+workers do not affect the main thread, and that the callback sees
+`DLL_THREAD_ATTACH`/`DLL_THREAD_DETACH` per worker while the main thread keeps
+its `DLL_PROCESS_ATTACH` state; the process-detach callback appends
+`proc_detach=1` during `ExitProcess`. It exits 0 only if all checks hold.
 
 `invalid.exe` checks that bogus Windows handles and modules are rejected with
 Win32 errors. `registry.exe` creates a value under `HKEY_CURRENT_USER` and
