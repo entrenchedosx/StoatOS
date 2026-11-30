@@ -1,265 +1,139 @@
 # TigerOS
 
-TigerOS is a small, from-scratch x86-64 operating system written in Rust. It boots
-through UEFI with the [Limine](https://github.com/limine-bootloader/limine) bootloader,
-runs its own kernel, and presents **Tiger Desktop**: a graphical shell with a window
-manager, taskbar, launcher and applications, alongside independently scheduled
-Ring 3 Rust ELF programs with private address spaces, native threads/TLS and a
-persistent data disk. Standalone Cargo applications can be built outside the OS
-workspace, packaged into an image and launched as native apps. A native game
-foundation adds shared-buffer frames, fixed-step timing, bounded assets/saves and
-a partial Horizon/TigerMC component.
+TigerOS is an x86-64 operating system written from scratch in Rust. It boots
+through UEFI with Limine, runs its own kernel and drivers, and starts a graphical
+desktop with isolated Ring 3 applications. The current release is **3.1.0**;
+the userspace ABI is **1.21**.
 
-The 0.6 visual redesign implementation record is
-[DESIGN_0.6.md](docs/DESIGN_0.6.md); current desktop behaviour and limits are in
-[STATUS.md](docs/STATUS.md).
+![TigerOS 3.1.0 launcher and System Information](docs/images/tigeros-3.1.0-launcher.png)
 
-![Tiger Desktop visual redesign running in QEMU](docs/images/premium-desktop-06.png)
+The everyday desktop is usable now: browse and manage files, edit notes, read
+PDFs, view PNG/JPEG/BMP images, edit CSV spreadsheets, install signed `.tapp`
+packages, use the browser, and run a Terminal. It is still QEMU-only and has the
+limits listed below. [STATUS.md](docs/STATUS.md) is the authoritative capability
+record; [DESKTOP_READINESS.md](docs/DESKTOP_READINESS.md) tracks the consumer
+desktop work and its acceptance evidence.
 
-*Real screenshots captured from QEMU by the smoke test: [launcher](docs/images/launcher.png), [settings](docs/images/settings.png), [fatal-error screen](docs/images/fatal-error.png).*
+## Requirements
 
-*Screenshots from the isolated-application run (`cargo xtask smoke02`):
-[Tiger Processes](docs/images/processes-userspace.png),
-[Tiger Settings after a real click changed the accent](docs/images/settings-userspace.png),
-[Tiger About](docs/images/about-userspace.png),
-[crash notification](docs/images/notification.png),
-[Notes reopened after reboot](docs/images/persisted-notes.png). The older
-[userspace IPC](docs/images/processes.png) image is from the first userspace milestone.*
-
-*An independently compiled external app, captured by `cargo xtask native --run`:
-[Native Gallery](docs/images/native-gallery.png).*
-
-*A real TigerMC scene from the 0.4 game extension, captured from QEMU after
-emulated keyboard input: [TigerMC native scene](docs/images/tigermc-native.png).*
-
-> **Current state (summary only).** Six desktop applications run as isolated
-> Ring 3 ELF processes over a bounded window protocol; the compositor, VFS and
-> drivers remain kernel code, so this is a monolithic kernel with isolated
-> applications, not a microkernel. Native threads, static TLS and C programs
-> work within their documented limits; Rust `std`, dynamic linking and Linux
-> binaries do not. Tiger Browser is the project's own small HTML/CSS engine;
-> Firefox/Chromium-class ports are blocked. Multicore Ring 3 scheduling is
-> guest-verified only for the named `smp-test`, page-allocation and teardown
-> workloads; ordinary applications remain pinned to CPU 0 while the SMP
-> corruption investigation is open. Current functional validation is QEMU TCG
-> only; performance documents state their own configuration qualifiers. No
-> physical-hardware, acceleration or crash-consistency claim is made.
->
-> **For the authoritative capability matrix, evidence qualifiers and known
-> failures, use [STATUS.md](docs/STATUS.md) and [VALIDATION.md](docs/VALIDATION.md),
-> not this summary.**
-
-## What is in the box
-
-| Area | What exists |
-| --- | --- |
-| Boot | Limine v12 (base revision 6) handoff, higher-half kernel, validated boot info |
-| CPU | GDT/TSS with IST stacks, IDT with 256 assembly stubs, exception diagnostics with backtraces |
-| Memory | bitmap frame allocator, own page tables (W^X, guard pages, write-combined framebuffer), growable heap |
-| Time | PIT tick (1 kHz), uptime, RTC wall clock, local-APIC virtual wire for legacy IRQs |
-| Input | PS/2 keyboard (scancode set 1, modifiers, repeat) and mouse (IntelliMouse wheel) |
-| Graphics | integer-only 2-D renderer: back buffer, damage tracking, anti-aliased shapes, shadows, alpha, bitmap fonts |
-| Desktop | wallpaper, taskbar with labelled uptime/UTC clock, launcher, shortcuts, cursor, window manager |
-| Apps | Tiger Terminal, Files, Notes, Settings, About, Processes, each a Ring 3 ELF built on the shared TigerUI toolkit; kernel-hosted compatibility build behind `--legacy`; independently compiled `native-gallery` demo through `cargo xtask native`; optional launcher-driven TigerMC component |
-| Processes | Ring 3, private page tables, ELF64 loader with PT_TLS, int80 ABI v1 (current minor 19; see [ABI.md](docs/ABI.md)), up to 16 threads per process and 160 tasks, futexes, per-process capabilities, `/home`+`/tmp`-only write policy, 4-tick preemption, sleep/wait, fault containment, x87/XMM context, monotonic-microsecond/memory diagnostics and the `tiger-game` window/input/timing layer |
-| Storage | persistent `/home` (copy-on-write v2, up to 1 GiB, ranged I/O, rename, truncate, sync) on a separate virtio-blk disk; RAM initramfs root and `/tmp`, generated read-only `/sys` |
-| Power | ACPI S5 shutdown, 8042/triple-fault reboot |
-| Tooling | `cargo xtask` builds the image, runs QEMU, runs automated end-to-end tests, and packages external apps/assets (including the optional TigerMC component) |
-
-## Quick start
-
-Prerequisites: a Rust toolchain installed with [rustup](https://rustup.rs) (the pinned
-toolchain file adds the `x86_64-unknown-none` target automatically), [QEMU](https://www.qemu.org)
-with its UEFI firmware (the Windows installer bundles it; on Debian/Ubuntu install
-`qemu-system-x86 ovmf`), and `curl` (used once to download the pinned Limine release).
+- A Rust toolchain installed with [rustup](https://rustup.rs) (the repository
+  pins the stable channel and the `x86_64-unknown-none` target).
+- [QEMU](https://www.qemu.org) with UEFI firmware. On Debian/Ubuntu install
+  `qemu-system-x86` and `ovmf`; on Windows the QEMU installer includes OVMF.
+- `curl` for the pinned Limine download.
 
 ```bash
-cargo xtask doctor      # check that everything needed is installed
-cargo xtask run         # build, create the disk image, boot it in a QEMU window
+cargo xtask doctor      # report missing host tools
+cargo xtask run         # build, create build/data.img, boot in QEMU
 ```
 
-The mouse needs no capture: `cargo xtask run` gives the guest QEMU's absolute pointer
-(`vmmouse`), so the TigerOS pointer sits exactly under the host cursor and leaves the
-window only when the host cursor does. If the guest does not find that device (a
-different QEMU command line, or real hardware) it falls back to the relative PS/2
-mouse, which QEMU only delivers while it holds a grab: click in the window to capture it
-and release with **Ctrl+Alt+G**. `cargo xtask run --rel-pointer` forces the relative mouse.
+`run` uses QEMU's absolute pointer by default. Use `--rel-pointer` for the
+relative PS/2 path, or `--serial-stdio` to put the kernel log in the terminal.
+The root filesystem and `/tmp` are in the initramfs; `/home` lives on a separate
+writable disk and survives rebuilds and reboots. `cargo xtask clean` preserves
+that disk. Never delete `build/data.img` unless you want to lose the files in
+the guest.
 
-The optional TigerMC build needs the supplied `TigerMC/` source and resources, Rust
-1.99.1 (the validated compiler), and Python with Pillow. It is not required for the
-normal OS image; see [docs/NATIVE_APPS.md](docs/NATIVE_APPS.md).
+Code is installed from a signed package, and its compiler comes from the
+separate signed **TigerDev** package. A plain `run` image carries neither. Build
+them, then boot an image that offers both to Apps and install them there (or
+with `install` in the Terminal):
 
-Inside TigerOS: the **Meta (Windows) key** or the **TigerOS** taskbar button opens the
-launcher, **Alt+Tab** switches windows, **Ctrl+Alt+T** opens a terminal. All shortcuts are
-listed in `/home/tiger/Documents/shortcuts.txt` inside the running system.
+```bash
+cargo xtask tigerdev
+cargo xtask run --package build/tigerdev/tigercode-1.0.0.tapp \
+                --package build/tigerdev/tigerdev-1.0.0.tapp
+```
 
-### All commands
+## What works
 
-| Command | Purpose |
-| --- | --- |
-| `cargo xtask doctor` | report which host tools were found |
-| `cargo xtask build [--release]` | build the kernel ELF for `x86_64-unknown-none` |
-| `cargo xtask users [--release]` | build the standalone userspace executables |
-| `cargo xtask native --path dir [--name name] [--assets dir] [--run]` | build an external Cargo app, package it and optional read-only resources, and optionally boot and verify it |
-| `cargo xtask tigermc [--run] [--tcg] [--mem MiB] [--existing-image path]` | build the optional native TigerMC component and image, or validate a built image |
-| `cargo xtask data-image [--data-image path]` | create a blank writable data image only if absent |
-| `cargo xtask image [--release]` | build the bootable GPT/FAT32 disk image `build/tigeros-<profile>.img` |
-| `cargo xtask run [--release] [--headless] [--mem MiB] [--tcg] [--serial-stdio]` | boot the image in QEMU |
-| `cargo xtask smoke [--release] [--tcg] [--mem MiB] [--reboot] [--fault pagefault\|stack-overflow\|oom]` | automated end-to-end test (below) |
-| `cargo xtask interactions [--tcg]` | cross-window drag/drop, clipboard, tooltip and sorting interaction suite (two boots) |
-| `cargo xtask shots [--tcg] [--mem N]` | boots, opens every application, launcher, menu, tooltip and a notification, and saves screenshots (no assertions; see [Liquid Glass](docs/LIQUID_GLASS.md)) |
-| `cargo xtask ux [--tcg] [--mem N]` | desktop usability acceptance: Terminal programs and interactive input, Notes editing and data safety, Files operations, window snapping/Alt+Tab/Super shortcuts, failure feedback, input stress, persistence across a power cycle (two boots); also records launch and frame timings |
-| `cargo xtask gui-fault [--tcg]` | GUI attach-failure, handle-destroy and window-stress suite on a fault-injection kernel |
-| `cargo xtask test` | host-side unit tests of all portable crates and the tooling |
-| `cargo xtask fetch` | download and verify the pinned Limine bootloader |
-| `cargo xtask prune [--apply] [--build-caches]` | show or remove old validation artifacts (and optionally Cargo incremental caches) |
-| `cargo xtask clean` | remove generated build output and `target/` (preserves writable disks) |
+- **Desktop:** launcher and system search, dock, notifications, window focus,
+  drag, resize, snapping, minimise/maximise, Alt+Tab, clipboard, cross-window
+  file drag and drop, and a liquid-glass compositor.
+- **Files:** browsing, tabs, multi-select, rename, copy/cut/paste, Trash and
+  restore, archive listing/extraction/creation, properties and file
+  associations.
+- **Everyday apps:** Terminal, Notes, Calculator, Help, Code (installable
+  package, with the TigerDev compiler package), System Information, Processes,
+  Settings, Files, Apps, Browser, TigerSheet, Image Viewer and PDF Reader. PDF and JPEG support is real parsing and decoding, not
+  a placeholder. TigerSheet evaluates formulas and saves CSV.
+- **Packages:** signed `.tapp` install, upgrade and uninstall; dependency
+  metadata, publisher keys, disk-space checks and a graphical Apps window.
+- **Browser:** the project's own HTML/CSS engine with a bounded JavaScript/Web
+  API layer, tabs, cookies, HTTPS and PNG images. It is not Firefox or Chromium.
+- **Windows compatibility:** TigerWin runs a tested subset of Win32 PE programs,
+  including GUI fixtures and per-thread TEB/TLS. It is not a general Windows
+  runtime.
+- **Settings:** accent colour, wallpaper, clock format, pointer speed, glass
+  tier, reduced motion and desktop icons apply live and persist.
+- **Validation:** host unit tests, boot-time self-tests, and QEMU workflows that
+  drive the real framebuffer and emulated input. See
+  [VALIDATION.md](docs/VALIDATION.md).
 
-Environment overrides: `QEMU_SYSTEM_X86_64` (emulator path), `TIGEROS_OVMF_CODE` and
-`TIGEROS_OVMF_VARS` (UEFI firmware images), and `TIGEROS_RETAIN_GIB` (the prune
-artifact budget, default 4 GiB). Acceleration (WHPX/KVM/HVF) is requested
-automatically with software emulation (`--tcg`) as the fallback.
+More screenshots from the current build: [Files](docs/images/tigeros-3.1.0-files.png),
+[Settings](docs/images/tigeros-3.1.0-settings.png), and the
+[clean desktop](docs/images/tigeros-3.1.0-clean-desktop.png).
 
-The serial console (kernel log) is written to `build/serial.log`, or to the terminal with
-`--serial-stdio`. Inside TigerOS the same log is available through `dmesg` and `/sys/kmsg`.
+## Build and test
 
-`run` creates `build/data.img` on first use and preserves it across later builds and
-`xtask clean`. Use `--data-image path` for another persistent volume. The boot image
-`build/tigeros-<profile>.img` is separate and may be rebuilt freely. Documents and
-settings under `/home/tiger` persist; `/tmp` and the initramfs root are volatile.
-Never replace a data image whose contents you want to keep.
+```bash
+cargo xtask build                 # kernel ELF
+cargo xtask test                  # host tests for portable crates and tooling
+cargo xtask smoke --tcg           # end-to-end QEMU smoke test
+cargo xtask ux --tcg --mem 1024   # desktop usability workflow
+cargo xtask browser --tcg --mem 1024
+cargo xtask bootlimit --tcg       # 128 MiB boot budget
+cargo xtask prune                 # dry-run cleanup of generated evidence
+```
 
-### Validation artifact retention
+Use `cargo xtask --help` for the full command list. QEMU evidence is written
+under `build/validation/`; serial logs and screenshots are retained there.
+Acceleration is requested automatically, with `--tcg` as the explicit software
+fallback. The current test environment is QEMU/TCG on Windows; physical hardware
+and accelerated runs are not verified.
 
-Every QEMU run creates a private data disk and raw capture files under
-`build/validation/<configuration>[-runN]/`. These are generated, ignored by Git,
-and can consume tens of gigabytes. The cleanup command is safe by default:
+## Limits
+
+- The system runs on QEMU/OVMF. There is no physical-hardware, GPU or HiDPI
+  support, and most validation is TCG only.
+- There is one user session. File ownership, multi-user permissions and a
+  production update channel are not implemented.
+- The graphical installer writes only to a blank SATA disk and is tested on
+  disposable QEMU disks. Recovery, custom partitioning and physical-hardware
+  installation are not supported.
+- PDF support is a bounded reader: no encryption, forms, JavaScript, patterns,
+  transparency groups, page rotation or arbitrary embedded fonts. JPEG is
+  baseline sequential only.
+- The browser has no WebSocket, IndexedDB, service workers, media playback,
+  WebGL or full CORS isolation.
+- TigerWin does not provide a CRT, general Win32 API, process creation or
+  arbitrary Windows application support.
+- Music/video playback, a screenshot utility, removable-media hot-plug and full
+  accessibility settings are still missing. No placeholder UI is shipped for
+  them.
+
+## Layout
 
 ```text
-cargo xtask prune          # dry-run plan; no deletions
-cargo xtask prune --apply  # remove the displayed disposable files
-```
-
-`prune` only scans direct recognized run directories beneath
-`build/validation`. For each configuration it leaves the newest successful run
-and the newest failed (or interrupted) run intact, then a global 4 GiB budget
-compacts the oldest remaining test disks and raw captures. Older runs lose only
-disposable `data*.img` files and raw `screenshots/*.ppm` captures; `results.txt`,
-serial logs and PNG evidence remain. A run containing a `.prune-pin` file is
-never touched. Smoke and native test runs perform the same bounded cleanup
-automatically after writing their evidence, so repeated suites cannot grow
-`build/` without limit. The command refuses to run while a QEMU process or the
-`.validation-running` harness lock is present, and it rejects
-symlinked/junctioned directories or files instead of following them outside the
-run. `--build-caches` also reclaims Cargo incremental caches, which are
-regenerable but make the next build slower. This is a local retention policy,
-not a replacement for backing up evidence you want to keep indefinitely.
-
-Inside Tiger Terminal, try `ps`, `run /bin/worker-a.elf`, `open processes`,
-`send PID Hello` and `kill PID`. Native runtime examples and the versioned syscall
-contract are documented in [docs/ABI.md](docs/ABI.md).
-
-The disk image is a standard UEFI-bootable GPT disk, so it can also be written to a USB
-stick — but TigerOS has only been run in QEMU (see [docs/STATUS.md](docs/STATUS.md)).
-
-## Testing
-
-TigerOS is tested at three levels; none of them is simulated:
-
-1. **Host unit tests** (`cargo xtask test`) - portable crate tests:
-   graphics primitives and blending, PS/2 decoding, the VFS and tar format, text editing,
-   command parsing, ACPI parsing, GPT/FAT image construction, ELF validation,
-   persistent filesystem recovery/error handling, undo/redo and wait queues.
-2. **Boot-time self-tests** — every boot, before the desktop starts, the kernel checks its
-   exception handling, frame allocator, page mapper, W^X protections, stack guard pages,
-   heap (including growth and leak detection) and timer. Standalone ELF tests then
-   check syscall pointers, read/write/free, wait/sleep, timer fairness, x87/XMM state,
-   and contained userspace faults. Kernel setup failures halt; failed userspace
-   assertions cause a nonzero process exit and fail the integration gate.
-3. **End-to-end smoke test** (`cargo xtask smoke`) — boots the real image in QEMU/OVMF,
-   injects keyboard and mouse input through the *emulated PS/2 hardware* over QMP, and
-   verifies the result from the kernel's serial log and from screenshots: typing into the
-   terminal, opening the launcher, dragging, resizing, minimising, maximising and closing
-   windows, saving files from Notes, changing the theme in Settings, ACPI power-off, and
-   process launch/stdin/IPC/termination, Notes undo/redo and exact document contents
-   after shutdown and a second complete QEMU boot on the same data disk, plus
-   (with `--fault`) that deliberate kernel page faults, stack overflows and memory exhaustion produce
-   the right diagnostics and fatal-error screen. Screenshots land in `build/screenshots/`.
-
-A fourth, focused layer exercises the graphical failure paths: `cargo xtask
-gui-fault` boots a kernel built with the test-only `fault-test-gui-attach`
-feature, refuses the next native window attachment, and checks from guest state
-that the surface, handle, focus target, taskbar entry and quotas are released —
-including handle destroys that do not end the process, create/destroy churn, the
-destroyed-handle ring's overflow fallback and a client killed during IPC.
-
-The external-app layer, `cargo xtask native --run`, builds a package outside the
-workspace, boots it with QEMU, verifies its serial markers and captures a real
-screenshot. It is a deployment test, not a test that Rust `std` or arbitrary
-desktop libraries run on TigerOS.
-
-The game layer, `cargo xtask tigermc --run`, builds the real `horizon-core`
-freestanding port and viewer, packages exported world/texture data, boots twice,
-injects keyboard/pointer input, verifies the frame changes, checks process reaping
-and the launcher, and reloads viewer state after a complete VM restart. It also
-exercises asset errors, arena reclamation and large allocations. This is a
-**partial** native component, not the complete gameplay client.
-
-## Repository layout
-
-```
-kernel/            the kernel binary (no_std, x86_64-unknown-none)
-  src/arch/        GDT, IDT, PIC, PIT, RTC, APIC, serial, entry stubs
-  src/boot/        Limine protocol bindings and boot-info validation
-  src/memory/      frames, paging, heap, self-tests
-  src/process.rs   scheduler, lifecycle, syscalls and IPC
-  src/drivers/     PS/2, framebuffer
-  src/wm/          window manager
-  src/desktop/     taskbar, launcher, shortcuts, settings, compositor
-  src/apps/        terminal, files, notes, settings, about
-  src/ui/          theme, widgets, icons, cursors, wallpapers
-crates/
-  tiger-gfx/       2-D renderer and fonts      (host-tested)
-  tiger-input/     PS/2 and keymap decoding    (host-tested)
-  tiger-vfs/       VFS, RAM fs, tar            (host-tested)
-  tiger-util/      bitmap, text buffer, ACPI parsing, ...  (host-tested)
-  tiger-elf/       bounded static ELF64 validator (host-tested)
-  tiger-rt/        no_std userspace ABI wrappers and runtime
-  tiger-game/      no_std game window/input/time/asset services
-userspace/         standalone Rust programs and isolation probes
-examples/          external applications built outside the workspace
-  tigermc-native/  Horizon core integration and native CPU scene viewer
-tools/             host exporter and asset packaging
-ports/             preserved Horizon core port manifest/patch
-extask/             build, image, QEMU and test automation
-assets/            fonts (OFL) and the initramfs contents
-boot/limine.conf   bootloader configuration
-docs/              architecture, status, roadmap
-tests/             how the test layers fit together
+kernel/       kernel, drivers, compositor, desktop and built-in windows
+crates/       portable renderer, input, VFS, ELF, package, UI and runtime crates
+userspace/    standalone Ring 3 programs
+examples/     external application builds
+packages/     signed package repository metadata
+xtask/        build, image, QEMU and validation automation
+docs/         architecture, status, SDK and feature documents
+assets/       fonts and initramfs resources
 ```
 
 ## Documentation
 
-**Start with the [TigerOS documentation map](docs/README.md).** It has reader
-paths by audience, a task-to-document index, the canonical status vocabulary,
-safe-clean guidance, and browser/Mozilla and TigerMC claim ownership.
-
-Current status is [STATUS.md](docs/STATUS.md); executed evidence is
-[VALIDATION.md](docs/VALIDATION.md). The current ABI version and feature bits
-are defined in [ABI.md](docs/ABI.md) (ABI 1.19), not inferred from prose.
-
-| Audience | Start here |
-| --- | --- |
-| New contributor | [Quick start](#quick-start) → [ARCHITECTURE.md](docs/ARCHITECTURE.md) → [STATUS.md](docs/STATUS.md) → [VALIDATION.md](docs/VALIDATION.md) |
-| Kernel and security | [ARCHITECTURE.md](docs/ARCHITECTURE.md), [SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md), [SECURITY_PHASE33.md](docs/SECURITY_PHASE33.md) |
-| Native apps and SDK | [SDK.md](docs/SDK.md), [ABI.md](docs/ABI.md), [APPS.md](docs/APPS.md), [NATIVE_APPS.md](docs/NATIVE_APPS.md) |
-| Desktop | [DESKTOP.md](docs/DESKTOP.md), [GUI.md](docs/GUI.md), [LIQUID_GLASS.md](docs/LIQUID_GLASS.md) |
-| Storage and boot | [STORAGE.md](docs/STORAGE.md), [BOOT_MEMORY.md](docs/BOOT_MEMORY.md) |
-| Browser and Mozilla | [BROWSER.md](docs/BROWSER.md), [BROWSER_COMPATIBILITY.md](docs/BROWSER_COMPATIBILITY.md), [BROWSER_PORT.md](docs/BROWSER_PORT.md), [FIREFOX_PORT.md](docs/FIREFOX_PORT.md) |
-| TigerMC | [TIGERMC_SOURCE.md](docs/TIGERMC_SOURCE.md), [TIGERMC_COMPATIBILITY.md](docs/TIGERMC_COMPATIBILITY.md), [TIGERMC_PERFORMANCE.md](docs/TIGERMC_PERFORMANCE.md) |
-| Future work | [ROADMAP.md](docs/ROADMAP.md) |
+Start with the [documentation map](docs/README.md). The core references are
+[STATUS.md](docs/STATUS.md), [VALIDATION.md](docs/VALIDATION.md),
+[ARCHITECTURE.md](docs/ARCHITECTURE.md), [ABI.md](docs/ABI.md),
+[SDK.md](docs/SDK.md), [DESKTOP.md](docs/DESKTOP.md) and
+[TIGERWIN.md](docs/TIGERWIN.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Bundled fonts (Inter, JetBrains Mono) are under the SIL Open
-Font License; their licence texts are in `assets/fonts/`. Limine is BSD-2-Clause.
+MIT. Bundled fonts are under the SIL Open Font License; Limine is BSD-2-Clause.
+See [LICENSE](LICENSE) and the licence files next to the bundled assets.

@@ -50,7 +50,7 @@ cd ../notes-viewer && cargo test --lib --target <your host triple>   # the logic
 | `multiwindow` | several windows with separate state; closing one keeps the others; exit when the last closes | `cargo xtask sdk` |
 | `prefs` | preferences saved in `/home/tiger/AppData/<id>/settings.conf`, restored on the next start and after a reboot | `cargo xtask sdk` |
 
-On a running TigerOS, put the `.tapp` under `/home/tiger`, open it in Tiger Files (or use the Terminal) and launch it:
+On a running TigerOS, put the `.tapp` under `/home/tiger`, open it in Files (or use the Terminal) and launch it:
 
 ```text
 install /home/tiger/notes-viewer-0.1.0.tapp
@@ -61,8 +61,9 @@ uninstall notes-viewer          # --purge also removes /home/tiger/AppData/<id>
 
 `app-validate` runs the installer's own checks on a package **without installing it** and says what is wrong and what
 to do about it: not a package, truncated or damaged, too large, bad manifest, unsafe path, executable that cannot run,
-needs a newer interface, asks for a privilege, damaged icon. A valid package is intact and well formed; it does not
-prove who made it (packages are unsigned).
+needs a newer interface, asks for a privilege, damaged icon. A valid package is intact and well formed. Publisher
+trust is separate: the installer refuses unsigned or wrongly signed packages, and `app-validate --trust <keys>`
+reports the verifying publisher.
 
 ## The interface your program can rely on
 
@@ -93,8 +94,8 @@ charge of the window and the loop:
 | `progress::Progress` | a bar that shows only what you report (`set(done)`), or an honest "Working..." for work whose size is unknown. |
 | `ui::widgets`, `ui::theme` | buttons, scrollbars, palette and fonts shared with the system applications. |
 
-The viewer template is the shortest complete example of the picker; `Tiger Notes` (Ctrl+Shift+O, Ctrl+Shift+S) uses the
-same `PickerModal`, and `Tiger Processes` uses `TabBar` and `Progress`.
+The viewer template is the shortest complete example of the picker; Notes (Ctrl+Shift+O, Ctrl+Shift+S) uses the
+same `PickerModal`, and Processes uses `TabBar` and `Progress`.
 
 ## Debugging workflow
 
@@ -108,7 +109,7 @@ same `PickerModal`, and `Tiger Processes` uses `TabBar` and `Progress`.
 
 ## Limits and honest status
 
-* No on-device compiler, no package signatures or publisher verification, no per-app permissions.
+* No on-device compiler and no per-app permissions. `.tapp` packages are signed with ECDSA P-256 and checked against the trusted-publisher keys; see [PACKAGE_TRUST.md](PACKAGE_TRUST.md).
 * Packages: 24 MiB, 128 files, 16 MiB per file. The installer checks free space before writing; a refusal leaves the
   installed version running (guest-verified on a nearly full disposable disk: `cargo xtask diskfull`).
 * The picker lists up to 2000 entries per folder and the viewer template loads files up to 256 KiB.

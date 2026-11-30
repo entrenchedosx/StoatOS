@@ -1,4 +1,4 @@
-# TigerOS 3.1 — Phase 8 Security Audit
+# TigerOS 3.1.0 — Phase 8 Security Audit
 
 **Status:** active audit, not a claim of completeness. The unexplained SMP
 corruption is **not** closed: a concrete teardown race and a separate TLB
@@ -1874,9 +1874,10 @@ checks, denials=all**. Final focused gates are `lint`, host tests, `ctest`
 67/67 on the maximum-CPU model, and `firefox-foundation` 25/25.
 
 Remaining high-priority gaps are ASLR/KASLR, compiler stack canaries and RELRO,
-package signatures, Secure Boot/measured boot, a syscall allowlist, a shared
-tree byte quota, and complete TIG-SEC-002 cross-CPU revocation coverage. The
-unfinished NSS certificate/TLS work is **not** claimed as a Phase 33 result.
+Secure Boot/measured boot, a syscall allowlist, a shared tree byte quota, and
+complete TIG-SEC-002 cross-CPU revocation coverage. Publisher package
+signatures were added after this phase; see [PACKAGE_TRUST.md](PACKAGE_TRUST.md).
+The unfinished NSS certificate/TLS work is **not** claimed as a Phase 33 result.
 
 ### TIG-SEC-051 — restricted processes could resolve names without network authority
 

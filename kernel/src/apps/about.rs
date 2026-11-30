@@ -117,7 +117,7 @@ fn release_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|line| Some(line.strip_prefix(key)?.strip_prefix('=')?.trim_matches('"')))
 }
 
-/// Splits `TigerOS 0.2.0 (abc1234 (clean)) x86_64, built with rustc ...` into
+/// Splits `TigerOS 3.1.0 (abc1234 (clean)) x86_64, built with rustc ...` into
 /// the revision text and the toolchain description.
 fn build_parts(line: &str) -> (&str, &str) {
     let toolchain = line.split_once("built with ").map_or("unknown", |(_, tool)| tool.trim());
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn build_line_is_split_into_revision_and_toolchain() {
-        let line = "TigerOS 0.2.0 (abc1234 (clean)) x86_64, built with rustc 1.99.0 (deadbeef 2026-01-01)";
+        let line = "TigerOS 3.1.0 (abc1234 (clean)) x86_64, built with rustc 1.99.0 (deadbeef 2026-01-01)";
         assert_eq!(build_parts(line), ("abc1234 (clean)", "rustc 1.99.0 (deadbeef 2026-01-01)"));
         assert_eq!(build_parts("nonsense"), ("unknown", "unknown"));
     }

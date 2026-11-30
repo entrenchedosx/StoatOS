@@ -1,6 +1,6 @@
 # TigerOS general-purpose OS capability matrix
 
-TigerOS 3.1 is an independent x86-64 operating system, not a Firefox appliance.
+TigerOS 3.1.0 is an independent x86-64 operating system, not a Firefox appliance.
 This document is the durable capability and evidence record. It distinguishes
 what has actually run from what is only designed, and it keeps the QEMU-based
 evidence separate from physical-hardware claims.

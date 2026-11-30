@@ -1,14 +1,17 @@
 # Native userspace applications
 
-All six desktop applications are separately linked Rust ELF64 executables:
+The product desktop applications are separately linked Rust ELF64 executables:
 `/bin/tiger-terminal.elf`, `tiger-files`, `tiger-notes`, `tiger-settings`,
-`tiger-about` and `tiger-processes`. The desktop launcher starts each as a
-separate Ring 3 process with only the capabilities listed in [ABI.md](ABI.md).
-Terminal, Files, Notes, Settings and About share their rendering and logic with
-the kernel compatibility implementations (the `legacy-desktop` build) through Rust
-path modules in `crates/tiger-client-apps/src/apps/mod.rs`, so there is one
-implementation of each. Tiger Processes exists only as a userspace application;
-the compatibility build keeps its older kernel-hosted version.
+`tiger-about`, `tiger-processes`, `tiger-browser`, `tiger-installer`,
+`tiger-calculator`, `tiger-help`, `tiger-code` and `tiger-image`. TigerSheet is
+an alternate Notes mode (`sheet:`) and PDF Reader is an alternate Image Viewer
+mode (`pdf:`), so each pair shares one executable without merging processes.
+The desktop launcher starts each as a separate Ring 3 process with only the
+capabilities listed in [ABI.md](ABI.md). Terminal, Files, Notes, Settings and
+About share their rendering and logic with the kernel compatibility
+implementations (the `legacy-desktop` build) through Rust path modules in
+`crates/tiger-client-apps/src/apps/mod.rs`, so there is one implementation of
+each.
 
 `tiger-client-apps` supplies the application event loop and service facade;
 `tiger-ui` supplies private ARGB surfaces, widgets, typography and window IPC;
@@ -61,7 +64,7 @@ implemented: pointer shapes are chosen by the shell.
 About displays only what `/sys` reports (version, build profile and target, boot,
 CPU, memory, heap, display, uptime, storage) and does not call into the kernel.
 
-Tiger Processes is built from TigerUI controls. It lists every process with PID,
+Processes is built from TigerUI controls. It lists every process with PID,
 name, scheduler state in words, parent, private memory and context switches,
 refreshed every 500 ms; the selection follows the process rather than the row.
 Delete or the End Process button ends the selected process; Ctrl+R or the Start

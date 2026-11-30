@@ -17,6 +17,25 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## 3.1.0 polish pass (30 November 2026)
+
+QEMU 11.1/OVMF, TCG, Windows 11. Version metadata was aligned to 3.1.0 and the
+documentation was cleaned up; neither changed runtime behaviour. These runs
+confirm the current tree.
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask test` | All host suites passed, **0 failed**; xtask 45, dispatch guard 7 |
+| `cargo xtask smoke --tcg --mem 512` | **97 checks, 0 failed** over two boots, including Notes persistence (`build/polish-smoke.log`) |
+| `cargo xtask bootlimit --tcg` | **7/7**; product module **2,795 KiB**, damaged-member image 2,796 KiB, padded limit 2,856 KiB (`build/polish-bootlimit.log`) |
+| `cargo xtask image` | initramfs **2,795 KiB**, boot payload **5,939 KiB**, image 66 MiB (`build/polish-image.log`) |
+| `python build/check_docs.py` | 86 Markdown files, **0 broken links** |
+
+The legacy smoke image now uses the product program set; its previous full
+probe set was 2,985 KiB and exceeded the 2,856 KiB boot budget before QEMU
+started. The launcher-PID parser and the `about` completion expectation were
+fixed in the same pass, which is why this run reports 97 checks instead of 94.
+
 ## Tiger Browser ES modules (28 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11, 1024 MiB guest, 128 MiB writable data disk,

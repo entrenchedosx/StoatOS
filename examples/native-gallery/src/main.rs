@@ -1,4 +1,4 @@
-//! An independently built TigerOS 0.4 application.
+//! An independently built TigerOS 3.1 application.
 //!
 //! It is deliberately outside `userspace/` and links only through the public
 //! `tiger-rt`/`tiger-ui` crates. The demo performs a persistent filesystem
@@ -52,7 +52,7 @@ fn paint(window: &mut Window) {
     canvas.fill_rounded_rect(Rect::new(76, 78, 100, 100), 14, Color::rgb(30, 34, 42));
     canvas.fill_rounded_rect(Rect::new(96, 98, 60, 60), 10, Color::rgb(232, 166, 54));
     canvas.draw_text(&INTER_SEMIBOLD_20, Point::new(224, 62), "Native Gallery", Color::WHITE);
-    canvas.draw_text(&INTER_REGULAR_13, Point::new(224, 96), "Independently compiled for TigerOS 0.4", Color::rgb(198, 204, 216));
+    canvas.draw_text(&INTER_REGULAR_13, Point::new(224, 96), "Independently compiled for TigerOS 3.1", Color::rgb(198, 204, 216));
     canvas.draw_text(&INTER_REGULAR_13, Point::new(224, 126), "shared-memory surface + persistent /home", Color::rgb(150, 158, 174));
     for (index, color) in [Color::rgb(232, 166, 54), Color::rgb(94, 160, 210), Color::rgb(214, 105, 96)].into_iter().enumerate() {
         canvas.fill_rounded_rect(Rect::new(224 + index as i32 * 112, 172, 96, 18), 9, color);

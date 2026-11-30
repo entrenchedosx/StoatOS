@@ -1,4 +1,4 @@
-//! Compatibility-desktop placeholder for Tiger Code.
+//! Compatibility-desktop page for Tiger Code.
 //!
 //! The real editor is `crates/tiger-client-apps/src/apps/tiger_code.rs`, which
 //! runs as a separate Ring 3 ELF (`/bin/tiger-code.elf`). The legacy desktop

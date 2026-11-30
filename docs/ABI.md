@@ -214,9 +214,9 @@ queued text and publishes it through GUI_TEXT. The terminal's `send PID TEXT`
 command provides a convenient way to exercise this route.
 
 `GUI_TEXT` (syscall 11) is the original, minimal graphical operation: it copies
-text into a kernel-owned, per-process status record that Tiger Processes shows
+text into a kernel-owned, per-process status record that Processes shows
 (through PROCESS_MESSAGES). Real windows use the surface protocol of syscalls
-16-23, 39 and 43-45, documented in [GUI.md](GUI.md); all six desktop applications use it.
+16-23, 39 and 43-45, documented in [GUI.md](GUI.md); the product desktop applications use it.
 The application owns its scheduling, layout and pixels; the kernel owns the
 compositor, focus and input dispatch. Pixels travel either by bounded copy
 (`WINDOW_PRESENT`) or through shared buffers (`SURFACE_*`, the default).
@@ -226,7 +226,7 @@ compositor, focus and input dispatch. Pixels travel either by bounded copy
 The file system calls (READ_FILE, WRITE_FILE, REMOVE, SPAWN, READ_DIR, STAT, MKDIR,
 READ_AT, WRITE_AT, TRUNCATE, RENAME, SYNC) are validated at the call and then
 executed by a kernel worker thread: the caller sleeps until the result arrives
-(shown as `FsWait` in Tiger Processes) while every other task keeps running. A
+(shown as `FsWait` in Processes) while every other task keeps running. A
 process that is killed while its request is queued is not answered. The ABI is
 unchanged: results and error codes are the same as when the calls ran inside the
 trap.
@@ -969,7 +969,7 @@ native probes for the clock and memory extensions. None of these Rust interfaces
 | `/bin/gui-flood.elf` | A client that stops reading events while input keeps arriving: bounded queue, overflow event, newest events kept |
 | `/bin/exhaust-test.elf` | Memory window, process table and surface budget driven to their limits, then recovery with no leaked frames |
 | `/bin/platform-demo.elf` | Two four-thread waves: TLS isolation, timer preemption, mutex/condvar, atomic, timed futex, join and stack/TLS slot reuse, plus a `/home` round trip; game-extension probes additionally exercise four queued mutex waiters, microsecond clock samples, empty-arena reclamation/reuse, 4-MiB page allocations and hostile memory-query pointers |
-| `/bin/tiger-terminal.elf`, `tiger-files`, `tiger-notes`, `tiger-settings`, `tiger-about`, `tiger-processes` | The six desktop applications, started by the desktop launcher with their capabilities |
+| `/bin/tiger-terminal.elf`, `tiger-files`, `tiger-notes`, `tiger-settings`, `tiger-about`, `tiger-processes`, `tiger-browser`, `tiger-installer`, `tiger-calculator`, `tiger-help`, `tiger-code`, `tiger-image` | The product desktop applications, started by the launcher with their capabilities. TigerSheet and PDF Reader share the Notes and Image executables through launch modes. |
 
 `cargo xtask tigermc` additionally installs `/bin/tigermc.elf` and a selected
 `/share/tigermc` asset pack. The normal image has neither. The component runs as

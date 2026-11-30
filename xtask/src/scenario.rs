@@ -441,7 +441,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["tab"], 20)?;
     std::thread::sleep(Duration::from_millis(150));
     d.qmp.send_key(&["ret"], 20)?;
-    d.expect("terminal: Tab completes `ab` to `about`", mark, "terminal: exec: about ");
+    d.expect("terminal: Tab completes `ab` to `about`", mark, "terminal: exec: about");
 
     // ---- Files: create and delete a folder from the keyboard ----
     let mark = d.mark();
@@ -541,11 +541,26 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.type_line("run /bin/tiger-status.elf")?;
     d.expect("terminal launches an external Rust ELF", mark, "terminal: started PID ");
-    let launched = d
-        .guest
-        .log()
-        .get(mark..)
-        .and_then(|tail| tail.lines().find_map(|line| line.split("terminal: started PID ").nth(1)?.split(':').next()?.parse::<u32>().ok()))
+    let exec_mark = d.mark();
+    d.expect("launcher execs the requested program", exec_mark, "process: exec pid=");
+    // `run` starts c-execrun, which forks the requested program. Input belongs
+    // to the program, so target the PID it reports after exec rather than the
+    // launcher waiting on it.
+    let log = d.guest.log();
+    let launched = log
+        .lines()
+        .rev()
+        .filter(|line| line.contains("process: exec pid=") && line.contains("image=tiger-status"))
+        .find_map(|line| {
+            let start = "process: exec pid=".len() + line.find("process: exec pid=")?;
+            line[start..].split_whitespace().next()?.parse::<u32>().ok()
+        })
+        .or_else(|| {
+            log.get(mark..)
+                .unwrap_or("")
+                .lines()
+                .find_map(|line| line.split("terminal: started PID ").nth(1)?.split_whitespace().next()?.parse::<u32>().ok())
+        })
         .ok_or("launched native application PID missing from log")?;
     let mark = d.mark();
     d.type_line(&format!("send {launched} Hello from Terminal"))?;

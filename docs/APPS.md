@@ -18,7 +18,7 @@ shows how to get them and install them in four steps.
   damaged, incomplete, not an executable, or asks for privileges is refused with the reason; nothing is changed.
 * **Launcher:** installed applications appear in the launcher beside the built-in ones. Type part of a name to search.
 * **Terminal:** `apps`, `install file.tapp [--update]`, `launch id`, `uninstall id [--purge]`.
-* **Uninstall in a window:** `open apps` (or launch *Tiger Apps* from the launcher) lists installed applications; click
+* **Uninstall in a window:** `open apps` (or launch *Apps* from the launcher) lists installed applications; click
   **Uninstall**, then **Confirm**. An application's saved data in `/home/tiger/AppData/<id>/` is kept unless you tick
   the box (or use `--purge`).
 
@@ -103,7 +103,7 @@ These are capabilities and installed applications cannot be granted any; a manif
 | Capability | Status |
 | --- | --- |
 | `.tapp` format, validation, install, upgrade, uninstall, recovery (`tiger-pkg`) | WORKING AND GUEST-VERIFIED (7 host tests incl. failure injection; `cargo xtask apps`) |
-| Install from Tiger Files, Terminal commands, Tiger Apps window | WORKING AND GUEST-VERIFIED |
+| Install from Files, Terminal commands, Apps window | WORKING AND GUEST-VERIFIED |
 | Installed apps in the launcher, launch from persistent storage, survive reboot | WORKING AND GUEST-VERIFIED |
 | `new-app`, `app-build`, `app-package`, `app-run` | WORKING AND GUEST-VERIFIED |
 | Package signatures (ECDSA P-256/SHA-256), trusted-publisher list, dependency metadata and resolution | WORKING; host tests include tampering, wrong key, missing signature, duplicate entries and dependency failures; `cargo xtask apps` exercises the refusals in a guest |

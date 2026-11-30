@@ -29,7 +29,13 @@ publisher trusted by the validation image; a deployment signs with its own
 publisher key. The private key is never part of an image, a package or this
 repository.
 
-Inside TigerOS:
+A plain product image carries neither package. Boot an image that stages them,
+then install from Apps or the Terminal:
+
+```bash
+cargo xtask run --package build/tigerdev/tigercode-1.0.0.tapp \
+                --package build/tigerdev/tigerdev-1.0.0.tapp
+```
 
 ```
 install /usr/share/packages/tigerdev-1.0.0.tapp
@@ -82,7 +88,7 @@ Tiger Code is installed by `tigercode` as
 Ring 3 process launched by the desktop with no extra capabilities. It reuses
 TigerOS's monospaced font, surface and event infrastructure. It is not a kernel
 app and cannot create windows or edit files on another process's behalf.
-Packaging it keeps the 298 KiB editor out of the 128 MiB product initramfs;
+Packaging it keeps the 249 KiB editor out of the 128 MiB product initramfs;
 `open code` reports that the package is required if it is not installed.
 
 | Action | Key |
@@ -147,8 +153,10 @@ build succeeded, so a failed build never launches a stale executable. Run
 shows the program's stdout/stderr and its real exit status.
 
 If TigerDev is not installed, a build reports `BUILD FAILED no-compiler` and
-does not pretend to compile. Reinstalling the package restores the loop; user
-sources are untouched by install, update and uninstall.
+does not pretend to compile. When the image staged a TigerDev package, the
+editor names the exact `install` command; otherwise it points at Apps.
+Reinstalling the package restores the loop; user sources are untouched by
+install, update and uninstall.
 
 ### TigerDbg
 

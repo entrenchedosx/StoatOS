@@ -1,5 +1,7 @@
 # TigerOS desktop readiness
 
+Current release: **3.1.0**.
+
 This is the working record for the everyday-desktop usability mission. It is a
 status document, not a feature catalogue: a row is only marked **VERIFIED** when
 a named QEMU gate exercises the real workflow and its result is retained.
@@ -40,7 +42,7 @@ TCG. Nothing in this document is a compatibility guarantee.
 | Processes / System Information | VERIFIED | See live processes, end a program, read kernel/memory/storage/network/device facts | `smoke02`, `ux`; no invented CPU percentage |
 | Calculator, Help, Code | FUNCTIONAL | Calculator arithmetic, in-system help, C editing/building/running through the installed developer tools | No dedicated final-tree guest gate for Calculator/Help; Code is not asserted by an editing gate |
 | TigerWin | PARTIAL | Double-click compatible `.exe` files and run the implemented Win32/PE subset | `TIGERWIN_COMPATIBILITY.md`, `c-tigerwin`; no CRT, process creation or general Win32 |
-| Installer | PARTIAL / BLOCKED | Inspect a target and produce a read-only plan | No destructive partitioning, ESP writer or boot-entry writer; that remains deliberately blocked |
+| Installer | PARTIAL | Write a complete Desktop or Security image to a blank SATA disk after two confirmations, verify every written sector and reboot the installed system | Tested only on disposable QEMU disks; no custom partitioning, recovery environment, update channel or physical-hardware validation |
 
 ## This pass: real PDF reading and JPEG images
 
@@ -113,8 +115,8 @@ and EXIF-rotated JPEGs are refused rather than mis-rendered. PDF images are
 limited to 4096 px per edge and 2,000,000 pixels; a page is limited to the same
 surface bounds.
 
-**Image budget:** the shared `tiger-image` ELF is **206,879 bytes packed**
-(`bin/tiger-image.elf.z`) and the product initramfs is **2796 KiB**, leaving
+**Image budget:** the shared `tiger-image` ELF is **206,881 bytes packed**
+(`bin/tiger-image.elf.z`) and the product initramfs is **2795 KiB**, leaving
 **60 KiB** below the unchanged **2856 KiB** budget; the UX image carrying the
 fixtures is **2838 KiB**. The final size was reached by keeping one runtime copy
 (no second PDF ELF), enabling lld identical-code folding and `opt-level = "z"`
@@ -454,7 +456,7 @@ Results on the final PDF/JPEG tree: `ux` **371 checks, 0 failed**
 (`build/pdf-bootlimit-final.log`): the 2855 KiB budget image boots at 128 MiB, an
 oversized image fails with a clear OOM panic and boots at 512 MiB, and a
 damaged compressed member still reaches the desktop. The product initramfs is
-**2796 KiB** and the UX image **2838 KiB** against the unchanged 2856 KiB
+**2795 KiB** and the UX image **2838 KiB** against the unchanged 2856 KiB
 budget, leaving **60 KiB** and **18 KiB** of headroom. The fault and adversarial
 suites keep the full probe set; the interaction and browser scenarios use the
 product set. The size reduction is from one shared viewer runtime, `-C

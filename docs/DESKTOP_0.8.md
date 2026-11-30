@@ -76,7 +76,7 @@ injected keys and pointer events through QEMU's QMP. `cargo xtask ux` drives six
 (A text editing, B file management, C multitasking, D terminal, E failure recovery, F input stress), powers the
 machine off, boots a second machine from the same disk and checks what persisted. Screenshots are kept in
 `build/validation/<run>/screenshots/` as evidence but no check is made from pixels alone.
-See [VALIDATION.md](VALIDATION.md#desktop-usability-08) for the run, its counts and the measurements.
+See [VALIDATION.md](VALIDATION.md#desktop-usability-08-9-november-2026) for the run, its counts and the measurements.
 
 ## Remaining problems (not fixed in this release)
 

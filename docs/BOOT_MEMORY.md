@@ -424,7 +424,7 @@ The boot-limit gate is recorded in `docs/DESKTOP_READINESS.md`; the product keep
 its self-test programs, so `userspace: verified` still runs. No product or UX
 probe was removed to make room.
 
-## Phase 56: PDF Reader and baseline JPEG; product 2796 KiB / UX 2838 KiB
+## Phase 56: PDF Reader and baseline JPEG; product 2795 KiB / UX 2838 KiB
 
 PDF Reader is another mode of the same `tiger-image` ELF, selected by the
 `pdf:` launch argument. The first build with the full PDF parser, baseline JPEG
@@ -450,8 +450,8 @@ The intermediate measurement with one text face was product **2755 KiB**; that
 showed the size levers worked, after which the full face set was restored. The
 final measured tree is:
 
-* `bin/tiger-image.elf.z` **206,879 bytes** packed;
-* product initramfs **2796 KiB**, boot payload **5939 KiB**;
+* `bin/tiger-image.elf.z` **206,881 bytes** packed;
+* product initramfs **2795 KiB**, boot payload **5939 KiB**;
 * UX image **2838 KiB**, boot payload **5982 KiB**;
 * `MODULE_BUDGET_KIB` remains **2856 KiB**; product headroom **60 KiB**, UX
   headroom **18 KiB**.

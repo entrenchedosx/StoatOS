@@ -1503,7 +1503,7 @@ pub fn app_sizes(release: bool) -> Result<()> {
 /// several times larger.
 fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Result<()> {
     let scale: u64 = if release { 1 } else { 2 };
-    let limits: [(&str, u64); 12] = [
+    let limits: &[(&str, u64)] = &[
         ("tiger-installer", 600),
         ("tiger-calculator", 450),
         ("tiger-help", 500),
@@ -1524,7 +1524,8 @@ fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Resul
         // The Image Viewer owns the bounded PNG/BMP display path; it links no
         // application other than the shared drawing and VFS facades.
         ("tiger-image", 700),
-        // TigerSheet owns the formula engine, CSV round-trip and native picker.
+        // TigerSheet is a Notes mode, so it shares tiger-notes and has no
+        // separate executable or size limit here.
     ];
     for (name, path) in apps {
         let Some((_, kib)) = limits.iter().find(|(n, _)| n == name) else { continue };
@@ -1541,6 +1542,10 @@ fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Resul
 }
 
 fn run(opts: &Options) -> Result<()> {
+    // The interactive desktop needs the product programs, not the full probe
+    // set used by the specialised test suites. The probes push the initramfs
+    // past the 128 MiB boot budget before QEMU starts.
+    set_image_profile(ImageProfile::Product);
     let image = if let Some(path) = &opts.existing_image {
         let image = if path.is_absolute() { path.clone() } else { util::repo_root().join(path) };
         if !image.is_file() {

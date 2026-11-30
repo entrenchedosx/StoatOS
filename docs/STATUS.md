@@ -5,7 +5,8 @@ README quick start and the vocabulary in the
 [documentation map](README.md#status-vocabulary); this page owns status claims,
 while implementation details stay in the linked feature documents.
 
-Current ABI and feature bits: [ABI.md](ABI.md) (ABI 1.21). Do not infer the
+Current release: **3.1.0**. Current ABI and feature bits: [ABI.md](ABI.md)
+(ABI 1.21). Do not infer the
 current ABI from historical prose in this page or the README.
 
 Statuses: **WORKING**, **PARTIAL**, **UNTESTED**, **NOT IMPLEMENTED**; **MISSING**
@@ -65,7 +66,8 @@ fixture. It does not claim production TLS, a public trust store or Gecko.
 | ASLR / KASLR | MISSING | PIE image-base bias only; fixed stack, heap, mmap, TLS and kernel layout |
 | Stack canaries / RELRO | MISSING | C builds use `-fno-stack-protector` and `-z norelro` |
 | Tree-wide byte quota | MISSING | The four-process cap bounds fan-out, but each process keeps its own frame allowance |
-| Package signatures / Secure Boot | MISSING | Transactional install only; no publisher keys, signed kernel/initramfs or measured boot |
+| Package signatures | WORKING | ECDSA P-256/SHA-256 signatures against trusted publisher keys; unsigned and tampered packages are refused. See [APPS.md](APPS.md) and [PACKAGE_TRUST.md](PACKAGE_TRUST.md) |
+| Secure Boot / measured boot | MISSING | No signed kernel/initramfs or measured boot chain |
 | TIG-SEC-002 | PARTIALLY ENFORCED | Existing barriers remain; COW/file-backed/concurrent-exit revocation is not fully covered |
 | Verified TLS/HTTPS | PARTIAL, GUEST-VERIFIED (controlled fixture) | NSS 3.28.6 softoken + SQLite cert DB + libssl handshake with a local test CA; TLS 1.2 only, strong-entropy boot required. No public trust store, TLS 1.3 or Gecko |
 
@@ -78,10 +80,9 @@ checks, denials=all**. The broader matrix (`security` 6/6 variants, `smoke02`
 network and clipboard fixes.
 
 Known failures are recorded, not hidden: `firefox-runtime` is **144/144**
-after the Phase 32 path-derived inode fix (`fstat` now agrees with `stat`), and
-`smoke` reports **71 checks, 1 failed** because its PID parser expects a colon
-after `started PID <n>`. The remaining smoke failure is not a Phase 33 security
-regression.
+after the Phase 32 path-derived inode fix (`fstat` now agrees with `stat`). The
+legacy-desktop `smoke` run now passes **97 checks, 0 failed**, including both
+boots and Notes persistence.
 
 ## Phase 31 Mozilla NSS cryptography (20 November 2026)
 
@@ -115,7 +116,7 @@ regression.
 | Shaped Notes | PASS | `cargo xtask notes-text --tcg --mem 1024`: **14/14**; 67 glyphs in the first row, bidi row `base=1 max_level=2 runs=5 glyphs=59 clusters=57 missing=0`, ink on 75 rows; initramfs 3,757 KiB, ELF 1,466,328 bytes |
 | Installable package | VALIDATED, NOT GUEST-INSTALLED | `cargo xtask text-package`: `tiger.notes.text-1.0.0.tapp`, 1,941 KiB, 4 files (ELF + fonts under `share/`) |
 | Release size guard | PASS, MEASURED | `app-sizes --release`: `tiger-terminal` 385 KiB (release guard now 400 KiB); next largest app 289 KiB. The measurement is recorded, not hidden by a blanket increase |
-| Second desktop-app integration | NOT IMPLEMENTED | Only the C demo and shaped Notes use the archive; Tiger Help and the product apps remain on their existing bitmap paths |
+| Second desktop-app integration | NOT IMPLEMENTED | Only the C demo and shaped Notes use the archive; Help and the product apps remain on their existing bitmap paths |
 | Product image | NOT SHIPPED | The 128 MiB boot and 2,800 KiB module budget are unchanged; shaped Notes remains a separate fixture/package |
 
 ## Phase 28 native typography (19 November 2026)
@@ -130,7 +131,7 @@ regression.
 | Font discovery | PARTIAL | Scans `/usr/share/fonts/tiger` (8 faces, 16 MiB each), filename family/style, per-line coverage selection and a missing-glyph check. No fontconfig, aliases, weight matching or per-cluster fallback |
 | Malformed-font handling | WORKING, GUEST-VERIFIED | Truncated/64-byte faces fail; 48 deterministic table/outline mutations load/rasterize/free without a crash. Userspace only; kernel font attack surface unchanged |
 | Full text layout | NOT IMPLEMENTED | No bidi paragraph reordering, line breaking, grapheme clusters, justification or mixed-direction runs. HarfBuzz shapes an RTL run; it is not a bidi engine |
-| Integration into Tiger Notes / other Rust apps | WORKING, GUEST-VERIFIED (feature-gated) | `tiger-notes-text` is the same Notes app with `shaped-notes`: `crates/tiger-text` wraps a C FreeType/HarfBuzz bridge, loads JetBrains Mono through the VFS, shapes each row at 13 px and composites into the Notes canvas. `cargo xtask notes-text --tcg --mem 1024` passes **11/11** (67 shaped glyphs, 27 rasterised, ink on 51 rows, Notes raised above the Terminal before capture). The 1,351,640-byte binary is a separate 1024 MiB fixture, not the product image; other Rust apps and product Notes still use the `fontdue` bitmap path |
+| Integration into Notes / other Rust apps | WORKING, GUEST-VERIFIED (feature-gated) | `tiger-notes-text` is the same Notes app with `shaped-notes`: `crates/tiger-text` wraps a C FreeType/HarfBuzz bridge, loads JetBrains Mono through the VFS, shapes each row at 13 px and composites into the Notes canvas. `cargo xtask notes-text --tcg --mem 1024` passes **11/11** (67 shaped glyphs, 27 rasterised, ink on 51 rows, Notes raised above the Terminal before capture). The 1,351,640-byte binary is a separate 1024 MiB fixture, not the product image; other Rust apps and product Notes still use the `fontdue` bitmap path |
 
 The graphical gates are `cargo xtask typography --tcg --mem 1024` (**26/26**: 18
 guest invariants plus eight harness checks) and `cargo xtask notes-text --tcg --mem
@@ -174,9 +175,9 @@ full matrix and [VALIDATION.md](VALIDATION.md) for the evidence.
 | IOAPIC routing | GUEST-VERIFIED | vectors `0x60..=0x7f`, redirection entries, mask/unmask, GSI translation, cleanup and accounting; q35 INTx variants prove a real virtio-blk completion through GSI 23/vector `0x60`; pc fallback verifies the PIC path. The boot check now waits on the interrupt counter alone and collects the request afterwards, so delivery is not scored by whether the handler or the boot-time poller reaped first (`polled_during_verify=0`); 23/23 on `q35-ioapic-intx-smp2` in three runs | single BSP; no ACPI `_PRT`; test-only PCI INTx selection |
 | CPU topology and AP startup | GUEST-VERIFIED | MADT reports 1/2/4 CPUs; on `q35-smp4-user` all 3 secondaries start and four Ring 3 threads run on all four CPUs (`distinct_cpus=4`). The same test passes on 2 vCPUs, and the 1-vCPU baseline still boots | physical firmware unverified |
 | Read-only installer planning | GUEST-VERIFIED | `/sys/install`, `/sys/acpi`, `/sys/pci`; GPT/ESP fixture; `destructive_install=disabled`; no write path |
-| Desktop system information | GUEST-VERIFIED (visual) | System tab shows kernel/revision, uptime, firmware, interrupts, network, RAM, PCI, storage and CPUs; Phase 3 Tiger About reads `/sys/block` through `block_summary()` and displays the live count/read-only/total bytes (`02-08-about.png` in the smoke02 run81 evidence); scrolling reaches longer rows | CPU usage unavailable and shown as not measured; AHCI/NVMe units are not present in the ordinary desktop fixture |
+| Desktop system information | GUEST-VERIFIED (visual) | System tab shows kernel/revision, uptime, firmware, interrupts, network, RAM, PCI, storage and CPUs; System Information reads `/sys/block` through `block_summary()` and displays the live count/read-only/total bytes (`02-08-about.png` in the smoke02 run81 evidence); scrolling reaches longer rows | CPU usage unavailable and shown as not measured; AHCI/NVMe units are not present in the ordinary desktop fixture |
 | USB HID keyboard and mouse | GUEST-VERIFIED | `q35-usb-hid` and `q35-usb-hid-fs` pass 36/36: genuine xHCI EP0 control transfers, device/configuration/HID descriptor reads, boot keyboard and mouse reports, Terminal typing, TigerGlass focus/click/wheel and disconnect/reconnect; the test image disables PS/2 | boot protocol only; no hubs, report-ID parsing or xHCI interrupt path |
-| USB system information | GUEST-VERIFIED | Tiger About calls `usb_summary()` and shows `xHCI ready, 2 HID device(s): keyboard ready, mouse ready`; `/sys/usb` reports controller BDF, ports, slots, vendor/product, interface/class, endpoint, driver and status; retained screenshot `build/validation/hardware/q35-usb-hid/desktop-usb.png` was inspected | the row is one summary line; per-device detail is in `/sys/usb` |
+| USB system information | GUEST-VERIFIED | System Information calls `usb_summary()` and shows `xHCI ready, 2 HID device(s): keyboard ready, mouse ready`; `/sys/usb` reports controller BDF, ports, slots, vendor/product, interface/class, endpoint, driver and status; retained screenshot `build/validation/hardware/q35-usb-hid/desktop-usb.png` was inspected | the row is one summary line; per-device detail is in `/sys/usb` |
 | AHCI/NVMe reliability | PARTIAL | read-only drivers still pass 27/27 each with repeated reads, invalid/unaligned rejection and GPT/ESP discovery; failed commands return errors rather than fabricated data | no controller timeout-injection fixture; interrupt completion, writes and flush remain absent |
 | PCI resource ownership | GUEST-VERIFIED | exclusive device/BAR `Claim`, conflict rejection, ownership report and probe rollback; virtio-blk claims its function and I/O BAR | no hotplug and no generic driver-match registry |
 | Physical hardware | BLOCKED | no physical boot was performed |
@@ -244,8 +245,8 @@ The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run canno
 | Memory allocation/free and cleanup | WORKING | private zeroed pages, first-fit reuse, 128 reuse cycles; exact free-frame accounting on inactive-space destruction |
 | Native Rust runtime | PARTIAL | tiger-rt wrappers, entry/panic, Pages, threads, TLS startup, futex, Mutex/Condvar, time and filesystem helpers; not std/libc or a general heap allocator |
 | Standard input/output | PARTIAL | ABI 1.0: stdout serial/dmesg; 256-byte nonblocking stdin routed by terminal/process adapter. ABI 1.1 adds descriptors 0-2 with redirection and pipes (below); no tty, no line discipline, console input never reports end of file |
-| Graphical IPC (surface protocol v1) | WORKING | all six desktop apps are Ring 3 clients: process-owned windows, 64-event bounded queues, focus/resize/close/overflow events, handle ownership; smoke02 (150 checks) and the hostile `gui-probe`/`gui-flood` clients. Pixels travel by validated copied tiles (the fallback) or through shared buffers (next row) |
-| Shared-memory window surfaces | WORKING (single-CPU validated) | two buffers in one contiguous run mapped user RW+NX; flip protocol (compositor reads only the front buffer, client draws only the back one), banded compositor read with restart on flip, reference-counted frames freed after window destroy, process exit, kill or crash, kernel-copy-free present. `surface-probe` (hostile client: invalid/foreign/stale handles, malformed and overflowing requests, wrong-buffer presents, kernel calls given pointers into a surface, quota, 40-cycle churn, NX execute, use after destroy, crash and exit while mapped) passes in smoke02; all six apps use it by default. Measured effect in [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md). Limits: the refcount/flip protocol was designed and tested on one CPU and is not yet re-validated with compositor and client on different CPUs; memory per window is unchanged (two buffers either way), no shared surfaces between processes, resize shows the carried-over old pixels until the client redraws, no GPU or dmabuf-style import |
+| Graphical IPC (surface protocol v1) | WORKING | all product desktop apps are Ring 3 clients: process-owned windows, 64-event bounded queues, focus/resize/close/overflow events, handle ownership; smoke02 (150 checks) and the hostile `gui-probe`/`gui-flood` clients. Pixels travel by validated copied tiles (the fallback) or through shared buffers (next row) |
+| Shared-memory window surfaces | WORKING (single-CPU validated) | two buffers in one contiguous run mapped user RW+NX; flip protocol (compositor reads only the front buffer, client draws only the back one), banded compositor read with restart on flip, reference-counted frames freed after window destroy, process exit, kill or crash, kernel-copy-free present. `surface-probe` (hostile client: invalid/foreign/stale handles, malformed and overflowing requests, wrong-buffer presents, kernel calls given pointers into a surface, quota, 40-cycle churn, NX execute, use after destroy, crash and exit while mapped) passes in smoke02; the product apps use it by default. Measured effect in [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md). Limits: the refcount/flip protocol was designed and tested on one CPU and is not yet re-validated with compositor and client on different CPUs; memory per window is unchanged (two buffers either way), no shared surfaces between processes, resize shows the carried-over old pixels until the client redraws, no GPU or dmabuf-style import |
 | Process capabilities | WORKING | kill/power/launch/settings refused with `-1` for unprivileged processes; input only to own children; `cap-test` from Ring 3 |
 | Filesystem write policy | WORKING | userspace can only modify `/home` and `/tmp` (`-13` elsewhere, `..` resolved first); `cap-test` and host tests. No users or per-file permissions |
 | Resource exhaustion | WORKING | a 1.25 GiB lazy reservation commits only touched pages; the 128-process-leader table and the window/surface budget fail with errors and recover; physical OOM is exercised by `lowmem`; frames return (`exhaust-test`, `many-processes`, `lowmem`; TCG 512/128 MiB, see VALIDATION.md) |
@@ -352,19 +353,19 @@ checked in the guest by `cargo xtask ctest`. The capability matrix, blockers and
 
 ## Desktop applications
 
-All six run as isolated Ring 3 processes by default. `--legacy` builds the original
-kernel-hosted versions as a compatibility mode, regression-tested separately
-(`cargo xtask smoke`, 94 checks); that mode is not isolated and is labelled so in
-Tiger About.
+The product applications run as isolated Ring 3 processes by default. `--legacy`
+builds the original kernel-hosted versions as a compatibility mode,
+regression-tested separately (`cargo xtask smoke`, 97 checks); that mode is not
+isolated and is labelled so in System Information.
 
 | App | Status | Notes |
 | --- | --- | --- |
-| Tiger Terminal | WORKING | commands/history/completion/scrollback; programs run in the foreground with live output and keyboard input (Ctrl+D ends input, Ctrl+C ends the program), pipes, `<`, `>`, `>>`, `$NAME`/`$?`/`~`, `export`/`env`/`which`; error output is merged into the output. No selection or copy of output, no `;`/`&&`/globbing/job control, no tty (a program sees pipes). See [DESKTOP_0.8.md](DESKTOP_0.8.md) |
-| Tiger Files | WORKING | browse/preview/create/rename/open, Ctrl+L path editing, Alt back/forward/Up/Home and ELF launch; Duplicate, New text file, a pasted name that is taken is renamed instead of overwritten; cross-window move/Ctrl-copy and copy/cut/paste; Name/Type/Size sorting; Delete moves to a persistent Trash with Ctrl+Z restore, per-item restore and confirmed permanent deletion/Empty Trash. F2 renames, Ctrl+N makes a folder, Ctrl+Shift+N a file (as the menu says). Per-window tabs preserve each tab's folder, selected row, scroll and history (Ctrl+T/W/Tab/Shift+Tab/Shift+T plus visible +, close and reopen controls); the File systems sidebar is built from `/sys/mounts` and navigates through the same VFS as Ctrl+L. `.zip` opens a bounded Archive window with list/extract; Ctrl+Shift+A creates a stored ZIP from the selection. Creation is stored-only and there is no encryption/ZIP64. Desktop-shortcut drops into Files remain unsupported; no thumbnails, tab persistence, removable-media mount/unmount or hot-plug; the last tab is closed with the window |
-| Tiger Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, Save As (Ctrl+Shift+S), undo/redo grouped by word, exact reopen after a complete restart; opening or creating over unsaved edits, and saving over another file, need a second press; right-click menu. double click, triple click and Shift+click verified in the guest; drag auto-scroll is implemented but **UNVERIFIED**; no word wrap |
-| Tiger Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path but have no end-to-end check |
-| Tiger About | WORKING | Ring 3; every value parsed from `/sys` text (host-tested parsers); renders with real data in smoke02 |
-| Tiger Processes | WORKING | Ring 3 TigerUI app: table with selection, End Process (Delete or button; the first press asks, the second ends), status worker (Ctrl+R), send-input; keyboard start and end of a child verified in smoke02. Pointer clicks on its buttons and rows are covered only by host tests of the control models |
+| Terminal | WORKING | commands/history/completion/scrollback; programs run in the foreground with live output and keyboard input (Ctrl+D ends input, Ctrl+C ends the program), pipes, `<`, `>`, `>>`, `$NAME`/`$?`/`~`, `export`/`env`/`which`; error output is merged into the output. No selection or copy of output, no `;`/`&&`/globbing/job control, no tty (a program sees pipes). See [DESKTOP_0.8.md](DESKTOP_0.8.md) |
+| Files | WORKING | browse/preview/create/rename/open, Ctrl+L path editing, Alt back/forward/Up/Home and ELF launch; Duplicate, New text file, a pasted name that is taken is renamed instead of overwritten; cross-window move/Ctrl-copy and copy/cut/paste; Name/Type/Size sorting; Delete moves to a persistent Trash with Ctrl+Z restore, per-item restore and confirmed permanent deletion/Empty Trash. F2 renames, Ctrl+N makes a folder, Ctrl+Shift+N a file (as the menu says). Per-window tabs preserve each tab's folder, selected row, scroll and history (Ctrl+T/W/Tab/Shift+Tab/Shift+T plus visible +, close and reopen controls); the File systems sidebar is built from `/sys/mounts` and navigates through the same VFS as Ctrl+L. `.zip` opens a bounded Archive window with list/extract; Ctrl+Shift+A creates a stored ZIP from the selection. Creation is stored-only and there is no encryption/ZIP64. Desktop-shortcut drops into Files remain unsupported; no thumbnails, tab persistence, removable-media mount/unmount or hot-plug; the last tab is closed with the window |
+| Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, Save As (Ctrl+Shift+S), undo/redo grouped by word, exact reopen after a complete restart; opening or creating over unsaved edits, and saving over another file, need a second press; right-click menu. double click, triple click and Shift+click verified in the guest; drag auto-scroll is implemented but **UNVERIFIED**; no word wrap |
+| Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path but have no end-to-end check |
+| System Information | WORKING | Ring 3; every value parsed from `/sys` text (host-tested parsers); renders with real data in smoke02 |
+| Processes | WORKING | Ring 3 TigerUI app: table with selection, End Process (Delete or button; the first press asks, the second ends), status worker (Ctrl+R), send-input; keyboard start and end of a child verified in smoke02. Pointer clicks on its buttons and rows are covered only by host tests of the control models |
 
 ## Desktop usability (0.8)
 
@@ -398,7 +399,7 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 | --- | --- | --- |
 | VFS with mount table | WORKING | host tests; Files reads the user-facing `/sys/mounts` view and only lists points it can actually read |
 | RAM file system | WORKING | volatile root and /tmp; persistent /home mounted separately; 32 MiB RAM fs cap |
-| initramfs (Limine module, ustar) | WORKING | original assets plus the built-in independently compiled ELF programs (including the six desktop apps); an optional `/etc/startup-apps` list can deploy additional `/bin/*.elf` programs |
+| initramfs (Limine module, ustar) | WORKING | original assets plus the built-in independently compiled ELF programs (including the product desktop apps); an optional `/etc/startup-apps` list can deploy additional `/bin/*.elf` programs |
 | `/sys` generated file system | WORKING | `cat /sys/...` verified |
 | virtio-blk | PARTIAL | transitional PCI I/O transport, up to eight 4 KiB requests and FLUSH in flight; completion by MSI-X, or verified legacy INTx through the IOAPIC/PIC fallback; 10 s timeout then device reset, queue rebuild and one retry (`cargo xtask disk-fault`); exclusive PCI/BAR claims and `DmaBuffer`; statistics in `/sys/storage`; QEMU only, one queue (see STORAGE.md) |
 | Common block-device registry | WORKING | `kernel/src/drivers/block.rs`; `/sys/block`; one overflow/aligned/capacity validator and read-inspection path used by virtio-blk, AHCI and NVMe | metadata/diagnostics only; no arbitrary block interface or foreign-filesystem mount |
@@ -494,7 +495,7 @@ Firefox/Gecko remains NOT IMPLEMENTED and the Chromium port is BLOCKED; see
 
 
 ## Application platform (2.1)
-WORKING AND GUEST-VERIFIED (`cargo xtask apps`, 43 checks): `.tapp` packages, transactional install/upgrade/uninstall with recovery, Tiger Apps window, install from Tiger Files, Terminal `apps/install/uninstall/launch`, installed apps in the launcher and across reboot, and the SDK commands `new-app`, `app-build`, `app-package`, `app-run`. NOT IMPLEMENTED: package signatures, per-app capabilities, desktop icons for installed apps, icons in packages. See APPS.md.
+WORKING AND GUEST-VERIFIED (`cargo xtask apps`, 53 checks): `.tapp` packages, transactional install/upgrade/uninstall with recovery, Apps window, install from Files, Terminal `apps/install/uninstall/launch`, installed apps in the launcher and across reboot, and the SDK commands `new-app`, `app-build`, `app-package`, `app-run`. Package signatures, dependency metadata and optional package icons are working. NOT IMPLEMENTED: per-app capabilities and desktop icons for installed apps. See APPS.md.
 
 
 ## Firefox foundation (TigerOS 3.0 phase 1, ABI 1.13)
@@ -1182,7 +1183,7 @@ was added.
 | Interactions | **116 checks, 0 failed** (`build/pdf-interactions.log`) |
 | Browser | **316 checks, 0 failed** (`build/pdf-browser.log`) |
 | Adversarial | **PASS** (`build/pdf-adversarial.log`) |
-| Boot limit | **7 checks, 0 failed** (`build/pdf-bootlimit-final.log`); product initramfs **2796 KiB**, UX **2838 KiB**, budget **2856 KiB** |
+| Boot limit | **7 checks, 0 failed** (`build/pdf-bootlimit-final.log`); product initramfs **2795 KiB**, UX **2838 KiB**, budget **2856 KiB** |
 | Host tests | `tiger-client-apps` **192/192** (3 PDF, 2 JPEG); `tiger-util` association **5/5**; `tiger-protocol` **19/19** |
 
 Limits: the PDF reader is a bounded subset, not a full PDF engine. It does not

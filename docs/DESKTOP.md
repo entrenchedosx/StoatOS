@@ -1,16 +1,16 @@
 # Desktop and userspace integration
 
 The compositor, window manager, launcher, taskbar, shortcuts, cursor and input
-paths are kernel components running in the desktop task. All six applications
-(Terminal, Files, Notes, Settings, About, Processes) run as isolated Ring 3
-processes by default; the original kernel-hosted versions are kept behind the
-`legacy-desktop` build (`--legacy`) as a compatibility mode and are never
-presented as isolated. The shell paints each process's window from a validated
-copy of its private surface and forwards input and focus to it.
+paths are kernel components running in the desktop task. The built-in windowed
+applications run as isolated Ring 3 processes by default; the original
+kernel-hosted versions are kept behind the `legacy-desktop` build (`--legacy`)
+as a compatibility mode and are never presented as isolated. The shell paints
+each process's window from a validated copy of its private surface and forwards
+input and focus to it.
 
-## Tiger Processes
+## Processes
 
-Open it from the launcher or enter `open processes` in Tiger Terminal. It is a
+Open it from the launcher or enter `open processes` in Terminal. It is a
 Ring 3 TigerUI application; see [USER_APPS.md](USER_APPS.md) for its behaviour.
 `/bin/tiger-status.elf` is the small worker it can start; the worker publishes text
 with `GUI_TEXT` and reads its stdin queue, which is limited to 255 bytes plus a
@@ -106,7 +106,7 @@ limited pointer-driven coverage.
 
 ## File associations
 
-Opening a file from Tiger Files (Enter or double-click) uses
+Opening a file from Files (Enter or double-click) uses
 `tiger_util::assoc` (host-tested): `.elf` runs as a process, known text types
 (`txt md log conf toml json rs py ...`) open in Notes, `.zip` opens the Archive
 window (list and extract; bounded stored/DEFLATE reader), `.png`/`.jpg`/`.jpeg`/

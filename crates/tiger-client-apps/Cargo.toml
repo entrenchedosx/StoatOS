@@ -16,6 +16,9 @@ http-compression = ["dep:miniz_oxide"]
 # Off for the product build (which keeps the compact bitmap path); enabled by
 # `cargo xtask notes-text` for the larger typography fixture.
 shaped-notes = ["dep:tiger-text", "tiger-gfx/shaped-text"]
+# Declared so the shared browser source recognises the kernel's build mode.
+# This crate is the isolated userspace build and never enables it.
+legacy-desktop = []
 
 [dependencies]
 tiger-rt = { path = "../tiger-rt" }

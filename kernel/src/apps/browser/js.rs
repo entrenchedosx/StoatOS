@@ -2105,47 +2105,56 @@ pub struct Session {
 
 impl Session {
     pub fn start(source: &str) -> Result<Session, String> {
-        crate::log::info!("browser", "js helper read start path={HELPER_PATH}");
-        let started = crate::time::uptime_ms();
-        let info =
-            tiger_rt::stat(HELPER_PATH).map_err(|error| format!("SpiderMonkey helper is not installed at {HELPER_PATH}: {error:?}"))?;
-        crate::log::info!("browser", "js helper stat size={} allocating", info.size);
-        let mut bytes = alloc::vec![0u8; info.size as usize];
-        crate::log::info!("browser", "js helper buffer allocated in {} ms; reading", crate::time::uptime_ms().saturating_sub(started));
-        let read = tiger_rt::read_file(HELPER_PATH, &mut bytes).map_err(|error| format!("SpiderMonkey helper read failed: {error:?}"))?;
-        if read > bytes.len() {
-            return Err(String::from("SpiderMonkey helper read overflow"));
+        #[cfg(feature = "legacy-desktop")]
+        {
+            let _ = source;
+            return Err(String::from("JavaScript needs the isolated browser process; it is unavailable in --legacy mode"));
         }
-        bytes.truncate(read);
-        crate::log::info!(
-            "browser",
-            "js helper read {} bytes in {} ms; hashing",
-            bytes.len(),
-            crate::time::uptime_ms().saturating_sub(started)
-        );
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        crate::log::info!("browser", "js helper hash done in {} ms", crate::time::uptime_ms().saturating_sub(started));
-        if digest != HELPER_SHA256 {
-            return Err(String::from("SpiderMonkey helper integrity check failed (SHA-256 mismatch)"));
+        #[cfg(not(feature = "legacy-desktop"))]
+        {
+            crate::log::info!("browser", "js helper read start path={HELPER_PATH}");
+            let started = crate::time::uptime_ms();
+            let info =
+                tiger_rt::stat(HELPER_PATH).map_err(|error| format!("SpiderMonkey helper is not installed at {HELPER_PATH}: {error:?}"))?;
+            crate::log::info!("browser", "js helper stat size={} allocating", info.size);
+            let mut bytes = alloc::vec![0u8; info.size as usize];
+            crate::log::info!("browser", "js helper buffer allocated in {} ms; reading", crate::time::uptime_ms().saturating_sub(started));
+            let read =
+                tiger_rt::read_file(HELPER_PATH, &mut bytes).map_err(|error| format!("SpiderMonkey helper read failed: {error:?}"))?;
+            if read > bytes.len() {
+                return Err(String::from("SpiderMonkey helper read overflow"));
+            }
+            bytes.truncate(read);
+            crate::log::info!(
+                "browser",
+                "js helper read {} bytes in {} ms; hashing",
+                bytes.len(),
+                crate::time::uptime_ms().saturating_sub(started)
+            );
+            let digest: [u8; 32] = Sha256::digest(&bytes).into();
+            crate::log::info!("browser", "js helper hash done in {} ms", crate::time::uptime_ms().saturating_sub(started));
+            if digest != HELPER_SHA256 {
+                return Err(String::from("SpiderMonkey helper integrity check failed (SHA-256 mismatch)"));
+            }
+            crate::log::info!("browser", "js helper sha256 verified; writing driver");
+            crate::fs::with(|fs| fs.write_file(DRIVER_PATH, source.as_bytes()))
+                .map_err(|error| format!("cannot write the JavaScript driver: {error}"))?;
+            crate::log::info!("browser", "js driver written {} bytes; spawning helper", source.len());
+            crate::log::info!("browser", "js sandbox root={} (no network, clipboard, window or spawn authority)", CONTENT_ROOT);
+            let stage = tiger_util::exec::Stage {
+                path: String::from(HELPER_PATH),
+                args: alloc::vec![String::from(HELPER_PATH), String::from(DRIVER_PATH)],
+            };
+            // The driver is page-controlled source. The shell that parses and runs
+            // it is a content process: the kernel confines it to the helper's
+            // directory, gives it no capabilities and refuses raw sockets, DNS,
+            // clipboard, windows and child processes. The browser keeps only the
+            // two pipes it explicitly maps in, so DOM mutations must cross the
+            // validated protocol boundary rather than shared memory or ambient
+            // authority.
+            let job = crate::process::start_job_sandboxed(&[stage], CONTENT_ROOT, None, &[], CONTENT_ROOT)?;
+            Ok(Session { job, buffer: String::new(), started_ms: crate::time::uptime_ms(), ready: false, exited: false })
         }
-        crate::log::info!("browser", "js helper sha256 verified; writing driver");
-        crate::fs::with(|fs| fs.write_file(DRIVER_PATH, source.as_bytes()))
-            .map_err(|error| format!("cannot write the JavaScript driver: {error}"))?;
-        crate::log::info!("browser", "js driver written {} bytes; spawning helper", source.len());
-        crate::log::info!("browser", "js sandbox root={} (no network, clipboard, window or spawn authority)", CONTENT_ROOT);
-        let stage = tiger_util::exec::Stage {
-            path: String::from(HELPER_PATH),
-            args: alloc::vec![String::from(HELPER_PATH), String::from(DRIVER_PATH)],
-        };
-        // The driver is page-controlled source. The shell that parses and runs
-        // it is a content process: the kernel confines it to the helper's
-        // directory, gives it no capabilities and refuses raw sockets, DNS,
-        // clipboard, windows and child processes. The browser keeps only the
-        // two pipes it explicitly maps in, so DOM mutations must cross the
-        // validated protocol boundary rather than shared memory or ambient
-        // authority.
-        let job = crate::process::start_job_sandboxed(&[stage], CONTENT_ROOT, None, &[], CONTENT_ROOT)?;
-        Ok(Session { job, buffer: String::new(), started_ms: crate::time::uptime_ms(), ready: false, exited: false })
     }
 
     pub fn elapsed_ms(&self) -> u64 {

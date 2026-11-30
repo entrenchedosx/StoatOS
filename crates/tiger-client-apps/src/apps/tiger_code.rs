@@ -210,6 +210,8 @@ pub struct TigerCode {
     selecting: bool,
     typing_run: bool,
     confirm_close: bool,
+    /// A Build/Rebuild is waiting for the Save As prompt of an untitled document.
+    pending_build: Option<&'static str>,
     view_w: i32,
     view_h: i32,
     tick_count: u64,
@@ -258,10 +260,17 @@ impl TigerCode {
             selecting: false,
             typing_run: false,
             confirm_close: false,
+            pending_build: None,
             view_w: 960,
             view_h: 600,
             tick_count: 0,
         };
+        // A fresh installation has no `/home/tiger/Projects`. Create the
+        // default project before listing it, so the sidebar is usable and
+        // Build reports a real source error instead of `read_dir (-2)`.
+        if let Err(error) = ensure_dir(&app.project_root) {
+            app.set_status(format!("Couldn't create the project folder {}: {error}", app.project_root), true);
+        }
         app.refresh_files();
         app
     }
@@ -509,6 +518,7 @@ impl TigerCode {
     // ------------------------------------------------------------ navigation
 
     fn open_prompt(&mut self, kind: PromptKind) {
+        self.pending_build = None;
         let start = match kind {
             PromptKind::Open => self.project_dir().map(|dir| format!("{dir}/")).unwrap_or_else(|| String::from(DEFAULT_PROJECT)),
             PromptKind::SaveAs => {
@@ -534,6 +544,7 @@ impl TigerCode {
         match ev.key {
             Key::Escape => {
                 self.prompt = None;
+                self.pending_build = None;
                 self.set_status("", false);
             }
             Key::Enter => {
@@ -547,7 +558,12 @@ impl TigerCode {
                     }
                     PromptKind::SaveAs => {
                         self.prompt = None;
-                        self.save_doc(self.active, Some(&text));
+                        let saved = self.save_doc(self.active, Some(&text));
+                        if let Some(mode) = self.pending_build.take()
+                            && saved
+                        {
+                            self.start_build(mode);
+                        }
                     }
                     PromptKind::Find => {
                         self.prompt = None;
@@ -702,7 +718,7 @@ impl TigerCode {
         self.build.last_output_path = None;
         if tiger_rt::stat(&format!("{dir}/Tigerfile")).is_ok() {
             let Some((_, root)) = toolchain() else {
-                self.set_status("The C developer tools aren't installed. Install TigerDev from Apps.", true);
+                self.set_status(missing_compiler_message(), true);
                 return;
             };
             let builder = format!("{root}/bin/tigerbuild");
@@ -752,6 +768,20 @@ impl TigerCode {
             self.set_status("Save the file in a folder first (Ctrl+Shift+S)", true);
             return;
         };
+        // The compiler is a separate signed package. Check it before looking
+        // for sources, so a fresh system explains the real blocker rather than
+        // failing first on a project folder it has not created yet.
+        let Some((compiler, root)) = toolchain() else {
+            self.set_status(missing_compiler_message(), true);
+            self.log_output("no compiler: install TigerDev from Apps");
+            crate::log::info!("tigercode", "BUILD FAILED no-compiler dir={dir}");
+            return;
+        };
+        if let Err(error) = ensure_dir(&dir) {
+            self.set_status(format!("Couldn't create the project folder {dir}: {error}"), true);
+            crate::log::info!("tigercode", "BUILD FAILED mkdir {error}");
+            return;
+        }
         let manifest = format!("{dir}/Tigerfile");
         let uses_manifest = tiger_rt::stat(&manifest).is_ok();
         let sources = if uses_manifest {
@@ -760,6 +790,14 @@ impl TigerCode {
             match collect_sources(&dir) {
                 Ok(files) if !files.is_empty() => files,
                 Ok(_) => {
+                    if self.active_doc().is_some_and(|doc| doc.path.is_none()) {
+                        self.open_prompt(PromptKind::SaveAs);
+                        // Set after open_prompt, which clears any earlier wait.
+                        self.pending_build = Some(mode);
+                        self.set_status("Save this file to build it: type a path and press Enter", false);
+                        crate::log::info!("tigercode", "BUILD WAITING for save dir={dir}");
+                        return;
+                    }
                     self.set_status(format!("No .c files in {dir}; save the document first"), true);
                     crate::log::info!("tigercode", "BUILD FAILED no-sources dir={dir}");
                     return;
@@ -769,14 +807,6 @@ impl TigerCode {
                     crate::log::info!("tigercode", "BUILD FAILED list {error}");
                     return;
                 }
-            }
-        };
-        let (compiler, root) = match toolchain() {
-            Some(found) => found,
-            None => {
-                self.set_status("The C developer tools aren't installed. Install TigerDev from Apps.", true);
-                crate::log::info!("tigercode", "BUILD FAILED no-compiler");
-                return;
             }
         };
         let (program, args, output, what) = if uses_manifest {
@@ -841,7 +871,12 @@ impl TigerCode {
             return;
         }
         let Some(path) = self.build.last_output_path.clone() else {
-            self.set_status("Build the program first (Ctrl+B)", true);
+            let hint = if self.active_doc().is_some_and(|doc| doc.path.is_none()) {
+                "Save this file first (Ctrl+S), then build (Ctrl+B)."
+            } else {
+                "Build the program first (Ctrl+B)."
+            };
+            self.set_status(hint, true);
             self.log_output("nothing to run: build first");
             crate::log::info!("tigercode", "RUN REFUSED no-build");
             return;
@@ -1801,6 +1836,44 @@ fn toolchain() -> Option<(String, String)> {
         return Some((String::from(SYSTEM_COMPILER), String::from("/usr")));
     }
     None
+}
+
+/// The compiler lives in the separately installed TigerDev package. When the
+/// boot image staged that package, name the exact install command; otherwise
+/// point at Apps, which lists packages the image carries.
+fn missing_compiler_message() -> String {
+    match staged_tigerdev() {
+        Some(path) => format!("TigerDev (the C compiler) isn't installed. Open Apps, or run: install {path}"),
+        None => String::from("TigerDev (the C compiler) isn't installed. Install it from Apps."),
+    }
+}
+
+/// The TigerDev `.tapp` staged in this boot image under `/usr/share/packages`,
+/// preferring the newest version named there. `None` on a product image.
+fn staged_tigerdev() -> Option<String> {
+    let mut page = [tiger_protocol::DirRecord::default(); 16];
+    let mut offset = 0u64;
+    let mut best = String::new();
+    loop {
+        let count = match tiger_rt::read_dir_page("/usr/share/packages", offset, &mut page) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => count,
+        };
+        for record in &page[..count] {
+            let Some(name) = record.name() else { continue };
+            if name.starts_with("tigerdev-") && name.ends_with(".tapp") {
+                let path = format!("/usr/share/packages/{name}");
+                if path > best {
+                    best = path;
+                }
+            }
+        }
+        offset += (count * core::mem::size_of::<tiger_protocol::DirRecord>()) as u64;
+        if offset > 256 * 1024 {
+            break;
+        }
+    }
+    (!best.is_empty()).then_some(best)
 }
 
 fn output_name(dir: &str) -> String {

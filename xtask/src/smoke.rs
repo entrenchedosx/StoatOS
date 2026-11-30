@@ -374,6 +374,17 @@ pub fn run(opts: &Options) -> Result<()> {
                 &crate::scenario04::fixture_resources()?,
             )?
         }
+        None if opts.shots => {
+            crate::set_image_profile(crate::ImageProfile::Product);
+            crate::build_image_at_resolution(opts.release, &features, opts.resolution)?
+        }
+        None if !opts.graphical_apps && !opts.gui_fault && !opts.disk_fault => {
+            // The classic smoke test only launches the boot self-test and
+            // product programs. The full probe set belongs to the specialised
+            // graphical and fault suites and does not fit at 128 MiB.
+            crate::set_image_profile(crate::ImageProfile::Product);
+            crate::build_image_at_resolution(opts.release, &features, opts.resolution)?
+        }
         None => crate::build_image_at_resolution(opts.release, &features, opts.resolution)?,
     };
     let build = util::build_dir();
