@@ -17,6 +17,27 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## Security tool suite (30 November 2026)
+
+`cargo xtask secsuite` builds five genuine upstream tools against the TigerOS C
+library, signs each as its own `.tapp`, generates the signed repository index and
+runs a two-boot guest scenario. Source pins, licences, adaptations and limits are
+in [SECURITY_SUITE.md](SECURITY_SUITE.md).
+
+| Run | Result |
+| --- | --- |
+| `cargo xtask secsuite --tcg --mem 512` | **35 checks, 0 failed** over two boots. `install help` reported the five-package catalogue; all five installed from the signed index; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `pkg verify` passed; after rebooting, all five were still installed, a tool ran again, and all five uninstalled cleanly |
+| `cargo test -p tiger-pkg` | **33 passed, 0 failed** |
+| `cargo test -p xtask --bin xtask` | **45 passed, 0 failed** |
+| `cargo xtask image` | initramfs **2822 KiB** of the **2856 KiB** budget; the packages are staged only in the validation image, so the product image is unchanged |
+
+Evidence: `build/validation/secsuite/serial1.log`, `serial2.log` and
+`screenshots/`. No screenshots were viewed. The suite caught three real defects
+before passing: Clang mangles `main` on a freestanding C++ target; `foremost`
+needs `realpath` to fill the buffer for a directory it is about to create; and
+the allocator's 16 MiB per-request cap was below `foremost`'s 100 MiB read
+buffer, so it crashed on an unchecked allocation.
+
 ## Package catalogue in the Terminal (30 November 2026)
 
 `tiger-pkg::repository` reads a signed, versioned repository index; the Terminal

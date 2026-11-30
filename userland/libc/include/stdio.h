@@ -52,6 +52,9 @@ int fputs(const char *text, FILE *stream);
 int puts(const char *text);
 int fseek(FILE *stream, long offset, int whence);
 long ftell(FILE *stream);
+/* The large-file spellings are the same functions: off_t is 64-bit here. */
+int fseeko(FILE *stream, off_t offset, int whence);
+off_t ftello(FILE *stream);
 void rewind(FILE *stream);
 int fgetpos(FILE *stream, fpos_t *position);
 int fsetpos(FILE *stream, const fpos_t *position);

@@ -295,11 +295,18 @@ pub fn compile(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
     compile_with(toolchain, job, Flavor::Static)
 }
 
+/// Compiles one object with additional command-line flags. Ports use this for
+/// build-time selections (`-fcommon`, a compat header) without editing the
+/// upstream source.
+pub fn compile_with_flags(toolchain: &Toolchain, job: &Compile<'_>, extra: &[String]) -> Result<()> {
+    compile_flags(toolchain, job, Flavor::Static, true, extra)
+}
+
 /// Compiles one object for the in-OS SDK: absolute code in the classic section
 /// layout (no `-ffunction-sections`/`-fdata-sections`), because the compiler
 /// that consumes these objects inside TigerOS is not this repository's linker.
 pub fn compile_guest(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
-    compile_flags(toolchain, job, Flavor::Static, false)
+    compile_flags(toolchain, job, Flavor::Static, false, &[])
 }
 
 /// Compiles position-independent code for a shared object.
@@ -313,10 +320,10 @@ pub fn compile_pie(toolchain: &Toolchain, job: &Compile<'_>) -> Result<()> {
 }
 
 fn compile_with(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor) -> Result<()> {
-    compile_flags(toolchain, job, flavor, true)
+    compile_flags(toolchain, job, flavor, true, &[])
 }
 
-fn compile_flags(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor, sections: bool) -> Result<()> {
+fn compile_flags(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor, sections: bool, extra: &[String]) -> Result<()> {
     let keep = |flag: &&&str| sections || !matches!(**flag, "-ffunction-sections" | "-fdata-sections");
     if let Some(parent) = job.object.parent() {
         std::fs::create_dir_all(parent)?;
@@ -399,6 +406,7 @@ fn compile_flags(toolchain: &Toolchain, job: &Compile<'_>, flavor: Flavor, secti
     for define in job.defines {
         cmd.arg(format!("-D{define}"));
     }
+    cmd.args(extra);
     cmd.arg("-c").arg(job.source).arg("-o").arg(job.object);
     // Output is captured so that compiles running in parallel cannot interleave
     // their diagnostics; a failure carries the compiler's own text.

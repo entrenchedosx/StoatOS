@@ -221,6 +221,10 @@ fn metadata_for(id: &str) -> (&'static str, &'static str) {
         "tigerdev" => ("Development", "MIT + LGPL-2.1"),
         "tigercode" => ("Development", "MIT"),
         "ent" | "yara" => ("System Tools", "MIT"),
+        "ssdeep" => ("Malware Analysis", "GPL-2.0"),
+        "xorsearch" => ("Malware Analysis", "Public Domain"),
+        "foremost" | "pngcheck" => ("Forensics", "MIT"),
+        "argon2" => ("Cryptography", "CC0-1.0 / Apache-2.0"),
         "tigerwin" => ("System Tools", "MIT"),
         _ => ("Utilities", "MIT"),
     }

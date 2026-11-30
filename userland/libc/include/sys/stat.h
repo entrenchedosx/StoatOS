@@ -35,8 +35,14 @@ struct stat {
 #define S_IFIFO 0010000
 #define S_IFCHR 0020000
 #define S_IFDIR 0040000
+#define S_IFBLK 0060000
 #define S_IFREG 0100000
+#define S_IFSOCK 0140000
 #define S_ISFIFO(m) (((m) & S_IFMT) == S_IFIFO)
+/* TigerOS exposes no block devices or sockets through stat(); the macros are
+ * defined so portable programs compile and correctly report false. */
+#define S_ISBLK(m) (((m) & S_IFMT) == S_IFBLK)
+#define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)
 /* TigerOS has no symbolic links. */
 #define S_ISLNK(m) 0
 #define S_ISCHR(m) (((m) & S_IFMT) == S_IFCHR)

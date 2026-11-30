@@ -24,6 +24,12 @@ typedef long suseconds_t;
 typedef unsigned int useconds_t;
 typedef int clockid_t;
 
+/* BSD fixed-width aliases, which portable forensic tools use. */
+typedef uint8_t u_int8_t;
+typedef uint16_t u_int16_t;
+typedef uint32_t u_int32_t;
+typedef uint64_t u_int64_t;
+
 
 __END_DECLS
 

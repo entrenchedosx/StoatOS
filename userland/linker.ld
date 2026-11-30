@@ -15,7 +15,9 @@ SECTIONS {
     . = 0x400000;
     .text : ALIGN(4096) { *(.text .text.*) . = ALIGN(4096); }
     .rodata : ALIGN(4096) { *(.rodata .rodata.*) . = ALIGN(4096); }
-    .tdata : ALIGN(64) { *(.tdata .tdata.*) }
+    /* The thread-local template starts a writable LOAD segment of its own, and
+     * the loader requires every LOAD segment to be page aligned. */
+    .tdata : ALIGN(4096) { *(.tdata .tdata.*) }
     .tbss : ALIGN(64) { *(.tbss .tbss.*) }
     /* Full RELRO: lld places these output sections in PT_GNU_RELRO, and the
      * kernel makes the segment read-only after applying relocations. Each

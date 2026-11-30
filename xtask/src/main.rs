@@ -56,6 +56,7 @@ mod scenario15;
 mod scenario16;
 mod sdk;
 mod security;
+mod secsuite;
 mod smoke;
 mod stress;
 mod tcc;
@@ -147,6 +148,7 @@ COMMANDS:
     get         List the packages in github.com/entrenchedosx/tiger-packages (no arguments), or download and verify some (get <name>...)
     ent         Build, sign, install and run the ENT security tool (--tcg [--mem 512] [--key key])
     yara        Build, sign, install and run upstream YARA 4.5.4 (--tcg [--mem 512] [--key key])
+    secsuite    Build, sign and verify the security tool collection: ssdeep, foremost, pngcheck, argon2, XORSearch (--tcg [--mem 512] [--key key])
     security-edition  Install TigerOS Security with the graphical installer, reboot it and verify its tools
     app-run     Package an app, boot TigerOS, install and launch it (--path dir --tcg)
     tigerdev    Build the signed TigerDev C toolchain packages
@@ -520,6 +522,7 @@ fn real_main() -> Result<()> {
         "pkgflow" => pkgflow::run(&opts),
         "ent" => security::command(&opts),
         "yara" => yara::command(&opts),
+        "secsuite" => secsuite::command(&opts),
         "security-edition" => edition::command(&opts),
         "app-run" => sdk::app_run(&opts),
         "tigerdev" => tigerdev::package(opts.release),

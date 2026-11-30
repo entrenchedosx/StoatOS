@@ -27,7 +27,11 @@
 #define MAP_THRESHOLD (128UL * 1024)
 #define ARENA_FIRST (64UL * 1024)
 #define ARENA_STEP_MAX (1024UL * 1024)
-#define MAX_PAGES_PER_CALL 4096UL
+// One request may cover a large working set: foremost reads a 100 MiB chunk by
+// default. The kernel caps a reservation at 16 GiB of virtual space and commits
+// frames lazily, so 128 MiB is a bounded, useful ceiling rather than a
+// physical commitment.
+#define MAX_PAGES_PER_CALL 32768UL
 #define MAX_ARENAS 48
 #define SMALL_LIMIT 1024UL
 #define BIN_COUNT 96

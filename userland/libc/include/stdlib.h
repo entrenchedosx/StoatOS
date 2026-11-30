@@ -32,6 +32,10 @@ int atexit(void (*function)(void));
 char *getenv(const char *name);
 int mkstemp(char *pattern);
 char *mkdtemp(char *pattern);
+/* No symbolic links exist here, so this is lexical canonicalisation plus an
+ * existence check. `resolved` may be NULL, in which case the result is
+ * allocated and the caller frees it. */
+char *realpath(const char *path, char *resolved);
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
 int putenv(char *entry);

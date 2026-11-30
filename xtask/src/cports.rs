@@ -86,7 +86,7 @@ const ZLIB_DEFINES: &[&str] = &["HAVE_UNISTD_H=1", "HAVE_STDARG_H=1", "HAVE_VSNP
 /// Compiles zlib's library into `libz.a` and returns its source directory and
 /// the archive. The archive is shared with other ports (libpng links zlib), so
 /// it is built separately from zlib's own test programs.
-fn build_zlib_archive(toolchain: &Toolchain, libc: &Libc) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn build_zlib_archive(toolchain: &Toolchain, libc: &Libc) -> Result<(PathBuf, PathBuf)> {
     let _ = libc; // the C library flags come from `toolchain`; kept for symmetry
     let source = fetch(&ZLIB)?;
     let out = out_dir("zlib");

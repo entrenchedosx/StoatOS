@@ -1,0 +1,640 @@
+//! `cargo xtask secsuite`: the TigerOS security tool collection.
+//!
+//! Builds genuine upstream releases with the TigerOS C toolchain, packages and
+//! signs each as its own `.tapp`, and proves in a guest that every tool installs
+//! from the signed catalogue, runs on a controlled fixture, survives a reboot and
+//! uninstalls. Sources are pinned by URL and SHA-256 and extracted under
+//! `build/ext/secsuite`; nothing is vendored except XORSearch, whose single C file
+//! has no release archive of its own.
+//!
+//! The tools and the question each answers:
+//!
+//! * **ssdeep 2.13** - fuzzy hashing. Two files that are similar but not equal
+//!   (a repacked binary, a modified document) get similar digests, so a sample
+//!   can be correlated with a known family without exact-match hashes.
+//! * **foremost 1.5.7** - file carving. Recovers files from an image or a raw
+//!   blob by their headers and footers, the first step on a disk that has lost
+//!   its directory entries.
+//! * **pngcheck 3.0.3** - PNG structure and CRC validation. A malformed image is
+//!   often the delivery vehicle for an exploit; this reports the exact chunk and
+//!   field that is wrong instead of guessing.
+//! * **argon2 (20190702)** - the Password Hashing Competition winner. Derives and
+//!   verifies memory-hard password hashes, so stored credentials can be audited
+//!   with the algorithm modern systems actually use.
+//! * **XORSearch 1.11.4** - deobfuscation. Brute-forces XOR, ROL, ROT, SHIFT and
+//!   ADD keys to find a hidden string or an embedded executable, which is how
+//!   most script droppers hide their next stage.
+//!
+//! Two upstream adaptations are made at build time and nowhere else:
+//!
+//! * `foremost` declares `extern int errno` in `api.c`, which conflicts with the
+//!   thread-local errno this C library provides (glibc hides the difference
+//!   behind a macro). That one redundant declaration is removed from the copy
+//!   compiled here; the rest of the source is untouched.
+//! * XORSearch includes `<unistd.h>` only on platforms its Makefile detects, so
+//!   the header is force-included. ssdeep's directory walker is likewise given
+//!   `<dirent.h>`.
+//!
+//! Both are listed in `docs/SECURITY_SUITE.md`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::cbuild::{self, Compile, Libc, LinkSpec, Toolchain};
+use crate::util::{self, Result};
+
+const PACKAGES: &str = "/usr/share/packages";
+const FIXTURES: &str = "/usr/share/security";
+const INDEX: &str = "/usr/share/tigerpkg/index";
+const APPS: &str = "/home/tiger/Applications";
+
+struct Release {
+    name: &'static str,
+    version: &'static str,
+    url: &'static str,
+    /// The SHA-256 of the exact archive at `url`.
+    sha256: &'static str,
+}
+
+const SSDEEP: Release = Release {
+    name: "ssdeep",
+    version: "2.13",
+    url: "https://github.com/ssdeep-project/ssdeep/releases/download/release-2.13/ssdeep-2.13.tar.gz",
+    sha256: "6e4ca94457cb50ff3343d4dd585473817a461a55a666da1c5a74667924f0f8c5",
+};
+
+/// Pinned to the commit, not the moving `master` branch: the archive of a commit
+/// never changes, so the checksum keeps its meaning.
+const FOREMOST: Release = Release {
+    name: "foremost",
+    version: "1.5.7",
+    url: "https://github.com/korczis/foremost/archive/9b2ccf2a6d924e7a57971af6b92e6a287d28efb1.tar.gz",
+    sha256: "17a2492fb8226264aca5090e7e39c2db3c062fd4124031b7d0333b02294c6514",
+};
+
+const PNGCHECK: Release = Release {
+    name: "pngcheck",
+    version: "3.0.3",
+    url: "https://github.com/pnggroup/pngcheck/archive/refs/tags/v3.0.3.tar.gz",
+    sha256: "945ff746e04139cc062f87082d005877d9de4e8483350bd4a31f2f0c0e04c9cd",
+};
+
+const ARGON2: Release = Release {
+    name: "argon2",
+    version: "20190702",
+    url: "https://github.com/P-H-C/phc-winner-argon2/archive/refs/tags/20190702.tar.gz",
+    sha256: "daf972a89577f8772602bf2eb38b6a3dd3d922bf5724d45e7f9589b5e830442c",
+};
+
+const XORSEARCH_VERSION: &str = "1.11.4";
+
+fn abi() -> (u32, u32) {
+    (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
+}
+
+fn ext_dir() -> PathBuf {
+    util::build_dir().join("ext/secsuite")
+}
+
+/// Downloads, verifies and extracts one release. A tree without the marker for
+/// the expected checksum is rebuilt, so a half-extracted archive never compiles.
+fn fetch(release: &Release) -> Result<PathBuf> {
+    let tree = ext_dir().join(format!("{}-{}", release.name, release.version));
+    let marker = tree.join(".source-sha256");
+    if marker.is_file() && std::fs::read_to_string(&marker).unwrap_or_default().trim() == release.sha256 {
+        return Ok(tree);
+    }
+    std::fs::create_dir_all(ext_dir())?;
+    let tarball = ext_dir().join(format!("{}-{}.tar.gz", release.name, release.version));
+    if !tarball.is_file() || util::sha256_hex(&std::fs::read(&tarball)?) != release.sha256 {
+        println!("downloading {}", release.url);
+        let partial = PathBuf::from(format!("{}.partial", tarball.display()));
+        let mut curl = Command::new("curl");
+        curl.args(["-fsSL", "--retry", "3", "-o"]).arg(&partial).arg(release.url);
+        util::run(&mut curl)?;
+        let digest = util::sha256_hex(&std::fs::read(&partial)?);
+        if digest != release.sha256 {
+            let _ = std::fs::remove_file(&partial);
+            return util::err(format!("{}: SHA-256 is {digest}, expected {} (the download was removed)", release.url, release.sha256));
+        }
+        std::fs::rename(&partial, &tarball)?;
+    }
+    let _ = std::fs::remove_dir_all(&tree);
+    std::fs::create_dir_all(&tree)?;
+    let slashed = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    let mut tar = Command::new("tar");
+    tar.arg("-xzf").arg(slashed(&tarball)).arg("--strip-components=1").arg("-C").arg(slashed(&tree));
+    util::run(&mut tar)?;
+    std::fs::write(&marker, release.sha256)?;
+    Ok(tree)
+}
+
+/// Files with one of `extensions`, in a stable order.
+fn sources(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extensions.contains(&extension)))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+fn compile_objects(
+    toolchain: &Toolchain,
+    files: &[PathBuf],
+    objects: &Path,
+    includes: &[PathBuf],
+    defines: &[String],
+    extra: &[String],
+) -> Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(objects)?;
+    let mut compiled = Vec::new();
+    for source in files {
+        let name =
+            source.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("non-UTF-8 source name: {}", source.display()))?;
+        let object = objects.join(format!("{name}.o"));
+        cbuild::compile_with_flags(toolchain, &Compile { source, object: &object, include_dirs: includes, defines, strict: false }, extra)?;
+        compiled.push(object);
+    }
+    Ok(compiled)
+}
+
+fn link(toolchain: &Toolchain, libc: &Libc, name: &str, objects: &mut Vec<PathBuf>, stack_kib: u64, cxx: bool) -> Result<PathBuf> {
+    if cxx {
+        let runtime = libc.cxx.clone().ok_or("this port needs the C++ runtime; run `cargo xtask fetch-libcxx` first")?;
+        objects.push(runtime);
+    }
+    objects.push(libc.archive.clone());
+    cbuild::link(toolchain, libc, &LinkSpec { name, objects: objects.as_slice(), stack_kib })
+}
+
+/// ssdeep 2.13: context-triggered piecewise hashes and edit-distance matching.
+fn build_ssdeep(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&SSDEEP)?;
+    let out = util::build_dir().join("secsuite/ssdeep");
+    // `sample.c` is a demonstration of the library with its own `main`; the
+    // command-line tool is `main.cpp`. Linking both would be ambiguous.
+    let files: Vec<PathBuf> =
+        sources(&source, &["cpp", "c"])?.into_iter().filter(|path| path.file_name().is_some_and(|name| name != "sample.c")).collect();
+    if files.is_empty() {
+        return util::err("the ssdeep archive holds no sources");
+    }
+    let defines = vec![String::from("VERSION=\"2.13\"")];
+    let extra: Vec<String> = ["-w", "-include", "dirent.h"].iter().map(|flag| flag.to_string()).collect();
+    // On a freestanding C++ target Clang mangles `main` like any other
+    // function, but the startup code calls it by its C name. Declaring it with
+    // C linkage before the definition gives the definition that linkage; no
+    // source line changes.
+    let (entry, rest): (Vec<PathBuf>, Vec<PathBuf>) =
+        files.into_iter().partition(|path| path.file_name().is_some_and(|name| name == "main.cpp"));
+    if entry.is_empty() {
+        return util::err("ssdeep has no main.cpp");
+    }
+    let header = out.join("entry-c-linkage.h");
+    std::fs::write(&header, "extern \"C\" int main(int, char **);\n")?;
+    let mut objects = compile_objects(toolchain, &rest, &out, std::slice::from_ref(&source), &defines, &extra)?;
+    let mut entry_extra = extra.clone();
+    entry_extra.push(String::from("-include"));
+    entry_extra.push(header.to_string_lossy().into_owned());
+    objects.extend(compile_objects(toolchain, &entry, &out, std::slice::from_ref(&source), &defines, &entry_extra)?);
+    link(toolchain, libc, "ssdeep", &mut objects, 512, true)
+}
+
+/// foremost 1.5.7: header/footer file carving.
+fn build_foremost(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&FOREMOST)?;
+    let out = util::build_dir().join("secsuite/foremost");
+    std::fs::create_dir_all(&out)?;
+    // The upstream file declares `extern int errno`, which cannot coexist with
+    // this C library's thread-local errno. The declaration is redundant; the
+    // definition and every use are unchanged.
+    let api = std::fs::read_to_string(source.join("api.c"))?;
+    let redundant = |line: &&str| line.split_whitespace().collect::<Vec<_>>() == ["extern", "int", "errno;"];
+    let patched: String = api.lines().filter(|line| !redundant(line)).collect::<Vec<_>>().join("\n");
+    let patched_path = out.join("api.c");
+    std::fs::write(&patched_path, format!("{patched}\n"))?;
+    let mut files = sources(&source, &["c"])?;
+    for file in &mut files {
+        if file.ends_with("api.c") {
+            *file = patched_path.clone();
+        }
+    }
+    let defines = vec![format!("VERSION=\"{}\"", FOREMOST.version)];
+    let extra: Vec<String> = ["-w", "-fcommon"].iter().map(|flag| flag.to_string()).collect();
+    let mut objects = compile_objects(toolchain, &files, &out.join("obj"), &[source], &defines, &extra)?;
+    link(toolchain, libc, "foremost", &mut objects, 256, false)
+}
+
+/// pngcheck 3.0.3: chunk-by-chunk PNG validation, with zlib for compressed chunks.
+fn build_pngcheck(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&PNGCHECK)?;
+    let (zlib_source, zlib) = crate::cports::build_zlib_archive(toolchain, libc)?;
+    let out = util::build_dir().join("secsuite/pngcheck");
+    let files = vec![source.join("pngcheck.c")];
+    if !files[0].is_file() {
+        return util::err("the pngcheck archive holds no pngcheck.c");
+    }
+    let defines = vec![String::from("USE_ZLIB=1")];
+    let extra: Vec<String> = ["-w", "-include", "unistd.h"].iter().map(|flag| flag.to_string()).collect();
+    let mut objects = compile_objects(toolchain, &files, &out, &[source, zlib_source], &defines, &extra)?;
+    objects.push(zlib);
+    link(toolchain, libc, "pngcheck", &mut objects, 256, false)
+}
+
+/// argon2 20190702: the reference implementation of the Password Hashing
+/// Competition winner. Threads are disabled at build time (`ARGON2_NO_THREADS`)
+/// because this build is single-lane; the algorithm is unchanged.
+fn build_argon2(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&ARGON2)?;
+    let out = util::build_dir().join("secsuite/argon2");
+    let files: Vec<PathBuf> =
+        ["src/argon2.c", "src/core.c", "src/encoding.c", "src/ref.c", "src/thread.c", "src/blake2/blake2b.c", "src/run.c"]
+            .iter()
+            .map(|file| source.join(file))
+            .collect();
+    for file in &files {
+        if !file.is_file() {
+            return util::err(format!("the argon2 archive is missing {}", file.display()));
+        }
+    }
+    let includes = vec![source.join("include"), source.join("src")];
+    let defines = vec![String::from("ARGON2_NO_THREADS=1")];
+    let mut objects = compile_objects(toolchain, &files, &out, &includes, &defines, &[String::from("-w")])?;
+    link(toolchain, libc, "argon2", &mut objects, 256, false)
+}
+
+fn xorsearch_source() -> PathBuf {
+    util::repo_root().join("userland/ports/xorsearch/XORSearch.c")
+}
+
+/// XORSearch 1.11.4: brute-force the encoding of a hidden string.
+fn build_xorsearch(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = xorsearch_source();
+    if !source.is_file() {
+        return util::err(format!("XORSearch source missing at {}", source.display()));
+    }
+    let out = util::build_dir().join("secsuite/xorsearch");
+    let include = source.parent().ok_or("bad XORSearch path")?.to_path_buf();
+    let defines = vec![format!("VERSION=\"{XORSEARCH_VERSION}\"")];
+    let extra: Vec<String> = ["-w", "-include", "unistd.h"].iter().map(|flag| flag.to_string()).collect();
+    let mut objects = compile_objects(toolchain, &[source], &out, &[include], &defines, &extra)?;
+    link(toolchain, libc, "xorsearch", &mut objects, 256, false)
+}
+
+fn package(
+    id: &str,
+    name: &str,
+    version: &str,
+    description: &str,
+    publisher: &str,
+    exec: &str,
+    files: Vec<(String, Vec<u8>)>,
+    key: Option<&Path>,
+) -> Result<PathBuf> {
+    let manifest = tiger_pkg::Manifest {
+        id: id.to_string(),
+        name: name.to_string(),
+        version: tiger_pkg::Version::parse(version).ok_or_else(|| format!("invalid package version {version}"))?,
+        description: description.to_string(),
+        publisher: publisher.to_string(),
+        exec: exec.to_string(),
+        min_abi: abi(),
+        capabilities: Vec::new(),
+        depends: Vec::new(),
+    };
+    let unsigned = tiger_pkg::build(&manifest, &files).map_err(|error| format!("cannot build the {id} package: {error}"))?;
+    let signed = match key {
+        Some(path) => crate::trust::sign_with(&unsigned, &crate::trust::load_key(path)?)?,
+        None => crate::trust::sign(&unsigned)?,
+    };
+    tiger_pkg::parse(&signed, abi()).map_err(|error| format!("the {id} package fails validation: {error}"))?;
+    let out = util::build_dir().join("secsuite/packages");
+    std::fs::create_dir_all(&out)?;
+    let path = out.join(format!("{id}-{version}.tapp"));
+    std::fs::write(&path, &signed)?;
+    println!("{id} {version}: package {} KiB", signed.len().div_ceil(1024));
+    Ok(path)
+}
+
+/// Builds, signs and packages every tool. Returns the `.tapp` paths in the order
+/// the guest scenario installs them.
+pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
+    let toolchain = Toolchain::find()?;
+    let libc = cbuild::build_libc(&toolchain)?;
+    println!("security suite: {}", toolchain.describe());
+    let mut packages = Vec::new();
+
+    packages.push(package(
+        "ssdeep",
+        "ssdeep - fuzzy hashing",
+        "2.13.0",
+        "Context-triggered piecewise hashes and edit-distance matching, to correlate similar but unequal files (ssdeep 2.13)",
+        "ssdeep project, ported to TigerOS",
+        "bin/ssdeep",
+        vec![
+            ("bin/ssdeep".into(), std::fs::read(build_ssdeep(&toolchain, &libc)?)?),
+            ("share/COPYING".into(), std::fs::read(fetch(&SSDEEP)?.join("COPYING"))?),
+            ("share/README".into(), std::fs::read(fetch(&SSDEEP)?.join("README"))?),
+        ],
+        key,
+    )?);
+
+    let foremost = fetch(&FOREMOST)?;
+    let carve_conf = String::from(
+        "# TigerOS foremost configuration: the common forensic carriers.\n\
+         # extension  case-sensitive  max bytes  header  footer\n\
+         png  y  200000  \\x89\\x50\\x4E\\x47\\x0D\\x0A\\x1A\\x0A\n\
+         jpg  y  200000  \\xFF\\xD8\\xFF\n\
+         pdf  y  500000  %PDF\n\
+         zip  y  500000  \\x50\\x4B\\x03\\x04\n",
+    );
+    packages.push(package(
+        "foremost",
+        "foremost - file carving",
+        FOREMOST.version,
+        "Recover files from a disk image or raw blob by their headers and footers: png, jpg, pdf and zip built in, more from a config (foremost 1.5.7)",
+        "Jesse Kornblum et al. (US Government), ported to TigerOS",
+        "bin/foremost",
+        vec![
+            ("bin/foremost".into(), std::fs::read(build_foremost(&toolchain, &libc)?)?),
+            ("share/README".into(), std::fs::read(foremost.join("README"))?),
+            ("share/foremost.conf.sample".into(), std::fs::read(foremost.join("foremost.conf"))?),
+            ("share/foremost.conf".into(), carve_conf.into_bytes()),
+        ],
+        key,
+    )?);
+
+    let pngcheck = fetch(&PNGCHECK)?;
+    packages.push(package(
+        "pngcheck",
+        "pngcheck - PNG validation",
+        PNGCHECK.version,
+        "Validate every PNG chunk, field and CRC, and report the exact corruption instead of a generic decode failure (pngcheck 3.0.3)",
+        "Andreas Dilger et al., ported to TigerOS",
+        "bin/pngcheck",
+        vec![
+            ("bin/pngcheck".into(), std::fs::read(build_pngcheck(&toolchain, &libc)?)?),
+            ("share/LICENSE".into(), std::fs::read(pngcheck.join("LICENSE"))?),
+            ("share/README".into(), std::fs::read(pngcheck.join("README"))?),
+        ],
+        key,
+    )?);
+
+    let argon2 = fetch(&ARGON2)?;
+    packages.push(package(
+        "argon2",
+        "argon2 - password hashing",
+        "2019.7.2",
+        "Derive and verify Argon2i, Argon2d and Argon2id password hashes: memory-hard, salted and parameterised (PHC reference implementation, 20190702)",
+        "PHC Argon2 project, ported to TigerOS",
+        "bin/argon2",
+        vec![
+            ("bin/argon2".into(), std::fs::read(build_argon2(&toolchain, &libc)?)?),
+            ("share/LICENSE".into(), std::fs::read(argon2.join("LICENSE"))?),
+            ("share/README.md".into(), std::fs::read(argon2.join("README.md"))?),
+        ],
+        key,
+    )?);
+
+    packages.push(package(
+        "xorsearch",
+        "XORSearch - deobfuscation",
+        XORSEARCH_VERSION,
+        "Find a hidden string or embedded executable by brute-forcing XOR, ROL, ROT, SHIFT and ADD keys (XORSearch 1.11.4)",
+        "Didier Stevens (public domain), ported to TigerOS",
+        "bin/xorsearch",
+        vec![
+            ("bin/xorsearch".into(), std::fs::read(build_xorsearch(&toolchain, &libc)?)?),
+            ("share/README".into(), std::fs::read(util::repo_root().join("userland/ports/xorsearch/README.md"))?),
+            ("share/rules.txt".into(), std::fs::read(util::repo_root().join("userland/ports/xorsearch/rules.txt"))?),
+        ],
+        key,
+    )?);
+
+    // One signed index for the set, through the same generator the repository
+    // uses, so `install <name>` and `install help` see these packages exactly as
+    // they will after publication.
+    let options = crate::Options {
+        native_path: Some(util::build_dir().join("secsuite/packages")),
+        native_out: Some(util::build_dir().join("secsuite/packages/index")),
+        package_key: key.map(|path| path.to_path_buf()),
+        ..Default::default()
+    };
+    crate::pkgrepo::package_index(&options)?;
+    Ok(packages)
+}
+
+pub fn command(opts: &crate::Options) -> Result<()> {
+    let packages = build_all(opts.package_key.as_deref())?;
+    if opts.nss_build_only {
+        return Ok(());
+    }
+    run(packages, opts.release, opts.tcg, opts.memory_mib.unwrap_or(512))
+}
+
+fn type_command(d: &mut crate::scenario::Driver<'_>, terminal: u32, line: &str, label: &str, expected: &str) -> Result<bool> {
+    crate::scenario02::focus(d, terminal)?;
+    let mark = d.mark();
+    d.type_line(line)?;
+    Ok(d.expect(label, mark, expected))
+}
+
+/// The fixtures every tool is pointed at. All are controlled and non-malicious.
+fn sample_bytes() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(8192);
+    for index in 0..8192usize {
+        bytes.push((index.wrapping_mul(37) & 0xff) as u8);
+    }
+    bytes
+}
+
+/// A valid 1x1 RGBA PNG (68 bytes), and the same file with one bit flipped in
+/// the IDAT CRC. pngcheck must accept the first and name the second's bad chunk.
+const GOOD_PNG: [u8; 68] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63,
+    0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0x7a, 0x5e, 0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+    0x60, 0x82,
+];
+
+const BAD_PNG: [u8; 68] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63,
+    0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0x85, 0x5e, 0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+    0x60, 0x82,
+];
+
+fn carve_bytes() -> Vec<u8> {
+    let mut bytes = vec![0x41; 256];
+    bytes.extend_from_slice(&GOOD_PNG);
+    bytes.extend_from_slice(&[0x42; 256]);
+    bytes
+}
+
+/// `TigerOS-XOR-MARKER` XORed with 0x5A, wrapped in harmless filler.
+fn obfuscated_bytes() -> Vec<u8> {
+    let marker = b"TigerOS-XOR-MARKER";
+    let mut bytes = vec![0x2e; 128];
+    bytes.extend(marker.iter().map(|byte| byte ^ 0x5a));
+    bytes.extend_from_slice(&[0x2e; 128]);
+    bytes
+}
+
+fn run(packages: Vec<PathBuf>, release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
+    crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _lock = util::ValidationLock::acquire()?;
+    let index = util::build_dir().join("secsuite/packages/index");
+    let mut resources: Vec<(String, Vec<u8>)> = vec![
+        (INDEX.to_string(), std::fs::read(&index)?),
+        (format!("{FIXTURES}/sample.bin"), sample_bytes()),
+        (format!("{FIXTURES}/good.png"), GOOD_PNG.to_vec()),
+        (format!("{FIXTURES}/bad.png"), BAD_PNG.to_vec()),
+        (format!("{FIXTURES}/carve.bin"), carve_bytes()),
+        (format!("{FIXTURES}/obfuscated.bin"), obfuscated_bytes()),
+        crate::trust::resource(),
+    ];
+    for package in &packages {
+        let file = package.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
+        resources.push((format!("{PACKAGES}/{file}"), std::fs::read(package)?));
+    }
+    let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("tigeros-secsuite.img"), &resources)?;
+    let evidence = util::build_dir().join("validation").join("secsuite");
+    let _ = std::fs::remove_dir_all(&evidence);
+    std::fs::create_dir_all(evidence.join("screenshots"))?;
+    let data = evidence.join("data.img");
+    crate::image::ensure_data_image_mib(&data, 128)?;
+    let mut report = crate::smoke::Report { rows: Vec::new() };
+
+    println!("boot 1: catalogue, install, run every tool...");
+    let mut guest = crate::smoke::boot_guest(image.clone(), data.clone(), evidence.join("serial1.log"), memory_mib, tcg, false)?;
+    let outcome = first_boot(&mut guest, &evidence.join("screenshots"), &mut report);
+    if let Err(error) = &outcome {
+        report.check("boot 1 scenario completed", false, error.to_string());
+    }
+    if outcome.is_ok() {
+        let _ = guest.child.wait();
+    } else {
+        let _ = guest.child.kill();
+    }
+    drop(guest);
+
+    if outcome.is_ok() {
+        println!("boot 2: the installed tools survive a power cycle...");
+        let mut guest = crate::smoke::boot_guest(image, data, evidence.join("serial2.log"), memory_mib, tcg, false)?;
+        let outcome = second_boot(&mut guest, &evidence.join("screenshots"), &mut report);
+        if let Err(error) = &outcome {
+            report.check("boot 2 scenario completed", false, error.to_string());
+        }
+        let _ = guest.child.kill();
+    }
+    println!("\n{} checks, {} failed", report.rows.len(), report.failures());
+    println!("evidence: {}", evidence.display());
+    if report.failures() > 0 {
+        util::err("the security suite scenario failed")
+    } else {
+        Ok(())
+    }
+}
+
+fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate::smoke::Report) -> Result<()> {
+    use std::time::Duration;
+    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    guest.wait_for("gui: attached", Duration::from_secs(60))?;
+    let log = guest.log();
+    let layout = crate::scenario::parse_layout(&log)?;
+    let terminal = crate::scenario::find_window(&log, "Terminal").ok_or("startup Terminal window is missing")?;
+    let qmp = crate::qemu::Qmp::from_child(&mut guest.child)?;
+    let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
+    std::thread::sleep(Duration::from_millis(1500));
+
+    type_command(&mut d, terminal, "install help", "the signed catalogue lists all five tools", "install help: 5 package(s), 0 installed")?;
+    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch"] {
+        let mark = d.mark();
+        d.type_line(&format!("install {id}"))?;
+        let installed = d.expect("install", mark, "signed by TigerOS Test Publisher");
+        d.report.check(&format!("{id} installs from its signed package"), installed, "");
+    }
+    type_command(&mut d, terminal, "apps", "all five tools are registered", "apps: 5 installed, 0 incomplete")?;
+
+    type_command(&mut d, terminal, "ssdeep -V", "ssdeep reports its version", "2.13")?;
+    type_command(&mut d, terminal, &format!("ssdeep {FIXTURES}/sample.bin"), "ssdeep hashes a file", "ssdeep,1.1--blocksize:hash:hash")?;
+    type_command(&mut d, terminal, "foremost -V", "foremost reports its version", "1.5.7")?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("foremost -t png -c {APPS}/foremost/share/foremost.conf -i {FIXTURES}/carve.bin -o /home/tiger/carve"),
+        "foremost carves the embedded PNG",
+        "ran 1 program(s): exit status 0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/tiger/carve/audit.txt",
+        "foremost wrote an audit recording the recovered PNG",
+        "png:= 1",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("pngcheck {FIXTURES}/good.png"),
+        "pngcheck accepts a valid PNG",
+        "OK: /usr/share/security/good.png",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("pngcheck {FIXTURES}/bad.png"),
+        "pngcheck names the corrupted chunk",
+        "CRC error in chunk IDAT",
+    )?;
+    let mark = d.mark();
+    d.type_line(&format!("echo hunter2 | {APPS}/argon2/bin/argon2 somesalt -t 1 -m 8 -p 1 -l 16 -e"))?;
+    let derived = d.expect("argon2", mark, "$argon2i$");
+    d.report.check("argon2 derives an encoded Argon2i hash", derived, "");
+    let mark = d.mark();
+    d.type_line(&format!("xorsearch {FIXTURES}/obfuscated.bin TigerOS-XOR-MARKER"))?;
+    let found = d.expect("xorsearch", mark, "Found XOR");
+    d.report.check("XORSearch finds the XOR-obfuscated string", found, "");
+    type_command(&mut d, terminal, "pkg verify", "every package still verifies", "verified")?;
+    type_command(&mut d, terminal, "shutdown", "the guest powers off cleanly", "powering off")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while d.guest.child.try_wait()?.is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let log = d.guest.log();
+    d.report.check("no kernel panic or exception during the suite", !log.contains("KERNEL PANIC") && !log.contains("EXCEPTION"), "");
+    Ok(())
+}
+
+fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate::smoke::Report) -> Result<()> {
+    use std::time::Duration;
+    guest.wait_for("desktop ready", Duration::from_secs(120))?;
+    guest.wait_for("gui: attached", Duration::from_secs(60))?;
+    let log = guest.log();
+    let layout = crate::scenario::parse_layout(&log)?;
+    let terminal = crate::scenario::find_window(&log, "Terminal").ok_or("startup Terminal window is missing")?;
+    let qmp = crate::qemu::Qmp::from_child(&mut guest.child)?;
+    let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
+    std::thread::sleep(Duration::from_millis(1500));
+
+    type_command(&mut d, terminal, "apps", "the tools are still installed after a reboot", "apps: 5 installed, 0 incomplete")?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("pngcheck {FIXTURES}/good.png"),
+        "an installed tool runs again without reinstalling",
+        "OK: /usr/share/security/good.png",
+    )?;
+    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch"] {
+        type_command(&mut d, terminal, &format!("uninstall {id}"), "the tool uninstalls cleanly", &format!("uninstalled {id}"))?;
+    }
+    type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;
+    type_command(&mut d, terminal, "shutdown", "the second boot powers off cleanly", "powering off")?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while d.guest.child.try_wait()?.is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    Ok(())
+}

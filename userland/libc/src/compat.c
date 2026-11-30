@@ -423,33 +423,99 @@ int fstatat64(int dirfd, const char *path, struct stat *result, int flags)
     return stat(path, result);
 }
 
+/* No symbolic links exist here, so canonicalising a path is lexical: make it
+ * absolute, collapse "." and "..", drop empty components, then check that the
+ * result names an existing file. `resolved` may be NULL (the result is then
+ * allocated for the caller). */
 char *realpath(const char *path, char *resolved)
 {
-    if (!path) {
-        errno = EINVAL;
+    if (path == NULL || path[0] == '\0') {
+        errno = ENOENT;
         return NULL;
     }
-    char combined[PATH_MAX];
-    if (path[0] != '/') {
-        if (!getcwd(combined, sizeof combined)) {
-            return NULL;
-        }
-        size_t used = strlen(combined);
-        if (used + 1 + strlen(path) + 1 > sizeof combined) {
+    char working[PATH_MAX];
+    if (path[0] == '/') {
+        if (strlen(path) >= sizeof working) {
             errno = ENAMETOOLONG;
             return NULL;
         }
-        combined[used++] = '/';
-        strcpy(combined + used, path);
-        path = combined;
+        strcpy(working, path);
+    } else {
+        if (getcwd(working, sizeof working) == NULL) {
+            return NULL;
+        }
+        size_t used = strlen(working);
+        if (used + 1 + strlen(path) >= sizeof working) {
+            errno = ENAMETOOLONG;
+            return NULL;
+        }
+        working[used++] = '/';
+        strcpy(working + used, path);
     }
-    size_t length = strlen(path);
-    char *out = resolved ? resolved : malloc(length + 1);
-    if (!out) {
+
+    char canonical[PATH_MAX];
+    size_t used = 0;
+    canonical[used++] = '/';
+    const char *at = working;
+    while (*at != '\0') {
+        while (*at == '/') {
+            at++;
+        }
+        if (*at == '\0') {
+            break;
+        }
+        const char *component = at;
+        while (*at != '\0' && *at != '/') {
+            at++;
+        }
+        size_t length = (size_t)(at - component);
+        if (length == 1 && component[0] == '.') {
+            continue;
+        }
+        if (length == 2 && component[0] == '.' && component[1] == '.') {
+            if (used > 1) {
+                used--;
+                while (used > 1 && canonical[used - 1] == '/') {
+                    used--;
+                }
+            }
+            continue;
+        }
+        if (used > 1) {
+            if (used + 1 >= sizeof canonical) {
+                errno = ENAMETOOLONG;
+                return NULL;
+            }
+            canonical[used++] = '/';
+        }
+        if (used + length >= sizeof canonical) {
+            errno = ENAMETOOLONG;
+            return NULL;
+        }
+        memcpy(canonical + used, component, length);
+        used += length;
+    }
+    canonical[used] = '\0';
+
+    // Programs such as foremost call realpath() on an output directory that
+    // does not exist yet and use the buffer even when NULL is returned. POSIX
+    // leaves the buffer unspecified on failure, so filling it with the
+    // canonical path is allowed and is what those callers expect.
+    char *out = resolved != NULL ? resolved : malloc(used + 1);
+    if (out == NULL) {
         errno = ENOMEM;
         return NULL;
     }
-    memcpy(out, path, length + 1);
+    memcpy(out, canonical, used + 1);
+    struct stat info;
+    if (stat(canonical, &info) < 0) {
+        int error = errno;
+        if (resolved == NULL) {
+            free(out);
+        }
+        errno = error;
+        return NULL;
+    }
     return out;
 }
 

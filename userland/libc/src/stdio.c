@@ -757,6 +757,16 @@ long ftell(FILE *f)
     return result;
 }
 
+int fseeko(FILE *f, off_t offset, int whence)
+{
+    return fseek(f, (long)offset, whence);
+}
+
+off_t ftello(FILE *f)
+{
+    return (off_t)ftell(f);
+}
+
 void rewind(FILE *f)
 {
     __rlock(&f->lock);
