@@ -3,10 +3,11 @@ xtask = "run --quiet --package xtask --"
 
 # Flags for every build of the freestanding kernel target.
 #  - frame pointers keep the fatal-error backtrace walker reliable
-#  - static relocation + kernel code model match the higher-half link address
+#  - PIC + the kernel code model make the kernel a relocatable PIE so Limine can
+#    apply a KASLR slide; the image still links at 0xffffffff80000000
 [target.x86_64-unknown-none]
 rustflags = [
     "-C", "force-frame-pointers=yes",
-    "-C", "relocation-model=static",
+    "-C", "relocation-model=pic",
     "-C", "code-model=kernel",
 ]

@@ -345,6 +345,7 @@ pub fn run(opts: &Options) -> Result<()> {
         Some(path) if path.is_file() => path.canonicalize()?,
         Some(path) => return err(format!("boot image does not exist: {}", path.display())),
         None if opts.browser => {
+            crate::set_image_profile(crate::ImageProfile::Product);
             // The test CA is trusted only by this image, in the system certificate directory.
             let ca = crate::scenario06::test_ca_der()?;
             crate::build_image_with_resources(
@@ -355,6 +356,22 @@ pub fn run(opts: &Options) -> Result<()> {
                 &[],
                 Some("tigeros-browser.img"),
                 &[("/etc/ssl/certs/tiger-test-ca.der".to_string(), ca)],
+            )?
+        }
+        None if opts.interactions => {
+            crate::set_image_profile(crate::ImageProfile::Product);
+            crate::build_image_at_resolution(opts.release, &features, opts.resolution)?
+        }
+        None if opts.ux => {
+            crate::set_image_profile(crate::ImageProfile::Ux);
+            crate::build_image_with_resources(
+                opts.release,
+                &features,
+                opts.resolution,
+                &[],
+                &[],
+                None,
+                &crate::scenario04::fixture_resources()?,
             )?
         }
         None => crate::build_image_at_resolution(opts.release, &features, opts.resolution)?,

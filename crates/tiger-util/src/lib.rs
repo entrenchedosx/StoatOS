@@ -12,6 +12,12 @@ extern crate alloc;
 #[path = "../../../kernel/src/net/dns.rs"]
 mod kernel_dns;
 
+/// Device register-layout arithmetic is pure; the kernel binary has no test
+/// harness, so its boundary tests run with the shared utility crate.
+#[cfg(test)]
+#[path = "../../../kernel/src/drivers/bounds.rs"]
+mod kernel_driver_bounds;
+
 pub mod acpi;
 pub mod align;
 pub mod assoc;

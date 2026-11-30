@@ -79,7 +79,26 @@ pub fn build_initramfs(dir: &Path, apps: &[(String, Vec<u8>)], extra_files: &[(S
         }
     }
     for (path, data) in extra_files {
-        builder.add_file(path, 0o644, data).map_err(|e| format!("{path}: {e}"))?;
+        // Seed documents and test fixtures are data, not programs, but they
+        // still count in the 128 MiB boot module. Pack the compressible ones
+        // with the same `.z` convention the kernel already unpacks for ELFs.
+        // The real path is restored by `tar::unpack_with`, so the guest sees
+        // exactly the file the caller supplied.
+        // `bootlimit` deliberately pads an image with this member to reach an
+        // exact initramfs size. Compressing it would undo the padding and make
+        // the memory-layout check meaningless.
+        let test_pad = path == "/usr/share/boot-pad.bin";
+        let (member, packed) = if !test_pad && data.len() >= 1024 && !path.ends_with(tar::COMPRESSED_SUFFIX) {
+            let compressed = deflate(data);
+            if compressed.len() + 64 < data.len() {
+                (format!("{path}{}", tar::COMPRESSED_SUFFIX), compressed)
+            } else {
+                (path.clone(), data.clone())
+            }
+        } else {
+            (path.clone(), data.clone())
+        };
+        builder.add_file(&member, 0o644, &packed).map_err(|e| format!("{member}: {e}"))?;
     }
     let archive = builder.finish().map_err(|e| format!("building the initramfs archive: {e}"))?;
     verify_round_trip(&archive, apps, extra_files)?;

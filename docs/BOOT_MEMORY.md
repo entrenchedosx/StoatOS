@@ -334,3 +334,131 @@ assumed.
 `MODULE_BUDGET_KIB` is therefore **2791 KiB**, the packed product module's own
 size. The zero-headroom rule is unchanged: the next initramfs growth needs the
 same measurement or a matching shrink.
+
+## Phase 52: ZIP archives in Files; 2856 KiB budget remains
+
+The archive reader/writer, extraction and Archive window are linked only into
+the unprivileged `tiger-files` program. The product initramfs is **2840 KiB**
+(boot payload **5998 KiB**) and still fits the existing **2856 KiB**
+`MODULE_BUDGET_KIB`, so this pass did not need another budget increase. The UX
+image, which also carries the archive fixtures, packs to **2844 KiB**.
+
+Extra seed files are zlib-packed when that is smaller. The `bootlimit` padding
+member (`/usr/share/boot-pad.bin`) is deliberately excluded from that packing:
+compressing a zero pad changed the padded image back to the product size and
+made the 128 MiB control pass. With the pad kept literal,
+`cargo xtask bootlimit --tcg` passes **7/7** (`build/desktop-archive-bootlimit2.log`):
+
+* the real padded 7599 KiB control fails in Limine's high-memory allocator at
+  128 MiB and boots at 512 MiB;
+* the padded 2855 KiB budget image starts the kernel at 128 MiB;
+* the damaged-member product image, carrying the real 2840 KiB module, reaches
+  the desktop at 128 MiB and skips only the damaged member.
+
+`MODULE_BUDGET_KIB` remains **2856 KiB**. The next initramfs growth needs the
+same boot-limit measurement or a matching shrink.
+
+## Phase 53: Files tabs and mount sidebar; the 2856 KiB budget is now exact
+
+The tab strip, closed-tab snapshots and `/sys/mounts` sidebar are linked only
+into the unprivileged `tiger-files` program. The product initramfs grew from
+2840 KiB to **2856 KiB** (boot payload **6014 KiB**), exactly the existing
+`MODULE_BUDGET_KIB`. The UX image, which also carries the archive fixtures, packs
+to **2854 KiB**. There is no remaining headroom: the next Files/app growth needs
+either a measured budget increase or a compensating shrink.
+
+`cargo xtask bootlimit --tcg` passes **7/7**
+(`build/desktop-tabs-bootlimit-final.log`): the padded 7600 KiB control still fails in
+Limine's high-memory allocator at 128 MiB, the 2856 KiB budget image starts the
+kernel at 128 MiB, and the damaged-member product image reaches the desktop and
+names the skipped member.
+
+## Phase 54: Image Viewer; 2754 KiB product / 2788 KiB UX after probe separation
+
+The unprivileged `tiger-image` ELF and the shared PNG/BMP decoder add real
+functionality, not a placeholder. The product and everyday-UX images now carry
+only the test probes those images actually launch: the six boot self-test
+programs plus the five hostile-ELF probes that `syscall-test` spawns, and for
+UX also `memprobe` and `gui-bench`. The fault and adversarial images retain the
+full probe set; the interaction and browser scenarios use the product set
+because they do not launch those probes. This is image composition, not a
+privilege change: every retained program is still an ordinary Ring 3 ELF.
+The full-probe adversarial test image is **3038 KiB**; it is a test fixture, not
+a product or UX image, so the 2856 KiB boot budget does not apply to it.
+
+Measured after the change:
+
+* product initramfs **2754 KiB**, boot payload **5912 KiB**;
+* UX image **2788 KiB**, boot payload **5947 KiB**;
+* `MODULE_BUDGET_KIB` remains **2856 KiB** (padded budget image **2855 KiB**).
+
+`cargo xtask bootlimit --tcg` passes **7/7**
+(`build/image-viewer-bootlimit.log`): the real padded 7599 KiB control still
+fails in Limine's high-memory allocator at 128 MiB and boots at 512 MiB, the
+2855 KiB budget image starts the kernel at 128 MiB, and the damaged-member
+product image reaches the desktop and names the skipped member. The product
+image keeps its boot self-test inputs, so `userspace: verified` still runs.
+
+## Phase 55: TigerSheet; product 2809 KiB / UX 2844 KiB
+
+TigerSheet is a 200x26 spreadsheet with a bounded formula evaluator, CSV
+reader/writer, picker integration and a real desktop window. Its first
+implementation was a separate `tiger-sheet` ELF: 316 KiB of code and 151 KiB
+packed, which put the product image at 2906 KiB and required either dropping an
+existing application or exceeding the **2856 KiB** boot budget. The final
+implementation instead adds the Sheet mode to the already-present Notes ELF and
+dispatches on the `sheet:` launch argument. The Notes ELF grew from 352 KiB to
+448 KiB (packed growth **55 KiB**), no second copy of the widget/picker runtime
+is stored, and TigerSheet retains its own `SHEET = 13` identity and isolated
+Ring 3 process. This is one unprivileged executable serving two application
+windows, not a privileged kernel screen.
+
+Measured on the final tree:
+
+* product initramfs **2809 KiB**, boot payload **6056 KiB**;
+* UX image **2844 KiB**, boot payload **5987 KiB** at the 512 MiB UX allocation;
+* `MODULE_BUDGET_KIB` remains **2856 KiB**; the product leaves **47 KiB** and
+  the UX image leaves **12 KiB** of headroom.
+
+The boot-limit gate is recorded in `docs/DESKTOP_READINESS.md`; the product keeps
+its self-test programs, so `userspace: verified` still runs. No product or UX
+probe was removed to make room.
+
+## Phase 56: PDF Reader and baseline JPEG; product 2796 KiB / UX 2838 KiB
+
+PDF Reader is another mode of the same `tiger-image` ELF, selected by the
+`pdf:` launch argument. The first build with the full PDF parser, baseline JPEG
+decoder and the bundled 11–40 px face candidates packed `tiger-image` to **216 KiB** and
+the product initramfs to **2928 KiB**, 72 KiB over the **2856 KiB** budget. The
+fix was image composition and compiler/linker size work, not dropping a product
+application or a boot self-test:
+
+* one runtime copy: PDF shares `tiger-image`, the shared UI/fonts and the JPEG
+decoder; there is no second PDF ELF;
+* `opt-level = "z"` and `overflow-checks = false` for the shared application
+  crate in the development profile (the release profile already disables
+  overflow checks);
+* `--icf=all` in the common userspace link flags, folding byte-identical code
+  and read-only sections that the static ELFs otherwise duplicate. Rust makes no
+  promise that distinct functions have distinct addresses, so this is sound for
+  these programs; it reduced the browser's packed size as well as the viewer's;
+* the PDF text path keeps the bundled bitmap-face candidates (11–40 px) selected
+  by the rendered font size, so zoomed text remains crisp instead of stretching
+  a single bitmap.
+
+The intermediate measurement with one text face was product **2755 KiB**; that
+showed the size levers worked, after which the full face set was restored. The
+final measured tree is:
+
+* `bin/tiger-image.elf.z` **206,879 bytes** packed;
+* product initramfs **2796 KiB**, boot payload **5939 KiB**;
+* UX image **2838 KiB**, boot payload **5982 KiB**;
+* `MODULE_BUDGET_KIB` remains **2856 KiB**; product headroom **60 KiB**, UX
+  headroom **18 KiB**.
+
+The product image still contains every application and boot self-test program;
+the UX image adds only `memprobe` and `gui-bench`. `cargo xtask ux` is **371
+checks, 0 failed** on the final workflow (`build/pdf-ux-final3.log`). The boot-limit
+run is recorded in `docs/DESKTOP_READINESS.md`; the PDF/JPEG fixtures are
+ordinary files in the read-only home seed and are packed like any other seed
+file.

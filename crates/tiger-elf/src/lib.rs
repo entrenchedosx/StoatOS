@@ -106,6 +106,12 @@ pub struct Executable<'a> {
     /// carries its addend explicitly; the destination word in the file is not
     /// an addend and is normally zero.
     pub relative: Vec<(u64, u64)>,
+    /// `PT_GNU_RELRO`: `(page-aligned start, page count)` relative to the
+    /// image base. The kernel makes this range read-only after applying the
+    /// load bias, so late writes to the GOT or `.data.rel.ro` fault. A dynamic
+    /// executable leaves it to its interpreter, which must apply relocations
+    /// first and protect the range after binding.
+    pub relro: Option<(u64, u64)>,
     /// Address of the program header table relative to the image base, for the
     /// initial `AT_PHDR`.
     pub phdr: u64,
@@ -210,6 +216,7 @@ fn parse_with(data: &[u8], window: (u64, u64), allow_interp: bool) -> Result<Exe
     let mut stack_bytes = None;
     let mut interp = None;
     let mut dynamic = None;
+    let mut relro_request = None;
     let mut phdr_vaddr = None;
     let mut first_load = None;
     let mut total = 0u64;
@@ -271,6 +278,17 @@ fn parse_with(data: &[u8], window: (u64, u64), allow_interp: bool) -> Result<Exe
             }
             let size = usize::try_from(filesz).map_err(|_| Error::Truncated)?;
             tls = Some(TlsSegment { vaddr, memory_size: memsz, align: align.max(1), data: bytes(data, offset, size)? });
+            continue;
+        }
+        if kind_code == 0x6474_e552 {
+            if relro_request.is_some() {
+                return Err(Error::Unsupported);
+            }
+            let vaddr = u64_at(data, ph + 16)?;
+            let size = u64_at(data, ph + 40)?;
+            if size != 0 {
+                relro_request = Some((vaddr, size));
+            }
             continue;
         }
         if kind_code == 6 {
@@ -359,6 +377,25 @@ fn parse_with(data: &[u8], window: (u64, u64), allow_interp: bool) -> Result<Exe
     if kind == Kind::Pie && dynamic.is_none() {
         return Err(Error::Unsupported);
     }
+    let relro = match relro_request {
+        Some((vaddr, size)) => {
+            // The range is a request to restrict memory this image already
+            // owns. It must lie inside one writable LOAD segment: a range that
+            // reaches outside cannot be mapped or protected by the loader, and
+            // accepting it would make the kernel act on a malformed image.
+            let end = vaddr.checked_add(size).ok_or(Error::Address)?;
+            let start = vaddr & !(PAGE - 1);
+            let end_page = end.checked_add(PAGE - 1).ok_or(Error::TooLarge)? / PAGE * PAGE;
+            let covered = segments.iter().any(|segment| {
+                segment.writable() && start >= segment.vaddr && end_page <= segment.vaddr + segment.memory_size.div_ceil(PAGE) * PAGE
+            });
+            if end_page <= start || !covered {
+                return Err(Error::Address);
+            }
+            Some((start, (end_page - start) / PAGE))
+        }
+        None => None,
+    };
     let relative = match (kind, interp) {
         (Kind::Pie, None) => match dynamic {
             Some((vaddr, size)) => relative_relocations((vaddr, size), &segments)?,
@@ -366,7 +403,7 @@ fn parse_with(data: &[u8], window: (u64, u64), allow_interp: bool) -> Result<Exe
         },
         _ => Vec::new(),
     };
-    Ok(Executable { kind, entry, segments, tls, stack_bytes, interp, relative, phdr, phnum, image_end })
+    Ok(Executable { kind, entry, segments, tls, stack_bytes, interp, relro, relative, phdr, phnum, image_end })
 }
 
 /// Returns the file bytes backing `vaddr..vaddr + len` in a readable LOAD
@@ -584,6 +621,37 @@ mod tests {
         assert!(parse(&b).is_ok());
         // A page-aligned file offset is required for every LOAD.
         b[ph + 8..ph + 16].copy_from_slice(&0x3001u64.to_le_bytes());
+        assert_eq!(parse(&b).unwrap_err(), Error::Address);
+    }
+
+    #[test]
+    fn relro_is_bounded_to_a_writable_load() {
+        // Append a PT_GNU_RELRO header over the PIE's writable data segment.
+        let mut b = pie_image();
+        b[56..58].copy_from_slice(&4u16.to_le_bytes());
+        let relro = 232;
+        b[relro..relro + 4].copy_from_slice(&0x6474_e552u32.to_le_bytes());
+        b[relro + 16..relro + 24].copy_from_slice(&0x1000u64.to_le_bytes());
+        b[relro + 40..relro + 48].copy_from_slice(&0x100u64.to_le_bytes());
+        let e = parse(&b).unwrap();
+        assert_eq!(e.relro, Some((0x1000, 1)));
+
+        // A partial page is rounded out; the loader protects whole pages.
+        b[relro + 16..relro + 24].copy_from_slice(&0x1008u64.to_le_bytes());
+        b[relro + 40..relro + 48].copy_from_slice(&0x8u64.to_le_bytes());
+        assert_eq!(parse(&b).unwrap().relro, Some((0x1000, 1)));
+
+        // A range outside the writable segment, or one that names the
+        // read-only text segment, is refused rather than clamped.
+        b[relro + 16..relro + 24].copy_from_slice(&0x3000u64.to_le_bytes());
+        b[relro + 40..relro + 48].copy_from_slice(&0x100u64.to_le_bytes());
+        assert_eq!(parse(&b).unwrap_err(), Error::Address);
+        b[relro + 16..relro + 24].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(parse(&b).unwrap_err(), Error::Address);
+
+        // An overflowing end is an address error, not a wrapping range.
+        b[relro + 16..relro + 24].copy_from_slice(&0x1000u64.to_le_bytes());
+        b[relro + 40..relro + 48].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(parse(&b).unwrap_err(), Error::Address);
     }
 

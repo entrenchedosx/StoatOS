@@ -92,6 +92,14 @@ pub extern "C" fn kernel_main() -> ! {
         boot.base_revision,
         boot.hhdm_offset
     );
+    let kernel_slide = boot.kernel_virtual_base.wrapping_sub(memory::layout::KERNEL_LINK_BASE);
+    log::info!(
+        "boot",
+        "KASLR: kernel base {:#x} physical {:#x} slide {:#x}",
+        boot.kernel_virtual_base,
+        boot.kernel_physical_base,
+        kernel_slide
+    );
 
     let cpu = arch::cpu::init();
     log::info!("cpu", "{} ({}), family {} model {} stepping {}", cpu.brand(), cpu.vendor(), cpu.family, cpu.model, cpu.stepping);
@@ -109,6 +117,13 @@ pub extern "C" fn kernel_main() -> ! {
     pci::init();
     arch::apic::init_ioapics();
     memory::selftest::run();
+    let bounds_ok = drivers::bounds::selftest();
+    log::info!(
+        "selftest",
+        "driver MMIO bounds: {} (hostile NVMe stride and xHCI capability windows rejected)",
+        if bounds_ok { "PASS" } else { "FAIL" }
+    );
+    assert!(bounds_ok, "driver MMIO bounds selftest failed");
     process::local::selftest();
     time::calibrate_tsc();
     // Real storage discovery runs after the clock is calibrated because AHCI

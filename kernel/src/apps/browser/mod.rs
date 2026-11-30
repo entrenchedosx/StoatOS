@@ -9,12 +9,15 @@
 // Nested `if let` blocks read better than let-chains in the event handlers here.
 #![allow(clippy::collapsible_if)]
 
+pub mod canvas;
+pub mod cors;
 pub mod css;
 pub mod html;
 pub mod http;
 pub mod image;
 pub mod js;
 pub mod layout;
+pub mod origin;
 pub mod svg;
 pub mod url;
 
@@ -83,6 +86,11 @@ const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_JS_FETCHES: usize = 8;
 const MAX_STORAGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_STORAGE_KEY: usize = 1024;
+/// Header bounds for a script request. The driver is a hostile peer: a page
+/// could otherwise turn one protocol line into megabytes of header strings.
+const MAX_FETCH_HEADERS: usize = 64;
+const MAX_FETCH_HEADER_NAME: usize = 128;
+const MAX_FETCH_HEADER_VALUE: usize = 4096;
 
 #[derive(Clone, Debug, Default)]
 struct FieldState {
@@ -150,7 +158,6 @@ impl Cache {
             self.entries.remove(at);
         }
     }
-
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +177,11 @@ struct Fetch {
     url: Url,
     body: Option<(String, Vec<u8>)>,
     purpose: Purpose,
+    /// Set when the subresource was requested with CORS (a `<img crossorigin>`
+    /// load): the document origin the response must explicitly grant. The
+    /// request carries `Origin`, and the response is checked with the same
+    /// policy as fetch/XHR before any bitmap is recorded.
+    cors: Option<origin::Origin>,
     redirects: u8,
     conn: Option<Connection>,
     /// The request has been written to the connection.
@@ -197,6 +209,7 @@ impl Fetch {
             url,
             body,
             purpose,
+            cors: None,
             redirects,
             conn: None,
             sent: false,
@@ -219,9 +232,29 @@ impl Fetch {
     }
 }
 
+/// One queued `<img>` load. The CORS flag comes from the element's
+/// `crossorigin` attribute and changes both the request and whether a
+/// successful response can ever produce origin-clean pixels.
+#[derive(Clone, Debug)]
+struct QueuedImage {
+    url: Url,
+    cors: bool,
+}
+
 /// A script-originated fetch or XHR. It owns its own connection and decodes
 /// the body incrementally, so a long response can reach the page before the
 /// server has finished writing it.
+/// How far a cross-origin request is through the CORS preflight protocol.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Preflight {
+    /// Same-origin, or a CORS-safelisted request.
+    NotNeeded,
+    /// These non-safelisted header names must be granted before the request is
+    /// written.
+    Needed(Vec<String>),
+    Passed,
+}
+
 struct JsFetch {
     id: String,
     kind: String,
@@ -229,6 +262,18 @@ struct JsFetch {
     method: String,
     headers: Vec<(String, String)>,
     body: Option<Vec<u8>>,
+    /// The origin of the document that started the request, fixed at request
+    /// time, and its wire form. A navigation cannot retarget a live request.
+    document_origin: origin::Origin,
+    document_origin_text: String,
+    credentials: cors::Credentials,
+    /// The target is a different origin from the document.
+    cross_origin: bool,
+    /// Send `Origin`: always when crossing an origin, and on same-origin
+    /// requests whose method is not GET or HEAD.
+    origin_header: bool,
+    preflight: Preflight,
+    preflight_sent: bool,
     conn: Option<Connection>,
     sent: bool,
     reused: bool,
@@ -250,7 +295,25 @@ struct JsFetch {
 }
 
 impl JsFetch {
-    fn new(id: String, kind: String, url: Url, method: String, headers: Vec<(String, String)>, body: Option<Vec<u8>>, now_ms: u64) -> JsFetch {
+    fn new(
+        id: String,
+        kind: String,
+        url: Url,
+        method: String,
+        headers: Vec<(String, String)>,
+        body: Option<Vec<u8>>,
+        now_ms: u64,
+        document_origin: origin::Origin,
+        credentials: cors::Credentials,
+    ) -> JsFetch {
+        let cross_origin = !document_origin.same_origin(&origin::Origin::of(&url, 0));
+        let origin_header = cross_origin || !matches!(method.as_str(), "GET" | "HEAD");
+        let preflight = if cross_origin && cors::needs_preflight(&method, &headers) {
+            Preflight::Needed(cors::preflight_header_names(&headers))
+        } else {
+            Preflight::NotNeeded
+        };
+        let document_origin_text = document_origin.serialize();
         JsFetch {
             id,
             kind,
@@ -258,6 +321,13 @@ impl JsFetch {
             method,
             headers,
             body,
+            document_origin,
+            document_origin_text,
+            credentials,
+            cross_origin,
+            origin_header,
+            preflight,
+            preflight_sent: false,
             conn: None,
             sent: false,
             reused: false,
@@ -279,6 +349,21 @@ impl JsFetch {
 
     fn key(&self) -> String {
         format!("{}:{}:{}", self.url.scheme, self.url.host, self.url.port)
+    }
+
+    /// Recomputes the cross-origin policy after a redirect changed the target.
+    /// A redirect can land back on the document's own origin or on a third
+    /// origin that needs its own preflight; the `Origin` header stays once the
+    /// request has crossed an origin, so a chain cannot shed it.
+    fn retarget(&mut self) {
+        self.cross_origin = !self.document_origin.same_origin(&origin::Origin::of(&self.url, 0));
+        self.origin_header = self.origin_header || self.cross_origin || !matches!(self.method.as_str(), "GET" | "HEAD");
+        self.preflight = if self.cross_origin && cors::needs_preflight(&self.method, &self.headers) {
+            Preflight::Needed(cors::preflight_header_names(&self.headers))
+        } else {
+            Preflight::NotNeeded
+        };
+        self.preflight_sent = false;
     }
 
     fn error(&mut self, message: &str) {
@@ -369,9 +454,12 @@ struct Tab {
     queued_sheets: Vec<Url>,
     seen_sheets: Vec<String>,
     image_fetches: Vec<Fetch>,
-    queued_images: Vec<Url>,
+    queued_images: Vec<QueuedImage>,
     images: BTreeMap<String, image::DecodedImage>,
     image_bytes: usize,
+    /// Live `<canvas>` backing stores, keyed by DOM node. A canvas has no
+    /// surface until a script asks for a 2D context or the element is painted.
+    canvases: BTreeMap<usize, canvas::CanvasState>,
     /// Scripts in document order, their external fetches, and the live shell
     /// process for this document. There is no script state shared between pages.
     scripts: Vec<js::Script>,
@@ -390,8 +478,14 @@ struct Tab {
     /// Last compositor clock stamp that produced a frame command, so two
     /// paints in the same millisecond do not run callbacks twice.
     last_raf_frame_ms: u64,
-    /// sessionStorage belongs to the tab and survives reloads/navigations.
-    session_storage: BTreeMap<String, String>,
+    /// The document's origin, installed when the document is parsed. Script
+    /// fetches, Web Storage and cookies key off this value; the content process
+    /// never supplies it.
+    origin: origin::Origin,
+    /// sessionStorage is partitioned by origin inside this tab. It survives
+    /// reloads and same-origin navigations and is invisible to every other
+    /// origin.
+    session_storage: BTreeMap<String, BTreeMap<String, String>>,
     fields: BTreeMap<usize, FieldState>,
     focus: Option<usize>,
     status: String,
@@ -438,6 +532,7 @@ impl Tab {
             queued_images: Vec::new(),
             images: BTreeMap::new(),
             image_bytes: 0,
+            canvases: BTreeMap::new(),
             scripts: Vec::new(),
             script_fetches: Vec::new(),
             queued_scripts: Vec::new(),
@@ -448,12 +543,25 @@ impl Tab {
             js_fetches: Vec::new(),
             js_raf_pending: false,
             last_raf_frame_ms: 0,
+            origin: origin::Origin::Opaque(0),
             session_storage: BTreeMap::new(),
             fields: BTreeMap::new(),
             focus: None,
             status: String::new(),
             failed: false,
             secure: false,
+        }
+    }
+
+    /// Creates or resizes a canvas backing store. A size change clears the
+    /// pixels and resets the drawing state, as resizing a canvas must.
+    fn resize_canvas(&mut self, node: usize, width: i32, height: i32) {
+        let (width, height) = canvas::default_size(Some(width), Some(height));
+        let same = self.canvases.get(&node).is_some_and(|state| state.width() == width && state.height() == height);
+        if !same {
+            if let Some(state) = canvas::CanvasState::new(width, height) {
+                self.canvases.insert(node, state);
+            }
         }
     }
 
@@ -549,10 +657,7 @@ impl Tab {
                 continue;
             }
             let midpoint_logged = alloc::vec![false; specs.len()];
-            self.transitions.insert(
-                index,
-                TransitionRun { from: from.clone(), to: to.clone(), specs, started_ms: now, midpoint_logged },
-            );
+            self.transitions.insert(index, TransitionRun { from: from.clone(), to: to.clone(), specs, started_ms: now, midpoint_logged });
         }
         self.transitions_applied += self.transitions.len();
     }
@@ -617,13 +722,8 @@ impl Tab {
                     any_animated = true;
                     frame_styles[index] = base[index].clone();
                     if has_animation {
-                        let frame = css::apply_animations_to(
-                            &mut frame_styles[index],
-                            &self.keyframes,
-                            self.animation_epoch_ms,
-                            now,
-                            width as f32,
-                        );
+                        let frame =
+                            css::apply_animations_to(&mut frame_styles[index], &self.keyframes, self.animation_epoch_ms, now, width as f32);
                         running |= frame.running;
                         applied += frame.applied;
                     }
@@ -777,9 +877,13 @@ pub struct Browser {
     profile_dirty: bool,
     last_profile_save_ms: u64,
     last_progress_paint_ms: u64,
-    /// localStorage is host-owned and persisted in the profile.
+    /// localStorage is host-owned and persisted in the profile, keyed by the
+    /// serialized document origin.
     storage: BTreeMap<String, BTreeMap<String, String>>,
     storage_bytes: usize,
+    /// Makes every opaque (local) document's storage bucket unique without
+    /// needing a random source on the parse path.
+    opaque_serial: u64,
 }
 
 // -------------------------------------------------------------- built-in pages
@@ -909,6 +1013,7 @@ impl Browser {
             last_progress_paint_ms: 0,
             storage: BTreeMap::new(),
             storage_bytes: 0,
+            opaque_serial: 0,
         };
         browser.load_profile();
         let start = arg.filter(|a| !a.is_empty()).map_or_else(|| String::from("about:home"), String::from);
@@ -948,6 +1053,12 @@ impl Browser {
                 }
                 (Some("C"), Some(domain), Some(name), Some(value)) => self.cookies.load(domain, name, value),
                 (Some("L"), Some(origin), Some(key), Some(value)) => {
+                    // Opaque documents get a fresh bucket per document and are
+                    // never persisted; a stale `null#` line would otherwise be
+                    // reloaded as if it were a real origin.
+                    if origin.starts_with("null#") {
+                        continue;
+                    }
                     let (key, value) = (unhex_text(key), unhex_text(value));
                     if !key.is_empty() && self.storage_bytes.saturating_add(key.len() + value.len()) <= MAX_STORAGE_BYTES {
                         let entries = self.storage.entry(String::from(origin)).or_default();
@@ -983,7 +1094,7 @@ impl Browser {
             }
         }
         for (origin, entries) in &self.storage {
-            if origin.contains(['\t', '\n']) {
+            if origin.contains(['\t', '\n']) || origin.starts_with("null#") {
                 continue;
             }
             for (key, value) in entries {
@@ -1139,7 +1250,13 @@ impl Browser {
             (if title.is_empty() { text.clone() } else { title.clone() }, (sheets, seen))
         };
         let (queued, seen_sheets) = queued;
-        let mut queued_images: Vec<Url> = Vec::new();
+        // The origin is fixed when the document is installed. A local document
+        // gets a fresh opaque bucket; two local files never share one.
+        let document_origin = {
+            self.opaque_serial = self.opaque_serial.saturating_add(1);
+            origin::Origin::of(&url, self.opaque_serial)
+        };
+        let mut queued_images: Vec<QueuedImage> = Vec::new();
         let mut seen_images: Vec<String> = Vec::new();
         for i in 0..doc.nodes.len() {
             if doc.tag(i) != Some("img") {
@@ -1153,7 +1270,8 @@ impl Browser {
                 && !seen_images.iter().any(|have| have == &key)
             {
                 seen_images.push(key);
-                queued_images.push(src);
+                let cors = doc.attr(i, "crossorigin").is_some();
+                queued_images.push(QueuedImage { url: src, cors });
             }
         }
         let mut fields = BTreeMap::new();
@@ -1232,6 +1350,7 @@ impl Browser {
             tab.title = host_title.clone();
             tab.secure = url.scheme == "https";
             tab.url = Some(url.clone());
+            tab.origin = document_origin.clone();
             tab.scroll = 0;
             tab.queued_sheets = queued;
             tab.seen_sheets = seen_sheets;
@@ -1350,7 +1469,8 @@ impl Browser {
             let Some(url) = self.tabs[at].queued_sheets.first().cloned() else { break };
             self.tabs[at].queued_sheets.remove(0);
             if url.scheme == "file" {
-                let text = crate::fs::with(|fs| fs.read_file(url.path_only())).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                let text =
+                    crate::fs::with(|fs| fs.read_file(url.path_only())).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
                 if let Some(text) = text {
                     self.tabs[at].add_sheet(text, width);
                 }
@@ -1393,23 +1513,33 @@ impl Browser {
             if self.tabs[at].image_fetches.len() >= MAX_IMAGE_CONNECTIONS {
                 break;
             }
-            let Some(url) = self.tabs[at].queued_images.first().cloned() else { break };
+            let Some(image) = self.tabs[at].queued_images.first().cloned() else { break };
             self.tabs[at].queued_images.remove(0);
+            let url = image.url;
             if url.scheme == "file" {
                 if let Ok(bytes) = crate::fs::with(|fs| fs.read_file(url.path_only())) {
-                    self.install_image(at, &url, &bytes);
+                    // A local file read has no response origin to trust; mark it
+                    // opaque so it always taints rather than silently comparing
+                    // equal to another opaque document.
+                    self.install_image(at, &url, &bytes, image::ImageOrigin::opaque());
                 }
                 continue;
             }
+            let source_origin = origin::Origin::of(&url, 0);
             let key = url.without_fragment();
+            let document = self.tabs[at].origin.clone();
+            let same_origin = !document.is_opaque() && document.same_origin(&source_origin);
             let mut stale = None;
-            if self.cookies.header_for(&url.host).is_empty() {
+            // Cached bodies carry no CORS grant of their own, so a cross-origin
+            // image is never served from the cache: its provenance is decided by
+            // this response's headers, not by whoever filled the cache first.
+            if same_origin && self.cookies.header_for(&url.host).is_empty() {
                 if let Some(entry) = self.cache.take(&key) {
                     if entry.fresh(now) {
                         let body = entry.body.clone();
                         self.cache.put(entry, now);
                         crate::log::info!("browser", "cache hit {key}");
-                        self.install_image(at, &url, &body);
+                        self.install_image(at, &url, &body, image::ImageOrigin::from_response(source_origin, false));
                         continue;
                     }
                     if entry.etag.is_some() || entry.last_modified.is_some() {
@@ -1419,6 +1549,9 @@ impl Browser {
             }
             let mut fetch = Fetch::new(url, Purpose::Image, None, 0, now);
             fetch.cached = stale;
+            if image.cors {
+                fetch.cors = Some(document);
+            }
             self.tabs[at].image_fetches.push(fetch);
         }
     }
@@ -1540,18 +1673,20 @@ impl Browser {
                 }
                 js::Op::Append { parent, child } => {
                     let tab = &mut self.tabs[at];
-                    let (Some(parent), Some(child)) = (tab.js_nodes.get(&parent).copied(), tab.js_nodes.get(&child).copied()) else { continue };
+                    let (Some(parent), Some(child)) = (tab.js_nodes.get(&parent).copied(), tab.js_nodes.get(&child).copied()) else {
+                        continue;
+                    };
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     changed |= doc.append_child(parent, child);
                     styles_changed = true;
                 }
                 js::Op::Insert { parent, reference, child } => {
                     let tab = &mut self.tabs[at];
-                    let (Some(parent), Some(reference), Some(child)) = (
-                        tab.js_nodes.get(&parent).copied(),
-                        tab.js_nodes.get(&reference).copied(),
-                        tab.js_nodes.get(&child).copied(),
-                    ) else { continue };
+                    let (Some(parent), Some(reference), Some(child)) =
+                        (tab.js_nodes.get(&parent).copied(), tab.js_nodes.get(&reference).copied(), tab.js_nodes.get(&child).copied())
+                    else {
+                        continue;
+                    };
                     let Some(doc) = tab.doc.as_mut() else { continue };
                     changed |= doc.insert_before(parent, child, Some(reference));
                     styles_changed = true;
@@ -1569,8 +1704,18 @@ impl Browser {
                 js::Op::Attr { id, name, value } => {
                     let tab = &mut self.tabs[at];
                     let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
-                    let Some(doc) = tab.doc.as_mut() else { continue };
-                    doc.set_attr(node, &name, &value);
+                    let mut canvas_size = None;
+                    if let Some(doc) = tab.doc.as_mut() {
+                        doc.set_attr(node, &name, &value);
+                        if doc.tag(node) == Some("canvas") && (name == "width" || name == "height") {
+                            let read = |attr: &str| doc.attr(node, attr).and_then(|v| v.trim().parse::<i32>().ok());
+                            canvas_size = Some((read("width"), read("height")));
+                        }
+                    }
+                    if let Some((width, height)) = canvas_size {
+                        let (width, height) = canvas::default_size(width, height);
+                        tab.resize_canvas(node, width, height);
+                    }
                     changed = true;
                     styles_changed = true;
                 }
@@ -1604,6 +1749,59 @@ impl Browser {
                     changed |= doc.remove_child(node);
                     styles_changed = true;
                 }
+                js::Op::Canvas { id, command, args } => {
+                    let tab = &mut self.tabs[at];
+                    let Some(node) = tab.js_nodes.get(&id).copied() else { continue };
+                    match command.as_str() {
+                        "open" | "size" => {
+                            let width = args.first().and_then(|v| v.parse::<i32>().ok()).unwrap_or(canvas::DEFAULT_WIDTH);
+                            let height = args.get(1).and_then(|v| v.parse::<i32>().ok()).unwrap_or(canvas::DEFAULT_HEIGHT);
+                            tab.resize_canvas(node, width, height);
+                        }
+                        "di" => {
+                            let Some(doc) = tab.doc.as_ref() else { continue };
+                            let Some(source_node) = args.first().and_then(|id| tab.js_nodes.get(id)).copied() else { continue };
+                            let tag = doc.tag(source_node);
+                            let src = doc.attr(source_node, "src").unwrap_or("");
+                            let value = |i: usize| args.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(-1.0);
+                            let (sx, sy, sw, sh, dx, dy, dw, dh) =
+                                (value(1), value(2), value(3), value(4), value(5), value(6), value(7), value(8));
+                            match tag {
+                                Some("img") => {
+                                    let Some(image) = tab.images.get(src) else { continue };
+                                    // Origin-cleanliness is decided from the recorded response provenance,
+                                    // against the origin of the document that owns this canvas.
+                                    let taints = !image.origin.readable_by(&tab.origin);
+                                    if let Some(state) = tab.canvases.get_mut(&node) {
+                                        state.draw_image(&image.surface, sx, sy, sw, sh, dx, dy, dw, dh, taints);
+                                    }
+                                }
+                                Some("canvas") => {
+                                    // A canvas used as a drawImage source carries its own cleanliness:
+                                    // drawing a tainted canvas onward taints the destination.
+                                    let Some(source) = tab.canvases.remove(&source_node) else { continue };
+                                    let taints = source.is_tainted();
+                                    if source_node != node {
+                                        if let Some(state) = tab.canvases.get_mut(&node) {
+                                            state.draw_image(source.surface(), sx, sy, sw, sh, dx, dy, dw, dh, taints);
+                                        }
+                                    }
+                                    tab.canvases.insert(source_node, source);
+                                }
+                                _ => continue,
+                            }
+                        }
+                        _ => {
+                            if let Some(state) = tab.canvases.get_mut(&node) {
+                                state.apply(&command, &args);
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+                js::Op::QueryCanvas { id, command, args } => {
+                    queries.push(js::Op::QueryCanvas { id, command, args });
+                }
                 js::Op::Ready => {
                     crate::log::info!("browser", "js ready: startup scripts and load events finished");
                 }
@@ -1628,13 +1826,21 @@ impl Browser {
                     // level; no further head/chunk/end events can reach the page.
                     self.tabs[at].js_fetches.retain(|fetch| fetch.id != id);
                 }
-                js::Op::Fetch { id, kind, method, url, headers, body } => {
+                js::Op::Fetch { id, kind, method, url, headers, body, credentials } => {
                     let base = self.tabs[at].url.clone();
                     let parsed = base.as_ref().and_then(|base| base.join(&url)).or_else(|| Url::parse(&url));
                     let Some(parsed) = parsed else {
                         replies.push(format!("X|{id}|{}\n", hex_text("invalid URL")));
                         continue;
                     };
+                    // The method is a page-controlled string on the request
+                    // line. Validate it here, not when it is written to a
+                    // socket, so a CR/LF cannot become a second request.
+                    if !http::method_ok(&method) {
+                        replies.push(format!("X|{id}|{}\n", hex_text("invalid request method")));
+                        continue;
+                    }
+                    let method = method.to_ascii_uppercase();
                     let allowed = matches!(parsed.scheme.as_str(), "http" | "https")
                         && base.as_ref().map_or(true, |from| Self::may_open(from, &parsed));
                     if !allowed {
@@ -1646,13 +1852,34 @@ impl Browser {
                         continue;
                     }
                     let mut extra = Vec::new();
-                    for line in headers.lines() {
+                    for line in headers.lines().take(MAX_FETCH_HEADERS) {
                         if let Some((name, value)) = line.split_once(':') {
-                            extra.push((String::from(name.trim()), String::from(value.trim())));
+                            let (name, value) = (name.trim(), value.trim());
+                            // Forbidden headers are dropped here, before the CORS
+                            // classification: a header the browser will never
+                            // send must not force a preflight for a header the
+                            // server can never allow.
+                            if http::header_allowed_from_script(name)
+                                && name.len() <= MAX_FETCH_HEADER_NAME
+                                && value.len() <= MAX_FETCH_HEADER_VALUE
+                            {
+                                extra.push((String::from(name), String::from(value)));
+                            }
                         }
                     }
                     let body = if method.eq_ignore_ascii_case("GET") || body.is_empty() { None } else { Some(body) };
-                    self.tabs[at].js_fetches.push(JsFetch::new(id, kind, parsed, method, extra, body, clock_ms()));
+                    let document_origin = self.tabs[at].origin.clone();
+                    self.tabs[at].js_fetches.push(JsFetch::new(
+                        id,
+                        kind,
+                        parsed,
+                        method,
+                        extra,
+                        body,
+                        clock_ms(),
+                        document_origin,
+                        cors::Credentials::parse(&credentials),
+                    ));
                 }
                 js::Op::Done => done = true,
             }
@@ -1703,9 +1930,11 @@ impl Browser {
         match query {
             js::Op::QueryRect(id) => {
                 let tab = &self.tabs[at];
-                let rect = tab.js_nodes.get(&id).copied().and_then(|node| {
-                    tab.layout.hits.iter().rev().find(|(_, hit)| *hit == node).map(|(rect, _)| *rect)
-                });
+                let rect = tab
+                    .js_nodes
+                    .get(&id)
+                    .copied()
+                    .and_then(|node| tab.layout.hits.iter().rev().find(|(_, hit)| *hit == node).map(|(rect, _)| *rect));
                 let (x, y, w, h) = rect.map_or((0, 0, 0, 0), |r| (r.x, r.y, r.w, r.h));
                 format!("R|{id}|{x}|{y}|{w}|{h}\n")
             }
@@ -1722,16 +1951,17 @@ impl Browser {
                 String::from("S|ok\n")
             }
             js::Op::QueryStorage { kind, op, key, value } => {
-                let Some(origin) = self.tabs[at].url.as_ref().map(|url| format!("{}://{}", url.scheme, url.host_header())) else {
-                    return String::from("O|err|no document origin\n");
-                };
+                // The key comes from the browser's origin model, never from a
+                // string the content process could choose.
+                let origin = self.tabs[at].origin.key();
                 match kind.as_str() {
                     "local" => {
                         if op == "set" {
                             if key.len() > MAX_STORAGE_KEY || value.len() > MAX_STORAGE_BYTES {
                                 return String::from("O|err|quota exceeded\n");
                             }
-                            let old = self.storage.get(&origin).and_then(|entries| entries.get(&key)).map_or(0, |value| key.len() + value.len());
+                            let old =
+                                self.storage.get(&origin).and_then(|entries| entries.get(&key)).map_or(0, |value| key.len() + value.len());
                             let next = self.storage_bytes.saturating_sub(old).saturating_add(key.len() + value.len());
                             if next > MAX_STORAGE_BYTES {
                                 return String::from("O|err|quota exceeded\n");
@@ -1772,7 +2002,7 @@ impl Browser {
                         }
                     }
                     "session" => {
-                        let entries = &mut self.tabs[at].session_storage;
+                        let entries = self.tabs[at].session_storage.entry(origin.clone()).or_default();
                         match op.as_str() {
                             "get" => entries.get(&key).map_or_else(|| String::from("G|0\n"), |value| format!("G|1|{}\n", hex_text(value))),
                             "set" => {
@@ -1809,6 +2039,51 @@ impl Browser {
             js::Op::QueryCookie => {
                 let host = self.tabs[at].url.as_ref().map(|url| url.host.clone()).unwrap_or_default();
                 format!("K|{}\n", hex_text(&self.cookies.script_header_for(&host)))
+            }
+            js::Op::QueryCanvas { id, command, args } => {
+                let tab = &self.tabs[at];
+                let Some(node) = tab.js_nodes.get(&id).copied() else { return String::from("C|0\n") };
+                let number = |at: usize| args.get(at).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+                // Every pixel-read command refuses a tainted canvas here, in the browser
+                // process that owns the pixels. The content process only ever receives
+                // this error reply, so there is no script-visible check to skip and no
+                // path that returns tainted bytes at all.
+                let tainted = tab.canvases.get(&node).is_some_and(|state| state.is_tainted());
+                let denied = || format!("C|!{}\n", hex_text("The canvas has been tainted by cross-origin data."));
+                match command.as_str() {
+                    "measure" => {
+                        let text = unhex_text(args.first().map(String::as_str).unwrap_or(""));
+                        let width = tab.canvases.get(&node).map_or(0, |state| state.measure(&text));
+                        format!("C|{width}\n")
+                    }
+                    "row" if tainted => denied(),
+                    "row" => {
+                        let (x, y, w) = (number(0), number(1), number(2).max(0).min(canvas::MAX_DIMENSION));
+                        let hex = match tab.canvases.get(&node) {
+                            Some(state) => state.row_hex(x, y, w),
+                            None => {
+                                let mut blank = String::new();
+                                for _ in 0..w * 4 {
+                                    blank.push_str("00");
+                                }
+                                blank
+                            }
+                        };
+                        format!("C|{hex}\n")
+                    }
+                    "pngsize" if tainted => denied(),
+                    "pngsize" => format!("C|{}\n", tab.canvases.get(&node).map_or(0, |state| state.to_png().len())),
+                    "pngchunk" if tainted => denied(),
+                    "pngchunk" => {
+                        let offset = number(0).max(0) as usize;
+                        let Some(state) = tab.canvases.get(&node) else { return String::from("C|\n") };
+                        let png = state.to_png();
+                        let end = (offset + 2048).min(png.len());
+                        let slice = png.get(offset..end).unwrap_or(&[]);
+                        format!("C|{}\n", hex_bytes(slice))
+                    }
+                    _ => String::new(),
+                }
             }
             js::Op::QueryResolve { base, spec } => {
                 let resolved = Url::parse(&base)
@@ -1901,18 +2176,21 @@ impl Browser {
     /// Decodes one image and binds it to every `<img>` node that resolved to
     /// the same URL. The intrinsic size becomes the element's width/height
     /// attributes (CSS still wins), and a relayout paints the pixels.
-    fn install_image(&mut self, at: usize, url: &Url, body: &[u8]) {
+    fn install_image(&mut self, at: usize, url: &Url, body: &[u8], source: image::ImageOrigin) {
         let key = url.without_fragment();
         if self.tabs[at].images.contains_key(&key) || self.tabs[at].image_bytes >= MAX_IMAGE_BYTES {
             return;
         }
-        let decoded = match image::decode_png(body) {
+        let mut decoded = match image::decode_png(body) {
             Ok(decoded) => decoded,
             Err(error) => {
                 crate::log::info!("browser", "image {key} rejected: {error}");
                 return;
             }
         };
+        // Record provenance where the response is still known. The canvas draws
+        // with this later, against the document origin that draws it.
+        decoded.origin = source;
         let bytes = (decoded.width as usize).saturating_mul(decoded.height as usize).saturating_mul(4);
         if self.tabs[at].image_bytes.saturating_add(bytes) > MAX_IMAGE_BYTES {
             crate::log::info!("browser", "image {key} ignored: the page's image budget is full");
@@ -2029,7 +2307,7 @@ impl Browser {
 
     // ---------------------------------------------------------------- loading
 
-/// Drives the page fetch and every stylesheet fetch. Returns whether the
+    /// Drives the page fetch and every stylesheet fetch. Returns whether the
     /// window needs repainting; progress repaints are rate-limited separately.
     fn drive_fetch(&mut self, now_ms: u64) -> bool {
         let at = self.active.min(self.tabs.len() - 1);
@@ -2143,10 +2421,8 @@ impl Browser {
                     && tab.queued_sheets.is_empty()
                     && tab.image_fetches.is_empty()
                     && tab.queued_images.is_empty();
-                let early = !tab.early_settled
-                    && !tab.sheet_fetches.is_empty()
-                    && tab.css_deadline_ms != 0
-                    && now_ms >= tab.css_deadline_ms;
+                let early =
+                    !tab.early_settled && !tab.sheet_fetches.is_empty() && tab.css_deadline_ms != 0 && now_ms >= tab.css_deadline_ms;
                 let animating = tab.animation_running && now_ms >= tab.animation_next_ms;
                 if all_done || early || animating {
                     let (css_ms, style_ms, layout_ms) = tab.relayout_timed(width, height);
@@ -2168,7 +2444,14 @@ impl Browser {
                         tab.settle_logged = true;
                         for (index, rect) in tab.layout.headings.iter().take(4).enumerate() {
                             let font = tab.layout.heading_fonts.get(index).copied().unwrap_or(0.0);
-                            crate::log::info!("browser", "probe heading{index} x={} y={} w={} h={} font={font:.2}", rect.x, rect.y, rect.w, rect.h);
+                            crate::log::info!(
+                                "browser",
+                                "probe heading{index} x={} y={} w={} h={} font={font:.2}",
+                                rect.x,
+                                rect.y,
+                                rect.w,
+                                rect.h
+                            );
                         }
                         for (index, link) in tab.layout.links.iter().take(8).enumerate() {
                             crate::log::info!(
@@ -2210,11 +2493,7 @@ impl Browser {
     fn ensure_tls(&mut self) -> Result<(), String> {
         if self.tls.is_none() {
             let context = TlsContext::load()?;
-            crate::log::info!(
-                "browser",
-                "tls: ready, {} installed root(s) besides the built-in list",
-                context.roots_installed()
-            );
+            crate::log::info!("browser", "tls: ready, {} installed root(s) besides the built-in list", context.roots_installed());
             self.tls = Some(context);
         }
         Ok(())
@@ -2240,12 +2519,7 @@ impl Browser {
                 };
                 fetch.dns_ms = clock_ms().saturating_sub(dns_started);
                 fetch.connect_started_ms = now_ms.max(1);
-                match Connection::begin_resolved(
-                    &fetch.url.host,
-                    fetch.url.port,
-                    if secure { self.tls.as_ref() } else { None },
-                    address,
-                ) {
+                match Connection::begin_resolved(&fetch.url.host, fetch.url.port, if secure { self.tls.as_ref() } else { None }, address) {
                     Ok(conn) => fetch.conn = Some(conn),
                     Err(error) => return Poll::Failed(error),
                 }
@@ -2262,11 +2536,13 @@ impl Browser {
                         etag: fetch.cached.as_ref().and_then(|entry| entry.etag.as_deref()),
                         last_modified: fetch.cached.as_ref().and_then(|entry| entry.last_modified.as_deref()),
                     };
+                    let origin_header = fetch.cors.as_ref().map(origin::Origin::serialize);
                     let request = http::build_request(
                         &fetch.url,
                         &cookies,
                         fetch.body.as_ref().map(|(kind, body)| (kind.as_str(), body.as_slice())),
                         validators,
+                        origin_header.as_deref(),
                     );
                     let sent = fetch.conn.as_mut().map_or(Err(String::from("not connected")), |conn| conn.send_all(&request));
                     if let Err(error) = sent {
@@ -2413,12 +2689,7 @@ impl Browser {
                         return JsPoll::Done;
                     }
                 };
-                match Connection::begin_resolved(
-                    &fetch.url.host,
-                    fetch.url.port,
-                    if secure { self.tls.as_ref() } else { None },
-                    address,
-                ) {
+                match Connection::begin_resolved(&fetch.url.host, fetch.url.port, if secure { self.tls.as_ref() } else { None }, address) {
                     Ok(conn) => fetch.conn = Some(conn),
                     Err(error) => {
                         fetch.error(&error);
@@ -2427,18 +2698,35 @@ impl Browser {
                 }
             }
         }
-        if !fetch.sent {
+        if !fetch.sent && !fetch.preflight_sent {
             let ready = fetch.conn.as_mut().map_or(Ok(false), Connection::connected);
             match ready {
                 Ok(true) => {
-                    let cookies = self.cookies.header_for(&fetch.url.host);
-                    let request = http::build_fetch_request(
-                        &fetch.url,
-                        &cookies,
-                        &fetch.method,
-                        &fetch.headers,
-                        fetch.body.as_deref(),
-                    );
+                    // A non-simple cross-origin request asks permission first.
+                    // Until the preflight answers yes, not one byte of the real
+                    // request reaches the server.
+                    if let Preflight::Needed(names) = fetch.preflight.clone() {
+                        let request = http::build_preflight_request(&fetch.url, &fetch.document_origin_text, &fetch.method, &names);
+                        let sent = fetch.conn.as_mut().map_or(Err(String::from("not connected")), |conn| conn.send_all(&request));
+                        if let Err(error) = sent {
+                            fetch.error(&error);
+                            return JsPoll::Done;
+                        }
+                        fetch.preflight_sent = true;
+                        fetch.sent_ms = now_ms.max(1);
+                        return JsPoll::Pending;
+                    }
+                    // Cookies follow the credentials mode: same-origin by
+                    // default, cross-origin only for an explicit `include`
+                    // grant that the response must later prove.
+                    let cookies = if fetch.credentials.sends_cookies(!fetch.cross_origin) {
+                        self.cookies.header_for(&fetch.url.host)
+                    } else {
+                        String::new()
+                    };
+                    let origin = fetch.origin_header.then_some(fetch.document_origin_text.as_str());
+                    let request =
+                        http::build_fetch_request(&fetch.url, &cookies, &fetch.method, &fetch.headers, fetch.body.as_deref(), origin);
                     let sent = fetch.conn.as_mut().map_or(Err(String::from("not connected")), |conn| conn.send_all(&request));
                     if let Err(error) = sent {
                         if fetch.reused && !fetch.retried {
@@ -2506,9 +2794,49 @@ impl Browser {
         if fetch.head.is_none() {
             match http::parse_response_head(&fetch.raw) {
                 Ok(Some(head)) => {
-                    for cookie in head.set_cookies() {
-                        self.cookies.store(&fetch.url.host, cookie);
-                        self.profile_dirty = true;
+                    if fetch.preflight_sent {
+                        let names = match &fetch.preflight {
+                            Preflight::Needed(names) => names.clone(),
+                            _ => Vec::new(),
+                        };
+                        let credentials_required = fetch.credentials.needs_allow_credentials(fetch.cross_origin);
+                        if let Err(error) =
+                            cors::preflight_allows(&head, &fetch.document_origin, credentials_required, &fetch.method, &names)
+                        {
+                            fetch.error(&format!("CORS: {error}"));
+                            return JsPoll::Done;
+                        }
+                        // The real request gets a fresh connection: the
+                        // preflight response may carry a body this request
+                        // never reads, and reusing the socket would treat those
+                        // bytes as the start of the real response.
+                        fetch.preflight = Preflight::Passed;
+                        fetch.preflight_sent = false;
+                        fetch.conn = None;
+                        fetch.raw.clear();
+                        fetch.sent = false;
+                        fetch.reused = false;
+                        fetch.retried = false;
+                        return JsPoll::Pending;
+                    }
+                    let credentials_required = fetch.credentials.needs_allow_credentials(fetch.cross_origin);
+                    // The response policy is applied to the parsed head, before
+                    // the status, any header or any body byte is written to the
+                    // content process. A refusal therefore cannot leak data.
+                    if fetch.cross_origin {
+                        if let Err(error) = cors::allow_response(&head, &fetch.document_origin, credentials_required) {
+                            fetch.error(&format!("CORS: {error}"));
+                            return JsPoll::Done;
+                        }
+                    }
+                    // A cross-origin `Set-Cookie` is honoured only for a
+                    // credentialed request whose response passed the checks
+                    // above; the default mode discards it.
+                    if !fetch.cross_origin || credentials_required {
+                        for cookie in head.set_cookies() {
+                            self.cookies.store(&fetch.url.host, cookie);
+                            self.profile_dirty = true;
+                        }
                     }
                     if matches!(head.status, 301 | 302 | 303 | 307 | 308) && head.header("location").is_some() {
                         if fetch.redirects >= MAX_REDIRECTS {
@@ -2524,6 +2852,7 @@ impl Browser {
                             return JsPoll::Done;
                         }
                         fetch.url = next;
+                        fetch.retarget();
                         fetch.redirects += 1;
                         fetch.conn = None;
                         fetch.sent = false;
@@ -2536,7 +2865,18 @@ impl Browser {
                         fetch.gzip_body.clear();
                         return JsPoll::Pending;
                     }
-                    let header_text = head.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n");
+                    // Only headers the policy exposes reach the page. A
+                    // cross-origin response shows the safelisted set plus what
+                    // `Access-Control-Expose-Headers` names; `Set-Cookie` is
+                    // never exposed in either case.
+                    let exposed = cors::exposed_names(&head);
+                    let header_text = head
+                        .headers
+                        .iter()
+                        .filter(|(name, _)| cors::header_visible(name, fetch.cross_origin, &exposed))
+                        .map(|(name, value)| format!("{name}: {value}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     fetch.out.push(format!(
                         "H|{}|{}|{}|{}|{}\n",
                         fetch.id,
@@ -2856,7 +3196,7 @@ impl Browser {
                         self.tabs[at].queued_sheets.insert(0, next);
                     }
                     Purpose::Image => {
-                        self.tabs[at].queued_images.insert(0, next);
+                        self.tabs[at].queued_images.insert(0, QueuedImage { url: next, cors: fetch.cors.is_some() });
                     }
                     Purpose::Script => {
                         self.tabs[at].queued_scripts.insert(0, next);
@@ -2866,6 +3206,24 @@ impl Browser {
                 return;
             }
         }
+        // A CORS-requested image only produces a bitmap when the response
+        // explicitly grants the loading document's origin; otherwise it fails
+        // like any CORS failure and nothing is installed. A plain cross-origin
+        // image still loads, but its provenance is recorded as unreadable, so
+        // drawing it taints the canvas.
+        let source = origin::Origin::of(&fetch.url, 0);
+        let mut image_granted = false;
+        let mut image_allowed = true;
+        if let Some(document) = fetch.cors.as_ref().filter(|document| !document.same_origin(&source)) {
+            match cors::allow_response_headers(&response.headers, document, false) {
+                Ok(()) => image_granted = true,
+                Err(error) => {
+                    crate::log::info!("browser", "image CORS denied {}: {error}", fetch.url.to_text());
+                    image_allowed = false;
+                }
+            }
+        }
+        let image_origin = image::ImageOrigin::from_response(source, image_granted);
         match fetch.purpose {
             Purpose::Sheet => {
                 if response.status == 200 {
@@ -2877,8 +3235,10 @@ impl Browser {
                 }
             }
             Purpose::Image => {
-                if response.status == 200 {
-                    self.install_image(at, &fetch.url, &response.body);
+                if response.status == 200 && image_allowed {
+                    self.install_image(at, &fetch.url, &response.body, image_origin);
+                } else if response.status == 200 {
+                    crate::log::info!("browser", "image {} not installed: CORS denied", fetch.url.to_text());
                 } else {
                     crate::log::info!("browser", "image {} answered with status {}", fetch.url.to_text(), response.status);
                 }
@@ -3187,9 +3547,8 @@ impl Browser {
             self.click_field(node, rect, p);
             return;
         }
-        let focus_node = self
-            .page_node_at(p)
-            .filter(|&node| self.tab().doc.as_ref().is_some_and(|doc| doc.attr(node, "tabindex").is_some()));
+        let focus_node =
+            self.page_node_at(p).filter(|&node| self.tab().doc.as_ref().is_some_and(|doc| doc.attr(node, "tabindex").is_some()));
         self.tab().focus = focus_node;
         if let Some(href) = self.link_at(p) {
             crate::log::info!("browser", "click link {href}");
@@ -3323,9 +3682,7 @@ impl Browser {
                 }
             }
             // `:active` from keyboard activation ends on key release.
-            if matches!(key.key, Key::Enter | Key::KeypadEnter | Key::Space)
-                && self.tab().active_node.take().is_some()
-            {
+            if matches!(key.key, Key::Enter | Key::KeypadEnter | Key::Space) && self.tab().active_node.take().is_some() {
                 self.refresh_page_state();
                 ctx.invalidate();
             }
@@ -3619,11 +3976,8 @@ impl Browser {
             if active {
                 canvas.fill_rect(Rect::new(rect.x + 6, rect.y, rect.w - 12, 2), theme.accent);
             }
-            let title = if self.tabs[index].is_loading() {
-                format!("Loading {}", self.tabs[index].title)
-            } else {
-                self.tabs[index].title.clone()
-            };
+            let title =
+                if self.tabs[index].is_loading() { format!("Loading {}", self.tabs[index].title) } else { self.tabs[index].title.clone() };
             canvas.draw_text_in(
                 Fonts::SMALL,
                 Rect::new(rect.x + 10, rect.y, rect.w - 36, rect.h),
@@ -3929,7 +4283,6 @@ impl App for Browser {
         self.paint_status(canvas);
         let _ = icons::AppIcon::Browser;
     }
-
 }
 
 /// A transformed or translucent layer larger than this is clipped to the
@@ -3990,15 +4343,13 @@ fn paint_item_bounds(item: &Item) -> Rect {
         Item::Rect { rect, .. }
         | Item::Frame { rect, .. }
         | Item::Image { rect, .. }
+        | Item::Canvas { rect, .. }
         | Item::Field { rect, .. }
         | Item::Svg { rect, .. }
         | Item::Group { visual: rect, .. } => *rect,
-        Item::Shadow { rect, dx, dy, blur, spread, .. } => Rect::new(
-            rect.x + dx - spread - blur,
-            rect.y + dy - spread - blur,
-            rect.w + (spread + blur) * 2,
-            rect.h + (spread + blur) * 2,
-        ),
+        Item::Shadow { rect, dx, dy, blur, spread, .. } => {
+            Rect::new(rect.x + dx - spread - blur, rect.y + dy - spread - blur, rect.w + (spread + blur) * 2, rect.h + (spread + blur) * 2)
+        }
         Item::Text { x, y, text, face, .. } => Rect::new(*x, *y, face.text_width(text), face.line_height),
     }
 }
@@ -4076,6 +4427,12 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
                     }
                 }
             }
+            Item::Canvas { rect, node } => {
+                let r = rect.translate(ox, oy);
+                if let Some(state) = tab.canvases.get(node) {
+                    canvas.blit_image_scaled(state.surface(), r);
+                }
+            }
             Item::Field { rect, node } => {
                 paint_field(canvas, tab, *node, rect.translate(ox, oy), tab.focus == Some(*node), theme);
             }
@@ -4120,13 +4477,13 @@ fn paint_items(canvas: &mut Canvas, items: &[Item], tab: &Tab, theme: &Theme, ox
 /// `test = false`.
 #[cfg(test)]
 mod hostile_input_tests {
-    use super::{css, html, http, layout, paint_items, url, Tab};
+    use super::{Tab, css, html, http, layout, paint_items, url};
+    use crate::ui::theme::Theme;
     use alloc::format;
     use alloc::string::String;
     use alloc::vec::Vec;
     use tiger_gfx::canvas::Surface;
     use tiger_gfx::color::Color;
-    use crate::ui::theme::Theme;
 
     struct Rng(u64);
 

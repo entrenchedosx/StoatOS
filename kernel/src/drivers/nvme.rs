@@ -21,6 +21,7 @@ use tiger_vfs::{Result, VfsError};
 use x86_64::instructions::port::Port;
 
 use crate::drivers::block::{self, DeviceInfo};
+use crate::drivers::bounds;
 use crate::drivers::dma::DmaBuffer;
 use crate::pci::{self, Bar, Claim as PciClaim};
 use crate::sync::SpinLock;
@@ -206,6 +207,8 @@ impl NvmeDisk {
         if q.qid != qid {
             return Err(VfsError::Io);
         }
+        let tail_offset = bounds::nvme_doorbell_offset(qid, false, dstrd, DOORBELL_BASE, BAR_BYTES).ok_or(VfsError::Io)?;
+        let head_offset = bounds::nvme_doorbell_offset(qid, true, dstrd, DOORBELL_BASE, BAR_BYTES).ok_or(VfsError::Io)?;
         let sq_offset = q.sq + (q.sq_tail as usize % QSIZE as usize) * 64;
         let cq_offset = q.cq + (q.cq_head as usize % QSIZE as usize) * 16;
         // SAFETY: one submission entry and one completion entry are reserved in
@@ -223,8 +226,8 @@ impl NvmeDisk {
         }
         core::sync::atomic::fence(Ordering::SeqCst);
         q.sq_tail = (q.sq_tail + 1) % QSIZE;
-        let tail_offset = DOORBELL_BASE + (((u64::from(qid) * 2) * 4) << dstrd);
-        // SAFETY: the submission doorbell is inside BAR0; qid is fixed.
+        // SAFETY: `tail_offset` was checked against the mapped BAR immediately
+        // above; qid is restricted to the two queues this driver owns.
         unsafe { write_volatile((base + tail_offset) as *mut u32, u32::from(q.sq_tail)) };
         COMMANDS.fetch_add(1, Ordering::Relaxed);
 
@@ -263,8 +266,8 @@ impl NvmeDisk {
         if q.cq_head == 0 {
             q.phase = !q.phase;
         }
-        let head_offset = DOORBELL_BASE + (((u64::from(qid) * 2 + 1) * 4) << dstrd);
-        // SAFETY: the completion doorbell is inside BAR0.
+        // SAFETY: `head_offset` was checked against the mapped BAR before the
+        // command was written.
         unsafe { write_volatile((base + head_offset) as *mut u32, u32::from(q.cq_head)) };
         let status_code = (completion >> 17) & 0x7fff;
         if status_code != 0 {
@@ -327,7 +330,12 @@ impl NvmeDisk {
         if u32::from(mqes) + 1 < u32::from(QSIZE) || cap & (1 << 37) == 0 {
             return Err(VfsError::Unsupported);
         }
-        self.dstrd = ((cap >> 32) & 0xf) as u8;
+        let dstrd = ((cap >> 32) & 0xf) as u8;
+        if !bounds::nvme_doorbell_layout_ok(dstrd, DOORBELL_BASE, BAR_BYTES) {
+            crate::log::error!("nvme", "controller CAP.DSTRD={dstrd} places a doorbell outside BAR0; rejecting controller");
+            return Err(VfsError::Unsupported);
+        }
+        self.dstrd = dstrd;
         let timeout_units = (cap >> 24) & 0xff;
         self.timeout_ms = if timeout_units == 0 { 5_000 } else { (timeout_units * 500).max(2_000) };
         self.reset_controller()?;

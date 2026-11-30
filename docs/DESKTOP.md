@@ -91,23 +91,42 @@ Cursor changes damage only the old and new cursor rectangles.
 | Tooltips | PARTIAL | taskbar, desktop icon and window-control show/hide/delay verified; other controls are not pointer-tested in QEMU |
 | Cursor variants | PARTIAL | all sprites and hit-test routing implemented; no QEMU assertion of the rendered cursor shape |
 | Files sorting | WORKING | Name/Type/Size, ascending/descending; real header clicks verified. Modification time is unavailable in `DirEntry` |
+| Files tabs | WORKING | per-tab folder, selection, scroll and back/forward history; Ctrl+T/W/Tab/Shift+Tab/Shift+T and visible +, close and reopen controls are driven by `cargo xtask ux` T2–T9 |
+| Files mounted file systems | WORKING | sidebar rows are rebuilt from `/sys/mounts`, show the real path and navigate through the normal VFS; `cargo xtask ux` T0–T1 enters every mount present in the VM. No removable media is attached, and F5 (not hot-plug) refreshes the list |
 | Desktop icon positions and New Folder | WORKING | pointer drag, VFS-backed folder and reboot persistence verified |
+| Files Trash, restore and Empty Trash | WORKING | Delete moves to `/home/tiger/.Trash`; Ctrl+Z and the Trash page restore without overwriting; permanent deletion and Empty Trash require confirmation; `cargo xtask ux` covers the first and second boot |
 
 ## Not yet done
 
-Desktop-shortcut-initiated file transfers, modification-time sorting (the VFS
-`DirEntry` has no timestamp), and pointer-driven QEMU assertions for every cursor
-shape remain open. The `ContextMenu` control is used by Files, but other
-applications still have limited pointer-driven coverage.
+Desktop-shortcut-initiated file transfers, Files thumbnails, modification-time
+sorting (the VFS `DirEntry` has no timestamp), removable-media mount/unmount and
+pointer-driven QEMU assertions for every cursor shape remain open. The
+`ContextMenu` control is used by Files, but other applications still have
+limited pointer-driven coverage.
 
 ## File associations
 
 Opening a file from Tiger Files (Enter or double-click) uses
 `tiger_util::assoc` (host-tested): `.elf` runs as a process, known text types
-(`txt md log conf toml json rs py ...`) open in Notes, known binary types (`png zip
-img ...`) report that no application is associated, and anything else is decided
-from the first 512 bytes (text opens in Notes, binary is declined). smoke02 checks
-the declined case through the real Files window.
+(`txt md log conf toml json rs py ...`) open in Notes, `.zip` opens the Archive
+window (list and extract; bounded stored/DEFLATE reader), `.png`/`.jpg`/`.jpeg`/
+`.bmp` open the unprivileged Image Viewer, and `.pdf` opens the unprivileged PDF
+Reader. `.csv` opens in TigerSheet, the real spreadsheet editor hosted by the
+unprivileged Notes process. Known binary types such as `.img` report that no
+application is associated. Anything else is decided from the first 512 bytes
+(text opens in Notes, binary is declined). Files also creates a stored ZIP from
+a selection with `Ctrl+Shift+A` or the context menu. The Terminal's
+`image <path>` command uses the same `assoc::is_image_name` predicate, so
+opening by path and double-clicking take the same association decision. A real
+8x8 PNG, a real 32x24 JPEG, a BMP and a two-page PDF are exercised by `cargo
+xtask ux`; the viewer fits by default, uses `+`/`-` to zoom, `1` for 100%, `0`
+to reset and Left/Right to move through the folder. JPEG is baseline sequential
+only; progressive/arithmetic/CMYK files are refused with an error, and the PDF
+reader reports its documented subset limits instead of pretending to render
+them. The same UX run saves a CSV from TigerSheet, double-clicks it in Files,
+and checks the reopened computed and error values.
+smoke02 checks the declined case through the real Files window; `cargo xtask ux`
+exercises the complete archive workflow.
 
 ## Terminal and Files
 
@@ -119,17 +138,27 @@ the declined case through the real Files window.
 | Send a newline-terminated stdin message | `send PID Hello` |
 | Open the process adapter | `open processes` |
 | Edit the Files location bar | Ctrl+L, or click the location bar |
+| New / close / switch Files tab | Ctrl+T / Ctrl+W / Ctrl+Tab or Ctrl+Shift+Tab |
+| Reopen the last closed Files tab | Ctrl+Shift+T, or the circular-arrow button in the tab strip |
+| Browse a mounted file system | Click its row under File systems; F5 rescans `/sys/mounts` |
 | Navigate backward / forward | Alt+Left / Alt+Right |
 | Navigate to the parent folder | Alt+Up, or Backspace in the file list |
 | Launch an ELF from Files | Select a `.elf` file and press Enter, or double-click |
 | Sort Files | Click Name, Type or Size; click the active header again to reverse |
 | Move/copy files between Files windows | Drag a selection; hold Ctrl to copy |
 | Clipboard | Ctrl+C / Ctrl+X / Ctrl+V, or the context menu |
+| Open a picture | Double-click a `.png`/`.bmp`, or `image <path>` in the Terminal |
+| Image fit / 100% / zoom | `0` / `1` / `+` and `-` (or the toolbar) |
+| Previous / next picture | Left / Right, or PageUp / PageDown |
 
 The location bar supports caret navigation, selection of the entire path, and
 clipboard copy/paste. It accepts absolute paths and paths relative to the current
-folder. Navigation history retains at most 64 entries. Launch and input errors
-appear in the originating application instead of silently succeeding.
+folder. Navigation history retains at most 64 entries per tab. A tab keeps its
+own folder, selection, scroll and history; up to eight tabs can be open and the
+last sixteen closed tabs can be reopened. The File systems section is read from
+the kernel's mount table and omits a point that the unprivileged process cannot
+list. Launch and input errors appear in the originating application instead of
+silently succeeding.
 
 ## Notes and settings
 

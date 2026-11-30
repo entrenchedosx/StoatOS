@@ -61,6 +61,16 @@ pub enum AppKind {
     /// so no launcher or desktop icon can create it, and the window manager
     /// uses the client's title instead of a built-in application name.
     External,
+    /// A raster image decoded and displayed by the Ring 3 Image Viewer. It is a
+    /// launcher entry (the empty window explains how to open a picture) and the
+    /// association target for `.png`, `.jpg`, `.jpeg` and `.bmp` files.
+    ImageViewer,
+    /// The unprivileged everyday spreadsheet editor. It is a launcher entry
+    /// and the association target for `.csv` files.
+    Sheet,
+    /// The PDF reader, hosted by the unprivileged `tiger-image` executable. It
+    /// is a launcher entry and the association target for `.pdf` files.
+    PdfViewer,
     /// The installed security collection. Kernel-hosted like the OS installer
     /// because it reads the application registry and starts registered
     /// executables; it grants no privilege and the tools run in Ring 3. Only the
@@ -77,7 +87,7 @@ pub enum AppKind {
 
 impl AppKind {
     #[cfg(feature = "installer-target")]
-    pub const ALL: [AppKind; 12] = [
+    pub const ALL: [AppKind; 15] = [
         AppKind::Terminal,
         AppKind::Files,
         AppKind::Notes,
@@ -89,10 +99,13 @@ impl AppKind {
         AppKind::Calculator,
         AppKind::Help,
         AppKind::Code,
+        AppKind::Sheet,
+        AppKind::ImageViewer,
+        AppKind::PdfViewer,
         AppKind::OsInstaller,
     ];
     #[cfg(all(feature = "security-edition", not(feature = "installer-target")))]
-    pub const ALL: [AppKind; 12] = [
+    pub const ALL: [AppKind; 15] = [
         AppKind::Terminal,
         AppKind::Files,
         AppKind::Notes,
@@ -104,10 +117,13 @@ impl AppKind {
         AppKind::Calculator,
         AppKind::Help,
         AppKind::Code,
+        AppKind::Sheet,
+        AppKind::ImageViewer,
+        AppKind::PdfViewer,
         AppKind::SecurityTools,
     ];
     #[cfg(not(any(feature = "installer-target", feature = "security-edition")))]
-    pub const ALL: [AppKind; 11] = [
+    pub const ALL: [AppKind; 14] = [
         AppKind::Terminal,
         AppKind::Files,
         AppKind::Notes,
@@ -119,6 +135,9 @@ impl AppKind {
         AppKind::Calculator,
         AppKind::Help,
         AppKind::Code,
+        AppKind::Sheet,
+        AppKind::ImageViewer,
+        AppKind::PdfViewer,
     ];
     /// The applications that get a desktop icon: every built-in except the
     /// installer, which is opened by Files and the launcher. (Eight icons also
@@ -140,6 +159,9 @@ impl AppKind {
             Self::Help => "Help",
             Self::Code => "Code",
             Self::External => "Application",
+            Self::ImageViewer => "Image Viewer",
+            Self::Sheet => "TigerSheet",
+            Self::PdfViewer => "PDF Reader",
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Security Tools",
             #[cfg(feature = "installer-target")]
@@ -171,6 +193,12 @@ impl AppKind {
             Self::Code => "tiger-code",
             // Never spawned: a Ring 3 client owns its own GUID window.
             Self::External => "",
+            Self::ImageViewer => "tiger-image",
+            // TigerSheet shares the Notes executable to keep one copy of the
+            // Ring 3 application runtime in the boot image; the `sheet:`
+            // launch argument selects its window and editor.
+            Self::Sheet => "tiger-notes",
+            Self::PdfViewer => "tiger-image",
             // Never spawned: the window is hosted by the kernel.
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "tiger-security-tools",
@@ -195,6 +223,9 @@ impl AppKind {
             Self::Help => "Shortcuts and how-to guides",
             Self::Code => "Write, build and run C programs",
             Self::External => "Application",
+            Self::ImageViewer => "View pictures",
+            Self::Sheet => "Edit spreadsheets",
+            Self::PdfViewer => "Read PDF documents",
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => "Analysis tools for files",
             #[cfg(feature = "installer-target")]
@@ -216,6 +247,9 @@ impl AppKind {
             Self::Help => AppIcon::Help,
             Self::Code => AppIcon::Code,
             Self::External => AppIcon::Package,
+            Self::ImageViewer => AppIcon::Image,
+            Self::Sheet => AppIcon::Sheet,
+            Self::PdfViewer => AppIcon::Pdf,
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => AppIcon::Security,
             #[cfg(feature = "installer-target")]
@@ -238,6 +272,9 @@ impl AppKind {
             Self::Help => Size::new(860, 520),
             Self::Code => Size::new(960, 620),
             Self::External => Size::new(640, 480),
+            Self::ImageViewer => Size::new(900, 640),
+            Self::Sheet => Size::new(920, 620),
+            Self::PdfViewer => Size::new(900, 660),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Size::new(760, 480),
             #[cfg(feature = "installer-target")]
@@ -249,7 +286,10 @@ impl AppKind {
     pub fn min_size(self) -> Size {
         match self {
             Self::Terminal => Size::new(360, 200),
-            Self::Files => Size::new(480, 280),
+            // The tab strip and the mount sidebar need room for four Places
+            // rows plus the kernel-reported file systems; below this size the
+            // sidebar would overlap the status bar.
+            Self::Files => Size::new(560, 420),
             Self::Notes => Size::new(360, 220),
             Self::Settings => Size::new(560, 560),
             Self::About => Size::new(480, 380),
@@ -260,6 +300,9 @@ impl AppKind {
             Self::Help => Size::new(560, 320),
             Self::Code => Size::new(560, 360),
             Self::External => Size::new(320, 240),
+            Self::ImageViewer => Size::new(360, 280),
+            Self::Sheet => Size::new(560, 360),
+            Self::PdfViewer => Size::new(360, 300),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Size::new(560, 360),
             #[cfg(feature = "installer-target")]
@@ -293,10 +336,29 @@ impl AppKind {
             Self::Help => Box::new(help::Help::new(arg)),
             Self::Code => Box::new(code_host::CodeHost::new()),
             Self::External => Box::new(external::ExternalHost::new()),
+            Self::ImageViewer => unreachable!("the product launches tiger-image in Ring 3"),
+            Self::Sheet => unreachable!("the product launches TigerSheet in Ring 3"),
+            Self::PdfViewer => unreachable!("the product launches the PDF reader in Ring 3"),
             #[cfg(feature = "security-edition")]
             Self::SecurityTools => Box::new(security_tools::SecurityTools::new()),
             #[cfg(feature = "installer-target")]
             Self::OsInstaller => Box::new(os_installer::OsInstaller::new()),
+        }
+    }
+}
+
+impl AppKind {
+    /// Maps the stable GUI protocol identity to a kernel application kind.
+    /// `External` is deliberately not in `ALL`; identities added outside the
+    /// original eleven-slot wire order (ImageViewer, Sheet and PDF Reader) are
+    /// also handled explicitly so their values remain stable.
+    pub fn from_client_kind(kind: u32) -> Option<Self> {
+        match kind {
+            tiger_protocol::app_kind::EXTERNAL => Some(Self::External),
+            tiger_protocol::app_kind::IMAGE_VIEWER => Some(Self::ImageViewer),
+            tiger_protocol::app_kind::SHEET => Some(Self::Sheet),
+            tiger_protocol::app_kind::PDF_VIEWER => Some(Self::PdfViewer),
+            _ => Self::ALL.get(kind as usize).copied(),
         }
     }
 }

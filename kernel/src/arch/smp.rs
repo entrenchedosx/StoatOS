@@ -413,7 +413,7 @@ fn handle_tlb_request() {
             break (first, page);
         }
     };
-    if page != 0 {
+    if page != 0 && canonical_address(page) {
         // SAFETY: executes on the interrupted CPU and invalidates one
         // translation. `invlpg` is safe for any canonical address. A page
         // request names the only virtual page whose leaf changed; flushing
@@ -447,9 +447,28 @@ fn handle_tlb_request() {
 /// space changed. APs can run the same address space, so the caller's own TLB
 /// must be flushed too when the change was made elsewhere.
 pub fn shootdown(addr: u64) -> usize {
+    shootdown_epoch(addr).0
+}
+
+/// Like [`shootdown`], but also returns the stable sequence of the barrier this
+/// call completed. Deferred-frame reclamation must use this value, not the
+/// global current epoch: another CPU may publish a newer barrier before the
+/// drain runs, and that newer barrier has not finished its remote flushes yet.
+/// A frame queued under the newer sequence is not safe to release merely
+/// because the older caller has finished.
+pub fn shootdown_epoch(addr: u64) -> (usize, u64) {
+    // The publisher owns per-CPU `TLB_ACTIVE` and the global publisher lock.
+    // If the scheduler preempts this section, another task on the same CPU can
+    // observe the active flag and return a false zero-acknowledgement barrier,
+    // while the suspended publisher still holds the lock. `housekeeping()`
+    // reaches here with interrupts enabled, so that is not hypothetical. Mask
+    // maskable interrupts for the bounded wait; NMI remains available for the
+    // remote acknowledgement path.
+    let _restore = RestoreInterrupts(crate::arch::interrupts_enabled());
+    crate::arch::disable_interrupts();
     let cpu = cpu_index();
     if TLB_ACTIVE[cpu].swap(true, Ordering::AcqRel) {
-        return 0;
+        return (0, 0);
     }
     // A competing publisher may be waiting for this CPU's acknowledgement.
     // Acquire the publisher lock with a bounded retry rather than spinning
@@ -462,7 +481,7 @@ pub fn shootdown(addr: u64) -> usize {
         }
         if lock_deadline.expired() {
             TLB_ACTIVE[cpu].store(false, Ordering::Release);
-            return 0;
+            return (0, 0);
         }
         core::hint::spin_loop();
     };
@@ -486,13 +505,13 @@ pub fn shootdown(addr: u64) -> usize {
     let acknowledged = shootdown_after_publish(sequence, cpu);
     drop(_publisher);
     TLB_ACTIVE[cpu].store(false, Ordering::Release);
-    acknowledged
+    (acknowledged, sequence)
 }
 
 /// Drops the calling CPU's translation for `addr`, or every non-global
 /// translation when `addr` is zero.
 fn flush_local(addr: u64) {
-    if addr != 0 {
+    if addr != 0 && canonical_address(addr) {
         // SAFETY: `invlpg` invalidates one translation and is safe for any
         // canonical address, mapped or not. The caller only publishes an
         // address for a change that is confined to that one virtual page.
@@ -505,10 +524,32 @@ fn flush_local(addr: u64) {
     unsafe { Cr3::write(root, Cr3Flags::empty()) };
 }
 
-/// Current stable shootdown sequence. Frames queued at or after this value
-/// are not safe to release until the next barrier. An in-progress publisher
-/// leaves an odd value; callers only use this as a conservative cutoff, so a
-/// transient odd value merely defers more frames.
+/// `invlpg` treats a non-canonical operand as a no-op on Intel, but the result
+/// is not uniform across x86 implementations. The syscall barrier only publishes
+/// a validated user address; this defensive check keeps a future caller from
+/// relying on that implementation detail. A non-canonical request falls back to
+/// the full-address-space flush.
+fn canonical_address(addr: u64) -> bool {
+    addr < 0x0000_8000_0000_0000 || addr >= 0xffff_8000_0000_0000
+}
+
+/// Restores the caller's interrupt state after the publisher critical section,
+/// including on its early-return paths.
+struct RestoreInterrupts(bool);
+
+impl Drop for RestoreInterrupts {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::arch::enable_interrupts();
+        }
+    }
+}
+
+/// Current stable shootdown sequence. This stamps newly deferred frames; it is
+/// deliberately not a completed-barrier cutoff. A newer publisher can advance
+/// this value before its remote flushes finish. Reclamation must use the
+/// sequence returned by [`shootdown_epoch`]. An in-progress publisher leaves an
+/// odd value, so a frame stamped with it is safely deferred to a later drain.
 pub fn tlb_epoch() -> u64 {
     TLB_SEQUENCE.load(Ordering::Acquire)
 }
@@ -521,6 +562,12 @@ pub fn mark_tlb_dirty() {
 
 pub fn take_tlb_dirty() -> bool {
     TLB_DIRTY.swap(false, Ordering::AcqRel)
+}
+
+/// Diagnostic: whether this CPU still owns an in-progress shootdown. A true
+/// value after a call means that call was nested under an outer publisher.
+pub fn tlb_active(cpu: usize) -> bool {
+    TLB_ACTIVE[cpu.min(MAX_CPUS - 1)].load(Ordering::Acquire)
 }
 
 fn shootdown_after_publish(sequence: u64, caller: usize) -> usize {
@@ -562,7 +609,7 @@ fn shootdown_after_publish(sequence: u64, caller: usize) -> usize {
         // depend on the heap or a logging lock being available.
         crate::log::warn!(
             "smp",
-            "TLB shootdown {acked}/{targets} CPUs acknowledged sequence {sequence}; ipis={} orphan={} cpus={}",
+            "TLB shootdown {acked}/{targets} CPUs acknowledged sequence {sequence}; caller={caller} ipis={} orphan={} cpus={}",
             TLB_IPIS.load(Ordering::Acquire),
             TLB_ORPHAN_IPIS.load(Ordering::Acquire),
             CPUS.iter().filter(|cpu| cpu.online.load(Ordering::Acquire)).count()

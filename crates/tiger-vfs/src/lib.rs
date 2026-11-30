@@ -23,6 +23,7 @@ pub mod ramfs;
 pub mod snapshot;
 pub mod tar;
 pub mod vfs;
+pub mod zip;
 
 pub use error::{Result, VfsError};
 pub use fs::{DirEntry, FileSystem, Metadata, NodeKind, SpaceInfo};

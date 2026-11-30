@@ -456,7 +456,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["delete"], 20)?;
     std::thread::sleep(Duration::from_millis(100));
     d.qmp.send_key(&["delete"], 20)?;
-    d.expect("Files: Delete removes the selected folder", mark, "files: deleted /home/tiger/tmpdir");
+    d.expect("Files: Delete moves the selected folder to Trash", mark, "files: trashed /home/tiger/tmpdir");
 
     // ---- Alt+Tab: the window that gets focus is on top, so its controls are reachable ----
     let mark = d.mark();
@@ -611,6 +611,7 @@ pub(crate) fn verify_userspace(guest: &mut Guest, report: &mut Report) -> Result
         ("first independently scheduled userspace worker completes", "worker-a status=0 preemptions="),
         ("second independently scheduled userspace worker completes", "worker-b status=0 preemptions="),
         ("userspace syscall and pointer validation tests", "syscall-test PASS pointers filesystem allocation sleep ABI"),
+        ("userspace panic-safety probes", "panic-safety probes PASS mmap mremap mprotect munmap madvise sigaltstack shm socket gui abi"),
         ("hostile ELF isolation (null, readonly, NX, SYSCALL, CLI)", "isolation probes PASS null write NX syscall privileged"),
         ("userspace page fault contained", "fault contained: pid="),
         ("terminated processes release address-space frames", "reaped pid="),

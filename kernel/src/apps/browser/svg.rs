@@ -130,7 +130,18 @@ fn walk(doc: &Document, node: usize, current: Color, inherited: Paint, transform
     let transform = transform.combine(local);
     if matches!(
         tag,
-        "defs" | "clippath" | "mask" | "symbol" | "lineargradient" | "radialgradient" | "pattern" | "filter" | "title" | "desc" | "style" | "metadata"
+        "defs"
+            | "clippath"
+            | "mask"
+            | "symbol"
+            | "lineargradient"
+            | "radialgradient"
+            | "pattern"
+            | "filter"
+            | "title"
+            | "desc"
+            | "style"
+            | "metadata"
     ) {
         return;
     }
@@ -148,10 +159,7 @@ fn walk(doc: &Document, node: usize, current: Color, inherited: Paint, transform
         let fill = paint.fill.map(|c| c.fade((paint.fill_opacity.clamp(0.0, 1.0) * 255.0) as u8));
         let stroke = paint.stroke.map(|c| c.fade((paint.stroke_opacity.clamp(0.0, 1.0) * 255.0) as u8));
         // Bake the accumulated transform into user-space coordinates.
-        let contours = contours
-            .into_iter()
-            .map(|contour| contour.into_iter().map(|p| transform.apply(p)).collect())
-            .collect();
+        let contours = contours.into_iter().map(|contour| contour.into_iter().map(|p| transform.apply(p)).collect()).collect();
         let scale = transform.scale_factor().clamp(0.01, 100.0);
         out.shapes.push(Shape {
             contours,
@@ -278,7 +286,9 @@ fn parse_transform(value: &str) -> Affine {
         }
         at = (end + 1).min(bytes.len());
         let local = match name.as_str() {
-            "translate" => Affine { e: numbers.first().copied().unwrap_or(0.0), f: numbers.get(1).copied().unwrap_or(0.0), ..Affine::IDENTITY },
+            "translate" => {
+                Affine { e: numbers.first().copied().unwrap_or(0.0), f: numbers.get(1).copied().unwrap_or(0.0), ..Affine::IDENTITY }
+            }
             "scale" => {
                 let x = numbers.first().copied().unwrap_or(1.0);
                 let y = numbers.get(1).copied().unwrap_or(x);
@@ -289,9 +299,7 @@ fn parse_transform(value: &str) -> Affine {
                 let (sin, cos) = (sinf(angle), cosf(angle));
                 let rotation = Affine { a: cos, b: sin, c: -sin, d: cos, ..Affine::IDENTITY };
                 if let (Some(cx), Some(cy)) = (numbers.get(1), numbers.get(2)) {
-                    Affine { e: *cx, f: *cy, ..Affine::IDENTITY }
-                        .combine(rotation)
-                        .combine(Affine { e: -*cx, f: -*cy, ..Affine::IDENTITY })
+                    Affine { e: *cx, f: *cy, ..Affine::IDENTITY }.combine(rotation).combine(Affine { e: -*cx, f: -*cy, ..Affine::IDENTITY })
                 } else {
                     rotation
                 }
@@ -380,7 +388,15 @@ fn parse_number(value: &str) -> Option<f32> {
 
 // ------------------------------------------------------------------ path data
 
+/// Path data is page-controlled and can be far larger than any real icon.
+/// The limit bounds both parsing work and the number of flattened points.
+const MAX_PATH_DATA: usize = 256 * 1024;
+const MAX_PATH_POINTS: usize = 100_000;
+
 fn parse_path(data: &str) -> Vec<Vec<(f32, f32)>> {
+    if data.len() > MAX_PATH_DATA {
+        return Vec::new();
+    }
     let mut parser = PathParser { bytes: data.as_bytes(), at: 0 };
     let mut contours: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut current: Vec<(f32, f32)> = Vec::new();
@@ -391,9 +407,16 @@ fn parse_path(data: &str) -> Vec<Vec<(f32, f32)>> {
     let mut command = b'M';
     loop {
         parser.skip();
-        if parser.at >= parser.bytes.len() {
+        if parser.at >= parser.bytes.len() || current.len() >= MAX_PATH_POINTS {
             break;
         }
+        // A close-path (and any other command that consumes no arguments)
+        // must make progress even when the next byte is not a command letter.
+        // Without this guard `M0 0 Z.` re-enters the loop at the same offset
+        // forever: a single hostile SVG attribute could hang the browser's
+        // UI thread. Record the offset after whitespace and require the
+        // command body to move it.
+        let entry = parser.at;
         let byte = parser.bytes[parser.at];
         if byte.is_ascii_alphabetic() {
             command = byte;
@@ -546,6 +569,9 @@ fn parse_path(data: &str) -> Vec<Vec<(f32, f32)>> {
         // A repeated command consumes only its own argument group. `M` becomes
         // `L` for subsequent pairs, as the spec requires.
         parser.skip();
+        if parser.at <= entry {
+            break;
+        }
         if parser.at < parser.bytes.len() {
             let next = parser.bytes[parser.at];
             if next.is_ascii_alphabetic() {
@@ -701,10 +727,7 @@ fn arc(from: (f32, f32), rx: f32, ry: f32, rotation_deg: f32, large: bool, sweep
     for step in 1..=steps {
         let theta = start + delta * step as f32 / steps as f32;
         let (sin_theta, cos_theta) = (sinf(theta), cosf(theta));
-        points.push((
-            cx + rx * cos_theta * cos_phi - ry * sin_theta * sin_phi,
-            cy + rx * cos_theta * sin_phi + ry * sin_theta * cos_phi,
-        ));
+        points.push((cx + rx * cos_theta * cos_phi - ry * sin_theta * sin_phi, cy + rx * cos_theta * sin_phi + ry * sin_theta * cos_phi));
     }
     if let Some(last) = points.last_mut() {
         *last = to;
@@ -748,8 +771,7 @@ fn radians(degrees: f32) -> f32 {
 fn sinf(mut x: f32) -> f32 {
     x -= core::f32::consts::TAU * floorf(x / core::f32::consts::TAU + 0.5);
     let x2 = x * x;
-    x * (1.0 - x2 / 6.0 + x2 * x2 / 120.0 - x2 * x2 * x2 / 5040.0 + x2 * x2 * x2 * x2 / 362880.0
-        - x2 * x2 * x2 * x2 * x2 / 39916800.0)
+    x * (1.0 - x2 / 6.0 + x2 * x2 / 120.0 - x2 * x2 * x2 / 5040.0 + x2 * x2 * x2 * x2 / 362880.0 - x2 * x2 * x2 * x2 * x2 / 39916800.0)
 }
 
 fn cosf(x: f32) -> f32 {
@@ -811,11 +833,8 @@ pub fn paint(canvas: &mut Canvas, rect: Rect, drawing: &Drawing, ox: i32, oy: i3
         return;
     }
     for shape in &drawing.shapes {
-        let contours: Vec<Vec<(f32, f32)>> = shape
-            .contours
-            .iter()
-            .map(|contour| contour.iter().map(|&(x, y)| (tx + x * sx, ty + y * sy)).collect())
-            .collect();
+        let contours: Vec<Vec<(f32, f32)>> =
+            shape.contours.iter().map(|contour| contour.iter().map(|&(x, y)| (tx + x * sx, ty + y * sy)).collect()).collect();
         let opacity = shape.opacity.clamp(0.0, 1.0);
         if let Some(color) = shape.fill {
             let color = color.fade((opacity * 255.0) as u8);
@@ -942,10 +961,22 @@ fn stroke_contours(contours: &[Vec<(f32, f32)>], width: f32, round_caps: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
     use tiger_gfx::canvas::Surface;
 
     fn styles(doc: &super::super::html::Document) -> Vec<css::Style> {
         vec![css::Style::root(); doc.nodes.len()]
+    }
+
+    #[test]
+    fn close_path_followed_by_non_command_terminates() {
+        // Regression: the loop used to re-enter at the same offset after `Z`
+        // when the next byte was `.`, `,`, a sign or a digit, hanging the UI.
+        for hostile in ["M0 0 Z.", "M0 0 Z,1", "M0 0 Z-1", "M0 0 Z 1", "M0 0 Z??"] {
+            let contours = parse_path(hostile);
+            assert!(!contours.is_empty(), "{hostile:?} produced no contour");
+        }
+        assert!(parse_path(&format!("M0 0 Z{}", "1".repeat(MAX_PATH_DATA))).is_empty());
     }
 
     #[test]
@@ -996,7 +1027,9 @@ mod tests {
 
     #[test]
     fn current_color_and_stroke_are_honoured() {
-        let doc = super::super::html::parse("<svg viewBox='0 0 10 10'><path d='M2 5 H8' stroke='currentColor' stroke-width='2' fill='none'/></svg>");
+        let doc = super::super::html::parse(
+            "<svg viewBox='0 0 10 10'><path d='M2 5 H8' stroke='currentColor' stroke-width='2' fill='none'/></svg>",
+        );
         let svg = doc.find_tag("svg").expect("svg");
         let mut styles = styles(&doc);
         styles[svg].color = Color::hex(0x00aa00);

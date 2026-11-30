@@ -61,6 +61,30 @@ pub fn run_app<A: App + 'static>(kind: AppKind, make: impl FnOnce(Option<&str>) 
     run_boxed(kind, Box::new(make(argument.as_deref())), argument)
 }
 
+/// Like [`run_app`], but the constructor may choose a different application
+/// implementation from the launch argument. Files uses this to open a ZIP row
+/// in the archive window while still owning the stable Files window kind.
+pub fn run_app_with<F>(kind: AppKind, make: F) -> !
+where
+    F: FnOnce(Option<&str>) -> Box<dyn App>,
+{
+    let argument = launch_argument();
+    run_boxed(kind, make(argument.as_deref()), argument)
+}
+
+/// Runs one of the applications that share an executable. The constructor sees
+/// the launch argument and chooses both the application implementation and its
+/// stable window identity. Tiger Notes uses this to open TigerSheet without a
+/// second copy of the shared application runtime in the boot image.
+pub fn run_app_choice<F>(make: F) -> !
+where
+    F: FnOnce(Option<&str>) -> (AppKind, Box<dyn App>),
+{
+    let argument = launch_argument();
+    let (kind, app) = make(argument.as_deref());
+    run_boxed(kind, app, argument)
+}
+
 /// Executes the existing application implementation entirely in Ring 3.
 pub fn run(kind: AppKind) -> ! {
     let argument = launch_argument();

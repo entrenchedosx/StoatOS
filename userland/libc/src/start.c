@@ -21,6 +21,9 @@ extern void (*__fini_array_end[])(void);
  * a PIE is not linked at a fixed address, so the loader cannot assume one. */
 extern void __tiger_dl_init_main(const unsigned long *auxv) __attribute__((weak));
 extern void __tiger_dl_fini(void) __attribute__((weak));
+/* Defined with the stack-protector runtime in compat.c. It must run before any
+ * instrumented function can return, including a constructor. */
+extern void __tiger_init_stack_guard(void);
 
 static void run_init_array(void)
 {
@@ -43,6 +46,7 @@ static void run_fini_array(void)
 /* Called by _start with the address of argc on the initial stack. */
 _Noreturn void __tiger_start(long *sp)
 {
+    __tiger_init_stack_guard();
     int argc = (int)sp[0];
     char **argv = (char **)(sp + 1);
     environ = argv + argc + 1;

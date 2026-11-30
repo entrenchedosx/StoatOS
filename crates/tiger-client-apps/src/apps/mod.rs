@@ -10,6 +10,7 @@ use tiger_gfx::{
 };
 use tiger_input::{KeyEvent, PointerEvent};
 
+pub mod archive;
 #[path = "../../../../kernel/src/apps/about.rs"]
 pub mod about;
 #[path = "../../../../kernel/src/apps/browser/mod.rs"]
@@ -22,6 +23,10 @@ pub mod files;
 pub mod help;
 #[path = "../../../../kernel/src/apps/installer.rs"]
 pub mod installer;
+pub mod image_viewer;
+pub mod jpeg;
+pub mod pdf;
+pub mod sheet;
 #[path = "../../../../kernel/src/apps/notes.rs"]
 pub mod notes;
 pub mod processes;
@@ -45,9 +50,21 @@ pub enum AppKind {
     Calculator,
     Help,
     Code,
+    /// The image viewer, launched empty from the launcher or with a path from
+    /// Files/the Terminal. Its value is the stable wire identity shared with
+    /// the kernel (12); EXTERNAL (11) remains reserved for arbitrary Ring 3
+    /// clients.
+    ImageViewer = 12,
+    /// The everyday spreadsheet editor. It is a launcher application and the
+    /// Files association target for `.csv` files (wire identity 13).
+    Sheet = 13,
+    /// The PDF reader. It shares the unprivileged `tiger-image` executable
+    /// with the Image Viewer, keeping one copy of the application runtime in
+    /// the boot image. Its stable wire identity is 14.
+    PdfViewer = 14,
 }
 impl AppKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Terminal,
         Self::Files,
         Self::Notes,
@@ -59,6 +76,9 @@ impl AppKind {
         Self::Calculator,
         Self::Help,
         Self::Code,
+        Self::Sheet,
+        Self::ImageViewer,
+        Self::PdfViewer,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -73,6 +93,9 @@ impl AppKind {
             Self::Calculator => "Calculator",
             Self::Help => "Help",
             Self::Code => "Code",
+            Self::ImageViewer => "Image Viewer",
+            Self::Sheet => "TigerSheet",
+            Self::PdfViewer => "PDF Reader",
         }
     }
     pub fn default_size(self) -> Size {
@@ -88,6 +111,9 @@ impl AppKind {
             Self::Calculator => Size::new(330, 470),
             Self::Help => Size::new(860, 520),
             Self::Code => Size::new(960, 620),
+            Self::ImageViewer => Size::new(900, 640),
+            Self::Sheet => Size::new(920, 620),
+            Self::PdfViewer => Size::new(900, 660),
         }
     }
     pub fn create(self, arg: Option<&str>) -> Box<dyn App> {
@@ -103,6 +129,9 @@ impl AppKind {
             Self::Calculator => Box::new(calculator::Calculator::new(arg)),
             Self::Help => Box::new(help::Help::new(arg)),
             Self::Code => Box::new(tiger_code::TigerCode::new(arg)),
+            Self::ImageViewer => Box::new(image_viewer::ImageViewer::new(arg)),
+            Self::Sheet => Box::new(sheet::Sheet::new(arg)),
+            Self::PdfViewer => Box::new(image_viewer::ImageViewer::new_pdf(arg)),
         }
     }
 }

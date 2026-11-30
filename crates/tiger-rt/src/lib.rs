@@ -82,6 +82,8 @@ pub mod number {
     pub const DUP2: usize = 65;
     pub const READDIR: usize = 66;
     pub const SPAWNV: usize = 67;
+    /// ABI 1.13: start a child under a kernel-enforced sandbox policy.
+    pub const SANDBOX_SPAWN: usize = 112;
     pub const CHDIR: usize = 68;
     pub const GETCWD: usize = 69;
     pub const PIPE: usize = 70;
@@ -753,6 +755,26 @@ pub mod posix {
     pub unsafe fn spawnv_raw(spec: &SpawnSpec) -> Result<usize> {
         let bytes = spec.to_bytes();
         call(number::SPAWNV, bytes.as_ptr() as usize, bytes.len(), 0, 0)
+    }
+
+    /// Spawns a process under a kernel-enforced restricted policy rooted at
+    /// `root`. The kernel validates the root (an absolute, normalised directory
+    /// below `/home` or `/tmp`), gives the child no launcher capabilities and
+    /// confines every path lookup, signal, process creation and network entry
+    /// to the policy. The child inherits only the descriptors named in `spec`.
+    ///
+    /// # Safety
+    /// Every pointer in `spec` must stay valid for the call and describe the
+    /// lengths and counts it carries, and `root` must be a valid path string.
+    pub unsafe fn sandbox_spawnv_raw(spec: &SpawnSpec, root: &str) -> Result<usize> {
+        let bytes = spec.to_bytes();
+        call(
+            number::SANDBOX_SPAWN,
+            bytes.as_ptr() as usize,
+            bytes.len(),
+            root.as_ptr() as usize,
+            root.len(),
+        )
     }
 
     /// Seconds and nanoseconds on clock 0 (wall clock) or 1 (monotonic).

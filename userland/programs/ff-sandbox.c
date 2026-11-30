@@ -115,7 +115,10 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     char root[128];
     memset(&info, 0, sizeof info);
     long reported = tiger_syscall(TIGER_SYS_SANDBOX_INFO, (long)&info, sizeof info, (long)root, sizeof root - 1);
-    if (reported != (long)strlen(ROOT) || info.class_ != 1 || info.frame_limit == 0 || (info.flags & 1) != 0) {
+    /* A content process has no window authority: the kernel must not report
+     * MAY_USE_WINDOW and must refuse the create call below. */
+    if (reported != (long)strlen(ROOT) || info.class_ != 1 || info.frame_limit == 0 || (info.flags & 1) != 0
+        || (info.flags & 4) != 0) {
         printf("FAIL sandbox-info class=%llu root_len=%ld flags=%llu limit=%llu\n", (unsigned long long)info.class_, reported,
                (unsigned long long)info.flags, (unsigned long long)info.frame_limit);
         failures++;
@@ -206,6 +209,28 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
     expect_failure("outside-write", open(OUTSIDE, O_WRONLY), EACCES);
     errno = 0;
     expect_failure("kmsg", open("/sys/kmsg", O_RDONLY), EACCES);
+    /* Randomness is the one device a JS runtime needs during startup. It is a
+     * kernel CSPRNG, not a user-data stream: reading it is allowed, writing it
+     * is not, and it does not reveal or influence any other process. */
+    errno = 0;
+    int random = open("/dev/urandom", O_RDONLY);
+    checks++;
+    if (random >= 0) {
+        unsigned char byte = 0;
+        ssize_t got = read(random, &byte, 1);
+        if (got == 1) {
+            ok("random-device-readable");
+        } else {
+            printf("FAIL random-device-readable got=%ld errno=%d\n", (long)got, errno);
+            failures++;
+        }
+        close(random);
+    } else {
+        printf("FAIL random-device-readable errno=%d\n", errno);
+        failures++;
+    }
+    errno = 0;
+    expect_failure("random-write", open("/dev/urandom", O_WRONLY), EACCES);
     errno = 0;
     expect_failure("chdir-root", chdir("/"), EACCES);
     errno = 0;
@@ -231,6 +256,26 @@ static int child_probe(int fd, int inside_handle, int outside_handle, int parent
         kill((pid_t)legacy, SIGKILL);
         int legacy_status = 0;
         waitpid((pid_t)legacy, &legacy_status, 0);
+    }
+
+    /* Window creation is UI authority (focus, input routing, a compositor
+     * slot), not a consequence of being a Ring 3 process. The policy bit was
+     * previously reported without being enforced; this is the real syscall. */
+    {
+        static unsigned char window_spec[112];
+        memset(window_spec, 0, sizeof window_spec);
+        /* width=64, height=64, kind=EXTERNAL, flags=0. */
+        window_spec[0] = 64;
+        window_spec[4] = 64;
+        window_spec[8] = 11;
+        checks++;
+        long window = tiger_syscall(16, (long)window_spec, (long)sizeof window_spec, 0, 0);
+        if (window == -EACCES) {
+            ok("window-create-denied");
+        } else {
+            printf("FAIL window-create-denied result=%ld\n", window);
+            failures++;
+        }
     }
 
     /* The system clipboard is process-external user data. A content process

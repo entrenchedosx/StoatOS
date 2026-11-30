@@ -72,4 +72,15 @@ opt-level = 1
 # The browser is the largest boot program. Size-focused optimisation keeps the
 # 128 MiB initramfs boundary while the GUI and parser remain natively compiled.
 [profile.dev.package.tiger-client-apps]
+opt-level = "z"
+overflow-checks = false
+# A single codegen unit avoids duplicate generic/monomorphised copies of the
+# archive window and ZIP glue in the packed application executables.
+codegen-units = 1
+
+# The archive parser and extractor live in tiger-vfs and are linked into
+# tiger-files, which is itself packed into the 128 MiB boot initramfs. Size
+# optimisation here keeps that boundary intact without changing behaviour.
+[profile.dev.package.tiger-vfs]
 opt-level = "s"
+codegen-units = 1

@@ -273,6 +273,7 @@ int main(void)
     test_simple("ff-ipc");
     test_simple("ff-sandbox");
     test_simple("ff-stress");
+    test_simple("ff-mitigations");
     printf("ff: SUMMARY pass=%d fail=%d\n", passed, failed);
     printf("ff: DONE\n");
     fflush(stdout);

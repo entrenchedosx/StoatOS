@@ -47,6 +47,12 @@ pub enum AppIcon {
     #[allow(dead_code)]
     Security,
     Game,
+    /// The Image Viewer: a mountain and sun in a frame.
+    Image,
+    /// TigerSheet: a spreadsheet grid with a formula mark.
+    Sheet,
+    /// The PDF Reader: a document with a folded corner and text lines.
+    Pdf,
 }
 
 /// Maps the 96-unit design grid onto a square target rectangle.
@@ -208,6 +214,9 @@ fn tile_colors(icon: AppIcon) -> (Color, Color) {
         AppIcon::Code => (Color::hex(0x8E9BFF), Color::hex(0x3B3FC4)),
         AppIcon::Security => (Color::hex(0xFF8A80), Color::hex(0xB02A37)),
         AppIcon::Game => (Color::hex(0xD9A877), Color::hex(0x7A4F2A)),
+        AppIcon::Image => (Color::hex(0x76D6C6), Color::hex(0x247A78)),
+        AppIcon::Sheet => (Color::hex(0x7FCF8A), Color::hex(0x237A45)),
+        AppIcon::Pdf => (Color::hex(0xF08A8A), Color::hex(0xA92F45)),
     }
 }
 
@@ -313,6 +322,37 @@ pub fn draw_app_icon(c: &mut Canvas, icon: AppIcon, rect: Rect, _theme: &Theme) 
                 g.polygon(c, &[o(48, 14), o(78, 30), o(48, 46), o(18, 30)], back);
                 g.polygon(c, &[o(18, 34), o(46, 50), o(46, 82), o(18, 66)], main);
                 g.polygon(c, &[o(50, 50), o(78, 34), o(78, 66), o(50, 82)], back);
+            }
+            AppIcon::Image => {
+                // A framed landscape: sun, two hills and a horizon.
+                c.stroke_rounded_rect(g.rect(17 + dx, 21 + dy, 62, 54), (g.size / 18).max(2), 4, back);
+                g.circle(c, 62 + dx, 36 + dy, 6, main);
+                g.poly_line(c, &[o(22, 67), o(39, 49), o(52, 62), o(62, 52), o(76, 67)], 5, main);
+            }
+            AppIcon::Sheet => {
+                // A sheet with a header row, a filled total cell and an equals mark.
+                c.fill_rounded_rect(g.rect(18 + dx, 20 + dy, 60, 58), (g.size / 20).max(2), back);
+                c.fill_rounded_rect(g.rect(18 + dx, 20 + dy, 60, 14), (g.size / 20).max(2), main);
+                if dx == 0 {
+                    for y in [46, 60, 74] {
+                        g.line(c, (24, y), (72, y), 3, tile_colors(icon).1.with_alpha(190));
+                    }
+                    for x in [36, 52, 68] {
+                        g.line(c, (x, 36), (x, 78), 3, tile_colors(icon).1.with_alpha(190));
+                    }
+                    g.line(c, (42, 54), (52, 54), 4, main);
+                    g.line(c, (42, 65), (52, 65), 4, main);
+                }
+            }
+            AppIcon::Pdf => {
+                // A page with a folded corner and three text lines.
+                c.fill_rounded_rect(g.rect(24 + dx, 16 + dy, 48, 64), (g.size / 22).max(1), main);
+                g.polygon(c, &[o(56, 16), o(72, 32), o(56, 32)], back);
+                if dx == 0 {
+                    for y in [44, 56, 68] {
+                        g.line(c, (32, y), (62, y), 4, tile_colors(icon).1.with_alpha(220));
+                    }
+                }
             }
             AppIcon::About => {
                 g.ring(c, 48 + dx, 48 + dy, 30, 6, main);

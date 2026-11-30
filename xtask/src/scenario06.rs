@@ -28,6 +28,10 @@ use crate::smoke::{Guest, Report};
 use crate::util::Result;
 
 const PORT: u16 = 8081;
+/// The second origin for the CORS/origin-isolation checks. A different port on
+/// the same host is a different origin, which is exactly what the browser must
+/// distinguish.
+const CORS_PORT: u16 = 8083;
 /// Keep-alive benchmark origin. Started only for the `TIGER_BROWSER_PERF` run so
 /// the acceptance scenario's single-request fixture is unchanged.
 const PERF_PORT: u16 = 8082;
@@ -211,6 +215,16 @@ fn scripts_page() -> String {
         b.style.height = "40px";
         b.style.background = "#ff00ff";
         document.body.appendChild(b);
+        // The driver runs inside a kernel-sandboxed content process. `snarf` is
+        // a real SpiderMonkey shell file primitive, so this is a real attempt
+        // to read outside the content root, not a missing-API no-op.
+        console.log("sandbox-file-api=" + typeof snarf);
+        try {
+          var leaked = snarf("/bin/tiger-browser.elf");
+          console.log("sandbox-file-escape=" + leaked.length);
+        } catch (error) {
+          console.log("sandbox-file-denied");
+        }
         throw new Error("fixture-boom");
         </script>
         <script src="/script-external.js"></script>
@@ -540,6 +554,123 @@ fn modules_main_js() -> String {
     String::from(include_str!("../../tests/fixtures/browser/modules/main.js")).replace("__PORT__", &PORT.to_string())
 }
 
+/// A page that exercises canvas 2D with drawings whose expected pixels come
+/// from the canvas specification, not from the engine's first output.
+fn canvas_page() -> String {
+    String::from(
+        r##"<html><head><title>Canvas 2D</title><style>
+        body{margin:0;padding:0;background:#ffffff;font-family:sans-serif}
+        h1{font-size:18px;margin:6px 8px}
+        canvas{display:block;margin:5px 8px}
+        </style></head><body>
+        <h1>Canvas 2D</h1>
+        <canvas id=cs data-probe=csolid width=140 height=50></canvas>
+        <canvas id=cp data-probe=cpath width=140 height=50></canvas>
+        <canvas id=cg data-probe=cgrad width=140 height=40></canvas>
+        <canvas id=ct data-probe=ctrans width=140 height=40></canvas>
+        <canvas id=cf data-probe=ctext width=140 height=36></canvas>
+        <canvas id=ci data-probe=cimage width=140 height=50></canvas>
+        <canvas id=cx data-probe=cpixels width=64 height=32></canvas>
+        <canvas id=cz data-probe=cscale width=70 height=30 style="width:140px;height:60px"></canvas>
+        <img id=src src="/quadrants.png" width=1 height=1 style="width:1px;height:1px">
+        <script>
+        function ctxOf(id) { return document.getElementById(id).getContext("2d"); }
+        function rgba(g, x, y) { var d = g.getImageData(x, y, 1, 1).data; return [d[0], d[1], d[2], d[3]]; }
+        function eq(a, b) { return a[0] === b[0] && a[1] === b[1] && a[2] === b[2]; }
+        var c1 = ctxOf("cs");
+        c1.fillStyle = "#ff0000"; c1.fillRect(10, 10, 50, 25); c1.clearRect(25, 18, 15, 8);
+        console.log("canvas-solid=" + (eq(rgba(c1, 20, 15), [255, 0, 0]) && rgba(c1, 32, 22)[3] === 0 ? "ok" : "bad"));
+        var c2 = ctxOf("cp");
+        c2.fillStyle = "#00aa00"; c2.beginPath(); c2.moveTo(10, 42); c2.lineTo(70, 8); c2.lineTo(130, 42); c2.closePath(); c2.fill();
+        c2.strokeStyle = "#0000ff"; c2.lineWidth = 8; c2.beginPath(); c2.moveTo(10, 42); c2.lineTo(130, 42); c2.stroke();
+        console.log("canvas-path=" + (eq(rgba(c2, 70, 35), [0, 170, 0]) && eq(rgba(c2, 70, 42), [0, 0, 255]) ? "ok" : "bad"));
+        var c3 = ctxOf("cg");
+        var grad = c3.createLinearGradient(0, 0, 140, 0); grad.addColorStop(0, "#ff0000"); grad.addColorStop(1, "#0000ff");
+        c3.fillStyle = grad; c3.fillRect(0, 0, 140, 40);
+        var gl = rgba(c3, 4, 20), gm = rgba(c3, 70, 20), gr = rgba(c3, 136, 20);
+        console.log("canvas-gradient=" + (gl[0] > 240 && gl[2] < 16 && gr[2] > 240 && gr[0] < 16 && gm[0] > 90 && gm[0] < 165 && gm[2] > 90 && gm[2] < 165 ? "ok" : "bad"));
+        var c4 = ctxOf("ct");
+        c4.save(); c4.translate(70, 20); c4.rotate(Math.PI / 2); c4.fillStyle = "#ff8800"; c4.fillRect(-20, -10, 40, 20); c4.restore();
+        console.log("canvas-transform=" + (eq(rgba(c4, 70, 5), [255, 136, 0]) && rgba(c4, 20, 20)[3] === 0 ? "ok" : "bad"));
+        var c5 = ctxOf("cf");
+        c5.font = "16px sans-serif"; c5.textBaseline = "top"; c5.fillStyle = "#000000";
+        var measured = c5.measureText("Tiger").width; c5.fillText("Tiger", 4, 4);
+        console.log("canvas-measure=" + (measured > 20 ? "ok" : "small=" + measured));
+        var cx = ctxOf("cx"); cx.fillStyle = "#ff0000"; cx.fillRect(0, 0, 64, 32);
+        console.log("canvas-ctx-same=" + (cx === ctxOf("cx") ? 1 : 0));
+        console.log("canvas-webgl=" + String(document.getElementById("cx").getContext("webgl")));
+        var made = document.createElement("canvas");
+        console.log("canvas-default=" + made.width + "x" + made.height);
+        made.width = 200;
+        console.log("canvas-size=300x150," + made.width + "x" + made.height);
+        var mg = made.getContext("2d"); mg.fillStyle = "#123456"; mg.fillRect(0, 0, 10, 10); made.width = 32;
+        console.log("canvas-resize-clear=" + (mg.getImageData(0, 0, 1, 1).data[3] === 0 ? 1 : 0));
+        var px = ctxOf("cp");
+        var id = px.createImageData(2, 2);
+        id.data[0] = 255; id.data[1] = 0; id.data[2] = 0; id.data[3] = 255;
+        id.data[4] = 0; id.data[5] = 255; id.data[6] = 0; id.data[7] = 255;
+        id.data[8] = 0; id.data[9] = 0; id.data[10] = 255; id.data[11] = 255;
+        id.data[12] = 255; id.data[13] = 255; id.data[14] = 0; id.data[15] = 255;
+        px.putImageData(id, 5, 5);
+        var back = px.getImageData(5, 5, 2, 2).data;
+        console.log("canvas-pixels=" + (back[0] === 255 && back[5] === 255 && back[10] === 255 && back[12] === 255 ? "ok" : "bad"));
+        var cz = ctxOf("cz"); cz.fillStyle = "#00c0ff"; cz.fillRect(0, 0, 70, 30);
+        var url = cx.toDataURL("image/png"), b64 = url.slice(url.indexOf(",") + 1);
+        var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", bin = "";
+        function code(c) { return chars.indexOf(c); }
+        for (var i = 0; i < b64.length; i += 4) {
+          var a = code(b64.charAt(i)), b = code(b64.charAt(i + 1)), c = code(b64.charAt(i + 2)), d = code(b64.charAt(i + 3));
+          bin += String.fromCharCode((a << 2) | (b >> 4));
+          if (b64.charAt(i + 2) !== "=") bin += String.fromCharCode(((b & 15) << 4) | (c >> 2));
+          if (b64.charAt(i + 3) !== "=") bin += String.fromCharCode(((c & 3) << 6) | d);
+        }
+        var sig = bin.charCodeAt(0) === 0x89 && bin.charCodeAt(1) === 0x50 && bin.charCodeAt(2) === 0x4e && bin.charCodeAt(3) === 0x47;
+        var pw = (bin.charCodeAt(16) << 24) | (bin.charCodeAt(17) << 16) | (bin.charCodeAt(18) << 8) | bin.charCodeAt(19);
+        var ph = (bin.charCodeAt(20) << 24) | (bin.charCodeAt(21) << 16) | (bin.charCodeAt(22) << 8) | bin.charCodeAt(23);
+        console.log("canvas-png=" + (url.indexOf("data:image/png;base64,") === 0 && sig && pw === 64 && ph === 32 ? "ok" : "bad"));
+        var srcimg = document.getElementById("src"), tries = 0;
+        var wait = setInterval(function() {
+          tries++;
+          var ci = ctxOf("ci");
+          ci.drawImage(srcimg, 10, 5, 120, 40);
+          var probe = rgba(ci, 15, 10);
+          if (probe[3] > 0) {
+            clearInterval(wait);
+            var ok = eq(rgba(ci, 15, 10), [0x12, 0x34, 0x56]) && eq(rgba(ci, 115, 10), [0xab, 0xcd, 0xef])
+                  && eq(rgba(ci, 15, 35), [0xfe, 0xdc, 0xba]) && eq(rgba(ci, 115, 35), [0x11, 0xee, 0x22]);
+            console.log("canvas-image=" + (ok ? "ok" : "bad"));
+            console.log("canvas-done=1");
+          } else if (tries > 80) {
+            clearInterval(wait);
+            console.log("canvas-image=timeout");
+            console.log("canvas-done=1");
+          }
+        }, 250);
+        </script>
+        </body></html>"##,
+    )
+}
+
+/// A tall page whose canvases start below the fold, for scroll/repaint checks.
+fn canvas_scroll_page() -> String {
+    String::from(
+        r##"<html><head><title>Canvas Scroll</title><style>
+        body{margin:0;padding:0;background:#ffffff}
+        #spacer{height:900px;background:#ffffff}
+        canvas{display:inline-block;margin:8px}
+        </style></head><body>
+        <div id=spacer></div>
+        <canvas id=sm data-probe=sm width=160 height=80></canvas>
+        <canvas id=sc data-probe=sc width=160 height=80></canvas>
+        <script>
+        var a = document.getElementById("sm").getContext("2d"); a.fillStyle = "#ff00ff"; a.fillRect(0, 0, 160, 80);
+        var b = document.getElementById("sc").getContext("2d"); b.fillStyle = "#00c0ff"; b.fillRect(0, 0, 160, 80);
+        console.log("canvas-scroll-done=1");
+        </script>
+        </body></html>"##,
+    )
+}
+
 /// A script page used after the helper is deliberately removed. Its inline
 /// script must never run; the browser only has to report the missing package.
 fn degraded_page() -> String {
@@ -570,6 +701,315 @@ fn svg_page() -> String {
          </svg>\
          </body></html>",
     )
+}
+
+/// Origin A: the document that performs cross-origin reads. The first visit
+/// seeds local and session storage; a later visit proves they survived the trip
+/// through origin B and that B's storage is invisible from here.
+fn cors_a_page() -> String {
+    String::from(
+        r##"<html><head><title>CORS Origin A</title><style>
+        body{margin:0;padding:8px;background:#ffffff;font-family:sans-serif}
+        </style></head><body>
+        <div id=note>origin A</div>
+        <script>
+        console.log("cors-a-page=1");
+        if (!sessionStorage.getItem("originA-seen")) {
+          sessionStorage.setItem("originA-seen", "1");
+          localStorage.setItem("originA-secret", "aaa");
+          sessionStorage.setItem("originA-session", "asess");
+        }
+        console.log("cors-a-persist=" + String(localStorage.getItem("originA-secret")));
+        console.log("cors-a-session=" + String(sessionStorage.getItem("originA-session")));
+        console.log("cors-a-b-local=" + String(localStorage.getItem("originB-secret")));
+        function say(key, ok, detail) { console.log(key + "=" + (ok ? "ok" : (detail || "fail"))); }
+        async function run() {
+          var allowed = await fetch("http://10.0.2.2:8083/cors-allowed.txt");
+          var body = await allowed.text();
+          say("cors-allowed", body === "cors-allowed-body", "bad:" + body);
+          try {
+            var denied = await fetch("http://10.0.2.2:8083/cors-denied.txt");
+            var deniedBody = await denied.text();
+            console.log("cors-denied=LEAK:" + deniedBody);
+          } catch (error) {
+            console.log("cors-denied=rejected:" + (error.name || "Error"));
+          }
+          var same = await fetch("cors-same-origin.txt");
+          say("cors-same-origin", (await same.text()) === "cors-same-origin-body", "bad");
+          var exposed = await fetch("http://10.0.2.2:8083/cors-expose");
+          say("cors-expose", exposed.headers.get("x-tiger-secret") === "visible", "bad");
+          console.log("cors-hidden=" + String(exposed.headers.get("x-hidden-secret")));
+          await exposed.text();
+          var echoed = await fetch("http://10.0.2.2:8083/cors-echo-origin", {headers: {"Origin": "http://evil.example"}});
+          console.log("cors-origin-header=" + (await echoed.text()));
+          await fetch("http://10.0.2.2:8083/cors-set-cookie", {credentials: "include"});
+          var withCookie = await fetch("http://10.0.2.2:8083/cors-echo-cookie", {credentials: "include"});
+          var cookieBody = await withCookie.text();
+          say("cors-credentials", cookieBody.indexOf("cors_allowed=1") >= 0, "bad:" + cookieBody);
+          try { await fetch("http://10.0.2.2:8083/cors-notallowed-cookie", {credentials: "include"}); } catch (error) {}
+          var afterLeak = await fetch("http://10.0.2.2:8083/cors-echo-cookie", {credentials: "include"});
+          var afterBody = await afterLeak.text();
+          console.log("cors-cookie-leak=" + (afterBody.indexOf("cors_leak=1") >= 0 ? "LEAK" : "none"));
+          var pre = await fetch("http://10.0.2.2:8083/cors-preflight", {method: "POST", headers: {"X-Tiger": "1"}, body: "payload=1"});
+          say("cors-preflight", (await pre.text()) === "preflight-body", "bad");
+          try {
+            await fetch("http://10.0.2.2:8083/cors-preflight-denied", {method: "POST", headers: {"X-Tiger": "1"}, body: "payload=1"});
+            console.log("cors-preflight-denied=LEAK");
+          } catch (error) {
+            console.log("cors-preflight-denied=rejected:" + (error.name || "Error"));
+          }
+          console.log("cors-done=1");
+        }
+        run().catch(function(error) { console.log("cors-error=" + (error && error.message ? error.message : error)); });
+        </script>
+        </body></html>"##,
+    )
+}
+
+/// Builds a tiny solid-colour RGBA PNG. Keeping the fixture in Rust means the
+/// taint gate needs no extra binary asset and the expected pixels are defined
+/// next to the assertions.
+fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut raw = Vec::new();
+    for _ in 0..height {
+        raw.push(0); // filter: none
+        for _ in 0..width {
+            raw.extend_from_slice(&rgba);
+        }
+    }
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let _ = encoder.write_all(&raw);
+    let idat = encoder.finish().unwrap_or_default();
+
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let mut crc = 0xffff_ffffu32;
+        for &byte in &out[start..] {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                let mask = 0u32.wrapping_sub(crc & 1);
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        out.extend_from_slice(&(!crc).to_be_bytes());
+    }
+
+    let mut png = Vec::from(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..]);
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"IDAT", &idat);
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// Origin A's canvas origin-cleanliness page (TIG-ADV-014). Every canvas here
+/// is filled only by `drawImage`; the browser decides readability from the
+/// recorded response provenance, and every pixel read crosses the browser
+/// process boundary.
+fn taint_page() -> String {
+    String::from(
+        r##"<html><head><title>Canvas Taint</title><style>
+        body{margin:0;padding:0;background:#ffffff;font-family:sans-serif}
+        canvas{display:block;margin:2px 8px}
+        img{width:1px;height:1px}
+        </style></head><body>
+        <canvas id=tt width=40 height=20></canvas>
+        <canvas id=tg width=40 height=20></canvas>
+        <canvas id=tl width=40 height=20></canvas>
+        <canvas id=td width=40 height=20></canvas>
+        <canvas id=tr width=40 height=20></canvas>
+        <img id=evil src="http://10.0.2.2:8083/img/secret.png">
+        <img id=good src="http://10.0.2.2:8083/img/granted.png" crossorigin="anonymous">
+        <img id=bad src="http://10.0.2.2:8083/img/bad-grant.png" crossorigin="anonymous">
+        <img id=local src="/quadrants.png">
+        <script>
+        function ctxOf(id) { return document.getElementById(id).getContext("2d"); }
+        var tt = ctxOf("tt"), tg = ctxOf("tg"), tl = ctxOf("tl"), td = ctxOf("td"), tr = ctxOf("tr");
+        var tries = 0, done = false;
+        function tick() {
+          if (done) return;
+          tries++;
+          var evilState = "empty", grantedState = "empty", localState = "empty";
+          tt.drawImage(document.getElementById("evil"), 0, 0, 40, 20);
+          try { var ed = tt.getImageData(0, 0, 1, 1).data; evilState = "alpha=" + ed[3]; }
+          catch (e) { evilState = e.name; }
+          var gd = [0, 0, 0, 0];
+          try { tg.drawImage(document.getElementById("good"), 0, 0, 40, 20); gd = tg.getImageData(2, 2, 1, 1).data; grantedState = "alpha=" + gd[3]; }
+          catch (e) { grantedState = e.name; }
+          var ld = [0, 0, 0, 0];
+          try { tl.drawImage(document.getElementById("local"), 0, 0, 40, 20); ld = tl.getImageData(2, 2, 1, 1).data; localState = "alpha=" + ld[3]; }
+          catch (e) { localState = e.name; }
+          var ready = evilState === "SecurityError" && gd[3] !== 0 && ld[3] !== 0;
+          if (ready || tries > 80) {
+            done = true; clearInterval(wait);
+            if (!ready) {
+              console.log("taint-timeout=evil:" + evilState + ",granted:" + grantedState + ",local:" + localState);
+              console.log("taint-done=1");
+              return;
+            }
+            console.log("taint-cross-no-grant=SecurityError");
+            var grantedOk = gd[0] === 18 && gd[1] === 142 && gd[2] === 74 && gd[3] === 255;
+            console.log("taint-granted=" + (grantedOk ? "ok" : "bad:" + gd[0] + "," + gd[1] + "," + gd[2] + "," + gd[3]));
+            console.log("taint-same-origin=" + (ld[3] !== 0 ? "ok" : "bad:alpha=" + ld[3]));
+            try { tt.toDataURL("image/png"); console.log("taint-dataurl=LEAK"); }
+            catch (e) { console.log("taint-dataurl=" + e.name); }
+            td.drawImage(document.getElementById("tt"), 0, 0, 40, 20);
+            try { td.getImageData(0, 0, 1, 1).data; console.log("taint-propagate=LEAK"); }
+            catch (e) { console.log("taint-propagate=" + e.name); }
+            tr.drawImage(document.getElementById("bad"), 0, 0, 40, 20);
+            try { var rd = tr.getImageData(0, 0, 1, 1).data; console.log("taint-cors-denied=" + (rd[3] === 0 ? "clean" : "bad:alpha=" + rd[3])); }
+            catch (e) { console.log("taint-cors-denied=refused:" + e.name); }
+            console.log("taint-done=1");
+          }
+        }
+        var wait = setInterval(tick, 250);
+        </script>
+        </body></html>"##,
+    )
+}
+
+/// Origin B: a different port. It must not see origin A's local or session
+/// storage, and its own same-origin read must still work.
+fn cors_b_page() -> String {
+    String::from(
+        r##"<html><head><title>CORS Origin B</title><style>
+        body{margin:0;padding:8px;background:#eef7ff;font-family:sans-serif}
+        </style></head><body>
+        <div id=note>origin B</div>
+        <script>
+        console.log("cors-b-page=1");
+        console.log("cors-b-local=" + String(localStorage.getItem("originA-secret")));
+        console.log("cors-b-session=" + String(sessionStorage.getItem("originA-session")));
+        localStorage.setItem("originB-secret", "bbb");
+        fetch("cors-b-own.txt").then(function(r) { return r.text(); }).then(function(t) {
+          console.log("cors-b-same-origin=" + (t === "cors-b-own-body" ? "ok" : "bad:" + t));
+        }).catch(function(e) { console.log("cors-b-same-origin=error:" + e.message); });
+        </script>
+        </body></html>"##,
+    )
+}
+
+/// The `Access-Control-Allow-Origin` grant for origin B's routes. The fixture
+/// echoes the request's `Origin`, exactly as a real CORS server does, so the
+/// gate proves the browser both sends the header and checks the echo.
+fn cors_allow(origin: &str, credentials: bool) -> Vec<(String, String)> {
+    if origin.is_empty() {
+        return Vec::new();
+    }
+    let mut headers =
+        vec![(String::from("Access-Control-Allow-Origin"), String::from(origin)), (String::from("Vary"), String::from("Origin"))];
+    if credentials {
+        headers.push((String::from("Access-Control-Allow-Credentials"), String::from("true")));
+    }
+    headers
+}
+
+fn cors_route(path: &str, method: &str, origin: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
+    match path {
+        "/cors-b.html" => (200, "text/html", Vec::new(), cors_b_page().into_bytes()),
+        // TIG-ADV-014 fixtures. `secret.png` has no grant: a plain <img> load
+        // succeeds but its pixels must taint any canvas. `granted.png` echoes
+        // the document origin so a CORS-requested image is origin-clean.
+        // `bad-grant.png` names another origin, so the CORS load itself fails.
+        "/img/secret.png" => (200, "image/png", Vec::new(), solid_png(4, 4, [94, 1, 190, 255])),
+        "/img/granted.png" => (200, "image/png", cors_allow(origin, false), solid_png(4, 4, [18, 142, 74, 255])),
+        "/img/bad-grant.png" => (
+            200,
+            "image/png",
+            vec![(String::from("Access-Control-Allow-Origin"), String::from("http://evil.example"))],
+            solid_png(4, 4, [1, 2, 3, 255]),
+        ),
+        "/cors-b-own.txt" => (200, "text/plain", Vec::new(), Vec::from(&b"cors-b-own-body"[..])),
+        "/cors-allowed.txt" => (200, "text/plain", cors_allow(origin, false), Vec::from(&b"cors-allowed-body"[..])),
+        "/cors-denied.txt" => (200, "text/plain", Vec::new(), Vec::from(&b"origin-b-secret-body"[..])),
+        "/cors-expose" => {
+            let mut headers = cors_allow(origin, false);
+            headers.push((String::from("X-Tiger-Secret"), String::from("visible")));
+            headers.push((String::from("X-Hidden-Secret"), String::from("hidden")));
+            headers.push((String::from("Access-Control-Expose-Headers"), String::from("X-Tiger-Secret")));
+            (200, "text/plain", headers, Vec::from(&b"expose-body"[..]))
+        }
+        "/cors-echo-origin" => (200, "text/plain", cors_allow(origin, false), origin.as_bytes().to_vec()),
+        "/cors-set-cookie" => {
+            let mut headers = cors_allow(origin, true);
+            headers.push((String::from("Set-Cookie"), String::from("cors_allowed=1; Path=/")));
+            (200, "text/plain", headers, Vec::from(&b"cors-cookie-set"[..]))
+        }
+        "/cors-notallowed-cookie" => {
+            // No `Access-Control-Allow-Origin`: the browser must discard this
+            // `Set-Cookie` along with the body.
+            let headers = vec![(String::from("Set-Cookie"), String::from("cors_leak=1; Path=/"))];
+            (200, "text/plain", headers, Vec::from(&b"leak-body"[..]))
+        }
+        "/cors-echo-cookie" => (200, "text/plain", cors_allow(origin, true), format!("cookie={cookie}").into_bytes()),
+        "/cors-preflight" if method == "OPTIONS" => {
+            let mut headers = cors_allow(origin, true);
+            headers.push((String::from("Access-Control-Allow-Methods"), String::from("POST")));
+            headers.push((String::from("Access-Control-Allow-Headers"), String::from("x-tiger")));
+            (200, "text/plain", headers, Vec::new())
+        }
+        "/cors-preflight" => (200, "text/plain", cors_allow(origin, true), Vec::from(&b"preflight-body"[..])),
+        "/cors-preflight-denied" if method == "OPTIONS" => {
+            // Grants the origin but deliberately not the method, so the real
+            // POST must never be written.
+            (200, "text/plain", cors_allow(origin, true), Vec::new())
+        }
+        "/cors-preflight-denied" => (200, "text/plain", cors_allow(origin, false), Vec::from(&b"should-not-arrive"[..])),
+        _ => (404, "text/html", Vec::new(), Vec::from(&b"not found"[..])),
+    }
+}
+
+/// Serves the second origin until `stop`. Each log line records the method,
+/// path, the `Origin` header and the preflight request fields, so the gate can
+/// prove a denied preflight never became a real request.
+fn serve_cors(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
+    let listener = TcpListener::bind(("127.0.0.1", CORS_PORT)).map_err(|e| format!("cannot bind 127.0.0.1:{CORS_PORT}: {e}"))?;
+    listener.set_nonblocking(true)?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut buffer = [0u8; 8192];
+                    let n = stream.read(&mut buffer).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+                    let mut parts = request.lines().next().unwrap_or("").split(' ');
+                    let method = parts.next().unwrap_or("").to_string();
+                    let path = parts.next().unwrap_or("/").to_string();
+                    let header = |name: &str| request.lines().find_map(|line| line.strip_prefix(name)).unwrap_or("").trim().to_string();
+                    let origin = header("Origin: ");
+                    let cookie = header("Cookie: ");
+                    let requested_method = header("Access-Control-Request-Method: ");
+                    let requested_headers = header("Access-Control-Request-Headers: ");
+                    log.lock()
+                        .expect("log")
+                        .push(format!("{method} {path} origin={origin} acrm={requested_method} acrh={requested_headers}"));
+                    let (status, kind, headers, body) = cors_route(path.split('?').next().unwrap_or("/"), &method, &origin, &cookie);
+                    let mut head =
+                        format!("HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n", body.len());
+                    for (name, value) in headers {
+                        head.push_str(&format!("{name}: {value}\r\n"));
+                    }
+                    head.push_str("\r\n");
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(seen)
 }
 
 fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>, Vec<u8>) {
@@ -611,7 +1051,10 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
             200,
             "text/html",
             vec![],
-            page("Image Page", "<h1>Image</h1><p>Below is a 64 by 48 PNG with four coloured quadrants.</p><img src=\"/quadrants.png\" alt=\"four quadrants\">"),
+            page(
+                "Image Page",
+                "<h1>Image</h1><p>Below is a 64 by 48 PNG with four coloured quadrants.</p><img src=\"/quadrants.png\" alt=\"four quadrants\">",
+            ),
         ),
         "/advanced.html" => (200, "text/html", vec![], advanced_page()),
         "/vars.html" => (200, "text/html", vec![], vars_page()),
@@ -621,29 +1064,49 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
         "/scripts.html" => (200, "text/html", vec![], scripts_page()),
         "/interactive.html" => (200, "text/html", vec![], interactive_page()),
         "/selectors.html" => (200, "text/html", vec![], selectors_page()),
-        "/webapi.html" => (
-            200,
-            "text/html",
-            vec![(String::from("Set-Cookie"), String::from("webapi_server=one; Path=/"))],
-            webapi_page(),
-        ),
+        "/webapi.html" => (200, "text/html", vec![(String::from("Set-Cookie"), String::from("webapi_server=one; Path=/"))], webapi_page()),
+        "/canvas.html" => (200, "text/html", vec![], canvas_page()),
+        "/canvas-scroll.html" => (200, "text/html", vec![], canvas_scroll_page()),
         "/modules.html" => (200, "text/html", vec![], modules_page()),
         "/modules/main.js" => (200, "text/javascript", vec![], modules_main_js()),
         "/modules/dep.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/dep.js"))),
-        "/modules/reexport.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/reexport.js"))),
+        "/modules/reexport.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/reexport.js")))
+        }
         "/modules/star.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/star.js"))),
         "/modules/live.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/live.js"))),
-        "/modules/sub/child.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/sub/child.js"))),
+        "/modules/sub/child.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/sub/child.js")))
+        }
         "/modules/up.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/up.js"))),
-        "/modules/absolute.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/absolute.js"))),
+        "/modules/absolute.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/absolute.js")))
+        }
         "/modules/full.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/full.js"))),
-        "/modules/https.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/https.js"))),
-        "/modules/cycle-a.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/cycle-a.js"))),
-        "/modules/cycle-b.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/cycle-b.js"))),
-        "/modules/bad-root.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/bad-root.js"))),
-        "/modules/after-bad.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/after-bad.js"))),
-        "/modules/syntax-root.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/syntax-root.js"))),
-        "/modules/syntax.js" => (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/syntax.js"))),
+        "/modules/https.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/https.js")))
+        }
+        "/modules/cycle-a.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/cycle-a.js")))
+        }
+        "/modules/cycle-b.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/cycle-b.js")))
+        }
+        "/modules/bad-root.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/bad-root.js")))
+        }
+        "/modules/after-bad.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/after-bad.js")))
+        }
+        "/modules/syntax-root.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/syntax-root.js")))
+        }
+        "/modules/syntax.js" => {
+            (200, "text/javascript", vec![], String::from(include_str!("../../tests/fixtures/browser/modules/syntax.js")))
+        }
+        "/cors-a.html" => (200, "text/html", vec![], cors_a_page()),
+        "/taint.html" => (200, "text/html", vec![], taint_page()),
+        "/cors-same-origin.txt" => (200, "text/plain", vec![], String::from("cors-same-origin-body")),
         "/webapi.txt" => (200, "text/plain", vec![], String::from("tiger-webapi-body")),
         "/webapi-xhr" => (200, "text/plain", vec![], String::from("tiger-xhr-body")),
         "/webapi-redirect" => (302, "text/plain", vec![(String::from("Location"), String::from("/webapi.txt"))], String::new()),
@@ -652,19 +1115,25 @@ fn route(path: &str, cookie: &str) -> (u16, &'static str, Vec<(String, String)>,
             200,
             "application/javascript",
             vec![],
-            String::from("console.log(\"external-two\"); var t = document.querySelector(\"#target\"); t.setAttribute(\"data-order\", \"second\");"),
+            String::from(
+                "console.log(\"external-two\"); var t = document.querySelector(\"#target\"); t.setAttribute(\"data-order\", \"second\");",
+            ),
         ),
         "/interactive-defer.js" => (
             200,
             "application/javascript",
             vec![],
-            String::from("console.log(\"defer-ran\"); var d = document.getElementById(\"deferbox\"); d.style.width = \"140px\"; d.style.height = \"24px\"; d.style.background = \"#3f51b5\";"),
+            String::from(
+                "console.log(\"defer-ran\"); var d = document.getElementById(\"deferbox\"); d.style.width = \"140px\"; d.style.height = \"24px\"; d.style.background = \"#3f51b5\";",
+            ),
         ),
         "/interactive-async.js" => (
             200,
             "application/javascript",
             vec![],
-            String::from("console.log(\"async-ran\"); var a = document.getElementById(\"asyncbox\"); a.style.width = \"150px\"; a.style.height = \"30px\"; a.style.background = \"#009688\";"),
+            String::from(
+                "console.log(\"async-ran\"); var a = document.getElementById(\"asyncbox\"); a.style.width = \"150px\"; a.style.height = \"30px\"; a.style.background = \"#009688\";",
+            ),
         ),
         "/search" => {
             let query = path.split_once("q=").map_or("", |(_, q)| q.split('&').next().unwrap_or(""));
@@ -709,7 +1178,9 @@ fn serve(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
                     if path == "/webapi-stream" || path == "/webapi-chunked" || path == "/webapi-slow" {
                         let _ = stream.set_nodelay(true);
                         if path == "/webapi-chunked" {
-                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                            );
                             for part in [&b"tiger-"[..], &b"chunked-"[..], &b"body"[..]] {
                                 let _ = stream.write_all(format!("{:x}\r\n", part.len()).as_bytes());
                                 let _ = stream.write_all(part);
@@ -727,7 +1198,10 @@ fn serve(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
                             };
                             let total = parts.iter().map(|part| part.len()).sum::<usize>();
                             let _ = stream.write_all(
-                                format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n").as_bytes(),
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                                )
+                                .as_bytes(),
                             );
                             for part in parts {
                                 let _ = stream.write_all(part);
@@ -798,17 +1272,12 @@ pub fn install_js_helper(data_image: &std::path::Path) -> crate::Result<()> {
     let home = crate::util::repo_root().join("assets").join("initramfs").join("home");
     copy_home_seed(&home, "/", &mut seed)?;
     println!("helper install: seed copied, mounting");
-    let mut fs = tiger_vfs::cowfs::CowFs::mount(disk, seed)
-        .map_err(|e| format!("cannot format the browser data disk: {e}"))?;
+    let mut fs = tiger_vfs::cowfs::CowFs::mount(disk, seed).map_err(|e| format!("cannot format the browser data disk: {e}"))?;
     println!("helper install: mounted, writing helper");
     fs.create_dir("/tiger/.tiger-browser").map_err(|e| format!("cannot create the JS helper directory: {e}"))?;
     fs.write_file("/tiger/.tiger-browser/js", &bytes).map_err(|e| format!("cannot write the JS helper: {e}"))?;
     println!("helper install: helper written");
-    println!(
-        "JavaScript helper on disk: {} ({} bytes, SHA-256 pinned by the browser)",
-        data_image.display(),
-        bytes.len()
-    );
+    println!("JavaScript helper on disk: {} ({} bytes, SHA-256 pinned by the browser)", data_image.display(), bytes.len());
     Ok(())
 }
 
@@ -924,9 +1393,28 @@ pub fn serve_tls(stop: &Arc<AtomicBool>, seen: &Arc<Mutex<Vec<String>>>) -> Resu
                             let first = text.lines().next().unwrap_or("").trim_end_matches(" HTTP/1.1").to_string();
                             let path = first.split(' ').nth(1).unwrap_or("/").to_string();
                             seen.lock().expect("log").push(format!("TLS{port} {first}"));
+                            // The TLS origin explicitly permits the document
+                            // origin that reads it, echoing `Origin` the way a
+                            // CORS server does. Certificate validation still
+                            // decides whether the request is attempted at all.
+                            let origin: String = text
+                                .lines()
+                                .find_map(|line| line.strip_prefix("Origin: "))
+                                .unwrap_or("")
+                                .trim()
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .collect();
+                            let cors = if origin.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nVary: Origin\r\n"
+                                )
+                            };
                             let (status, kind, _, body) = route(&path, "");
                             let head = format!(
-                                "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n",
                                 body.len()
                             );
                             let mut tls = rustls::Stream::new(&mut conn, &mut stream);
@@ -1095,17 +1583,18 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let seen = serve(stop.clone())?;
     serve_tls(&stop, &seen)?;
+    let cors_seen = serve_cors(stop.clone())?;
     let perf = if std::env::var_os("TIGER_BROWSER_PERF").is_some() { Some(serve_perf(stop.clone())?) } else { None };
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     let result = match perf {
         Some(perf) => perf_scenario(&mut d, &seen, &perf),
-        None => scenario(&mut d, &seen),
+        None => scenario(&mut d, &seen, &cors_seen),
     };
     stop.store(true, Ordering::Relaxed);
     result
 }
 
-fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
+fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>, cors_seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     std::thread::sleep(Duration::from_millis(1500));
     d.shot("b00-desktop")?;
 
@@ -1204,12 +1693,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // rounded corners, shadows, opacity and stacking. Geometry comes from the
     // browser's own `data-probe` log; pixels come from the framebuffer.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/advanced.html"),
-        "title=\"Advanced Layout\"",
-        "the advanced layout fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/advanced.html"), "title=\"Advanced Layout\"", "the advanced layout fixture loads")?;
     std::thread::sleep(Duration::from_millis(1800));
     let advanced = d.shot("b04c-advanced-layout")?;
     let (px, py) = page_origin(d, window)?;
@@ -1253,8 +1737,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     );
     d.report.check(
         "absolute orange and relative cyan boxes are painted at their offsets",
-        hit(abs.0 + 25, abs.1 + 15, [0xff, 0x98, 0x00], 10, 8)
-            && hit(rel.0 + 3, rel.1 + 3, [0x00, 0xbc, 0xd4], 10, 5),
+        hit(abs.0 + 25, abs.1 + 15, [0xff, 0x98, 0x00], 10, 8) && hit(rel.0 + 3, rel.1 + 3, [0x00, 0xbc, 0xd4], 10, 5),
         "",
     );
     let rot = geometry("rot");
@@ -1276,41 +1759,35 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let lin = geometry("lin");
     d.report.check(
         "a linear gradient paints red at its start and blue at its end",
-        hit(lin.0 + 4, lin.1 + 15, [0xff, 0x00, 0x00], 18, 3)
-            && hit(lin.0 + lin.2 - 5, lin.1 + 15, [0x00, 0x00, 0xff], 18, 3),
+        hit(lin.0 + 4, lin.1 + 15, [0xff, 0x00, 0x00], 18, 3) && hit(lin.0 + lin.2 - 5, lin.1 + 15, [0x00, 0x00, 0xff], 18, 3),
         format!("lin={lin:?}"),
     );
     let (rad, round, shadow) = (geometry("rad"), geometry("round"), geometry("shadow"));
     d.report.check(
         "a radial gradient is bright at the centre and dark at the corner",
-        hit(rad.0 + 30, rad.1 + 30, [0xff, 0xff, 0x00], 20, 4)
-            && hit(rad.0 + 3, rad.1 + 3, [0x00, 0x00, 0x00], 30, 2),
+        hit(rad.0 + 30, rad.1 + 30, [0xff, 0xff, 0x00], 20, 4) && hit(rad.0 + 3, rad.1 + 3, [0x00, 0x00, 0x00], 30, 2),
         format!("rad={rad:?}"),
     );
     d.report.check(
         "border-radius clips the corner while the centre stays solid",
-        hit(round.0 + 22, round.1 + 22, [0xff, 0x00, 0xff], 10, 5)
-            && !hit(round.0 + 1, round.1 + 1, [0xff, 0x00, 0xff], 20, 2),
+        hit(round.0 + 22, round.1 + 22, [0xff, 0x00, 0xff], 10, 5) && !hit(round.0 + 1, round.1 + 1, [0xff, 0x00, 0xff], 20, 2),
         format!("round={round:?}"),
     );
     d.report.check(
         "box-shadow paints an offset copy with a dark body and a soft edge",
-        hit(shadow.0 + 55, shadow.1 + 20, [0x00, 0x00, 0x00], 12, 5)
-            && hit(shadow.0 + 72, shadow.1 + 20, [0x5a, 0x5a, 0x5a], 50, 5),
+        hit(shadow.0 + 55, shadow.1 + 20, [0x00, 0x00, 0x00], 12, 5) && hit(shadow.0 + 72, shadow.1 + 20, [0x5a, 0x5a, 0x5a], 50, 5),
         format!("shadow={shadow:?}"),
     );
     let opacity = geometry("opacity");
     d.report.check(
         "opacity composites the whole element against the page, not as pure red",
-        hit(opacity.0 + 40, opacity.1 + 15, [0xff, 0x80, 0x80], 24, 6)
-            && !hit(opacity.0 + 40, opacity.1 + 15, [0xff, 0x00, 0x00], 12, 3),
+        hit(opacity.0 + 40, opacity.1 + 15, [0xff, 0x80, 0x80], 24, 6) && !hit(opacity.0 + 40, opacity.1 + 15, [0xff, 0x00, 0x00], 12, 3),
         format!("opacity={opacity:?}"),
     );
     let pink = geometry("zpink");
     d.report.check(
         "z-index keeps the higher box on top where they overlap",
-        hit(pink.0 + 5, pink.1 + 15, [0xff, 0x00, 0xff], 10, 5)
-            && hit(pink.0 - 15, pink.1 + 15, [0x00, 0x00, 0xff], 10, 5),
+        hit(pink.0 + 5, pink.1 + 15, [0xff, 0x00, 0xff], 10, 5) && hit(pink.0 - 15, pink.1 + 15, [0x00, 0x00, 0xff], 10, 5),
         format!("pink={pink:?}"),
     );
     d.report.check(
@@ -1356,34 +1833,26 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let vshadow = vgeo("vshadow");
     d.report.check(
         "var() blur and color produce the same soft shadow pixels",
-        vhit(vshadow.0 + 55, vshadow.1 + 20, [0x00, 0x00, 0x00], 12, 5)
-            && vhit(vshadow.0 + 72, vshadow.1 + 20, [0x5a, 0x5a, 0x5a], 50, 5),
+        vhit(vshadow.0 + 55, vshadow.1 + 20, [0x00, 0x00, 0x00], 12, 5) && vhit(vshadow.0 + 72, vshadow.1 + 20, [0x5a, 0x5a, 0x5a], 50, 5),
         format!("vshadow={vshadow:?}"),
     );
     let (vcycle, vinitial) = (vgeo("vcycle"), vgeo("vinitial"));
     d.report.check(
         "cycle and initial custom properties resolve through fallback, not garbage",
-        vhit(vcycle.0 + 20, vcycle.1 + 10, [0x44, 0xcc, 0xff], 8, 4)
-            && vhit(vinitial.0 + 20, vinitial.1 + 10, [0xab, 0xcd, 0xef], 8, 4),
+        vhit(vcycle.0 + 20, vcycle.1 + 10, [0x44, 0xcc, 0xff], 8, 4) && vhit(vinitial.0 + 20, vinitial.1 + 10, [0xab, 0xcd, 0xef], 8, 4),
         format!("vcycle={vcycle:?} vinitial={vinitial:?}"),
     );
     let vpink = vgeo("vpink");
     d.report.check(
         "var()-resolved z-index keeps paint order",
-        vhit(vpink.0 + 5, vpink.1 + 15, [0xff, 0x00, 0xff], 10, 5)
-            && vhit(vpink.0 - 15, vpink.1 + 15, [0x00, 0x00, 0xff], 10, 5),
+        vhit(vpink.0 + 5, vpink.1 + 15, [0xff, 0x00, 0xff], 10, 5) && vhit(vpink.0 - 15, vpink.1 + 15, [0x00, 0x00, 0xff], 10, 5),
         format!("vpink={vpink:?}"),
     );
 
     // 4d-2. Inline SVG icons: geometry from viewBox/attributes, anti-aliased
     // fill and stroke pixels. The icons are ordinary page content, not images.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/svg.html"),
-        "title=\"SVG Icons\"",
-        "the inline SVG icon fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/svg.html"), "title=\"SVG Icons\"", "the inline SVG icon fixture loads")?;
     let svg_shot = d.shot("b04l-svg-icons")?;
     let slog = d.guest.log();
     let sgeo = |name: &str| last_probe_from_log(&slog, mark, name).unwrap_or_else(|| panic!("missing SVG probe {name}"));
@@ -1414,8 +1883,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     );
     d.report.check(
         "an SVG polygon fill follows its points and centre",
-        shit(tri.0 + 40, tri.1 + 35, [0x43, 0xa0, 0x47], 12, 3)
-            && !shit(tri.0 + 2, tri.1 + 2, [0x43, 0xa0, 0x47], 20, 2),
+        shit(tri.0 + 40, tri.1 + 35, [0x43, 0xa0, 0x47], 12, 3) && !shit(tri.0 + 2, tri.1 + 2, [0x43, 0xa0, 0x47], 20, 2),
         format!("tri={tri:?}"),
     );
 
@@ -1423,14 +1891,19 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // disk, not in the initramfs; the browser starts it per document and applies
     // its protocol operations to the live DOM before the next layout.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/scripts.html"),
-        "title=\"Script DOM\"",
-        "the JavaScript DOM fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/scripts.html"), "title=\"Script DOM\"", "the JavaScript DOM fixture loads")?;
     d.expect("the on-disk SpiderMonkey helper is started", mark, "browser: js engine started");
     d.expect("the helper passed its pinned integrity check", mark, "sha256=verified");
+    d.expect("the JavaScript content process is kernel-sandboxed", mark, "browser: js sandbox root=/home/tiger/.tiger-browser");
+    d.expect("the kernel records the helper's restricted policy", mark, "restricted root=/home/tiger/.tiger-browser");
+    d.expect("the content process really has a file primitive to abuse", mark, "browser: js console: sandbox-file-api=function");
+    d.expect("a page script cannot read outside the content root", mark, "browser: js console: sandbox-file-denied");
+    let js_log = d.guest.log();
+    d.report.check(
+        "no page-script read escaped the content root",
+        !js_log.contains("sandbox-file-escape="),
+        "the content process read a file outside its sandbox root",
+    );
     d.expect("the browser reports the inline script's console output", mark, "browser: js console: inline-one");
     d.expect("the browser reports the external script's console output", mark, "browser: js console: external-two");
     d.expect("an uncaught JavaScript exception is reported with its message", mark, "browser: js error: fixture-boom");
@@ -1456,16 +1929,12 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     );
     d.report.check(
         "the script-driven class change repaints the existing element green",
-        target.2 == 300
-            && target.3 == 60
-            && jhit(target.0 + 10, target.1 + 10, [0x00, 0xc8, 0x53], 12, 4),
+        target.2 == 300 && target.3 == 60 && jhit(target.0 + 10, target.1 + 10, [0x00, 0xc8, 0x53], 12, 4),
         format!("target={target:?}"),
     );
     d.report.check(
         "a script-created element is appended, styled and painted",
-        jsbox.2 == 120
-            && jsbox.3 == 40
-            && jhit(jsbox.0 + 10, jsbox.1 + 10, [0xff, 0x00, 0xff], 12, 4),
+        jsbox.2 == 120 && jsbox.3 == 40 && jhit(jsbox.0 + 10, jsbox.1 + 10, [0xff, 0x00, 0xff], 12, 4),
         format!("jsbox={jsbox:?}"),
     );
 
@@ -1474,12 +1943,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // style, attribute and text, then a real click on a queried button reaches
     // its listener and repaints the queried node from green to orange.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/selectors.html"),
-        "title=\"Selectors Live\"",
-        "the element-scoped selector fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/selectors.html"), "title=\"Selectors Live\"", "the element-scoped selector fixture loads")?;
     for expected in [
         "browser: js console: selectors-start",
         "browser: js console: query-count=1",
@@ -1512,9 +1976,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     };
     d.report.check(
         "querySelectorAll returns live nodes that classList and style repaint green",
-        qbox.2 == 180
-            && qbox.3 == 50
-            && shit(&sel_before, qbox.0 + 20, qbox.1 + 20, [0x00, 0xc8, 0x53], 12, 5),
+        qbox.2 == 180 && qbox.3 == 50 && shit(&sel_before, qbox.0 + 20, qbox.1 + 20, [0x00, 0xc8, 0x53], 12, 5),
         format!("querybox={qbox:?} querybtn={qbtn:?}"),
     );
     d.click_at((sx + qbtn.0 + 20, sy + qbtn.1 + 20))?;
@@ -1532,12 +1994,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // host-backed storage/cookies across a reload, and a present-driven rAF
     // loop whose colour changes are sampled from the framebuffer.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/webapi.html"),
-        "title=\"Async Web APIs\"",
-        "the asynchronous web fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/webapi.html"), "title=\"Async Web APIs\"", "the asynchronous web fixture loads")?;
     d.expect("the fixture writes its storage and cookie state", mark, "browser: js console: storage-written=1");
     d.expect("the fixture verifies Web Storage remove/clear/JSON round-trips", mark, "browser: js console: storage-clear=ok");
     d.expect("the first rAF callback runs on the present clock", mark, "browser: js console: raf-frame=1");
@@ -1567,12 +2024,8 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     );
     d.expect("promise and queueMicrotask run before the setTimeout macrotask", mark, "browser: js console: order-ok=1");
     d.expect("setInterval runs and clearInterval stops it", mark, "browser: js console: interval-fired=1");
-    let completed = wait_for_any(
-        d,
-        mark,
-        &["browser: js console: webapi-done=1", "browser: js console: webapi-error="],
-        Duration::from_secs(180),
-    );
+    let completed =
+        wait_for_any(d, mark, &["browser: js console: webapi-done=1", "browser: js console: webapi-error="], Duration::from_secs(180));
     d.report.check(
         "the asynchronous fetch/XHR suite finishes without an uncaught error",
         completed.as_deref() == Some("browser: js console: webapi-done=1"),
@@ -1611,11 +2064,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         counts.len() >= 2 && counts.windows(2).all(|window| window[1] > window[0]),
         format!("counts={counts:?}"),
     );
-    let badcert_at = async_log[mark..]
-        .lines()
-        .find(|line| line.contains("badcert-message="))
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let badcert_at = async_log[mark..].lines().find(|line| line.contains("badcert-message=")).unwrap_or("").to_ascii_lowercase();
     d.report.check(
         "the invalid-certificate fetch reports a certificate error",
         badcert_at.contains("certificate") || badcert_at.contains("cert") || badcert_at.contains("expired"),
@@ -1627,10 +2076,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(0);
     d.report.check("XHR reports progress before load", xhr_progress >= 1, format!("progress={xhr_progress}"));
-    let external = async_log[mark..]
-        .lines()
-        .find(|line| line.contains("browser: js console: external="))
-        .unwrap_or("external log missing");
+    let external = async_log[mark..].lines().find(|line| line.contains("browser: js console: external=")).unwrap_or("external log missing");
     d.report.check(
         "the external HTTPS fetch either matches example.com or reports clean unreachability",
         external.contains("external=ok") || external.contains("external=unreachable"),
@@ -1647,16 +2093,135 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     d.expect("localStorage, sessionStorage and cookies survive the reload", reload_mark, "browser: js console: storage-persist=ok");
     d.expect("the reloaded page reads the persisted JSON value", reload_mark, "browser: js console: storage-local=ok");
 
+    // 4d-4b. Origin isolation. Origin A is http://10.0.2.2:8081 and origin B is
+    // http://10.0.2.2:8083: a different port is a different origin. The suite
+    // leads with an unpermitted cross-origin read that must be refused, then a
+    // granted read, a same-origin read, header exposure, credentials, and a
+    // real preflight. Storage is then checked across a genuine navigation to B
+    // and back.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/cors-a.html"), "title=\"CORS Origin A\"", "the first origin loads")?;
+    d.expect("origin A starts its cross-origin suite", mark, "browser: js console: cors-a-page=1");
+    let finished =
+        wait_for_any(d, mark, &["browser: js console: cors-done=1", "browser: js console: cors-error="], Duration::from_secs(180));
+    d.report.check(
+        "the cross-origin suite finishes without an uncaught error",
+        finished.as_deref() == Some("browser: js console: cors-done=1"),
+        format!("{finished:?}"),
+    );
+    for (label, expected) in [
+        ("an explicit CORS grant allows the cross-origin read", "browser: js console: cors-allowed=ok"),
+        ("an unpermitted cross-origin read is refused with a TypeError", "browser: js console: cors-denied=rejected:TypeError"),
+        ("a same-origin read is unaffected", "browser: js console: cors-same-origin=ok"),
+        ("a cross-origin response exposes only its granted header", "browser: js console: cors-expose=ok"),
+        ("a cross-origin response hides an unexposed header", "browser: js console: cors-hidden=null"),
+        (
+            "the Origin header is browser-computed and cannot be spoofed by the page",
+            "browser: js console: cors-origin-header=http://10.0.2.2:8081",
+        ),
+        ("a credentialed cross-origin request round-trips its granted cookie", "browser: js console: cors-credentials=ok"),
+        ("a denied cross-origin response cannot plant a cookie", "browser: js console: cors-cookie-leak=none"),
+        ("a granted preflight lets the real request run", "browser: js console: cors-preflight=ok"),
+        ("a refused preflight stops the real request", "browser: js console: cors-preflight-denied=rejected:TypeError"),
+    ] {
+        d.expect(label, mark, expected);
+    }
+    let cors_log = d.guest.log();
+    d.report.check(
+        "an unpermitted cross-origin body never reaches the content process",
+        !cors_log[mark.min(cors_log.len())..].contains("origin-b-secret-body"),
+        String::new(),
+    );
+    let b_log = cors_seen.lock().expect("log").join("\n");
+    d.report.check(
+        "the granted preflight reached origin B with its requested method and header",
+        b_log.contains("OPTIONS /cors-preflight origin=http://10.0.2.2:8081 acrm=POST acrh=x-tiger"),
+        b_log.clone(),
+    );
+    d.report.check(
+        "the granted preflight was followed by the real cross-origin POST",
+        b_log.contains("POST /cors-preflight "),
+        b_log.clone(),
+    );
+    d.report.check("a denied preflight never sent the real request", !b_log.contains("POST /cors-preflight-denied"), b_log.clone());
+
+    // Origin B: A's local and session storage must be invisible, while B's own
+    // same-origin read must still work.
+    let b_mark = d.mark();
+    go(d, &format!("10.0.2.2:{CORS_PORT}/cors-b.html"), "title=\"CORS Origin B\"", "the second origin loads")?;
+    d.expect("origin B's script runs", b_mark, "browser: js console: cors-b-page=1");
+    d.expect("origin B cannot read origin A's localStorage", b_mark, "browser: js console: cors-b-local=null");
+    d.expect("origin B cannot read origin A's sessionStorage", b_mark, "browser: js console: cors-b-session=null");
+    d.expect("a same-origin read at origin B still works", b_mark, "browser: js console: cors-b-same-origin=ok");
+
+    // Back to A: its storage survived a cross-origin visit, and B's storage is
+    // invisible from here.
+    let back_mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/cors-a.html"), "title=\"CORS Origin A\"", "origin A reloads after the cross-origin visit")?;
+    d.expect("origin A's localStorage survived the navigation", back_mark, "browser: js console: cors-a-persist=aaa");
+    d.expect("origin A's sessionStorage survived the navigation", back_mark, "browser: js console: cors-a-session=asess");
+    d.expect("origin A cannot read origin B's localStorage", back_mark, "browser: js console: cors-a-b-local=null");
+
+    // 4d-4c. Canvas origin-cleanliness (TIG-ADV-014). A cross-origin image with
+    // no grant may be painted but never read; drawing the tainted canvas onward
+    // propagates the taint; a same-origin image and an explicitly granted CORS
+    // image stay readable. Success is the browser process refusing the read, not
+    // a page-side check: the gate also asserts the secret pixel never appears in
+    // the guest log at all.
+    let taint_mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/taint.html"), "title=\"Canvas Taint\"", "the canvas taint fixture loads")?;
+    let taint_finished = wait_for_any(
+        d,
+        taint_mark,
+        &["browser: js console: taint-done=1", "browser: js console: taint-timeout="],
+        Duration::from_secs(180),
+    );
+    d.report.check(
+        "the canvas taint suite finishes",
+        taint_finished.as_deref() == Some("browser: js console: taint-done=1"),
+        format!("{taint_finished:?}"),
+    );
+    for (label, expected) in [
+        (
+            "a cross-origin image without a CORS grant cannot be read through getImageData",
+            "browser: js console: taint-cross-no-grant=SecurityError",
+        ),
+        ("an explicitly granted cross-origin image reads back its exact pixels", "browser: js console: taint-granted=ok"),
+        ("a same-origin image stays readable", "browser: js console: taint-same-origin=ok"),
+        ("toDataURL on a tainted canvas throws SecurityError", "browser: js console: taint-dataurl=SecurityError"),
+        ("drawing a tainted canvas onward propagates the taint", "browser: js console: taint-propagate=SecurityError"),
+        ("a CORS image granted to another origin never paints", "browser: js console: taint-cors-denied=clean"),
+        (
+            "the browser refused the CORS image whose grant names another origin",
+            "browser: image CORS denied http://10.0.2.2:8083/img/bad-grant.png",
+        ),
+    ] {
+        d.expect(label, taint_mark, expected);
+    }
+    let taint_log = d.guest.log();
+    let taint_tail = &taint_log[taint_mark.min(taint_log.len())..];
+    d.report.check(
+        "no tainted pixel data reaches the content process or the gate log",
+        !taint_tail.contains("94,1,190") && !taint_tail.contains("LEAK") && !taint_tail.contains("data:image/png;base64"),
+        String::new(),
+    );
+    let taint_b_log = cors_seen.lock().expect("log").join("\n");
+    d.report.check(
+        "the plain cross-origin image was requested without a CORS Origin",
+        taint_b_log.contains("GET /img/secret.png origin= acrm="),
+        taint_b_log.clone(),
+    );
+    d.report.check(
+        "the CORS image request carried the drawing document's Origin",
+        taint_b_log.contains("GET /img/granted.png origin=http://10.0.2.2:8081 acrm="),
+        taint_b_log.clone(),
+    );
+
     // 4d-5. ES modules: a real multi-file graph served over the harness's
     // network path. SpiderMonkey parses and links the modules with its own
     // module API; the driver resolves URLs and returns the import names.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/modules.html"),
-        "title=\"ES Modules\"",
-        "the ES module fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/modules.html"), "title=\"ES Modules\"", "the ES module fixture loads")?;
     d.expect("module scripts finish before the document load event", mark, "browser: js ready");
     for expected in [
         "browser: js console: classic-before=1",
@@ -1692,8 +2257,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let module_tail = &module_log[mark..];
     d.report.check(
         "a non-200 module dependency fails with a visible console error",
-        module_tail.contains("module load failed: http://10.0.2.2:8081/modules/missing.js")
-            && module_tail.contains("HTTP 404"),
+        module_tail.contains("module load failed: http://10.0.2.2:8081/modules/missing.js") && module_tail.contains("HTTP 404"),
         "",
     );
     d.report.check(
@@ -1724,10 +2288,124 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         format!("dep-evaluated lines={dep_evaluations}"),
     );
     let https_module = seen.lock().expect("log").iter().any(|r| r == "TLS8443 GET /modules/https.js");
+    d.report.check("a full https module URL is fetched over verified TLS", https_module, "");
+
+    // 4d-6. HTML canvas 2D. The shell forwards context calls; the browser
+    // rasterises them into a real backing store and composites it at the
+    // element's layout box. Expected pixels are derived from the canvas
+    // specification (rectangles, paths, gradients, transforms, text, images)
+    // and sampled from the guest framebuffer, not from engine output.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/canvas.html"), "title=\"Canvas 2D\"", "the canvas 2D fixture loads")?;
+    d.expect("the canvas image wait finishes", mark, "browser: js console: canvas-done=1");
+    for expected in [
+        "browser: js console: canvas-solid=ok",
+        "browser: js console: canvas-path=ok",
+        "browser: js console: canvas-gradient=ok",
+        "browser: js console: canvas-transform=ok",
+        "browser: js console: canvas-measure=ok",
+        "browser: js console: canvas-image=ok",
+        "browser: js console: canvas-pixels=ok",
+        "browser: js console: canvas-png=ok",
+        "browser: js console: canvas-resize-clear=1",
+        "browser: js console: canvas-ctx-same=1",
+        "browser: js console: canvas-webgl=null",
+        "browser: js console: canvas-default=300x150",
+        "browser: js console: canvas-size=300x150,200x150",
+    ] {
+        d.expect("canvas assertion", mark, expected);
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    let canvas_log = d.guest.log();
+    let cgeo = |name: &str| last_probe_from_log(&canvas_log, mark, name).unwrap_or_else(|| panic!("missing canvas probe {name}"));
+    let csolid = cgeo("csolid");
+    let cpath = cgeo("cpath");
+    let cgrad = cgeo("cgrad");
+    let ctrans = cgeo("ctrans");
+    let ctext = cgeo("ctext");
+    let cimage = cgeo("cimage");
+    let cscale = cgeo("cscale");
     d.report.check(
-        "a full https module URL is fetched over verified TLS",
-        https_module,
+        "canvas layout boxes use their width/height attributes and CSS size",
+        csolid.2 == 140 && csolid.3 == 50 && cscale.2 == 140 && cscale.3 == 60,
+        format!("csolid={csolid:?} cscale={cscale:?}"),
+    );
+    let canvas_shot = d.shot("b04q-canvas")?;
+    let (px, py) = page_origin(d, window)?;
+    let chit = |probe: (i32, i32, i32, i32), x: i32, y: i32, colour: [u8; 3], tolerance: u8, radius: i32| {
+        let sx = (px + probe.0 + x).max(0) as usize;
+        let sy = (py + probe.1 + y).max(0) as usize;
+        let r = radius.max(1) as usize;
+        canvas_shot.contains_color(sx.saturating_sub(r), sy.saturating_sub(r), sx + r, sy + r, colour, tolerance)
+    };
+    d.report.check(
+        "canvas fillRect and clearRect paint and clear the framebuffer",
+        chit(csolid, 20, 15, [0xff, 0x00, 0x00], 10, 3)
+            && chit(csolid, 32, 22, [0xff, 0xff, 0xff], 6, 2)
+            && chit(csolid, 70, 15, [0xff, 0xff, 0xff], 6, 2),
         "",
+    );
+    d.report.check(
+        "canvas path fill and stroke reach the framebuffer",
+        chit(cpath, 70, 35, [0x00, 0xaa, 0x00], 12, 4) && chit(cpath, 70, 42, [0x00, 0x00, 0xff], 12, 3),
+        "",
+    );
+    d.report.check(
+        "a linear gradient interpolates across the canvas",
+        chit(cgrad, 4, 20, [0xff, 0x00, 0x00], 18, 4)
+            && chit(cgrad, 136, 20, [0x00, 0x00, 0xff], 18, 4)
+            && chit(cgrad, 70, 20, [0x7f, 0x00, 0x80], 28, 6),
+        "",
+    );
+    d.report.check(
+        "canvas transforms rotate the painted rectangle",
+        chit(ctrans, 70, 5, [0xff, 0x88, 0x00], 10, 4) && chit(ctrans, 20, 20, [0xff, 0xff, 0xff], 6, 4),
+        "",
+    );
+    let text_dark = canvas_shot.count_color(
+        (px + ctext.0 + 4).max(0) as usize,
+        (py + ctext.1 + 2).max(0) as usize,
+        (px + ctext.0 + 74).max(0) as usize,
+        (py + ctext.1 + 28).max(0) as usize,
+        [0, 0, 0],
+        70,
+    );
+    d.report.check("fillText rasterises glyph pixels inside its box", text_dark > 20, format!("dark={text_dark}"));
+    d.report.check(
+        "drawImage paints all four source quadrants",
+        chit(cimage, 15, 10, [0x12, 0x34, 0x56], 10, 3)
+            && chit(cimage, 115, 10, [0xab, 0xcd, 0xef], 10, 3)
+            && chit(cimage, 15, 35, [0xfe, 0xdc, 0xba], 10, 3)
+            && chit(cimage, 115, 35, [0x11, 0xee, 0x22], 10, 3),
+        "",
+    );
+    d.report.check(
+        "CSS size scales the canvas backing store into its layout box",
+        chit(cscale, 130, 50, [0x00, 0xc0, 0xff], 10, 3) && chit(cscale, 20, 10, [0x00, 0xc0, 0xff], 10, 3),
+        "",
+    );
+
+    // Scroll and repaint: canvases below the fold must stay unpainted until the
+    // viewport reaches them, then composite correctly with the rest of the page.
+    let mark = d.mark();
+    go(d, &format!("10.0.2.2:{PORT}/canvas-scroll.html"), "title=\"Canvas Scroll\"", "the canvas scroll fixture loads")?;
+    d.expect("the scroll fixture draws its canvases", mark, "browser: js console: canvas-scroll-done=1");
+    std::thread::sleep(Duration::from_millis(600));
+    let before = d.shot("b04r-canvas-scroll-before")?;
+    d.report.check(
+        "a below-the-fold canvas is not painted before scrolling",
+        before.count_color(0, 0, before.width, before.height, [0xff, 0x00, 0xff], 8) == 0,
+        "",
+    );
+    tap(d, "pgdn")?;
+    std::thread::sleep(Duration::from_millis(900));
+    let after = d.shot("b04s-canvas-scroll-after")?;
+    let magenta = after.count_color(0, 0, after.width, after.height, [0xff, 0x00, 0xff], 8);
+    let cyan = after.count_color(0, 0, after.width, after.height, [0x00, 0xc0, 0xff], 8);
+    d.report.check(
+        "scrolling reveals the below-the-fold canvases without corrupting them",
+        magenta > 100 && cyan > 100,
+        format!("magenta={magenta} cyan={cyan}"),
     );
 
     // 4d-4. A persistent event loop: parser load events, browser-routed click and
@@ -1735,12 +2413,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // async external scripts, and listener exceptions. Pixels are sampled before
     // and after the input/timer mutations, not inferred from log strings.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/interactive.html"),
-        "title=\"Interactive Events\"",
-        "the interactive event fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/interactive.html"), "title=\"Interactive Events\"", "the interactive event fixture loads")?;
     d.expect("the event-loop shell reaches its ready state", mark, "browser: js ready");
     d.expect("DOMContentLoaded reaches a script listener", mark, "browser: js console: load-dom");
     d.expect("load reaches a window listener", mark, "browser: js console: load-window");
@@ -1774,11 +2447,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let async_geo = ibox("asyncbox");
     d.report.check(
         "deferred and async scripts run after the classic script and mutate the DOM",
-        defer_at < async_at
-            && defer_geo.2 == 140
-            && defer_geo.3 == 24
-            && async_geo.2 == 150
-            && async_geo.3 == 30,
+        defer_at < async_at && defer_geo.2 == 140 && defer_geo.3 == 24 && async_geo.2 == 150 && async_geo.3 == 30,
         format!("defer_at={defer_at} async_at={async_at} defer={defer_geo:?} async={async_geo:?}"),
     );
 
@@ -1852,12 +2521,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // 4e. CSS keyframes: width, opacity, transform and colour animations run on
     // the browser's clock and settle at the keyframe end state.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/anim.html"),
-        "title=\"CSS Animations\"",
-        "the keyframe animation fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/anim.html"), "title=\"CSS Animations\"", "the keyframe animation fixture loads")?;
     std::thread::sleep(Duration::from_millis(2400));
     let anim_shot = d.shot("b04e-css-animations")?;
     let alog = d.guest.log();
@@ -1885,8 +2549,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     );
     d.report.check(
         "a translated keyframe paints at its offset and leaves the origin empty",
-        ahit(moved.0 + 100, moved.1 + 10, [0x8e, 0x24, 0xaa], 8, 4)
-            && !ahit(moved.0 + 10, moved.1 + 10, [0x8e, 0x24, 0xaa], 8, 3),
+        ahit(moved.0 + 100, moved.1 + 10, [0x8e, 0x24, 0xaa], 8, 4) && !ahit(moved.0 + 10, moved.1 + 10, [0x8e, 0x24, 0xaa], 8, 3),
         format!("moved={moved:?}"),
     );
     d.report.check(
@@ -1912,12 +2575,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     // fixture; the fixture's mid-transition and settled styles are asserted from
     // the logged measured values, the probe geometry and the framebuffer.
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/motion.html"),
-        "title=\"CSS Transitions\"",
-        "the transition fixture loads",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/motion.html"), "title=\"CSS Transitions\"", "the transition fixture loads")?;
     let mlog = d.guest.log();
     let mgeo = |name: &str| last_probe_from_log(&mlog, mark, name).unwrap_or_else(|| panic!("missing motion probe {name}"));
     let tbox0 = mgeo("tbox");
@@ -1942,11 +2600,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let elog = d.guest.log();
     let tbox1 = last_probe_from_log(&elog, mark, "tbox").unwrap_or(tbox0);
     let midpoint = elog[mark..].lines().find(|line| line.contains("transition width from=")).unwrap_or("");
-    let mid_value = midpoint
-        .split("value=")
-        .nth(1)
-        .and_then(|rest| rest.split("px").next())
-        .and_then(|value| value.parse::<f32>().ok());
+    let mid_value = midpoint.split("value=").nth(1).and_then(|rest| rest.split("px").next()).and_then(|value| value.parse::<f32>().ok());
     d.report.check(
         "hover interpolates width through a measured intermediate value",
         mid_value.is_some_and(|value| value > 60.0 && value < 140.0) && tbox1.2 == 140,
@@ -1968,8 +2622,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let idle = d.guest.log();
     d.report.check(
         "an idle page requests no more transition or render frames",
-        !idle[settled_mark..].contains("browser: transition")
-            && !idle[settled_mark..].contains("browser: render "),
+        !idle[settled_mark..].contains("browser: transition") && !idle[settled_mark..].contains("browser: render "),
         "",
     );
     // Leaving the element reverses the transition from the current style.
@@ -1987,9 +2640,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let fbox1 = last_probe_from_log(&flog, mark, "fbox").unwrap_or(fbox0);
     d.report.check(
         ":focus and :focus-visible apply to a clicked tabindex element",
-        fbox1.2 == 120
-            && fbox1.3 == 40
-            && mhit(&focus_shot, (vx + fbox1.0 + 100, vy + fbox1.1 + 20), [0x00, 0xaa, 0xff], 10),
+        fbox1.2 == 120 && fbox1.3 == 40 && mhit(&focus_shot, (vx + fbox1.0 + 100, vy + fbox1.1 + 20), [0x00, 0xaa, 0xff], 10),
         format!("fbox={fbox1:?}"),
     );
 
@@ -2004,15 +2655,10 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     let pressed_shot = d.shot("b04i-active-pressed")?;
     let plog = d.guest.log();
     let abox1 = last_probe_from_log(&plog, press_mark, "abox").unwrap_or(abox0);
-    let active_line = plog[press_mark..]
-        .lines()
-        .find(|line| line.contains("transition width from=80.0px to=120.0px"))
-        .unwrap_or("");
+    let active_line = plog[press_mark..].lines().find(|line| line.contains("transition width from=80.0px to=120.0px")).unwrap_or("");
     d.report.check(
         ":active applies on a real pointer press and interpolates",
-        abox1.2 == 120
-            && !active_line.is_empty()
-            && mhit(&pressed_shot, (vx + abox1.0 + 100, vy + abox1.1 + 15), [0x8e, 0x24, 0xaa], 8),
+        abox1.2 == 120 && !active_line.is_empty() && mhit(&pressed_shot, (vx + abox1.0 + 100, vy + abox1.1 + 15), [0x8e, 0x24, 0xaa], 8),
         format!("abox={abox1:?} line={active_line:?}"),
     );
     let release_mark = d.mark();
@@ -2054,11 +2700,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     d.key_up("spc")?;
     std::thread::sleep(Duration::from_millis(650));
     let abox4 = last_probe_from_log(&d.guest.log(), kbd_mark, "abox").unwrap_or(abox3);
-    d.report.check(
-        "releasing Space clears the keyboard :active state",
-        abox4.2 == 80,
-        format!("abox={abox4:?}"),
-    );
+    d.report.check("releasing Space clears the keyboard :active state", abox4.2 == 80, format!("abox={abox4:?}"));
 
     // 5. Form submission from the keyboard.
     let mark = d.mark();
@@ -2099,9 +2741,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         "the stored cookie is sent back on the next request",
         seen.lock().expect("log").iter().any(|r| {
             r.starts_with("GET /cookie-check")
-                && r.split('|')
-                    .nth(1)
-                    .is_some_and(|cookies| cookies.split(';').any(|cookie| cookie.trim() == "tiger=ok"))
+                && r.split('|').nth(1).is_some_and(|cookies| cookies.split(';').any(|cookie| cookie.trim() == "tiger=ok"))
         }),
         "",
     );
@@ -2216,7 +2856,10 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
         let log = d.guest.log();
         let detail = log[mark..]
             .lines()
-            .find(|line| line.contains("kerncode.art") && (line.contains("browser: failed") || line.contains("browser: loaded") || line.contains("title=")))
+            .find(|line| {
+                line.contains("kerncode.art")
+                    && (line.contains("browser: failed") || line.contains("browser: loaded") || line.contains("title="))
+            })
             .unwrap_or("no reply")
             .trim()
             .to_string();
@@ -2321,10 +2964,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             let x1 = (vx + heading.0 + heading.2).max(0) as usize;
             let y1 = (vy + heading.1 + heading.3).max(0) as usize;
             let stops = [[0x58u8, 0xa6, 0xff], [0x79, 0xc0, 0xff], [0xa5, 0xd6, 0xff]];
-            let counts: Vec<usize> = stops
-                .iter()
-                .map(|colour| shot.count_color(x0, y0, x1, y1, *colour, 12))
-                .collect();
+            let counts: Vec<usize> = stops.iter().map(|colour| shot.count_color(x0, y0, x1, y1, *colour, 12)).collect();
             let present = counts.iter().filter(|count| **count > 0).count();
             let stop_pixels: usize = counts.iter().sum();
             d.report.check(
@@ -2368,8 +3008,7 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
             let hlog = d.guest.log();
             d.report.check(
                 "kerncode's nav responds to a real pointer hover with a transition",
-                hlog[mark..].contains("browser: transition ")
-                    && hlog[mark..].contains("browser: transitions settled applied="),
+                hlog[mark..].contains("browser: transition ") && hlog[mark..].contains("browser: transitions settled applied="),
                 format!("link={link:?}"),
             );
         }
@@ -2382,23 +3021,14 @@ fn scenario(d: &mut Driver<'_>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
     std::thread::sleep(Duration::from_millis(1200));
     crate::scenario02::focus(d, window)?;
     let mark = d.mark();
-    go(
-        d,
-        &format!("10.0.2.2:{PORT}/degraded.html"),
-        "title=\"Degraded JS\"",
-        "a script page still loads without the helper",
-    )?;
+    go(d, &format!("10.0.2.2:{PORT}/degraded.html"), "title=\"Degraded JS\"", "a script page still loads without the helper")?;
     d.expect(
         "a missing shell is reported clearly instead of crashing",
         mark,
         "browser: js unavailable: SpiderMonkey helper is not installed",
     );
     let log = d.guest.log();
-    d.report.check(
-        "a missing shell never pretends the page script ran",
-        !log[mark..].contains("must-not-run"),
-        "",
-    );
+    d.report.check("a missing shell never pretends the page script ran", !log[mark..].contains("must-not-run"), "");
 
     // 10. A bad host reports an error instead of hanging.
     let mark = d.mark();
@@ -2469,12 +3099,7 @@ fn perf_route(path: &str) -> (u16, &'static str, String, Option<&'static str>) {
     if let Some(number) = path.strip_prefix("/s").and_then(|rest| rest.strip_suffix(".css")) {
         if let Ok(index) = number.parse::<usize>() {
             if (1..=PERF_SHEETS).contains(&index) {
-                return (
-                    200,
-                    "text/css",
-                    perf_sheet(index - 1),
-                    Some("Cache-Control: public, max-age=60\r\nETag: \"perf-css-1\"\r\n"),
-                );
+                return (200, "text/css", perf_sheet(index - 1), Some("Cache-Control: public, max-age=60\r\nETag: \"perf-css-1\"\r\n"));
             }
         }
     }
@@ -2513,10 +3138,7 @@ fn serve_perf(stop: Arc<AtomicBool>) -> Result<Arc<Mutex<Vec<String>>>> {
                             buffer.drain(..head_end + 4);
                             let path = head.lines().next().and_then(|line| line.split(' ').nth(1)).unwrap_or("/").to_string();
                             let close = head.to_ascii_lowercase().contains("connection: close");
-                            log.lock().expect("perf log").push(format!(
-                                "conn{id} t={} {path}",
-                                started.elapsed().as_millis()
-                            ));
+                            log.lock().expect("perf log").push(format!("conn{id} t={} {path}", started.elapsed().as_millis()));
                             if path.starts_with("/s") && path.ends_with(".css") {
                                 std::thread::sleep(Duration::from_millis(PERF_SHEET_DELAY_MS));
                             }
@@ -2638,10 +3260,7 @@ fn perf_scenario(d: &mut Driver<'_>, _seen: &Arc<Mutex<Vec<String>>>, perf: &Arc
         format!("{warm_ms} ms, {cache_hits} cache hits, {} new requests", requests_after - requests_before),
     );
 
-    for (name, url) in [
-        ("wikipedia", "https://en.wikipedia.org/wiki/Web_browser"),
-        ("github", "https://github.com/"),
-    ] {
+    for (name, url) in [("wikipedia", "https://en.wikipedia.org/wiki/Web_browser"), ("github", "https://github.com/")] {
         let mark = d.mark();
         let started = Instant::now();
         chord(d, "ctrl", "l")?;
@@ -2654,9 +3273,8 @@ fn perf_scenario(d: &mut Driver<'_>, _seen: &Arc<Mutex<Vec<String>>>, perf: &Arc
         // than a network-only time.
         let log = d.guest.log();
         let timing_at = log[mark..].find("browser: timing").map(|at| mark + at);
-        let visible = timing_at.is_some_and(|at| {
-            wait_for_any(d, at, &["browser: render", "browser: settle"], Duration::from_secs(30)).is_some()
-        });
+        let visible =
+            timing_at.is_some_and(|at| wait_for_any(d, at, &["browser: render", "browser: settle"], Duration::from_secs(30)).is_some());
         let elapsed = started.elapsed().as_millis();
         // Let the rest of the timing line reach the serial log before the run
         // ends; otherwise the evidence is cut at the point the harness noticed
@@ -2670,16 +3288,8 @@ fn perf_scenario(d: &mut Driver<'_>, _seen: &Arc<Mutex<Vec<String>>>, perf: &Arc
             .trim()
             .to_string();
         println!("PERF {name}_ms={elapsed} fetch_ms={fetch_ms} visible={} {detail}", u8::from(visible));
-        d.report.check(
-            &format!("performance: {name} finishes inside the 180 s cap"),
-            hit.is_some(),
-            format!("fetch {fetch_ms} ms"),
-        );
-        d.report.check(
-            &format!("performance: {name} reaches a first render"),
-            visible,
-            format!("{elapsed} ms from navigation start"),
-        );
+        d.report.check(&format!("performance: {name} finishes inside the 180 s cap"), hit.is_some(), format!("fetch {fetch_ms} ms"));
+        d.report.check(&format!("performance: {name} reaches a first render"), visible, format!("{elapsed} ms from navigation start"));
     }
     Ok(())
 }

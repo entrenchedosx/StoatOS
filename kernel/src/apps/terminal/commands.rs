@@ -9,6 +9,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use tiger_util::assoc;
 use tiger_util::datetime::WEEKDAY_NAMES;
 use tiger_util::human;
 use tiger_vfs::{NodeKind, VfsError, path};
@@ -130,6 +131,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "df", usage: "df [path]", help: "storage capacity, usage and persistence", run: cmd_df },
     Command { name: "sync", usage: "sync", help: "flush filesystem and device buffers", run: cmd_sync },
     Command { name: "ver", usage: "ver", help: "TigerOS version and build", run: cmd_ver },
+    Command { name: "image", usage: "image file", help: "open a PNG or BMP picture in the Image Viewer", run: cmd_image },
     Command { name: "open", usage: "open app [file]", help: "open an app, such as files, notes or settings", run: cmd_open },
     Command { name: "ps", usage: "ps", help: "show scheduler tasks, process state and CPU slices", run: cmd_ps },
     Command { name: "export", usage: "export [NAME=value]", help: "set an environment variable, or list them all", run: cmd_export },
@@ -743,6 +745,9 @@ fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
         "about" | "info" | "system" => String::from("system information"),
         other => String::from(other),
     };
+    if matches!(lowered.as_str(), "image" | "image viewer" | "viewer") {
+        return cmd_image(&args[1..], shell, out);
+    }
     let kind = AppKind::ALL.into_iter().find(|k| k.name().to_lowercase() == lowered);
     match kind {
         Some(kind) => {
@@ -752,6 +757,43 @@ fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
         }
         None => out.error(format!("open: there is no app called {name:?}")),
     }
+    Flow::Continue
+}
+
+/// Opens a picture through the same association decision Files uses. The
+/// viewer receives the absolute path as its launch argument and reads it
+/// through the ordinary user VFS; the Terminal never decodes or copies pixels.
+fn cmd_image(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let Some(target) = args.first() else {
+        out.error("usage: image file  (for example: image /home/tiger/pictures/photo.png)");
+        return Flow::Continue;
+    };
+    let full = match resolve(shell.cwd, target) {
+        Ok(full) => full,
+        Err(error) => {
+            out.error(format!("image: {error}"));
+            return Flow::Continue;
+        }
+    };
+    let name = full.rsplit('/').next().unwrap_or(&full);
+    if !assoc::is_image_name(name) {
+        out.error(format!("image: {name} is not a PNG, JPEG or BMP picture"));
+        return Flow::Continue;
+    }
+    match fs::with(|v| v.metadata(&full)) {
+        Ok(meta) if meta.kind == NodeKind::File => {}
+        Ok(_) => {
+            out.error(format!("image: {full} is not a file"));
+            return Flow::Continue;
+        }
+        Err(error) => {
+            out.error(format!("image: cannot read {full}: {error}"));
+            return Flow::Continue;
+        }
+    }
+    shell.ctx.request(Request::Open { kind: AppKind::ImageViewer, arg: Some(full.clone()) });
+    out.ok(format!("Opening {full} in Image Viewer"));
+    crate::log::info!("terminal", "open image {full}");
     Flow::Continue
 }
 

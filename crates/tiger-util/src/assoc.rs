@@ -15,21 +15,36 @@ pub enum Handler {
     WindowsProgram,
     /// An application package (`.tapp`): review and install it.
     Package,
+    /// A ZIP archive: browse its contents and extract them.
+    Archive,
+    /// A raster image: display it in the Image Viewer.
+    ImageViewer,
+    /// A PDF document: read it in the PDF Reader.
+    PdfViewer,
+    /// A comma-separated sheet: edit it in TigerSheet.
+    Sheet,
     /// Nothing is associated with this kind of file.
     Unsupported,
 }
 
 /// Extensions (lowercase, no dot) of plain-text formats.
 const TEXT: &[&str] = &[
-    "txt", "md", "markdown", "log", "conf", "cfg", "ini", "toml", "json", "yaml", "yml", "csv", "tsv", "rs", "c", "h", "py", "sh", "js",
+    "txt", "md", "markdown", "log", "conf", "cfg", "ini", "toml", "json", "yaml", "yml", "tsv", "rs", "c", "h", "py", "sh", "js",
     "html", "css", "xml", "rst", "tex", "diff", "patch",
 ];
 
 /// Extensions of formats that are not text and have no viewer yet.
 const BINARY: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "pdf", "zip", "gz", "tar", "xz", "7z", "bin", "img", "iso", "o", "a", "so", "dll",
-    "ttf", "otf", "wav", "mp3", "mp4", "ogg", "ppm",
+    "gif", "ico", "webp", "gz", "tar", "xz", "7z", "bin", "img", "iso", "o", "a", "so", "dll", "ttf", "otf", "wav",
+    "mp3", "mp4", "ogg", "ppm",
 ];
+
+/// Whether the name has an extension the Image Viewer decodes. The viewer and
+/// Files share this predicate, so a name cannot be routed one way by one and
+/// shown as unsupported by the other.
+pub fn is_image_name(name: &str) -> bool {
+    by_name(name) == Some(Handler::ImageViewer)
+}
 
 /// The handler a file's name decides, or `None` when the name says nothing
 /// (unknown or missing extension) and the content must be inspected with
@@ -45,6 +60,14 @@ pub fn by_name(name: &str) -> Option<Handler> {
         Some(Handler::Program)
     } else if extension.eq_ignore_ascii_case("exe") {
         Some(Handler::WindowsProgram)
+    } else if extension.eq_ignore_ascii_case("zip") {
+        Some(Handler::Archive)
+    } else if extension.eq_ignore_ascii_case("png") || extension.eq_ignore_ascii_case("bmp") || extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg") {
+        Some(Handler::ImageViewer)
+    } else if extension.eq_ignore_ascii_case("pdf") {
+        Some(Handler::PdfViewer)
+    } else if extension.eq_ignore_ascii_case("csv") {
+        Some(Handler::Sheet)
     } else if matches(TEXT) {
         Some(Handler::TextEditor)
     } else if matches(BINARY) {
@@ -96,7 +119,15 @@ mod tests {
         assert_eq!(by_name("hello.exe"), Some(Handler::WindowsProgram));
         assert_eq!(by_name("HELLO.EXE"), Some(Handler::WindowsProgram));
         assert_eq!(by_name("hello.TAPP"), Some(Handler::Package));
-        assert_eq!(by_name("photo.PNG"), Some(Handler::Unsupported));
+        assert_eq!(by_name("photo.PNG"), Some(Handler::ImageViewer));
+        assert_eq!(by_name("diagram.BMP"), Some(Handler::ImageViewer));
+        assert_eq!(by_name("photo.JPG"), Some(Handler::ImageViewer));
+        assert_eq!(by_name("photo.jpeg"), Some(Handler::ImageViewer));
+        assert_eq!(by_name("manual.PDF"), Some(Handler::PdfViewer));
+        assert_eq!(by_name("budget.CSV"), Some(Handler::Sheet));
+        assert!(is_image_name("photo.png"));
+        assert!(is_image_name("photo.jpg"));
+        assert_eq!(by_name("backup.ZIP"), Some(Handler::Archive));
         assert_eq!(by_name("archive.tar"), Some(Handler::Unsupported));
     }
 
@@ -107,7 +138,7 @@ mod tests {
         }
         // Only the final extension counts.
         assert_eq!(by_name("backup.tar.txt"), Some(Handler::TextEditor));
-        assert_eq!(by_name("notes.txt.png"), Some(Handler::Unsupported));
+        assert_eq!(by_name("notes.txt.png"), Some(Handler::ImageViewer));
     }
 
     #[test]
@@ -134,7 +165,11 @@ mod tests {
         let never = || -> Option<alloc::vec::Vec<u8>> { panic!("must not read the file") };
         assert_eq!(handler_for("a.txt", never), Handler::TextEditor);
         assert_eq!(handler_for("a.exe", never), Handler::WindowsProgram);
-        assert_eq!(handler_for("a.png", never), Handler::Unsupported);
+        assert_eq!(handler_for("a.png", never), Handler::ImageViewer);
+        assert_eq!(handler_for("a.jpg", never), Handler::ImageViewer);
+        assert_eq!(handler_for("a.pdf", never), Handler::PdfViewer);
+        assert_eq!(handler_for("a.csv", never), Handler::Sheet);
+        assert_eq!(handler_for("a.zip", never), Handler::Archive);
         assert_eq!(handler_for("script", || Some(b"echo hi\n".to_vec())), Handler::TextEditor);
         assert_eq!(handler_for("empty", || Some(vec![])), Handler::TextEditor);
         assert_eq!(handler_for("blob", || Some(vec![0, 1, 2, 3])), Handler::Unsupported);

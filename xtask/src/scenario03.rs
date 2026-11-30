@@ -77,7 +77,7 @@ pub(crate) fn files_row(d: &Driver<'_>, window: u32, index: usize) -> Result<(i3
     let (x, y, _, _) = d.frame(window)?;
     // Toolbar 48 px, column header 28 px, 30 px rows; the list starts after the
     // 150 px sidebar and is 1 px inside the window border.
-    Ok((x + 1 + 150 + 180, y + d.layout.title_h + 48 + 28 + 15 + index as i32 * 30))
+    Ok((x + 1 + 150 + 180, y + d.layout.title_h + 48 + 32 + 28 + 15 + index as i32 * 30))
 }
 
 fn files_menu_point(d: &Driver<'_>, window: u32, rect: LogRect, index: usize) -> Result<(i32, i32)> {
@@ -391,7 +391,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     d.click_at(files_menu_point(&d, files, rect, 6)?)?;
     d.expect("file context menu arms Delete", mark, "files: context menu chose entry 6");
     d.qmp.send_key(&["delete"], 40)?;
-    d.expect("the second Delete confirmation removes the file", mark, "files: deleted /home/tiger/drop/renamed.txt");
+    d.expect("the second Delete confirmation moves the file to Trash", mark, "files: trashed /home/tiger/drop/renamed.txt");
 
     let dropped = listing_now(&d, DROP)?;
     let drag_a = row_of(&dropped, "drag-a.txt")?;
@@ -413,7 +413,9 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let first = row_of(&dropped, "drag-a.txt")?;
     let point = files_row(&d, files, first)?;
     let rect = open_files_menu(&mut d, files, point)?;
-    d.click_at(files_menu_point(&d, files, rect, 10)?)?;
+    // "Create ZIP archive" is a new separated entry above Refresh, so
+    // Properties moved one row down in the real menu.
+    d.click_at(files_menu_point(&d, files, rect, 11)?)?;
     d.expect("the context menu opens the properties dialog", mark, "files: properties opened for drag-a.txt dialog=");
     d.shot("03-03-properties-dialog")?;
     let mark = d.mark();
@@ -422,7 +424,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
 
     // ---- selection rectangle over empty list space ----
     let (frame_x, frame_y, _, _) = d.frame(files)?;
-    let rows_y = frame_y + d.layout.title_h + 48 + 28;
+    let rows_y = frame_y + d.layout.title_h + 48 + 32 + 28;
     let x = frame_x + 1 + 150 + 100;
     let mark = d.mark();
     d.drag((x, rows_y + 4 * 30 + 15), (-60, -125))?;
@@ -540,7 +542,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     let cancel = row_of(&dropped, "cancel.txt")?;
     d.click_at(files_row(&d, files, cancel)?)?;
     let (frame_x, frame_y, _, _) = d.frame(files)?;
-    let blank = (frame_x + 1 + 300, frame_y + d.layout.title_h + 48 + 28 + 300);
+    let blank = (frame_x + 1 + 300, frame_y + d.layout.title_h + 48 + 32 + 28 + 300);
     let from = files_row(&d, files, cancel)?;
     let mark = d.mark();
     d.drag(from, (blank.0 - from.0, blank.1 - from.1))?;
@@ -715,7 +717,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, _reboot: bool) 
     // The redesigned browser shows details only in wide windows. Keep the
     // same real-click sorting assertions and target the visible Size control.
     let details_width = if client_width >= 960 { 236 } else { 0 };
-    let size_header = (bx + 1 + client_width - details_width - 150 + 24, by + d.layout.title_h + 48 + 14);
+    let size_header = (bx + 1 + client_width - details_width - 150 + 24, by + d.layout.title_h + 48 + 32 + 14);
     let mark = d.mark();
     d.click_at(size_header)?;
     d.expect("clicking the Size header sorts by size", mark, "files: sort size ascending");

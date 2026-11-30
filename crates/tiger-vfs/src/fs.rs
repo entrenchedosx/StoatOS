@@ -43,6 +43,12 @@ pub fn create_dir_all(fs: &mut dyn FileSystem, path: &str) -> Result<()> {
     for component in crate::path::components(path) {
         current.push('/');
         current.push_str(component);
+        // A writable mount can still protect its root (`mkdir /home` is
+        // EACCES even when it already exists), so skip directories that are
+        // already there instead of treating that refusal as a read-only tree.
+        if fs.metadata(&current).is_ok_and(|meta| meta.kind == NodeKind::Directory) {
+            continue;
+        }
         match fs.create_dir(&current) {
             Ok(()) => {}
             Err(VfsError::AlreadyExists) => {

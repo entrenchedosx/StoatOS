@@ -3,6 +3,7 @@
 //! Works on Windows, Linux and macOS hosts with Rust, QEMU and curl installed.
 //! See `cargo xtask help` for the commands.
 
+mod adversarial;
 mod audiotest;
 mod cbuild;
 mod cports;
@@ -108,8 +109,9 @@ COMMANDS:
     xpcom-core  Compile Mozilla nsISupports/nsCOMPtr/RefPtr and run the XPCOM object-lifetime and cross-thread refcount suite (--tcg, --mem, default 512)
     firefox-target  Host acceptance for the patched x86_64-unknown-tigeros toolchain and Mozilla target rules
     hardware    Boot ACPI/PCI discovery on q35 and pc QEMU models with multiple CPU counts (--tcg, --mem)
-    smp         Focused SMP gate: single-CPU fallback plus 2- and 4-vCPU AP startup/IPI runs (--tcg, --mem)
+    smp         Focused SMP gate: single-CPU fallback plus 2-, 4- and 8-vCPU AP startup/IPI runs (--tcg, --mem)
     security    Host tests, C pointer/signal/containment tests and the SMP matrix in one gate (--tcg, --mem)
+    adversarial Host tests, deterministic hostile-input fuzzing and the guest sandbox/stress suite (--tcg, --mem)
     toolchain-build Build the pinned, patched LLVM/Clang x86_64-unknown-tigeros toolchain
     nspr        Fetch, compile and guest-test genuine Mozilla NSPR 4.35 (--run)
     nss         Build Mozilla NSS 3.28.6 freebl/util and run guest KATs (--build-only)
@@ -412,6 +414,7 @@ fn real_main() -> Result<()> {
             data_mib: opts.data_mib.unwrap_or(128),
             only: None,
         }),
+        "adversarial" => adversarial::run(&opts),
         "security" => {
             test()?;
             ctest::run(&ctest::Options {
@@ -425,7 +428,7 @@ fn real_main() -> Result<()> {
                 memory_mib: opts.memory_mib.unwrap_or(1024),
                 data_mib: opts.data_mib.unwrap_or(128),
                 only: Some(
-                    ["q35-smp1", "q35-smp4", "pc-smp2", "q35-ioapic-intx-smp2", "q35-smp2-user", "q35-smp4-user"]
+                    ["q35-smp1", "q35-smp4", "pc-smp2", "q35-ioapic-intx-smp2", "q35-smp2-user", "q35-smp4-user", "q35-smp8-user"]
                         .iter()
                         .map(|name| (*name).to_owned())
                         .collect(),
@@ -437,7 +440,7 @@ fn real_main() -> Result<()> {
             memory_mib: opts.memory_mib.unwrap_or(512),
             data_mib: opts.data_mib.unwrap_or(128),
             only: Some(
-                ["q35-smp1", "q35-smp4", "pc-smp2", "q35-ioapic-intx-smp2", "q35-smp2-user", "q35-smp4-user"]
+                ["q35-smp1", "q35-smp4", "pc-smp2", "q35-ioapic-intx-smp2", "q35-smp2-user", "q35-smp4-user", "q35-smp8-user"]
                     .iter()
                     .map(|name| (*name).to_owned())
                     .collect(),
@@ -531,7 +534,10 @@ fn real_main() -> Result<()> {
             println!("writable data disk: {}", path.display());
             Ok(())
         }
-        "image" => build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)
+        "image" => {
+            set_image_profile(ImageProfile::Product);
+            build_image_at_resolution(opts.release, if opts.legacy { &["legacy-desktop"] } else { &[] }, opts.resolution)
+        }
             .map(|p| println!("image: {}", p.display())),
         "run" => run(&opts),
         "smoke" => smoke::run(&opts_for_smoke(&opts, false)),
@@ -796,6 +802,7 @@ pub fn build_image_with_resources(
     let mut app_bytes: Vec<(String, Vec<u8>)> = apps
         .iter()
         .filter(|(name, _)| *name != "tiger-code")
+        .filter(|(name, _)| image_includes_app(name))
         .map(|(name, path)| Ok((format!("/bin/{name}.elf"), std::fs::read(path)?)))
         .collect::<Result<_>>()?;
     // C programs available from the Terminal in every image (those the caller
@@ -1182,6 +1189,68 @@ pub static LARGE_PAYLOAD_OK: std::sync::atomic::AtomicBool = std::sync::atomic::
 /// kernel skips it. Every other image build refuses a member that does not inflate.
 pub static ALLOW_DAMAGED_MEMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Which userspace probes an image carries. The product and everyday-UX
+/// images ship only programs firmware or the acceptance scenario actually
+/// launches; the fault, interaction and adversarial suites keep the full probe
+/// set. This is not a permissions boundary: every retained program is still an
+/// ordinary unprivileged ELF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageProfile {
+    All,
+    Product,
+    Ux,
+}
+
+static IMAGE_PROFILE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_image_profile(profile: ImageProfile) {
+    IMAGE_PROFILE.store(match profile {
+        ImageProfile::All => 0,
+        ImageProfile::Product => 1,
+        ImageProfile::Ux => 2,
+    }, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn image_profile() -> ImageProfile {
+    match IMAGE_PROFILE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => ImageProfile::Product,
+        2 => ImageProfile::Ux,
+        _ => ImageProfile::All,
+    }
+}
+
+/// The applications a person needs in a product image. The boot self-test
+/// also launches the second list; it is part of the product's startup contract
+/// and therefore stays even though those ELFs look test-like.
+const PRODUCT_APPS: &[&str] = &[
+    "tiger-status", "tiger-terminal", "tiger-files", "tiger-notes", "tiger-code", "tiger-browser", "tiger-image", "tiger-installer",
+    "tiger-calculator", "tiger-help", "tiger-settings", "tiger-about", "tiger-processes",
+];
+const BOOT_SELFTEST_APPS: &[&str] = &[
+    "worker-a",
+    "worker-b",
+    "syscall-test",
+    "fault-test",
+    "fault-null",
+    "fault-write",
+    "fault-nx",
+    "fault-syscall",
+    "fault-privileged",
+    "tiger-status",
+    "platform-demo",
+];
+const UX_PROBES: &[&str] = &["memprobe", "gui-bench"];
+
+fn image_includes_app(name: &str) -> bool {
+    match image_profile() {
+        ImageProfile::All => true,
+        ImageProfile::Product => PRODUCT_APPS.contains(&name) || BOOT_SELFTEST_APPS.contains(&name),
+        ImageProfile::Ux => {
+            PRODUCT_APPS.contains(&name) || BOOT_SELFTEST_APPS.contains(&name) || UX_PROBES.contains(&name)
+        }
+    }
+}
+
 /// Refuses an image a 128 MiB guest cannot load. On failure it lists the programs that take
 /// the most room in the initramfs (their size after compression), so growth can be traced.
 fn check_boot_modules(initramfs: &[u8], kernel_bytes: usize, apps: &[(String, Vec<u8>)], large_ok: bool) -> Result<()> {
@@ -1222,6 +1291,13 @@ fn userspace_flags() -> String {
         // browser itself did not shrink measurably in this pass.
         "-C",
         "link-arg=--gc-sections",
+        // Fold byte-identical code and read-only sections. The userland
+        // programs share a large widget/font/decoder surface; without this the
+        // same monomorphisations are stored once per executable in the
+        // initramfs. Rust does not promise distinct addresses for functions,
+        // so folding is sound for these programs.
+        "-C",
+        "link-arg=--icf=all",
         // RustCrypto 0.10-era spellings.
         "--cfg",
         "aes_force_soft",
@@ -1298,6 +1374,7 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         "tiger-notes",
         "tiger-code",
         "tiger-browser",
+        "tiger-image",
         "tiger-installer",
         "tiger-calculator",
         "tiger-help",
@@ -1426,7 +1503,7 @@ pub fn app_sizes(release: bool) -> Result<()> {
 /// several times larger.
 fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Result<()> {
     let scale: u64 = if release { 1 } else { 2 };
-    let limits: [(&str, u64); 11] = [
+    let limits: [(&str, u64); 12] = [
         ("tiger-installer", 600),
         ("tiger-calculator", 450),
         ("tiger-help", 500),
@@ -1444,6 +1521,10 @@ fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Resul
         // links (MiBs), so its ceiling follows measurement, not a guess.
         ("tiger-terminal", 800),
         ("tiger-browser", 4096),
+        // The Image Viewer owns the bounded PNG/BMP display path; it links no
+        // application other than the shared drawing and VFS facades.
+        ("tiger-image", 700),
+        // TigerSheet owns the formula engine, CSV round-trip and native picker.
     ];
     for (name, path) in apps {
         let Some((_, kib)) = limits.iter().find(|(n, _)| n == name) else { continue };
@@ -1512,9 +1593,27 @@ fn run(opts: &Options) -> Result<()> {
 }
 
 fn test() -> Result<()> {
-    // `default-members` covers every host-buildable crate; the kernel is
-    // exercised by its boot-time self-tests and `cargo xtask smoke`.
-    util::run(Command::new(util::cargo()).current_dir(util::repo_root()).arg("test"))
+    // Run the workspace tests without the xtask package first. `cargo test`
+    // otherwise rebuilds the `target/.../xtask.exe` image while that exact
+    // executable is running this gate; Windows holds the image open and the
+    // relink fails with access denied. The xtask unit and dispatch-guard tests
+    // still run below, but through their `deps/xtask-*.exe` test harnesses,
+    // which do not replace the running launcher.
+    let root = util::repo_root();
+    let xtask_tests = root.join("target/xtask-tests");
+    util::run(Command::new(util::cargo()).current_dir(&root).args(["test", "--workspace", "--exclude", "xtask"]))?;
+    util::run(
+        Command::new(util::cargo())
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", &xtask_tests)
+            .args(["test", "-p", "xtask", "--bin", "xtask"]),
+    )?;
+    util::run(
+        Command::new(util::cargo())
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", &xtask_tests)
+            .args(["test", "-p", "xtask", "--test", "dispatch_guard"]),
+    )
 }
 
 fn clean() -> Result<()> {

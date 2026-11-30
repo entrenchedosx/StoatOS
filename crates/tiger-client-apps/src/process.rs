@@ -112,8 +112,17 @@ impl Drop for Descriptors {
     }
 }
 
-/// `stderr` of `None` leaves the child's error output on the console.
-fn spawn_stage(stage: &Stage, cwd: &str, stdin: i32, stdout: usize, stderr: Option<usize>, env: &[String]) -> Result<usize, String> {
+/// `stderr` of `None` leaves the child's error output on the console. `root`
+/// selects the kernel's `SANDBOX_SPAWN` instead of the unrestricted `SPAWNV`.
+fn spawn_stage(
+    stage: &Stage,
+    cwd: &str,
+    stdin: i32,
+    stdout: usize,
+    stderr: Option<usize>,
+    env: &[String],
+    root: Option<&str>,
+) -> Result<usize, String> {
     let mut argv = Vec::new();
     for arg in &stage.args {
         argv.extend_from_slice(arg.as_bytes());
@@ -151,11 +160,16 @@ fn spawn_stage(stage: &Stage, cwd: &str, stdin: i32, stdout: usize, stderr: Opti
     };
     // SAFETY: every pointer in `spec` refers to a buffer that outlives the call and
     // the lengths and counts are those of the buffers.
-    unsafe { posix::spawnv_raw(&spec) }.map_err(|error| match error.0 {
+    let spawned = match root {
+        Some(root) => unsafe { posix::sandbox_spawnv_raw(&spec, root) },
+        None => unsafe { posix::spawnv_raw(&spec) },
+    };
+    spawned.map_err(|error| match error.0 {
         -2 => format!("{}: not found", stage.path),
         -8 => format!("{}: not an executable program", stage.path),
         -7 => String::from("argument list too long"),
         -12 => String::from("out of memory or too many processes"),
+        -13 => format!("{}: sandbox denied the launch", stage.path),
         code => format!("{}: spawn failed ({code})", stage.path),
     })
 }
@@ -201,7 +215,7 @@ pub fn exec(stages: &[Stage], cwd: &str, stdin_path: Option<&str>, timeout_ms: O
         };
         let stdin = previous.map(|fd| fd as i32).or(input.map(|fd| fd as i32)).unwrap_or(-1);
         let stdout = link.map_or(capture_write, |(_, w)| w);
-        match spawn_stage(stage, cwd, stdin, stdout, None, &[]) {
+        match spawn_stage(stage, cwd, stdin, stdout, None, &[], None) {
             Ok(pid) => pids.push(pid),
             Err(message) => {
                 failure = Some(message);
@@ -288,6 +302,20 @@ pub struct JobEnd {
 /// writes with [`Job::send`]. Standard output of the last stage is the pipe
 /// read by [`Job::read`].
 pub fn start_job(stages: &[Stage], cwd: &str, stdin_path: Option<&str>, env: &[String]) -> Result<Job, String> {
+    start_job_inner(stages, cwd, stdin_path, env, None)
+}
+
+/// Starts a pipeline in which every stage is a kernel-enforced restricted
+/// process rooted at `root`. The root must be an existing absolute directory
+/// below `/home` or `/tmp`; the kernel refuses anything else with `EACCES`.
+/// This is the content-process launch path: a stage that parses untrusted input
+/// gets no ambient filesystem, network, clipboard or window authority beyond
+/// the root and the descriptors explicitly mapped into it.
+pub fn start_job_sandboxed(stages: &[Stage], cwd: &str, stdin_path: Option<&str>, env: &[String], root: &str) -> Result<Job, String> {
+    start_job_inner(stages, cwd, stdin_path, env, Some(root))
+}
+
+fn start_job_inner(stages: &[Stage], cwd: &str, stdin_path: Option<&str>, env: &[String], root: Option<&str>) -> Result<Job, String> {
     if stages.is_empty() {
         return Err(String::from("nothing to run"));
     }
@@ -329,7 +357,7 @@ pub fn start_job(stages: &[Stage], cwd: &str, stdin_path: Option<&str>, env: &[S
         };
         let stdin = previous.map_or(-1, |fd| fd as i32);
         let stdout = link.map_or(capture_write, |(_, w)| w);
-        match spawn_stage(stage, cwd, stdin, stdout, Some(capture_write), env) {
+        match spawn_stage(stage, cwd, stdin, stdout, Some(capture_write), env, root) {
             Ok(pid) => pids.push(pid),
             Err(message) => {
                 failure = Some(message);

@@ -65,6 +65,18 @@ pub mod app_kind {
     /// the kernel's launcher list; it only tells the window manager to use the
     /// client's own title rather than a built-in application label.
     pub const EXTERNAL: u32 = 11;
+    /// The Image Viewer. It is launched by the Files association and by the
+    /// Terminal's `image` command; it is not a launcher entry because it needs
+    /// a file argument. Keeping the value after EXTERNAL preserves the stable
+    /// identity of arbitrary Ring 3 clients.
+    pub const IMAGE_VIEWER: u32 = 12;
+    /// TigerSheet is a launcher application that also opens `.csv` paths from
+    /// the shared file association. Its identity is outside the launcher-list
+    /// indices so adding it cannot shift any existing client's stable value.
+    pub const SHEET: u32 = 13;
+    /// The PDF reader, hosted by the same Ring 3 executable as the Image
+    /// Viewer. It is outside the launcher-list indices for the same reason.
+    pub const PDF_VIEWER: u32 = 14;
 }
 
 /// Privileges of a process, fixed by the kernel when it is created.

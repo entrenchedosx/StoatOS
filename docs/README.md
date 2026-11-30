@@ -101,9 +101,10 @@ is the evidence record, not an implication of broader testing.
 | Build an external Cargo app | [NATIVE_APPS.md](NATIVE_APPS.md); `cargo xtask native --path ... --run` |
 | Write a C program | [C_PROGRAMS.md](C_PROGRAMS.md); limits in [POSIX_COMPATIBILITY.md](POSIX_COMPATIBILITY.md) |
 | Use windows, input, clipboard or DnD | [GUI.md](GUI.md), [DND.md](DND.md), [ABI.md](ABI.md) |
+| Review everyday desktop readiness | [DESKTOP_READINESS.md](DESKTOP_READINESS.md) |
 | Understand `/home` and persistence | [STORAGE.md](STORAGE.md); safe-delete notes below |
 | Clean build artifacts | [README validation artifact retention](../README.md#validation-artifact-retention); `cargo xtask prune --apply` |
-| Review security posture | [SECURITY_AUDIT.md](SECURITY_AUDIT.md), [SECURITY_PHASE33.md](SECURITY_PHASE33.md), [STATUS.md](STATUS.md) |
+| Review security posture | [ADVERSARIAL_SECURITY.md](ADVERSARIAL_SECURITY.md), [SECURITY_AUDIT.md](SECURITY_AUDIT.md), [SECURITY_PHASE33.md](SECURITY_PHASE33.md), [STATUS.md](STATUS.md) |
 | Read a performance number | [PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md), [TIGERRENDER.md](TIGERRENDER.md), [TIGERRENDER2.md](TIGERRENDER2.md), [PERFORMANCE_0.3.md](PERFORMANCE_0.3.md), [PERFORMANCE_0.7.md](PERFORMANCE_0.7.md), [PERFORMANCE_2_3.md](PERFORMANCE_2_3.md), [TIGERMC_PERFORMANCE.md](TIGERMC_PERFORMANCE.md) |
 | Find future work | [ROADMAP.md](ROADMAP.md) only; feature docs should link there rather than keeping their own roadmap |
 

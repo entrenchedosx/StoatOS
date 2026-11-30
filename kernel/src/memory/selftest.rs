@@ -23,6 +23,7 @@ pub fn run() {
     page_mapper();
     cow_teardown();
     file_mapping_quota();
+    user_layout();
     kernel_protections();
     kernel_heap();
     crate::log::info!("selftest", "memory: all self-tests passed");
@@ -192,6 +193,38 @@ fn kernel_protections() {
             if features.smap { "on" } else { "unsupported" }
         ),
     );
+}
+
+fn user_layout() {
+    use super::user::{MMAP_BASE, MMAP_LIMIT, STACK_TOP, THREAD_STACK_TOP, TLS_PAGES, TLS_WINDOW, UserLayout};
+
+    let mut stack_tops = Vec::with_capacity(128);
+    for _ in 0..128 {
+        let layout = UserLayout::random();
+        let stack = layout.stack_top();
+        assert!(stack < STACK_TOP && stack.is_multiple_of(PAGE_SIZE), "stack slide is out of range or unaligned");
+        assert!(stack >= STACK_TOP - 0x0800_0000, "stack slide exceeds its range");
+        assert!((STACK_TOP - stack).is_multiple_of(0x10_0000), "stack slide is not 1 MiB aligned");
+        assert!(layout.stack_slide() != 0, "stack slide must never be zero");
+        let arena = layout.arena_base();
+        assert!(arena > MMAP_BASE && arena < MMAP_LIMIT, "mmap arena slide left its window");
+        assert!(arena.is_multiple_of(2 * 1024 * 1024), "mmap arena slide is not 2 MiB aligned");
+        assert!(layout.tls_slide() != 0 && layout.tls_slide().is_multiple_of(0x1_0000), "TLS slide is zero or misaligned");
+        // The highest TLS slot and the lowest thread stack must not meet, and
+        // the main stack must stay above the thread-stack window.
+        let tls_end = layout.tls_base(63) + TLS_PAGES * PAGE_SIZE;
+        let thread_end = layout.thread_stack_end(63);
+        assert!(tls_end < thread_end, "TLS window ran into the thread-stack window");
+        assert!(thread_end < THREAD_STACK_TOP && thread_end > TLS_WINDOW, "thread-stack slide left its window");
+        assert!(stack > layout.thread_stack_end(0) + 16 * PAGE_SIZE, "main stack overlaps the thread-stack window");
+        stack_tops.push(stack);
+    }
+    stack_tops.sort_unstable();
+    stack_tops.dedup();
+    assert!(stack_tops.len() >= 32, "stack ASLR produced too few distinct layouts: {}", stack_tops.len());
+    crate::log::info!("selftest", "user layout: ok (stack/mmap/TLS/thread slides randomized, {} distinct stacks)", stack_tops.len());
+    crate::sysinfo::record_selftest("user-layout", "stack, mmap, TLS and thread-stack randomization bounds and separation");
+    crate::log::info!("selftest", "user layout: {} distinct stack layouts in 128 draws", stack_tops.len());
 }
 
 fn kernel_heap() {

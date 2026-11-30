@@ -7,6 +7,9 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-zmax-page-size=0x1000");
         println!("cargo:rustc-link-arg-bins=--no-dynamic-linker");
         println!("cargo:rustc-link-arg-bins=--build-id=none");
+        // Full RELRO (bind now, then the kernel makes PT_GNU_RELRO read-only).
+        println!("cargo:rustc-link-arg-bins=-zrelro");
+        println!("cargo:rustc-link-arg-bins=-znow");
         // TLS handshakes (big-number arithmetic for RSA and elliptic curves) need far
         // more than the default 64 KiB main stack. The size reaches PT_GNU_STACK
         // through the `.stack` section in linker.ld; `-z stack-size=` alone is

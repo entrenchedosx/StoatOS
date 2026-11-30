@@ -24,7 +24,7 @@ Status words: **FIXED** (changed, and exercised by a host test or in the guest, 
 | 9 | The Apps window said "Installed applications", showed the package id as the main text under each app and "Success" after an install. The disk installer told the person it was "writing to a disposable disk" and ended with a note about a "persistence marker". | **FIXED** |
 | 10 | Help said packages are not signed and that TigerOS has no compiler. Both were out of date. It had no page for Code or Settings. | **FIXED** |
 | 11 | Window title patterns differ between apps ("Terminal — ~", "tiger — Files", "scratch.txt — Notes"). | **PARTIAL**: names now agree; the layout of the title does not |
-| 12 | Notes saves by typing a path into a box, Files deletes permanently (after one confirmation) and confirmations are a line in the status bar rather than a dialog. | **NOT DONE** (see Remaining) |
+| 12 | Notes saves by typing a path into a box, Files deletes permanently (after one confirmation) and confirmations are a line in the status bar rather than a dialog. | **PARTIAL**: Files now moves to Trash, restores with Ctrl+Z and requires confirmation before permanent deletion; Notes' path box and modal confirmations remain |
 
 ## Names
 
@@ -71,7 +71,7 @@ Examples, before and after (strings in the UI; log lines that tests read were le
 | Launcher header | Tiger Desktop / Type to search applications | TigerOS / Type to search apps |
 | Dock tooltip | Open the launcher / Focus Tiger Notes | Apps / Switch to Notes |
 | Clock tooltip | UTC clock · Open Settings | Time (UTC). Click to open Settings |
-| Files, delete | Delete 3 selected item(s)? Press Delete again to confirm; Esc cancels | Delete 3 items? This can't be undone. Press Delete to confirm, Esc to cancel. |
+| Files, delete | Delete 3 selected item(s)? Press Delete again to confirm; Esc cancels | Move 3 items to Trash? Press Delete to confirm, Esc to cancel. Ctrl+Z restores it. |
 | Files, paste | Pasted 2 item(s) | Pasted 2 items |
 | Files, open program | Started tool as PID 17 | Started tool |
 | Files, error | Cannot create /home/tiger/a: already exists | Couldn't create a: that name is already used. |
@@ -155,8 +155,8 @@ TigerOS has no package server, domain or website behind it, so names that implie
 
 ## Remaining
 
-* Notes still saves through a path box, and Files has no trash, so a delete cannot be undone. Both want a real
-  save dialog and a recycle folder.
+* Notes still saves through a path box. Files now has Trash, restore and Empty Trash; both still want a real
+  save dialog and shared modal confirmations.
 * Confirmations are status-bar prompts. There is no shared modal dialog widget; Files' Properties and the Notes
   discard prompt are each their own overlay.
 * Settings has no Sound, Display, Network or Storage page because nothing backs them. Volume is in the top bar;

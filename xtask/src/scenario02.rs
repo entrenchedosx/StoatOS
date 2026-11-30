@@ -371,7 +371,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // press performs the removal.
     d.qmp.send_key(&["delete"], 40)?;
     d.qmp.send_key(&["delete"], 40)?;
-    d.expect("userspace Files deletes the selected directory", mark, "files: deleted /home/tiger/smoke02-dir");
+    d.expect("userspace Files moves the selected directory to Trash", mark, "files: trashed /home/tiger/smoke02-dir");
 
     // A binary file type has no associated application: Enter must not open it
     // in the text editor.
@@ -386,7 +386,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     let mark = d.mark();
     d.qmp.send_key(&["delete"], 40)?;
     d.qmp.send_key(&["delete"], 40)?;
-    d.expect("userspace Files deletes the test file", mark, "files: deleted /home/tiger/assoc.png");
+    d.expect("userspace Files moves the test file to Trash", mark, "files: trashed /home/tiger/assoc.png");
 
     focus(&mut d, terminal)?;
     let mark = d.mark();

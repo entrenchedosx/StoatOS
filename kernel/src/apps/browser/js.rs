@@ -18,18 +18,31 @@ use super::url::Url;
 /// Installed by the user (or by a test image's data disk); never part of the
 /// 128 MiB boot module. Keep this path in docs/BROWSER.md in sync.
 pub const HELPER_PATH: &str = "/home/tiger/.tiger-browser/js";
+/// The kernel-enforced root for a document's JavaScript content process. It
+/// is the helper's own directory, so the helper can read the driver below it
+/// and nothing else: the profile, the user's home and the system tree are all
+/// outside the root. The helper binary is verified before launch and is read
+/// by the kernel as the executable image, not through the sandbox.
+pub const CONTENT_ROOT: &str = "/home/tiger/.tiger-browser";
 /// Temporary driver written for each document. It contains page source only,
 /// never a cached result, and is overwritten before every launch.
-pub const DRIVER_PATH: &str = "/home/tiger/.tiger-js-run.js";
+pub const DRIVER_PATH: &str = "/home/tiger/.tiger-browser/run.js";
 /// SHA-256 of the stripped static shell used for the integration pass. A
 /// mismatch is refused rather than executing an unexpected binary.
 pub const HELPER_SHA256: [u8; 32] = [
-    0x75, 0x02, 0x49, 0xa6, 0xa0, 0x8d, 0x71, 0xc5, 0x32, 0x6e, 0x47, 0xb9, 0x69, 0x96, 0xc3, 0x3c, 0x95, 0xff, 0x5d,
-    0xce, 0x59, 0x44, 0x70, 0x8b, 0x67, 0x87, 0x3c, 0x44, 0x77, 0xdf, 0x75, 0xcf,
+    0x75, 0x02, 0x49, 0xa6, 0xa0, 0x8d, 0x71, 0xc5, 0x32, 0x6e, 0x47, 0xb9, 0x69, 0x96, 0xc3, 0x3c, 0x95, 0xff, 0x5d, 0xce, 0x59, 0x44,
+    0x70, 0x8b, 0x67, 0x87, 0x3c, 0x44, 0x77, 0xdf, 0x75, 0xcf,
 ];
 pub const TIMEOUT_MS: u64 = 30_000;
 const MAX_DRIVER_BYTES: usize = 1_500_000;
 const MAX_NODES: usize = 4_000;
+/// A single shell protocol line is bounded. The helper is untrusted code: a
+/// compromised or buggy shell must not be able to make the browser allocate an
+/// unbounded line or buffer while waiting for a newline.
+pub const MAX_LINE_BYTES: usize = 512 * 1024;
+/// Total unconsumed protocol text. Anything larger means the helper is not
+/// speaking the line protocol (or is flooding it), so the browser kills it.
+pub const MAX_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 
 /// One `<script>` in page order. `src` is set for an external script; `text`
 /// stays `None` until the browser has fetched it (or reports failure).
@@ -92,7 +105,16 @@ pub fn collect(doc: &Document, base: &Url) -> (Vec<Script>, Vec<Url>) {
             let text = doc.text_content(index);
             if !text.trim().is_empty() && scripts.len() < 32 {
                 // `defer`/`async` do not apply to inline classic scripts.
-                scripts.push(Script { inline: Some(text), src: None, key: String::new(), text: None, failed: false, defer: false, asynchronous: false, module });
+                scripts.push(Script {
+                    inline: Some(text),
+                    src: None,
+                    key: String::new(),
+                    text: None,
+                    failed: false,
+                    defer: false,
+                    asynchronous: false,
+                    module,
+                });
             }
         }
     }
@@ -200,6 +222,7 @@ function __attr(node, name) { return Object.prototype.hasOwnProperty.call(node.a
 function __setAttr(node, name, value, report) {
   node.attrs[name] = String(value);
   if (report !== false) __emit("ATTR", node.id, __hex(name), __hex(value));
+  if (node.tag === "canvas" && (name === "width" || name === "height") && node.ctx2d) node.ctx2d.__reset();
 }
 function __removeNode(node) {
   if (!node || !node.parent) return false;
@@ -367,8 +390,258 @@ function __wrap(n) {
     get style() { return __style(n); },
     __raw: n
   };
+  if (n.tag === "canvas") __canvasElement(n, w);
   n.wrapped = w;
   return w;
+}
+// ---------------------------------------------------------------- HTML canvas
+// The shell records 2D context calls over the protocol; the browser applies
+// them to a real backing store with its own rasteriser, fonts and PNG encoder.
+// `getContext` returns null for webgl/webgl2, which are not implemented.
+function __canvasDim(node, name, fallback) {
+  var raw = __attr(node, name);
+  if (raw == null) return fallback;
+  var value = parseInt(String(raw), 10);
+  return isFinite(value) && value >= 0 ? value : fallback;
+}
+function __canvasSize(node) {
+  return [__canvasDim(node, "width", 300), __canvasDim(node, "height", 150)];
+}
+function __packColor(r, g, b, a) {
+  function clamp(v) { return Math.max(0, Math.min(255, Math.round(Number(v) || 0))); }
+  return (((clamp(a) & 255) << 24) | ((clamp(r) & 255) << 16) | ((clamp(g) & 255) << 8) | (clamp(b) & 255)) >>> 0;
+}
+function __hex8(value) {
+  var s = (Number(value) >>> 0).toString(16);
+  while (s.length < 8) s = "0" + s;
+  return s;
+}
+var __namedColors = {transparent: 0, black: 0xff000000, white: 0xffffffff, red: 0xffff0000, green: 0xff008000, blue: 0xff0000ff, yellow: 0xffffff00, orange: 0xffffa500, purple: 0xff800080, magenta: 0xffff00ff, fuchsia: 0xffff00ff, cyan: 0xff00ffff, aqua: 0xff00ffff, gray: 0xff808080, grey: 0xff808080, silver: 0xffc0c0c0, maroon: 0xff800000, olive: 0xff808000, lime: 0xff00ff00, navy: 0xff000080, teal: 0xff008080};
+function __parseColor(value) {
+  if (value && typeof value === "object" && value.__gradient) return value;
+  var s = String(value == null ? "" : value).trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(__namedColors, s)) return __namedColors[s] >>> 0;
+  if (s.charAt(0) === "#") {
+    var h = s.slice(1);
+    if (/^[0-9a-f]{3}$/.test(h)) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+    if (/^[0-9a-f]{6}$/.test(h)) return (0xff000000 | parseInt(h, 16)) >>> 0;
+    if (/^[0-9a-f]{8}$/.test(h)) return ((parseInt(h.slice(6, 8), 16) << 24) | parseInt(h.slice(0, 6), 16)) >>> 0;
+    return null;
+  }
+  var m = /^rgba?\(([^)]*)\)$/.exec(s);
+  if (!m) return null;
+  var parts = m[1].split(/[,\s\/]+/).filter(function(part) { return part.length > 0; });
+  if (parts.length < 3) return null;
+  function component(text) {
+    if (text.charAt(text.length - 1) === "%") return Number(text.slice(0, -1)) * 2.55;
+    return Number(text);
+  }
+  var r = component(parts[0]), g = component(parts[1]), b = component(parts[2]);
+  var a = parts.length > 3 ? Number(parts[3]) * 255 : 255;
+  if (!isFinite(r) || !isFinite(g) || !isFinite(b) || !isFinite(a)) return null;
+  return __packColor(r, g, b, a);
+}
+function __paintArgs(paint) {
+  if (paint && typeof paint === "object" && paint.__gradient) {
+    var out = ["g", paint.kind];
+    for (var i = 0; i < paint.coords.length; i++) out.push(paint.coords[i]);
+    out.push(paint.stops.length);
+    for (i = 0; i < paint.stops.length; i++) { out.push(paint.stops[i][0]); out.push(__hex8(paint.stops[i][1])); }
+    return out;
+  }
+  return ["s", __hex8(paint)];
+}
+function __canvasEmit(ctx, command) {
+  var line = ["CV", ctx.__id, command];
+  for (var i = 2; i < arguments.length; i++) line.push(String(arguments[i]));
+  __emit.apply(null, line);
+}
+function __gradient(ctx, kind, coords) {
+  return {
+    __gradient: true, kind: kind, coords: coords, stops: [],
+    addColorStop: function(offset, color) {
+      var value = Number(offset), parsed = __parseColor(color);
+      if (!isFinite(value) || parsed == null || (parsed && parsed.__gradient)) return;
+      this.stops.push([Math.max(0, Math.min(1, value)), parsed]);
+      this.stops.sort(function(a, b) { return a[0] - b[0]; });
+      if (ctx.__fill === this) ctx.__emitFill();
+      if (ctx.__stroke === this) ctx.__emitStroke();
+    }
+  };
+}
+function __canvasElement(node, element) {
+  function setDimension(name, value) {
+    var size = Math.max(0, Math.floor(Number(value) || 0));
+    __setAttr(node, name, String(size));
+  }
+  Object.defineProperty(element, "width", {
+    configurable: true,
+    get: function() { return __canvasDim(node, "width", 300); },
+    set: function(value) { setDimension("width", value); }
+  });
+  Object.defineProperty(element, "height", {
+    configurable: true,
+    get: function() { return __canvasDim(node, "height", 150); },
+    set: function(value) { setDimension("height", value); }
+  });
+  element.getContext = function(kind) {
+    if (String(kind).toLowerCase() !== "2d") return null;
+    return __canvas2d(node);
+  };
+}
+function __canvas2d(node) {
+  if (node.ctx2d) return node.ctx2d;
+  var size = __canvasSize(node);
+  __canvasEmit({ __id: node.id }, "open", size[0], size[1]);
+  var st = {fill: 0xff000000, stroke: 0xff000000, lineWidth: 1, alpha: 1, cap: "butt", join: "miter",
+            fontPx: 10, bold: false, mono: false, align: "start", baseline: "alphabetic",
+            matrix: [1, 0, 0, 1, 0, 0]};
+  var stack = [];
+  function num(value) { var v = Number(value); return isFinite(v) ? v : 0; }
+  function mul(a, b) {
+    return [a[0]*b[0]+a[2]*b[1], a[1]*b[0]+a[3]*b[1], a[0]*b[2]+a[2]*b[3], a[1]*b[2]+a[3]*b[3],
+            a[0]*b[4]+a[2]*b[5]+a[4], a[1]*b[4]+a[3]*b[5]+a[5]];
+  }
+  function matrix() { return [st.matrix[0], st.matrix[1], st.matrix[2], st.matrix[3], st.matrix[4], st.matrix[5]]; }
+  // Pixel reads are answered by the browser process. A tainted canvas is refused
+  // there with `C|!<hex message>`; turn that into a DOMException-shaped
+  // SecurityError. There is no client-side copy of the pixels to fall back to.
+  function __canvasReply(command) {
+    var reply = String(__ask("canvas", command));
+    if (reply.charAt(0) === "C" && reply.charAt(2) === "!") {
+      var error = new Error(__unhex(reply.slice(3)));
+      error.name = "SecurityError";
+      throw error;
+    }
+    return reply;
+  }
+  var ctx = {canvas: __wrap(node), __id: node.id, __fill: st.fill, __stroke: st.stroke,
+             createLinearGradient: function(x0, y0, x1, y1) { return __gradient(ctx, "l", [num(x0), num(y0), num(x1), num(y1)]); },
+             createRadialGradient: function(x0, y0, r0, x1, y1, r1) { return __gradient(ctx, "r", [num(x0), num(y0), num(r0), num(x1), num(y1), num(r1)]); },
+             beginPath: function() { __canvasEmit(ctx, "bp"); },
+             moveTo: function(x, y) { __canvasEmit(ctx, "mt", num(x), num(y)); },
+             lineTo: function(x, y) { __canvasEmit(ctx, "lt", num(x), num(y)); },
+             rect: function(x, y, w, h) { __canvasEmit(ctx, "rect", num(x), num(y), num(w), num(h)); },
+             arc: function(x, y, r, start, end, ccw) { __canvasEmit(ctx, "arc", num(x), num(y), num(r), num(start), num(end), ccw ? 1 : 0); },
+             closePath: function() { __canvasEmit(ctx, "cp"); },
+             fill: function() { __canvasEmit(ctx, "fill"); },
+             stroke: function() { __canvasEmit(ctx, "stroke"); },
+             fillRect: function(x, y, w, h) { __canvasEmit(ctx, "frect", num(x), num(y), num(w), num(h)); },
+             strokeRect: function(x, y, w, h) { __canvasEmit(ctx, "srect", num(x), num(y), num(w), num(h)); },
+             clearRect: function(x, y, w, h) { __canvasEmit(ctx, "crect", num(x), num(y), num(w), num(h)); },
+             translate: function(x, y) { st.matrix = mul(st.matrix, [1, 0, 0, 1, num(x), num(y)]); __canvasEmit(ctx, "trans", matrix()[0], matrix()[1], matrix()[2], matrix()[3], matrix()[4], matrix()[5]); },
+             scale: function(x, y) { st.matrix = mul(st.matrix, [num(x), 0, 0, num(y), 0, 0]); __canvasEmit(ctx, "trans", matrix()[0], matrix()[1], matrix()[2], matrix()[3], matrix()[4], matrix()[5]); },
+             rotate: function(angle) { var c = Math.cos(num(angle)), s = Math.sin(num(angle)); st.matrix = mul(st.matrix, [c, s, -s, c, 0, 0]); __canvasEmit(ctx, "trans", matrix()[0], matrix()[1], matrix()[2], matrix()[3], matrix()[4], matrix()[5]); },
+             transform: function(a, b, c, d, e, f) { st.matrix = mul(st.matrix, [num(a), num(b), num(c), num(d), num(e), num(f)]); __canvasEmit(ctx, "trans", matrix()[0], matrix()[1], matrix()[2], matrix()[3], matrix()[4], matrix()[5]); },
+             setTransform: function(a, b, c, d, e, f) { st.matrix = [num(a), num(b), num(c), num(d), num(e), num(f)]; __canvasEmit(ctx, "trans", matrix()[0], matrix()[1], matrix()[2], matrix()[3], matrix()[4], matrix()[5]); },
+             resetTransform: function() { st.matrix = [1, 0, 0, 1, 0, 0]; __canvasEmit(ctx, "trans", 1, 0, 0, 1, 0, 0); },
+             save: function() { stack.push({fill: st.fill, stroke: st.stroke, lineWidth: st.lineWidth, alpha: st.alpha, cap: st.cap, join: st.join, fontPx: st.fontPx, bold: st.bold, mono: st.mono, align: st.align, baseline: st.baseline, matrix: st.matrix.slice()}); __canvasEmit(ctx, "save"); },
+             restore: function() { if (!stack.length) return; var saved = stack.pop(); for (var key in saved) st[key] = saved[key]; __canvasEmit(ctx, "restore"); },
+             fillText: function(text, x, y) { __canvasEmit(ctx, "text", __hex(String(text)), num(x), num(y)); },
+             strokeText: function(text, x, y) { __canvasEmit(ctx, "stext", __hex(String(text)), num(x), num(y)); },
+             measureText: function(text) {
+               var reply = __canvasReply(ctx.__id + "|measure|" + __hex(String(text)));
+               return {width: Number(reply.slice(2)) || 0};
+             },
+             drawImage: function(image) {
+               var raw = image && image.__raw;
+               // Image elements and canvases are both valid sources. The browser
+               // decides cleanliness from the source's recorded provenance and
+               // propagates a tainted canvas's taint onward.
+               if (!raw || (raw.tag !== "img" && raw.tag !== "canvas")) throw new TypeError("drawImage needs an image or canvas element");
+               var a = arguments, sx = -1, sy = -1, sw = -1, sh = -1, dx, dy, dw = -1, dh = -1;
+               if (a.length === 3) { dx = num(a[1]); dy = num(a[2]); }
+               else if (a.length === 5) { dx = num(a[1]); dy = num(a[2]); dw = num(a[3]); dh = num(a[4]); }
+               else if (a.length >= 9) { sx = num(a[1]); sy = num(a[2]); sw = num(a[3]); sh = num(a[4]); dx = num(a[5]); dy = num(a[6]); dw = num(a[7]); dh = num(a[8]); }
+               else return;
+               __canvasEmit(ctx, "di", raw.id, sx, sy, sw, sh, dx, dy, dw, dh);
+             },
+             createImageData: function(width, height) {
+               var w = Math.max(0, Math.floor(num(width))), h = Math.max(0, Math.floor(num(height)));
+               return {width: w, height: h, data: new Uint8ClampedArray(w * h * 4)};
+             },
+             getImageData: function(x, y, width, height) {
+               var sx = Math.floor(num(x)), sy = Math.floor(num(y));
+               var w = Math.max(0, Math.floor(num(width))), h = Math.max(0, Math.floor(num(height)));
+               var data = new Uint8ClampedArray(w * h * 4);
+               for (var row = 0; row < h; row++) {
+                 var reply = __canvasReply(ctx.__id + "|row|" + sx + "|" + (sy + row) + "|" + w);
+                 var hex = reply.charAt(0) === "C" ? reply.slice(2) : "";
+                 for (var i = 0; i < w * 4; i++) data[row * w * 4 + i] = parseInt(hex.substr(i * 2, 2), 16) || 0;
+               }
+               return {width: w, height: h, data: data};
+             },
+             putImageData: function(image, dx, dy) {
+               if (!image || !image.data) return;
+               var w = Math.floor(num(image.width)), h = Math.floor(num(image.height));
+               for (var row = 0; row < h; row++) {
+                 var hex = "";
+                 for (var i = 0; i < w * 4; i++) { var v = image.data[row * w * 4 + i] & 255; hex += (v < 16 ? "0" : "") + v.toString(16); }
+                 __canvasEmit(ctx, "pr", Math.floor(num(dx)), Math.floor(num(dy)) + row, w, hex);
+               }
+             },
+             toDataURL: function(type) {
+               var size = Number(__canvasReply(ctx.__id + "|pngsize").slice(2)) || 0;
+               var bytes = "";
+               for (var offset = 0; offset < size; offset += 2048) {
+                 var reply = __canvasReply(ctx.__id + "|pngchunk|" + offset);
+                 var hex = reply.charAt(0) === "C" ? reply.slice(2) : "";
+                 for (var i = 0; i + 1 < hex.length; i += 2) bytes += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
+               }
+               return "data:" + (type || "image/png") + ";base64," + __base64(bytes);
+             }
+  };
+  ctx.__emitFill = function() { var paint = __paintArgs(st.fill); __canvasEmit.apply(null, [ctx, "fs"].concat(paint)); ctx.__fill = st.fill; };
+  ctx.__emitStroke = function() { var paint = __paintArgs(st.stroke); __canvasEmit.apply(null, [ctx, "ss"].concat(paint)); ctx.__stroke = st.stroke; };
+  ctx.__reset = function() {
+    st.fill = 0xff000000; st.stroke = 0xff000000; st.lineWidth = 1; st.alpha = 1;
+    st.cap = "butt"; st.join = "miter"; st.fontPx = 10; st.bold = false; st.mono = false;
+    st.align = "start"; st.baseline = "alphabetic"; st.matrix = [1, 0, 0, 1, 0, 0]; stack = [];
+    ctx.__emitFill(); ctx.__emitStroke();
+    __canvasEmit(ctx, "lw", 1); __canvasEmit(ctx, "alpha", 1); __canvasEmit(ctx, "cap", "butt"); __canvasEmit(ctx, "join", "miter");
+    __canvasEmit(ctx, "font", 10, 0, 0); __canvasEmit(ctx, "ta", "left"); __canvasEmit(ctx, "tb", "alphabetic"); __canvasEmit(ctx, "trans", 1, 0, 0, 1, 0, 0);
+  };
+  Object.defineProperty(ctx, "fillStyle", {configurable: true,
+    get: function() { return st.fill && st.fill.__gradient ? st.fill : "#" + __hex8(st.fill).slice(2); },
+    set: function(value) { var parsed = __parseColor(value); if (parsed == null) return; st.fill = parsed; ctx.__emitFill(); }});
+  Object.defineProperty(ctx, "strokeStyle", {configurable: true,
+    get: function() { return st.stroke && st.stroke.__gradient ? st.stroke : "#" + __hex8(st.stroke).slice(2); },
+    set: function(value) { var parsed = __parseColor(value); if (parsed == null) return; st.stroke = parsed; ctx.__emitStroke(); }});
+  Object.defineProperty(ctx, "lineWidth", {configurable: true,
+    get: function() { return st.lineWidth; },
+    set: function(value) { var v = num(value); if (!(v > 0)) return; st.lineWidth = v; __canvasEmit(ctx, "lw", v); }});
+  Object.defineProperty(ctx, "globalAlpha", {configurable: true,
+    get: function() { return st.alpha; },
+    set: function(value) { var v = num(value); if (v < 0 || v > 1) return; st.alpha = v; __canvasEmit(ctx, "alpha", v); }});
+  Object.defineProperty(ctx, "lineCap", {configurable: true,
+    get: function() { return st.cap; },
+    set: function(value) { var v = String(value); if (["butt", "round", "square"].indexOf(v) < 0) return; st.cap = v; __canvasEmit(ctx, "cap", v); }});
+  Object.defineProperty(ctx, "lineJoin", {configurable: true,
+    get: function() { return st.join; },
+    set: function(value) { var v = String(value); if (["miter", "round", "bevel"].indexOf(v) < 0) return; st.join = v; __canvasEmit(ctx, "join", v); }});
+  Object.defineProperty(ctx, "font", {configurable: true,
+    get: function() { return (st.bold ? "bold " : "") + st.fontPx + "px " + (st.mono ? "monospace" : "sans-serif"); },
+    set: function(value) { var s = String(value); var m = /(\d+(?:\.\d+)?)\s*px/.exec(s); if (!m) return; st.fontPx = Math.max(1, Math.round(Number(m[1]))); st.bold = /bold/i.test(s); st.mono = /mono/i.test(s); __canvasEmit(ctx, "font", st.fontPx, st.bold ? 1 : 0, st.mono ? 1 : 0); }});
+  Object.defineProperty(ctx, "textAlign", {configurable: true,
+    get: function() { return st.align; },
+    set: function(value) { var v = String(value); if (["start", "end", "left", "right", "center"].indexOf(v) < 0) return; st.align = v; __canvasEmit(ctx, "ta", v); }});
+  Object.defineProperty(ctx, "textBaseline", {configurable: true,
+    get: function() { return st.baseline; },
+    set: function(value) { var v = String(value); if (["alphabetic", "top", "middle", "bottom"].indexOf(v) < 0) return; st.baseline = v; __canvasEmit(ctx, "tb", v); }});
+  node.ctx2d = ctx;
+  return ctx;
+}
+function __base64(binary) {
+  var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var out = "";
+  for (var i = 0; i < binary.length; i += 3) {
+    var a = binary.charCodeAt(i) || 0, b = binary.charCodeAt(i + 1) || 0, c = binary.charCodeAt(i + 2) || 0;
+    out += chars.charAt(a >> 2);
+    out += chars.charAt(((a & 3) << 4) | (b >> 4));
+    out += i + 1 < binary.length ? chars.charAt(((b & 15) << 2) | (c >> 6)) : "=";
+    out += i + 2 < binary.length ? chars.charAt(c & 63) : "=";
+  }
+  return out;
 }
 var __listeners = Object.create(null);
 var __timers = [];
@@ -865,7 +1138,14 @@ function __ask(kind, arg) {
     var line = readline();
     if (line === null) return "";
     var trimmed = String(line).trim();
-    if (trimmed.charAt(0) === "R" || trimmed.charAt(0) === "V" || trimmed.charAt(0) === "S" || trimmed.charAt(0) === "G" || trimmed.charAt(0) === "O" || trimmed.charAt(0) === "K" || trimmed.charAt(0) === "U") return trimmed;
+    var first = trimmed.charAt(0);
+    // A fetch chunk is C|<request id>|<hex>. Canvas query replies also start
+    // with C, but are C|<value> and have no second separator. Treating every C
+    // line as a query reply made a chunk arriving during a module resolve look
+    // like a failed resolve, which failed an otherwise healthy module graph.
+    if (first === "C") {
+      if (kind === "canvas" && trimmed.split("|").length === 2) return trimmed;
+    } else if (first === "R" || first === "V" || first === "S" || first === "G" || first === "O" || first === "K" || first === "U") return trimmed;
     if (trimmed) __pendingLines.push(line);
   }
 }
@@ -1334,6 +1614,7 @@ function fetch(input, init) {
   init = init || {};
   var method = String(init.method || "GET").toUpperCase();
   var url = String(input == null ? "" : input);
+  var credentials = (init.credentials === "omit" || init.credentials === "include") ? init.credentials : "same-origin";
   var signal = init.signal;
   var id = String(__fetchNext++);
   var entry = {id: id, kind: "f", status: 0, headerText: "", url: url, redirected: false, error: null, ended: false, aborted: false, settled: false, queue: [], chunks: [], waiters: [], bodyWaiters: []};
@@ -1351,7 +1632,7 @@ function fetch(input, init) {
   if (signal && typeof signal.addEventListener === "function") signal.addEventListener("abort", abort);
   __fetches[id] = entry;
   var body = init.body == null ? "" : (typeof init.body === "string" ? init.body : __hexBytes(new Uint8Array(init.body)));
-  __emit("FETCH", id, "f", __hex(method), __hex(url), __hex(__fetchHeaders(init.headers)), typeof init.body === "string" ? __hex(body) : body);
+  __emit("FETCH", id, "f", __hex(method), __hex(url), __hex(__fetchHeaders(init.headers)), typeof init.body === "string" ? __hex(body) : body, credentials);
   return promise;
 }
 function __failFetch(entry, error) {
@@ -1407,6 +1688,7 @@ function XMLHttpRequest() {
   var self = this;
   self.readyState = 0; self.status = 0; self.statusText = ""; self.responseText = ""; self.response = "";
   self.responseType = ""; self.onload = null; self.onerror = null; self.onprogress = null; self.onreadystatechange = null;
+  self.withCredentials = false;
   self.__headers = []; self.__listeners = Object.create(null); self.__entry = null;
   self.open = function(method, url) { self.__method = String(method || "GET").toUpperCase(); self.__url = String(url); self.readyState = 1; __xhrFire(self, "readystatechange"); };
   self.setRequestHeader = function(name, value) { self.__headers.push([String(name), String(value)]); };
@@ -1418,7 +1700,7 @@ function XMLHttpRequest() {
     self.__entry = entry;
     __fetches[id] = entry;
     var payload = body == null ? "" : (typeof body === "string" ? __hex(body) : __hexBytes(new Uint8Array(body)));
-    __emit("FETCH", id, "x", __hex(self.__method), __hex(self.__url), __hex(lines.join("\n")), payload);
+    __emit("FETCH", id, "x", __hex(self.__method), __hex(self.__url), __hex(lines.join("\n")), payload, self.withCredentials ? "include" : "same-origin");
   };
   self.abort = function() {
     if (self.__entry) { __emit("AB", self.__entry.id); __xhrError(self.__entry, __abortError()); }
@@ -1627,14 +1909,42 @@ function __error(e, where) {
 pub enum Op {
     Log(String),
     Error(String),
-    Create { id: String, tag: String, text: String },
-    Append { parent: String, child: String },
-    Insert { parent: String, reference: String, child: String },
-    Text { id: String, text: String },
-    Attr { id: String, name: String, value: String },
-    Style { id: String, name: String, value: String },
-    Class { id: String, action: String, name: String },
-    Remove { id: String },
+    Create {
+        id: String,
+        tag: String,
+        text: String,
+    },
+    Append {
+        parent: String,
+        child: String,
+    },
+    Insert {
+        parent: String,
+        reference: String,
+        child: String,
+    },
+    Text {
+        id: String,
+        text: String,
+    },
+    Attr {
+        id: String,
+        name: String,
+        value: String,
+    },
+    Style {
+        id: String,
+        name: String,
+        value: String,
+    },
+    Class {
+        id: String,
+        action: String,
+        name: String,
+    },
+    Remove {
+        id: String,
+    },
     /// The startup scripts and load events finished; the shell is now waiting
     /// for browser-dispatched input and timer ticks.
     Ready,
@@ -1647,14 +1957,43 @@ pub enum Op {
     QueryScroll(i32),
     /// Web Storage is host-owned so quotas and persistence are real, not
     /// per-shell state that disappears with the document.
-    QueryStorage { kind: String, op: String, key: String, value: String },
+    QueryStorage {
+        kind: String,
+        op: String,
+        key: String,
+        value: String,
+    },
     QueryCookie,
     SetCookie(String),
     /// Resolves a module specifier against the importing module's URL. The
     /// browser owns URL parsing so the driver does not duplicate it.
-    QueryResolve { base: String, spec: String },
-    /// A script-originated fetch/XHR. `kind` is `f` or `x`.
-    Fetch { id: String, kind: String, method: String, url: String, headers: String, body: Vec<u8> },
+    QueryResolve {
+        base: String,
+        spec: String,
+    },
+    /// One canvas 2D context call. `args` are protocol strings; text is hex.
+    Canvas {
+        id: String,
+        command: String,
+        args: Vec<String>,
+    },
+    /// A synchronous canvas query (measurement, pixel rows, PNG bytes).
+    QueryCanvas {
+        id: String,
+        command: String,
+        args: Vec<String>,
+    },
+    /// A script-originated fetch/XHR. `kind` is `f` or `x`, and `credentials`
+    /// is the normalized Fetch `RequestCredentials` mode.
+    Fetch {
+        id: String,
+        kind: String,
+        method: String,
+        url: String,
+        headers: String,
+        body: Vec<u8>,
+        credentials: String,
+    },
     Abort(String),
     /// Toggles whether the browser must keep presenting frames for rAF.
     Raf(bool),
@@ -1706,11 +2045,21 @@ pub fn parse(line: &str) -> Option<Op> {
             url: unhex(parts.next().unwrap_or("")),
             headers: unhex(parts.next().unwrap_or("")),
             body: unhex_bytes(parts.next().unwrap_or("")),
+            credentials: arg(&mut parts),
         },
         "AB" => Op::Abort(arg(&mut parts)),
         "RAF" => Op::Raf(parts.next() == Some("1")),
+        "CV" => Op::Canvas {
+            id: arg(&mut parts),
+            command: arg(&mut parts),
+            // A canvas command takes a handful of numbers; cap the tail so a
+            // hostile line cannot amplify one wire line into thousands of
+            // separate String allocations.
+            args: parts.take(16).map(String::from).collect(),
+        },
         "Q" => match parts.next().unwrap_or("") {
             "rect" => Op::QueryRect(arg(&mut parts)),
+            "canvas" => Op::QueryCanvas { id: arg(&mut parts), command: arg(&mut parts), args: parts.take(16).map(String::from).collect() },
             "viewport" => Op::QueryViewport,
             "scroll" => Op::QueryScroll(parts.next().and_then(|value| value.parse().ok()).unwrap_or(0)),
             "storage" => Op::QueryStorage {
@@ -1720,12 +2069,13 @@ pub fn parse(line: &str) -> Option<Op> {
                 value: unhex(parts.next().unwrap_or("")),
             },
             "cookie" => {
-                if parts.next() == Some("set") { Op::SetCookie(unhex(parts.next().unwrap_or(""))) } else { Op::QueryCookie }
-            },
-            "resolve" => Op::QueryResolve {
-                base: unhex(parts.next().unwrap_or("")),
-                spec: unhex(parts.next().unwrap_or("")),
-            },
+                if parts.next() == Some("set") {
+                    Op::SetCookie(unhex(parts.next().unwrap_or("")))
+                } else {
+                    Op::QueryCookie
+                }
+            }
+            "resolve" => Op::QueryResolve { base: unhex(parts.next().unwrap_or("")), spec: unhex(parts.next().unwrap_or("")) },
             _ => return None,
         },
         "DONE" => Op::Done,
@@ -1757,7 +2107,8 @@ impl Session {
     pub fn start(source: &str) -> Result<Session, String> {
         crate::log::info!("browser", "js helper read start path={HELPER_PATH}");
         let started = crate::time::uptime_ms();
-        let info = tiger_rt::stat(HELPER_PATH).map_err(|error| format!("SpiderMonkey helper is not installed at {HELPER_PATH}: {error:?}"))?;
+        let info =
+            tiger_rt::stat(HELPER_PATH).map_err(|error| format!("SpiderMonkey helper is not installed at {HELPER_PATH}: {error:?}"))?;
         crate::log::info!("browser", "js helper stat size={} allocating", info.size);
         let mut bytes = alloc::vec![0u8; info.size as usize];
         crate::log::info!("browser", "js helper buffer allocated in {} ms; reading", crate::time::uptime_ms().saturating_sub(started));
@@ -1766,7 +2117,12 @@ impl Session {
             return Err(String::from("SpiderMonkey helper read overflow"));
         }
         bytes.truncate(read);
-        crate::log::info!("browser", "js helper read {} bytes in {} ms; hashing", bytes.len(), crate::time::uptime_ms().saturating_sub(started));
+        crate::log::info!(
+            "browser",
+            "js helper read {} bytes in {} ms; hashing",
+            bytes.len(),
+            crate::time::uptime_ms().saturating_sub(started)
+        );
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
         crate::log::info!("browser", "js helper hash done in {} ms", crate::time::uptime_ms().saturating_sub(started));
         if digest != HELPER_SHA256 {
@@ -1776,11 +2132,19 @@ impl Session {
         crate::fs::with(|fs| fs.write_file(DRIVER_PATH, source.as_bytes()))
             .map_err(|error| format!("cannot write the JavaScript driver: {error}"))?;
         crate::log::info!("browser", "js driver written {} bytes; spawning helper", source.len());
+        crate::log::info!("browser", "js sandbox root={} (no network, clipboard, window or spawn authority)", CONTENT_ROOT);
         let stage = tiger_util::exec::Stage {
             path: String::from(HELPER_PATH),
             args: alloc::vec![String::from(HELPER_PATH), String::from(DRIVER_PATH)],
         };
-        let job = crate::process::start_job(&[stage], "/home/tiger", None, &[])?;
+        // The driver is page-controlled source. The shell that parses and runs
+        // it is a content process: the kernel confines it to the helper's
+        // directory, gives it no capabilities and refuses raw sockets, DNS,
+        // clipboard, windows and child processes. The browser keeps only the
+        // two pipes it explicitly maps in, so DOM mutations must cross the
+        // validated protocol boundary rather than shared memory or ambient
+        // authority.
+        let job = crate::process::start_job_sandboxed(&[stage], CONTENT_ROOT, None, &[], CONTENT_ROOT)?;
         Ok(Session { job, buffer: String::new(), started_ms: crate::time::uptime_ms(), ready: false, exited: false })
     }
 
@@ -1825,7 +2189,21 @@ impl Session {
             self.buffer.push_str(&String::from_utf8_lossy(&bytes));
         }
         let mut ops = Vec::new();
+        if self.buffer.len() > MAX_BUFFER_BYTES {
+            self.exited = true;
+            self.job.kill();
+            ops.push(Op::Error(format!("JavaScript protocol buffer exceeded {MAX_BUFFER_BYTES} bytes; the content process was killed")));
+            self.buffer.clear();
+            return (ops, true);
+        }
         while let Some(at) = self.buffer.find('\n') {
+            if at > MAX_LINE_BYTES {
+                self.exited = true;
+                self.job.kill();
+                ops.push(Op::Error(format!("JavaScript protocol line exceeded {MAX_LINE_BYTES} bytes; the content process was killed")));
+                self.buffer.clear();
+                return (ops, true);
+            }
             let line: String = self.buffer.drain(..=at).collect();
             if let Some(op) = parse(line.trim_end_matches(['\r', '\n'])) {
                 if op == Op::Ready {
@@ -1901,11 +2279,31 @@ mod tests {
                 url: String::from("http://x"),
                 headers: String::new(),
                 body: Vec::new(),
+                credentials: String::new(),
+            })
+        );
+        // The credentials mode is the last field, so a driver that predates it
+        // reads as an empty (same-origin) mode instead of shifting the body.
+        assert_eq!(
+            parse("__TB|FETCH|4|x|504f5354|687474703a2f2f78|||include"),
+            Some(Op::Fetch {
+                id: String::from("4"),
+                kind: String::from("x"),
+                method: String::from("POST"),
+                url: String::from("http://x"),
+                headers: String::new(),
+                body: Vec::new(),
+                credentials: String::from("include"),
             })
         );
         assert_eq!(
             parse("__TB|Q|storage|local|set|6b|76"),
-            Some(Op::QueryStorage { kind: String::from("local"), op: String::from("set"), key: String::from("k"), value: String::from("v") })
+            Some(Op::QueryStorage {
+                kind: String::from("local"),
+                op: String::from("set"),
+                key: String::from("k"),
+                value: String::from("v")
+            })
         );
         assert_eq!(parse("__TB|Q|cookie|"), Some(Op::QueryCookie));
         assert_eq!(parse("__TB|Q|cookie|set|613d62"), Some(Op::SetCookie(String::from("a=b"))));
@@ -1935,6 +2333,20 @@ mod tests {
     }
 
     #[test]
+    fn driver_does_not_consume_fetch_chunks_as_query_replies() {
+        let doc = super::super::html::parse("<body><script>var x=1</script></body>");
+        let (scripts, _) = collect(&doc, &Url::parse("http://example.com/").expect("url"));
+        let source = driver(&doc, &scripts, "http://example.com/").expect("driver");
+        // Fetch chunks are C|<request id>|<hex>; canvas replies are C|<value>.
+        // A module resolve must never treat the former as its U reply.
+        assert!(
+            source.contains("if (kind === \"canvas\" && trimmed.split(\"|\").length === 2) return trimmed;"),
+            "query replies must be kind-aware"
+        );
+        assert!(source.contains("if (trimmed) __pendingLines.push(line);"), "unrelated fetch lines must be replayed");
+    }
+
+    #[test]
     fn driver_exposes_events_timers_and_defers_scripts() {
         let doc = super::super::html::parse(
             "<body><div id=x></div><script>var early=1</script><script src=/defer.js defer></script><script src=/async.js async></script></body>",
@@ -1957,5 +2369,33 @@ mod tests {
         assert!(source.contains("localStorage"));
         assert!(source.contains("AbortController"));
         assert!(source.contains("__fetchChunk"));
+    }
+
+    /// The helper is untrusted code. Its protocol parser must accept arbitrary
+    /// bytes without panicking, and the line/buffer limits that `drain` enforces
+    /// are part of the boundary rather than advisory constants.
+    #[test]
+    fn protocol_parser_survives_hostile_lines() {
+        const ALPHABET: &[u8] = b"__TB|ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789|;:/\\\"'%.-_";
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..20_000 {
+            let len = (next() % 600) as usize;
+            let mut line = String::with_capacity(len);
+            for _ in 0..len {
+                line.push(ALPHABET[(next() as usize) % ALPHABET.len()] as char);
+            }
+            let _ = parse(&line);
+        }
+        // One over-long field is still bounded by the input the caller supplied;
+        // `drain` refuses to accumulate more than `MAX_LINE_BYTES` before this.
+        let huge = format!("__TB|LOG|{}", "61".repeat(MAX_LINE_BYTES));
+        let _ = parse(&huge);
+        assert!(MAX_LINE_BYTES <= MAX_BUFFER_BYTES);
     }
 }

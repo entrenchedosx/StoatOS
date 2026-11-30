@@ -6,7 +6,7 @@
 
 use crate::{
     arch::{gdt, idt::TrapFrame},
-    memory::user::{AddressSpace, FaultOutcome, Prot, STACK_TOP},
+    memory::user::{AddressSpace, FaultOutcome, Prot, TLS_PAGES},
     sync::{Once, SpinLock},
     time,
 };
@@ -53,13 +53,8 @@ const MAX_TASKS: usize = 512;
 const MAX_PROCESSES: usize = 128;
 const MAX_THREADS_PER_PROCESS: usize = 64;
 const MAX_IO: usize = 64 * 1024;
-/// Thread-local storage slots live just below the thread-stack window, far
-/// above the mmap arena and below the main stack.
-const TLS_WINDOW: u64 = 0x0000_7e00_0000_0000;
-const TLS_STRIDE: u64 = 0x1_0000;
-const TLS_PAGES: u64 = 4;
-const THREAD_STACK_TOP: u64 = 0x0000_7ff0_0000_0000;
-const THREAD_STACK_STRIDE: u64 = 0x2_0000;
+/// Thread stacks are 16 pages each; the window and stride live with the rest
+/// of the per-process layout so all four randomized regions stay in one place.
 const THREAD_STACK_PAGES: u64 = 16;
 const EPERM: i64 = -1;
 const EACCES: i64 = -13;
@@ -130,7 +125,7 @@ fn setup_tls(space: &mut AddressSpace, template: Option<&TlsTemplate>, slot: usi
     if slot >= MAX_THREADS_PER_PROCESS {
         return Err("thread slot exhausted");
     }
-    let base = TLS_WINDOW + slot as u64 * TLS_STRIDE;
+    let base = space.layout().tls_base(slot);
     let (memory_size, align) = template.map_or((0, 16), |tls| (tls.memory_size, tls.align.max(16)));
     if memory_size > TLS_PAGES * 4096 - 64 {
         return Err("TLS image too large");
@@ -774,12 +769,21 @@ impl Scheduler {
                     return Err(ENOEXEC);
                 }
             }
+            // Full RELRO: the relocations are written first, then the range the
+            // image nominated becomes read-only for the rest of its life. A
+            // dynamic executable is skipped: its interpreter owns binding and
+            // must apply its own relocation and RELRO policy.
+            if let Some((start, pages)) = elf.relro {
+                let at = bias.checked_add(start).ok_or(ENOEXEC)?;
+                space.protect_static(at, pages, Prot { read: true, write: false, execute: false }).map_err(|_| ENOEXEC)?;
+            }
         }
         // The main stack (64 KiB unless the image asks for another size with
         // PT_GNU_STACK) has unmapped pages above and below it. The arguments
         // and environment sit at its top in the System V layout.
         let stack_bytes = elf.stack_bytes.unwrap_or(tiger_protocol::abi::DEFAULT_STACK_BYTES);
-        space.map(STACK_TOP - stack_bytes, stack_bytes / 4096, true, false).map_err(|_| ENOMEM)?;
+        let stack_top = space.layout().stack_top();
+        space.map(stack_top - stack_bytes, stack_bytes / 4096, true, false).map_err(|_| ENOMEM)?;
         let arguments: Vec<&[u8]> = argv.iter().map(Vec::as_slice).collect();
         let environment: Vec<&[u8]> = env.iter().map(Vec::as_slice).collect();
         // AT_PHDR is omitted when no LOAD segment maps the header table (see
@@ -806,7 +810,7 @@ impl Scheduler {
             auxv.push((tiger_fd::stack::AT_TIGER_LINKER, 0));
         }
         let initial =
-            tiger_fd::stack::build_with_auxv(STACK_TOP, &arguments, &environment, (stack_bytes / 2) as usize, &auxv).map_err(|_| E2BIG)?;
+            tiger_fd::stack::build_with_auxv(stack_top, &arguments, &environment, (stack_bytes / 2) as usize, &auxv).map_err(|_| E2BIG)?;
         space.copy_out(initial.rsp, &initial.bytes).map_err(|_| -14i64)?;
         let stacked = time::tsc_now();
         let tls_template = elf.tls.map(|tls| TlsTemplate { data: tls.data.to_vec(), memory_size: tls.memory_size, align: tls.align });
@@ -1899,7 +1903,7 @@ impl Scheduler {
         if !t.space.as_ref().is_some_and(|space| space.is_executable(entry)) {
             return Err(-13);
         }
-        let stack_end = THREAD_STACK_TOP - slot as u64 * THREAD_STACK_STRIDE;
+        let stack_end = t.space.as_ref().ok_or(-14i64)?.layout().thread_stack_end(slot);
         let stack_base = stack_end - THREAD_STACK_PAGES * 4096;
         let template = t.tls_template.clone();
         let tid = self.next_tid;
@@ -2136,7 +2140,16 @@ pub fn spawn_path(path: &str) -> Result<u64, &'static str> {
 /// never changes the CPU placement: the child is pinned to CPU 0 like every
 /// other ordinary process.
 pub fn spawn_argv(path: &str, argv: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: &str) -> Result<u64, &'static str> {
-        let mut options = SpawnOptions { argv, env, cwd: cwd.to_string(), interp: None, fds: Vec::new(), console_defaults: true, unpinned: false, trace: false };
+    let mut options = SpawnOptions {
+        argv,
+        env,
+        cwd: cwd.to_string(),
+        interp: None,
+        fds: Vec::new(),
+        console_defaults: true,
+        unpinned: false,
+        trace: false,
+    };
     let program = resolve_program(path, &options.argv).map_err(loader_text)?;
     if let Some(argv) = program.argv {
         options.argv = argv;
@@ -2181,6 +2194,11 @@ pub const TIGER_CODE_PACKAGE: &str = "tigercode";
 pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &'static str> {
     let name = kind.executable();
     let path = format!("/bin/{name}.elf");
+    let launch_arg = match kind {
+        crate::apps::AppKind::Sheet => Some(format!("sheet:{}", arg.unwrap_or(""))),
+        crate::apps::AppKind::PdfViewer => Some(format!("pdf:{}", arg.unwrap_or(""))),
+        _ => arg.map(str::to_string),
+    };
     let mut options = SpawnOptions::plain(&path);
     let program = match resolve_program(&path, &options.argv) {
         Ok(program) => program,
@@ -2203,7 +2221,7 @@ pub fn spawn_app(kind: crate::apps::AppKind, arg: Option<&str>) -> Result<u64, &
     let kind_id = kind as u32;
     let pid = s.spawn(name, &program.image, interp.as_deref(), 0, Some((kind_id, tiger_protocol::caps::for_app(kind_id))), options)?;
     let task = s.tasks.iter_mut().find(|t| t.leader && t.pid == pid).unwrap();
-    task.launch_arg = arg.unwrap_or("").to_string();
+    task.launch_arg = launch_arg.unwrap_or_default();
     crate::log::info!("gui", "launched {name} as isolated pid={pid} arg={}", task.launch_arg);
     Ok(pid)
 }
@@ -2518,6 +2536,33 @@ fn user_bytes(s: &Scheduler, addr: u64, len: u64) -> Result<Vec<u8>, i64> {
     Ok(bytes)
 }
 
+/// Launch arguments are usually paths, but Files uses the reserved
+/// `archive:` scheme to ask another Files process for the archive view. Treat
+/// that scheme's payload as a path (so relative and `..` forms are resolved
+/// here), while leaving the scheme marker intact for the client. Without this
+/// distinction `user_path` would resolve `archive:...` as a relative filename
+/// and prepend the process working directory.
+fn user_launch_arg(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
+    if len == 0 || len > 768 {
+        return Err(-22);
+    }
+    let bytes = user_bytes(s, ptr, len)?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
+    let Some(raw_path) = text.strip_prefix("archive:") else {
+        return user_path(s, ptr, len);
+    };
+    let cwd = s.leader_index(s.current()).map_or(DEFAULT_CWD, |leader| s.tasks[leader].cwd.as_str());
+    let path = tiger_vfs::path::normalize(cwd, raw_path).map_err(|_| -22)?;
+    if let Some(policy) = current_sandbox(s)
+        && !policy.permits_read(&path)
+    {
+        return Err(EACCES);
+    }
+    let mut argument = String::from("archive:");
+    argument.push_str(&path);
+    Ok(argument)
+}
+
 fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     if len == 0 || len > 255 {
         return Err(-22);
@@ -2532,7 +2577,13 @@ fn user_path(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
     // read-only information allowlist). The check uses the normalised path, so
     // a `..` component cannot reach outside the root.
     match current_sandbox(s) {
-        Some(policy) if !policy.permits_read(&path) => Err(EACCES),
+        Some(policy) if !policy.permits_read(&path) => {
+            if policy.note_denial() {
+                let pid = s.leader_index(s.current()).and_then(|index| s.tasks.get(index)).map_or(0, |task| task.pid);
+                crate::log::warn!("sandbox", "pid={pid} denied read path={path}");
+            }
+            Err(EACCES)
+        }
         _ => Ok(path),
     }
 }
@@ -3245,6 +3296,14 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                 if matches!(frame.rax, 21 | 22) && s.tasks[leader].sandbox.as_ref().is_some_and(|policy| !policy.may_use_clipboard) {
                     return Err(-13); // EACCES
                 }
+                // Window creation is UI authority, not a consequence of being a
+                // Ring 3 process. The policy bit was previously reported but
+                // never consulted, so a restricted content process could still
+                // take focus and a compositor slot. Check it at the only entry
+                // point that creates a surface.
+                if frame.rax == 16 && s.tasks[leader].sandbox.as_ref().is_some_and(|policy| !policy.may_use_window) {
+                    return Err(-13); // EACCES
+                }
                 let pid = s.tasks[leader].pid;
                 let mut new_identity = None;
                 if frame.rax == 16 {
@@ -3254,11 +3313,11 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
                     let mut header = [0u8; 12];
                     s.tasks[leader].space.as_ref().unwrap().copy_in(a, &mut header).map_err(|_| -14i64)?;
                     let kind = u32::from_le_bytes(header[8..12].try_into().unwrap());
-                    // Identity 11 is the stable ordinary Ring 3 client. It is
-                    // deliberately absent from ALL (no launcher entry), so it
-                    // needs its own bound check here.
-                    let external = kind == tiger_protocol::app_kind::EXTERNAL;
-                    if (!external && kind as usize >= crate::apps::AppKind::ALL.len())
+                    // The launcher list is not the complete identity table:
+                    // arbitrary clients (11) and the Image Viewer (12) are
+                    // deliberately absent from ALL. Resolve them before
+                    // deciding whether the requested identity is real.
+                    if crate::apps::AppKind::from_client_kind(kind).is_none()
                         || s.tasks[leader].app_kind.is_some_and(|identity| identity != kind)
                     {
                         return Err(-13);
@@ -3441,8 +3500,8 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             }
             30 => {
                 require(&s, caps::LAUNCH)?;
-                let kind = crate::apps::AppKind::ALL.get(a as usize).copied().ok_or(-22i64)?;
-                let arg = if c == 0 { None } else { Some(user_path(&s, b, c)?) };
+                let kind = crate::apps::AppKind::from_client_kind(a as u32).ok_or(-22i64)?;
+                let arg = if c == 0 { None } else { Some(user_launch_arg(&s, b, c)?) };
                 shell_request(crate::apps::Request::Open { kind, arg })
             }
             31 => user_output(&s, a, b, s.tasks[leader].launch_arg.as_bytes()),
@@ -3648,6 +3707,25 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             _ => Err(-38),
         }
     })();
+    // Only a successful mapping operation may publish a single-page TLB
+    // invalidation address. The barrier below runs after the scheduler lock is
+    // dropped, so it must not trust a user-supplied `rdi` for a call that
+    // failed validation: `invlpg` on a non-canonical address is a no-op on
+    // Intel but is not guaranteed to be harmless on every x86 implementation,
+    // and even a no-op costs an unnecessary broadcast. Hints that do not alter
+    // a mapping (`MADV_NORMAL` and friends) must not start a shootdown either.
+    let mapping_changed = match number {
+        // A failed mremap can have moved leaves before it rolls them back. The
+        // rollback is a second PTE change, so the full barrier is still needed
+        // even though the call returns an error.
+        43..=45 | 123 => true,
+        // These three are rejected before any leaf changes, so a failed call
+        // must not publish its raw user address or start a shootdown.
+        90 | 91 | 92 => result.is_ok(),
+        // Pure advice changes no mapping; only DONTNEED discards leaves.
+        111 => result.is_ok() && frame.rdx == tiger_protocol::abi::advice::MADV_DONTNEED,
+        _ => true,
+    };
     if result == Err(DEFERRED) {
         // The call went to the filesystem worker; this process sleeps until it answers.
         reschedule = true;
@@ -3687,7 +3765,8 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     // publisher waits with interrupts disabled. These calls change live user
     // mappings and return directly without rescheduling; the barrier below
     // therefore completes before the syscall returns to Ring 3.
-    let barrier = !reschedule && crate::arch::smp::online_count() > 1 && matches!(number, 15 | 43..=45 | 90..=92 | 111);
+    let barrier =
+        !reschedule && crate::arch::smp::online_count() > 1 && mapping_changed && matches!(number, 15 | 43..=45 | 90..=92 | 111 | 123);
     // A single-page mprotect/munmap/madvise changes exactly one leaf. Publish
     // that virtual address so remote CPUs can use `invlpg` instead of dropping
     // every resident user translation with a CR3 reload. Ranges and the
@@ -3695,7 +3774,10 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
     // or remove several leaves, and their callers do not carry a per-page list
     // to the post-syscall barrier. `rsi` holds the length argument in all three
     // syscalls and is still intact when the scheduler lock is released.
-    let barrier_addr = if matches!(number, 90 | 91 | 111) && frame.rsi == 4096 { frame.rdi } else { 0 };
+    // A single-page success can only refer to the lower canonical user half;
+    // anything else takes the safe full-address-space flush.
+    let barrier_addr =
+        if matches!(number, 90 | 91 | 111) && frame.rsi == 4096 && frame.rdi < 0x0000_8000_0000_0000 { frame.rdi } else { 0 };
     drop(s);
     if barrier {
         let online = crate::arch::smp::online_count() as usize;
@@ -3704,7 +3786,13 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             // Never pretend a remote revocation completed when a CPU did not
             // answer. The frames remain deferred for the next timer attempt.
             crate::arch::smp::mark_tlb_dirty();
-            crate::log::warn!("process", "live TLB barrier after syscall {number}: only {acknowledged}/{} AP(s) acknowledged", online - 1);
+            crate::log::warn!(
+                "process",
+                "live TLB barrier after syscall {number} on cpu={} active={}: only {acknowledged}/{} AP(s) acknowledged",
+                crate::arch::smp::cpu_index(),
+                crate::arch::smp::tlb_active(crate::arch::smp::cpu_index()),
+                online - 1
+            );
         }
     }
 }

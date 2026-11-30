@@ -180,15 +180,11 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
             create.validate().map_err(|_| EINVAL)?;
             let (width, height) = (create.width, create.height);
             let bytes = dimensions(width, height)?;
-            // Kind 11 is the stable "ordinary Ring 3 client" identity. It is
-            // resolved before the launcher list because the security/installer
-            // editions use index 11 for their kernel-hosted application, and a
-            // client must never borrow another window's identity there.
-            let kind = if create.kind == tiger_protocol::app_kind::EXTERNAL {
-                AppKind::External
-            } else {
-                *AppKind::ALL.get(create.kind as usize).ok_or(EINVAL)?
-            };
+            // Resolve the stable GUI identities first. `ALL` is the launcher
+            // list, not the complete identity table: arbitrary clients use
+            // `EXTERNAL`, and the Image Viewer is launched by association
+            // without a no-argument launcher entry.
+            let kind = AppKind::from_client_kind(create.kind).ok_or(EINVAL)?;
             let title = create.title().map_err(|_| EINVAL)?;
             let title = String::from(if title.is_empty() { kind.name() } else { title });
             let mut server = SERVER.lock();
@@ -344,6 +340,7 @@ pub fn syscall(pid: u64, space: &mut AddressSpace, number: u64, a: u64, b: u64, 
             let w = owned(&mut server, pid, a)?;
             w.title.clear();
             w.title.push_str(title);
+            crate::log::info!("wm", "title window {} {:?}", w.handle, w.title);
             w.revision = w.revision.wrapping_add(1);
             Ok(0)
         }
@@ -462,7 +459,7 @@ pub fn owner_exit_with_status(pid: u64, status: i64, app_kind: Option<u32>) {
             .iter()
             .find(|w| w.owner == pid)
             .map(|w| (String::from(if w.kind == AppKind::External { w.title.as_str() } else { w.kind.name() }), true));
-        let launched = app_kind.and_then(|kind| AppKind::ALL.get(kind as usize)).map(|kind| (kind.name(), false));
+        let launched = app_kind.and_then(AppKind::from_client_kind).map(|kind| (kind.name(), false));
         let launched = launched.map(|(name, reported)| (String::from(name), reported));
         match window.or(launched) {
             Some((name, true)) => {

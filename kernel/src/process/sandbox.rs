@@ -32,9 +32,15 @@ use tiger_protocol::abi;
 /// directory below `/home` must fit with room for its name.
 pub const MAX_ROOT_BYTES: usize = 200;
 
-/// Read-only system information a restricted process may still consult. These
-/// files describe the machine, not any other process or any user data.
-const SYSTEM_INFO_ALLOWLIST: [&str; 5] = ["/sys/meminfo", "/sys/random", "/sys/version", "/sys/uptime", "/sys/cpuinfo"];
+/// Read-only files a restricted process may still consult. The `/sys` entries
+/// describe the machine, not any other process or user data. The random devices
+/// are a kernel CSPRNG, not a shared stream: reading them yields unpredictable
+/// bytes and no authority over another process. SpiderMonkey's runtime opens
+/// `/dev/urandom` during startup and retries when it is absent, so denying this
+/// read turns the content process into a startup spin instead of a sandbox win.
+/// Writes remain denied by `permits_write`; this list is read-only.
+const READ_ONLY_ALLOWLIST: [&str; 7] =
+    ["/sys/meminfo", "/sys/random", "/sys/version", "/sys/uptime", "/sys/cpuinfo", "/dev/urandom", "/dev/random"];
 
 /// Maximum live processes in one restricted process tree. A content process
 /// may fork (and the child inherits the confinement), but a fork storm cannot
@@ -143,7 +149,15 @@ pub struct Policy {
     pub may_use_clipboard: bool,
     /// Live-process budget shared by every process in this tree.
     pub tree: Arc<TreeBudget>,
+    /// Denials observed so far. The first few are logged with the path (a
+    /// bounded audit trail), then logging stops so hostile file probing cannot
+    /// flood the serial log forever.
+    denials: Arc<AtomicU32>,
 }
+
+/// Number of path denials logged per process tree before the audit trail goes
+/// quiet. The policy still refuses every later access.
+const LOGGED_DENIALS: u32 = 8;
 
 impl Policy {
     pub fn restricted(root: &str, frame_limit: u64) -> Self {
@@ -153,11 +167,23 @@ impl Policy {
             thread_limit: 8,
             may_spawn: false,
             may_read_system_info: true,
-            may_use_window: true,
+            // A content process parses and runs untrusted input; it has no
+            // reason to create a top-level surface. Windows are UI authority
+            // (focus, input routing and a compositor slot), so the default is
+            // no window and a broker must paint on its behalf.
+            may_use_window: false,
             may_use_network: false,
             may_use_clipboard: false,
             tree: Arc::new(TreeBudget::new(DEFAULT_TREE_PROCESS_LIMIT)),
+            denials: Arc::new(AtomicU32::new(0)),
         }
+    }
+
+    /// Records a refusal and returns true when it should be logged. Bounded so
+    /// a page that probes thousands of paths cannot turn a refusal into a log
+    /// flood; the access is denied either way.
+    pub fn note_denial(&self) -> bool {
+        self.denials.fetch_add(1, Ordering::Relaxed) < LOGGED_DENIALS
     }
 
     /// Bits of `SandboxInfo::flags` this policy grants.
@@ -183,7 +209,7 @@ impl Policy {
     }
 
     pub fn permits_read(&self, path: &str) -> bool {
-        self.contains(path) || self.may_read_system_info && SYSTEM_INFO_ALLOWLIST.contains(&path)
+        self.contains(path) || self.may_read_system_info && READ_ONLY_ALLOWLIST.contains(&path)
     }
 
     pub fn permits_write(&self, path: &str) -> bool {
@@ -244,6 +270,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn random_device_is_read_only_but_not_an_escape() {
+        let policy = Policy::restricted("/home/tiger/content", 1024);
+        assert!(policy.permits_read("/dev/urandom"));
+        assert!(!policy.permits_write("/dev/urandom"));
+        assert!(!policy.permits_read("/dev/sda"));
+        assert!(!policy.permits_read("/home/tiger/other"));
+    }
+
+    #[test]
     fn confinement_prefix_is_exact() {
         assert!(is_within("/home/tiger/content", "/home/tiger/content"));
         assert!(is_within("/home/tiger/content", "/home/tiger/content/a/b"));
@@ -280,6 +315,8 @@ mod tests {
         assert!(!policy.may_use_network);
         assert!(!policy.permits_network());
         assert!(!policy.may_use_clipboard);
+        assert!(!policy.may_use_window);
+        assert_eq!(policy.flags() & abi::sandbox_flag::MAY_USE_WINDOW, 0);
     }
 
     #[test]

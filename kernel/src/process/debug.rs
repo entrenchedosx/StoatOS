@@ -324,7 +324,15 @@ impl Scheduler {
             // target. Waiting again would deadlock the pair.
             return Err(-16);
         }
-        self.waiters.wait(caller as u64, TRACE_EVENT_BASE + pid).expect("one trace wait per blocked task");
+        match self.waiters.wait(caller as u64, TRACE_EVENT_BASE + pid) {
+            Ok(()) => {}
+            // A duplicate registration means this tracer still owns a wait for
+            // another stop; report it instead of corrupting the queue state.
+            Err(tiger_util::waitqueue::WaitError::AlreadyWaiting) => return Err(-16),
+            // The trace wait table is sized to the process table, so a full
+            // queue is a resource failure and not a reason to abort the kernel.
+            Err(tiger_util::waitqueue::WaitError::Full) => return Err(-11),
+        }
         self.tasks[caller].state = State::Waiting(TRACE_EVENT_BASE + pid);
         flow.restart = true;
         Ok(0)

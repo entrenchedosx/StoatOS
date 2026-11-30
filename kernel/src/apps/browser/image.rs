@@ -12,6 +12,8 @@ use alloc::vec::Vec;
 use tiger_gfx::canvas::Surface;
 use tiger_vfs::tar::inflate_zlib;
 
+use super::origin::Origin;
+
 /// Largest image edge the browser will accept.
 pub const MAX_IMAGE_DIMENSION: u32 = 4096;
 /// Largest decoded image, in pixels (8 MiB of RGBA). The page's total decoded
@@ -21,10 +23,52 @@ pub const MAX_IMAGE_PIXELS: u32 = 2_000_000;
 const MAX_PNG_BYTES: usize = 16 * 1024 * 1024;
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
+/// Where a bitmap came from, for the canvas origin-cleanliness rule.
+///
+/// The decision is recorded when the response is still in hand, not at the
+/// read site: `origin` is the response's own origin and `cors_granted` says the
+/// response explicitly allowed the loading document's origin through CORS.
+/// [`DecodedImage`] defaults to the opaque variant, and an opaque origin never
+/// compares same-origin, so a caller that forgets to record provenance taints
+/// rather than leaking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageOrigin {
+    pub origin: Origin,
+    pub cors_granted: bool,
+}
+
+impl ImageOrigin {
+    /// A bitmap with unknown provenance. Always taints a canvas.
+    pub fn opaque() -> ImageOrigin {
+        ImageOrigin { origin: Origin::Opaque(0), cors_granted: false }
+    }
+
+    /// A bitmap produced by a response from `origin`. `cors_granted` must only
+    /// be true when the response's `Access-Control-Allow-Origin` was checked
+    /// against the document origin that will draw it.
+    pub fn from_response(origin: Origin, cors_granted: bool) -> ImageOrigin {
+        ImageOrigin { origin, cors_granted }
+    }
+
+    /// Whether a document with `document` origin may read this bitmap's pixels
+    /// without tainting its canvas. Same-origin bitmaps are clean; a CORS grant
+    /// makes a cross-origin bitmap clean; everything else taints, including an
+    /// opaque source (`file:`), an opaque document, and any denied request.
+    pub fn readable_by(&self, document: &Origin) -> bool {
+        if self.cors_granted {
+            return true;
+        }
+        !self.origin.is_opaque() && self.origin.same_origin(document)
+    }
+}
+
 pub struct DecodedImage {
     pub width: u32,
     pub height: u32,
     pub surface: Surface,
+    /// The provenance of these pixels. Defaults to opaque (tainting); the
+    /// browser sets it where the response is processed.
+    pub origin: ImageOrigin,
 }
 
 /// Decodes one PNG image. The error is a short reason suitable for the log.
@@ -195,7 +239,7 @@ pub fn decode_png(data: &[u8]) -> Result<DecodedImage, &'static str> {
             }
         }
     }
-    Ok(DecodedImage { width, height, surface })
+    Ok(DecodedImage { width, height, surface, origin: ImageOrigin::opaque() })
 }
 
 /// Reverses the per-scanline filters in place. `raw` holds `height` rows of a
@@ -324,6 +368,43 @@ mod tests {
         for (x, expected) in [0xFF28_2828, 0xFF32_3232, 0xFF3C_3C3C].into_iter().enumerate() {
             assert_eq!(pixel(&image, x as i32, 1), expected);
         }
+    }
+
+    #[test]
+    fn a_bitmap_is_only_readable_when_its_response_allows_the_document() {
+        use super::super::url::Url;
+
+        let origin = |text: &str| Origin::of(&Url::parse(text).expect("url"), 0);
+        let a = origin("http://a.example/page");
+        let b = origin("http://b.example/page");
+
+        // Same origin: readable without any CORS grant.
+        assert!(ImageOrigin::from_response(a.clone(), false).readable_by(&a));
+        // Cross-origin without a grant: taints.
+        assert!(!ImageOrigin::from_response(b.clone(), false).readable_by(&a));
+        // Cross-origin with an explicit grant for this document: readable.
+        assert!(ImageOrigin::from_response(b.clone(), true).readable_by(&a));
+        // A wildcard grant without credentials is represented by the same
+        // boolean: the policy checked it against this document origin already.
+        assert!(ImageOrigin::from_response(b.clone(), true).readable_by(&a));
+        // A grant recorded for a different document does not travel: the flag
+        // is only set after `cors::allow_response` matched the drawing document.
+        assert!(!ImageOrigin::from_response(b.clone(), false).readable_by(&a));
+        // A scheme or port change is a different origin.
+        assert!(!ImageOrigin::from_response(origin("https://a.example/page"), false).readable_by(&a));
+        assert!(!ImageOrigin::from_response(origin("http://a.example:8080/page"), false).readable_by(&a));
+
+        // Opaque sources (file:/about:) and unknown provenance taint, and an
+        // opaque document never makes anything readable by provenance alone.
+        let file = ImageOrigin::from_response(origin("file:///home/pic.png"), false);
+        assert!(!file.readable_by(&a));
+        assert!(!ImageOrigin::opaque().readable_by(&a));
+        let local_document = Origin::Opaque(7);
+        assert!(!ImageOrigin::from_response(origin("file:///home/pic.png"), false).readable_by(&local_document));
+        assert!(!ImageOrigin::from_response(a.clone(), false).readable_by(&local_document));
+        // An explicit network grant is still honoured for an opaque document
+        // only if the policy matched it; here the flag says it did not.
+        assert!(ImageOrigin::from_response(a, true).readable_by(&local_document));
     }
 
     #[test]

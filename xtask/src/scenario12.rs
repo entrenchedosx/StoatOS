@@ -90,6 +90,8 @@ fn boot_to_desktop(image: &std::path::Path, memory_mib: u32, evidence: &std::pat
 
 pub fn run(release: bool, tcg: bool) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
+    // The budget measures the product image, not the probe-rich suite image.
+    crate::set_image_profile(crate::ImageProfile::Product);
     let evidence = util::build_dir().join("validation").join("bootlimit");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(&evidence)?;

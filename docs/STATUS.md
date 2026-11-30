@@ -5,7 +5,7 @@ README quick start and the vocabulary in the
 [documentation map](README.md#status-vocabulary); this page owns status claims,
 while implementation details stay in the linked feature documents.
 
-Current ABI and feature bits: [ABI.md](ABI.md) (ABI 1.19). Do not infer the
+Current ABI and feature bits: [ABI.md](ABI.md) (ABI 1.21). Do not infer the
 current ABI from historical prose in this page or the README.
 
 Statuses: **WORKING**, **PARTIAL**, **UNTESTED**, **NOT IMPLEMENTED**; **MISSING**
@@ -25,6 +25,27 @@ release numbers elsewhere are historical 0.3 evidence. The automatic accelerator
 run falls back to TCG because WHPX access is denied (0x80070005) in this session;
 current changes are **not verified on WHPX or physical hardware**.
 [VALIDATION.md](VALIDATION.md) records the exact configurations and evidence.
+
+## Adversarial security and fault resilience (28 November 2026)
+
+The living dossier is [ADVERSARIAL_SECURITY.md](ADVERSARIAL_SECURITY.md). This
+pass added a real kernel sandbox around page JavaScript, a deterministic
+hostile-input gate, and a regression for an SVG browser hang found by fuzzing.
+
+| Control | Status | Result / qualification |
+| --- | --- | --- |
+| Browser content process | WORKING, GUEST-VERIFIED | Page JavaScript runs in `/home/tiger/.tiger-browser` through `SANDBOX_SPAWN` (read-only `/sys` and random-device allowlist); `ff-sandbox`/`ff-stress` 25/25 and the Ring 3 browser gate cover the real launch path |
+| Content-process network, DNS, clipboard, window, spawn/exec | ENFORCED AND GUEST-TESTED | Kernel policy checks each syscall; `ff-sandbox` proves denial and the browser scenario proves `snarf('/bin/tiger-browser.elf')` is refused |
+| Content-process frame/thread/tree quotas | ENFORCED AND GUEST-TESTED | 4–64 MiB frame budget, 8 threads, 4-process tree; fork inherits the policy and budget |
+| SpiderMonkey protocol bounds | HOST-VERIFIED | 512 KiB line / 2 MiB buffer / 1.5 MiB driver / 4,000 nodes / 16 canvas arguments; 20,000-line hostile parser test |
+| SVG path hostile-input hang | FIXED, HOST-REGRESSION | `M0 0 Z.` loop fixed with a parser-progress guard; 256 KiB path-data and 100,000-point caps; permanent unit test and corpus file |
+| Deterministic hostile-input fuzzing | WORKING, HOST-VERIFIED | `tools/hostfuzz`: 20,000 rounds / 99,969 cases in 13.7 s, no panic (28 Nov 2026) |
+| Random-device startup path | ENFORCED AND GUEST-TESTED | Content processes may read `/dev/urandom`/`/dev/random` (kernel CSPRNG, writes denied); the first policy denied it and stalled SpiderMonkey startup, now covered by `random-device-readable`/`random-write` and the browser gate |
+| Coverage-guided libFuzzer targets | PRESENT, COMPILES; RUN BLOCKED | `fuzz/` targets for HTML/layout/SVG, PNG, JS protocol and ELF/tar/package typecheck; this host has stable Rust only, no `cargo-fuzz`, and the MSVC link lacks libFuzzer's entry point |
+| Browser origin isolation / CORS | MISSING | One content process per document, not per origin; scripted `fetch`/XHR can read another origin's response (TIG-ADV-005) |
+| Content-root disk quota | MISSING | Frame/thread quotas are enforced; a compromised helper can fill its own directory (TIG-ADV-006) |
+| Miri / ASan / UBSan / malicious-device fixture | BLOCKED / NOT IMPLEMENTED | Freestanding ABI and missing host toolchains; parser evidence is host fuzzing plus guest assertions, not sanitizer or device-fault coverage |
+| Full Ring 3 browser gate | PARTIAL, GUEST-VERIFIED | Content-process sandbox checks pass; later ES-module assertions time out (20 s) on this host; the same failures are visible in `build/browser-modules1.log` and were not root-caused in this pass. The gate is not claimed green. |
 
 ## Phase 33 Project Fortress I (21 November 2026)
 
@@ -176,6 +197,7 @@ The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run canno
 | CPU exception diagnostics | WORKING | page-fault and double-fault tests check text and on-screen report |
 | Fatal-error screen + serial report + backtrace | WORKING | screenshot-verified in all three `--fault` runs; framebuffer must be 32 bpp XRGB, else serial only |
 | Panic and allocation-failure handlers | WORKING | `--fault oom` exhausts memory: the allocator logs the request, `alloc` panics, the fatal screen is drawn without allocating |
+| Kernel panic-site audit | GUEST-VERIFIED (probes), HOST-VERIFIED (inventory) | `tools/panic_inventory.py` inventories 331 production sites across the kernel and linked in-tree crates: 0 reachable panic macros, 208 justified fatal invariants, 116 boot self-tests, 7 legacy-browser exclusions. The adversarial re-audit fixed three avoidable abort paths: NVMe `CAP.DSTRD` and xHCI capability-offset MMIO windows now go through checked `drivers::bounds` helpers, and `TRACE_WAIT` returns `EAGAIN`/`EBUSY` instead of `expect`ing. `drivers::bounds::selftest` runs at boot and logs `driver MMIO bounds: PASS`; every hardware variant asserts it, and `tiger-util` host tests exercise hostile stride/out-of-BAR/overlap values. `syscall-test` exercises malformed mmap/mremap/mprotect/munmap/madvise/sigaltstack/shm/socket/GUI/ABI inputs through `int 0x80`; the `panic-safety probes PASS` marker is asserted by the scenario and SMP hardware gates. Final `cargo xtask security --tcg --mem 1024` run: host tests pass, 70/70 C checks, 7/7 hardware variants including q35-smp8-user, and 0 incomplete TLB barriers. No blanket panic replacement and no silent-error conversion. Residual: allocator exhaustion is still fatal, no malicious-device fixture or IOMMU, and stock QEMU cannot inject hostile `DSTRD`/capability offsets, so those values are covered by the shared boot/host checks rather than a hostile emulated device. |
 | Serial logging, in-memory log ring (`dmesg`) | WORKING | |
 | Timer: PIT 1 kHz tick, uptime | WORKING | QEMU/TCG on Windows delivered only ~10 % of the ticks while the VM idled (measured: 6,724 after 69 s). The PIT stays the clock while it keeps up; if it lags by more than 10 % + 100 ms the TSC (calibrated against PIT channel 2) becomes the clock. Host-tested selection logic; effect seen in the serial log; accuracy of the calibration on real hardware is untested |
 | RTC wall clock (UTC) | WORKING | read once at boot, advanced by uptime; shown in the taskbar |
@@ -186,7 +208,7 @@ The validation image builder now honors `CARGO_TARGET_DIR`, so a smoke run canno
 | Synchronisation primitives | PARTIAL | IRQ-disabling spin lock, Once, fixed child-exit wait queue, a sleeping mutex (`KMutex`) and user futex wait/wake (at most 64 waiters per process); `tiger-rt` adds futex-backed Mutex and Condvar. No priority handling or POSIX semaphores |
 | Preemptive multitasking | WORKING | four-tick round-robin scheduling of desktop, processes and sibling threads, with a one-shot hint to the task a `fork` created or an exit just woke; timer counts, TLS values and comparable service checked. A `fork` + `wait` pair costs two ticks plus switch latency (measured under TCG: 18-20 ms, see [VALIDATION.md](VALIDATION.md)); hardware latency is unmeasured |
 | Kernel threads | PARTIAL | the desktop plus two more: an idle thread (halts the CPU) and the filesystem worker. A thread marks itself asleep with interrupts off and yields through a kernel-only vector, so a wake-up from an interrupt cannot be lost; timed sleeps are woken on the tick. No general thread-creation API for drivers, 256 KiB worker stack without a guard page. User system calls still run to completion on one shared stack; only file system calls are handed to the worker |
-| SMP | GUEST-VERIFIED (acceptance workloads), PARTIAL (general policy) | Limine-MP AP startup; per-CPU current/idle tasks, TSS/IST stacks and FPU setup; shared SMP run queue with owner/pinning; BSP timer broadcast reschedule IPIs; four real Ring 3 threads ran on all 4 CPUs; `smp-mem-test` completed 600 four-page allocate/write/verify/release rounds with `errors=0` on 4 and 2 CPUs; `cargo xtask smp` passes 6/6. Single-vCPU fallback passes. Only the exact trusted `/bin/smp-*.elf` acceptance images (and children of an already-unpinned acceptance process) run unpinned; ordinary command-line and window-owning apps, their forks and kernel workers stay on CPU 0 while the unexplained SMP corruption investigation remains open. Frames freed once APs are online wait in a 16,384-entry quarantine until a timer-driven, sequence-stamped shootdown is acknowledged by every online CPU. Limits: global syscall lock, live `mprotect` invalidation is deferred to the next barrier (not synchronous), BSP-owned device IRQs, no per-CPU LAPIC timer and no IOMMU. See `SECURITY_AUDIT.md` |
+| SMP | GUEST-VERIFIED (acceptance workloads), PARTIAL (general policy) | Limine-MP AP startup; per-CPU current/idle tasks, TSS/IST stacks and FPU setup; shared SMP run queue with owner/pinning; BSP timer broadcast reschedule IPIs; four real Ring 3 threads ran on all 4 CPUs; `smp-mem-test` completed 600 four-page allocate/write/verify/release rounds with `errors=0` on 4 and 2 CPUs; `cargo xtask smp` passes 7/7, including an eight-vCPU boot with all seven APs acknowledging a TLB broadcast. Single-vCPU fallback passes. Only the exact trusted `/bin/smp-*.elf` acceptance images (and children of an already-unpinned acceptance process) run unpinned; ordinary command-line and window-owning apps, their forks and kernel workers stay on CPU 0 while the broader SMP corruption investigation remains open. Frames freed once APs are online wait in a 16,384-entry quarantine until a timer-driven sequence-stamped shootdown is acknowledged by every online CPU; reclamation now drains against the sequence of the barrier it completed, not a newer concurrent publisher's epoch, and the publisher critical section is non-preemptible so a suspended desktop task cannot leak its per-CPU barrier state to another task. Limits: global syscall lock, COW/file-backed/shared-memory live revocation remains incomplete, BSP-owned device IRQs, no per-CPU LAPIC timer and no IOMMU. See `ARCHITECTURE_HARDENING.md` and `SECURITY_AUDIT.md` |
 
 ## Memory
 
@@ -338,7 +360,7 @@ Tiger About.
 | App | Status | Notes |
 | --- | --- | --- |
 | Tiger Terminal | WORKING | commands/history/completion/scrollback; programs run in the foreground with live output and keyboard input (Ctrl+D ends input, Ctrl+C ends the program), pipes, `<`, `>`, `>>`, `$NAME`/`$?`/`~`, `export`/`env`/`which`; error output is merged into the output. No selection or copy of output, no `;`/`&&`/globbing/job control, no tty (a program sees pipes). See [DESKTOP_0.8.md](DESKTOP_0.8.md) |
-| Tiger Files | WORKING | browse/preview/create/rename/delete/open, Ctrl+L path editing, Alt back/forward/Up/Home and ELF launch; Duplicate, New text file, a pasted name that is taken is renamed instead of overwritten; cross-window move/Ctrl-copy and copy/cut/paste; Name/Type/Size sorting. F2 renames, Ctrl+N makes a folder, Ctrl+Shift+N a file (as the menu says). Desktop-shortcut drops into Files remain unsupported; no breadcrumb bar |
+| Tiger Files | WORKING | browse/preview/create/rename/open, Ctrl+L path editing, Alt back/forward/Up/Home and ELF launch; Duplicate, New text file, a pasted name that is taken is renamed instead of overwritten; cross-window move/Ctrl-copy and copy/cut/paste; Name/Type/Size sorting; Delete moves to a persistent Trash with Ctrl+Z restore, per-item restore and confirmed permanent deletion/Empty Trash. F2 renames, Ctrl+N makes a folder, Ctrl+Shift+N a file (as the menu says). Per-window tabs preserve each tab's folder, selected row, scroll and history (Ctrl+T/W/Tab/Shift+Tab/Shift+T plus visible +, close and reopen controls); the File systems sidebar is built from `/sys/mounts` and navigates through the same VFS as Ctrl+L. `.zip` opens a bounded Archive window with list/extract; Ctrl+Shift+A creates a stored ZIP from the selection. Creation is stored-only and there is no encryption/ZIP64. Desktop-shortcut drops into Files remain unsupported; no thumbnails, tab persistence, removable-media mount/unmount or hot-plug; the last tab is closed with the window |
 | Tiger Notes | WORKING | typing, selection, clipboard, auto-indent, scrolling; save, Save As (Ctrl+Shift+S), undo/redo grouped by word, exact reopen after a complete restart; opening or creating over unsaved edits, and saving over another file, need a second press; right-click menu. double click, triple click and Shift+click verified in the guest; drag auto-scroll is implemented but **UNVERIFIED**; no word wrap |
 | Tiger Settings | WORKING | Ring 3; a real mouse click on a swatch changes the desktop accent through SETTINGS_SET, other open apps adopt it, and it survives a complete reboot (smoke02). Wallpaper, shortcuts, clock format and pointer speed use the same path but have no end-to-end check |
 | Tiger About | WORKING | Ring 3; every value parsed from `/sys` text (host-tested parsers); renders with real data in smoke02 |
@@ -362,6 +384,8 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 | Notes: unsaved-edit protection on Open and New, no accidental overwrite on Save | WORKING | guest E2, E3, A3-A5; host tests |
 | Notes: undo by word, redo, right-click menu | WORKING | guest A2, A6; host tests |
 | Files: Duplicate, renamed paste, F2/Ctrl+N bindings, name editor, invalid and clashing names refused with a message | WORKING | guest B2-B7, E4, E5 |
+| Files: real per-window tabs keep independent folder, selection, scroll and back/forward history; open/switch/close/reopen work by keyboard and by the visible controls | WORKING | guest T2-T9; at most 8 open and 16 closed tabs are retained; tabs are not persisted across a window close or reboot; the last tab is closed with the window |
+| Files: File systems sidebar from `/sys/mounts`; readable label + real path; click enters through the normal VFS | WORKING | guest T0-T1 enters root, `/home` and `/sys`; unlistable points are omitted; no removable media is attached in the VM; F5 rescans, with no hot-plug or unmount action |
 | Application notifications (ABI 1.3 `NOTIFY`) | WORKING | guest D13 (a background program finishing); hostile arguments in the C test `badptr`; a flood is capped at 6 per 10 s kernel-wide |
 | Notification on storage reset | UNVERIFIED | added next to the existing reset path; the disk-fault run exercises the path but nothing asserts the notice |
 | One shared text-input control for all apps | NOT IMPLEMENTED | each app edits its own text (see DESKTOP_0.8.md) |
@@ -372,7 +396,7 @@ running guest wrote to its serial console while the host injected real PS/2 key 
 
 | Feature | Status | Evidence / limits |
 | --- | --- | --- |
-| VFS with mount table | WORKING | host tests |
+| VFS with mount table | WORKING | host tests; Files reads the user-facing `/sys/mounts` view and only lists points it can actually read |
 | RAM file system | WORKING | volatile root and /tmp; persistent /home mounted separately; 32 MiB RAM fs cap |
 | initramfs (Limine module, ustar) | WORKING | original assets plus the built-in independently compiled ELF programs (including the six desktop apps); an optional `/etc/startup-apps` list can deploy additional `/bin/*.elf` programs |
 | `/sys` generated file system | WORKING | `cat /sys/...` verified |
@@ -1090,3 +1114,82 @@ ChatGPT and browser games remain blocked by media, canvas/WebGL and the
 remaining APIs, not by modules. Script requests are still not CORS-restricted.
 See [BROWSER.md](BROWSER.md) and
 [BROWSER_COMPATIBILITY.md](BROWSER_COMPATIBILITY.md).
+
+## Image Viewer and shared file associations (29 November 2026)
+
+`tiger-image` is a real unprivileged Ring 3 application (protocol identity 12,
+`ImageViewer`) reached through the existing `tiger_util::assoc` table. Files'
+Enter/double-click and the Terminal's `image <path>` command share the
+`is_image_name` decision. The viewer reads PNG/BMP bytes through the user VFS,
+fits with the source aspect ratio, supports real zoom and pixel-accurate 100%,
+navigates the same directory listing Files uses, shows filename and decoded
+dimensions in the title, and reports corrupt/unsupported files in-window.
+This section records the original PNG/BMP pass; the next PDF section adds
+baseline JPEG to the same decoder and association. GIF/WebP/APNG, progressive
+JPEG, EXIF orientation and image panning remain unimplemented.
+
+| Item | Result |
+| --- | --- |
+| UX workflow | `cargo xtask ux --tcg --mem 1024` **263 checks, 0 failed** (`build/image-viewer-ux-final.log`, run 28), including V0–V8: known PNG quadrants sampled from the framebuffer, 100% geometry, BMP pixel, previous/next around a corrupt file, JPEG refusal and terminal-by-path launch |
+| Interactions | **116 checks, 0 failed** (`build/image-viewer-interactions2.log`) |
+| Browser | **316 checks, 0 failed** (`build/image-viewer-browser.log`) |
+| Boot limit | **7/7** (`build/image-viewer-bootlimit.log`); product initramfs **2754 KiB**, UX image **2788 KiB**, 2856 KiB budget unchanged |
+| Host tests | `tiger-client-apps` image_viewer **2/2**; `tiger-util` association tests **5/5** |
+
+## TigerSheet and CSV associations (29 November 2026)
+
+TigerSheet is a genuine unprivileged spreadsheet with a 200x26 grid, text,
+numbers and formulas (`SUM`, `AVERAGE`, `MIN`, `MAX`, references, arithmetic and
+parentheses), immediate dependent recalculation, rectangular selection,
+insert/delete row and column, CSV Save/Save As/Open through the native picker,
+unsaved-close and overwrite guards, and visible `#REF!`, `#CIRC!`, `#DIV/0!`,
+`#VALUE!` and `#ERROR!` cells. It has protocol identity `SHEET = 13` and its own
+window, but runs as the Sheet mode of the existing unprivileged Notes ELF
+(`sheet:` launch argument); a separate ELF would have added 151 KiB packed and
+broken the 2856 KiB boot budget. The shared `tiger_util::assoc` table routes
+`.csv` to `Handler::Sheet`, so Files double-click and the launcher agree.
+
+| Item | Result |
+| --- | --- |
+| UX workflow | `cargo xtask ux` **371 checks, 0 failed** (`build/pdf-ux-final3.log`), including W0–W9: launcher, real cell entry, formula D2 `15`→`24`, all error classes, 95-byte CSV read-back via `c-cat`/`c-count`, overwrite confirmation cancellation with `sheet-keep.csv` intact, Files association reopen and framebuffer value comparison |
+| Interactions | **116 checks, 0 failed** (`build/sheet-interactions.log`) |
+| Browser | **316 checks, 0 failed** (`build/sheet-browser.log`) |
+| Adversarial | **PASS** (`build/sheet-adversarial.log`) |
+| Boot limit | **7 checks, 0 failed** (`build/sheet-bootlimit.log`); product initramfs **2809 KiB**, UX image **2844 KiB**, budget **2856 KiB** |
+| Host tests | `tiger-client-apps` **187/187** (7 Sheet); `tiger-util` association **5/5**; `cargo test -p tiger-util --lib` |
+
+Limits: CSV saves displayed results, not formula source; reopening restores the
+values and error strings but not the formulas or red error styling. No charts,
+cell formatting, multi-sheet workbooks, undo, range copy/paste, sorting or
+XLSX/ODS. The grid is fixed at 200x26.
+
+## PDF Reader and baseline JPEG (30 November 2026)
+
+PDF Reader is the `pdf:` mode of the existing unprivileged `tiger-image` ELF,
+with its own protocol identity `PDF_VIEWER = 14`, window and Ring 3 process. It
+parses real PDF bytes through `crate::fs` and renders text, paths and embedded
+JPEG/Flate images into a page surface; Fit/100%/zoom each re-render, page
+navigation and scrolling are real, and malformed/encrypted/composite-font cases
+produce visible, specific messages. The same ELF now decodes baseline
+sequential JPEG, and the shared `tiger_util::assoc` table routes `.pdf` to
+`Handler::PdfViewer` and `.jpg`/`.jpeg` to `Handler::ImageViewer`; the launcher
+has both entries. No kernel capability, privileged read path or second runtime
+was added.
+
+| Item | Result |
+| --- | --- |
+| UX workflow | `cargo xtask ux --tcg --mem 1024` **371 checks, 0 failed** (`build/pdf-ux-final3.log`), including V0b Image Viewer launcher search and V6 real JPEG, and P0–P10 PDF: launcher search, Files association, real 2-page parse, page 1/2 framebuffer mismatch **123,170 px**, zoom surface growth `823x549`→`900x600` and mismatch **157,648 px**, scroll, Home/End, malformed and encrypted error windows, composite-font warning and clean closes |
+| Interactions | **116 checks, 0 failed** (`build/pdf-interactions.log`) |
+| Browser | **316 checks, 0 failed** (`build/pdf-browser.log`) |
+| Adversarial | **PASS** (`build/pdf-adversarial.log`) |
+| Boot limit | **7 checks, 0 failed** (`build/pdf-bootlimit-final.log`); product initramfs **2796 KiB**, UX **2838 KiB**, budget **2856 KiB** |
+| Host tests | `tiger-client-apps` **192/192** (3 PDF, 2 JPEG); `tiger-util` association **5/5**; `tiger-protocol` **19/19** |
+
+Limits: the PDF reader is a bounded subset, not a full PDF engine. It does not
+decrypt files, execute JavaScript/forms/annotations, handle inline images,
+LZW/ASCII85/RunLength streams, JPEG 2000/JBIG2, transparency groups, patterns,
+shadings, page rotation, tagged text or arbitrary embedded fonts. Text uses the
+nearest bundled bitmap face, so metrics can differ from a commercial renderer.
+JPEG is baseline only; progressive, arithmetic, CMYK/Adobe-inverted and
+EXIF-rotated JPEGs are refused. See `docs/DESKTOP_READINESS.md` for the exact
+acceptance evidence and `docs/BOOT_MEMORY.md` for the size work.

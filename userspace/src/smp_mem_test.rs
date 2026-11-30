@@ -36,6 +36,9 @@ const SIGACTION: usize = 94;
 const MPROTECT: usize = 90;
 const MUNMAP: usize = 91;
 const MMAP: usize = 92;
+const MADVISE: usize = 111;
+const MADV_NORMAL: usize = 0;
+const MADV_DONTNEED: usize = 4;
 static TLB_PAGE: AtomicUsize = AtomicUsize::new(0);
 static TLB_GENERATION: AtomicU32 = AtomicU32::new(0);
 static TLB_STOP: AtomicU32 = AtomicU32::new(0);
@@ -66,6 +69,39 @@ static PARK_CPU: [AtomicUsize; THREADS] = [const { AtomicUsize::new(usize::MAX) 
 static COW_CHILD_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
 static COW_PARENT_CPU: AtomicUsize = AtomicUsize::new(usize::MAX);
 static COW_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+/// Regression for the post-syscall TLB barrier: a malformed address must be
+/// rejected without publishing it to `invlpg` on this CPU or any AP. Before
+/// the barrier was gated on a successful mapping operation, every failed
+/// mprotect/munmap/madvise with a page length still broadcast the user's raw
+/// address; non-canonical INVLPG is a no-op on Intel but is not uniform across
+/// x86 implementations and is never a useful revocation. The pure madvise hint
+/// is included because it never changes a leaf and must not start a shootdown
+/// at all, even though the hint itself is accepted.
+fn invalid_mapping_address_test() -> bool {
+    const NONCANONICAL: usize = 0x0000_8000_0000_0000;
+    let mut passed = true;
+    for (number, third, label) in [(MPROTECT, 3, "mprotect"), (MUNMAP, 0, "munmap"), (MADVISE, MADV_DONTNEED, "madvise")] {
+        // SAFETY: this intentionally passes a user-controlled invalid address;
+        // the kernel must validate it and return an error rather than fault.
+        let result = unsafe { tiger_rt::syscall(number, NONCANONICAL, 4096, third, 0) };
+        if result >= 0 {
+            tiger_rt::print("smp-mem-test: invalid-address FAIL ");
+            tiger_rt::print(label);
+            tiger_rt::print("\n");
+            passed = false;
+        }
+    }
+    // A no-op advice must not enter the single-page revocation path. Its return
+    // value is policy, but reaching the next line proves the call returned
+    // without an implementation-specific fault or a hang.
+    // SAFETY: as above; this is a user address that is deliberately invalid.
+    let _ = unsafe { tiger_rt::syscall(MADVISE, NONCANONICAL, 4096, MADV_NORMAL, 0) };
+    if passed {
+        tiger_rt::print("smp-mem-test: invalid-address PASS\n");
+    }
+    passed
+}
 
 fn cow_failure(reason: &str) {
     COW_FAILURES.fetch_add(1, Ordering::Relaxed);
@@ -168,8 +204,6 @@ fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
         bytes[4095] = 0xa5;
     }
     COW_CHILD_CPU.store(usize::MAX, Ordering::SeqCst);
-    let parent_cpu = tiger_rt::cpu_index();
-    COW_PARENT_CPU.store(parent_cpu, Ordering::SeqCst);
     // SAFETY: FORK takes no arguments; it returns 0 in the child, the new pid
     // in the parent, or a negative error code.
     let forked = unsafe { tiger_rt::syscall(FORK, 0, 0, 0, 0) };
@@ -197,6 +231,12 @@ fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
     // SAFETY: the page is private, writable and owned by this process. The
     // write after fork must trigger the COW fault and leave this side's copy.
     unsafe { (address as *mut u8).write_volatile(0xc3) };
+    // Sample the CPU that actually performed the parent's COW write. The parent
+    // may be migrated while it later waits on the pipes; that does not weaken
+    // the cross-CPU proof, and requiring the post-wait CPU to equal the pre-fork
+    // CPU made a legitimate migration look like a COW failure.
+    let parent_cpu = tiger_rt::cpu_index();
+    COW_PARENT_CPU.store(parent_cpu, Ordering::SeqCst);
     // SAFETY: the private page the parent just wrote through; offset 0 is
     // mapped and owned by this process.
     if unsafe { (address as *const u8).read_volatile() } != 0xc3 {
@@ -278,9 +318,8 @@ fn cow_round(page: &mut tiger_rt::Pages) -> Option<bool> {
     if !ok {
         return None;
     }
-    let after_cpu = tiger_rt::cpu_index();
     let child_cpu = COW_CHILD_CPU.load(Ordering::SeqCst);
-    Some(parent_cpu == after_cpu && child_cpu != usize::MAX && child_cpu != parent_cpu)
+    Some(child_cpu != usize::MAX && child_cpu != parent_cpu)
 }
 
 /// Proves cross-CPU COW behaviour with real `fork` and a child process that is
@@ -788,6 +827,10 @@ extern "C" fn worker(arg: usize) -> ! {
 }
 
 fn main() -> ! {
+    if !invalid_mapping_address_test() {
+        tiger_rt::print("smp-mem-test: FAIL invalid-address\n");
+        tiger_rt::exit(1);
+    }
     let mut tids = [0usize; THREADS];
     for (index, slot) in tids.iter_mut().enumerate() {
         match tiger_rt::thread::spawn(worker, index) {

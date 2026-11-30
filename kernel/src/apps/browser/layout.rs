@@ -30,22 +30,9 @@ pub enum Item {
         radius: [i32; 4],
     },
     /// A soft shadow painted behind its element.
-    Shadow {
-        rect: Rect,
-        radius: [i32; 4],
-        dx: i32,
-        dy: i32,
-        blur: i32,
-        spread: i32,
-        color: Color,
-    },
+    Shadow { rect: Rect, radius: [i32; 4], dx: i32, dy: i32, blur: i32, spread: i32, color: Color },
     /// Four borders around `rect`: top, right, bottom, left widths.
-    Frame {
-        rect: Rect,
-        widths: [i32; 4],
-        color: Color,
-        radius: [i32; 4],
-    },
+    Frame { rect: Rect, widths: [i32; 4], color: Color, radius: [i32; 4] },
     Text {
         x: i32,
         y: i32,
@@ -58,21 +45,14 @@ pub enum Item {
         underline: bool,
     },
     /// A replaced image: its box, resolved source URL and alternative text.
-    Image {
-        rect: Rect,
-        src: String,
-        alt: String,
-    },
+    Image { rect: Rect, src: String, alt: String },
+    /// A `<canvas>` backing store owned by the tab; the painter scales it into
+    /// the element's layout box like a replaced image.
+    Canvas { rect: Rect, node: usize },
     /// A form control; the painter draws it from the node and its state.
-    Field {
-        rect: Rect,
-        node: usize,
-    },
+    Field { rect: Rect, node: usize },
     /// An inline SVG icon, flattened at layout time.
-    Svg {
-        rect: Rect,
-        drawing: super::svg::Drawing,
-    },
+    Svg { rect: Rect, drawing: super::svg::Drawing },
     /// An isolated stacking layer. Opacity applies to the composited layer,
     /// not to each child separately, and `transform` moves every painted pixel.
     Group {
@@ -282,16 +262,8 @@ struct Ctx<'a> {
 /// Lays out `doc` for a viewport of `width` pixels.
 pub fn layout(doc: &Document, styles: &[Style], width: i32, height: i32) -> Layout {
     let viewport = Rect::new(0, 0, width.max(50), height.max(50));
-    let mut cx = Ctx {
-        doc,
-        styles,
-        out: Layout::default(),
-        hrefs: Vec::new(),
-        depth: 0,
-        viewport,
-        containing: viewport,
-        groups: Vec::new(),
-    };
+    let mut cx =
+        Ctx { doc, styles, out: Layout::default(), hrefs: Vec::new(), depth: 0, viewport, containing: viewport, groups: Vec::new() };
     let info = cx.layout_box(0, 0, 0, width.max(50), BoxOpts::default());
     cx.out.height = info.height;
     // The canvas takes the root element's background, else the body's.
@@ -363,7 +335,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn is_replaced(&self, node: usize) -> bool {
-        matches!(self.doc.tag(node), Some("img" | "input" | "button" | "select" | "textarea" | "svg"))
+        matches!(self.doc.tag(node), Some("img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas"))
     }
 
     // ------------------------------------------------------------ box model
@@ -430,8 +402,9 @@ impl<'a> Ctx<'a> {
             .then(|| fill.map(|fill| self.push(Item::Rect { rect: Rect::new(bx, y, border_w, 0), fill, radius })))
             .flatten();
         let has_frame = bt + br + bb + bl > 0;
-        let frame = has_frame
-            .then(|| self.push(Item::Frame { rect: Rect::new(bx, y, border_w, 0), widths: [bt, br, bb, bl], color: style.border_color, radius }));
+        let frame = has_frame.then(|| {
+            self.push(Item::Frame { rect: Rect::new(bx, y, border_w, 0), widths: [bt, br, bb, bl], color: style.border_color, radius })
+        });
         if let Some(id) = self.doc.attr(node, "id") {
             self.out.anchors.push((String::from(id), y));
         }
@@ -439,10 +412,7 @@ impl<'a> Ctx<'a> {
         // Absolute descendants resolve against this box's padding box. Its
         // height is not final yet when those descendants are laid out, so a
         // declared height wins and an auto height falls back to the viewport.
-        let containing_height = resolve_height(style.height)
-            .map(|h| h + bt + bb)
-            .unwrap_or(self.viewport.h)
-            .max(1);
+        let containing_height = resolve_height(style.height).map(|h| h + bt + bb).unwrap_or(self.viewport.h).max(1);
         self.containing = if style.position != Position::Static {
             Rect::new(bx + bl, y + bt, (border_w - bl - br).max(1), containing_height)
         } else {
@@ -611,16 +581,8 @@ impl<'a> Ctx<'a> {
         };
         let y = top.map_or(0, |t| cb.y + t);
         let info = self.layout_box(node, x, y, cb.w, BoxOpts { border_width: Some(border_w) });
-        let dx = if left.is_none() {
-            right.map_or(0, |r| cb.right() - r - border_w - x - ml)
-        } else {
-            0
-        };
-        let dy = if top.is_none() {
-            bottom.map_or(0, |b| cb.bottom() - b - info.height - y)
-        } else {
-            0
-        };
+        let dx = if left.is_none() { right.map_or(0, |r| cb.right() - r - border_w - x - ml) } else { 0 };
+        let dy = if top.is_none() { bottom.map_or(0, |b| cb.bottom() - b - info.height - y) } else { 0 };
         if dx != 0 || dy != 0 {
             self.shift_box(&info, dx, dy);
             if let Some(name) = self.doc.attr(node, "data-probe") {
@@ -681,10 +643,15 @@ impl<'a> Ctx<'a> {
                     run.clear();
                 }
                 if block_replaced {
-                    let centered = if styles[child].margin_auto { TextAlign::Center } else { align };
-                    let (h, _) = self.layout_inline(&[child], x, cy + pending, w, centered);
-                    cy += pending + h;
-                    pending = round(styles[child].margin[2]);
+                    let st = &styles[child];
+                    let top = round(st.margin[0]);
+                    let left = round(st.margin[3]);
+                    let right = round(st.margin[1]);
+                    cy += pending.max(top);
+                    let centered = if st.margin_auto { TextAlign::Center } else { align };
+                    let (h, _) = self.layout_inline(&[child], x + left, cy, (w - left - right).max(1), centered);
+                    cy += h;
+                    pending = round(st.margin[2]);
                     continue;
                 }
                 let st = &styles[child];
@@ -768,7 +735,7 @@ impl<'a> Ctx<'a> {
                         toks.push(Tok::Break);
                         return;
                     }
-                    "img" | "input" | "button" | "select" | "textarea" | "svg" => {
+                    "img" | "input" | "button" | "select" | "textarea" | "svg" | "canvas" => {
                         if tag == "input" && matches!(doc.attr(node, "type"), Some("hidden")) {
                             return;
                         }
@@ -841,6 +808,22 @@ impl<'a> Ctx<'a> {
                             if alt.is_empty() { (24, 24) } else { (face_for(style).text_width(alt) + 12, 22) }
                         }
                     },
+                }
+            }
+            Some("canvas") => {
+                // A canvas is a replaced element with an intrinsic size from its
+                // width/height content attributes (300x150 by default). CSS
+                // size wins; with one CSS dimension the intrinsic ratio is kept.
+                let attr_w = attr_px("width");
+                let attr_h = attr_px("height");
+                let (dw, dh) = super::canvas::default_size(attr_w, attr_h);
+                let width_for = |h: i32| if dw > 0 && dh > 0 { (h * dw / dh).max(1) } else { dw.max(1) };
+                let height_for = |w: i32| if dw > 0 && dh > 0 { (w * dh / dw).max(1) } else { dh.max(1) };
+                match (css(style.width), css(style.height)) {
+                    (Some(w), Some(h)) => (w.max(1), h.max(1)),
+                    (Some(w), None) => (w.max(1), height_for(w.max(1))),
+                    (None, Some(h)) => (width_for(h.max(1)), h.max(1)),
+                    (None, None) => (dw.max(1), dh.max(1)),
                 }
             }
             Some("input") => {
@@ -964,12 +947,9 @@ impl<'a> Ctx<'a> {
                     let st = &styles[style];
                     let face = face_for(st);
                     let top = baseline - face.ascent;
-                    if let Some(bg) = st.background.filter(|_| st.display == Display::Inline && st.background_clip != BackgroundClip::Text) {
-                        cx_ctx.push(Item::Rect {
-                            rect: Rect::new(rx, top, rw, face.line_height),
-                            fill: Fill::Solid(bg),
-                            radius: [0; 4],
-                        });
+                    if let Some(bg) = st.background.filter(|_| st.display == Display::Inline && st.background_clip != BackgroundClip::Text)
+                    {
+                        cx_ctx.push(Item::Rect { rect: Rect::new(rx, top, rw, face.line_height), fill: Fill::Solid(bg), radius: [0; 4] });
                     }
                     if !st.hidden {
                         let mut color = st.text_fill.unwrap_or(st.color);
@@ -1047,6 +1027,8 @@ impl<'a> Ctx<'a> {
                             let alt = String::from(cx_ctx.doc.attr(node, "alt").unwrap_or(""));
                             let src = String::from(cx_ctx.doc.attr(node, "src").unwrap_or(""));
                             cx_ctx.push(Item::Image { rect: Rect::new(px, top, aw, ah), src, alt });
+                        } else if cx_ctx.doc.tag(node) == Some("canvas") {
+                            cx_ctx.push(Item::Canvas { rect: Rect::new(px, top, aw, ah), node });
                         } else if cx_ctx.doc.tag(node) == Some("svg") {
                             let drawing = super::svg::drawing(cx_ctx.doc, node, styles);
                             if !drawing.shapes.is_empty() {
@@ -1251,16 +1233,19 @@ impl<'a> Ctx<'a> {
         let mut placed: Vec<(BoxInfo, i32, usize, usize)> = Vec::new();
         let mut natural_y = y;
         for (line_index, line) in lines.iter().enumerate() {
-            let mut sizes: Vec<i32> = line.iter().map(|&item| {
-                let st = &styles[item];
-                let basis = if st.basis == Len::Auto { st.width } else { st.basis };
-                match basis {
-                    Len::Px(p) => round(p) + round(st.padding[1] + st.padding[3] + st.border_w[1] + st.border_w[3]),
-                    Len::Percent(p) => round(w as f32 * p / 100.0),
-                    Len::Calc(px, pct) => round(px + w as f32 * pct / 100.0),
-                    Len::Auto => self.max_content(item),
-                }
-            }).collect();
+            let mut sizes: Vec<i32> = line
+                .iter()
+                .map(|&item| {
+                    let st = &styles[item];
+                    let basis = if st.basis == Len::Auto { st.width } else { st.basis };
+                    match basis {
+                        Len::Px(p) => round(p) + round(st.padding[1] + st.padding[3] + st.border_w[1] + st.border_w[3]),
+                        Len::Percent(p) => round(w as f32 * p / 100.0),
+                        Len::Calc(px, pct) => round(px + w as f32 * pct / 100.0),
+                        Len::Auto => self.max_content(item),
+                    }
+                })
+                .collect();
             let margins: i32 = line.iter().map(|&item| margin_x(item)).sum();
             let gaps = gap * line.len().saturating_sub(1) as i32;
             let used = sizes.iter().sum::<i32>() + margins + gaps;
@@ -1271,11 +1256,7 @@ impl<'a> Ctx<'a> {
                     *size += round(free as f32 * styles[item].grow / grow_total);
                 }
             } else if free < 0 {
-                let shrink_total: f32 = line
-                    .iter()
-                    .zip(&sizes)
-                    .map(|(&item, &size)| styles[item].shrink.max(0.0) * size as f32)
-                    .sum();
+                let shrink_total: f32 = line.iter().zip(&sizes).map(|(&item, &size)| styles[item].shrink.max(0.0) * size as f32).sum();
                 if shrink_total > 0.0 {
                     for (size, &item) in sizes.iter_mut().zip(line) {
                         let cut = round((-free) as f32 * styles[item].shrink.max(0.0) * *size as f32 / shrink_total);
@@ -1523,7 +1504,9 @@ impl<'a> Ctx<'a> {
             let mut px = x + spacing;
             let mut row_h = 0;
             let mut infos: Vec<BoxInfo> = Vec::new();
-            let row_bg = styles[row].background.map(|color| self.push(Item::Rect { rect: Rect::new(x, cy, w, 0), fill: Fill::Solid(color), radius: [0; 4] }));
+            let row_bg = styles[row]
+                .background
+                .map(|color| self.push(Item::Rect { rect: Rect::new(x, cy, w, 0), fill: Fill::Solid(color), radius: [0; 4] }));
             for (col, &cell) in cells.iter().enumerate() {
                 let cw = widths[col.min(columns - 1)];
                 let info = self.layout_box(cell, px, cy, cw, BoxOpts { border_width: Some(cw) });
@@ -1591,6 +1574,7 @@ fn shift_item(item: &mut Item, dx: i32, dy: i32) {
         | Item::Frame { rect, .. }
         | Item::Shadow { rect, .. }
         | Item::Image { rect, .. }
+        | Item::Canvas { rect, .. }
         | Item::Field { rect, .. }
         | Item::Svg { rect, .. } => *rect = rect.translate(dx, dy),
         Item::Text { x, y, .. } => {
@@ -1614,15 +1598,13 @@ fn item_bounds(item: &Item) -> Rect {
         Item::Rect { rect, .. }
         | Item::Frame { rect, .. }
         | Item::Image { rect, .. }
+        | Item::Canvas { rect, .. }
         | Item::Field { rect, .. }
         | Item::Svg { rect, .. }
         | Item::Group { visual: rect, .. } => *rect,
-        Item::Shadow { rect, dx, dy, blur, spread, .. } => Rect::new(
-            rect.x + dx - spread - blur,
-            rect.y + dy - spread - blur,
-            rect.w + (spread + blur) * 2,
-            rect.h + (spread + blur) * 2,
-        ),
+        Item::Shadow { rect, dx, dy, blur, spread, .. } => {
+            Rect::new(rect.x + dx - spread - blur, rect.y + dy - spread - blur, rect.w + (spread + blur) * 2, rect.h + (spread + blur) * 2)
+        }
         Item::Text { x, y, text, face, .. } => Rect::new(*x, *y, face.text_width(text), face.line_height),
     }
 }
@@ -1715,7 +1697,18 @@ fn build_range(
                 z: rec.z,
                 children: kids,
             };
-            units.push((if rec.z < 0 { 0 } else if rec.z > 0 { 2 } else { 1 }, rec.z, sequence, alloc::vec![layer]));
+            units.push((
+                if rec.z < 0 {
+                    0
+                } else if rec.z > 0 {
+                    2
+                } else {
+                    1
+                },
+                rec.z,
+                sequence,
+                alloc::vec![layer],
+            ));
             sequence += 1;
             child_at += 1;
             continue;
@@ -1797,6 +1790,20 @@ mod tests {
     }
 
     #[test]
+    fn block_canvas_is_a_replaced_atom_with_its_css_size() {
+        let page = lay(
+            "<body style='margin:0'><canvas data-probe=csolid width=140 height=50 style='display:block;margin:5px 8px'></canvas></body>",
+            300,
+        );
+        let rect = page.probes.iter().find(|(name, _)| name == "csolid").expect("canvas probe").1;
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (8, 5, 140, 50), "canvas keeps its attribute size: {rect:?}");
+        assert!(
+            page.items.iter().any(|item| matches!(item, Item::Canvas { rect, .. } if rect.w == 140 && rect.h == 50)),
+            "a block canvas must emit a canvas paint item, not disappear from layout"
+        );
+    }
+
+    #[test]
     fn flex_row_distributes_space() {
         let page = lay(
             "<body style='margin:0'><div style='display:flex; justify-content: space-between'><div style='width:50px;background:#f00'>a</div><div style='width:50px;background:#0f0'>b</div></div></body>",
@@ -1860,7 +1867,8 @@ mod tests {
              <div id=d style='flex:1 1 90px;height:30px;background:#ff0'></div></div></body>",
             300,
         );
-        let rects: Vec<Rect> = page.items.iter().filter_map(|item| if let Item::Rect { rect, .. } = item { Some(*rect) } else { None }).collect();
+        let rects: Vec<Rect> =
+            page.items.iter().filter_map(|item| if let Item::Rect { rect, .. } = item { Some(*rect) } else { None }).collect();
         assert_eq!(rects.len(), 4, "four flex items: {rects:?}");
         assert_eq!(rects[0].y, rects[1].y, "first line shares a top: {rects:?}");
         assert!(rects[2].y > rects[0].y + 20, "third item wraps: {rects:?}");
@@ -1880,7 +1888,8 @@ mod tests {
              <div style='flex:1 1 100px;height:20px;background:#0f0'></div></div></body>",
             300,
         );
-        let rects: Vec<Rect> = page.items.iter().filter_map(|item| if let Item::Rect { rect, .. } = item { Some(*rect) } else { None }).collect();
+        let rects: Vec<Rect> =
+            page.items.iter().filter_map(|item| if let Item::Rect { rect, .. } = item { Some(*rect) } else { None }).collect();
         assert_eq!(rects.len(), 2);
         assert!(rects.iter().all(|r| (r.w - 80).abs() <= 2), "basis 100 shrinks to 80 each: {rects:?}");
         assert!(rects[1].right() <= 170, "shrunk items fit the line: {rects:?}");
@@ -1940,13 +1949,21 @@ mod tests {
             "<body style='margin:0'><div style='width:100px;height:50px;transform:translate(20px,10px) scale(2);transform-origin:50% 50%;background:#f00'></div></body>",
             400,
         );
-        let group = page.items.iter().find_map(|item| if let Item::Group { visual, .. } = item { Some(*visual) } else { None }).expect("transform layer");
+        let group = page
+            .items
+            .iter()
+            .find_map(|item| if let Item::Group { visual, .. } = item { Some(*visual) } else { None })
+            .expect("transform layer");
         assert_eq!(group.w, 200);
         assert_eq!(group.h, 100);
         assert_eq!(group.x, -30);
         assert_eq!(group.y, -15);
         let rotated = lay("<div style='width:100px;height:50px;transform:rotate(90deg);background:#00f'></div>", 400);
-        let visual = rotated.items.iter().find_map(|item| if let Item::Group { visual, .. } = item { Some(*visual) } else { None }).expect("rotation layer");
+        let visual = rotated
+            .items
+            .iter()
+            .find_map(|item| if let Item::Group { visual, .. } = item { Some(*visual) } else { None })
+            .expect("rotation layer");
         assert!(visual.w <= 52 && visual.h >= 98, "90 degree rotation swaps the box: {visual:?}");
     }
 

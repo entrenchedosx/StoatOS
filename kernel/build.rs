@@ -17,6 +17,10 @@ fn main() {
         println!("cargo:rerun-if-changed={}", script.display());
         println!("cargo:rustc-link-arg-bins=-T{}", script.display());
         println!("cargo:rustc-link-arg-bins=-zmax-page-size=0x1000");
+        // Relocatable PIE: Limine applies the relative relocations and, when
+        // enabled in limine.conf, a random KASLR slide. No interpreter: the
+        // kernel is still a static image with a PT_DYNAMIC relocation table.
+        println!("cargo:rustc-link-arg-bins=-pie");
         println!("cargo:rustc-link-arg-bins=--no-dynamic-linker");
     }
 

@@ -52,6 +52,8 @@ Dock: the launcher button is on the left, then pinned applications, then one but
         "Files shows folders and files.\n\
 - Double-click or press Enter to open a folder or file. Backspace goes up one folder.\n\
 - The path bar at the top is a row of folder names: click one to jump to that folder. Ctrl+L (or clicking the empty part of the bar) lets you type a path instead.\n\
+- Each Files window has real tabs. Ctrl+T opens one, Ctrl+W closes it, Ctrl+Tab / Ctrl+Shift+Tab switch, and Ctrl+Shift+T reopens the last closed tab. A tab keeps its own folder, selection, scroll position and history.\n\
+- The File systems section of the sidebar lists the mount points reported by the running kernel. Click one to browse it through the same path code as Ctrl+L. Removable media appears there when it is mounted.\n\
 - Alt+Left and Alt+Right move through the folders you visited. Alt+Up goes to the parent. Alt+Home goes home.\n\
 - Just start typing to filter the list to names containing what you typed. Backspace edits the filter and Esc clears it. Opening another folder clears it too.\n\
 - Click a column heading to sort; click again to reverse.\n\

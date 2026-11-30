@@ -6,6 +6,10 @@ PHDRS {
     rodata PT_LOAD FLAGS(4);
     tls PT_TLS FLAGS(6);
     data PT_LOAD FLAGS(6);
+    /* The kernel makes this range read-only after relocations. It overlaps the
+       writable LOAD on purpose: PT_GNU_RELRO is a protection window, not a
+       fourth mapping. */
+    relro PT_GNU_RELRO FLAGS(4);
     /* PT_GNU_STACK carries the initial stack size the kernel maps. lld sets
        p_memsz from the `.stack` section below, not from `-z stack-size=`, when
        a script defines this header explicitly. `__stack_size` is supplied per
@@ -29,7 +33,12 @@ SECTIONS {
        binary links the FreeType/HarfBuzz archives) cannot shift it. */
     .tdata : ALIGN(4096) { *(.tdata .tdata.*) } :data :tls
     .tbss : ALIGN(64) { *(.tbss .tbss.*) *(COMMON) . = ALIGN(64); } :data :tls
-    .data : ALIGN(4096) { *(.data .data.*) *(.got .got.*) } :data
+    /* Full RELRO for Rust images too: the kernel protects PT_GNU_RELRO after
+       the image is mapped. Page-align both ends so the protected range cannot
+       include neighbouring writable data. */
+    .data.rel.ro : ALIGN(4096) { *(.data.rel.ro .data.rel.ro.*) . = ALIGN(4096); } :data :relro
+    .got : ALIGN(4096) { *(.got .got.*) *(.got.plt .got.plt.*) . = ALIGN(4096); } :data :relro
+    .data : ALIGN(4096) { *(.data .data.*) } :data
     .bss : ALIGN(4096) { *(.bss .bss.*) . = ALIGN(4096); } :data
     /* A NOBITS section assigned to PT_GNU_STACK. It occupies no file bytes and
        is never loaded as part of the image; it exists solely to give the

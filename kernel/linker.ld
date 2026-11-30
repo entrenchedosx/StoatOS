@@ -11,9 +11,10 @@ ENTRY(_start)
 
 PHDRS
 {
-    text   PT_LOAD FLAGS(5);   /* R + X */
-    rodata PT_LOAD FLAGS(4);   /* R     */
-    data   PT_LOAD FLAGS(6);   /* R + W */
+    text    PT_LOAD FLAGS(5);   /* R + X */
+    rodata  PT_LOAD FLAGS(4);   /* R     */
+    data    PT_LOAD FLAGS(6);   /* R + W */
+    dynamic PT_DYNAMIC FLAGS(6); /* relocation table for Limine KASLR */
 }
 
 SECTIONS
@@ -46,6 +47,20 @@ SECTIONS
         KEEP(*(.limine_requests_end))
         *(.data .data.*)
         *(.got .got.*)
+    } :data
+
+    /* The dynamic table and its relative relocations are read by Limine
+     * before handoff; they live in the writable image so the relocation
+     * targets stay writable. Kept inside the data segment for W^X. */
+    .dynamic : ALIGN(8)
+    {
+        *(.dynamic)
+    } :data :dynamic
+
+    .rela.dyn : ALIGN(8)
+    {
+        *(.rela.dyn)
+        *(.rela.*)
     } :data
 
     .bss : ALIGN(4096)

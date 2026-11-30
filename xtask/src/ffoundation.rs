@@ -35,6 +35,7 @@ const EXPECTED: &[&str] = &[
     "ff-ipc",
     "ff-sandbox",
     "ff-stress",
+    "ff-mitigations",
 ];
 
 /// Measurements the guest must have produced.
@@ -97,7 +98,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let toolchain = cbuild::Toolchain::find()?;
     println!("C toolchain: {}", toolchain.describe());
     let libc = cbuild::build_libc(&toolchain)?;
-    let programs = cbuild::build_named(&toolchain, &libc, &["ff-runner", "ff-jit", "ff-ipc", "ff-sandbox", "ff-stress"])?;
+    let programs = cbuild::build_named(&toolchain, &libc, &["ff-runner", "ff-jit", "ff-ipc", "ff-sandbox", "ff-stress", "ff-mitigations"])?;
     println!("Firefox foundation suite: {} MiB guest, {} test programs", opts.memory_mib, programs.len());
     // This suite boots a deliberately larger guest than the 128 MiB product
     // image, so the host-side 128 MiB payload budget does not apply. Other
@@ -147,6 +148,9 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut report = Report { rows: Vec::new() };
     report.check("guest suite completed", finished.is_ok(), finished.err().map(|e| e.to_string()).unwrap_or_default());
     let lines = guest_lines(&log, "ff: ");
+    // `forward` prints the mitigation evidence verbatim, without the `ff: `
+    // prefix, so it is collected separately from the PASS/FAIL summary lines.
+    let mitigation_lines = guest_lines(&log, "ff-mitigations:");
     for name in EXPECTED {
         let pass = lines.iter().any(|line| **line == format!("ff: PASS {name}"));
         let failure = lines.iter().find(|line| line.starts_with(&format!("ff: FAIL {name}:")));
@@ -161,6 +165,36 @@ pub fn run(opts: &Options) -> Result<()> {
     );
     report.check("no kernel exception or panic", !log.contains("KERNEL EXCEPTION") && !log.contains("KERNEL PANIC"), "");
     report.check("kernel sandbox log shows confined processes", log.contains("sandbox: pid=") && log.contains("restricted root="), "");
+    // Mitigation evidence is checked from the boot log and the guest's own
+    // adversarial observations. The KASLR check rejects both a missing line
+    // and a zero slide, so a kernel that silently stopped being relocatable
+    // fails instead of passing on the link address.
+    let kaslr_slide = log
+        .lines()
+        .find(|line| line.contains("KASLR: kernel base"))
+        .and_then(|line| line.rsplit_once("slide "))
+        .map(|(_, slide)| slide.trim().to_string());
+    report.check(
+        "mitigation-kaslr",
+        kaslr_slide.as_deref().is_some_and(|slide| slide != "0x0" && slide != "0x0000000000000000"),
+        format!("kernel KASLR base/slide line: {kaslr_slide:?}"),
+    );
+    report.check(
+        "mitigation-aslr",
+        mitigation_lines.iter().any(|line| line.contains("layout") && line.contains("stack_ok=1 arena_ok=1 tls_ok=1")),
+        "guest did not observe a randomized stack, mmap arena and TLS base",
+    );
+    report.check(
+        "mitigation-canary",
+        mitigation_lines.iter().any(|line| line.contains("canary") && line.contains("PASS"))
+            && log.contains("*** stack smashing detected ***"),
+        "deliberate stack smash did not reach the stack-protector failure path",
+    );
+    report.check(
+        "mitigation-relro",
+        mitigation_lines.iter().any(|line| line.contains("relro") && line.contains("write_attempt") && line.contains("PASS")),
+        "write to a PT_GNU_RELRO page did not fault",
+    );
     let measurements = guest_lines(&log, "MEASURE ");
     for name in MEASUREMENTS {
         let present = measurements.iter().any(|line| line.starts_with(&format!("MEASURE {name} ")));

@@ -246,14 +246,18 @@ pub fn reclaim_deferred() {
         drain(u64::MAX);
         return;
     }
-    let acknowledged = crate::arch::smp::shootdown(0);
+    let (acknowledged, sequence) = crate::arch::smp::shootdown_epoch(0);
     if acknowledged + 1 < online {
         // Leave both the dirty bit and the frames queued for the next tick; an
         // unresponsive CPU must not turn into unsafe frame reuse.
         crate::arch::smp::mark_tlb_dirty();
         return;
     }
-    drain(crate::arch::smp::tlb_epoch());
+    // `sequence` is the barrier this call completed, not the global current
+    // epoch. A concurrent publisher can advance the global epoch before its
+    // remote flushes finish; draining against that newer value would release
+    // frames whose stale translations still exist on another CPU.
+    drain(sequence);
 }
 
 fn drain(cutoff: u64) {

@@ -8,6 +8,9 @@
 //! 0xffff_ffff_8000_0000 ..   kernel image    text / rodata / data / bss (see linker.ld)
 //! ```
 
+/// Address the kernel is linked at. Limine applies a random slide to this
+/// address on every boot (`kaslr: yes` in `boot/limine.conf`).
+pub const KERNEL_LINK_BASE: u64 = 0xffff_ffff_8000_0000;
 /// Size of a standard page / physical frame.
 pub const PAGE_SIZE: u64 = 4096;
 /// Size of a 2 MiB large page.

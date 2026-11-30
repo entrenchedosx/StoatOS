@@ -3,6 +3,7 @@
 pub mod ac97;
 pub mod ahci;
 pub mod block;
+pub mod bounds;
 pub mod dma;
 pub mod framebuffer;
 pub mod nvme;

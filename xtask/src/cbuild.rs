@@ -26,7 +26,11 @@ const COMMON_FLAGS: &[&str] = &[
     // `sqrt` lowers to a library call to itself for negative inputs (infinite recursion).
     "-fno-math-errno",
     "-nostdlibinc",
-    "-fno-stack-protector",
+    // Every C translation unit gets a strong stack protector whose guard is
+    // the libc global (there is no TLS slot reserved for it in the kernel's
+    // static TLS image). __stack_chk_fail aborts only the offending process.
+    "-fstack-protector-strong",
+    "-mstack-protector-guard=global",
     "-fno-pic",
     "-fno-pie",
     "-mno-red-zone",
@@ -129,10 +133,7 @@ pub fn fresh_compiler_wrappers(stage: &Path, toolchain: &Toolchain) -> Result<(P
         .output()
         .map_err(|e| format!("cannot ask clang for its resource directory: {e}"))?;
     if !resource.status.success() {
-        return err(format!(
-            "clang --print-resource-dir failed: {}",
-            String::from_utf8_lossy(&resource.stderr).trim()
-        ));
+        return err(format!("clang --print-resource-dir failed: {}", String::from_utf8_lossy(&resource.stderr).trim()));
     }
     let resource = PathBuf::from(String::from_utf8_lossy(&resource.stdout).trim());
     let resource_include = resource.join("include");
@@ -159,11 +160,7 @@ pub fn fresh_compiler_wrappers(stage: &Path, toolchain: &Toolchain) -> Result<(P
     let cxx = dir.join(if cfg!(windows) { "tigeros-cxx.bat" } else { "tigeros-cxx" });
     let clang = toolchain.clang();
     let base = |extra_cxx: bool| -> Result<Vec<String>> {
-        let mut args = vec![
-            quote_driver_arg(clang)?,
-            "--target=x86_64-unknown-tigeros".to_string(),
-            "-nostdinc".to_string(),
-        ];
+        let mut args = vec![quote_driver_arg(clang)?, "--target=x86_64-unknown-tigeros".to_string(), "-nostdinc".to_string()];
         if extra_cxx {
             // libc++ ships forwarding C headers such as <stddef.h> that use
             // `#include_next`; they must come before the clang resource and
@@ -991,17 +988,20 @@ fn link_inner(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>, strip: bo
     // executable's own PT_GNU_EH_FRAME to the C++ unwinder. A custom script
     // with the headers outside every segment silently broke exceptions.
     cmd.args(["--image-base=0x400000", "-e", "_start"])
-        .args(["-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro", "--no-dynamic-linker", "--build-id=none"])
+        .args(["-z", "max-page-size=4096", "-z", "separate-code", "-z", "relro", "-z", "now", "--no-dynamic-linker", "--build-id=none"])
         .args(["--gc-sections", "-static", "--eh-frame-hdr"])
+        // The default lld layout can leave a writable LOAD starting inside the
+        // RELRO page (`.relro_padding` makes it non-page-aligned), which the
+        // kernel correctly refuses. The static linker script keeps every LOAD
+        // page aligned and gives `.data.rel.ro`/`.got` their own pages.
+        .arg("-T")
+        .arg(util::repo_root().join("userland/linker.ld"))
         .arg("-z")
         .arg(format!("stack-size={}", spec.stack_kib * 1024));
     if strip {
         cmd.arg("-s");
     }
-    cmd.arg("-o")
-        .arg(&output)
-        .arg(&libc.crt0)
-        .args(spec.objects);
+    cmd.arg("-o").arg(&output).arg(&libc.crt0).args(spec.objects);
     if let Some(cxx) = &libc.cxx {
         cmd.arg(cxx);
     }
@@ -1077,6 +1077,9 @@ pub fn link_dynamic(toolchain: &Toolchain, libc: &Libc, spec: &LinkSpec<'_>, lib
     let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
     std::fs::create_dir_all(output.parent().expect("output directory"))?;
     let mut cmd = Command::new(&toolchain.lld);
+    // Dynamic executables are bound by the in-process loader, which owns their
+    // relocations and RELRO; the kernel does not protect their GOT. Static
+    // programs use the page-aligned full-RELRO path below.
     cmd.args(["--image-base=0x400000", "-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
         .args(["--no-dynamic-linker", "--build-id=none", "--export-dynamic", "--hash-style=sysv", "--allow-shlib-undefined"])
         .args(["-e", "_start", "-s", "--eh-frame-hdr"])
@@ -1171,6 +1174,8 @@ pub fn link_pie(toolchain: &Toolchain, pie: &PieLibc, spec: &LinkSpec<'_>) -> Re
     let output = output_dir().join("bin").join(format!("{}.elf", spec.name));
     std::fs::create_dir_all(output.parent().expect("output directory"))?;
     let mut cmd = Command::new(&toolchain.lld);
+    // PIE images are relocated by the kernel; their RELRO stays loader-owned
+    // until a dynamic-aware linker script can keep every LOAD page aligned.
     cmd.args(["-pie", "-z", "max-page-size=4096", "-z", "separate-code", "-z", "norelro"])
         .args(["--no-dynamic-linker", "--build-id=none", "--hash-style=sysv", "-e", "_start", "-s", "--eh-frame-hdr"])
         .args(["--gc-sections", "-u", "__tiger_dl_init_main"])

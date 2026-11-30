@@ -528,20 +528,35 @@ int __xpg_strerror_r(int number, char *buffer, size_t size)
     return strerror_r(number, buffer, size);
 }
 
-/* GCC/Clang stack protector runtime. The guard is randomized from the
- * kernel entropy source when a constructor runs; the fixed value is only a
- * fallback for early or failed randomness. */
+/* GCC/Clang stack protector runtime. The guard is randomized from the kernel
+ * entropy source before any instrumented function can return; the fixed value
+ * is only a fallback for a failed getrandom. __tiger_start calls this before
+ * dynamic linking and constructors, so even a constructor's own canary is
+ * unpredictable. */
 uintptr_t __stack_chk_guard = 0x9e3779b97f4a7c15ull;
 
-__attribute__((constructor)) static void initialize_stack_guard(void)
+__attribute__((no_stack_protector)) void __tiger_init_stack_guard(void)
 {
+    // Run once, before constructors. Re-randomizing later would invalidate the
+    // canary already saved by a caller's prologue; the constructor exists only
+    // for programs that reach it without the __tiger_start call.
+    static int ready;
+    if (ready) {
+        return;
+    }
+    ready = 1;
     uintptr_t guard = 0;
     if (getrandom(&guard, sizeof guard, 0) == (ssize_t)sizeof guard && guard != 0) {
         __stack_chk_guard = guard;
     }
 }
 
-void __stack_chk_fail(void)
+__attribute__((constructor)) static void initialize_stack_guard(void)
+{
+    __tiger_init_stack_guard();
+}
+
+__attribute__((no_stack_protector)) void __stack_chk_fail(void)
 {
     static const char message[] = "*** stack smashing detected ***\n";
     write(2, message, sizeof message - 1);

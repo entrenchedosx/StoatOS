@@ -1,0 +1,8 @@
+__TB|CREATE|1|div|
+__TB|ATTR|1|6964|78
+__TB|Q|storage|local|set|6b|76
+__TB|Q|rect|1
+__TB|FETCH|3|f|474554|687474703a2f2f78||
+__TB|CV|1|fillRect|0|0|1|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19
+__TB|LOG|not-hex-at-all
+__TB|Q|canvas|1|fillRect|0|0|1|1

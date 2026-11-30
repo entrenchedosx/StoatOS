@@ -1078,6 +1078,28 @@ impl WindowManager {
                 }
             }
             PointerKind::ButtonUp(Button::Left) => {
+                // A fast drag can cross the threshold and release over another
+                // window without a second move event: the source starts the
+                // kernel drag on the same move that reaches the destination.
+                // Resolve that destination from the release point so the drop
+                // is not mistaken for a desktop drop.
+                if self.drag_target.is_none()
+                    && let Some((index, Hit::Client(local))) = self.topmost_at(p)
+                {
+                    let id = self.windows[index].id;
+                    let handle = self.windows[index].app.gui_handle();
+                    if handle.is_some() && handle != crate::drag::source_handle() {
+                        self.deliver_to(
+                            id,
+                            &AppEvent::Drag { phase: crate::apps::DragPhase::Enter, x: local.x, y: local.y, copy },
+                            env,
+                            actions,
+                        );
+                        crate::drag::set_destination(handle);
+                        self.drag_target = Some(id);
+                        crate::log::info!("wm", "drag destination resolved at release: window {id}");
+                    }
+                }
                 crate::log::info!(
                     "dnd",
                     "#{} release at ({}, {}) target={:?} source={:?} stack={}",

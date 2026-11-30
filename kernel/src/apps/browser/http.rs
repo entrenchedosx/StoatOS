@@ -155,13 +155,16 @@ pub fn parse_response_head(raw: &[u8]) -> Result<Option<ResponseHead>, &'static 
 
 /// Builds a request. `body` is `Some((content_type, bytes))` for POST.
 /// Conditional headers are only sent for GET requests.
-pub fn build_request(url: &Url, cookies: &str, body: Option<(&str, &[u8])>, validators: Validators<'_>) -> Vec<u8> {
+pub fn build_request(url: &Url, cookies: &str, body: Option<(&str, &[u8])>, validators: Validators<'_>, origin: Option<&str>) -> Vec<u8> {
     let method = if body.is_some() { "POST" } else { "GET" };
     let mut text = format!(
         "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: text/html,text/plain,*/*;q=0.8\r\nAccept-Encoding: {ACCEPT_ENCODING}\r\nConnection: keep-alive\r\n",
         url.path,
         url.host_header()
     );
+    if let Some(origin) = origin.filter(|value| !value.is_empty() && header_value_ok(value)) {
+        text.push_str(&format!("Origin: {origin}\r\n"));
+    }
     if !cookies.is_empty() {
         text.push_str(&format!("Cookie: {cookies}\r\n"));
     }
@@ -184,21 +187,98 @@ pub fn build_request(url: &Url, cookies: &str, body: Option<(&str, &[u8])>, vali
     out
 }
 
+/// Whether `method` is an HTTP token the request line can carry. A page
+/// controls `init.method`, so a value containing CR/LF or a space would split
+/// the browser's own request into a smuggled second message; only RFC 9110
+/// method characters of a sane length are accepted.
+pub fn method_ok(method: &str) -> bool {
+    !method.is_empty()
+        && method.len() <= 32
+        && method.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(byte, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+        })
+}
+
+/// Request headers a page may not set. The browser owns these so a script
+/// cannot forge its own origin, inject cookies, rewrite the host or smuggle a
+/// framing header past the request builder.
+pub fn header_allowed_from_script(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.is_empty() || lower.bytes().any(|b| !b.is_ascii_graphic() || b == b':') {
+        return false;
+    }
+    if lower.starts_with("proxy-") || lower.starts_with("sec-") || lower.starts_with("access-control-") {
+        return false;
+    }
+    !matches!(
+        lower.as_str(),
+        "accept-charset"
+            | "accept-encoding"
+            | "connection"
+            | "content-length"
+            | "cookie"
+            | "cookie2"
+            | "date"
+            | "expect"
+            | "host"
+            | "keep-alive"
+            | "origin"
+            | "referer"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "user-agent"
+            | "via"
+    )
+}
+
+/// Builds the CORS preflight for `method` and `names`. The preflight carries no
+/// cookies and no body: it asks the server whether the real request would be
+/// allowed, and the browser sends the real request only after it answers yes.
+pub fn build_preflight_request(url: &Url, origin: &str, method: &str, names: &[String]) -> Vec<u8> {
+    let method = if method_ok(method) { method } else { "GET" };
+    let mut text = format!(
+        "OPTIONS {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\nOrigin: {}\r\nAccess-Control-Request-Method: {method}\r\n",
+        url.path,
+        url.host_header(),
+        origin.trim()
+    );
+    if !names.is_empty() {
+        text.push_str(&format!("Access-Control-Request-Headers: {}\r\n", names.join(", ")));
+    }
+    text.push_str("\r\n");
+    text.into_bytes()
+}
+
 /// Builds a script-originated fetch/XHR request. Scripts ask for `identity` so
 /// the streaming decoder can deliver body bytes before the response ends; the
-/// page fetch path still negotiates compression for HTML and CSS.
-pub fn build_fetch_request(url: &Url, cookies: &str, method: &str, extra: &[(String, String)], body: Option<&[u8]>) -> Vec<u8> {
-    let method = if method.is_empty() { "GET" } else { method };
+/// page fetch path still negotiates compression for HTML and CSS. `origin` is
+/// the browser-computed document origin; a script-supplied `Origin` header is
+/// discarded by [`header_allowed_from_script`].
+pub fn build_fetch_request(
+    url: &Url,
+    cookies: &str,
+    method: &str,
+    extra: &[(String, String)],
+    body: Option<&[u8]>,
+    origin: Option<&str>,
+) -> Vec<u8> {
+    let method = if method_ok(method) { method } else { "GET" };
     let mut text = format!(
         "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n",
         url.path,
         url.host_header()
     );
+    if let Some(origin) = origin.filter(|value| !value.is_empty() && header_value_ok(value)) {
+        text.push_str(&format!("Origin: {origin}\r\n"));
+    }
     if !cookies.is_empty() {
         text.push_str(&format!("Cookie: {cookies}\r\n"));
     }
     for (name, value) in extra {
-        if header_value_ok(value) && !name.is_empty() && name.bytes().all(|b| b.is_ascii_graphic() && b != b':') {
+        if header_allowed_from_script(name) && header_value_ok(value) {
             text.push_str(&format!("{name}: {value}\r\n"));
         }
     }
@@ -440,9 +520,7 @@ fn gunzip(data: &[u8]) -> Result<Vec<u8>, &'static str> {
 fn inflate(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     // HTTP's `deflate` is officially zlib-wrapped but many servers send a raw
     // deflate stream; accept both, choosing by the zlib header check bits.
-    let zlib = data.len() >= 2
-        && data[0] & 0x0f == 8
-        && (u16::from(data[0]) << 8 | u16::from(data[1])) % 31 == 0;
+    let zlib = data.len() >= 2 && data[0] & 0x0f == 8 && (u16::from(data[0]) << 8 | u16::from(data[1])) % 31 == 0;
     let result = if zlib {
         miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, MAX_RESPONSE)
     } else {
@@ -699,15 +777,19 @@ mod tests {
     #[test]
     fn request_shape() {
         let url = Url::parse("http://h:81/p?q=1").expect("url");
-        let get = String::from_utf8(build_request(&url, "a=b", None, Validators::default())).expect("text");
+        let get = String::from_utf8(build_request(&url, "a=b", None, Validators::default(), None)).expect("text");
         assert!(get.starts_with("GET /p?q=1 HTTP/1.1\r\nHost: h:81\r\n"));
         assert!(get.contains("Cookie: a=b\r\n") && get.ends_with("\r\n\r\n"));
         assert!(get.contains("Connection: keep-alive") && get.contains("Accept-Encoding: gzip, deflate"));
-        let post = build_request(&url, "", Some(("application/x-www-form-urlencoded", b"x=1")), Validators::default());
+        let post = build_request(&url, "", Some(("application/x-www-form-urlencoded", b"x=1")), Validators::default(), None);
         assert!(post.starts_with(b"POST /p?q=1") && post.ends_with(b"\r\n\r\nx=1"));
-        let conditional = String::from_utf8(build_request(&url, "", None, Validators { etag: Some("\"v1\""), last_modified: None }))
-            .expect("text");
+        let conditional =
+            String::from_utf8(build_request(&url, "", None, Validators { etag: Some("\"v1\""), last_modified: None }, None)).expect("text");
         assert!(conditional.contains("If-None-Match: \"v1\""));
+        // A CORS subresource carries the document origin; a no-cors request does not.
+        let cors = String::from_utf8(build_request(&url, "", None, Validators::default(), Some("http://a.example"))).expect("text");
+        assert!(cors.contains("Origin: http://a.example\r\n"));
+        assert!(!get.contains("Origin:"));
     }
 
     #[test]
@@ -757,12 +839,78 @@ mod tests {
     #[test]
     fn script_fetch_request_asks_for_identity_and_sends_a_body() {
         let url = Url::parse("http://h:81/api?q=1").expect("url");
-        let get = String::from_utf8(build_fetch_request(&url, "a=b", "GET", &[], None)).expect("text");
+        let get = String::from_utf8(build_fetch_request(&url, "a=b", "GET", &[], None, None)).expect("text");
         assert!(get.starts_with("GET /api?q=1 HTTP/1.1\r\nHost: h:81\r\n"));
         assert!(get.contains("Cookie: a=b\r\n") && get.contains("Accept-Encoding: identity"));
-        let post = build_fetch_request(&url, "", "POST", &[(String::from("X-Test"), String::from("1"))], Some(b"x=1"));
+        assert!(!get.contains("Origin:"));
+        let post = build_fetch_request(&url, "", "POST", &[(String::from("X-Test"), String::from("1"))], Some(b"x=1"), None);
         assert!(post.starts_with(b"POST /api?q=1"));
         assert!(post.windows(3).any(|w| w == b"x=1") && String::from_utf8_lossy(&post).contains("X-Test: 1\r\n"));
+        let cross = String::from_utf8(build_fetch_request(&url, "", "GET", &[], None, Some("http://a.example"))).expect("text");
+        assert!(cross.contains("Origin: http://a.example\r\n"));
+    }
+
+    #[test]
+    fn a_script_cannot_forge_framing_or_origin_headers() {
+        let url = Url::parse("http://h/api").expect("url");
+        let forged = alloc::vec![
+            (String::from("Origin"), String::from("http://evil.example")),
+            (String::from("Cookie"), String::from("session=stolen")),
+            (String::from("Host"), String::from("evil.example")),
+            (String::from("Content-Length"), String::from("999")),
+            (String::from("Connection"), String::from("close")),
+            (String::from("Access-Control-Request-Method"), String::from("DELETE")),
+            (String::from("X-Kept"), String::from("1")),
+        ];
+        let request = String::from_utf8(build_fetch_request(&url, "real=1", "GET", &forged, None, Some("http://a.example"))).expect("text");
+        assert!(request.contains("Origin: http://a.example\r\n") && !request.contains("evil.example"));
+        assert!(request.contains("Cookie: real=1\r\n") && !request.contains("session=stolen"));
+        assert!(request.contains("Host: h\r\n") && !request.contains("Content-Length: 999"));
+        assert!(request.contains("X-Kept: 1\r\n") && !request.contains("Access-Control-Request-Method"));
+        assert!(!header_allowed_from_script("Origin"));
+        assert!(!header_allowed_from_script("cookie"));
+        assert!(!header_allowed_from_script("Sec-Fetch-Site"));
+        assert!(header_allowed_from_script("Authorization"));
+    }
+
+    #[test]
+    fn request_methods_and_preflights_are_bounded_and_well_formed() {
+        assert!(method_ok("GET") && method_ok("PATCH") && method_ok("M-SEARCH"));
+        assert!(!method_ok("GET / HTTP/1.1\r\nHost: x"));
+        assert!(!method_ok(""));
+        assert!(!method_ok("GET\r\nInjected: yes"));
+        let url = Url::parse("http://h:81/api").expect("url");
+        let preflight = String::from_utf8(build_preflight_request(
+            &url,
+            "http://a.example",
+            "POST",
+            &[String::from("x-tiger"), String::from("x-other")],
+        ))
+        .expect("text");
+        assert!(preflight.starts_with("OPTIONS /api HTTP/1.1\r\nHost: h:81\r\n"));
+        assert!(preflight.contains("Origin: http://a.example\r\n"));
+        assert!(preflight.contains("Access-Control-Request-Method: POST\r\n"));
+        assert!(preflight.contains("Access-Control-Request-Headers: x-tiger, x-other\r\n"));
+        assert!(!preflight.contains("Cookie:"));
+        // A method containing a request line cannot produce a second request.
+        let hostile = build_preflight_request(&url, "http://a.example", "POST\r\nX: y", &[]);
+        assert!(!String::from_utf8_lossy(&hostile).contains("X: y"));
+    }
+
+    #[test]
+    fn a_credentialed_cors_response_can_store_its_cookie() {
+        // The exact wire response the browser gate's second origin sends for a
+        // `credentials: "include"` request that grants the origin.
+        let raw = b"HTTP/1.1 200 X\r\nContent-Type: text/plain\r\nContent-Length: 15\r\nConnection: close\r\nAccess-Control-Allow-Origin: http://10.0.2.2:8081\r\nVary: Origin\r\nAccess-Control-Allow-Credentials: true\r\nSet-Cookie: cors_allowed=1; Path=/\r\n\r\ncors-cookie-set";
+        let head = parse_response_head(raw).expect("parse").expect("head");
+        assert_eq!(head.set_cookies().collect::<Vec<_>>(), ["cors_allowed=1; Path=/"]);
+        let mut jar = Cookies::default();
+        jar.store("10.0.2.2", "wapi_client=choco");
+        for cookie in head.set_cookies() {
+            jar.store("10.0.2.2", cookie);
+        }
+        assert!(jar.header_for("10.0.2.2").contains("cors_allowed=1"));
+        assert!(jar.header_for("10.0.2.2").contains("wapi_client=choco"));
     }
 
     #[test]
@@ -838,7 +986,10 @@ mod tests {
             body: Vec::new(),
             version: (1, 1),
         };
-        assert_eq!(cache_policy(&response(200, &[("cache-control", "max-age=60")]), false), CachePolicy { store: true, max_age_s: 60, has_validator: false });
+        assert_eq!(
+            cache_policy(&response(200, &[("cache-control", "max-age=60")]), false),
+            CachePolicy { store: true, max_age_s: 60, has_validator: false }
+        );
         assert_eq!(cache_policy(&response(200, &[("cache-control", "no-store")]), false).store, false);
         assert_eq!(cache_policy(&response(200, &[("cache-control", "private, max-age=60")]), false).store, false);
         assert_eq!(cache_policy(&response(200, &[("cache-control", "max-age=60")]), true).store, false);

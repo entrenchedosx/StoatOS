@@ -236,7 +236,7 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     let files = latest_window(&d.guest.log(), "Files").ok_or("no Files window")?;
     let (fx, fy, _, _) = d.frame(files)?;
     let mark = d.mark();
-    d.double_click_at((fx + 1 + 150 + 180, fy + d.layout.title_h + 48 + 28 + 15))?;
+    d.double_click_at((fx + 1 + 150 + 180, fy + d.layout.title_h + 48 + 32 + 28 + 15))?;
     d.expect("double-clicking a .tapp in Files opens it in Apps", mark, "open package");
     std::thread::sleep(Duration::from_millis(1500));
     d.shot("a01-installer-review")?;

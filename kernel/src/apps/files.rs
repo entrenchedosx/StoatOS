@@ -13,7 +13,7 @@ use tiger_util::assoc;
 use tiger_util::lineedit::LineEditor;
 use tiger_util::textsel;
 use tiger_util::{human, scroll};
-use tiger_vfs::{DirEntry, NodeKind, VfsError, path};
+use tiger_vfs::{DirEntry, NodeKind, VfsError, path, zip};
 
 use super::{App, AppCtx, AppEvent, AppKind, DragPhase, PaintCtx};
 use crate::ui::cursor::CursorKind;
@@ -34,15 +34,17 @@ const HOME: &str = "/home/tiger";
 const DOUBLE_CLICK_MS: u64 = 450;
 const PREVIEW_BYTES: usize = 4096;
 const PREVIEW_LINES: usize = 14;
+const TRASH: &str = "/home/tiger/.Trash";
+const TRASH_INFO: &str = "/home/tiger/.Trash/.info";
 
-const PLACES: [(&str, &str); 7] = [
+const TAB_H: i32 = 32;
+const MAX_TABS: usize = 8;
+const CLOSED_TAB_LIMIT: usize = 16;
+const PLACES: [(&str, &str); 4] = [
     ("Home", HOME),
     ("Desktop", "/home/tiger/Desktop"),
     ("Documents", "/home/tiger/Documents"),
-    ("Computer", "/"),
-    ("Temporary files", "/tmp"),
-    ("System files", "/sys"),
-    ("Programs", "/bin"),
+    ("Trash", TRASH),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +65,11 @@ enum Target {
     SortType,
     Row(usize),
     Scrollbar,
+    Tab(usize),
+    TabClose(usize),
+    NewTab,
+    ReopenTab,
+    Mount(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,9 +102,11 @@ enum Mode {
         editor: LineEditor,
         selected: bool,
     },
-    /// Typing a name for a new folder (`true`) or file (`false`).
+    /// Typing a name for a new folder (`folder: true`), file, or archive
+    /// (`archive: true`).
     Naming {
         folder: bool,
+        archive: bool,
         editor: LineEditor,
         /// The whole name is selected: the next character replaces it.
         selected: bool,
@@ -113,7 +122,54 @@ enum Preview {
     Error(String),
 }
 
+/// A completed move to Trash, kept only for the next Ctrl+Z.
+#[derive(Clone)]
+struct TrashedItem {
+    trashed: String,
+}
+
+/// Everything a tab owns. The active tab's fields are mirrored into `Files`
+/// while it is on screen, so the existing command code keeps operating on the
+/// active view; switching only has to save and restore this snapshot.
+#[derive(Clone)]
+struct TabState {
+    cwd: String,
+    entries: Vec<DirEntry>,
+    selected: Option<usize>,
+    selection: Vec<usize>,
+    scroll: usize,
+    back_stack: Vec<String>,
+    forward_stack: Vec<String>,
+    sort: SortBy,
+    sort_desc: bool,
+    filter: String,
+    unfiltered: usize,
+    storage_label: String,
+}
+
+/// One real mount point from `/sys/mounts`. Nothing here is fabricated: the
+/// list is rebuilt from the mount table and entries whose directory is not
+/// browsable are omitted.
+#[derive(Clone, Debug)]
+struct MountEntry {
+    point: String,
+    kind: String,
+    label: String,
+}
+
+/// What Delete should do in the current folder and selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeleteAction {
+    Nothing,
+    Trash,
+    Purge,
+    Empty,
+}
+
 struct Layout {
+    tabs: Rect,
+    new_tab: Rect,
+    reopen_tab: Rect,
     back: Rect,
     up: Rect,
     home: Rect,
@@ -131,23 +187,28 @@ struct Layout {
 
 impl Layout {
     fn new(size: Size) -> Self {
-        let button = |x| Rect::new(x, 7, 34, 34);
+        let button = |x| Rect::new(x, TAB_H + 7, 34, 34);
         let actions_w = 3 * 34 + 2 * 6;
         let actions_x = size.w - 10 - actions_w;
-        let body_y = TOOLBAR_H;
-        let body_h = (size.h - TOOLBAR_H - STATUS_H).max(0);
+        let body_y = TAB_H + TOOLBAR_H;
+        let body_h = (size.h - body_y - STATUS_H).max(0);
+        let controls_x = size.w - 10 - 2 * 34;
+        let tabs = Rect::new(8, 3, (controls_x - 8 - 6).max(0), TAB_H - 6);
         let details = (size.w >= DETAILS_MIN_WIDTH).then(|| Rect::new(size.w - DETAILS_W, body_y, DETAILS_W, body_h));
         let list_right = details.map_or(size.w, |d| d.x);
         let list = Rect::new(SIDEBAR_W, body_y, list_right - SIDEBAR_W, body_h);
         Self {
+            tabs,
+            new_tab: Rect::new(controls_x + 4, 4, 28, 24),
+            reopen_tab: Rect::new(controls_x + 34, 4, 28, 24),
             back: button(10),
             up: button(50),
             home: button(90),
             refresh: button(130),
-            path: Rect::new(176, 7, (actions_x - 176 - 12).max(40), 34),
-            new_folder: Rect::new(actions_x, 7, 34, 34),
-            new_file: Rect::new(actions_x + 40, 7, 34, 34),
-            delete: Rect::new(actions_x + 80, 7, 34, 34),
+            path: Rect::new(176, TAB_H + 7, (actions_x - 176 - 12).max(40), 34),
+            new_folder: Rect::new(actions_x, TAB_H + 7, 34, 34),
+            new_file: Rect::new(actions_x + 40, TAB_H + 7, 34, 34),
+            delete: Rect::new(actions_x + 80, TAB_H + 7, 34, 34),
             sidebar: Rect::new(0, body_y, SIDEBAR_W, body_h),
             rows_area: Rect::new(list.x, list.y + HEADER_H, list.w, (list.h - HEADER_H).max(0)),
             list,
@@ -158,6 +219,10 @@ impl Layout {
 
     fn place_rect(&self, i: usize) -> Rect {
         Rect::new(self.sidebar.x + 8, self.sidebar.y + 36 + i as i32 * 34, self.sidebar.w - 16, 30)
+    }
+
+    fn mount_rect(&self, i: usize) -> Rect {
+        Rect::new(self.sidebar.x + 8, self.sidebar.y + 36 + PLACES.len() as i32 * 34 + 30 + i as i32 * 34, self.sidebar.w - 16, 30)
     }
 
     fn visible_rows(&self) -> usize {
@@ -202,6 +267,10 @@ struct SelectionBox {
 }
 
 pub struct Files {
+    tabs: Vec<TabState>,
+    active_tab: usize,
+    closed_tabs: Vec<TabState>,
+    mounts: Vec<MountEntry>,
     cwd: String,
     entries: Vec<DirEntry>,
     /// Primary row used by preview, Open and Rename.
@@ -243,6 +312,10 @@ pub struct Files {
     properties: Option<usize>,
     clipboard: Option<FileClipboard>,
     confirm_delete: bool,
+    /// The pending confirmation is for emptying Trash, not one selection.
+    empty_trash_pending: bool,
+    /// The immediately preceding move to Trash, if it can still be undone.
+    last_trash: Option<Vec<TrashedItem>>,
     /// A failure to announce as a desktop notification after the current event.
     pending_notice: Option<String>,
     /// Typed characters narrow the listing to names containing them (case
@@ -258,6 +331,10 @@ impl Files {
     pub fn new(arg: Option<&str>) -> Self {
         let start = arg.filter(|p| crate::fs::with(|v| v.is_dir(p))).unwrap_or(HOME);
         let mut files = Self {
+            tabs: Vec::new(),
+            active_tab: 0,
+            closed_tabs: Vec::new(),
+            mounts: Vec::new(),
             pending_notice: None,
             cwd: String::from(start),
             entries: Vec::new(),
@@ -293,12 +370,245 @@ impl Files {
             properties: None,
             clipboard: None,
             confirm_delete: false,
+            empty_trash_pending: false,
+            last_trash: None,
             filter: String::new(),
             unfiltered: 0,
             crumb_logged: String::new(),
         };
+        files.ensure_trash();
         files.refresh();
+        files.refresh_mounts();
+        files.tabs.push(files.capture());
+        files.log_tabs("started");
         files
+    }
+
+    fn capture(&self) -> TabState {
+        TabState {
+            cwd: self.cwd.clone(),
+            entries: self.entries.clone(),
+            selected: self.selected,
+            selection: self.selection.clone(),
+            scroll: self.scroll,
+            back_stack: self.back_stack.clone(),
+            forward_stack: self.forward_stack.clone(),
+            sort: self.sort,
+            sort_desc: self.sort_desc,
+            filter: self.filter.clone(),
+            unfiltered: self.unfiltered,
+            storage_label: self.storage_label.clone(),
+        }
+    }
+
+    /// Copies the live view into the active tab. Called after every operation
+    /// that can change a directory, selection or history, and before switching.
+    fn sync_active_tab(&mut self) {
+        let snapshot = self.capture();
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            *tab = snapshot;
+        }
+    }
+
+    fn tab_rects(&self, layout: &Layout) -> Vec<(Rect, Rect)> {
+        let count = self.tabs.len().max(1) as i32;
+        let gap = 4;
+        let width = ((layout.tabs.w - gap * (count - 1)) / count).clamp(52, 180);
+        let mut x = layout.tabs.x;
+        let mut rects = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let tab = Rect::new(x, layout.tabs.y, width, layout.tabs.h);
+            rects.push((tab, Rect::new(tab.right() - 20, tab.y + 6, 16, 16)));
+            x += width + gap;
+        }
+        rects
+    }
+
+    fn log_tabs(&self, event: &str) {
+        let layout = Layout::new(self.size);
+        let described: Vec<String> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let cwd = if index == self.active_tab { &self.cwd } else { &tab.cwd };
+                let (rect, close) = self.tab_rects(&layout).get(index).copied().unwrap_or((Rect::new(0, 0, 0, 0), Rect::new(0, 0, 0, 0)));
+                format!("{index}={cwd}@{},{},{},{} close={},{},{},{}", rect.x, rect.y, rect.w, rect.h, close.x, close.y, close.w, close.h)
+            })
+            .collect();
+        crate::log::info!(
+            "files",
+            "tabs {event} active={} count={} closed={} new={},{},{},{} reopen={},{},{},{} | {}",
+            self.active_tab + 1,
+            self.tabs.len(),
+            self.closed_tabs.len(),
+            layout.new_tab.x,
+            layout.new_tab.y,
+            layout.new_tab.w,
+            layout.new_tab.h,
+            layout.reopen_tab.x,
+            layout.reopen_tab.y,
+            layout.reopen_tab.w,
+            layout.reopen_tab.h,
+            described.join(" | ")
+        );
+    }
+
+    fn restore_tab(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get(index).cloned() {
+            self.active_tab = index;
+            self.cwd = tab.cwd;
+            self.entries = tab.entries;
+            self.selected = tab.selected.filter(|&i| i < self.entries.len());
+            self.selection = tab.selection.into_iter().filter(|&i| i < self.entries.len()).collect();
+            self.scroll = tab.scroll;
+            self.back_stack = tab.back_stack;
+            self.forward_stack = tab.forward_stack;
+            self.sort = tab.sort;
+            self.sort_desc = tab.sort_desc;
+            self.filter = tab.filter;
+            self.unfiltered = tab.unfiltered;
+            self.storage_label = tab.storage_label;
+            // A tab switch is a new context: no half-typed path, open menu,
+            // destructive confirmation or drag may leak from the old tab.
+            self.mode = Mode::Browse;
+            self.menu.close();
+            self.properties = None;
+            self.confirm_delete = false;
+            self.empty_trash_pending = false;
+            self.drag = None;
+            self.drag_start = None;
+            self.selection_box = None;
+            self.pending_toggle = None;
+            self.update_preview();
+            self.clamp_scroll();
+            crate::log::info!(
+                "files",
+                "tab switched active={} cwd={} scroll={} selected={} selection={}",
+                index + 1,
+                self.cwd,
+                self.scroll,
+                self.selected.map_or(-1, |i| i as i32),
+                self.selection.len()
+            );
+        }
+    }
+
+    fn switch_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() || index == self.active_tab {
+            return;
+        }
+        self.sync_active_tab();
+        self.restore_tab(index);
+        self.log_tabs("switched");
+    }
+
+    fn new_tab(&mut self) {
+        if self.tabs.len() >= MAX_TABS {
+            return self.set_status(Tone::Info, format!("At most {MAX_TABS} tabs; close one first"));
+        }
+        self.sync_active_tab();
+        let tab = TabState {
+            cwd: self.cwd.clone(),
+            entries: Vec::new(),
+            selected: None,
+            selection: Vec::new(),
+            scroll: 0,
+            back_stack: Vec::new(),
+            forward_stack: Vec::new(),
+            sort: self.sort,
+            sort_desc: self.sort_desc,
+            filter: String::new(),
+            unfiltered: 0,
+            storage_label: String::new(),
+        };
+        self.tabs.push(tab);
+        self.restore_tab(self.tabs.len() - 1);
+        self.refresh();
+        self.log_tabs("opened");
+        self.set_status(Tone::Info, "New tab");
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        if self.tabs.len() <= 1 {
+            return self.set_status(Tone::Info, "Use the window close button to close the last tab");
+        }
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.sync_active_tab();
+        let closed = self.tabs.remove(index);
+        self.closed_tabs.push(closed);
+        if self.closed_tabs.len() > CLOSED_TAB_LIMIT {
+            self.closed_tabs.remove(0);
+        }
+        if index < self.active_tab {
+            self.active_tab -= 1;
+        } else if index == self.active_tab && self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        }
+        self.restore_tab(self.active_tab);
+        self.log_tabs("closed");
+        self.set_status(Tone::Info, "Tab closed. Ctrl+Shift+T reopens it.");
+    }
+
+    fn reopen_tab(&mut self) {
+        let Some(tab) = self.closed_tabs.pop() else {
+            return self.set_status(Tone::Info, "There is no closed tab to reopen");
+        };
+        if self.tabs.len() >= MAX_TABS {
+            self.closed_tabs.push(tab);
+            return self.set_status(Tone::Info, format!("At most {MAX_TABS} tabs; close one first"));
+        }
+        self.sync_active_tab();
+        let at = (self.active_tab + 1).min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.restore_tab(at);
+        self.log_tabs("reopened");
+        self.set_status(Tone::Info, "Tab reopened");
+    }
+
+    fn cycle_tab(&mut self, delta: isize) {
+        if self.tabs.len() <= 1 {
+            return self.set_status(Tone::Info, "There is only one tab");
+        }
+        self.sync_active_tab();
+        let count = self.tabs.len() as isize;
+        let next = (self.active_tab as isize + delta).rem_euclid(count) as usize;
+        self.restore_tab(next);
+        self.log_tabs("switched");
+    }
+
+    /// Rebuilds the sidebar's mount list from the kernel's generated mount
+    /// table. A mount whose root cannot be listed is not offered as a place.
+    fn refresh_mounts(&mut self) {
+        let table = crate::fs::with(|v| v.read_file("/sys/mounts")).unwrap_or_default();
+        let table = core::str::from_utf8(&table).unwrap_or_default();
+        let mut mounts = Vec::new();
+        for line in table.lines() {
+            let Some((kind, point)) = line.split_once(" on ") else { continue };
+            let point = point.trim();
+            let kind = kind.trim();
+            if point.is_empty() || !point.starts_with('/') || mounts.iter().any(|entry: &MountEntry| entry.point == point) {
+                continue;
+            }
+            if !crate::fs::with(|v| v.read_dir(point).is_ok()) {
+                continue;
+            }
+            mounts.push(MountEntry { point: point.to_string(), kind: kind.to_string(), label: mount_label(point, kind) });
+        }
+        self.mounts = mounts;
+        let layout = Layout::new(self.size);
+        let described: Vec<String> = self
+            .mounts
+            .iter()
+            .enumerate()
+            .map(|(index, mount)| {
+                let rect = layout.mount_rect(index);
+                format!("{}|{}|{}|{},{},{},{}", mount.point, mount.kind, mount.label, rect.x, rect.y, rect.w, rect.h)
+            })
+            .collect();
+        crate::log::info!("files", "mounts: {}", described.join(" | "));
     }
 
     /// Queues a desktop notification for a failed file operation; it is posted
@@ -316,6 +626,32 @@ impl Files {
         if tone == Tone::Error {
             crate::log::info!("files", "error shown: {}", self.status);
         }
+    }
+
+    /// Creates the recycle folder and its private metadata folder. A failure is
+    /// reported when the user opens Trash; Files still works for every other
+    /// folder if the storage is read-only or full.
+    fn ensure_trash(&mut self) -> bool {
+        let result = crate::fs::with(|v| {
+            if !v.is_dir(TRASH) {
+                v.create_dir(TRASH)?;
+            }
+            if !v.is_dir(TRASH_INFO) {
+                v.create_dir(TRASH_INFO)?;
+            }
+            Ok::<_, VfsError>(())
+        });
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.set_status(Tone::Error, format!("Trash isn't available because {}.", error.reason()));
+                false
+            }
+        }
+    }
+
+    fn in_trash(&self) -> bool {
+        self.cwd == TRASH
     }
 
     /// Re-reads the current directory.
@@ -340,6 +676,14 @@ impl Files {
         };
         match crate::fs::with(|v| v.read_dir(&self.cwd)) {
             Ok(mut entries) => {
+                // Trash is a place, not an item in Home. Its metadata directory
+                // is implementation detail and never appears as a file.
+                if self.cwd == HOME {
+                    entries.retain(|entry| entry.name != ".Trash");
+                }
+                if self.cwd == TRASH {
+                    entries.retain(|entry| entry.name != ".info");
+                }
                 let sort = self.sort;
                 let descending = self.sort_desc;
                 entries.sort_by(|a, b| {
@@ -391,6 +735,7 @@ impl Files {
         }
         self.clamp_scroll();
         self.update_preview();
+        self.sync_active_tab();
     }
 
     fn selected_paths(&self) -> Vec<String> {
@@ -432,6 +777,9 @@ impl Files {
 
     fn navigate(&mut self, target: &str, record: bool) {
         self.properties = None;
+        if target == TRASH {
+            self.ensure_trash();
+        }
         if !crate::fs::with(|v| v.is_dir(target)) {
             return self.set_status(Tone::Error, format!("{target} is not a directory"));
         }
@@ -448,6 +796,8 @@ impl Files {
         self.selection.clear();
         self.scroll = 0;
         self.mode = Mode::Browse;
+        self.confirm_delete = false;
+        self.empty_trash_pending = false;
         self.refresh();
         let count = self.entries.len();
         self.set_status(Tone::Info, format!("{count} item{}", if count == 1 { "" } else { "s" }));
@@ -579,6 +929,30 @@ impl Files {
                 ctx.open(AppKind::Notes, Some(&full));
                 self.set_status(Tone::Ok, format!("Opened {} in Notes", entry.name));
             }
+            assoc::Handler::Archive => {
+                // The archive manager is a Files window with its own title and
+                // UI. Keeping AppKind::Files preserves the stable protocol
+                // indices; the launch argument selects the archive view.
+                let argument = format!("archive:{full}");
+                crate::log::info!("files", "open archive {full}");
+                ctx.open(AppKind::Files, Some(&argument));
+                self.set_status(Tone::Ok, format!("Opened {} in Archive", entry.name));
+            }
+            assoc::Handler::ImageViewer => {
+                crate::log::info!("files", "open image {full}");
+                ctx.open(AppKind::ImageViewer, Some(&full));
+                self.set_status(Tone::Ok, format!("Opened {} in Image Viewer", entry.name));
+            }
+            assoc::Handler::PdfViewer => {
+                crate::log::info!("files", "open pdf {full}");
+                ctx.open(AppKind::PdfViewer, Some(&full));
+                self.set_status(Tone::Ok, format!("Opened {} in PDF Reader", entry.name));
+            }
+            assoc::Handler::Sheet => {
+                crate::log::info!("files", "open sheet {full}");
+                ctx.open(AppKind::Sheet, Some(&full));
+                self.set_status(Tone::Ok, format!("Opened {} in TigerSheet", entry.name));
+            }
             assoc::Handler::Unsupported => {
                 crate::log::info!("files", "no application is associated with {}", entry.name);
                 self.set_status(Tone::Info, format!("There is no app to open {}", entry.name));
@@ -587,18 +961,234 @@ impl Files {
     }
 
     fn request_delete(&mut self) {
-        if self.selection.is_empty() {
-            return self.set_status(Tone::Info, "Select something to delete");
+        let selected = !self.selection.is_empty();
+        match delete_action(&self.cwd, selected, self.entries.len()) {
+            DeleteAction::Nothing if selected => self.set_status(Tone::Info, "Select something to delete"),
+            DeleteAction::Nothing => self.set_status(Tone::Info, "Trash is empty"),
+            DeleteAction::Trash => {
+                self.confirm_delete = true;
+                self.empty_trash_pending = false;
+                self.set_status(
+                    Tone::Info,
+                    format!(
+                        "Move {} to Trash? Press Delete to confirm, Esc to cancel. Ctrl+Z restores it.",
+                        human::count(self.selection.len(), "item")
+                    ),
+                );
+            }
+            DeleteAction::Purge => {
+                self.confirm_delete = true;
+                self.empty_trash_pending = false;
+                self.set_status(
+                    Tone::Error,
+                    format!(
+                        "Delete {} permanently? This can't be undone. Press Delete to confirm, Esc to cancel.",
+                        human::count(self.selection.len(), "item")
+                    ),
+                );
+            }
+            DeleteAction::Empty => {
+                self.request_empty_trash();
+            }
+        }
+    }
+
+    fn request_empty_trash(&mut self) {
+        if !self.in_trash() {
+            return self.set_status(Tone::Info, "Open Trash to empty it");
+        }
+        if self.entries.is_empty() {
+            return self.set_status(Tone::Info, "Trash is empty");
         }
         self.confirm_delete = true;
+        self.empty_trash_pending = true;
         self.set_status(
             Tone::Error,
-            format!("Delete {}? This can't be undone. Press Delete to confirm, Esc to cancel.", human::count(self.selection.len(), "item")),
+            format!(
+                "Empty Trash? {} will be deleted permanently. Press Delete to confirm, Esc to cancel.",
+                human::count(self.entries.len(), "item")
+            ),
         );
     }
 
     fn delete_selected(&mut self) {
+        let empty = self.empty_trash_pending;
+        let in_trash = self.in_trash();
         self.confirm_delete = false;
+        self.empty_trash_pending = false;
+        if empty {
+            self.empty_trash();
+        } else if in_trash {
+            self.purge_selected();
+        } else {
+            self.trash_selected();
+        }
+    }
+
+    /// Moves the selection into Trash. The original path is written beside the
+    /// item first, so a completed rename is always restorable; a failed rename
+    /// removes that sidecar instead of leaving an orphan behind.
+    fn trash_selected(&mut self) {
+        if self.in_trash() {
+            return self.purge_selected();
+        }
+        if !self.ensure_trash() {
+            return;
+        }
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return self.set_status(Tone::Info, "Select something to move to Trash");
+        }
+        let mut moved = Vec::new();
+        let mut first_error = None;
+        for full in &paths {
+            if is_trash_path(full) {
+                first_error.get_or_insert_with(|| String::from("Trash can't be moved into itself"));
+                continue;
+            }
+            let Some((_, name)) = path::split_parent(full) else { continue };
+            let trashed_name = unique_name(TRASH, name);
+            let trashed = path::join(TRASH, &trashed_name);
+            let info = path::join(TRASH_INFO, &trashed_name);
+            if let Err(error) = write_file(&info, full.as_bytes()) {
+                first_error.get_or_insert_with(|| format!("{name}: {}", error.reason()));
+                continue;
+            }
+            match rename_path(full, &trashed) {
+                Ok(()) => {
+                    crate::log::info!("files", "trashed {full} -> {trashed}");
+                    moved.push(TrashedItem { trashed });
+                }
+                Err(error) => {
+                    let _ = remove_file(&info);
+                    first_error.get_or_insert_with(|| format!("{name}: {}", error.reason()));
+                }
+            }
+        }
+        if !moved.is_empty() {
+            self.last_trash = Some(moved);
+        }
+        self.selected = None;
+        self.selection.clear();
+        self.refresh();
+        match first_error {
+            Some(error) => {
+                let done = self.last_trash.as_ref().map_or(0, Vec::len);
+                self.fail_notice(&format!("Moved {done} of {} to Trash. {error}", human::count(paths.len(), "item")));
+                self.set_status(Tone::Error, format!("Moved {done} of {} to Trash. {error}", human::count(paths.len(), "item")))
+            }
+            None if self.last_trash.is_some() => {
+                self.set_status(Tone::Ok, format!("Moved {} to Trash. Ctrl+Z restores it.", human::count(paths.len(), "item")))
+            }
+            None => self.set_status(Tone::Info, "Nothing was moved"),
+        }
+    }
+
+    /// Restores the most recent move to Trash, including all items from a
+    /// multi-selection. The original names are re-read from Trash metadata and
+    /// validated again before anything is renamed.
+    fn undo_trash(&mut self) {
+        self.confirm_delete = false;
+        self.empty_trash_pending = false;
+        let Some(items) = self.last_trash.take() else {
+            return self.set_status(Tone::Info, "There is no recent Trash action to undo");
+        };
+        let mut restored = 0usize;
+        let mut first_error = None;
+        for item in &items {
+            if !crate::fs::with(|v| v.exists(&item.trashed)) {
+                continue;
+            }
+            match self.restore_one(&item.trashed) {
+                Ok(destination) => {
+                    restored += 1;
+                    crate::log::info!("files", "undo trash restored {} to {}", item.trashed, destination);
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        self.refresh();
+        match first_error {
+            Some(error) => self.set_status(Tone::Error, format!("Restored {restored} of {}. {error}", human::count(items.len(), "item"))),
+            None => self.set_status(Tone::Ok, format!("Restored {}", human::count(restored, "item"))),
+        }
+    }
+
+    /// Restores the selected items when browsing Trash.
+    fn restore_selected(&mut self) {
+        self.confirm_delete = false;
+        self.empty_trash_pending = false;
+        if !self.in_trash() {
+            return self.set_status(Tone::Info, "Open Trash to restore items");
+        }
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return self.set_status(Tone::Info, "Select something to restore");
+        }
+        let mut restored = 0usize;
+        let mut first_error = None;
+        for full in &paths {
+            match self.restore_one(full) {
+                Ok(destination) => {
+                    restored += 1;
+                    crate::log::info!("files", "restored {full} to {destination}");
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        self.last_trash = None;
+        self.selected = None;
+        self.selection.clear();
+        self.refresh();
+        match first_error {
+            Some(error) => self.set_status(Tone::Error, format!("Restored {restored} of {}. {error}", human::count(paths.len(), "item"))),
+            None => self.set_status(Tone::Ok, format!("Restored {}", human::count(restored, "item"))),
+        }
+    }
+
+    /// One item restore used by both Ctrl+Z and the Trash window. Never
+    /// overwrites a file that took the original name while the item was away.
+    fn restore_one(&mut self, trashed: &str) -> Result<String, String> {
+        let original = self.read_trashed_original(trashed)?;
+        let Some((parent, name)) = path::split_parent(&original) else {
+            return Err(String::from("its original location is invalid"));
+        };
+        if !crate::fs::with(|v| v.is_dir(parent)) {
+            return Err(format!("the folder {parent} no longer exists"));
+        }
+        let mut destination = path::join(parent, name);
+        if crate::fs::with(|v| v.exists(&destination)) {
+            destination = unique_name(parent, name);
+        }
+        rename_path(trashed, &destination).map_err(|error| error.reason().to_string())?;
+        let info = path::join(TRASH_INFO, path::split_parent(trashed).map_or("", |(_, name)| name));
+        let _ = remove_file(&info);
+        Ok(destination)
+    }
+
+    fn read_trashed_original(&self, trashed: &str) -> Result<String, String> {
+        let Some((_, name)) = path::split_parent(trashed) else {
+            return Err(String::from("Trash item has no name"));
+        };
+        let info = path::join(TRASH_INFO, name);
+        let bytes = read_file(&info).map_err(|error| format!("its original location is missing ({})", error.reason()))?;
+        if bytes.len() > path::MAX_PATH {
+            return Err(String::from("its original location is too long"));
+        }
+        let text = core::str::from_utf8(&bytes).map_err(|_| String::from("its original location is unreadable"))?;
+        normalize_original(text).ok_or_else(|| String::from("its original location is not writable"))
+    }
+
+    fn purge_selected(&mut self) {
+        self.confirm_delete = false;
+        self.empty_trash_pending = false;
+        if !self.in_trash() {
+            return;
+        }
         let paths = self.selected_paths();
         if paths.is_empty() {
             return self.set_status(Tone::Info, "Select something to delete");
@@ -606,29 +1196,80 @@ impl Files {
         let mut deleted = 0usize;
         let mut first_error = None;
         for full in &paths {
-            match crate::fs::with(|v| v.remove(full)) {
+            match remove_tree(full) {
                 Ok(()) => {
                     deleted += 1;
-                    crate::log::info!("files", "deleted {full}");
+                    if let Some((_, name)) = path::split_parent(full) {
+                        let _ = remove_file(&path::join(TRASH_INFO, name));
+                    }
+                    crate::log::info!("files", "deleted permanently {full}");
                 }
                 Err(error) => {
                     first_error.get_or_insert_with(|| format!("{full}: {}", error.reason()));
                 }
-            };
+            }
         }
+        self.last_trash = None;
         self.selected = None;
         self.selection.clear();
         self.refresh();
         match first_error {
             Some(error) => {
-                self.fail_notice(&format!("Deleted {deleted} of {}. {error}", human::count(paths.len(), "item")));
-                self.set_status(Tone::Error, format!("Deleted {deleted} of {}. {error}", human::count(paths.len(), "item")))
+                self.set_status(Tone::Error, format!("Deleted {deleted} of {} permanently. {error}", human::count(paths.len(), "item")))
             }
-            None => self.set_status(Tone::Ok, format!("Deleted {}", human::count(deleted, "item"))),
+            None => self.set_status(Tone::Ok, format!("Deleted {} permanently", human::count(deleted, "item"))),
+        }
+    }
+
+    fn empty_trash(&mut self) {
+        self.confirm_delete = false;
+        self.empty_trash_pending = false;
+        if !self.in_trash() {
+            return;
+        }
+        let entries = crate::fs::with(|v| v.read_dir(TRASH)).unwrap_or_default();
+        let total = entries.iter().filter(|entry| entry.name != ".info").count();
+        let mut deleted = 0usize;
+        let mut first_error = None;
+        for entry in &entries {
+            if entry.name == ".info" {
+                continue;
+            }
+            let full = path::join(TRASH, &entry.name);
+            match remove_tree(&full) {
+                Ok(()) => {
+                    deleted += 1;
+                    let _ = remove_file(&path::join(TRASH_INFO, &entry.name));
+                }
+                Err(error) => {
+                    first_error.get_or_insert_with(|| format!("{}: {}", entry.name, error.reason()));
+                }
+            }
+        }
+        // Remove metadata whose item disappeared, so a later listing cannot
+        // offer a restore that has no file behind it.
+        if let Ok(info_entries) = crate::fs::with(|v| v.read_dir(TRASH_INFO)) {
+            for entry in info_entries {
+                if !crate::fs::with(|v| v.exists(&path::join(TRASH, &entry.name))) {
+                    let _ = remove_file(&path::join(TRASH_INFO, &entry.name));
+                }
+            }
+        }
+        self.last_trash = None;
+        self.selected = None;
+        self.selection.clear();
+        self.refresh();
+        crate::log::info!("files", "trash emptied {deleted} items");
+        match first_error {
+            Some(error) => self.set_status(Tone::Error, format!("Emptied {deleted} of {}. {error}", human::count(total, "item"))),
+            None => self.set_status(Tone::Ok, format!("Trash emptied ({})", human::count(deleted, "item"))),
         }
     }
 
     fn set_clipboard(&mut self, cut: bool) {
+        if cut && self.in_trash() {
+            return self.set_status(Tone::Info, "Use Restore to move an item out of Trash");
+        }
         let paths = self.selected_paths();
         if paths.is_empty() {
             return self.set_status(Tone::Info, "Select something to copy first");
@@ -643,6 +1284,9 @@ impl Files {
     }
 
     fn paste(&mut self) {
+        if self.in_trash() {
+            return self.set_status(Tone::Info, "Use Restore or Empty Trash instead of pasting here");
+        }
         // New names must not be hidden by a stale filter.
         self.filter.clear();
         // Always read the central clipboard at paste time: another window may
@@ -712,6 +1356,9 @@ impl Files {
 
     /// Makes a copy of each selected item next to the original.
     fn duplicate(&mut self) {
+        if self.in_trash() {
+            return self.set_status(Tone::Info, "Use Restore to move an item out of Trash");
+        }
         // New names must not be hidden by a stale filter.
         self.filter.clear();
         let paths = self.selected_paths();
@@ -834,6 +1481,100 @@ impl Files {
         }
     }
 
+    /// Offers a name for a ZIP containing the current selection. The name is
+    /// only a suggestion; nothing is written until Enter is pressed.
+    fn begin_archive_naming(&mut self) {
+        if self.in_trash() {
+            return self.set_status(Tone::Info, "Create archives in a normal folder; Trash is for recovery");
+        }
+        if self.selection.is_empty() {
+            return self.set_status(Tone::Info, "Select files or folders to archive");
+        }
+        let base = self
+            .selected
+            .and_then(|index| self.entries.get(index))
+            .map(|entry| {
+                let name = &entry.name;
+                let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
+                format!("{stem}.zip")
+            })
+            .unwrap_or_else(|| String::from("Archive.zip"));
+        let mut editor = LineEditor::new();
+        editor.insert_str(&unique_name(&self.cwd, &base));
+        self.mode = Mode::Naming { folder: false, archive: true, editor, selected: true, rename_from: None };
+        self.scroll = 0;
+        self.set_status(Tone::Info, "Name the ZIP archive and press Enter. Esc cancels.");
+    }
+
+    /// Builds a real ZIP from the selected paths and writes it into the current
+    /// folder. Names are relative to this folder; nested folders are included.
+    fn create_archive_named(&mut self, name: &str) {
+        self.filter.clear();
+        let mut name = name.trim().to_string();
+        if name.is_empty() {
+            self.mode = Mode::Browse;
+            return;
+        }
+        if !name.to_ascii_lowercase().ends_with(".zip") {
+            name.push_str(".zip");
+        }
+        if path::validate_name(&name).is_err() {
+            return self.set_status(Tone::Error, "That isn't a valid archive name");
+        }
+        let full = path::join(&self.cwd, &name);
+        if crate::fs::with(|v| v.exists(&full)) {
+            return self.set_status(Tone::Error, format!("Couldn't create {name}: that name is already used."));
+        }
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            self.mode = Mode::Browse;
+            return self.set_status(Tone::Info, "Select files or folders to archive");
+        }
+        let mut builder = zip::Builder::new();
+        let mut entries = 0usize;
+        let mut error = None;
+        for source in &paths {
+            let Some((_, archive_name)) = path::split_parent(source) else {
+                error = Some(String::from("that selection has no name"));
+                break;
+            };
+            match add_to_archive(&mut builder, archive_name, source) {
+                Ok(count) => entries += count,
+                Err(reason) => {
+                    error = Some(reason);
+                    break;
+                }
+            }
+        }
+        let result = if let Some(reason) = error {
+            Err(reason)
+        } else {
+            builder
+                .finish()
+                .map_err(|error| error.detail())
+                .and_then(|bytes| {
+                    if bytes.len() > 24 * 1024 * 1024 {
+                        return Err(String::from("the archive is too large"));
+                    }
+                    write_file(&full, &bytes).map_err(|error| error.reason().to_string())?;
+                    Ok(bytes.len())
+                })
+        };
+        match result {
+            Ok(bytes) => {
+                crate::log::info!("files", "created archive {full} ({entries} entries, {bytes} bytes)");
+                self.mode = Mode::Browse;
+                self.refresh();
+                self.select(self.entries.iter().position(|entry| entry.name == name));
+                self.set_status(Tone::Ok, format!("Created {name}"));
+            }
+            Err(reason) => {
+                self.mode = Mode::Browse;
+                self.set_status(Tone::Error, format!("Couldn't create {name}: {reason}."));
+            }
+        }
+    }
+
     fn rename_named(&mut self, old: &str, name: &str) {
         // New names must not be hidden by a stale filter.
         self.filter.clear();
@@ -861,6 +1602,9 @@ impl Files {
     }
 
     fn begin_rename(&mut self) {
+        if self.in_trash() {
+            return self.set_status(Tone::Info, "Restore an item before renaming it");
+        }
         let Some(index) = self.selected else {
             return self.set_status(Tone::Info, "Select a file or folder to rename");
         };
@@ -869,6 +1613,7 @@ impl Files {
         editor.insert_str(&entry.name);
         self.mode = Mode::Naming {
             folder: entry.kind == NodeKind::Directory,
+            archive: false,
             editor,
             selected: true,
             rename_from: Some(path::join(&self.cwd, &entry.name)),
@@ -944,6 +1689,20 @@ impl Files {
     /* -------------------------------------------------------------- input */
 
     fn target_at(&self, layout: &Layout, p: Point) -> Option<Target> {
+        for (i, (tab, close)) in self.tab_rects(layout).into_iter().enumerate() {
+            if self.tabs.len() > 1 && close.contains(p) {
+                return Some(Target::TabClose(i));
+            }
+            if tab.contains(p) {
+                return Some(Target::Tab(i));
+            }
+        }
+        if layout.new_tab.contains(p) {
+            return Some(Target::NewTab);
+        }
+        if !self.closed_tabs.is_empty() && layout.reopen_tab.contains(p) {
+            return Some(Target::ReopenTab);
+        }
         if let Some((_, target)) = layout.sort_rects().into_iter().find(|(rect, _)| rect.contains(p)) {
             return Some(target);
         }
@@ -968,6 +1727,9 @@ impl Files {
         }
         if let Some(i) = (0..PLACES.len()).find(|&i| layout.place_rect(i).contains(p)) {
             return Some(Target::Place(i));
+        }
+        if let Some(i) = (0..self.mounts.len()).find(|&i| layout.mount_rect(i).contains(p)) {
+            return Some(Target::Mount(i));
         }
         if let Some((start, len)) = self.thumb(layout) {
             let track = self.scroll_track(layout);
@@ -1088,6 +1850,7 @@ impl Files {
             }
             if self.confirm_delete {
                 self.confirm_delete = false;
+                self.empty_trash_pending = false;
                 self.set_status(Tone::Info, "Cancelled");
                 return;
             }
@@ -1179,7 +1942,7 @@ impl Files {
             self.blink = true;
             return;
         }
-        if let Mode::Naming { folder, editor, selected, rename_from } = &mut self.mode {
+        if let Mode::Naming { folder, archive, editor, selected, rename_from } = &mut self.mode {
             let mut commit = false;
             let mut cancel = false;
             if ev.modifiers.ctrl() {
@@ -1237,21 +2000,40 @@ impl Files {
                     }
                 }
             }
-            let (folder, name, rename_from) = (*folder, editor.text(), rename_from.clone());
+            let (folder, archive, name, rename_from) = (*folder, *archive, editor.text(), rename_from.clone());
             self.blink = true;
             if cancel {
                 self.mode = Mode::Browse;
                 self.set_status(Tone::Info, "Cancelled");
             } else if commit {
-                match rename_from {
-                    Some(old) => self.rename_named(&old, &name),
-                    None => self.create_named(folder, &name),
+                if archive {
+                    self.create_archive_named(&name);
+                } else {
+                    match rename_from {
+                        Some(old) => self.rename_named(&old, &name),
+                        None => self.create_named(folder, &name),
+                    }
                 }
             }
             return;
         }
+        // Tab shortcuts are handled before ordinary browsing keys so Ctrl+W
+        // can never be mistaken for a file operation and Ctrl+Tab follows the
+        // same modifiers used by the rest of the desktop.
+        if ev.modifiers.ctrl() && !self.confirm_delete {
+            match ev.key {
+                Key::T if ev.modifiers.shift() => return self.reopen_tab(),
+                Key::T => return self.new_tab(),
+                Key::W => return self.close_tab(self.active_tab),
+                Key::Tab if ev.modifiers.shift() => return self.cycle_tab(-1),
+                Key::Tab => return self.cycle_tab(1),
+                _ => {}
+            }
+        }
         if ev.modifiers.ctrl() {
             match ev.key {
+                Key::Z => return self.undo_trash(),
+                Key::A if ev.modifiers.shift() => return self.begin_archive_naming(),
                 Key::A => {
                     if !self.entries.is_empty() {
                         self.selection = (0..self.entries.len()).collect();
@@ -1304,7 +2086,10 @@ impl Files {
             }
             Key::Enter | Key::KeypadEnter => self.open_selected(ctx),
             Key::Backspace => self.go_up(),
-            Key::F5 => self.refresh(),
+            Key::F5 => {
+                self.refresh();
+                self.refresh_mounts();
+            }
             Key::Delete => {
                 if self.confirm_delete {
                     self.delete_selected();
@@ -1322,11 +2107,14 @@ impl Files {
     }
 
     fn begin_naming(&mut self, folder: bool) {
+        if self.in_trash() {
+            return self.set_status(Tone::Info, "Create files in a normal folder; Trash is for recovery");
+        }
         // Offer a name that is free here, selected, so Enter accepts it and
         // typing replaces it.
         let mut editor = LineEditor::new();
         editor.insert_str(&unique_name(&self.cwd, if folder { "New folder" } else { "New file.txt" }));
-        self.mode = Mode::Naming { folder, editor, selected: true, rename_from: None };
+        self.mode = Mode::Naming { folder, archive: false, editor, selected: true, rename_from: None };
         self.scroll = 0;
         self.set_status(
             Tone::Info,
@@ -1341,6 +2129,7 @@ impl Files {
             Target::Home => self.navigate(HOME, true),
             Target::Refresh => {
                 self.refresh();
+                self.refresh_mounts();
                 self.set_status(Tone::Info, "Refreshed");
             }
             Target::NewFolder => self.begin_naming(true),
@@ -1355,6 +2144,17 @@ impl Files {
                 }
             }
             Target::Place(i) => self.navigate(PLACES[i].1, true),
+            Target::Mount(i) => {
+                if let Some(mount) = self.mounts.get(i) {
+                    let point = mount.point.clone();
+                    crate::log::info!("files", "mount selected {point}");
+                    self.navigate(&point, true);
+                }
+            }
+            Target::Tab(i) => self.switch_tab(i),
+            Target::TabClose(i) => self.close_tab(i),
+            Target::NewTab => self.new_tab(),
+            Target::ReopenTab => self.reopen_tab(),
             Target::SortName | Target::SortSize | Target::SortType => {
                 let sort = match target {
                     Target::SortName => SortBy::Name,
@@ -1379,21 +2179,53 @@ impl Files {
     /// Opens the file context menu; actions are enabled only when they apply.
     fn open_menu(&mut self, anchor: Point) {
         let has_selection = self.selected.is_some();
+        let in_trash = self.in_trash();
         let entries = |item: MenuItem| if has_selection { item } else { item.disabled() };
         let paste = MenuItem::new("Paste", "Ctrl+V");
         let paste = if crate::clipboard::get_files().is_some() { paste } else { paste.disabled() };
+        let rename = if in_trash { MenuItem::new("Rename", "F2").disabled() } else { entries(MenuItem::new("Rename", "F2")) };
+        let new_folder = if in_trash {
+            MenuItem::new("New folder", "Ctrl+N").separated().disabled()
+        } else {
+            MenuItem::new("New folder", "Ctrl+N").separated()
+        };
+        let new_file = if in_trash {
+            MenuItem::new("New text file", "Ctrl+Shift+N").disabled()
+        } else {
+            MenuItem::new("New text file", "Ctrl+Shift+N")
+        };
+        let create_archive = if in_trash {
+            MenuItem::new("Create ZIP archive", "Ctrl+Shift+A").separated().disabled()
+        } else {
+            entries(MenuItem::new("Create ZIP archive", "Ctrl+Shift+A").separated())
+        };
+        let undo = if self.last_trash.is_some() && !in_trash {
+            MenuItem::new("Undo move to Trash", "Ctrl+Z").separated()
+        } else {
+            MenuItem::new("Undo move to Trash", "Ctrl+Z").separated().disabled()
+        };
+        let restore = if in_trash { entries(MenuItem::new("Restore", "")) } else { MenuItem::new("Restore", "").disabled() };
+        let empty = if in_trash && !self.entries.is_empty() {
+            MenuItem::new("Empty Trash", "")
+        } else {
+            MenuItem::new("Empty Trash", "").disabled()
+        };
         let items = Vec::from([
             entries(MenuItem::new("Open", "Enter")),
-            entries(MenuItem::new("Rename", "F2")),
+            rename,
             entries(MenuItem::new("Cut", "Ctrl+X")),
             entries(MenuItem::new("Copy", "Ctrl+C")),
             paste,
             entries(MenuItem::new("Duplicate", "Ctrl+D")),
-            entries(MenuItem::new("Delete", "Del")),
-            MenuItem::new("New folder", "Ctrl+N").separated(),
-            MenuItem::new("New text file", "Ctrl+Shift+N"),
+            entries(MenuItem::new(if in_trash { "Delete permanently" } else { "Move to Trash" }, "Del")),
+            create_archive,
+            new_folder,
+            new_file,
             MenuItem::new("Refresh", "F5"),
             entries(MenuItem::new("Properties", "")),
+            undo,
+            restore,
+            empty,
         ]);
         let bounds = Rect::new(0, 0, self.size.w, self.size.h);
         self.menu.open(items, anchor, bounds);
@@ -1435,13 +2267,17 @@ impl Files {
                     4 => self.paste(),
                     5 => self.duplicate(),
                     6 => self.request_delete(),
-                    7 => self.begin_naming(true),
-                    8 => self.begin_naming(false),
-                    9 => {
+                    7 => self.begin_archive_naming(),
+                    8 => self.begin_naming(true),
+                    9 => self.begin_naming(false),
+                    10 => {
                         self.refresh();
                         self.set_status(Tone::Info, "Refreshed");
                     }
-                    10 => self.open_properties(),
+                    11 => self.open_properties(),
+                    12 => self.undo_trash(),
+                    13 => self.restore_selected(),
+                    14 => self.request_empty_trash(),
                     _ => {}
                 }
                 ctx.invalidate();
@@ -1731,6 +2567,64 @@ fn inside(dir: &str, folder: &str) -> bool {
     is_dir && (dir == folder || dir.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')))
 }
 
+fn is_trash_path(path: &str) -> bool {
+    path == TRASH || path.strip_prefix(TRASH).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn remove_file(path: &str) -> Result<(), VfsError> {
+    crate::fs::with(|v| v.remove(path))
+}
+
+fn read_file(path: &str) -> Result<Vec<u8>, VfsError> {
+    crate::fs::with(|v| v.read_file(path))
+}
+
+fn write_file(path: &str, data: &[u8]) -> Result<(), VfsError> {
+    crate::fs::with(|v| v.write_file(path, data))
+}
+
+fn rename_path(old: &str, new: &str) -> Result<(), VfsError> {
+    crate::fs::with(|v| v.rename(old, new))
+}
+
+/// The one decision Delete makes. Keeping it pure makes the boundary between
+/// recoverable trash and permanent removal unit-testable without a filesystem.
+fn delete_action(cwd: &str, selected: bool, visible_items: usize) -> DeleteAction {
+    if cwd == TRASH {
+        if selected {
+            DeleteAction::Purge
+        } else if visible_items > 0 {
+            DeleteAction::Empty
+        } else {
+            DeleteAction::Nothing
+        }
+    } else if selected {
+        DeleteAction::Trash
+    } else {
+        DeleteAction::Nothing
+    }
+}
+
+/// Metadata is untrusted: a trashed item may only be restored to a normal
+/// writable user path, never to Trash itself or a system directory.
+fn normalize_original(text: &str) -> Option<String> {
+    let normalized = path::normalize("/", text.trim()).ok()?;
+    if !path::user_may_modify(&normalized) || is_trash_path(&normalized) {
+        return None;
+    }
+    path::split_parent(&normalized)?;
+    Some(normalized)
+}
+
+fn remove_tree(path: &str) -> Result<(), VfsError> {
+    if crate::fs::with(|v| v.is_dir(path)) {
+        for entry in crate::fs::with(|v| v.read_dir(path))? {
+            remove_tree(&path::join(path, &entry.name))?;
+        }
+    }
+    remove_file(path)
+}
+
 /// A name in `dir` that is not taken, derived from `name`: "report.txt"
 /// becomes "report copy.txt", then "report copy 2.txt", and so on. A free
 /// `name` is returned unchanged.
@@ -1756,6 +2650,28 @@ fn unique_name(dir: &str, name: &str) -> String {
         }
     }
     String::from(name)
+}
+
+/// Adds one selected file or folder (recursively) to a new ZIP. Returns the
+/// number of archive members written. The source paths are ordinary VFS paths;
+/// archive names are relative and are validated again by the ZIP builder.
+fn add_to_archive(builder: &mut zip::Builder, archive_name: &str, full: &str) -> Result<usize, String> {
+    let is_dir = crate::fs::with(|v| v.is_dir(full));
+    if is_dir {
+        builder.add_dir(archive_name).map_err(|error| error.detail())?;
+        let mut count = 1;
+        let entries = crate::fs::with(|v| v.read_dir(full)).map_err(|error| error.reason().to_string())?;
+        for entry in entries {
+            let child = path::join(full, &entry.name);
+            let child_name = path::join(archive_name, &entry.name);
+            count += add_to_archive(builder, &child_name, &child)?;
+        }
+        Ok(count)
+    } else {
+        let data = read_file(full).map_err(|error| error.reason().to_string())?;
+        builder.add_file(archive_name, &data).map_err(|error| error.detail())?;
+        Ok(1)
+    }
 }
 
 fn copy_path(src: &str, dst: &str) -> Result<(), VfsError> {
@@ -1790,13 +2706,55 @@ fn tooltip(target: Target) -> Option<&'static str> {
     })
 }
 
+impl Files {
+    fn paint_tabs(&mut self, canvas: &mut Canvas, layout: &Layout, theme: &Theme) {
+        canvas.fill_rect(Rect::new(0, 0, self.size.w, TAB_H), palette::SURFACE_RAISED.darken(8));
+        canvas.hline(0, TAB_H - 1, self.size.w, palette::BORDER);
+        let state = |t: Target| Interaction::new(self.hover == Some(t), self.pressed == Some(t) && self.hover == Some(t));
+        for (index, (rect, close)) in self.tab_rects(layout).into_iter().enumerate() {
+            let active = index == self.active_tab;
+            let hovered = self.hover == Some(Target::Tab(index));
+            if active {
+                canvas.fill_rounded_rect(rect, 6, palette::SURFACE);
+                canvas.fill_rect(Rect::new(rect.x + 6, rect.bottom() - 2, (rect.w - 12).max(0), 2), theme.accent);
+            } else if hovered {
+                canvas.fill_rounded_rect(rect, 6, palette::SURFACE_HOVER);
+            }
+            let cwd = if active { &self.cwd } else { &self.tabs[index].cwd };
+            let label = tab_label(cwd);
+            canvas.draw_text_in(
+                Fonts::SMALL,
+                Rect::new(rect.x + 9, rect.y, (rect.w - 34).max(0), rect.h),
+                Align::Left,
+                &label,
+                if active { palette::TEXT } else { palette::TEXT_DIM },
+            );
+            if self.tabs.len() > 1 {
+                let close_hot = self.hover == Some(Target::TabClose(index));
+                if close_hot {
+                    canvas.fill_rounded_rect(close, 4, palette::SURFACE_HOVER);
+                }
+                let close_color = if close_hot { palette::TEXT } else { palette::TEXT_DIM };
+                icons::draw_glyph(canvas, Glyph::Close, close.centered(11, 11), close_color, theme);
+            }
+        }
+        if state(Target::NewTab).hover {
+            canvas.fill_rounded_rect(layout.new_tab, 5, palette::SURFACE_HOVER);
+        }
+        canvas.draw_text_in(Fonts::BODY_MEDIUM, layout.new_tab, Align::Center, "+", palette::TEXT);
+        if !self.closed_tabs.is_empty() {
+            widgets::icon_button(canvas, layout.reopen_tab, Glyph::Refresh, state(Target::ReopenTab), theme);
+        }
+    }
+}
+
 impl App for Files {
     fn kind(&self) -> AppKind {
         AppKind::Files
     }
 
     fn title(&self) -> String {
-        let name = path::split_parent(&self.cwd).map_or("/", |(_, n)| n);
+        let name = if self.in_trash() { "Trash" } else { path::split_parent(&self.cwd).map_or("/", |(_, n)| n) };
         format!("{name} — Files")
     }
 
@@ -1817,6 +2775,11 @@ impl App for Files {
                 | Target::NewFile
                 | Target::Delete
                 | Target::Place(_)
+                | Target::Mount(_)
+                | Target::Tab(_)
+                | Target::TabClose(_)
+                | Target::NewTab
+                | Target::ReopenTab
                 | Target::Crumb(_)
                 | Target::SortName
                 | Target::SortSize
@@ -1875,9 +2838,11 @@ impl App for Files {
         let theme = ctx.theme;
         canvas.clear(palette::SURFACE);
 
+        self.paint_tabs(canvas, &layout, theme);
+
         // Toolbar.
-        canvas.fill_rect(Rect::new(0, 0, self.size.w, TOOLBAR_H), palette::SURFACE_RAISED);
-        canvas.hline(0, TOOLBAR_H - 1, self.size.w, palette::BORDER);
+        canvas.fill_rect(Rect::new(0, TAB_H, self.size.w, TOOLBAR_H), palette::SURFACE_RAISED);
+        canvas.hline(0, TAB_H + TOOLBAR_H - 1, self.size.w, palette::BORDER);
         let state = |t: Target| Interaction::new(self.hover == Some(t), self.pressed == Some(t) && self.hover == Some(t));
         let tools = [
             (layout.back, Glyph::ChevronLeft, Target::Back),
@@ -1889,7 +2854,9 @@ impl App for Files {
             (layout.delete, Glyph::Trash, Target::Delete),
         ];
         for (rect, glyph, target) in tools {
-            let disabled = (target == Target::Back && self.back_stack.is_empty()) || (target == Target::Delete && self.selected.is_none());
+            let disabled = (target == Target::Back && self.back_stack.is_empty())
+                || (target == Target::Delete && self.selected.is_none() && !(self.in_trash() && !self.entries.is_empty()))
+                || (matches!(target, Target::NewFolder | Target::NewFile) && self.in_trash());
             if disabled {
                 icons::draw_glyph(canvas, glyph, rect.centered(18, 18), palette::TEXT_FAINT, theme);
             } else {
@@ -1959,6 +2926,43 @@ impl App for Files {
             );
         }
 
+        let mount_heading_y = layout.mount_rect(0).y - 18;
+        canvas.draw_text(Fonts::CAPTION, Point::new(layout.sidebar.x + 14, mount_heading_y), "File systems", palette::TEXT_FAINT);
+        if self.mounts.is_empty() {
+            canvas.draw_text_in(
+                Fonts::SMALL,
+                Rect::new(layout.sidebar.x + 14, mount_heading_y + 18, layout.sidebar.w - 28, 30),
+                Align::Left,
+                "No mounted file systems",
+                palette::TEXT_FAINT,
+            );
+        }
+        for (i, mount) in self.mounts.iter().enumerate() {
+            let rect = layout.mount_rect(i);
+            let here = self.cwd == mount.point;
+            if here {
+                canvas.fill_rounded_rect(rect, 6, palette::SURFACE_HOVER);
+                canvas.fill_rounded_rect(Rect::new(rect.x, rect.y + 7, 3, rect.h - 14), 1, theme.accent);
+            } else if self.hover == Some(Target::Mount(i)) {
+                canvas.fill_rounded_rect(rect, 6, palette::SURFACE_RAISED);
+            }
+            icons::draw_glyph(canvas, Glyph::Folder, Rect::new(rect.x + 10, rect.y + 6, 18, 18), palette::TEXT_DIM, theme);
+            canvas.draw_text_in(
+                Fonts::SMALL,
+                Rect::new(rect.x + 36, rect.y + 1, rect.w - 40, 14),
+                Align::Left,
+                &mount.label,
+                if here { palette::TEXT } else { palette::TEXT_DIM },
+            );
+            canvas.draw_text_in(
+                Fonts::CAPTION,
+                Rect::new(rect.x + 36, rect.y + 15, rect.w - 40, 12),
+                Align::Left,
+                &mount.point,
+                palette::TEXT_FAINT,
+            );
+        }
+
         self.paint_list(canvas, &layout, theme, ctx.focused);
         if let Some(details) = layout.details {
             self.paint_details(canvas, details, theme);
@@ -2020,6 +3024,21 @@ impl Files {
                 (rect, format!("Go to {destination}"))
             }
             Target::Place(i) => (layout.place_rect(i), String::from(PLACES.get(i)?.0)),
+            Target::Mount(i) => {
+                let mount = self.mounts.get(i)?;
+                (layout.mount_rect(i), format!("{} · {} at {}", mount.label, mount.kind, mount.point))
+            }
+            Target::Tab(i) => {
+                let (rect, _) = self.tab_rects(layout).get(i)?.clone();
+                let cwd = if i == self.active_tab { &self.cwd } else { &self.tabs.get(i)?.cwd };
+                (rect, format!("Switch to {} ({})", tab_label(cwd), cwd))
+            }
+            Target::TabClose(i) => {
+                let (_, close) = self.tab_rects(layout).get(i)?.clone();
+                (close, String::from("Close this tab"))
+            }
+            Target::NewTab => (layout.new_tab, String::from("New tab (Ctrl+T)")),
+            Target::ReopenTab => (layout.reopen_tab, String::from("Reopen closed tab (Ctrl+Shift+T)")),
             Target::SortName => (layout.sort_rects()[0].0, String::from("Sort by name; click again to reverse")),
             Target::SortSize => (layout.sort_rects()[1].0, String::from("Sort by size; click again to reverse")),
             Target::SortType => (layout.sort_rects()[2].0, String::from("Sort by type; click again to reverse")),
@@ -2139,7 +3158,7 @@ impl Files {
         let rows = layout.visible_rows() + 1;
         let mut y = layout.rows_area.y;
         let mut skipped_naming = false;
-        if let Mode::Naming { folder, editor, selected, .. } = &self.mode {
+        if let Mode::Naming { folder, archive, editor, selected, .. } = &self.mode {
             let text = editor.text();
             let caret = text.char_indices().nth(editor.cursor()).map_or(text.len(), |(index, _)| index);
             let row = Rect::new(list.x + 6, y + 2, list.w - 24, ROW_H - 4);
@@ -2155,7 +3174,7 @@ impl Files {
                 &mut view,
                 input,
                 &text,
-                if *folder { "New folder name" } else { "New file name" },
+                if *archive { "Archive name" } else if *folder { "New folder name" } else { "New file name" },
                 Some(caret),
                 self.blink,
                 theme,
@@ -2326,6 +3345,34 @@ impl Files {
     }
 }
 
+fn tab_label(cwd: &str) -> String {
+    if cwd == "/" {
+        return String::from("Computer");
+    }
+    if cwd == HOME {
+        return String::from("Home");
+    }
+    if cwd == TRASH {
+        return String::from("Trash");
+    }
+    path::split_parent(cwd).map_or_else(|| cwd.to_string(), |(_, name)| name.to_string())
+}
+
+fn mount_label(point: &str, kind: &str) -> String {
+    match point {
+        "/" => String::from("Computer"),
+        "/home" => String::from("Home disk"),
+        "/sys" => String::from("System files"),
+        "/tmp" => String::from("Temporary files"),
+        _ => path::split_parent(point).map_or_else(
+            || point.to_string(),
+            |(_, name)| {
+                if kind.is_empty() { name.to_string() } else { format!("{name} ({kind})") }
+            },
+        ),
+    }
+}
+
 fn file_type(entry: &DirEntry) -> &'static str {
     if entry.kind == NodeKind::Directory {
         return "Folder";
@@ -2337,5 +3384,40 @@ fn file_type(entry: &DirEntry) -> &'static str {
         Some("tar") => "Archive",
         Some(_) => "File",
         None => "File",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_uses_trash_only_for_normal_folders_and_purges_inside_trash() {
+        assert_eq!(delete_action(HOME, true, 0), DeleteAction::Trash);
+        assert_eq!(delete_action(HOME, false, 0), DeleteAction::Nothing);
+        assert_eq!(delete_action("/tmp", true, 2), DeleteAction::Trash);
+        assert_eq!(delete_action(TRASH, true, 1), DeleteAction::Purge);
+        assert_eq!(delete_action(TRASH, false, 1), DeleteAction::Empty);
+        assert_eq!(delete_action(TRASH, false, 0), DeleteAction::Nothing);
+    }
+
+    #[test]
+    fn trash_membership_respects_component_boundaries() {
+        assert!(is_trash_path(TRASH));
+        assert!(is_trash_path("/home/tiger/.Trash/report.txt"));
+        assert!(!is_trash_path("/home/tiger/.Trash-old/report.txt"));
+        assert!(!is_trash_path("/home/tiger/report.txt"));
+    }
+
+    #[test]
+    fn restore_metadata_accepts_only_writable_non_trash_paths() {
+        assert_eq!(normalize_original("/home/tiger/notes.txt").as_deref(), Some("/home/tiger/notes.txt"));
+        assert_eq!(normalize_original(" /tmp/work/report.md \n").as_deref(), Some("/tmp/work/report.md"));
+        assert_eq!(normalize_original("/home/tiger/docs/../notes.txt").as_deref(), Some("/home/tiger/notes.txt"));
+        for denied in ["/", "/home", "/tmp", "/bin/run.elf", "/homework/x", "/home/tiger/.Trash", "/home/tiger/.Trash/x"] {
+            assert_eq!(normalize_original(denied), None, "{denied}");
+        }
+        assert_eq!(normalize_original("relative.txt"), None);
+        assert_eq!(normalize_original("/home/tiger/\0bad"), None);
     }
 }

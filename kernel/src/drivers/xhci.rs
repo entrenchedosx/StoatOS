@@ -23,6 +23,7 @@ use tiger_input::{InputEvent, KeyEvent, Modifiers};
 
 use crate::drivers::dma::DmaBuffer;
 use crate::input;
+use crate::drivers::bounds;
 use crate::pci::{self, Bar, Claim as PciClaim};
 use crate::sync::SpinLock;
 
@@ -571,8 +572,12 @@ impl Controller {
         let event = self.command([0, 0, 0, TRB_ENABLE_SLOT << 10])?;
         let code = event[2] >> 24;
         let slot = (event[3] >> 24) as u8;
-        if code != COMPLETION_SUCCESS || slot == 0 {
-            crate::log::warn!("xhci", "Enable Slot failed: completion={code} slot={slot}");
+        if code != COMPLETION_SUCCESS || slot == 0 || slot > self.max_slots {
+            crate::log::warn!(
+                "xhci",
+                "Enable Slot failed: completion={code} slot={slot} max_slots={}",
+                self.max_slots
+            );
             return None;
         }
         Some(slot)
@@ -589,6 +594,9 @@ impl Controller {
     }
 
     fn address_device(&mut self, slot: u8, speed: u8, port: u8, max_packet: u8) -> bool {
+        if slot > self.max_slots {
+            return false;
+        }
         let Some(index) = usize::from(slot).checked_sub(1).filter(|&i| i < MAX_HID_DEVICES) else {
             return false;
         };
@@ -1180,6 +1188,14 @@ fn probe(device: &pci::Device) -> Option<Controller> {
     let rtsoff = unsafe { read_volatile((mapped + 0x18) as *const u32) } as u64;
     let max_slots = (hcsparams1 & 0xff) as u8;
     let max_ports = ((hcsparams1 >> 24) & 0xff) as u8;
+    if !bounds::xhci_layout_ok(caplength, max_slots, max_ports, rtsoff, dboff, BAR_BYTES) {
+        crate::log::error!(
+            "xhci",
+            "controller {} reports capability windows outside BAR0 (caplength={caplength} rtsoff={rtsoff:#x} dboff={dboff:#x} ports={max_ports} slots={max_slots}); rejecting controller",
+            address.location()
+        );
+        return None;
+    }
     let operational = caplength;
     let runtime = rtsoff;
     let event_ring = dma.physical().as_u64() + DMA_EVENT_RING as u64;
@@ -1214,7 +1230,7 @@ fn probe(device: &pci::Device) -> Option<Controller> {
     }
     crate::log::info!(
         "xhci",
-        "controller {} BAR0={base:#x} ports={} slots={} caplength={caplength} hccparams1={hccparams1:#x}; running",
+        "controller {} BAR0={base:#x} ports={} slots={} caplength={caplength} rtsoff={rtsoff:#x} dboff={dboff:#x} hccparams1={hccparams1:#x}; capability windows validated; running",
         address.location(),
         max_ports,
         max_slots

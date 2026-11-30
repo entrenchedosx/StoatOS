@@ -10,9 +10,10 @@
 //! `PROT_NONE` (mapped supervisor-only so their contents survive).
 //!
 //! The whole canonical lower half (128 TiB) is available. ELF images, stacks,
-//! TLS and the mmap arena live at fixed, non-overlapping windows planned here;
-//! the kernel half (PML4 entries 256-511) is copied from the kernel root and is
-//! never reachable from user code.
+//! TLS and the mmap arena live in non-overlapping windows planned here; each
+//! process randomizes its offset inside every window. The kernel half (PML4
+//! entries 256-511) is copied from the kernel root and is never reachable from
+//! user code.
 
 use super::page_cache::{self, CacheId};
 use super::shared::{self, RunId};
@@ -22,7 +23,7 @@ use crate::sync::SpinLock;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, UnsafeCell};
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 use x86_64::PhysAddr;
 use x86_64::registers::control::Cr3;
 use x86_64::structures::paging::PhysFrame;
@@ -34,12 +35,106 @@ pub const USER_START: u64 = 0x0000_0000_0001_0000;
 /// Exclusive top of the canonical lower half. Everything at or above this is
 /// the kernel's half of the address space.
 pub const USER_END: u64 = 0x0000_8000_0000_0000;
-/// Exclusive top of the main program stack (the initial `rsp` starts here).
+/// Exclusive top of the main program stack before ASLR (the initial `rsp`
+/// starts below the per-process slide).
 pub const STACK_TOP: u64 = 0x0000_7fff_ffff_f000;
-/// Start of the arena from which `mmap`/`ALLOC` hand out anonymous ranges.
+/// Start of the arena from which `mmap`/`ALLOC` hand out anonymous ranges
+/// before ASLR.
 pub const MMAP_BASE: u64 = 0x0000_1000_0000_0000;
 /// The arena may not grow into the thread-stack window.
 pub const MMAP_LIMIT: u64 = 0x0000_7000_0000_0000;
+/// Thread stacks are carved down from here; ASLR moves the whole window.
+pub const THREAD_STACK_TOP: u64 = 0x0000_7ff0_0000_0000;
+pub const THREAD_STACK_STRIDE: u64 = 0x2_0000;
+/// Thread-local storage slots live just below the thread-stack window, far
+/// above the mmap arena and below the main stack.
+pub const TLS_WINDOW: u64 = 0x0000_7e00_0000_0000;
+pub const TLS_STRIDE: u64 = 0x1_0000;
+pub const TLS_PAGES: u64 = 4;
+
+/// Per-process layout randomization. Each region moves by its own amount, so
+/// learning one address does not disclose where the next region starts. The
+/// slides are page-aligned (2 MiB for the mmap arena, 64 KiB for TLS) and never
+/// zero, so a process never runs at the unrandomised ABI addresses. Fork copies
+/// the layout because the child's pages must stay at the parent's addresses;
+/// exec creates a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserLayout {
+    stack_slide: u64,
+    mmap_slide: u64,
+    tls_slide: u64,
+    thread_slide: u64,
+}
+
+const STACK_ASLR_RANGE: u64 = 0x0800_0000; // 128 MiB, 1 MiB slots
+const MMAP_ASLR_RANGE: u64 = 0x4000_0000; // 1 GiB, 2 MiB slots
+const TLS_ASLR_RANGE: u64 = 0x4000_0000; // 1 GiB, 64 KiB slots
+const THREAD_ASLR_RANGE: u64 = 0x0800_0000; // 128 MiB, 1 MiB slots
+const MMAP_ASLR_ALIGN: u64 = 0x20_0000;
+const STACK_ASLR_ALIGN: u64 = 0x10_0000;
+
+/// Fallback sequence when the entropy source is not ready. It still gives each
+/// space a different layout, but is predictable; the kernel CSPRNG is the
+/// preferred source and is ready long before the first user process.
+static LAYOUT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn layout_entropy() -> u64 {
+    let mut raw = [0u8; 8];
+    if crate::random::fill(&mut raw).is_ok() {
+        u64::from_le_bytes(raw)
+    } else {
+        LAYOUT_SEQUENCE.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ crate::time::tsc_now()
+    }
+}
+
+fn layout_slide(entropy: u64, range: u64, align: u64) -> u64 {
+    // Excluding slot zero keeps the fixed ABI addresses from being a valid
+    // outcome even when the entropy source returns zero.
+    let slots = (range / align).max(2);
+    let index = entropy % slots;
+    (if index == 0 { 1 } else { index }) * align
+}
+
+impl UserLayout {
+    pub fn random() -> Self {
+        Self {
+            stack_slide: layout_slide(layout_entropy(), STACK_ASLR_RANGE, STACK_ASLR_ALIGN),
+            mmap_slide: layout_slide(layout_entropy(), MMAP_ASLR_RANGE, MMAP_ASLR_ALIGN),
+            tls_slide: layout_slide(layout_entropy(), TLS_ASLR_RANGE, TLS_STRIDE),
+            thread_slide: layout_slide(layout_entropy(), THREAD_ASLR_RANGE, STACK_ASLR_ALIGN),
+        }
+    }
+
+    /// The initial `rsp` page for this process.
+    pub fn stack_top(self) -> u64 {
+        STACK_TOP - self.stack_slide
+    }
+
+    /// First address the anonymous arena may hand out.
+    pub fn arena_base(self) -> u64 {
+        MMAP_BASE + self.mmap_slide
+    }
+
+    /// TLS block for one thread slot. The slide moves the whole window; each
+    /// slot also advances by its own stride, so a thread pointer does not
+    /// disclose the process-wide base on its own.
+    pub fn tls_base(self, slot: usize) -> u64 {
+        TLS_WINDOW + self.tls_slide + slot as u64 * TLS_STRIDE
+    }
+
+    /// Initial stack pointer for one thread slot.
+    pub fn thread_stack_end(self, slot: usize) -> u64 {
+        THREAD_STACK_TOP - self.thread_slide - slot as u64 * THREAD_STACK_STRIDE
+    }
+
+    pub fn stack_slide(self) -> u64 {
+        self.stack_slide
+    }
+
+    pub fn tls_slide(self) -> u64 {
+        self.tls_slide
+    }
+}
 /// Executable page every address space gets so a signal handler can return.
 /// It holds `mov rax, SIGRETURN; int 0x80; ud2` and is never writable.
 pub const SIGRETURN_TRAMPOLINE: u64 = 0x0000_7df0_0000_0000;
@@ -234,6 +329,8 @@ pub struct AddressSpace {
     shared: Vec<SharedMapping>,
     /// Next address the anonymous arena will hand out.
     mmap_next: u64,
+    /// Per-process ASLR offsets for the stack, arena, TLS and thread stacks.
+    layout: UserLayout,
     /// Largest number of committed private data frames this space may hold.
     /// `u64::MAX` means no per-process limit. A restricted process receives a
     /// finite quota from its sandbox policy; a commit beyond it fails the same
@@ -244,10 +341,7 @@ pub struct AddressSpace {
 fn page_pte(phys: u64, prot: Prot) -> u64 {
     // `PROT_NONE` is present but supervisor-only: the frame and its contents
     // survive an `mprotect`, and any user access still faults.
-    phys | PRESENT
-        | if prot.read || prot.write { USER } else { 0 }
-        | if prot.write { WRITE } else { 0 }
-        | if prot.execute { 0 } else { NX }
+    phys | PRESENT | if prot.read || prot.write { USER } else { 0 } | if prot.write { WRITE } else { 0 } | if prot.execute { 0 } else { NX }
 }
 
 impl AddressSpace {
@@ -261,13 +355,15 @@ impl AddressSpace {
             core::ptr::copy_nonoverlapping(src, dst, KERNEL_ENTRIES);
         }
         USER_FRAMES.fetch_add(1, Ordering::Relaxed);
+        let layout = UserLayout::random();
         let mut space = Self {
             root: root.start_address().as_u64(),
             tables: UnsafeCell::new(alloc::vec![root]),
             data_frames: Cell::new(0),
             vmas: Vec::new(),
             shared: Vec::new(),
-            mmap_next: MMAP_BASE,
+            mmap_next: layout.arena_base(),
+            layout,
             frame_quota: Cell::new(u64::MAX),
         };
         // Every process can return from a signal handler: the trampoline is a
@@ -279,6 +375,12 @@ impl AddressSpace {
 
     pub fn root(&self) -> u64 {
         self.root
+    }
+
+    /// The address layout chosen for this process. Fork keeps it; exec replaces
+    /// it with a fresh one.
+    pub fn layout(&self) -> UserLayout {
+        self.layout
     }
 
     /// Committed private data frames, excluding page tables.
@@ -338,6 +440,7 @@ impl AddressSpace {
             vmas: self.vmas.clone(),
             shared: Vec::new(),
             mmap_next: self.mmap_next,
+            layout: self.layout,
             frame_quota: Cell::new(self.frame_quota.get()),
         };
         // A shared file/object VMA owns one mapping reference. The child needs
@@ -603,7 +706,7 @@ impl AddressSpace {
     /// `mmap`. The scan is bounded by the VMA limit.
     fn arena_start(&self, pages: u64) -> Result<u64, &'static str> {
         let bytes = pages.checked_mul(PAGE).ok_or("range overflow")?;
-        let mut candidate = MMAP_BASE;
+        let mut candidate = self.layout.arena_base();
         for vma in &self.vmas {
             if vma.start >= MMAP_LIMIT {
                 break;
@@ -756,6 +859,11 @@ impl AddressSpace {
         if self.insert_vma(Vma { start: destination, end: destination + new_bytes, ..vma }).is_err() {
             return Err(RemapError::NoSpace);
         }
+        // Moving a leaf changes the old and new translations. Publish the
+        // barrier before the first PTE write so a timer cannot miss the change
+        // if a pending signal forces the syscall to reschedule instead of
+        // taking the synchronous post-syscall barrier.
+        crate::arch::smp::mark_tlb_dirty();
         let active = Cr3::read().0.start_address().as_u64() == self.root;
         let mut moved = 0u64;
         let mut failed = false;
@@ -1287,11 +1395,24 @@ impl AddressSpace {
     /// Changes the protection of `pages` pages from `start` (`mprotect`). Every
     /// page must already be reserved, otherwise nothing changes.
     pub fn protect(&mut self, start: u64, pages: u64, prot: Prot) -> Result<(), &'static str> {
+        self.protect_range(start, pages, prot, true)
+    }
+
+    /// Changes the protection of a loader-owned range. The ELF loader reserves
+    /// image segments with `reserve_at`, which marks them non-dynamic so user
+    /// `mprotect` cannot rewrite executable text; RELRO still has to be applied
+    /// by the same kernel, after it has written the relocations.
+    pub fn protect_static(&mut self, start: u64, pages: u64, prot: Prot) -> Result<(), &'static str> {
+        self.protect_range(start, pages, prot, false)
+    }
+
+    fn protect_range(&mut self, start: u64, pages: u64, prot: Prot, require_dynamic: bool) -> Result<(), &'static str> {
         if !prot.valid() {
             return Err("write and execute together are refused");
         }
         let end = start.checked_add(pages.checked_mul(PAGE).ok_or("range overflow")?).ok_or("range overflow")?;
-        if pages == 0 || !start.is_multiple_of(PAGE) || !self.covered_dynamic(start, end) {
+        let covered = if require_dynamic { self.covered_dynamic(start, end) } else { self.covered(start, end) };
+        if pages == 0 || !start.is_multiple_of(PAGE) || !covered {
             return Err("range is not mapped");
         }
         if prot.write {

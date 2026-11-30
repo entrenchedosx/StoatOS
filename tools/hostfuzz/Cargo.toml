@@ -1,0 +1,16 @@
+[package]
+name = "hostfuzz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone: the harness must never be pulled into a normal workspace build.
+[workspace]
+
+[dependencies]
+tiger-client-apps = { path = "../../crates/tiger-client-apps" }
+tiger-elf = { path = "../../crates/tiger-elf" }
+tiger-gfx = { path = "../../crates/tiger-gfx" }
+tiger-pkg = { path = "../../crates/tiger-pkg" }
+tiger-vfs = { path = "../../crates/tiger-vfs" }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }

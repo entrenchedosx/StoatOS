@@ -212,6 +212,18 @@ const VARIANTS: &[Variant] = &[
         nvme_test: false,
         smp_user_test: true,
     },
+    Variant {
+        name: "q35-smp8-user",
+        machine: "q35,vmport=off",
+        smp: "8",
+        expected_cpus: 8,
+        require_ecam: true,
+        gpt_target: false,
+        force_intx: false,
+        ahci_test: false,
+        nvme_test: false,
+        smp_user_test: true,
+    },
 ];
 
 fn read_log(path: &Path) -> String {
@@ -392,10 +404,19 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
             let online = secondary_online(&log);
             let gate = gate_secondary_online(&log);
             check("secondary processors online", online == Some(wanted), format!("expected {wanted}, observed {online:?}"));
+            // Every AP, not merely the first one, must acknowledge a real TLB
+            // broadcast. This is what distinguishes an eight-vCPU boot from a
+            // two-vCPU boot that happens to start all configured CPUs.
+            let tlb_acks = log
+                .lines()
+                .find(|line| line.contains("smp: TLB shootdown test:"))
+                .and_then(|line| line.split("TLB shootdown test: ").nth(1))
+                .and_then(|tail| tail.split_whitespace().next())
+                .and_then(|value| value.parse::<usize>().ok());
             check(
                 "AP startup handshake and IPI acknowledgement",
-                gate == Some(wanted) && log.contains("TLB shootdown test:") && log.contains("IPI acknowledged"),
-                format!("startup gate={gate:?}, IPI/TLB acknowledgement logged"),
+                gate == Some(wanted) && tlb_acks == Some(wanted) && log.contains("IPI acknowledged"),
+                format!("startup gate={gate:?}, TLB acknowledgements={tlb_acks:?}/{wanted}"),
             );
         } else {
             check("single-CPU fallback", secondary_online(&log) == Some(0), "no secondary processor was released".into());
@@ -445,11 +466,21 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
                 log.contains("smp-exit-test: PASS rounds=40") && !log.contains("smp-exit-test: FAIL"),
                 "40 child groups each terminated while four Ring 3 workers could still be running".into(),
             );
+            check(
+                "userspace panic-safety probes",
+                log.contains("panic-safety probes PASS mmap mremap mprotect munmap madvise sigaltstack shm socket gui abi"),
+                "malformed syscall, mapping, IPC and GUI inputs returned errors without a kernel abort".into(),
+            );
         }
         if variant.require_ecam {
             check("MCFG/ECAM path", ecam, format!("ecam={ecam}"));
         }
         check("boot self-test marker", log.contains("pci ok"), "pci selftest recorded".into());
+        check(
+            "driver MMIO bounds self-test",
+            log.contains("driver MMIO bounds: PASS"),
+            "hostile NVMe stride and xHCI capability windows rejected by the driver arithmetic".into(),
+        );
         check("ACPI self-test marker", log.contains("acpi ok"), "acpi selftest recorded".into());
         check("sysfs ACPI exposure", log.contains("/sys/acpi:") && log.contains("readable"), "read /sys/acpi in guest".into());
         check("sysfs PCI exposure", log.contains("/sys/pci:") && log.contains("readable"), "read /sys/pci in guest".into());
@@ -669,6 +700,18 @@ fn run_variant(variant: &Variant, image: &Path, opts: &Options, evidence: &Path)
             check("destructive install refused", log.contains("destructive=disabled"), "no write path".into());
         }
         check("no kernel fault", !log.contains("KERNEL EXCEPTION") && !log.contains("KERNEL PANIC"), String::new());
+        // A barrier that returns without every AP acknowledgement must not be
+        // hidden behind an otherwise green boot: deferred frames remain safe,
+        // but the user mapping was not synchronously revoked on every CPU.
+        let barrier_failures = log
+            .lines()
+            .filter(|line| {
+                line.contains("live TLB barrier after syscall")
+                    || line.contains("CPUs acknowledged sequence")
+                    || line.contains("acknowledged the TLB barrier")
+            })
+            .count();
+        check("TLB barrier completion", barrier_failures == 0, format!("{barrier_failures} incomplete barrier(s) reported"));
 
         let result = format!(
             "TigerOS hardware variant: {}\nmachine={}\nsmp={}\nchecks={}\nfailures={}\n{}\n",
