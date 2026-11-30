@@ -539,10 +539,18 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.type_line("ps")?;
     d.expect("terminal lists real process metadata", mark, "terminal: exec: ps");
     let mark = d.mark();
+    d.type_line("install help")?;
+    d.expect("terminal lists the package catalogue", mark, "terminal: install help:");
+    let mark = d.mark();
+    d.type_line("pkg verify")?;
+    d.expect("terminal verifies installed packages", mark, "terminal: pkg verify:");
+    let mark = d.mark();
     d.type_line("run /bin/tiger-status.elf")?;
     d.expect("terminal launches an external Rust ELF", mark, "terminal: started PID ");
-    let exec_mark = d.mark();
-    d.expect("launcher execs the requested program", exec_mark, "process: exec pid=");
+    // Expected from the same mark as the spawn: the kernel may write the exec
+    // line into the log in the same poll batch as the launcher's own line, so a
+    // mark taken after the first expectation would already be past it.
+    d.expect("launcher execs the requested program", mark, "process: exec pid=");
     // `run` starts c-execrun, which forks the requested program. Input belongs
     // to the program, so target the PID it reports after exec rather than the
     // launcher waiting on it.

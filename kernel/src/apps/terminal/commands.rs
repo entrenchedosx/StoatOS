@@ -14,6 +14,7 @@ use tiger_util::datetime::WEEKDAY_NAMES;
 use tiger_util::human;
 use tiger_vfs::{NodeKind, VfsError, path};
 
+use super::pkg as pkgs;
 use super::{Line, Span};
 use crate::apps::{AppCtx, AppKind, Request};
 use crate::ui::theme::palette;
@@ -92,8 +93,28 @@ struct Command {
 const COMMANDS: &[Command] = &[
     Command { name: "help", usage: "help [command]", help: "list commands or describe one", run: cmd_help },
     Command { name: "apps", usage: "apps", help: "list installed applications", run: cmd_apps },
-    Command { name: "install", usage: "install file.tapp [--update]", help: "install an application package", run: cmd_install },
+    Command {
+        name: "install",
+        usage: "install <name|file.tapp> [--version <v>] [--update] | install help",
+        help: "install an application by package name or from a file",
+        run: cmd_install,
+    },
+    Command {
+        name: "remove",
+        usage: "remove id [--purge]",
+        help: "remove an installed application (same as uninstall)",
+        run: cmd_uninstall,
+    },
     Command { name: "uninstall", usage: "uninstall id [--purge]", help: "remove an installed application", run: cmd_uninstall },
+    Command { name: "search", usage: "search <text>", help: "search the package catalogue", run: cmd_search },
+    Command { name: "list", usage: "list [--installed|--available]", help: "list installed or available packages", run: cmd_list },
+    Command { name: "info", usage: "info <name>", help: "describe a package and whether it is installed", run: cmd_info },
+    Command {
+        name: "pkg",
+        usage: "pkg update|verify|clean|history",
+        help: "repository index, installed files, cache and history",
+        run: cmd_pkg,
+    },
     Command { name: "launch", usage: "launch id", help: "start an installed application", run: cmd_launch },
     Command { name: "clear", usage: "clear", help: "clear the screen (Ctrl+L)", run: cmd_clear },
     Command { name: "echo", usage: "echo [-n] [text...]", help: "print text; redirect with > or >>", run: cmd_echo },
@@ -820,41 +841,163 @@ fn cmd_apps(_: &[String], _: &mut Shell, out: &mut Out) -> Flow {
 }
 
 fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
-    let (flags, paths) = flags_long(args);
-    let Some(target) = paths.first() else {
-        out.error("usage: install file.tapp [--update]");
+    let mut update = false;
+    let mut wanted: Option<String> = None;
+    let mut targets: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--update" => update = true,
+            "--version" => {
+                index += 1;
+                match args.get(index) {
+                    Some(version) => wanted = Some(version.clone()),
+                    None => {
+                        out.error("install: --version needs a version number, such as --version 1.0.0");
+                        return Flow::Continue;
+                    }
+                }
+            }
+            other if other.starts_with("--") => {
+                out.error(format!("install: unknown option {other}"));
+                return Flow::Continue;
+            }
+            other => targets.push(other),
+        }
+        index += 1;
+    }
+    let Some(target) = targets.first().copied() else {
+        out.error("usage: install <name|file.tapp> [--version <v>] [--update]");
+        out.dim("list every package you can install with: install help");
         return Flow::Continue;
     };
-    let full = match resolve(shell.cwd, target) {
-        Ok(full) => full,
+    if target == "help" {
+        return print_available(out);
+    }
+    // Asking for something already installed is a state report, not a failure
+    // to find the package: the catalogue may not carry an installed copy at all.
+    if !update && let Some(version) = pkgs::installed_version(target) {
+        out.error(format!("{target} {version} is already installed; `install {target} --update` reinstalls or upgrades it"));
+        return Flow::Continue;
+    }
+    // A path, or a .tapp named in the working directory, installs that file.
+    if target.contains('/') || target.ends_with(".tapp") {
+        let full = match resolve(shell.cwd, target) {
+            Ok(full) => full,
+            Err(error) => {
+                out.error(format!("install: {error}"));
+                return Flow::Continue;
+            }
+        };
+        install_file(&full, update, out);
+        return Flow::Continue;
+    }
+    let package = match select(target, wanted.as_deref()) {
+        Ok(package) => package,
         Err(error) => {
             out.error(format!("install: {error}"));
+            out.dim("see what can be installed with: install help");
             return Flow::Continue;
         }
     };
-    match fs::with(|v| v.metadata(&full)) {
+    install_package(&package, update, out);
+    Flow::Continue
+}
+
+/// Resolves a package name (and an optional exact version) against the merged
+/// catalogue. An installed copy is kept in the running catalogue, so asking
+/// for it again reports its state rather than failing to find it.
+fn select(name: &str, version: Option<&str>) -> Result<pkgs::Available, String> {
+    let (catalogue, index_error) = pkgs::available();
+    let mut matches: Vec<pkgs::Available> =
+        catalogue.into_iter().filter(|item| item.id == name || item.name.eq_ignore_ascii_case(name)).collect();
+    if matches.is_empty() {
+        let hint = index_error.map(|error| format!(" (the package index could not be used: {error})")).unwrap_or_default();
+        return Err(format!("there is no package called {name:?}{hint}"));
+    }
+    if let Some(text) = version {
+        let wanted = tiger_pkg::Version::parse(text).ok_or_else(|| format!("{text:?} is not a version number, such as 1.0.0"))?;
+        matches.retain(|item| item.version == wanted);
+        if matches.is_empty() {
+            return Err(format!("{name} {wanted} is not available; `info {name}` shows what is"));
+        }
+    }
+    matches.sort_by(|a, b| b.version.cmp(&a.version).then(b.ready().cmp(&a.ready())));
+    Ok(matches.remove(0))
+}
+
+/// Installs a chosen package and any dependency that is not installed yet,
+/// dependencies first. Everything is already verified by [`install_file`]; a
+/// failed dependency aborts before the dependent is touched.
+fn install_package(package: &pkgs::Available, update: bool, out: &mut Out) -> bool {
+    if package.path.is_none() {
+        out.error(format!("{} {} is in the catalogue but its package file is not on this system", package.name, package.version));
+        let (catalogue, _) = pkgs::available();
+        let ready: Vec<String> =
+            catalogue.iter().filter(|item| item.id == package.id && item.ready()).map(|item| item.version.to_string()).collect();
+        if !ready.is_empty() {
+            out.dim(format!("available here: {} (install {} --version <v>)", ready.join(", "), package.id));
+        }
+        out.dim("this build cannot download packages yet: run `pkg update` for details");
+        return false;
+    }
+    let installed = pkgs::installed();
+    for dependency in &package.depends {
+        if installed.iter().any(|(id, _)| id == dependency) {
+            continue;
+        }
+        let found = match select(dependency, None) {
+            Ok(found) => found,
+            Err(error) => {
+                out.error(format!("{} needs {dependency}: {error}", package.id));
+                return false;
+            }
+        };
+        out.line(format!("{} needs {}", package.id, found.id));
+        if !install_package(&found, update, out) {
+            return false;
+        }
+    }
+    let previous = pkgs::installed_version(&package.id);
+    if let Some(old) = previous
+        && !update
+        && package.version <= old
+    {
+        out.error(format!(
+            "{} {old} is already installed; `install {} --update` replaces it with {}",
+            package.id, package.id, package.version
+        ));
+        return false;
+    }
+    let path = package.path.clone().unwrap_or_default();
+    install_file(&path, update || previous.is_some(), out)
+}
+
+/// Parses, verifies and installs one `.tapp`. Returns whether it installed.
+fn install_file(full: &str, update: bool, out: &mut Out) -> bool {
+    match fs::with(|v| v.metadata(full)) {
         Ok(meta) if meta.size <= tiger_pkg::MAX_PACKAGE_BYTES as u64 => {}
         Ok(_) => {
             out.error("install: that file is larger than any application package this system accepts");
-            return Flow::Continue;
+            return false;
         }
         Err(error) => {
             out.error(format!("install: {full}: {error}"));
-            return Flow::Continue;
+            return false;
         }
     }
-    let bytes = match fs::with(|v| v.read_file(&full)) {
+    let bytes = match fs::with(|v| v.read_file(full)) {
         Ok(bytes) => bytes,
         Err(error) => {
             out.error(format!("install: {full}: {error}"));
-            return Flow::Continue;
+            return false;
         }
     };
     let package = match tiger_pkg::parse(&bytes, system_abi()) {
         Ok(package) => package,
         Err(error) => {
             out.error(format!("install: {error}"));
-            return Flow::Continue;
+            return false;
         }
     };
     let m = &package.manifest;
@@ -863,14 +1006,14 @@ fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
         Ok(publisher) => publisher.name.clone(),
         Err(error) => {
             out.error(format!("install: {error}"));
-            return Flow::Continue;
+            return false;
         }
     };
     out.line(format!("{} {} ({}) - signed by {publisher}", m.name, m.version, m.id));
     if !m.depends.is_empty() {
         out.line(format!("needs: {}", m.depends.join(", ")));
     }
-    let replace = if flags.contains(&"update") { tiger_pkg::Replace::Always } else { tiger_pkg::Replace::Newer };
+    let replace = if update { tiger_pkg::Replace::Always } else { tiger_pkg::Replace::Newer };
     let nonce = time::uptime_ms();
     match fs::with(|v| tiger_pkg::install(v, &package, replace, nonce, &trust)) {
         Ok(report) => {
@@ -882,15 +1025,257 @@ fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
                 report.bytes,
                 report.publisher
             );
+            pkgs::record(if report.replaced.is_some() { "upgrade" } else { "install" }, &report.id, &report.version, &report.publisher);
             match report.replaced {
                 Some(old) => out.ok(format!("updated {} from {old} to {}", report.id, report.version)),
                 None => out.ok(format!("installed {} {}; start it with: launch {}", report.id, report.version, report.id)),
             }
+            true
         }
         Err(error) => {
             crate::log::info!("installer", "install of {} failed: {error}", package.manifest.id);
             out.error(format!("install: {error}. Nothing was changed."));
+            false
         }
+    }
+}
+
+fn kib(bytes: u64) -> String {
+    format!("{} KiB", bytes.div_ceil(1024))
+}
+
+/// `install help`: every package this system can install right now, from the
+/// signed repository index and from the packages staged in this image.
+fn print_available(out: &mut Out) -> Flow {
+    let (catalogue, index_error) = pkgs::available();
+    let installed = pkgs::installed();
+    let present_total = catalogue.iter().filter(|item| installed.iter().any(|(id, version)| id == &item.id && *version == item.version)).count();
+    crate::log::info!("terminal", "install help: {} package(s), {} installed", catalogue.len(), present_total);
+    if catalogue.is_empty() {
+        out.line("no packages are available to install on this system");
+        if let Some(error) = index_error {
+            out.dim(format!("package index: {error}"));
+        }
+        out.dim("packages are staged into the image at /usr/share/packages");
+        return Flow::Continue;
+    }
+    out.line("Packages available to install:");
+    out.line("");
+    out.dim(format!("  {:<20} {:<9} {:<14} {:>9}  {:<10} {}", "NAME", "VERSION", "CATEGORY", "SIZE", "STATE", "DESCRIPTION"));
+    let mut ready = 0;
+    let mut present = 0;
+    for item in &catalogue {
+        let state = if installed.iter().any(|(id, version)| id == &item.id && *version == item.version) {
+            present += 1;
+            "installed"
+        } else if item.ready() {
+            ready += 1;
+            "ready"
+        } else {
+            "download"
+        };
+        out.line(format!(
+            "  {:<20} {:<9} {:<14} {:>9}  {:<10} {}",
+            item.id,
+            item.version.to_string(),
+            item.category,
+            kib(item.download),
+            state,
+            item.name
+        ));
+    }
+    out.line("");
+    out.dim(format!(
+        "{} package(s): {} ready to install, {} installed{}.",
+        catalogue.len(),
+        ready,
+        present,
+        if ready + present < catalogue.len() { ", the rest need a download" } else { "" }
+    ));
+    if let Some(error) = index_error {
+        out.dim(format!("package index: {error}"));
+    }
+    out.dim("install <name>   info <name>   search <text>   list --installed");
+    Flow::Continue
+}
+
+fn cmd_search(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let query = args.join(" ");
+    if query.trim().is_empty() {
+        out.error("usage: search <text>");
+        return Flow::Continue;
+    }
+    let found = pkgs::search(query.trim());
+    if found.is_empty() {
+        out.line(format!("no package matches {:?}", query.trim()));
+        return Flow::Continue;
+    }
+    let installed = pkgs::installed();
+    for item in found {
+        let state = if installed.iter().any(|(id, _)| id == &item.id) {
+            "installed"
+        } else if item.ready() {
+            "ready"
+        } else {
+            "download"
+        };
+        out.line(format!("{:<20} {:<9} {:<10} {}", item.id, item.version.to_string(), state, item.name));
+        if !item.description.is_empty() {
+            out.dim(format!("  {}", item.description));
+        }
+    }
+    Flow::Continue
+}
+
+fn cmd_list(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let (flags, _) = flags_long(args);
+    let available = flags.contains(&"available") || flags.contains(&"all");
+    let updates = flags.contains(&"updates");
+    if available || updates {
+        let (catalogue, index_error) = pkgs::available();
+        if let Some(error) = index_error {
+            out.dim(format!("package index: {error}"));
+        }
+        let installed = pkgs::installed();
+        let mut rows = 0;
+        for item in &catalogue {
+            let current = installed.iter().find(|(id, _)| id == &item.id).map(|(_, version)| *version);
+            if updates && current.is_none_or(|version| version >= item.version) {
+                continue;
+            }
+            let state = match current {
+                Some(version) if version == item.version => "installed",
+                Some(version) => {
+                    out.line(format!("{:<20} {:<9} -> {:<9} {}", item.id, version.to_string(), item.version.to_string(), item.name));
+                    rows += 1;
+                    continue;
+                }
+                None if item.ready() => "ready",
+                None => "download",
+            };
+            out.line(format!("{:<20} {:<9} {:<10} {}", item.id, item.version.to_string(), state, item.name));
+            rows += 1;
+        }
+        if rows == 0 {
+            out.line(if updates { "everything installed is up to date" } else { "no packages are available" });
+        }
+        return Flow::Continue;
+    }
+    let (apps, broken) = fs::with(|v| tiger_pkg::list(v));
+    if apps.is_empty() && broken.is_empty() {
+        out.line("no applications are installed (install one with: install <name>)");
+    }
+    for app in &apps {
+        out.line(format!("{:<20} {:<9} {}", app.manifest.id, app.manifest.version.to_string(), app.manifest.name));
+    }
+    for name in &broken {
+        out.error(format!("{name}: incomplete installation (not launchable); remove it with: remove {name}"));
+    }
+    Flow::Continue
+}
+
+fn cmd_info(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let Some(name) = args.first() else {
+        out.error("usage: info <name>");
+        return Flow::Continue;
+    };
+    let package = match select(name, None) {
+        Ok(package) => package,
+        Err(error) => {
+            out.error(format!("info: {error}"));
+            return Flow::Continue;
+        }
+    };
+    out.line(format!("{} ({})", package.name, package.id));
+    out.line(format!("  version    {}", package.version));
+    if !package.description.is_empty() {
+        out.line(format!("  about      {}", package.description));
+    }
+    out.line(format!("  category   {}", package.category));
+    out.line(format!("  download   {}", kib(package.download)));
+    if !package.depends.is_empty() {
+        out.line(format!("  needs      {}", package.depends.join(", ")));
+    }
+    let installed = pkgs::installed_version(&package.id);
+    out.line(format!(
+        "  status     {}",
+        match installed {
+            Some(version) if version == package.version => String::from("installed"),
+            Some(version) => format!("installed {version}; {}", package.version),
+            None => String::from("not installed"),
+        }
+    ));
+    out.line(format!(
+        "  package    {}",
+        match &package.path {
+            Some(path) => format!("{path} ({})", if package.cached { "downloaded" } else { "in this image" }),
+            None => String::from("not downloaded on this system"),
+        }
+    ));
+    if !package.listed {
+        out.dim("  (this package is not in the repository index)");
+    }
+    Flow::Continue
+}
+
+fn cmd_pkg(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    let Some(subcommand) = args.first().map(String::as_str) else {
+        out.error("usage: pkg update|verify|clean|history");
+        return Flow::Continue;
+    };
+    match subcommand {
+        "update" => match pkgs::index() {
+            Ok(index) => {
+                out.line(format!(
+                    "package index: {} package(s) from {}, generated {}",
+                    index.entries.len(),
+                    index.publisher,
+                    index.generated
+                ));
+                out.dim("this build has no network downloader, so the index is the one this system already has");
+            }
+            Err(error) => out.error(format!("pkg update: {error}")),
+        },
+        "verify" => {
+            let trust = crate::fs::trusted_publishers();
+            let mut checked = 0u32;
+            let mut refused = 0u32;
+            for item in pkgs::local_packages() {
+                let Some(path) = item.path else { continue };
+                let verified = fs::with(|v| v.read_file(&path))
+                    .ok()
+                    .is_some_and(|bytes| tiger_pkg::parse(&bytes, system_abi()).is_ok_and(|package| package.publisher(&trust).is_ok()));
+                if verified {
+                    checked += 1;
+                } else {
+                    refused += 1;
+                    out.error(format!("{path}: signature or contents do not verify"));
+                }
+            }
+            let (apps, broken) = fs::with(|v| tiger_pkg::list(v));
+            crate::log::info!("terminal", "pkg verify: {checked} verified, {refused} refused, {} installed", apps.len());
+            out.ok(format!(
+                "{} package file(s) verified, {} refused; {} application(s) installed, {} incomplete",
+                checked,
+                refused,
+                apps.len(),
+                broken.len()
+            ));
+        }
+        "clean" => match pkgs::clean_cache() {
+            Ok(freed) => out.ok(format!("removed downloaded packages and the cached index, freeing {}", kib(freed))),
+            Err(error) => out.error(format!("pkg clean: {error}")),
+        },
+        "history" => {
+            let lines = pkgs::history(20);
+            if lines.is_empty() {
+                out.line("no package operations have been recorded yet");
+            }
+            for line in lines {
+                out.line(line);
+            }
+        }
+        other => out.error(format!("pkg: unknown command {other:?}; try update, verify, clean or history")),
     }
     Flow::Continue
 }

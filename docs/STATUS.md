@@ -495,7 +495,7 @@ Firefox/Gecko remains NOT IMPLEMENTED and the Chromium port is BLOCKED; see
 
 
 ## Application platform (2.1)
-WORKING AND GUEST-VERIFIED (`cargo xtask apps`, 53 checks): `.tapp` packages, transactional install/upgrade/uninstall with recovery, Apps window, install from Files, Terminal `apps/install/uninstall/launch`, installed apps in the launcher and across reboot, and the SDK commands `new-app`, `app-build`, `app-package`, `app-run`. Package signatures, dependency metadata and optional package icons are working. NOT IMPLEMENTED: per-app capabilities and desktop icons for installed apps. See APPS.md.
+WORKING AND GUEST-VERIFIED (`cargo xtask apps`, 53 checks): `.tapp` packages, transactional install/upgrade/uninstall with recovery, Apps window, install from Files, Terminal `apps/install/uninstall/launch`, installed apps in the launcher and across reboot, and the SDK commands `new-app`, `app-build`, `app-package`, `app-run`. Package signatures, dependency metadata and optional package icons are working. The Terminal also resolves packages by name from a signed repository index and the packages staged in the image (`install help`, `install NAME`, `search`, `info`, `list --available/--updates`, `pkg verify/history/clean`). NOT IMPLEMENTED: in-OS package downloads (there is no fetch path yet, so `pkg update` verifies the index the system has), per-app capabilities and desktop icons for installed apps. See APPS.md and PACKAGES.md.
 
 
 ## Firefox foundation (TigerOS 3.0 phase 1, ABI 1.13)

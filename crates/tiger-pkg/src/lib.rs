@@ -40,6 +40,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub mod icon;
+pub mod repository;
 
 use sha2::{Digest, Sha256};
 use tiger_vfs::{NodeKind, VfsError};
@@ -451,6 +452,35 @@ impl Package<'_> {
     }
 }
 
+/// Verifies a publisher signature over arbitrary signed metadata (the
+/// repository index): a domain tag followed by the SHA-256 of `body`. The same
+/// trusted keys that sign packages sign the catalogue, so one publisher model
+/// covers both, and a signature made for one purpose cannot be replayed as the
+/// other because the domain tags differ.
+pub fn verify_message<'a>(
+    trust: &'a TrustedPublishers,
+    domain: &[u8],
+    body: &[u8],
+    signature: &[u8],
+) -> Result<&'a Publisher, PkgError> {
+    use p256::ecdsa::signature::Verifier;
+    if signature.len() != SIGNATURE_BYTES {
+        return Err(PkgError::Untrusted);
+    }
+    let Ok(signature) = p256::ecdsa::Signature::from_slice(signature) else { return Err(PkgError::Untrusted) };
+    let digest = sha256(body);
+    let mut message = Vec::with_capacity(domain.len() + 32);
+    message.extend_from_slice(domain);
+    message.extend_from_slice(&digest);
+    for publisher in trust.publishers() {
+        let Ok(key) = p256::ecdsa::VerifyingKey::from_sec1_bytes(&publisher.key) else { continue };
+        if key.verify(&message, &signature).is_ok() {
+            return Ok(publisher);
+        }
+    }
+    Err(PkgError::Untrusted)
+}
+
 /// The bytes a publisher signs: a domain tag and the package body digest.
 fn signing_message(body_digest: &[u8; 32]) -> Vec<u8> {
     let mut message = Vec::with_capacity(SIGNING_DOMAIN.len() + 32);
@@ -625,6 +655,16 @@ pub mod signing {
             use p256::ecdsa::signature::Signer;
             let signature: p256::ecdsa::Signature = self.inner.sign(message);
             signature.to_bytes().into()
+        }
+
+        /// Signs signed metadata such as the repository index: a domain tag
+        /// followed by the SHA-256 of the body.
+        pub fn sign_metadata(&self, domain: &[u8], body: &[u8]) -> [u8; SIGNATURE_BYTES] {
+            let digest = super::sha256(body);
+            let mut message = alloc::vec::Vec::with_capacity(domain.len() + 32);
+            message.extend_from_slice(domain);
+            message.extend_from_slice(&digest);
+            self.sign_message(&message)
         }
     }
 

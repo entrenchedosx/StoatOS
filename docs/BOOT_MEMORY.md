@@ -462,3 +462,18 @@ checks, 0 failed** on the final workflow (`build/pdf-ux-final3.log`). The boot-l
 run is recorded in `docs/DESKTOP_READINESS.md`; the PDF/JPEG fixtures are
 ordinary files in the read-only home seed and are packed like any other seed
 file.
+
+## Phase 57: The signed package catalogue in the Terminal
+
+`install help`, `install NAME`, `search`, `info`, `list --available/--updates` and
+`pkg verify|history|clean` resolve packages from a signed repository index and
+from the packages already staged in the image. The parser, signature check,
+version selection and dependency order are in `tiger-pkg::repository`; the
+Terminal only reads the catalogue, so no application or runtime joined the boot
+image.
+
+The larger Terminal command table and catalogue module bring the product
+initramfs to **2822 KiB** (was 2795 KiB) against `MODULE_BUDGET_KIB` **2856
+KiB**: **34 KiB** of headroom. The feature adds no boot module and does not
+change the 512 MiB `--package` image, which already carried the packages the
+catalogue lists.

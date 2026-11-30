@@ -17,7 +17,9 @@ shows how to get them and install them in four steps.
   version, identifier, publisher, size, checksum and permissions, then asks **Install** or **Cancel**. A package that is
   damaged, incomplete, not an executable, or asks for privileges is refused with the reason; nothing is changed.
 * **Launcher:** installed applications appear in the launcher beside the built-in ones. Type part of a name to search.
-* **Terminal:** `apps`, `install file.tapp [--update]`, `launch id`, `uninstall id [--purge]`.
+* **Terminal:** `install help` (every package this system can install, with its state), `install NAME`
+  (`install file.tapp` for a file), `search TEXT`, `info NAME`, `list [--installed|--available|--updates]`,
+  `pkg verify|history|clean`, `apps`, `launch id`, `uninstall id [--purge]` (also `remove`).
 * **Uninstall in a window:** `open apps` (or launch *Apps* from the launcher) lists installed applications; click
   **Uninstall**, then **Confirm**. An application's saved data in `/home/tiger/AppData/<id>/` is kept unless you tick
   the box (or use `--purge`).

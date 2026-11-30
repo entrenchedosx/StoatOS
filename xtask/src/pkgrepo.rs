@@ -213,6 +213,138 @@ pub fn app_sign(opts: &crate::Options) -> Result<()> {
     Ok(())
 }
 
+/// The category and licence a published package declares. Kept here, next to
+/// the publisher, so a wrong label is a one-line fix and not a rebuild of the
+/// application.
+fn metadata_for(id: &str) -> (&'static str, &'static str) {
+    match id {
+        "tigerdev" => ("Development", "MIT + LGPL-2.1"),
+        "tigercode" => ("Development", "MIT"),
+        "ent" | "yara" => ("System Tools", "MIT"),
+        "tigerwin" => ("System Tools", "MIT"),
+        _ => ("Utilities", "MIT"),
+    }
+}
+
+/// `cargo xtask pkg-index [--path <dir>] [--key <publisher.key>] [--out <file>]`
+///
+/// Generates the signed index a repository publishes next to its `packages/`
+/// directory. Every `.tapp` is parsed and validated with the installer's own
+/// checks, so a package this system would refuse can never be listed. Without
+/// `--key` the validation publisher signs the result: useful for fixtures,
+/// trusted only by images built for testing.
+///
+/// The index is written as an untrusted file first and then read back through
+/// [`tiger_pkg::repository::parse`] with the signing key as the sole trusted
+/// publisher, so what ships has already passed the check the guest performs.
+pub fn package_index(opts: &crate::Options) -> Result<()> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = opts.native_path.clone().unwrap_or_else(|| util::build_dir().join("tigerdev"));
+    if !dir.is_dir() {
+        return err(format!("{} is not a directory of .tapp files (build them first: cargo xtask tigerdev)", dir.display()));
+    }
+    let (key, signer) = match &opts.package_key {
+        Some(path) => (crate::trust::load_key(path)?, String::from("the publisher key supplied")),
+        None => (crate::trust::test_key(), String::from("the validation publisher (test images only)")),
+    };
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)?
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "tapp"))
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        return err(format!("{} holds no .tapp packages", dir.display()));
+    }
+    let mut signer_trust = TrustedPublishers::new();
+    signer_trust.add(key.public_key(), "the signing key");
+    let mut entries: Vec<tiger_pkg::repository::IndexEntry> = Vec::new();
+    let mut skipped = 0usize;
+    for path in paths {
+        let file = path.file_name().ok_or("bad package path")?.to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path)?;
+        // A file that the installer would refuse is reported and left out; it
+        // is never listed as installable just because it sits in the directory.
+        let package = match tiger_pkg::parse(&bytes, ABI) {
+            Ok(package) => package,
+            Err(error) => {
+                println!("warning: skipped {file}: {error}");
+                skipped += 1;
+                continue;
+            }
+        };
+        if let Err(error) = package.publisher(&signer_trust) {
+            println!("warning: skipped {file}: the signing key does not verify this package ({error})");
+            skipped += 1;
+            continue;
+        }
+        let manifest = &package.manifest;
+        let (category, license) = metadata_for(&manifest.id);
+        entries.push(tiger_pkg::repository::IndexEntry {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            version: manifest.version,
+            description: manifest.description.clone(),
+            category: String::from(category),
+            license: String::from(license),
+            abi: manifest.min_abi,
+            arch: String::from(tiger_pkg::repository::ARCH),
+            download: bytes.len() as u64,
+            installed: package.total_bytes(),
+            sha256: Sha256::digest(&bytes).into(),
+            file,
+            depends: manifest.depends.clone(),
+            notes: String::new(),
+        });
+    }
+    // One entry per id and version. A legacy file with the same contents under
+    // another name must not make the index unreadable; the canonical
+    // `<id>-<version>.tapp` wins and the other is reported.
+    entries.sort_by(|a, b| a.id.cmp(&b.id).then(a.version.cmp(&b.version)));
+    let mut unique: Vec<tiger_pkg::repository::IndexEntry> = Vec::new();
+    for entry in entries {
+        if let Some(existing) = unique.iter().position(|other| other.id == entry.id && other.version == entry.version) {
+            let canonical = format!("{}-{}.tapp", entry.id, entry.version);
+            if entry.file == canonical && unique[existing].file != canonical {
+                println!("warning: {} {} is listed once; {} is the superseded copy", entry.id, entry.version, unique[existing].file);
+                unique[existing] = entry;
+            } else {
+                println!("warning: {} {} is listed once; {} is the superseded copy", entry.id, entry.version, entry.file);
+            }
+            skipped += 1;
+            continue;
+        }
+        unique.push(entry);
+    }
+    let entries = unique;
+    if entries.is_empty() {
+        return err(format!("{} holds no package this publisher signs and this system accepts", dir.display()));
+    }
+    let generated = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0);
+    let body = tiger_pkg::repository::body_text(generated, &entries);
+    let text = tiger_pkg::repository::sign_body(&body, &key);
+    let mut trust = TrustedPublishers::new();
+    trust.add(key.public_key(), "index check");
+    let verified = tiger_pkg::repository::parse(&text, &trust).map_err(|error| format!("the generated index does not verify: {error}"))?;
+    if skipped > 0 {
+        println!("{skipped} file(s) were not listed; see the warnings above");
+    }
+    let out = opts.native_out.clone().unwrap_or_else(|| cache_dir().join("index"));
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&out, &text)?;
+    println!("package index: {} entries, signed by {signer}", verified.entries.len());
+    for entry in &verified.entries {
+        println!("  {:<10} {:<8} {:<8} {:>7}  {}", entry.id, entry.version, entry.category, entry.download.div_ceil(1024), entry.name);
+    }
+    println!("index: {}", out.display());
+    println!("Publish it beside `packages/` in the repository; guests read it after `pkg update`.");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

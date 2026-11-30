@@ -17,6 +17,29 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+## Package catalogue in the Terminal (30 November 2026)
+
+`tiger-pkg::repository` reads a signed, versioned repository index; the Terminal
+resolves packages by name against that index and the `.tapp` files staged in the
+image. Checked at three levels.
+
+| Run | Result |
+| --- | --- |
+| `cargo test -p tiger-pkg` | **33 passed, 0 failed**, including 10 index tests: signature verification, a changed entry, an unsigned index, a foreign key, strict fields and unsafe file names, newest-version selection, dependency order, cycles and search |
+| `cargo test -p xtask --bin xtask` | **45 passed, 0 failed** |
+| `cargo xtask pkg-index` | A 6-entry index generated and read back through the guest's verifier; a damaged fixture (`tampered.tapp`) was reported and left out |
+| `cargo xtask image` | product initramfs **2822 KiB** of the **2856 KiB** budget |
+| `cargo xtask smoke --tcg --mem 512` | **99 checks, 0 failed** over two boots, including `install help` and `pkg verify` typed into the guest Terminal (`build/validation/…/smoke.log`) |
+
+The smoke pass also fixed a race in the launcher-PID check: the kernel can write
+`process: exec pid=` in the same log batch as `terminal: started PID`, so the
+second expectation now searches from the mark taken before the command.
+
+**Not implemented:** in-OS package download. `pkg update` verifies the index the
+system already has and says so; it does not fetch a new one, so a package the
+index lists but the system lacks is shown as `download` and `install` names the
+versions that are present instead.
+
 ## 3.1.0 polish pass (30 November 2026)
 
 QEMU 11.1/OVMF, TCG, Windows 11. Version metadata was aligned to 3.1.0 and the

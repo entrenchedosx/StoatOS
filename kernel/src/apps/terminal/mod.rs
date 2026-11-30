@@ -2,6 +2,9 @@
 
 mod commands;
 mod list;
+// Package discovery is shared with the Apps window; kept out of `commands` so
+// the shell's command table stays a table and not a catalogue parser.
+pub mod pkg;
 
 use alloc::string::String;
 use alloc::vec::Vec;

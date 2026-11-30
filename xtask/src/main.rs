@@ -143,6 +143,7 @@ COMMANDS:
     app-trust   Write the trusted-publisher list image builds install (--key key [--path out])
     pkgflow     Install two packages from the repository through the Apps window with real input (--tcg; set TIGER_PACKAGES_URL to test a local copy)
     app-sign    Sign a .tapp with a publisher key (--path in.tapp --key key [--out out.tapp])
+    pkg-index   Generate the signed repository index from .tapp files (--path dir [--key key] [--out file])
     get         List the packages in github.com/entrenchedosx/tiger-packages (no arguments), or download and verify some (get <name>...)
     ent         Build, sign, install and run the ENT security tool (--tcg [--mem 512] [--key key])
     yara        Build, sign, install and run upstream YARA 4.5.4 (--tcg [--mem 512] [--key key])
@@ -514,6 +515,7 @@ fn real_main() -> Result<()> {
         "app-validate" => sdk::app_validate(&opts),
         "app-trust" => trust::app_trust(&opts),
         "app-sign" => pkgrepo::app_sign(&opts),
+        "pkg-index" => pkgrepo::package_index(&opts),
         "get" => pkgrepo::get(&opts),
         "pkgflow" => pkgflow::run(&opts),
         "ent" => security::command(&opts),
