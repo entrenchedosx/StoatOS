@@ -44,8 +44,9 @@ def file_occurrences(data, artifact=False):
             data = data.replace(marker, b"\0" * len(marker))
         # The x86-64 prefix checks can encode legacy magic in immediate operands.
         # Match the instruction bytes so stray product text is still reported.
-        data = re.sub(rb"(?<=[\x48\x49][\xb8-\xbf])" + OLD.upper() + rb"APP(?=[\x48\x49]\x39|\x31\xdb)", b"\0" * 8, data)
-        data = re.sub(rb"(?<=\x48[\xb8-\xbf])(?:" + OLD + rb"pkg|" + OLD.upper() + rb"-FI)(?=\x48\x33)", b"\0" * 8, data)
+        immediate = rb"(?<=[\x48\x49][\xb8-\xbf])"
+        legacy_checks = rb"(?:" + OLD.upper() + rb"APP|" + OLD + rb"pkg|" + OLD.upper() + rb"-FI)"
+        data = re.sub(immediate + legacy_checks, b"\0" * 8, data)
     matches = occurrences(data)
     if b"\0" in data and any(marker.decode("ascii").encode("utf-16le") in data.lower() for marker in (OLD, *LEGACY_MARKERS)):
         for span in re.findall(rb"(?:[ -~]\0){4,}", data):

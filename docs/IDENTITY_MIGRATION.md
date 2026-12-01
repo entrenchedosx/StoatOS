@@ -40,7 +40,9 @@ The intended public software repositories were unavailable at migration time. Lo
 - The vendored source verifier checked all 5,569 recorded files. The source and artifact audit passed on the StoatForge image and signed ENT package. Historical disk images and scratch outputs remain separate from those verified artifacts.
 - The package lifecycle passed 58 guest checks, including launcher discovery, signature rejection, and an installed application surviving reboot. The 128 MiB boot-memory gate passed all seven cases using the original memory limits.
 - The cross-window desktop gate passed 116 checks at 512 MiB. It exercised keyboard and pointer focus, file moves and copies, drag cancellation and persistence across reboot.
-- `app-sizes --release` measured the stripped Terminal at 580 KiB and Browser at 2,500 KiB. The release size guard now uses measurements from the current native-object linker configuration. The initramfs and total boot payload retain their own limits.
+- The first release build linked a 2,904 KiB initramfs, exceeding the 2,856 KiB limit. Applying the debug build's size optimisation to the shared applications reduced the stripped Terminal from 580 to 480 KiB and Browser from 2,500 to 2,184 KiB. The release image now builds at 66 MiB, with a 2,618 KiB initramfs and 5,651 KiB total boot payload.
+- StoatWin passed all 50 Windows x64 PE checks, including keyboard and pointer input into its Win32 window fixture.
+- Full Browser validation stopped before boot because its pinned native SpiderMonkey shell was missing from `build/ext/gecko-build/dist/bin/js`. The prior browser results in the validation history predate this migration.
 
 ## Release handoff
 

@@ -78,6 +78,12 @@ overflow-checks = false
 # archive window and ZIP glue in the packed application executables.
 codegen-units = 1
 
+# The release userspace link also uses native objects. Keep the large browser
+# and shared widgets size-optimised in both profiles for the same boot budget.
+[profile.release.package.stoat-client-apps]
+opt-level = "z"
+codegen-units = 1
+
 # The archive parser and extractor live in stoat-vfs and are linked into
 # stoat-files, which is itself packed into the 128 MiB boot initramfs. Size
 # optimisation here keeps that boundary intact without changing behaviour.
