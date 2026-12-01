@@ -31,6 +31,7 @@ _Noreturn void _Exit(int status);
 int atexit(void (*function)(void));
 char *getenv(const char *name);
 int mkstemp(char *pattern);
+char *mktemp(char *pattern);
 char *mkdtemp(char *pattern);
 /* No symbolic links exist here, so this is lexical canonicalisation plus an
  * existence check. `resolved` may be NULL, in which case the result is

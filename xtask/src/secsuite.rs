@@ -24,8 +24,18 @@
 //! * **XORSearch 1.11.4** - deobfuscation. Brute-forces XOR, ROL, ROT, SHIFT and
 //!   ADD keys to find a hidden string or an embedded executable, which is how
 //!   most script droppers hide their next stage.
+//! * **xxhsum 0.8.2** - fast non-cryptographic hashing and checksum manifests
+//!   (XXH32, XXH64, XXH3), for triaging large sets and spotting changed bytes.
+//! * **jhead 3.08** - JPEG/EXIF metadata inspection: camera make and model,
+//!   capture time, GPS and IPTC, the headers that survive re-encoding.
+//! * **dump-pe 2.1.1** - PE32/PE32+ structural analysis from pe-parse: headers,
+//!   sections, imports, exports, relocations and entry-point bytes.
+//! * **rhash 1.4.5** - many digests (MD5, SHA-1/2/3, BLAKE2, CRC32) and hash-file
+//!   verification, so a copied artefact can be proved to match its manifest.
+//! * **cstool 5.0.3** - x86/x86-64 disassembly with Capstone, turning shellcode
+//!   bytes into mnemonics and operands instead of an opaque blob.
 //!
-//! Two upstream adaptations are made at build time and nowhere else:
+//! Upstream adaptations are made at build time and nowhere else:
 //!
 //! * `foremost` declares `extern int errno` in `api.c`, which conflicts with the
 //!   thread-local errno this C library provides (glibc hides the difference
@@ -34,8 +44,15 @@
 //! * XORSearch includes `<unistd.h>` only on platforms its Makefile detects, so
 //!   the header is force-included. ssdeep's directory walker is likewise given
 //!   `<dirent.h>`.
+//! * pe-parse compiles its Windows-only `unicode_winapi.cpp` unconditionally;
+//!   that file is excluded, and `PEPARSE_VERSION` (normally a CMake definition)
+//!   is supplied from the upstream `VERSION` file. `dump-pe` also gets a
+//!   C-linkage declaration for `main`, as the freestanding C++ target mangles
+//!   it otherwise.
+//! * jhead's `mktemp` use and utility includes are handled by the C library and
+//!   force-included headers; no jhead source line changes.
 //!
-//! Both are listed in `docs/SECURITY_SUITE.md`.
+//! These are listed in `docs/SECURITY_SUITE.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -87,6 +104,41 @@ const ARGON2: Release = Release {
 };
 
 const XORSEARCH_VERSION: &str = "1.11.4";
+
+const XXHASH: Release = Release {
+    name: "xxhash",
+    version: "0.8.2",
+    url: "https://github.com/Cyan4973/xxHash/archive/refs/tags/v0.8.2.tar.gz",
+    sha256: "baee0c6afd4f03165de7a4e67988d16f0f2b257b51d0e3cb91909302a26a79c4",
+};
+
+const JHEAD: Release = Release {
+    name: "jhead",
+    version: "3.08",
+    url: "https://github.com/Matthias-Wandel/jhead/archive/refs/tags/3.08.tar.gz",
+    sha256: "999a81b489c7b2a7264118f194359ecf4c1b714996a2790ff6d5d2f3940f1e9f",
+};
+
+const RHASH: Release = Release {
+    name: "rhash",
+    version: "1.4.5",
+    url: "https://github.com/rhash/RHash/archive/refs/tags/v1.4.5.tar.gz",
+    sha256: "6db837e7bbaa7c72c5fd43ca5af04b1d370c5ce32367b9f6a1f7b49b2338c09a",
+};
+
+const PE_PARSE: Release = Release {
+    name: "pe-parse",
+    version: "2.1.1",
+    url: "https://github.com/trailofbits/pe-parse/archive/refs/tags/v2.1.1.tar.gz",
+    sha256: "74c4012274e6e15128a8cf4453f63bb11155bcc14ad56ca7594a259ae8ae0202",
+};
+
+const CAPSTONE: Release = Release {
+    name: "capstone",
+    version: "5.0.3",
+    url: "https://github.com/capstone-engine/capstone/archive/refs/tags/5.0.3.tar.gz",
+    sha256: "3970c63ca1f8755f2c8e69b41432b710ff634f1b45ee4e5351defec4ec8e1753",
+};
 
 fn abi() -> (u32, u32) {
     (tiger_protocol::abi::ABI_MAJOR, tiger_protocol::abi::ABI_MINOR)
@@ -283,6 +335,134 @@ fn build_xorsearch(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
     link(toolchain, libc, "xorsearch", &mut objects, 256, false)
 }
 
+/// xxHash 0.8.2: the reference xxhsum CLI. The dispatcher is deliberately not
+/// built: this system is x86-64 only, so the plain SSE2/portable code paths are
+/// the correct ones and the CLI does not need runtime CPU dispatch.
+fn build_xxhsum(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&XXHASH)?;
+    let out = util::build_dir().join("secsuite/xxhsum");
+    let files: Vec<PathBuf> = [
+        "xxhash.c",
+        "cli/xxhsum.c",
+        "cli/xsum_os_specific.c",
+        "cli/xsum_output.c",
+        "cli/xsum_sanity_check.c",
+        "cli/xsum_bench.c",
+    ]
+    .iter()
+    .map(|file| source.join(file))
+    .collect();
+    for file in &files {
+        if !file.is_file() {
+            return util::err(format!("the xxHash archive is missing {}", file.display()));
+        }
+    }
+    let includes = [source.clone(), source.join("cli")];
+    let mut objects = compile_objects(toolchain, &files, &out, &includes, &[], &[String::from("-w")])?;
+    link(toolchain, libc, "xxhsum", &mut objects, 256, false)
+}
+
+/// jhead 3.08: EXIF/IPTC/JPEG header inspection. `mktemp` is supplied by this C
+/// library; no jhead logic changes.
+fn build_jhead(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&JHEAD)?;
+    let out = util::build_dir().join("secsuite/jhead");
+    let files: Vec<PathBuf> = sources(&source, &["c"])?
+        .into_iter()
+        .filter(|path| path.file_name().is_some_and(|name| name != "myglob.c"))
+        .collect();
+    if files.is_empty() {
+        return util::err("the jhead archive holds no sources");
+    }
+    let mut objects = compile_objects(toolchain, &files, &out, &[source], &[], &[String::from("-w")])?;
+    link(toolchain, libc, "jhead", &mut objects, 256, false)
+}
+
+/// RHash 1.4.5: the librhash algorithm set plus the `rhash` CLI. The library is
+/// compiled from its own source list rather than through its configure script;
+/// `RHASH_XVERSION` is what configure would normally define.
+fn build_rhash(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&RHASH)?;
+    let out = util::build_dir().join("secsuite/rhash");
+    let mut files: Vec<PathBuf> = sources(&source.join("librhash"), &["c"])?
+        .into_iter()
+        .filter(|path| {
+            path.file_name().is_some_and(|name| name != "test_lib.c" && name != "test_utils.c")
+        })
+        .collect();
+    for file in [
+        "calc_sums.c",
+        "hash_print.c",
+        "common_func.c",
+        "hash_update.c",
+        "file.c",
+        "file_mask.c",
+        "file_set.c",
+        "find_file.c",
+        "hash_check.c",
+        "output.c",
+        "parse_cmdline.c",
+        "rhash_main.c",
+        "win_utils.c",
+    ] {
+        let path = source.join(file);
+        if !path.is_file() {
+            return util::err(format!("the RHash archive is missing {}", path.display()));
+        }
+        files.push(path);
+    }
+    let includes = [source.clone(), source.join("librhash")];
+    let defines = vec![String::from("RHASH_XVERSION=0x01040500")];
+    let mut objects = compile_objects(toolchain, &files, &out, &includes, &defines, &[String::from("-w")])?;
+    link(toolchain, libc, "rhash", &mut objects, 256, false)
+}
+
+/// pe-parse 2.1.1: `dump-pe` over the MIT-licensed PE parser. `unicode_winapi`
+/// is a Windows-only translation unit that upstream's CMake excludes elsewhere;
+/// the version macro is normally generated by CMake from the `VERSION` file.
+fn build_pe_parse(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&PE_PARSE)?;
+    let out = util::build_dir().join("secsuite/pe-parse");
+    let library = source.join("pe-parser-library/src");
+    let files: Vec<PathBuf> = sources(&library, &["cpp"])?
+        .into_iter()
+        .filter(|path| path.file_name().is_some_and(|name| name != "unicode_winapi.cpp"))
+        .collect();
+    let entry = source.join("dump-pe/main.cpp");
+    if files.is_empty() || !entry.is_file() {
+        return util::err("the pe-parse archive holds no parser sources");
+    }
+    let defines = vec![String::from("PEPARSE_VERSION=\"2.1.1\"")];
+    let includes = [source.join("pe-parser-library/include"), source.join("dump-pe")];
+    let mut objects = compile_objects(toolchain, &files, &out, &includes, &defines, &[String::from("-w")])?;
+    let header = out.join("entry-c-linkage.h");
+    std::fs::write(&header, "extern \"C\" int main(int, char **);\n")?;
+    let extra = vec![String::from("-w"), String::from("-include"), header.to_string_lossy().into_owned()];
+    objects.extend(compile_objects(toolchain, &[entry], &out, &includes, &defines, &extra)?);
+    link(toolchain, libc, "dump-pe", &mut objects, 512, true)
+}
+
+/// Capstone 5.0.3: the x86/x86-64 decoder and `cstool`. Only the X86 backend is
+/// built; the tool advertises only the architectures it can actually service.
+fn build_cstool(toolchain: &Toolchain, libc: &Libc) -> Result<PathBuf> {
+    let source = fetch(&CAPSTONE)?;
+    let out = util::build_dir().join("secsuite/cstool");
+    let mut files = sources(&source, &["c"])?;
+    files.extend(sources(&source.join("arch/X86"), &["c"])?);
+    files.extend(
+        sources(&source.join("cstool"), &["c"])?
+            .into_iter()
+            .filter(|path| path.file_name().is_some_and(|name| name != "getopt.c")),
+    );
+    if files.is_empty() {
+        return util::err("the Capstone archive holds no sources");
+    }
+    let includes = [source.join("include"), source.join("cstool")];
+    let defines = vec![String::from("CAPSTONE_HAS_X86=1"), String::from("CAPSTONE_USE_SYS_DYN_MEM=1")];
+    let mut objects = compile_objects(toolchain, &files, &out, &includes, &defines, &[String::from("-w")])?;
+    link(toolchain, libc, "cstool", &mut objects, 512, false)
+}
+
 fn package(
     id: &str,
     name: &str,
@@ -413,6 +593,87 @@ pub fn build_all(key: Option<&Path>) -> Result<Vec<PathBuf>> {
         key,
     )?);
 
+    let xxhash = fetch(&XXHASH)?;
+    packages.push(package(
+        "xxhsum",
+        "xxhsum - fast hashing",
+        XXHASH.version,
+        "Fast XXH32, XXH64 and XXH3 file hashing and checksum verification, for integrity triage over large file sets (xxHash 0.8.2)",
+        "Yann Collet, ported to TigerOS",
+        "bin/xxhsum",
+        vec![
+            ("bin/xxhsum".into(), std::fs::read(build_xxhsum(&toolchain, &libc)?)?),
+            ("share/LICENSE".into(), std::fs::read(xxhash.join("LICENSE"))?),
+            ("share/README.md".into(), std::fs::read(xxhash.join("README.md"))?),
+        ],
+        key,
+    )?);
+
+    let jhead = fetch(&JHEAD)?;
+    packages.push(package(
+        "jhead",
+        "jhead - JPEG/EXIF metadata",
+        "3.8.0",
+        "Read JPEG EXIF, IPTC and GPS headers: camera make and model, capture time, orientation, exposure and embedded comments (jhead 3.08)",
+        "Matthias Wandel, ported to TigerOS",
+        "bin/jhead",
+        vec![
+            ("bin/jhead".into(), std::fs::read(build_jhead(&toolchain, &libc)?)?),
+            ("share/readme.txt".into(), std::fs::read(jhead.join("readme.txt"))?),
+            ("share/jhead.1".into(), std::fs::read(jhead.join("jhead.1"))?),
+        ],
+        key,
+    )?);
+
+    let rhash = fetch(&RHASH)?;
+    packages.push(package(
+        "rhash",
+        "rhash - digest and manifest audit",
+        RHASH.version,
+        "Compute and verify MD5, SHA-1/2/3, BLAKE2, CRC32 and other digests, including checking a whole hash manifest against its files (RHash 1.4.5)",
+        "Aleksey Kravchenko, ported to TigerOS",
+        "bin/rhash",
+        vec![
+            ("bin/rhash".into(), std::fs::read(build_rhash(&toolchain, &libc)?)?),
+            ("share/COPYING".into(), std::fs::read(rhash.join("COPYING"))?),
+            ("share/README.md".into(), std::fs::read(rhash.join("README.md"))?),
+        ],
+        key,
+    )?);
+
+    let pe_parse = fetch(&PE_PARSE)?;
+    packages.push(package(
+        "dump-pe",
+        "dump-pe - PE executable analysis",
+        PE_PARSE.version,
+        "Parse PE32 and PE32+ executables and print headers, sections, imports, exports, relocations and the first bytes at the entry point (pe-parse 2.1.1)",
+        "Trail of Bits, ported to TigerOS",
+        "bin/dump-pe",
+        vec![
+            ("bin/dump-pe".into(), std::fs::read(build_pe_parse(&toolchain, &libc)?)?),
+            ("share/LICENSE".into(), std::fs::read(pe_parse.join("LICENSE"))?),
+            ("share/README.md".into(), std::fs::read(pe_parse.join("README.md"))?),
+        ],
+        key,
+    )?);
+
+    let capstone = fetch(&CAPSTONE)?;
+    packages.push(package(
+        "cstool",
+        "cstool - x86 disassembler",
+        CAPSTONE.version,
+        "Disassemble x86 and x86-64 shellcode and raw code bytes into mnemonics and operands, with optional instruction detail (Capstone 5.0.3 cstool)",
+        "Capstone project, ported to TigerOS",
+        "bin/cstool",
+        vec![
+            ("bin/cstool".into(), std::fs::read(build_cstool(&toolchain, &libc)?)?),
+            ("share/LICENSE.TXT".into(), std::fs::read(capstone.join("LICENSE.TXT"))?),
+            ("share/LICENSE_LLVM.TXT".into(), std::fs::read(capstone.join("LICENSE_LLVM.TXT"))?),
+            ("share/README.md".into(), std::fs::read(capstone.join("README.md"))?),
+        ],
+        key,
+    )?);
+
     // One signed index for the set, through the same generator the repository
     // uses, so `install <name>` and `install help` see these packages exactly as
     // they will after publication.
@@ -482,6 +743,55 @@ fn obfuscated_bytes() -> Vec<u8> {
     bytes
 }
 
+const HASHME: &[u8] = b"The quick brown fox jumps over the lazy dog\n";
+const HASHME_XXH64: &str = "c955cf3287bca7e4";
+const HASHME_SHA256: &str = "c03905fcdab297513a620ec81ed46ca44ddb62d41cbbd83eb4a5a3592be26a69";
+
+/// A 2x2 JPEG whose APP1 segment carries an EXIF IFD0 with Make, Model and
+/// DateTime. Generated once with Pillow from a controlled image; no camera or
+/// network data is present.
+const EXIF_JPEG: &[u8] = include_bytes!("../fixtures/security/exif.jpg");
+
+/// A minimal but structurally valid PE32+ executable: DOS stub, one `.text`
+/// section at RVA 0x1000, entry point `48 31 c0 c3` (xor rax,rax; ret).
+fn pe_bytes() -> Vec<u8> {
+    let mut bytes = vec![0u8; 0x400];
+    bytes[0..2].copy_from_slice(b"MZ");
+    bytes[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    bytes[0x40..0x44].copy_from_slice(b"PE\0\0");
+    bytes[0x44..0x46].copy_from_slice(&0x8664u16.to_le_bytes()); // machine x86-64
+    bytes[0x46..0x48].copy_from_slice(&1u16.to_le_bytes()); // one section
+    bytes[0x54..0x56].copy_from_slice(&0xf0u16.to_le_bytes()); // PE32+ optional header
+    bytes[0x56..0x58].copy_from_slice(&0x0022u16.to_le_bytes()); // executable | large address aware
+    bytes[0x58..0x5a].copy_from_slice(&0x20bu16.to_le_bytes()); // PE32+ magic
+    bytes[0x5a] = 1; // linker 1.0
+    bytes[0x5c..0x60].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfCode
+    bytes[0x68..0x6c].copy_from_slice(&0x1000u32.to_le_bytes()); // AddressOfEntryPoint
+    bytes[0x6c..0x70].copy_from_slice(&0x1000u32.to_le_bytes()); // BaseOfCode
+    bytes[0x70..0x78].copy_from_slice(&0x140000000u64.to_le_bytes()); // ImageBase
+    bytes[0x78..0x7c].copy_from_slice(&0x1000u32.to_le_bytes()); // SectionAlignment
+    bytes[0x7c..0x80].copy_from_slice(&0x200u32.to_le_bytes()); // FileAlignment
+    bytes[0x80..0x82].copy_from_slice(&6u16.to_le_bytes()); // OS 6.0
+    bytes[0x88..0x8a].copy_from_slice(&6u16.to_le_bytes()); // subsystem 6.0
+    bytes[0x90..0x94].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+    bytes[0x94..0x98].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+    bytes[0x9c..0x9e].copy_from_slice(&3u16.to_le_bytes()); // CUI subsystem
+    bytes[0xa0..0xa8].copy_from_slice(&0x100000u64.to_le_bytes()); // stack reserve
+    bytes[0xa8..0xb0].copy_from_slice(&0x1000u64.to_le_bytes()); // stack commit
+    bytes[0xb0..0xb8].copy_from_slice(&0x100000u64.to_le_bytes()); // heap reserve
+    bytes[0xb8..0xc0].copy_from_slice(&0x1000u64.to_le_bytes()); // heap commit
+    bytes[0xc4..0xc8].copy_from_slice(&16u32.to_le_bytes()); // data directories
+    bytes[0x148..0x14e].copy_from_slice(b".text\0");
+    bytes[0x150..0x154].copy_from_slice(&0x10u32.to_le_bytes()); // VirtualSize
+    bytes[0x154..0x158].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+    bytes[0x158..0x15c].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfRawData
+    bytes[0x15c..0x160].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+    bytes[0x174..0x178].copy_from_slice(&0x60000020u32.to_le_bytes()); // code|execute|read
+    bytes[0x200..0x204].copy_from_slice(&[0x48, 0x31, 0xc0, 0xc3]);
+    bytes[0x204..0x208].copy_from_slice(&[0x90, 0x90, 0x90, 0x90]);
+    bytes
+}
+
 fn run(packages: Vec<PathBuf>, release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let _lock = util::ValidationLock::acquire()?;
@@ -493,6 +803,10 @@ fn run(packages: Vec<PathBuf>, release: bool, tcg: bool, memory_mib: u32) -> Res
         (format!("{FIXTURES}/bad.png"), BAD_PNG.to_vec()),
         (format!("{FIXTURES}/carve.bin"), carve_bytes()),
         (format!("{FIXTURES}/obfuscated.bin"), obfuscated_bytes()),
+        (format!("{FIXTURES}/hashme.txt"), HASHME.to_vec()),
+        (format!("{FIXTURES}/hashme.sha256"), format!("{HASHME_SHA256}  {FIXTURES}/hashme.txt\n").into_bytes()),
+        (format!("{FIXTURES}/exif.jpg"), EXIF_JPEG.to_vec()),
+        (format!("{FIXTURES}/sample.exe"), pe_bytes()),
         crate::trust::resource(),
     ];
     for package in &packages {
@@ -549,14 +863,14 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
 
-    type_command(&mut d, terminal, "install help", "the signed catalogue lists all five tools", "install help: 5 package(s), 0 installed")?;
-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch"] {
+    type_command(&mut d, terminal, "install help", "the signed catalogue lists all ten tools", "install help: 10 package(s), 0 installed")?;
+    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool"] {
         let mark = d.mark();
         d.type_line(&format!("install {id}"))?;
         let installed = d.expect("install", mark, "signed by TigerOS Test Publisher");
         d.report.check(&format!("{id} installs from its signed package"), installed, "");
     }
-    type_command(&mut d, terminal, "apps", "all five tools are registered", "apps: 5 installed, 0 incomplete")?;
+    type_command(&mut d, terminal, "apps", "all ten tools are registered", "apps: 10 installed, 0 incomplete")?;
 
     type_command(&mut d, terminal, "ssdeep -V", "ssdeep reports its version", "2.13")?;
     type_command(&mut d, terminal, &format!("ssdeep {FIXTURES}/sample.bin"), "ssdeep hashes a file", "ssdeep,1.1--blocksize:hash:hash")?;
@@ -597,6 +911,48 @@ fn first_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate:
     d.type_line(&format!("xorsearch {FIXTURES}/obfuscated.bin TigerOS-XOR-MARKER"))?;
     let found = d.expect("xorsearch", mark, "Found XOR");
     d.report.check("XORSearch finds the XOR-obfuscated string", found, "");
+    type_command(
+        &mut d,
+        terminal,
+        &format!("xxhsum {FIXTURES}/hashme.txt"),
+        "xxhsum computes the pinned XXH64 digest",
+        HASHME_XXH64,
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("jhead -nofinfo {FIXTURES}/exif.jpg"),
+        "jhead reads the EXIF camera make",
+        "Camera make  : TigerOS",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("rhash --brief --skip-ok -c {FIXTURES}/hashme.sha256"),
+        "rhash verifies the SHA-256 manifest",
+        "Everything OK",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("dump-pe {FIXTURES}/sample.exe > /home/tiger/pe.txt"),
+        "dump-pe writes the parsed PE report",
+        "ran 1 program(s): exit status 0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/tiger/pe.txt",
+        "dump-pe lists the .text section",
+        "Sec Name: .text",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "cstool x64 4831c0c3",
+        "cstool disassembles the entry-point shellcode",
+        "rax, rax",
+    )?;
     type_command(&mut d, terminal, "pkg verify", "every package still verifies", "verified")?;
     type_command(&mut d, terminal, "shutdown", "the guest powers off cleanly", "powering off")?;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -619,7 +975,7 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
     let mut d = crate::scenario::Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
 
-    type_command(&mut d, terminal, "apps", "the tools are still installed after a reboot", "apps: 5 installed, 0 incomplete")?;
+    type_command(&mut d, terminal, "apps", "the tools are still installed after a reboot", "apps: 10 installed, 0 incomplete")?;
     type_command(
         &mut d,
         terminal,
@@ -627,7 +983,49 @@ fn second_boot(guest: &mut crate::smoke::Guest, shots: &Path, report: &mut crate
         "an installed tool runs again without reinstalling",
         "OK: /usr/share/security/good.png",
     )?;
-    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch"] {
+    type_command(
+        &mut d,
+        terminal,
+        &format!("xxhsum {FIXTURES}/hashme.txt"),
+        "xxhsum still runs after a reboot",
+        HASHME_XXH64,
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("jhead -nofinfo {FIXTURES}/exif.jpg"),
+        "jhead still runs after a reboot",
+        "Camera make  : TigerOS",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("rhash --brief --skip-ok -c {FIXTURES}/hashme.sha256"),
+        "rhash still verifies after a reboot",
+        "Everything OK",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("dump-pe {FIXTURES}/sample.exe > /home/tiger/pe2.txt"),
+        "dump-pe still writes a parsed report after a reboot",
+        "ran 1 program(s): exit status 0",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "run /bin/c-cat.elf /home/tiger/pe2.txt",
+        "dump-pe still lists the .text section after a reboot",
+        "Sec Name: .text",
+    )?;
+    type_command(
+        &mut d,
+        terminal,
+        "cstool x64 4831c0c3",
+        "cstool still disassembles after a reboot",
+        "rax, rax",
+    )?;
+    for id in ["ssdeep", "foremost", "pngcheck", "argon2", "xorsearch", "xxhsum", "jhead", "rhash", "dump-pe", "cstool"] {
         type_command(&mut d, terminal, &format!("uninstall {id}"), "the tool uninstalls cleanly", &format!("uninstalled {id}"))?;
     }
     type_command(&mut d, terminal, "apps", "the registry is empty again", "apps: 0 installed, 0 incomplete")?;

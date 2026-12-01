@@ -19,14 +19,14 @@ evidence trail.
 
 ## Security tool suite (30 November 2026)
 
-`cargo xtask secsuite` builds five genuine upstream tools against the TigerOS C
+`cargo xtask secsuite` builds ten genuine upstream tools against the TigerOS C
 library, signs each as its own `.tapp`, generates the signed repository index and
 runs a two-boot guest scenario. Source pins, licences, adaptations and limits are
 in [SECURITY_SUITE.md](SECURITY_SUITE.md).
 
 | Run | Result |
 | --- | --- |
-| `cargo xtask secsuite --tcg --mem 512` | **35 checks, 0 failed** over two boots. `install help` reported the five-package catalogue; all five installed from the signed index; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `pkg verify` passed; after rebooting, all five were still installed, a tool ran again, and all five uninstalled cleanly |
+| `cargo xtask secsuite --tcg --mem 512` | **62 checks, 0 failed** over two boots. `install help` reported the ten-package catalogue; all ten installed from the signed index; `ssdeep -V` printed 2.13 and hashed the 8 KiB fixture; `foremost` carved the embedded PNG and its audit said `png:= 1`; `pngcheck` accepted a valid PNG and named the `IDAT` CRC error in a corrupted one; `argon2` derived an Argon2i hash from a piped password; `XORSearch` found the XOR-obfuscated marker; `xxhsum` printed the pinned XXH64 `c955cf3287bca7e4`; `jhead -nofinfo` read `Camera make  : TigerOS` from the EXIF fixture; `rhash --brief --skip-ok -c` printed `Everything OK`; `dump-pe` reported `Sec Name: .text` for the crafted PE32+; `cstool x64 4831c0c3` decoded `xor rax, rax`; `pkg verify` passed; after rebooting, all ten were still installed, each of the five new tools ran again, and all ten uninstalled cleanly |
 | `cargo test -p tiger-pkg` | **33 passed, 0 failed** |
 | `cargo test -p xtask --bin xtask` | **45 passed, 0 failed** |
 | `cargo xtask image` | initramfs **2822 KiB** of the **2856 KiB** budget; the packages are staged only in the validation image, so the product image is unchanged |
@@ -34,9 +34,14 @@ in [SECURITY_SUITE.md](SECURITY_SUITE.md).
 Evidence: `build/validation/secsuite/serial1.log`, `serial2.log` and
 `screenshots/`. No screenshots were viewed. The suite caught three real defects
 before passing: Clang mangles `main` on a freestanding C++ target; `foremost`
-needs `realpath` to fill the buffer for a directory it is about to create; and
-the allocator's 16 MiB per-request cap was below `foremost`'s 100 MiB read
-buffer, so it crashed on an unchecked allocation.
+needs `realpath` to fill the buffer for a directory it is about to create; the
+allocator's 16 MiB per-request cap was below `foremost`'s 100 MiB read buffer, so
+it crashed on an unchecked allocation; `jhead` needed both `mktemp` and the BSD
+`sys/param.h` surface; and Capstone's `cs_open` needs
+`CAPSTONE_USE_SYS_DYN_MEM` or it reports a memory-setup failure instead of a
+decoder. The first cstool run also exposed that the CLI pads mnemonics with
+alignment spaces, so the acceptance check now matches `rax, rax` rather than an
+assumed single space.
 
 ## Package catalogue in the Terminal (30 November 2026)
 

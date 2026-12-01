@@ -39,8 +39,9 @@ signed manifest, and an index entry needs a file whose manifest matches it.
 Installing by name uses the same transaction, signature check and dependency
 check as installing a file path.
 
-The security collection (ssdeep, foremost, pngcheck, argon2, XORSearch, plus ENT
-and YARA) has its own builder and guest acceptance test:
+The security collection (ssdeep, foremost, pngcheck, argon2, XORSearch, xxhsum,
+jhead, rhash, dump-pe, cstool, plus ENT and YARA) has its own builder and guest
+acceptance test:
 
 ```text
 cargo xtask secsuite --tcg --mem 512

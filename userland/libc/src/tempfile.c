@@ -50,6 +50,23 @@ int mkstemp(char *pattern)
     return -1;
 }
 
+/* The obsolescent name-only variant: reserve a unique name with O_EXCL, then
+ * release it. The check-then-use race is inherent to mktemp; callers that can
+ * use mkstemp should do so. */
+char *mktemp(char *pattern)
+{
+    int fd = mkstemp(pattern);
+    if (fd < 0) {
+        if (pattern != NULL && pattern[0] != '\0') {
+            pattern[0] = '\0';
+        }
+        return NULL;
+    }
+    close(fd);
+    unlink(pattern);
+    return pattern;
+}
+
 char *mkdtemp(char *pattern)
 {
     char *suffix = template_suffix(pattern);
