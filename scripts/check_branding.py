@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tarfile
+import zipfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,6 +17,7 @@ ALLOWLIST = ROOT / "scripts/branding_allowlist.json"
 OLD = b"ti" + b"ger"
 LEGACY_MARKERS = (b"tigr" + b"cow2", b"tgr" + b"snap1", b".t" + b"app", b"t" + b"app-version", b"t" + b"app.manifest")
 MATCH = re.compile(rb"[a-z0-9_.-]*" + OLD + rb"[a-z0-9_.-]*|" + b"|".join(map(re.escape, LEGACY_MARKERS)), re.I)
+MAX_MEMBER_BYTES = 64 * 1024 * 1024
 
 
 def occurrences(data):
@@ -25,8 +29,7 @@ def occurrences(data):
     return Counter(m[0].decode("ascii") for word in words for m in MATCH.finditer(word))
 
 
-def file_occurrences(path, artifact=False):
-    data = path.read_bytes()
+def file_occurrences(data, artifact=False):
     if artifact:
         # Rust may place unrelated strings next to each other in .rodata,
         # without the separators present in the source. Match these complete
@@ -36,13 +39,45 @@ def file_occurrences(path, artifact=False):
             b"/stoat/." + OLD + b"win",
             OLD.upper() + b"-FILES/1\n",
             b"2x" + OLD.capitalize() + b" About",
+            b"stoatpkg-index" + OLD + b"pkg-index",
         ):
             data = data.replace(marker, b"\0" * len(marker))
+        # The x86-64 prefix checks can encode legacy magic in immediate operands.
+        # Match the instruction bytes so stray product text is still reported.
+        data = re.sub(rb"(?<=[\x48\x49][\xb8-\xbf])" + OLD.upper() + rb"APP(?=[\x48\x49]\x39|\x31\xdb)", b"\0" * 8, data)
+        data = re.sub(rb"(?<=\x48[\xb8-\xbf])(?:" + OLD + rb"pkg|" + OLD.upper() + rb"-FI)(?=\x48\x33)", b"\0" * 8, data)
     matches = occurrences(data)
     if b"\0" in data and any(marker.decode("ascii").encode("utf-16le") in data.lower() for marker in (OLD, *LEGACY_MARKERS)):
         for span in re.findall(rb"(?:[ -~]\0){4,}", data):
             matches.update(occurrences(span[::2]))
     return matches
+
+
+def artifact_contents(path):
+    yield path.name, path.read_bytes()
+    if path.suffix == ".tar":
+        with tarfile.open(path, "r:") as archive:
+            for member in archive:
+                if not member.isfile():
+                    yield member.name, b""
+                    continue
+                if member.size > MAX_MEMBER_BYTES:
+                    raise ValueError(f"oversized member {member.name}")
+                data = archive.extractfile(member).read()
+                name = member.name
+                if name.endswith(".z"):
+                    inflater = zlib.decompressobj()
+                    data = inflater.decompress(data, MAX_MEMBER_BYTES + 1)
+                    if len(data) > MAX_MEMBER_BYTES or not inflater.eof or inflater.unused_data:
+                        raise ValueError(f"invalid or oversized compressed member {name}")
+                    name = name.removesuffix(".z")
+                yield name, data
+    elif path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            for member in archive.infolist():
+                if member.file_size > MAX_MEMBER_BYTES:
+                    raise ValueError(f"oversized member {member.filename}")
+                yield member.filename, archive.read(member)
 
 
 def paths():
@@ -62,7 +97,7 @@ def main():
         if not path.is_file() or path == ALLOWLIST:
             continue
         checked.add(name)
-        found = occurrences(name.encode()) + file_occurrences(path)
+        found = occurrences(name.encode()) + file_occurrences(path.read_bytes())
         expected = Counter(allowlist.get(name, {}).get("matches", {}))
         for token, count in (found - expected).items():
             print(f"{name}: {token} ({count} unexpected)")
@@ -79,14 +114,20 @@ def main():
         if path.is_dir() and occurrences(path.relative_to(ROOT).as_posix().encode()):
             print(f"{path.relative_to(ROOT)}: retired directory name in the initramfs")
             unexpected += 1
+    compatibility = {token for entry in allowlist.values() if entry["kind"] == "reader" for token in entry["matches"]}
     for path in options.artifact:
-        # A compatibility reader's marker may exist in an executable string
-        # table. Public text and paths are still reported individually.
-        compatibility = {token for entry in allowlist.values() if entry["kind"] == "reader" for token in entry["matches"]}
-        for token, count in (occurrences(path.name.encode()) + file_occurrences(path, artifact=True)).items():
-            if token not in compatibility:
-                print(f"{path}: {token} ({count} unexpected)")
-                unexpected += count
+        try:
+            for name, data in artifact_contents(path):
+                for token, count in occurrences(name.encode()).items():
+                    print(f"{path}: {name}: {token} ({count} unexpected in path)")
+                    unexpected += count
+                for token, count in file_occurrences(data, artifact=True).items():
+                    if token not in compatibility:
+                        print(f"{path}: {name}: {token} ({count} unexpected in contents)")
+                        unexpected += count
+        except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as error:
+            print(f"{path}: cannot audit artifact: {error}")
+            unexpected += 1
     print(f"Branding audit: {len(checked)} repository files, {len(options.artifact)} artifacts, {unexpected} findings")
     return bool(unexpected)
 
