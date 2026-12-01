@@ -373,8 +373,8 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.qmp.send_key(&["delete"], 40)?;
     d.expect("userspace Files moves the selected directory to Trash", mark, "files: trashed /home/stoat/smoke02-dir");
 
-    // A binary file type has no associated application: Enter must not open it
-    // in the text editor.
+    // Enter routes image files to the isolated viewer. An empty image should
+    // produce a clear error and leave the Files window usable.
     let mark = d.mark();
     d.qmp.send_key(&["ctrl", "shift", "n"], 40)?;
     d.qmp.type_text("assoc.png")?;
@@ -382,7 +382,14 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     d.expect("userspace Files creates a file", mark, "files: created /home/stoat/assoc.png");
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 40)?;
-    d.expect("Files declines to open a known binary type in the text editor", mark, "files: no application is associated with assoc.png");
+    d.expect("Files routes the PNG through the image association", mark, "files: open image /home/stoat/assoc.png");
+    d.expect("the viewer reports an unreadable image", mark, "viewer: error path=/home/stoat/assoc.png");
+    d.expect("the viewer opens its diagnostic window", mark, "\"assoc.png - can't display\"");
+    let viewer = latest_window(&d.guest.log(), "assoc.png - can't display").ok_or("image diagnostic window missing")?;
+    app_identity(&mut d, viewer, "Image Viewer")?;
+    focus(&mut d, viewer)?;
+    d.qmp.send_key(&["alt", "f4"], 40)?;
+    focus(&mut d, files)?;
     let mark = d.mark();
     d.qmp.send_key(&["delete"], 40)?;
     d.qmp.send_key(&["delete"], 40)?;
@@ -597,7 +604,7 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
             (card_bottom - 74 + 14) as usize,
             (card_right - 344 + 10) as usize,
             (card_bottom - 14) as usize,
-            [245, 165, 36],
+            [167, 195, 170],
             24,
         ),
         "02-07-crash-notice.png",
@@ -781,11 +788,11 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     probe_memory(&mut d, terminal, "plus Settings")?;
     let (frame_x, frame_y, _, _) = d.frame(settings)?;
     // Client origin is inside the 1-pixel border and below the title bar; the
-    // sixth accent swatch ("Sky") is the app's own layout constant.
+    // sixth accent swatch ("Mist") is the app's own layout constant.
     let swatch = (frame_x + 1 + 28 + 5 * 46 + 19, frame_y + d.layout.title_h + 74 + 19);
     let mark = d.mark();
     d.click_at(swatch)?;
-    d.expect("an isolated Settings process changes the desktop accent", mark, "desktop: appearance changed: accent Sky");
+    d.expect("an isolated Settings process changes the desktop accent", mark, "desktop: appearance changed: accent Mist");
     d.expect("other isolated applications adopt the broadcast settings", mark, "adopted desktop settings revision");
     d.expect("changed settings are stored on the persistent disk", mark, "desktop: settings stored in /home/stoat/stoat-desktop.conf");
     d.shot("02-09-settings")?;
@@ -794,13 +801,17 @@ pub fn run(guest: &mut Guest, shots: &Path, report: &mut Report, reboot: bool) -
     // separate ones and each has to reach the live desktop by itself.
     let (_, _, frame_w, _) = d.frame(settings)?;
     let client_w = frame_w - 2;
-    let card_w = ((client_w - 2 * 28 - 24) / 3).clamp(100, 170);
+    let card_w = ((client_w - 2 * 28 - 4 * 12) / 5).clamp(56, 170);
     let client = (frame_x + 1, frame_y + d.layout.title_h);
     // The third wallpaper card is "Midnight" (the app's own layout constant).
     let wallpaper = (client.0 + 28 + 2 * (card_w + 12) + card_w / 2, client.1 + 142 + 38);
     let mark = d.mark();
     d.click_at(wallpaper)?;
-    d.expect("choosing a wallpaper re-renders the desktop backdrop", mark, "desktop: appearance changed: accent Sky, wallpaper Midnight");
+    d.expect("choosing a wallpaper re-renders the desktop backdrop", mark, "desktop: appearance changed: accent Mist, wallpaper Midnight");
+
+    let mark = d.mark();
+    d.click_at((client.0 + client_w - 28 - 44 + 22, client.1 + 14 + 12))?;
+    d.expect("choosing light appearance updates the desktop", mark, "desktop: appearance changed: accent Mist, wallpaper Midnight, mode light");
 
     // The clock-format switch on the right of the Desktop section. Clicking a
     // control also sets the app's keyboard focus, so the mouse is used here
@@ -882,7 +893,7 @@ pub fn run_persistence(guest: &mut Guest, shots: &Path, report: &mut Report) -> 
     let log = guest.log();
     report.check(
         "the appearance settings chosen in the isolated Settings app survive a complete reboot",
-        log.contains("desktop: settings in force: accent Sky, wallpaper Midnight, pointer speed 16/16, clock 12-hour"),
+        log.contains("desktop: settings in force: accent Mist, wallpaper Midnight, pointer speed 16/16, clock 12-hour, mode light"),
         "",
     );
     let terminal = find_window(&log, "Terminal").ok_or("second boot Terminal missing")?;

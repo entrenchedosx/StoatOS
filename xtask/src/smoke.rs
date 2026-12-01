@@ -363,6 +363,11 @@ pub fn run(opts: &Options) -> Result<()> {
             crate::build_image_at_resolution(opts.release, &features, opts.resolution)?
         }
         None if opts.ux => {
+            // The usability image carries the two measurement probes and the
+            // desktop fixture resources. It is booted at 512 MiB or more, so the
+            // 128 MiB product module budget does not apply; product and
+            // bootlimit builds still enforce it.
+            crate::LARGE_PAYLOAD_OK.store(opts.memory_mib >= 512, std::sync::atomic::Ordering::Relaxed);
             crate::set_image_profile(crate::ImageProfile::Ux);
             crate::build_image_with_resources(
                 opts.release,
@@ -377,6 +382,12 @@ pub fn run(opts: &Options) -> Result<()> {
         None if opts.shots => {
             crate::set_image_profile(crate::ImageProfile::Product);
             crate::build_image_at_resolution(opts.release, &features, opts.resolution)?
+        }
+        None if opts.graphical_apps && !opts.gui_fault && !opts.disk_fault => {
+            // Graphical smoke includes the external probe programs. Keep that
+            // larger fixture separate from the standard 128 MiB product image.
+            crate::LARGE_PAYLOAD_OK.store(opts.memory_mib >= 512, std::sync::atomic::Ordering::Relaxed);
+            crate::build_image_with_apps(opts.release, &features, opts.resolution, &[], &[], Some("stoatos-smoke02.img"))?
         }
         None if !opts.graphical_apps && !opts.gui_fault && !opts.disk_fault => {
             // The classic smoke test only launches the boot self-test and

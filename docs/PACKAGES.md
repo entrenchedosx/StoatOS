@@ -18,8 +18,13 @@ For a trusted publisher's direct HTTPS package link, open it in Browser and
 press Ctrl+S to save it to Downloads. Open it in Files for review or pass its
 path to `install` in the Terminal. StoatPKG verifies the publisher and the
 package signature before changing the installed set.
-The Terminal catalogue uses cached and staged files. It does not fetch remote
-packages by name.
+`update` opens the official catalogue in Browser. Save it and run
+`update ~/Downloads/stoatpackages.sidx` to apply a newer signed catalogue. Use
+the path shown in Browser when saving a second copy.
+`install <name>` opens a catalogue entry's package download when it needs the
+archive. Save it and rerun the command. StoatPKG checks the complete archive
+hash against the signed catalogue before installing. `upgrade` uses newer
+versions already available locally.
 
 ```text
 install help            # every package this system can install, with its state
@@ -35,7 +40,7 @@ list --updates          # installed packages a newer version is offered for
 remove stoatcode        # same as uninstall; --purge also deletes its data
 pkg verify              # re-check every installed and staged package
 pkg history             # completed installs, upgrades and removals
-pkg clean               # delete downloaded packages and the cached index
+pkg clean               # remove cached package archives
 ```
 
 `install help` marks each row `ready` (the package file is on this system),

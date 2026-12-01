@@ -494,7 +494,8 @@ fn signing_message(body_digest: &[u8; 32], legacy: bool) -> Vec<u8> {
     message
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+/// Checksums a complete archive for comparison with a signed catalogue entry.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 

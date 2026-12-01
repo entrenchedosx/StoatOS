@@ -44,6 +44,13 @@ use crate::{PkgError, TrustedPublishers, Version, hex, valid_id};
 /// The file's first key. A file without it is not an index.
 pub const INDEX_KEY: &str = "stoatpkg-index";
 const LEGACY_INDEX_KEY: &str = "tigerpkg-index";
+pub const WEB_ROOT: &str = "https://raw.githubusercontent.com/entrenchedosx/StoatPackages/main";
+pub const WEB_INDEX: &str = "https://raw.githubusercontent.com/entrenchedosx/StoatPackages/main/index";
+
+/// Recognize a bounded download. Applying it still requires signature verification.
+pub fn has_header(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_INDEX_BYTES && (bytes.starts_with(INDEX_KEY.as_bytes()) || bytes.starts_with(LEGACY_INDEX_KEY.as_bytes()))
+}
 /// The only index format this system understands.
 pub const INDEX_FORMAT: u32 = 1;
 /// Larger than any honest index; a hostile file must not allocate without bound.
@@ -295,9 +302,8 @@ fn parse_package(fields: &Fields<'_>) -> Result<IndexEntry, IndexError> {
     if file.is_empty()
         || file.len() > 128
         || !(file.ends_with(".sapp") || file.ends_with(".tapp"))
-        || file.contains('/')
-        || file.contains('\\')
         || file.starts_with('.')
+        || !file.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
     {
         return Err(IndexError::Entry(format!("{id}: {file:?} is not a plain .sapp file name")));
     }

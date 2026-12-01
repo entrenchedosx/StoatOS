@@ -1308,8 +1308,13 @@ pub fn test_ca_der() -> Result<Vec<u8>> {
 /// application layer is logged as `TLS<port> METHOD path`; a connection the
 /// client abandons during the handshake is logged as `TLS<port> handshake refused`.
 pub fn serve_tls(stop: &Arc<AtomicBool>, seen: &Arc<Mutex<Vec<String>>>) -> Result<()> {
+    serve_tls_with_files(stop, seen, Vec::new())
+}
+
+pub(crate) fn serve_tls_with_files(stop: &Arc<AtomicBool>, seen: &Arc<Mutex<Vec<String>>>, files: Vec<(String, Vec<u8>)>) -> Result<()> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let files = Arc::new(files);
     for (port, chain, key) in TLS_PORTS {
         let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(fixtures().join(format!("{chain}.pem")))
             .map_err(|e| format!("{chain}.pem: {e}"))?
@@ -1322,14 +1327,14 @@ pub fn serve_tls(stop: &Arc<AtomicBool>, seen: &Arc<Mutex<Vec<String>>>) -> Resu
         let config = Arc::new(config);
         let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("cannot bind 127.0.0.1:{port}: {e}"))?;
         listener.set_nonblocking(true)?;
-        let (stop, seen) = (stop.clone(), seen.clone());
+        let (stop, seen, files) = (stop.clone(), seen.clone(), files.clone());
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
-                        let (config, seen) = (config.clone(), seen.clone());
+                        let (config, seen, files) = (config.clone(), seen.clone(), files.clone());
                         std::thread::spawn(move || {
                             let Ok(mut conn) = rustls::ServerConnection::new(config) else { return };
                             let mut request = [0u8; 4096];
@@ -1364,7 +1369,10 @@ pub fn serve_tls(stop: &Arc<AtomicBool>, seen: &Arc<Mutex<Vec<String>>>) -> Resu
                                     "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nVary: Origin\r\n"
                                 )
                             };
-                            let (status, kind, _, body) = route(&path, "");
+                            let (status, kind, _, body) = files.iter().find(|(name, _)| name == &path).map_or_else(
+                                || route(&path, ""),
+                                |(_, bytes)| (200, "application/octet-stream", Vec::new(), bytes.clone()),
+                            );
                             let head = format!(
                                 "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n",
                                 body.len()

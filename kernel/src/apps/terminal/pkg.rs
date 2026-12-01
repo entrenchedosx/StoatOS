@@ -13,7 +13,7 @@
 //! Nothing here invents a package: an entry without a file this system can read
 //! is shown as not downloaded rather than as installable.
 //!
-//! Downloads land in `/home/stoat/.cache/stoatpkg/packages`; history lines are
+//! Downloads are discovered in the Downloads folder and the package cache. History lines are
 //! appended to `/home/stoat/.cache/stoatpkg/history`, which is what `pkg
 //! history` reads.
 
@@ -32,10 +32,12 @@ pub const IMAGE_INDEX: &str = "/usr/share/stoatpkg/index";
 /// The writable cache: the updated index, downloaded packages and history.
 pub const CACHE_DIR: &str = "/home/stoat/.cache/stoatpkg";
 pub const CACHE_INDEX: &str = "/home/stoat/.cache/stoatpkg/index";
+const CACHE_INDEX_VERSIONS: &str = "/home/stoat/.cache/stoatpkg/catalogues";
 pub const CACHE_PACKAGES: &str = "/home/stoat/.cache/stoatpkg/packages";
 pub const HISTORY: &str = "/home/stoat/.cache/stoatpkg/history";
 /// Packages staged in the boot image by `cargo xtask run --package`.
 pub const STAGED: &str = "/usr/share/packages";
+pub const DOWNLOADS: &str = "/home/stoat/Downloads";
 
 /// One installable package as this system currently sees it.
 #[derive(Clone, Debug)]
@@ -53,6 +55,9 @@ pub struct Available {
     pub cached: bool,
     /// Whether this came from the signed index (so updates can be discovered).
     pub listed: bool,
+    /// Complete archive checksum. For catalogue rows this comes from the signed index.
+    pub archive_sha256: [u8; 32],
+    pub repository_file: Option<String>,
 }
 
 impl Available {
@@ -72,8 +77,27 @@ pub fn index() -> Result<Index, String> {
     let trust = fs::trusted_publishers();
     let mut problems = Vec::new();
     let mut best: Option<Index> = None;
-    for path in [CACHE_INDEX, IMAGE_INDEX] {
-        let text = match fs::with(|v| v.read_file(path)) {
+    let mut candidates = alloc::vec![(String::from(CACHE_INDEX), None), (String::from(IMAGE_INDEX), None)];
+    let mut generations: Vec<u64> = fs::with(|v| v.read_dir(CACHE_INDEX_VERSIONS))
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry.kind == NodeKind::File)
+        .filter_map(|entry| entry.name.parse().ok())
+        .collect();
+    generations.sort_unstable_by(|left, right| right.cmp(left));
+    candidates.extend(generations.into_iter().map(|generation| (format!("{CACHE_INDEX_VERSIONS}/{generation}"), Some(generation))));
+    for (path, generation) in candidates {
+        if let (Some(current), Some(number)) = (&best, generation)
+            && number <= current.generated
+        {
+            break;
+        }
+        let text = match fs::with(|v| {
+            if v.metadata(&path)?.size > repository::MAX_INDEX_BYTES as u64 {
+                return Err(stoat_vfs::VfsError::NoSpace);
+            }
+            v.read_file(&path)
+        }) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => text,
                 Err(_) => {
@@ -87,11 +111,12 @@ pub fn index() -> Result<Index, String> {
             // The newer catalogue wins, so an old cache left from an earlier
             // boot cannot hide an updated index carried by a new image, and a
             // replayed older index cannot displace a newer one.
-            Ok(index) => {
+            Ok(index) if generation.is_none_or(|number| number == index.generated) => {
                 if best.as_ref().is_none_or(|current| index.generated > current.generated) {
                     best = Some(index);
                 }
             }
+            Ok(_) => problems.push(format!("{path}: signed generation does not match its filename")),
             Err(error) => problems.push(format!("{path}: {error}")),
         }
     }
@@ -103,6 +128,33 @@ pub fn index() -> Result<Index, String> {
     } else {
         Err(problems.join("; "))
     }
+}
+
+/// Imports a newer signed catalogue from a file the user has downloaded.
+pub fn update_index(path: &str) -> Result<Index, String> {
+    let bytes = fs::with(|v| {
+        if v.metadata(path)?.size > repository::MAX_INDEX_BYTES as u64 {
+            return Err(stoat_vfs::VfsError::NoSpace);
+        }
+        v.read_file(path)
+    })
+    .map_err(|error| format!("{path}: {error}"))?;
+    let text = core::str::from_utf8(&bytes).map_err(|_| String::from("catalogue must be UTF-8"))?;
+    let trust = fs::trusted_publishers();
+    let incoming = repository::parse(text, &trust).map_err(|error| error.to_string())?;
+    if index().is_ok_and(|current| incoming.generated <= current.generated) {
+        return Err(String::from("the signed catalogue must be newer than the active one"));
+    }
+    // Distinct generations have distinct paths. A concurrent import of a
+    // lower generation cannot replace the highest verified catalogue.
+    let target = format!("{CACHE_INDEX_VERSIONS}/{}", incoming.generated);
+    fs::with(|v| {
+        v.create_dir_all(CACHE_INDEX_VERSIONS)?;
+        v.write_file(&target, &bytes)
+    })
+    .map_err(|error| error.to_string())?;
+    crate::log::info!("pkg", "catalogue imported generation {}", incoming.generated);
+    Ok(incoming)
 }
 
 /// The id and version of every complete installed application.
@@ -137,6 +189,8 @@ fn describe_file(path: &str, cached: bool) -> Option<Available> {
         path: Some(path.to_string()),
         cached,
         listed: false,
+        archive_sha256: stoat_pkg::sha256(&bytes),
+        repository_file: None,
     })
 }
 
@@ -157,6 +211,7 @@ fn scan_dir(dir: &str, cached: bool) -> Vec<Available> {
 pub fn local_packages() -> Vec<Available> {
     let mut packages = scan_dir(CACHE_PACKAGES, true);
     packages.extend(scan_dir(STAGED, false));
+    packages.extend(scan_dir(DOWNLOADS, false));
     packages
 }
 
@@ -164,25 +219,23 @@ pub fn local_packages() -> Vec<Available> {
 /// manifest says the same id and version. `None` means the package is listed
 /// but its bytes are not on this system.
 fn local_for(entry: &IndexEntry, local: &[Available]) -> Option<(String, bool)> {
-    if let Some(found) = local.iter().find(|item| item.id == entry.id && item.version == entry.version) {
+    if let Some(found) = local.iter().find(|item| {
+        item.id == entry.id && item.version == entry.version && item.download == entry.download && item.archive_sha256 == entry.sha256
+    }) {
         return found.path.clone().map(|path| (path, found.cached));
     }
-    // A file named exactly as the index says is trusted only if its manifest
-    // matches; `describe_file` already refused anything malformed.
     None
 }
 
-/// The merged catalogue: index entries (newest version per package) plus any
-/// staged package the index does not list. `Err` carries why the index could
-/// not be used; the staged packages are still returned in that case.
+/// Signed catalogue versions and local packages with no corresponding entry.
+/// Local packages remain usable when the catalogue cannot be read.
 pub fn available() -> (Vec<Available>, Option<String>) {
     let local = local_packages();
     let mut merged: Vec<Available> = Vec::new();
     let mut index_error = None;
     match index() {
         Ok(index) => {
-            for id in index.entries.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>() {
-                let Some(entry) = index.best(&id) else { continue };
+            for entry in &index.entries {
                 let file = local_for(entry, &local);
                 merged.push(Available {
                     id: entry.id.clone(),
@@ -195,6 +248,8 @@ pub fn available() -> (Vec<Available>, Option<String>) {
                     path: file.as_ref().map(|(path, _)| path.clone()),
                     cached: file.as_ref().is_some_and(|(_, cached)| *cached),
                     listed: true,
+                    archive_sha256: entry.sha256,
+                    repository_file: Some(entry.file.clone()),
                 });
             }
         }
@@ -268,27 +323,20 @@ pub fn history(limit: usize) -> Vec<String> {
         .collect()
 }
 
-/// Removes the downloaded package cache and the updated index. Staged packages
-/// are initramfs files and cannot be removed, so they are left alone.
+/// Removes cached archives. Signed catalogue generations are retained so this
+/// operation cannot make an older catalogue eligible for import again.
 pub fn clean_cache() -> Result<u64, String> {
     let mut freed = 0u64;
     let mut failed = Vec::new();
-    for dir in [CACHE_PACKAGES, CACHE_INDEX] {
-        // CACHE_INDEX is one file; CACHE_PACKAGES is a directory whose entries
-        // are removed one by one (a directory remove would fail or, worse, only
-        // succeed when it happened to be empty).
-        let paths: Vec<String> = match fs::with(|v| v.metadata(dir)) {
-            Ok(meta) if meta.kind == NodeKind::File => alloc::vec![String::from(dir)],
-            _ => fs::with(|v| v.read_dir(dir))
-                .map(|entries| entries.into_iter().map(|entry| format!("{dir}/{}", entry.name)).collect())
-                .unwrap_or_default(),
-        };
-        for path in paths {
-            let size = fs::with(|v| v.metadata(&path)).map(|meta| meta.size).unwrap_or(0);
-            match fs::with(|v| v.remove(&path)) {
-                Ok(()) => freed += size,
-                Err(error) => failed.push(format!("{path}: {error}")),
-            }
+    for entry in fs::with(|v| v.read_dir(CACHE_PACKAGES)).unwrap_or_default() {
+        if entry.kind != NodeKind::File || !stoat_util::assoc::is_package_name(&entry.name) {
+            continue;
+        }
+        let path = format!("{CACHE_PACKAGES}/{}", entry.name);
+        let size = fs::with(|v| v.metadata(&path)).map(|meta| meta.size).unwrap_or(0);
+        match fs::with(|v| v.remove(&path)) {
+            Ok(()) => freed += size,
+            Err(error) => failed.push(format!("{path}: {error}")),
         }
     }
     if failed.is_empty() { Ok(freed) } else { Err(failed.join("; ")) }

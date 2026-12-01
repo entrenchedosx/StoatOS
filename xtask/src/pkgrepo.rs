@@ -21,12 +21,12 @@ use crate::util::{self, Result, err};
 
 /// Where the packages live. The index is `packages.txt` at the root.
 pub const REPOSITORY: &str = "https://github.com/entrenchedosx/StoatPackages";
-const RAW: &str = "https://raw.githubusercontent.com/entrenchedosx/StoatPackages/main";
-
 /// Where files are fetched from: the repository, or `STOAT_PACKAGES_URL` (a fork, a mirror, or a local
 /// checkout as `file:///...`).
 fn raw() -> String {
-    std::env::var("STOAT_PACKAGES_URL").map(|url| url.trim_end_matches('/').to_string()).unwrap_or_else(|_| RAW.to_string())
+    std::env::var("STOAT_PACKAGES_URL")
+        .map(|url| url.trim_end_matches('/').to_string())
+        .unwrap_or_else(|_| stoat_pkg::repository::WEB_ROOT.to_string())
 }
 /// The publisher keys StoatOS trusts by default. Public keys only.
 pub const TRUST_FILE: &str = "assets/trusted-publishers";
@@ -58,7 +58,11 @@ pub fn parse_index(text: &str) -> Result<Vec<Entry>> {
             return err(format!("packages.txt line {}: expected 7 tab-separated fields, found {}", number + 1, fields.len()));
         }
         let bytes = fields[4].parse().map_err(|_| format!("packages.txt line {}: the size is not a number", number + 1))?;
-        if fields[2].contains('/') || fields[2].contains('\\') || !stoat_util::assoc::is_package_name(fields[2]) || fields[2].starts_with('.') {
+        if fields[2].contains('/')
+            || fields[2].contains('\\')
+            || !stoat_util::assoc::is_package_name(fields[2])
+            || fields[2].starts_with('.')
+        {
             return err(format!("packages.txt line {}: {:?} is not a plain .sapp file name", number + 1, fields[2]));
         }
         if fields[3].len() != 64 || !fields[3].bytes().all(|b| b.is_ascii_hexdigit()) {

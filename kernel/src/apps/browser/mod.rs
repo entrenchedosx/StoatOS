@@ -1205,9 +1205,13 @@ impl Browser {
     /// Displays a decoded response body as the current page.
     fn display_body(&mut self, url: Url, kind: &str, body: &[u8], push_history: bool) {
         #[cfg(not(feature = "legacy-desktop"))]
-        if url.scheme == "https" && url.path_only().rsplit('/').next().is_some_and(stoat_util::assoc::is_package_name) {
-            self.offer_package(url, body, push_history);
-            return;
+        if url.scheme == "https" {
+            let filename = url.path_only().rsplit('/').next().unwrap_or("");
+            let catalogue = url.to_text() == stoat_pkg::repository::WEB_INDEX || filename.ends_with(".sidx");
+            if catalogue || stoat_util::assoc::is_package_name(filename) {
+                self.offer_package(url, body, catalogue, push_history);
+                return;
+            }
         }
         let text = String::from_utf8_lossy(body).into_owned();
         let html = if kind.contains("html") || kind.contains("xml") && text.contains("<html") {
@@ -1225,15 +1229,28 @@ impl Browser {
     }
 
     #[cfg(not(feature = "legacy-desktop"))]
-    fn offer_package(&mut self, url: Url, bytes: &[u8], push_history: bool) {
+    fn offer_package(&mut self, url: Url, bytes: &[u8], catalogue: bool, push_history: bool) {
         self.package_download = None;
-        let filename = url.path_only().rsplit('/').next().unwrap_or("");
+        let filename = if catalogue { "stoatpackages.sidx" } else { url.path_only().rsplit('/').next().unwrap_or("") };
         let safe_name = !filename.starts_with('.')
             && filename.len() <= 128
             && filename.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
-        let html = if safe_name && stoat_pkg::has_magic(bytes) {
+        let valid_header = if catalogue { stoat_pkg::repository::has_header(bytes) } else { stoat_pkg::has_magic(bytes) };
+        let html = if safe_name && valid_header {
             self.package_download = Some((url.clone(), String::from(filename), bytes.to_vec()));
-            message_page("Application package", filename, "Press Ctrl+S to save to Downloads. Apps checks the publisher before installing.")
+            if catalogue {
+                message_page(
+                    "StoatPackages catalogue",
+                    filename,
+                    "Press Ctrl+S to save. Run update with the saved path in Terminal to verify and apply it.",
+                )
+            } else {
+                message_page(
+                    "Application package",
+                    filename,
+                    "Press Ctrl+S to save to Downloads. Apps checks the publisher before installing.",
+                )
+            }
         } else {
             message_page("Package unavailable", "The server returned an invalid file or filename.", "Check the package link and try again.")
         };
@@ -1249,24 +1266,32 @@ impl Browser {
             return false;
         }
         let directory = "/home/stoat/Downloads";
-        let target = format!("{directory}/{name}");
-        let saved = crate::fs::with(|fs| stoat_vfs::fs::create_dir_all(fs, directory)).is_ok_and(|()| {
-            let Ok(fd) = open_file(&target, open::O_WRONLY | open::O_CREAT | open::O_EXCL) else { return false };
-            let complete = body.chunks(16 * 1024).all(|chunk| write(fd, chunk) == Ok(chunk.len()));
-            let closed = close(fd).is_ok();
-            if !complete || !closed {
-                let _ = stoat_rt::remove(&target);
-                return false;
+        let mut saved = None;
+        let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+        if crate::fs::with(|fs| stoat_vfs::fs::create_dir_all(fs, directory)).is_ok() {
+            for copy in 0..100 {
+                let target = if copy == 0 { format!("{directory}/{name}") } else { format!("{directory}/{stem}-{copy}.{extension}") };
+                let fd = match open_file(&target, open::O_WRONLY | open::O_CREAT | open::O_EXCL) {
+                    Ok(fd) => fd,
+                    Err(stoat_rt::Error(stoat_rt::protocol::abi::errno::EEXIST)) => continue,
+                    Err(_) => break,
+                };
+                let complete = body.chunks(16 * 1024).all(|chunk| write(fd, chunk) == Ok(chunk.len()));
+                let closed = close(fd).is_ok();
+                if complete && closed {
+                    saved = Some(target);
+                } else {
+                    let _ = stoat_rt::remove(&target);
+                }
+                break;
             }
-            true
-        });
-        self.tab().status = if saved {
-            format!("Saved {target}")
-        } else {
-            format!("Could not save {target}. Check space and whether the file already exists.")
-        };
-        if saved {
+        }
+        if let Some(target) = saved {
+            self.tab().status = format!("Saved {target}");
+            crate::log::info!("browser", "saved download {target}");
             self.package_download = None;
+        } else {
+            self.tab().status = format!("Could not save {name} in Downloads. Check available space and permissions.");
         }
         true
     }

@@ -164,11 +164,12 @@ impl Desktop {
         crate::drivers::xhci::set_pointer_speed(settings.pointer_speed);
         crate::log::info!(
             "desktop",
-            "settings in force: accent {}, wallpaper {}, pointer speed {}/16, clock {}",
+            "settings in force: accent {}, wallpaper {}, pointer speed {}/16, clock {}, mode {}",
             crate::ui::theme::ACCENT_PRESETS[settings.accent].0,
             settings.wallpaper.name(),
             settings.pointer_speed,
-            if settings.clock_24h { "24-hour" } else { "12-hour" }
+            if settings.clock_24h { "24-hour" } else { "12-hour" },
+            if settings.light { "light" } else { "dark" },
         );
         let stoatmc_installed = crate::fs::with(|vfs| vfs.metadata("/bin/stoatmc.elf")).is_ok();
         let mut desktop = Self {

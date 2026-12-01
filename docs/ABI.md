@@ -108,7 +108,7 @@ page-table walks. Supervisor mappings are never acceptable user buffers.
 | 27 | PROCESS_INFO | writable buffer, capacity | bytes of text: one process per line |
 | 28 | KILL | PID | `0`; see capabilities |
 | 29 | SEND_INPUT | PID, pointer, length | bytes queued; own children only |
-| 30 | LAUNCH_APP | application kind, optional path pointer, length | `0` once queued; needs `LAUNCH` |
+| 30 | LAUNCH_APP | application kind, optional argument pointer, length | `0` once queued; needs `LAUNCH` |
 | 31 | LAUNCH_ARG | writable buffer, capacity | bytes of this process's launch argument |
 | 32 | POWER | `0` shutdown, `1` reboot | `0`; needs `POWER` |
 | 33 | SYSTEM_INFO | writable buffer, capacity | version, uptime, memory and display text |

@@ -2536,18 +2536,23 @@ fn user_bytes(s: &Scheduler, addr: u64, len: u64) -> Result<Vec<u8>, i64> {
     Ok(bytes)
 }
 
-/// Launch arguments are usually paths, but Files uses the reserved
-/// `archive:` scheme to ask another Files process for the archive view. Treat
-/// that scheme's payload as a path (so relative and `..` forms are resolved
-/// here), while leaving the scheme marker intact for the client. Without this
-/// distinction `user_path` would resolve `archive:...` as a relative filename
-/// and prepend the process working directory.
-fn user_launch_arg(s: &Scheduler, ptr: u64, len: u64) -> Result<String, i64> {
+/// Browser addresses keep their scheme. Files uses `archive:` with a payload
+/// that still needs filesystem path normalization and the usual read policy.
+fn user_launch_arg(s: &Scheduler, kind: crate::apps::AppKind, ptr: u64, len: u64) -> Result<String, i64> {
     if len == 0 || len > 768 {
         return Err(-22);
     }
     let bytes = user_bytes(s, ptr, len)?;
     let text = core::str::from_utf8(&bytes).map_err(|_| -22i64)?;
+    if kind == crate::apps::AppKind::Browser && ["http://", "https://", "about:"].iter().any(|scheme| text.starts_with(scheme)) {
+        if current_sandbox(s).is_some() {
+            return Err(EACCES);
+        }
+        if text.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err(-22);
+        }
+        return Ok(String::from(text));
+    }
     let Some(raw_path) = text.strip_prefix("archive:") else {
         return user_path(s, ptr, len);
     };
@@ -3501,7 +3506,7 @@ pub fn syscall(frame: &mut TrapFrame, started: u64, number: u64) {
             30 => {
                 require(&s, caps::LAUNCH)?;
                 let kind = crate::apps::AppKind::from_client_kind(a as u32).ok_or(-22i64)?;
-                let arg = if c == 0 { None } else { Some(user_launch_arg(&s, b, c)?) };
+                let arg = if c == 0 { None } else { Some(user_launch_arg(&s, kind, b, c)?) };
                 shell_request(crate::apps::Request::Open { kind, arg })
             }
             31 => user_output(&s, a, b, s.tasks[leader].launch_arg.as_bytes()),

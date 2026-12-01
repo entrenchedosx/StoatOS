@@ -44,6 +44,8 @@ pub fn prepare(release: bool) -> Result<PathBuf> {
 
 pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     let _lock = util::ValidationLock::acquire()?;
+    // The SDK fixture embeds signed packages and their sample documents.
+    crate::LARGE_PAYLOAD_OK.store(memory_mib >= 512, std::sync::atomic::Ordering::Relaxed);
     let image = prepare(release)?;
     let evidence = util::build_dir().join("validation").join("sdk");
     let _ = std::fs::remove_dir_all(&evidence);

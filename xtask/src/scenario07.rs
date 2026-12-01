@@ -10,6 +10,8 @@
 //!
 //! `cargo xtask app-run` is the same boot for one package.
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::qemu::Qmp;
@@ -24,6 +26,7 @@ const ID: &str = "hello-stoat";
 
 pub struct Fixtures {
     pub image: PathBuf,
+    pub downloads: Vec<(String, Vec<u8>)>,
 }
 
 fn package_name(version: &str) -> String {
@@ -63,7 +66,26 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
     add(format!("{GUI_PACKAGES}/hello-gui.sapp"), v1_bytes.clone());
     set_manifest_version(&project, "0.2.0")?;
     let v2 = crate::sdk::package_project(&project, release)?;
-    add(format!("{PACKAGES}/{}", package_name("0.2.0")), crate::trust::sign(&std::fs::read(&v2)?)?);
+    let v2_bytes = crate::trust::sign(&std::fs::read(&v2)?)?;
+    let entry = stoat_pkg::repository::IndexEntry {
+        id: ID.to_string(),
+        name: "Hello Stoat".to_string(),
+        version: stoat_pkg::Version { major: 0, minor: 2, patch: 0 },
+        description: "SDK package for the guest acceptance test".to_string(),
+        category: "Development".to_string(),
+        license: "MIT".to_string(),
+        abi: (1, 12),
+        arch: "x86_64".to_string(),
+        download: v2_bytes.len() as u64,
+        installed: v2_bytes.len() as u64,
+        sha256: stoat_pkg::sha256(&v2_bytes),
+        file: package_name("0.2.0"),
+        depends: Vec::new(),
+        notes: String::new(),
+    };
+    let body = stoat_pkg::repository::body_text(42, &[entry]);
+    let index = stoat_pkg::repository::sign_body(&body, &crate::trust::test_key());
+    let downloads = vec![("/test.sidx".to_string(), index.into_bytes()), (format!("/{}", package_name("0.2.0")), v2_bytes)];
     // Trust negative fixtures: nothing signed, signed by a key this image does
     // not trust, and altered after signing (with the checksum recomputed).
     add(format!("{PACKAGES}/unsigned.sapp"), unsigned);
@@ -118,8 +140,9 @@ pub fn prepare(release: bool) -> Result<Fixtures> {
     add(format!("{PACKAGES}/privileged.sapp"), privileged);
     // The one publisher this image trusts: the validation key.
     resources.push(crate::trust::resource());
+    resources.push(("/etc/ssl/certs/stoat-test-ca.der".to_string(), crate::scenario06::test_ca_der()?));
     let image = crate::build_image_with_resources(release, &[], None, &[], &[], Some("stoatos-apps.img"), &resources)?;
-    Ok(Fixtures { image })
+    Ok(Fixtures { image, downloads })
 }
 
 fn type_command(d: &mut Driver<'_>, terminal: u32, line: &str, label: &str, expected: &str) -> Result<bool> {
@@ -158,6 +181,9 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     crate::LARGE_PAYLOAD_OK.store(true, std::sync::atomic::Ordering::Relaxed);
     let _lock = util::ValidationLock::acquire()?;
     let fixtures = prepare(release)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    crate::scenario06::serve_tls_with_files(&stop, &seen, fixtures.downloads)?;
     let evidence = util::build_dir().join("validation").join("apps");
     let _ = std::fs::remove_dir_all(&evidence);
     std::fs::create_dir_all(evidence.join("screenshots"))?;
@@ -176,6 +202,7 @@ pub fn run(release: bool, tcg: bool, memory_mib: u32) -> Result<()> {
     } else {
         let _ = guest.child.kill();
     }
+    stop.store(true, Ordering::Relaxed);
     drop(guest);
     if outcome.is_ok() {
         println!("boot 2: the installation survived the power cycle...");
@@ -286,11 +313,30 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
         "installing the same version again is refused",
         "already installed",
     )?;
+    download(&mut d, terminal, "test.sidx", "stoatpackages.sidx", "StoatPackages catalogue")?;
     type_command(
         &mut d,
         terminal,
-        &format!("install {PACKAGES}/{}", package_name("0.2.0")),
-        "a newer package updates the application",
+        "update ~/Downloads/stoatpackages.sidx",
+        "a signed catalogue is imported",
+        "pkg: catalogue imported generation 42",
+    )?;
+    download(&mut d, terminal, "test.sidx", "stoatpackages-1.sidx", "StoatPackages catalogue")?;
+    type_command(&mut d, terminal, "pkg clean", "the archive cache can be cleaned", "cache freed")?;
+    type_command(
+        &mut d,
+        terminal,
+        "update ~/Downloads/stoatpackages-1.sidx",
+        "cleaning the cache does not permit a catalogue replay",
+        "signed catalogue must be newer",
+    )?;
+    let archive = package_name("0.2.0");
+    download(&mut d, terminal, &archive, &archive, "Application package")?;
+    type_command(
+        &mut d,
+        terminal,
+        &format!("upgrade {ID}"),
+        "a package matching the signed catalogue upgrades the application",
         &format!("installer: installed {ID} 0.2.0"),
     )?;
     focus(&mut d, app)?;
@@ -339,6 +385,31 @@ fn first_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()
     Ok(())
 }
 
+fn download(d: &mut Driver<'_>, terminal: u32, asset: &str, filename: &str, title: &str) -> Result<()> {
+    let url = format!("https://10.0.2.2:8443/{asset}");
+    if !type_command(
+        d,
+        terminal,
+        &format!("open browser {url}"),
+        &format!("Browser fetches {asset} over TLS"),
+        &format!("loaded {url} title=\"{title}\""),
+    )? {
+        return err(format!("Browser did not load {url}"));
+    }
+    let mark = d.mark();
+    d.qmp.send_key(&["ctrl", "s"], 50)?;
+    if !d.expect(
+        &format!("Browser saves {filename} to Downloads"),
+        mark,
+        &format!("browser: saved download /home/stoat/Downloads/{filename}"),
+    ) {
+        return err(format!("Browser did not save {filename}"));
+    }
+    d.qmp.send_key(&["alt", "f4"], 50)?;
+    std::thread::sleep(Duration::from_millis(450));
+    Ok(())
+}
+
 fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<()> {
     guest.wait_for("desktop ready", Duration::from_secs(120))?;
     guest.wait_for("gui: attached", Duration::from_secs(60))?;
@@ -349,6 +420,13 @@ fn second_boot(guest: &mut Guest, shots: &Path, report: &mut Report) -> Result<(
     let mut d = Driver { guest, qmp, layout, shots: shots.to_path_buf(), report };
     std::thread::sleep(Duration::from_millis(1500));
     type_command(&mut d, terminal, "apps", "after a reboot the application is still installed", "apps: 1 installed, 0 incomplete")?;
+    type_command(
+        &mut d,
+        terminal,
+        "update ~/Downloads/stoatpackages.sidx",
+        "catalogue replay is still refused after reboot",
+        "signed catalogue must be newer",
+    )?;
     launch_from_search(&mut d, "hello", 1)?;
     let mark = d.mark();
     d.qmp.send_key(&["ret"], 20)?;

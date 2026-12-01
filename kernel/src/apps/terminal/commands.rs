@@ -109,6 +109,8 @@ const COMMANDS: &[Command] = &[
     Command { name: "search", usage: "search <text>", help: "search the package catalogue", run: cmd_search },
     Command { name: "list", usage: "list [--installed|--available]", help: "list installed or available packages", run: cmd_list },
     Command { name: "info", usage: "info <name>", help: "describe a package and whether it is installed", run: cmd_info },
+    Command { name: "update", usage: "update [signed-index]", help: "check or import a signed StoatPKG catalogue", run: cmd_update },
+    Command { name: "upgrade", usage: "upgrade [id]", help: "install newer local versions of installed packages", run: cmd_upgrade },
     Command {
         name: "pkg",
         usage: "pkg update|verify|clean|history",
@@ -153,7 +155,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "sync", usage: "sync", help: "flush filesystem and device buffers", run: cmd_sync },
     Command { name: "ver", usage: "ver", help: "StoatOS version and build", run: cmd_ver },
     Command { name: "image", usage: "image file", help: "open a PNG or BMP picture in the Image Viewer", run: cmd_image },
-    Command { name: "open", usage: "open app [file]", help: "open an app, such as files, notes or settings", run: cmd_open },
+    Command { name: "open", usage: "open app [file or URL]", help: "open an app, such as files, notes or settings", run: cmd_open },
     Command { name: "ps", usage: "ps", help: "show scheduler tasks, process state and CPU slices", run: cmd_ps },
     Command { name: "export", usage: "export [NAME=value]", help: "set an environment variable, or list them all", run: cmd_export },
     Command { name: "unset", usage: "unset NAME...", help: "remove environment variables", run: cmd_unset },
@@ -757,7 +759,7 @@ fn cmd_send(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
 
 fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     let Some(name) = args.first() else {
-        out.error("usage: open app [path]  (for example: open files, open notes notes.txt)");
+        out.error("usage: open app [file or URL]  (for example: open files, open browser https://example.org)");
         return Flow::Continue;
     };
     let lowered = name.to_lowercase();
@@ -772,7 +774,10 @@ fn cmd_open(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     let kind = AppKind::ALL.into_iter().find(|k| k.name().to_lowercase() == lowered);
     match kind {
         Some(kind) => {
-            let arg = args.get(1).and_then(|p| resolve(shell.cwd, p).ok());
+            let arg = args.get(1).and_then(|value| match kind {
+                AppKind::Browser => Some(value.clone()),
+                _ => resolve(shell.cwd, value).ok(),
+            });
             shell.ctx.request(Request::Open { kind, arg });
             out.ok(format!("Opening {}", kind.name()));
         }
@@ -889,7 +894,7 @@ fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
                 return Flow::Continue;
             }
         };
-        install_file(&full, update, out);
+        install_file(&full, update, None, out);
         return Flow::Continue;
     }
     let package = match select(target, wanted.as_deref()) {
@@ -900,7 +905,16 @@ fn cmd_install(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
             return Flow::Continue;
         }
     };
-    install_package(&package, update, out);
+    if !package.ready()
+        && let Some(file) = &package.repository_file
+    {
+        shell
+            .ctx
+            .request(Request::Open { kind: AppKind::Browser, arg: Some(format!("{}/packages/{file}", stoat_pkg::repository::WEB_ROOT)) });
+        out.line(format!("Save {} in Browser with Ctrl+S, then run the same install command again.", package.name));
+        return Flow::Continue;
+    }
+    install_package(&package, update, &[], out);
     Flow::Continue
 }
 
@@ -929,7 +943,15 @@ fn select(name: &str, version: Option<&str>) -> Result<pkgs::Available, String> 
 /// Installs a chosen package and any dependency that is not installed yet,
 /// dependencies first. Everything is already verified by [`install_file`]; a
 /// failed dependency aborts before the dependent is touched.
-fn install_package(package: &pkgs::Available, update: bool, out: &mut Out) -> bool {
+fn install_package(package: &pkgs::Available, update: bool, parents: &[String], out: &mut Out) -> bool {
+    if parents.contains(&package.id) {
+        out.error(format!("install: dependency cycle at {}", package.id));
+        return false;
+    }
+    if parents.len() >= 16 {
+        out.error("install: the dependency chain is too deep");
+        return false;
+    }
     if package.path.is_none() {
         out.error(format!("{} {} is in the catalogue but its package file is not on this system", package.name, package.version));
         let (catalogue, _) = pkgs::available();
@@ -938,7 +960,7 @@ fn install_package(package: &pkgs::Available, update: bool, out: &mut Out) -> bo
         if !ready.is_empty() {
             out.dim(format!("available here: {} (install {} --version <v>)", ready.join(", "), package.id));
         }
-        out.dim("this build cannot download packages yet: run `pkg update` for details");
+        out.dim("open the publisher's HTTPS package link in Browser, then save it to Downloads with Ctrl+S");
         return false;
     }
     let installed = pkgs::installed();
@@ -954,7 +976,9 @@ fn install_package(package: &pkgs::Available, update: bool, out: &mut Out) -> bo
             }
         };
         out.line(format!("{} needs {}", package.id, found.id));
-        if !install_package(&found, update, out) {
+        let mut chain = parents.to_vec();
+        chain.push(package.id.clone());
+        if !install_package(&found, update, &chain, out) {
             return false;
         }
     }
@@ -970,11 +994,11 @@ fn install_package(package: &pkgs::Available, update: bool, out: &mut Out) -> bo
         return false;
     }
     let path = package.path.clone().unwrap_or_default();
-    install_file(&path, update || previous.is_some(), out)
+    install_file(&path, update, Some(package.archive_sha256), out)
 }
 
 /// Parses, verifies and installs one `.sapp`. Returns whether it installed.
-fn install_file(full: &str, update: bool, out: &mut Out) -> bool {
+fn install_file(full: &str, update: bool, expected: Option<[u8; 32]>, out: &mut Out) -> bool {
     match fs::with(|v| v.metadata(full)) {
         Ok(meta) if meta.size <= stoat_pkg::MAX_PACKAGE_BYTES as u64 => {}
         Ok(_) => {
@@ -993,6 +1017,10 @@ fn install_file(full: &str, update: bool, out: &mut Out) -> bool {
             return false;
         }
     };
+    if expected.is_some_and(|checksum| stoat_pkg::sha256(&bytes) != checksum) {
+        out.error("install: the package file changed or does not match the signed catalogue");
+        return false;
+    }
     let package = match stoat_pkg::parse(&bytes, system_abi()) {
         Ok(package) => package,
         Err(error) => {
@@ -1049,7 +1077,8 @@ fn kib(bytes: u64) -> String {
 fn print_available(out: &mut Out) -> Flow {
     let (catalogue, index_error) = pkgs::available();
     let installed = pkgs::installed();
-    let present_total = catalogue.iter().filter(|item| installed.iter().any(|(id, version)| id == &item.id && *version == item.version)).count();
+    let present_total =
+        catalogue.iter().filter(|item| installed.iter().any(|(id, version)| id == &item.id && *version == item.version)).count();
     crate::log::info!("terminal", "install help: {} package(s), {} installed", catalogue.len(), present_total);
     if catalogue.is_empty() {
         out.line("no packages are available to install on this system");
@@ -1218,22 +1247,70 @@ fn cmd_info(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
     Flow::Continue
 }
 
-fn cmd_pkg(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+fn cmd_update(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
+    let result = match args {
+        [] => {
+            shell.ctx.request(Request::Open { kind: AppKind::Browser, arg: Some(String::from(stoat_pkg::repository::WEB_INDEX)) });
+            out.line("Save the catalogue in Browser with Ctrl+S, then run update with the saved path shown in Browser.");
+            return Flow::Continue;
+        }
+        [path] => resolve(shell.cwd, path).map_err(|error| error.to_string()).and_then(|full| pkgs::update_index(&full)),
+        _ => Err(String::from("usage: update [signed-index]")),
+    };
+    match result {
+        Ok(index) => {
+            out.line(format!("StoatPKG catalogue: {} entries from {}, generated {}", index.entries.len(), index.publisher, index.generated))
+        }
+        Err(error) => out.error(format!("update: {error}")),
+    }
+    Flow::Continue
+}
+
+fn cmd_upgrade(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
+    if args.len() > 1 {
+        out.error("usage: upgrade [id]");
+        return Flow::Continue;
+    }
+    let mut installed = pkgs::installed();
+    if let Some(id) = args.first() {
+        installed.retain(|(installed_id, _)| installed_id == id);
+        if installed.is_empty() {
+            out.error(format!("upgrade: {id} is not installed"));
+            return Flow::Continue;
+        }
+    }
+    let (catalogue, _) = pkgs::available();
+    let mut pending = 0;
+    for (id, current) in installed {
+        if let Some(package) = catalogue
+            .iter()
+            .filter(|candidate| candidate.id == id && candidate.version > current && candidate.ready())
+            .max_by_key(|candidate| candidate.version)
+        {
+            pending += 1;
+            install_package(package, false, &[], out);
+        }
+    }
+    if pending == 0 {
+        out.line("No newer package files are available on this system.");
+    }
+    Flow::Continue
+}
+
+fn cmd_pkg(args: &[String], shell: &mut Shell, out: &mut Out) -> Flow {
     let Some(subcommand) = args.first().map(String::as_str) else {
         out.error("usage: pkg update|verify|clean|history");
         return Flow::Continue;
     };
     match subcommand {
+        "update" if args.len() > 1 => return cmd_update(&args[1..], shell, out),
         "update" => match pkgs::index() {
-            Ok(index) => {
-                out.line(format!(
-                    "package index: {} package(s) from {}, generated {}",
-                    index.entries.len(),
-                    index.publisher,
-                    index.generated
-                ));
-                out.dim("this build has no network downloader, so the index is the one this system already has");
-            }
+            Ok(index) => out.line(format!(
+                "StoatPKG catalogue: {} entries from {}, generated {}",
+                index.entries.len(),
+                index.publisher,
+                index.generated
+            )),
             Err(error) => out.error(format!("pkg update: {error}")),
         },
         "verify" => {
@@ -1263,7 +1340,10 @@ fn cmd_pkg(args: &[String], _: &mut Shell, out: &mut Out) -> Flow {
             ));
         }
         "clean" => match pkgs::clean_cache() {
-            Ok(freed) => out.ok(format!("removed downloaded packages and the cached index, freeing {}", kib(freed))),
+            Ok(freed) => {
+                crate::log::info!("pkg", "cache freed {freed} bytes");
+                out.ok(format!("Freed {} from the package archive cache.", kib(freed)));
+            }
             Err(error) => out.error(format!("pkg clean: {error}")),
         },
         "history" => {
