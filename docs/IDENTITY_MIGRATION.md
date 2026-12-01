@@ -4,16 +4,16 @@ The starting revision is `c975c83eb4cecf58997fae7568a2adb69c46c83b`. The workspa
 
 | Surface | StoatOS conventions and compatibility work |
 | --- | --- |
-| Cargo and native source | `stoat-*` crate and executable names, `stoat_*` modules and C entry points, `Stoat*` types, and `STOAT_*` constants and build variables. The kernel and userspace stay separate. |
+| Cargo and native source | `stoat-kernel`, `stoat-userspace` and the `stoat-` crates `client-apps`, `elf`, `fd`, `game`, `gfx`, `input`, `pkg`, `protocol`, `rt`, `text`, `ui`, `util` and `vfs`. Rust modules and C entry points use `stoat_`, types use `Stoat`, and constants and build variables use `STOAT_`. |
 | Desktop and applications | StoatGlass, Stoat Apps, StoatBrowser, StoatCode, StoatSheet, StoatWin, StoatDev and StoatMC. Launcher and window labels use short application names where appropriate. |
-| SDK and ports | `stoat/` headers, branded native target triples and SDK artifacts. Audit the ELF interpreter, auxiliary vector, shared object names, C symbols and target-specific patches separately from source names. |
-| Data disk | Audit the persistent home, browser profile, desktop settings, pins, package records and package data as separate on-disk interfaces. Check disk headers and the virtio disk selector independently of diagnostic labels. |
-| Packages | StoatPKG uses the signed catalogue and publisher trust store. Audit the archive magic, signature domains, catalogue schema, filenames, manifest fields and package IDs before changing any of them. |
+| SDK and ports | `stoat/` headers, `x86_64-unknown-stoatos`, branded toolchain archives and `/lib/ld-stoatos.so`. ABI numbers stay fixed, and the loader accepts the previous interpreter name. |
+| Data disk | `/home/stoat`, `.stoat-browser`, `.stoatwin`, `.cache/stoatpkg` and `stoat-desktop.conf`. The default home and existing user data move through the persistent filesystem's atomic rename. Disk headers and the virtio disk selector accept their previous identifiers. |
+| Packages | `.sapp`, `STOATAPP`, `stoatpkg-index` and the StoatPackages repository. Existing archive and index signatures are verified against the original domain when the legacy reader identifies their format. |
 | Boot and release | Limine menu and artifact names, EFI volume label, kernel banner, installer, release metadata and local build paths. Preserve prior writable disk images. |
 | Repository | The intended GitHub repositories are `entrenchedosx/StoatOS` and `entrenchedosx/StoatPackages`. Both were unresolved during inventory. The existing repositories were accessible. Remote changes require explicit authorization. |
 | Provenance | Keep the MIT copyright notice, historical screenshots and validation evidence, the archived port diff, and the vendored Horizon source contents. The source verifier continues to check the recorded checksums. |
 
-The inventory covers tracked filenames, textual identifiers and binary strings. The detailed local inventory is in `build/identity-inventory.txt`. The root OS had no tracked GitHub Actions. The workflows in the vendored Horizon source belong to that upstream project.
+The inventory covers tracked filenames, textual identifiers and binary strings. The first-party branding workflow now runs on pull requests and pushes. The workflows in the vendored Horizon source belong to that upstream project.
 
 ## Progress
 
@@ -35,6 +35,15 @@ The intended public software repositories were unavailable at migration time. Lo
 - The host suite reported 796 passing results. The migration tests cover conflicting destinations, interrupted COW writes and the original signature domain.
 - The initial QEMU screenshot tour passed 18 checks at 256 MiB. It verified Ring 3 applications, syscall validation, process isolation and the persistent data mount. The 1280×800 desktop reached its first presented frame at 0.81 s on the guest kernel clock.
 - The refreshed 512 MiB tour passed all 22 checks and captured both appearance modes, Browser and Stoat Apps. Visual review prompted the shared light-mode button contrast fix and a change to the tour so it stays below the simultaneous-window limit.
-- StoatInstaller wrote a disposable disk and verified the image byte for byte. Both subsequent boots read the installer marker. The first combined gate's legacy-disk assertion waited for successful output from the built-in `cat`, which logs errors only. The corrected `cargo xtask migration-test --tcg` passed both boots with the migrated clock setting and verified the document's bytes after shutdown.
+- `cargo xtask install-test --tcg --mem 1024` passed all 55 checks. StoatInstaller wrote a disposable disk and verified the image byte for byte. Both subsequent boots read the installer marker. A separate legacy disk retained its document and clock settings across two boots. The standalone migration gate also passed after the original test was corrected to verify file bytes directly.
 - StoatForge passed all 47 guest checks at 512 MiB. It exercised signed package install, in-guest compilation and debugging, the C GUI SDK and a reboot of the same writable disk.
 - The vendored source verifier checked all 5,569 recorded files. The source and artifact audit passed on the StoatForge image and signed ENT package. Historical disk images and scratch outputs remain separate from those verified artifacts.
+- The package lifecycle passed 58 guest checks, including launcher discovery, signature rejection, and an installed application surviving reboot. The 128 MiB boot-memory gate passed all seven cases using the original memory limits.
+- The cross-window desktop gate passed 116 checks at 512 MiB. It exercised keyboard and pointer focus, file moves and copies, drag cancellation and persistence across reboot.
+- `app-sizes --release` measured the stripped Terminal at 580 KiB and Browser at 2,500 KiB. The release size guard now uses measurements from the current native-object linker configuration. The initramfs and total boot payload retain their own limits.
+
+## Release handoff
+
+Use the workspace version for the release and its notes. `cargo xtask image --release` produces `build/stoatos-release.img` and a matching `build/stoatos-release-initramfs.tar`. Audit the image and the archive together to check compressed executable contents, then smoke-test the image in QEMU. The [screenshots](../README.md#what-works) record the guest desktop and installer.
+
+The intended project description is “Independent x86-64 operating system with a Rust kernel and the StoatGlass desktop”. The repository already carries the README, contribution guide, security policy and issue templates. The GitHub rename and package publication are pending authorization. Publish packages through the existing maintainer signing pipeline and verify the new repository URL and trusted catalogue before updating the local remote.

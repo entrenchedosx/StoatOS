@@ -17,6 +17,10 @@ Use [docs/README.md](README.md) for the claim-to-document index. When a feature
 document cites “guest-verified”, this file (or the suite named there) is the
 evidence trail.
 
+Entries dated before the StoatOS migration describe runs from the project's
+prior identity. Some command and component names now follow the current source.
+See [IDENTITY_MIGRATION.md](IDENTITY_MIGRATION.md) for the new guest runs.
+
 ## Security tool suite (30 November 2026)
 
 `cargo xtask secsuite` builds ten genuine upstream tools against the StoatOS C

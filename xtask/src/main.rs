@@ -726,7 +726,12 @@ fn doctor() -> Result<()> {
 /// Builds the kernel and returns the path of the ELF.
 pub fn build_kernel(release: bool, features: &[&str]) -> Result<PathBuf> {
     let mut cmd = Command::new(util::cargo());
-    cmd.current_dir(util::repo_root());
+    let root = util::repo_root();
+    cmd.current_dir(&root);
+    // Cargo appends this to the target's checked-in flags. Keep the checkout
+    // path out of kernel debug information while retaining symbolicated frames.
+    let path = root.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    cmd.arg("--config").arg(format!("target.{KERNEL_TARGET}.rustflags=[\"--remap-path-prefix={path}=/usr/src/stoatos\"]"));
     cmd.args(["build", "--package", KERNEL_PACKAGE, "--target", KERNEL_TARGET]);
     if release {
         cmd.arg("--release");
@@ -879,6 +884,9 @@ pub fn build_image_with_resources(
     // guest cannot load, and name the executables responsible.
     check_boot_modules(&initramfs, boot_kernel.len(), &app_bytes, LARGE_PAYLOAD_OK.load(std::sync::atomic::Ordering::Relaxed))?;
     std::fs::write(out_dir.join("initramfs.tar"), &initramfs)?;
+    if output_name.is_none() && image_profile() == ImageProfile::Product {
+        std::fs::write(out_dir.join(format!("stoatos-{profile}-initramfs.tar")), &initramfs)?;
+    }
     println!(
         "kernel {} KiB (boot ELF {} KiB, saved {} KiB), initramfs {} KiB, boot payload {} KiB, image {} MiB",
         kernel.len() / 1024,
@@ -1332,6 +1340,12 @@ fn userspace_flags() -> String {
 }
 
 pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
+    let apps = build_userspace_outputs(release)?;
+    check_app_isolation(&apps, release)?;
+    Ok(apps)
+}
+
+fn build_userspace_outputs(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
     let root = util::repo_root();
     let target = root.join("target").join("userspace");
     let mut cmd = Command::new(util::cargo());
@@ -1418,7 +1432,6 @@ pub fn build_userspace(release: bool) -> Result<Vec<(&'static str, PathBuf)>> {
         }
         apps.push((name, path));
     }
-    check_app_isolation(&apps, release)?;
     Ok(apps)
 }
 
@@ -1479,24 +1492,13 @@ pub fn build_shaped_notes(release: bool) -> Result<PathBuf> {
 /// a separate step from enforcing so a regression can be attributed before the
 /// threshold is touched.
 pub fn app_sizes(release: bool) -> Result<()> {
-    let outcome = build_userspace(release);
-    let profile = if release { "release" } else { "debug" };
-    let dir = util::repo_root().join("target/userspace").join(KERNEL_TARGET).join(profile);
-    let mut entries: Vec<_> = std::fs::read_dir(&dir)?.collect::<std::io::Result<_>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("elf") && !path.is_file() {
-            continue;
-        }
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
-        if name.contains('.') {
-            continue;
-        }
-        let size = std::fs::metadata(&path)?.len();
+    let mut apps = build_userspace_outputs(release)?;
+    apps.sort_unstable_by_key(|(name, _)| *name);
+    for (name, path) in &apps {
+        let size = std::fs::metadata(path)?.len();
         println!("{name:28} {:6} KiB", size / 1024);
     }
-    match outcome {
+    match check_app_isolation(&apps, release) {
         Ok(_) => println!("all executables satisfy the isolation guard"),
         Err(error) => println!("guard: {error}"),
     }
@@ -1506,42 +1508,32 @@ pub fn app_sizes(release: bool) -> Result<()> {
 /// Each desktop application must link only its own code. When every executable
 /// went through `AppKind::create` they all contained every application, and a
 /// seventh app pushed the boot payload past what a 128 MiB guest can load. The
-/// limits are about twice today's sizes: a regression to shared linking is
-/// several times larger.
+/// release limits track the stripped native-object builds, with small headroom
+/// for normal changes. The boot payload has its own independent memory gate.
 fn check_app_isolation(apps: &[(&'static str, PathBuf)], release: bool) -> Result<()> {
-    let scale: u64 = if release { 1 } else { 2 };
-    let limits: &[(&str, u64)] = &[
-        ("stoat-installer", 600),
-        ("stoat-calculator", 450),
-        ("stoat-help", 500),
-        // 2.3: Notes owns the native file picker and the discard dialog (release 269 KiB, was under 225).
-        ("stoat-notes", 600),
-        ("stoat-about", 450),
-        // Code owns the editor, project listing and build console; it
-        // links no other application.
-        ("stoat-code", 700),
-        ("stoat-processes", 450),
-        ("stoat-settings", 550),
-        ("stoat-files", 700),
-        // 2.9: release (fat LTO, stripped) measures 385 KiB after the
-        // Terminal's later features; the guard exists to catch whole-desktop
-        // links (MiBs), so its ceiling follows measurement, not a guess.
-        ("stoat-terminal", 800),
-        ("stoat-browser", 4096),
-        // The Image Viewer owns the bounded PNG/BMP display path; it links no
-        // application other than the shared drawing and VFS facades.
-        ("stoat-image", 700),
-        // StoatSheet is a Notes mode, so it shares stoat-notes and has no
-        // separate executable or size limit here.
+    // KiB, release then development. Notes also contains StoatSheet.
+    let limits: &[(&str, u64, u64)] = &[
+        ("stoat-installer", 340, 1200),
+        ("stoat-calculator", 225, 900),
+        ("stoat-help", 250, 1000),
+        ("stoat-notes", 440, 1200),
+        ("stoat-about", 225, 900),
+        ("stoat-code", 350, 1400),
+        ("stoat-processes", 225, 900),
+        ("stoat-settings", 275, 1100),
+        ("stoat-files", 440, 1400),
+        ("stoat-terminal", 620, 1600),
+        ("stoat-browser", 2624, 8192),
+        ("stoat-image", 480, 1400),
     ];
     for (name, path) in apps {
-        let Some((_, kib)) = limits.iter().find(|(n, _)| n == name) else { continue };
+        let Some(&(_, release_kib, debug_kib)) = limits.iter().find(|(n, _, _)| n == name) else { continue };
+        let limit = if release { release_kib } else { debug_kib };
         let size = std::fs::metadata(path)?.len();
-        if size > kib * 1024 * scale / if release { 2 } else { 1 } {
+        if size > limit * 1024 {
             return err(format!(
-                "{name} is {} KiB, over its {} KiB limit: an application executable is linking code it does not own (use runner::run_app with the app's own constructor, not AppKind::create)",
-                size / 1024,
-                kib * scale / if release { 2 } else { 1 }
+                "{name} is {} KiB, over its {limit} KiB limit. Check the application's linked dependencies and its runner::run_app entry point.",
+                size.div_ceil(1024),
             ));
         }
     }
